@@ -44,7 +44,7 @@ defmodule HalC2.Terminal do
   @fallback_shells ~w(/bin/zsh /bin/bash /bin/sh)
   @excluded_env ~w(PORT ELECTRON_RENDERER_PORT ELECTRON_RUN_AS_NODE BINDIR ROOTDIR EMU PROGNAME
                    TMUX TMUX_PANE STY WINDOW ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID)
-  @excluded_env_prefixes ~w(HAL_C2_ VITE_ RELEASE_ ERL_)
+  @excluded_env_prefixes ~w(HAL_C2_ VITE_ RELEASE_)
   @appimage_env ~w(APPIMAGE APPDIR ARGV0 OWD)
   @appimage_search_paths ~w(PATH LD_LIBRARY_PATH XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR)
   @max_file_name 255
@@ -951,7 +951,7 @@ defmodule HalC2.Terminal do
 
   defp spawn_env(runtime_env) do
     base =
-      for {key, value} <- System.get_env(),
+      for {key, value} <- HalC2.Subprocess.Env.clean(),
           upper = String.upcase(key),
           upper not in @excluded_env,
           not String.starts_with?(upper, @excluded_env_prefixes),

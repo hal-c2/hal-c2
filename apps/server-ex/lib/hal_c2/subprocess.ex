@@ -166,11 +166,12 @@ defmodule HalC2.Subprocess do
     end
   end
 
-  # Environment prefixes of the MC itself (its dev credential, release and
-  # boot machinery): a spawned program never inherits their values. A caller
-  # that passes one of the names itself (an MCP endpoint for its bridge)
-  # still has its say.
-  @scrubbed_env_prefixes ~w(HAL_C2_ RELEASE_ ERL_)
+  # Environment prefixes of the MC itself (its settings and credentials, the
+  # release launcher's): a spawned program never inherits their values, nor the
+  # rest of what a release put there (`HalC2.Subprocess.Env`). A caller that
+  # passes one of the names itself (an MCP endpoint for its bridge) still has
+  # its say.
+  @scrubbed_env_prefixes ~w(HAL_C2_ RELEASE_)
 
   defp with_scrubbed_env(opts) do
     caller = Enum.to_list(opts[:env] || [])
@@ -182,7 +183,7 @@ defmodule HalC2.Subprocess do
           not MapSet.member?(given, name),
           do: {name, ""}
 
-    Keyword.put(opts, :env, caller ++ blanked)
+    Keyword.put(opts, :env, HalC2.Subprocess.Env.overlay(caller ++ blanked))
   end
 
   # `cmd` with the port's control fds 3 and 4 closed before it execs (same pid). Exile

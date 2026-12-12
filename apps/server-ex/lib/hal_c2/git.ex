@@ -319,7 +319,7 @@ defmodule HalC2.Git do
     exile_opts =
       [
         cd: cwd,
-        env: Keyword.get(opts, :env, []),
+        env: HalC2.Subprocess.Env.overlay(Keyword.get(opts, :env, [])),
         stderr: :consume,
         ignore_epipe: true,
         exit_timeout: 30_000

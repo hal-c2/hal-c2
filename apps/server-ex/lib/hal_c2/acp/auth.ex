@@ -181,10 +181,7 @@ defmodule HalC2.Acp.Auth do
 
   # The agent's login command, in a PTY the client sees and types into.
   defp terminal(command, env, method, cwd, server, flow_id) do
-    # erlexec runs an argv as is, without a PATH lookup.
-    [program | args] = command ++ Enum.filter(method["args"] || [], &is_binary/1)
-    argv = [System.find_executable(program) || program | args]
-    method_env = for {k, v} <- method["env"] || %{}, is_binary(v), do: {k, v}
+    {argv, env} = terminal_command(command, env, method)
 
     # Linked, so a cancelled sign-in (this worker killed) takes the command down too.
     Process.flag(:trap_exit, true)
@@ -199,7 +196,7 @@ defmodule HalC2.Acp.Auth do
       :monitor,
       {:winsz, {24, 80}},
       {:cd, String.to_charlist(cwd)},
-      {:env, env ++ method_env},
+      {:env, [:clear | Map.to_list(env)]},
       {:kill_timeout, 1}
     ]
 
@@ -216,6 +213,19 @@ defmodule HalC2.Acp.Auth do
       {:error, reason} ->
         fail("Could not open the sign-in terminal: #{inspect(reason)}")
     end
+  end
+
+  @doc false
+  # The login command's argv and whole environment: the MC's without what its release
+  # put there (`HalC2.Subprocess.Env`), then the agent's and the method's variables.
+  def terminal_command(command, env, method) do
+    [program | args] = command ++ Enum.filter(method["args"] || [], &is_binary/1)
+    method_env = for {k, v} <- method["env"] || %{}, is_binary(v), do: {k, v}
+    # erlexec sets a blank variable rather than unsetting it, so the whole environment.
+    env = Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env ++ method_env))
+    # erlexec runs an argv as is, so the program is looked up on the child's own PATH.
+    found = :os.find_executable(to_charlist(program), to_charlist(env["PATH"] || ""))
+    {[if(found, do: to_string(found), else: program) | args], env}
   end
 
   # `offset` counts UTF-16 code units, as clients measure the

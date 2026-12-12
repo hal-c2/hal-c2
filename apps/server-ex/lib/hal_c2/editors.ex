@@ -504,7 +504,8 @@ defmodule HalC2.Editors do
 
       _ ->
         script = ~s("$@" </dev/null >/dev/null 2>&1 &)
-        System.cmd("/bin/sh", ["-c", script, "sh" | new_session() ++ [command | args]])
+        argv = ["-c", script, "sh" | new_session() ++ [command | args]]
+        System.cmd("/bin/sh", argv, env: HalC2.Subprocess.Env.overlay())
     end
 
     {:ok, nil}

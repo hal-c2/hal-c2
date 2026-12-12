@@ -560,7 +560,9 @@ defmodule HalC2.SourceControl do
       task =
         Task.async(fn ->
           [path | args]
-          |> Exile.stream([stderr: :consume, ignore_epipe: true] ++ cd)
+          |> Exile.stream(
+            [stderr: :consume, ignore_epipe: true, env: HalC2.Subprocess.Env.overlay()] ++ cd
+          )
           |> Enum.reduce({[], [], nil}, fn
             {:stdout, data}, {out, err, status} -> {[out, data], err, status}
             {:stderr, data}, {out, err, status} -> {out, [err, data], status}
