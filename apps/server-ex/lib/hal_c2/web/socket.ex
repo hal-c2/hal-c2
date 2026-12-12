@@ -23,7 +23,9 @@ defmodule HalC2.Web.Socket do
   The socket monitors each stream's server. One that stops took the subscription
   with it, so the client is sent a `resync` and resubscribes from what it holds;
   one whose MC left the cluster is an `error`, and the client follows it again once
-  that MC is back.
+  that MC is back. It monitors each watched service's server too: one that its
+  supervisor starts again is watched anew, and its state is the subscription's next
+  frame.
 
   Following a stream is the one subscribe whose cost grows with the data (a long
   thread resumed from an old offset), so it runs off this process (`following`):
@@ -48,11 +50,12 @@ defmodule HalC2.Web.Socket do
   # Sockets are Bandit's processes, so a code upgrade in place (`HalC2.Upgrade`) runs no
   # `code_change/3` for them: each callback first brings an older state up to date. A key
   # the version before can ignore keeps the number, so going back in place still reads
-  # the state: `unreached` is such a key, and its absence is what is migrated.
+  # the state: `unreached` and `services` are such keys, and their absence is what is
+  # migrated.
   @state_version 12
   defguardp outdated(state)
             when not is_map_key(state, :v) or :erlang.map_get(:v, state) != @state_version or
-                   not is_map_key(state, :unreached)
+                   not is_map_key(state, :unreached) or not is_map_key(state, :services)
 
   # In the dictionary of a socket that hears MCs come and go, where older code leaves it.
   @hears {__MODULE__, :hears_mcs}
@@ -169,6 +172,9 @@ defmodule HalC2.Web.Socket do
       lost: %{},
       # A subscription to a service of an MC that could not be reached => that MC.
       unreached: %{},
+      # The monitor of each `@services` server watched => {the subscription's id, its MC,
+      # the service's name, its supervisor} (`monitor_service/2`).
+      services: %{},
       # The subscription of a terminal client that acknowledges => its output window.
       terminal_windows: %{},
       buffers: %{},
@@ -472,6 +478,31 @@ defmodule HalC2.Web.Socket do
     terminal_down(%{state | terminals: terminals}, mc, key, reason)
   end
 
+  # A watched service's server stopped, and its watchers with it. Once its supervisor
+  # has had the chance to start it again (`await_service/2`, run on its MC), the
+  # subscription watches it anew (`{:hal_c2_service_back, _, _}`). One whose MC left
+  # the cluster is followed again once that MC is back (`mc_ready/2`).
+  def handle_info({:DOWN, ref, :process, _server, reason}, %{services: services} = state)
+      when is_map_key(services, ref) do
+    {{id, mc, name, supervisor}, services} = Map.pop(services, ref)
+    state = %{state | services: services}
+
+    if reason != :noconnection do
+      socket = self()
+      shape = state.subs[id]
+
+      spawn(fn ->
+        if mc == node(),
+          do: await_service(name, supervisor),
+          else: remote(mc, __MODULE__, :await_service, [name, supervisor], :infinity)
+
+        send(socket, {:hal_c2_service_back, id, shape})
+      end)
+    end
+
+    {:ok, state}
+  end
+
   def handle_info({:DOWN, ref, :process, _server, reason}, %{monitors: monitors} = state)
       when is_map_key(monitors, ref) do
     {id, _server} = monitors[ref]
@@ -486,6 +517,35 @@ defmodule HalC2.Web.Socket do
         else: %{"t" => "resync", "id" => id}
 
     {:push, frames ++ [Protocol.encode(frame)], state}
+  end
+
+  # Watches the service again for a subscription still waiting on it: the new server's
+  # state is its next frame, or, if the service is not back, the error an unreached MC
+  # is shown with. One unsubscribed meanwhile, or subscribed again (its own watch
+  # monitored), is left alone.
+  def handle_info({:hal_c2_service_back, id, shape}, state) do
+    waiting? =
+      shape != nil and state.subs[id] == shape and
+        not Enum.any?(state.services, fn {_, {sub, _, _, _}} -> sub == id end)
+
+    if waiting? do
+      key = elem(watch_spec(shape), 0)
+      {_ref, ids} = Map.pop(Map.get(state.by_terminal, key, %{}), id)
+
+      by_terminal =
+        if ids == %{},
+          do: Map.delete(state.by_terminal, key),
+          else: Map.put(state.by_terminal, key, ids)
+
+      subscribe(
+        %{state | subs: Map.delete(state.subs, id), by_terminal: by_terminal},
+        id,
+        shape,
+        nil
+      )
+    else
+      {:ok, state}
+    end
   end
 
   def handle_info(_other, state), do: {:ok, state}
@@ -982,17 +1042,20 @@ defmodule HalC2.Web.Socket do
   # its snapshot.
   defp subscribe(state, id, shape, _offset) do
     key = elem(watch_spec(shape), 0)
+    # Before the watch, so a restart while it is made is heard.
+    monitor = monitor_service(id, shape)
 
     case watch(state, shape) do
       {:ok, ref, reply} ->
         case snapshot(shape, reply) do
           {:error, detail} ->
-            {:push, Protocol.encode(error_frame(id, detail)), state}
+            {:push, Protocol.encode(error_frame(id, detail)), demonitor_service(state, monitor)}
 
           message ->
             state = %{
               state
-              | subs: Map.put(state.subs, id, shape),
+              | services: Enum.into(List.wrap(monitor), state.services),
+                subs: Map.put(state.subs, id, shape),
                 by_terminal:
                   Map.update(state.by_terminal, key, %{id => ref}, &Map.put(&1, id, ref))
             }
@@ -1004,8 +1067,74 @@ defmodule HalC2.Web.Socket do
         end
 
       {:error, reason} ->
+        state = demonitor_service(state, monitor)
         {:push, Protocol.encode(error_frame(id, reason)), unreached(state, id, shape)}
     end
+  end
+
+  # A shape watching one of `@services` monitors the service's server, so a restart of
+  # that service alone is followed (`handle_info/2`'s `:DOWN`). Answers `{monitor, entry}`
+  # for `services`, or nil for any other shape, a service not running, or one whose
+  # parent is no supervisor to wait on (`service/1`).
+  defp monitor_service(id, {kind, mc}) when is_map_key(@services, kind) do
+    name = Map.fetch!(@services, kind)
+
+    found =
+      if mc == node() do
+        service(name)
+      else
+        case remote(mc, __MODULE__, :service, [name]) do
+          {:ok, found} -> found
+          {:error, _} -> nil
+        end
+      end
+
+    with {pid, supervisor} <- found,
+         do: {Process.monitor(pid), {id, mc, name, supervisor}}
+  end
+
+  defp monitor_service(_id, _shape), do: nil
+
+  defp demonitor_service(state, nil), do: state
+
+  defp demonitor_service(state, {ref, _}) do
+    Process.demonitor(ref, [:flush])
+    state
+  end
+
+  @doc """
+  The server registered here as `name` and the supervisor it runs under, or nil when
+  there is none, or its parent is no supervisor. A socket on any MC asks, to follow a
+  service it watches here.
+  """
+  def service(name) do
+    with pid when is_pid(pid) <- Process.whereis(name),
+         {:parent, parent} when is_pid(parent) <- Process.info(pid, :parent),
+         {:dictionary, dictionary} <- Process.info(parent, :dictionary),
+         {:supervisor, _, _} <- dictionary[:"$initial_call"] do
+      {pid, parent}
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Waits, on the service's MC, for `supervisor` to have dealt with its server `name`
+  stopping: it answers a call only between handling messages, so once it has, a
+  service it started again is registered. Answers whether it is. The exit reaches
+  the supervisor at once, but not in order with the call, so a few calls are made
+  before giving up on it.
+  """
+  def await_service(name, supervisor, calls \\ 3) do
+    _ = Supervisor.which_children(supervisor)
+
+    cond do
+      Process.whereis(name) != nil -> true
+      calls > 1 -> await_service(name, supervisor, calls - 1)
+      true -> false
+    end
+  catch
+    :exit, _ -> false
   end
 
   # A newer version's state, left by an MC that went back in place: the client connects again.
@@ -1455,8 +1584,13 @@ defmodule HalC2.Web.Socket do
   # had just come back.
   defp migrate(%{v: 12} = state) when not is_map_key(state, :unreached) do
     hear_mcs_again()
-    Map.put(state, :unreached, %{})
+    state |> Map.put(:unreached, %{}) |> migrate()
   end
+
+  # Version 12 with `services`: the services watched before are not monitored, so a
+  # restart of one goes unheard, as it did.
+  defp migrate(%{v: 12} = state) when not is_map_key(state, :services),
+    do: Map.put(state, :services, %{})
 
   # Version 12: a socket with a session rechecks it on a timer, started here for one
   # opened before, which no recheck reaches otherwise.
@@ -1995,7 +2129,13 @@ defmodule HalC2.Web.Socket do
         end
 
       {shape, subs} ->
-        unwatch(%{state | subs: subs}, id, shape)
+        state = unwatch(%{state | subs: subs}, id, shape)
+
+        {gone, services} =
+          Map.split_with(state.services, fn {_, {sub, _, _, _}} -> sub == id end)
+
+        for {ref, _} <- gone, do: Process.demonitor(ref, [:flush])
+        %{state | services: services}
     end
   end
 
