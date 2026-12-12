@@ -12,8 +12,8 @@ defmodule HalC2.Usage do
   and a file that only grew parses only its new lines. Cached files count for 90
   days even after the CLI cleans the transcript up.
 
-  Scans run one at a time in this process; a request that waited on another finds
-  the cache warm.
+  Scans run one at a time in this process; identical requests that arrived during a
+  scan share its reply, and any other request that waited finds the cache warm.
   """
 
   use GenServer
@@ -26,20 +26,25 @@ defmodule HalC2.Usage do
   @mtime_slack_ms 36 * 60 * 60 * 1000
   @max_hourly_window_ms 24 * 60 * 60 * 1000
   @retention_ms 90 * 24 * 60 * 60 * 1000
-  @cache_version 1
+  @cache_version 2
+  # A price table not fetched by the time transcripts are read counts as failed.
+  @rates_timeout_ms 10_000
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc "`server.getUsageSummary`."
-  def summary(input) do
+  def summary(input), do: summary(input, HalC2.Settings.settings())
+
+  @doc false
+  # `summary/1` under the given settings.
+  def summary(input, settings) do
     with {:ok, window} <- window(input) do
-      GenServer.call(
-        __MODULE__,
-        {:summary, window, HalC2.Settings.settings()},
-        :timer.minutes(5)
-      )
+      GenServer.call(__MODULE__, {:summary, window, settings}, :timer.minutes(5))
     end
   end
+
+  @doc false
+  def rates_timeout_ms, do: @rates_timeout_ms
 
   @doc "`server.refreshUsageRates`: refetches the rate table ahead of its daily TTL."
   def refresh_rates(_input), do: {:ok, GenServer.call(__MODULE__, :refresh_rates, 30_000)}
@@ -118,18 +123,40 @@ defmodule HalC2.Usage do
     {:reply, Pricing.describe(rates), %{state | rates: rates}, :hibernate}
   end
 
-  def handle_call({:summary, window, settings}, _from, state) do
-    {reply, state} = scan(window, settings, state)
+  def handle_call({:summary, window, settings} = request, _from, state) do
+    {reply, state} =
+      try do
+        scan(window, settings, state)
+      rescue
+        _ -> {read_error("scanFailed", "Transcripts could not be scanned."), state}
+      end
+
+    answer_waiting(request, reply)
     {:reply, reply, state, :hibernate}
-  rescue
-    _ -> {:reply, read_error("scanFailed", "Transcripts could not be scanned."), state}
   end
 
   # A rates load that outlived a failed scan.
   @impl true
   def handle_info(_message, state), do: {:noreply, state}
 
+  # Requests identical to the one just scanned (same window, same settings, so the same
+  # prices) that arrived while it ran share its reply instead of scanning again. The
+  # scan belongs to this process, so a caller that left does not stop it for the rest.
+  defp answer_waiting(request, reply) do
+    receive do
+      {:"$gen_call", from, ^request} ->
+        GenServer.reply(from, reply)
+        answer_waiting(request, reply)
+    after
+      0 -> :ok
+    end
+  end
+
   defp scan(window, settings, state) do
+    # Tests hold a scan in flight here.
+    with gate when is_function(gate, 0) <- Application.get_env(:hal_c2, :usage_scan_gate),
+         do: gate.()
+
     started = System.system_time(:millisecond)
     cutoff = started - @retention_ms
     state = load_cache(state)
@@ -148,7 +175,18 @@ defmodule HalC2.Usage do
 
     {dirs, state} = resolve_dirs(settings, state, cutoff)
     {dirs, state} = Enum.map_reduce(dirs, state, &parse_dir(&1, &2, window.files_since))
-    state = %{state | rates: Task.await(rates, 30_000)}
+    # A table still not fetched by now counts as a failed fetch.
+    rates =
+      case Task.yield(
+             rates,
+             Application.get_env(:hal_c2, :usage_rates_timeout_ms, @rates_timeout_ms)
+           ) ||
+             Task.shutdown(rates, :brutal_kill) do
+        {:ok, rates} -> rates
+        _ -> previous
+      end
+
+    state = %{state | rates: rates}
 
     aggregator =
       Aggregator.new(
@@ -160,10 +198,10 @@ defmodule HalC2.Usage do
         overrides: Pricing.overrides(settings)
       )
 
-    {:ok, host} = :net.gethostname()
+    host = host_id()
 
     {sources, aggregator} =
-      Enum.map_reduce(dirs, aggregator, &aggregate(&1, &2, state.files, cutoff, to_string(host)))
+      Enum.map_reduce(dirs, aggregator, &aggregate(&1, &2, state.files, cutoff, host))
 
     state = state |> prune(cutoff) |> persist()
     finished = System.system_time(:millisecond)
@@ -316,13 +354,14 @@ defmodule HalC2.Usage do
           max_concurrency: System.schedulers_online(),
           timeout: :infinity
         )
-        |> Enum.reduce(state, fn {:ok, {file, parsed}}, state ->
-          cache(state, file, provider, parsed)
+        |> Enum.reduce({state, 0}, fn {:ok, {file, parsed}}, {state, unreadable} ->
+          {cache(state, file, provider, parsed), unreadable + if(parsed, do: 0, else: 1)}
         end)
 
-      {Map.put(source, :paths, Enum.map(files, & &1.path)), state}
+      {state, unreadable} = state
+      {Map.merge(source, %{paths: Enum.map(files, & &1.path), unreadable: unreadable}), state}
     else
-      {Map.put(source, :paths, nil), state}
+      {Map.merge(source, %{paths: nil, unreadable: 0}), state}
     end
   end
 
@@ -330,10 +369,10 @@ defmodule HalC2.Usage do
   defp cache(state, _file, _provider, nil), do: state
 
   defp cache(state, file, provider, parsed) do
-    base =
+    {base, malformed} =
       case state.files[file.path] do
-        %{records: records} when parsed.resumed -> records
-        _ -> []
+        %{records: records, malformed: malformed} when parsed.resumed -> {records, malformed}
+        _ -> {[], 0}
       end
 
     {records, seen} = dedupe(base ++ parsed.records, MapSet.new())
@@ -345,6 +384,7 @@ defmodule HalC2.Usage do
       provider: provider,
       records: records,
       tail: tail,
+      malformed: malformed + parsed.malformed,
       position: parsed.position
     }
 
@@ -389,6 +429,28 @@ defmodule HalC2.Usage do
         add_file(files[path], provider, acc)
       end)
 
+    malformed = Enum.sum(for path <- live ++ retained, entry = files[path], do: entry.malformed)
+
+    # Usage is incomplete while a transcript could not be read (its saved parse, if
+    # any, still counts) or records inside one could not be understood.
+    status =
+      cond do
+        paths == nil and scanned == 0 -> "missing"
+        source.unreadable > 0 or malformed > 0 -> "partial"
+        true -> "ok"
+      end
+
+    message =
+      [
+        paths == nil && "No transcript directory on this environment.",
+        source.unreadable > 0 &&
+          "#{count(source.unreadable, "transcript")} could not be read; usage is incomplete.",
+        malformed > 0 &&
+          "#{count(malformed, "record")} could not be understood; usage is incomplete."
+      ]
+      |> Enum.filter(& &1)
+      |> Enum.join(" ")
+
     {%{
        "fingerprint" => %{
          "hostId" => host,
@@ -396,14 +458,17 @@ defmodule HalC2.Usage do
          "resolvedHomePath" => dir,
          "volumeId" => source.volume
        },
-       "status" => if(paths == nil and scanned == 0, do: "missing", else: "ok"),
+       "status" => status,
        "scannedFiles" => scanned,
        "skippedFiles" => skipped,
-       "malformedRecords" => 0,
+       "malformedRecords" => malformed,
        "distinctSessions" => MapSet.size(sessions),
-       "message" => if(paths == nil, do: "No transcript directory on this environment.")
+       "message" => if(message != "", do: message)
      }, aggregator}
   end
+
+  defp count(1, noun), do: "1 #{noun}"
+  defp count(n, noun), do: "#{n} #{noun}s"
 
   defp add_file(
          %{provider: provider, records: records, tail: tail},
@@ -447,6 +512,41 @@ defmodule HalC2.Usage do
       else: %{state | files: files, dirty: true}
   end
 
+  @doc """
+  The machine identity in source fingerprints: `HAL_C2_HOST_ID` when the operator set
+  one, else the one saved in `<data>/usage-host-id` the first time, so a container
+  recreated with a new hostname over the same HAL-C2 home keeps it.
+  """
+  def host_id do
+    case trim(System.get_env("HAL_C2_HOST_ID")) do
+      "" -> saved_host_id(Path.join(HalC2.Paths.data_dir(), "usage-host-id"))
+      id -> id
+    end
+  end
+
+  defp saved_host_id(path) do
+    with {:ok, text} <- File.read(path), id when id != "" <- String.trim(text) do
+      id
+    else
+      _ ->
+        {:ok, name} = :net.gethostname()
+        name = to_string(name)
+        tmp = "#{path}.#{System.unique_integer([:positive])}"
+
+        # Linked into place whole, so another first scan's identity is never replaced.
+        with :ok <- File.mkdir_p(Path.dirname(path)),
+             :ok <- File.write(tmp, name <> "\n") do
+          _ = :file.make_link(tmp, path)
+          File.rm(tmp)
+        end
+
+        case File.read(path) do
+          {:ok, text} when byte_size(text) > 0 -> String.trim(text)
+          _ -> name
+        end
+    end
+  end
+
   @doc false
   def cache_path, do: Path.join(HalC2.Paths.cache_dir(), "usage-scan-cache.bin")
 
@@ -481,10 +581,11 @@ defmodule HalC2.Usage do
          provider: provider,
          records: records,
          tail: tail,
+         malformed: malformed,
          position: position
        })
        when is_binary(path) and is_integer(size) and is_integer(mtime) and is_binary(provider) and
-              is_list(records) and is_list(tail) and
+              is_list(records) and is_list(tail) and is_integer(malformed) and
               (is_nil(position) or is_tuple(position)),
        do: Enum.all?(records ++ tail, &(is_tuple(&1) and tuple_size(&1) == 6))
 

@@ -12,10 +12,16 @@ defmodule HalC2.Usage.Transcripts do
   """
 
   @guard_length 64
+  @chunk 65_536
+  # A line past this many bytes is not held in memory (`read/3`).
+  @max_line_bytes 16 * 1024 * 1024
   @fork_copy_max_gap_ms 1000
   @grok_ticks_per_dollar 10_000_000_000
 
-  @doc "`.jsonl` files (or files named `name`) under `root` modified at or after `since_ms`."
+  @doc """
+  `.jsonl` files (and `.jsonl.zst`, as Codex compresses old rollouts), or files named
+  `name`, under `root` modified at or after `since_ms`.
+  """
   def list(root, since_ms, name \\ nil) do
     case File.ls(root) do
       {:ok, entries} ->
@@ -39,7 +45,7 @@ defmodule HalC2.Usage.Transcripts do
     end
   end
 
-  defp wanted?(entry, nil), do: String.ends_with?(entry, ".jsonl")
+  defp wanted?(entry, nil), do: String.ends_with?(entry, [".jsonl", ".jsonl.zst"])
   defp wanted?(entry, name), do: entry == name
 
   defp file(path, %{type: :symlink}, since_ms) do
@@ -60,33 +66,19 @@ defmodule HalC2.Usage.Transcripts do
   previous result's `position`; it is used only while the bytes before it are
   unchanged. Records of a trailing line without its newline land in `tail` and are
   read again next time, since the writer may still be appending to it.
+
+  The file streams in chunks, so a line longer than `:usage_max_line_bytes` (a
+  tool's output, usually) is passed over rather than held; one that may carry usage
+  counts as malformed. `malformed` counts the lines that looked like usage but could
+  not be read. A `.zst` file is decompressed as it streams and always read whole.
   """
   def read(path, provider, resume \\ nil) do
-    case :file.open(path, [:read, :binary, :raw, {:read_ahead, 65_536}]) do
+    case :file.open(path, [:read, :binary, :raw, {:read_ahead, @chunk}]) do
       {:ok, io} ->
         try do
-          {start, codex, resumed} =
-            case resume do
-              {offset, length, hash, codex}
-              when offset > 0 and (provider != "codex" or codex != nil) ->
-                if guard(io, offset) == {length, hash},
-                  do: {offset, codex, true},
-                  else: fresh()
-
-              _ ->
-                fresh()
-            end
-
-          {:ok, _} = :file.position(io, start)
-          {records, tail, offset, codex} = lines(io, provider, start, codex, [])
-          {length, hash} = guard(io, offset)
-
-          %{
-            records: records,
-            tail: tail,
-            position: {offset, length, hash, if(provider == "codex", do: codex)},
-            resumed: resumed
-          }
+          if String.ends_with?(path, ".zst"),
+            do: read_zstd(io, provider),
+            else: read_plain(io, provider, resume)
         after
           :file.close(io)
         end
@@ -96,6 +88,45 @@ defmodule HalC2.Usage.Transcripts do
     end
   rescue
     _ -> nil
+  end
+
+  defp read_plain(io, provider, resume) do
+    {start, codex, resumed} =
+      case resume do
+        {offset, length, hash, codex}
+        when offset > 0 and (provider != "codex" or codex != nil) ->
+          if guard(io, offset) == {length, hash},
+            do: {offset, codex, true},
+            else: fresh()
+
+        _ ->
+          fresh()
+      end
+
+    {:ok, _} = :file.position(io, start)
+    read = lines({:plain, io}, provider, start, codex)
+    {length, hash} = guard(io, read.offset)
+
+    %{
+      records: read.records,
+      tail: read.tail,
+      malformed: read.malformed,
+      position: {read.offset, length, hash, if(provider == "codex", do: read.codex)},
+      resumed: resumed
+    }
+  end
+
+  defp read_zstd(io, provider) do
+    {:ok, context} = :zstd.context(:decompress)
+    read = lines({:zstd, io, context}, provider, 0, codex_state())
+
+    %{
+      records: read.records,
+      tail: read.tail,
+      malformed: read.malformed,
+      position: nil,
+      resumed: false
+    }
   end
 
   defp fresh, do: {0, codex_state(), false}
@@ -115,49 +146,183 @@ defmodule HalC2.Usage.Transcripts do
     {length, hash}
   end
 
-  defp lines(io, provider, offset, codex, acc) do
-    case :file.read_line(io) do
-      {:ok, line} ->
-        if :binary.last(line) == ?\n do
-          {acc, codex} = parse(strip(line), provider, codex, acc)
-          lines(io, provider, offset + byte_size(line), codex, acc)
-        else
-          {tail, _} = parse(strip(line), provider, codex, [])
-          {Enum.reverse(acc), Enum.reverse(tail), offset, codex}
-        end
-
-      :eof ->
-        {Enum.reverse(acc), [], offset, codex}
+  defp chunk({:plain, io} = reader) do
+    case :file.read(io, @chunk) do
+      {:ok, data} -> {data, reader}
+      :eof -> :eof
     end
   end
 
-  defp strip(line) do
-    line = if :binary.last(line) == ?\n, do: binary_part(line, 0, byte_size(line) - 1), else: line
+  defp chunk({:zstd, io, context}) do
+    case :file.read(io, @chunk) do
+      {:ok, data} ->
+        {inflate(context, data, []), {:zstd, io, context}}
 
+      :eof ->
+        {:done, out} = :zstd.finish(context, <<>>)
+        {IO.iodata_to_binary(out), :done}
+    end
+  end
+
+  defp chunk(:done), do: :eof
+
+  defp inflate(context, data, acc) do
+    case :zstd.stream(context, data) do
+      {:continue, out} -> IO.iodata_to_binary([acc | out])
+      {:continue, rest, out} -> inflate(context, rest, [acc | out])
+    end
+  end
+
+  # `offset` is where the line being assembled starts; `pending` is its bytes so far,
+  # or `{:skip, bytes, usage?}` for one past the limit, which is passed over.
+  defp lines(reader, provider, offset, codex) do
+    read = %{
+      provider: provider,
+      codex: codex,
+      offset: offset,
+      pending: "",
+      acc: [],
+      malformed: 0,
+      limit: Application.get_env(:hal_c2, :usage_max_line_bytes, @max_line_bytes)
+    }
+
+    read = drain(reader, read)
+
+    {tail, malformed} =
+      case read.pending do
+        pending when is_binary(pending) and pending != "" ->
+          {tail, _, _} = parse(strip(pending), provider, read.codex, [])
+          {Enum.reverse(tail), read.malformed}
+
+        # One still being written is read again next time.
+        _ ->
+          {[], read.malformed}
+      end
+
+    %{read | malformed: malformed} |> Map.merge(%{records: Enum.reverse(read.acc), tail: tail})
+  end
+
+  # Passes over a line past the limit, `bytes` long without its newline; one that held
+  # usage could not be counted.
+  defp skip(read, bytes, usage?),
+    do: %{
+      read
+      | offset: read.offset + bytes + 1,
+        pending: "",
+        malformed: read.malformed + if(usage?, do: 1, else: 0)
+    }
+
+  defp drain(reader, read) do
+    case chunk(reader) do
+      {data, reader} -> drain(reader, feed(data, read))
+      :eof -> read
+    end
+  end
+
+  defp feed(data, read) do
+    case :binary.match(data, "\n") do
+      {at, 1} ->
+        <<part::binary-size(^at), ?\n, rest::binary>> = data
+
+        read =
+          case read.pending do
+            {:skip, bytes, usage?} ->
+              skip(read, bytes + at, usage? or carries_usage?(part, read.provider))
+
+            pending when byte_size(pending) + at > read.limit ->
+              usage? =
+                carries_usage?(pending, read.provider) or carries_usage?(part, read.provider)
+
+              skip(read, byte_size(pending) + at, usage?)
+
+            pending ->
+              line = pending <> part
+              {acc, codex, bad} = parse(strip(line), read.provider, read.codex, read.acc)
+
+              %{
+                read
+                | offset: read.offset + byte_size(line) + 1,
+                  pending: "",
+                  acc: acc,
+                  codex: codex,
+                  malformed: read.malformed + bad
+              }
+          end
+
+        feed(rest, read)
+
+      :nomatch ->
+        case read.pending do
+          {:skip, bytes, usage?} ->
+            %{
+              read
+              | pending:
+                  {:skip, bytes + byte_size(data), usage? or carries_usage?(data, read.provider)}
+            }
+
+          pending when byte_size(pending) + byte_size(data) > read.limit ->
+            usage? = carries_usage?(pending, read.provider) or carries_usage?(data, read.provider)
+            %{read | pending: {:skip, byte_size(pending) + byte_size(data), usage?}}
+
+          pending ->
+            %{read | pending: pending <> data}
+        end
+    end
+  end
+
+  defp carries_usage?(bytes, provider), do: String.contains?(bytes, marker(provider))
+
+  defp marker("claude"), do: [~s("usage")]
+  defp marker("grok"), do: [~s("turn_completed")]
+  defp marker("codex"), do: [~s("token_count")]
+
+  defp strip(line) do
     if line != "" and :binary.last(line) == ?\r,
       do: binary_part(line, 0, byte_size(line) - 1),
       else: line
   end
 
-  # Most lines are tool output; a substring check skips them before decoding.
+  # Most lines are tool output; a substring check skips them before decoding. A line
+  # that looked like usage but is not JSON is malformed: `{acc, codex, malformed}`.
   defp parse(line, "claude", codex, acc) do
-    if String.contains?(line, ~s("usage")),
-      do: {prepend(claude(decode(line)), acc), codex},
-      else: {acc, codex}
+    if String.contains?(line, ~s("usage")) do
+      case decode(line) do
+        nil -> {acc, codex, 1}
+        value -> {prepend(claude(value), acc), codex, 0}
+      end
+    else
+      {acc, codex, 0}
+    end
   end
 
   defp parse(line, "grok", codex, acc) do
-    if String.contains?(line, ~s("turn_completed")),
-      do: {Enum.reverse(grok(decode(line)), acc), codex},
-      else: {acc, codex}
+    if String.contains?(line, ~s("turn_completed")) do
+      case decode(line) do
+        nil -> {acc, codex, 1}
+        value -> {Enum.reverse(grok(value), acc), codex, 0}
+      end
+    else
+      {acc, codex, 0}
+    end
   end
 
   defp parse(line, "codex", codex, acc) do
-    if String.contains?(line, [~s("token_count"), ~s("turn_context"), ~s("session_meta")]) do
-      {record, codex} = codex(decode(line), codex)
-      {prepend(record, acc), codex}
+    if String.contains?(line, [
+         ~s("token_count"),
+         ~s("token_usage_record"),
+         ~s("turn_context"),
+         ~s("session_meta")
+       ]) do
+      case decode(line) do
+        nil ->
+          {acc, codex, if(String.contains?(line, ~s("token_count")), do: 1, else: 0)}
+
+        value ->
+          {records, codex} = codex(value, codex)
+          {Enum.reverse(records, acc), codex, 0}
+      end
     else
-      {acc, codex}
+      {acc, codex, 0}
     end
   end
 
@@ -197,13 +362,32 @@ defmodule HalC2.Usage.Transcripts do
 
   @doc "A fresh Codex reducer state (`codex/2`)."
   def codex_state,
-    do: %{model: "", session: "", signature: nil, meta: false, forked: false, anchor: 0}
+    do: %{
+      model: "",
+      session: "",
+      signature: nil,
+      meta: false,
+      forked: false,
+      anchor: 0,
+      total: nil,
+      pending: [],
+      start: nil
+    }
 
   @doc """
-  Feeds one Codex rollout line into `state`, returning `{record | nil, state}`.
-  `token_count` events carry no model, so it comes from the last `turn_context`;
-  unchanged consecutive events are re-emissions, and a forked rollout's leading
-  burst of copied parent history is dropped (the parent's own file counts it).
+  Feeds one Codex rollout line into `state`, returning `{records, state}`.
+  `token_count` events carry no model, so it comes from the last `turn_context`.
+
+  A `token_count` carrying the running total (`total_token_usage`) is counted by how
+  far that total moved since the last one, so a request is counted once however Codex
+  repeats it: an unchanged or earlier total adds nothing, and the requests of an
+  interrupted turn, written only as `token_usage_record`s, are counted when the next
+  total takes them in. A total that equals its own request starts a new sequence (a
+  session resumed by a new Codex process), unless it is the same event as the last
+  such start or the total already counted. With no running total yet, the first one's request is all that is new,
+  so totals a fork inherited are not counted. Without totals, unchanged consecutive
+  events are re-emissions. A forked rollout's leading burst of copied parent history
+  only sets the baseline (the parent's own file counts it).
   """
   def codex(%{"type" => "session_meta", "payload" => %{} = payload} = line, %{meta: false} = s) do
     s = %{s | meta: true}
@@ -212,14 +396,32 @@ defmodule HalC2.Usage.Transcripts do
     ts = timestamp(line["timestamp"])
 
     if ts && forked?(payload),
-      do: {nil, %{s | forked: true, anchor: ts}},
-      else: {nil, s}
+      do: {[], %{s | forked: true, anchor: ts}},
+      else: {[], s}
   end
 
   def codex(%{"type" => "turn_context", "payload" => %{} = payload}, state) do
     if model = string(payload["model"]),
-      do: {nil, %{state | model: :binary.copy(model)}},
-      else: {nil, state}
+      do: {[], %{state | model: :binary.copy(model)}},
+      else: {[], state}
+  end
+
+  # A request's own record; ones that carry a response id are not read (the totals
+  # cover them).
+  def codex(
+        %{"type" => "token_usage_record", "payload" => %{"usage" => %{} = usage} = payload} =
+          line,
+        state
+      )
+      when not is_map_key(payload, "response_id") do
+    with ts when is_integer(ts) <- timestamp(line["timestamp"]),
+         true <- state.model != "",
+         {false, state} <- fork_copy(state, ts) do
+      {[], %{state | pending: state.pending ++ [{ts, state.model, counts(usage)}]}}
+    else
+      {true, state} -> {[], state}
+      _ -> {[], state}
+    end
   end
 
   def codex(
@@ -227,38 +429,113 @@ defmodule HalC2.Usage.Transcripts do
         state
       )
       when type != "session_meta" do
-    with %{} = last <- info["last_token_usage"],
+    with %{} = signature <- info["last_token_usage"],
          ts when is_integer(ts) <- timestamp(line["timestamp"]),
-         true <- state.model != "",
-         false <- last == state.signature do
-      state = %{state | signature: last}
-
-      cond do
-        state.forked and ts - state.anchor < @fork_copy_max_gap_ms ->
-          {nil, %{state | anchor: ts}}
-
-        true ->
-          {codex_record(last, ts, state), %{state | forked: false}}
-      end
+         true <- state.model != "" do
+      last = counts(signature)
+      running = if is_map(info["total_token_usage"]), do: counts(info["total_token_usage"])
+      {copy?, state} = fork_copy(state, ts)
+      {records, state} = count(state, ts, last, running, signature, copy?)
+      {records, %{state | pending: []}}
     else
-      _ -> {nil, state}
+      _ -> {[], state}
     end
   end
 
-  def codex(_line, state), do: {nil, state}
+  def codex(_line, state), do: {[], state}
 
-  defp codex_record(last, ts, state) do
-    input = int(last["input_tokens"])
-    cached = int(last["cached_input_tokens"])
-    creation = int(last["cache_write_input_tokens"])
-    output = int(last["output_tokens"])
+  defp count(state, _ts, last, running, signature, true),
+    do:
+      {[],
+       %{state | total: running || (state.total && plus(state.total, last)), signature: signature}}
 
-    # Codex counts the cached portion inside input_tokens.
-    totals =
-      {max(0, input - cached - creation), cached, creation, output,
-       min(output, int(last["reasoning_output_tokens"]))}
+  # Codex reports the context's size with an empty request (also after compacting).
+  defp count(state, _ts, {0, _, _, 0, _}, running, _signature, false),
+    do: {[], %{state | total: running || state.total, signature: nil}}
 
-    if total(totals) > 0, do: {ts, state.model, state.session, totals, nil, nil}
+  defp count(state, ts, last, nil, signature, false) do
+    if signature == state.signature,
+      do: {[], state},
+      else:
+        {records([{ts, state.model, last}], state),
+         %{state | signature: signature, total: state.total && plus(state.total, last)}}
+  end
+
+  defp count(state, ts, last, last, signature, false) do
+    if state.start == {ts, last} or state.total == last,
+      do: {[], state},
+      else:
+        {records([{ts, state.model, last}], state),
+         %{state | total: last, start: {ts, last}, signature: signature}}
+  end
+
+  defp count(state, ts, last, running, signature, false) do
+    previous = state.total || baseline(running, last, state.pending)
+
+    if running == previous or lower?(running, previous) do
+      {[], state}
+    else
+      delta = minus(running, previous)
+
+      requests =
+        if state.pending != [] and
+             Enum.reduce(state.pending, zero(), &plus(elem(&1, 2), &2)) == delta,
+           do: state.pending,
+           else: [{ts, state.model, delta}]
+
+      {records(requests, state), %{state | total: running, signature: signature}}
+    end
+  end
+
+  # The total before the first one seen: the requests recorded since, the last of
+  # which is this event's own, are what it added.
+  defp baseline(running, last, pending) do
+    before =
+      case List.last(pending) do
+        {_, _, ^last} -> Enum.drop(pending, -1)
+        _ -> pending
+      end
+
+    base = minus(running, last)
+    candidate = Enum.reduce(before, base, &minus(&2, elem(&1, 2)))
+    added = Enum.reduce(before, zero(), &plus(elem(&1, 2), &2))
+    if plus(candidate, added) == base, do: candidate, else: base
+  end
+
+  defp fork_copy(%{forked: true, anchor: anchor} = state, ts)
+       when ts - anchor < @fork_copy_max_gap_ms,
+       do: {true, %{state | anchor: ts}}
+
+  defp fork_copy(state, _ts), do: {false, %{state | forked: false}}
+
+  # Raw counts, `{input, cached, cache_write, output, reasoning}`; input includes the
+  # cached and written portions.
+  defp counts(usage),
+    do:
+      {int(usage["input_tokens"]), int(usage["cached_input_tokens"]),
+       int(usage["cache_write_input_tokens"]), int(usage["output_tokens"]),
+       int(usage["reasoning_output_tokens"])}
+
+  defp zero, do: {0, 0, 0, 0, 0}
+
+  defp plus(a, b), do: zip(a, b, &+/2)
+  defp minus(a, b), do: zip(a, b, &max(0, &1 - &2))
+
+  defp lower?(a, b),
+    do: Enum.any?(Enum.zip(Tuple.to_list(a), Tuple.to_list(b)), fn {x, y} -> x < y end)
+
+  defp zip(a, b, fun),
+    do:
+      Enum.zip_with(Tuple.to_list(a), Tuple.to_list(b), fun)
+      |> List.to_tuple()
+
+  defp records(requests, state) do
+    for {ts, model, {input, cached, creation, output, reasoning}} <- requests,
+        # Codex counts the cached portion inside input_tokens.
+        totals =
+          {max(0, input - cached - creation), cached, creation, output, min(output, reasoning)},
+        total(totals) > 0,
+        do: {ts, model, state.session, totals, nil, nil}
   end
 
   defp forked?(payload) do

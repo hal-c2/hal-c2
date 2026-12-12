@@ -82,7 +82,7 @@ Feature: Usage
     Then that turn is missing from the totals
 
   # Upstream #21863: Codex per-request and cumulative token counters are reconciled in usage totals.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex tokens are counted once when it reports both per-request and running totals
     Given a Codex turn reported 3 requests of 1000 tokens each and a running total of 3000 tokens
     When the user opens usage
@@ -90,7 +90,7 @@ Feature: Usage
 
   # Upstream #29415: a Codex request finished in a turn that was then interrupted is written only as
   # its own record, and the next turn's running total was dropped as inconsistent with it.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex requests of an interrupted turn are counted
     Given a Codex turn was interrupted after a request of 390 tokens finished
     And the next turn used 120 tokens, its running total counting both
@@ -100,7 +100,7 @@ Feature: Usage
 
   # Upstream #23729: a forked or subagent Codex transcript starts with totals it inherited, and
   # its first request was dropped as a skipped record.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: The first request of a forked Codex transcript is counted
     Given a Codex subagent's transcript starts with its parent's running total of 5000 tokens
     And its first request used 800 tokens
@@ -127,7 +127,7 @@ Feature: Usage
     Then that model is marked unpriced rather than priced at one generation's rate
 
   # Upstream #28004: a reseller listing a bare model name at a markup left the name unpriced.
-  @backlog @mc
+  @mc
   Scenario: A bare model name is priced at its maker's rate when a reseller marks it up
     Given the price table lists "gemini-4-argon" from Google and at 2.7 times that from a reseller
     And a turn recorded the model "gemini-4-argon"
@@ -136,7 +136,7 @@ Feature: Usage
 
   # Upstream #28004: if the model makers' own entries disagree with each other, the bare name
   # stays unpriced.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A bare model name stays unpriced when its makers disagree
     Given the price table lists "orbit-1" from two model makers at different prices
     And a turn recorded the model "orbit-1"
@@ -226,7 +226,7 @@ Feature: Usage
     Then that history is counted once
 
   # Upstream #25220: a recreated container gets a new hostname, so kept history looked like another machine's.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: History kept across a recreated container still counts once
     Given the MC runs in a container whose HAL-C2 home is kept on a volume
     When the container is recreated with a new hostname
@@ -240,21 +240,21 @@ Feature: Usage
     When the user opens Usage again
     Then only the new lines of that transcript are read
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Codex repeating an unchanged token count is counted once
     Given a Codex session re-sends the same token count at a stream boundary
     When the user opens Usage
     Then the repeated count adds nothing to the totals
 
   # Upstream #22392: Codex re-sending the first count of its sequence billed that request twice.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: Codex re-sending its first token count of a run is counted once
     Given a Codex session reported a request of 120 tokens and then a running total of 240 tokens
     When it re-sends its first count and then reports a running total of 360 tokens
     Then the session counts 360 tokens
     And no record is skipped
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A transcript record too large to hold in memory still counts its usage
     Given a Codex transcript holds a tool output of several hundred megabytes that records 10,000 tokens
     And a Claude transcript records 2,000 tokens
@@ -301,21 +301,21 @@ Feature: Usage
       | has one entry whose records are damaged        |
 
   # Legacy: apps/server/src/usage/UsageService.ts (in-flight scans keyed by request and prices)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Identical requests that overlap share one scan
     Given the user opened Usage in two clients at the same moment
     When both ask for the same window and time zone
     Then the transcripts are scanned once and both get the same totals
 
   # Legacy: apps/server/src/usage/UsageService.ts ("does not share an in-flight scan after custom prices change")
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A scan under way does not answer a request made after a price changed
     Given a usage scan is under way
     When the user saves a custom price and asks for usage
     Then the new request gets totals priced with the new price
 
   # Legacy: apps/server/src/usage/UsageService.ts ("does not orphan an in-flight scan when its first caller is interrupted")
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A scan other callers wait for survives its first caller leaving
     Given two clients wait on the same usage scan
     When the client that started it disconnects
@@ -330,7 +330,7 @@ Feature: Usage
     And an ordinary open of Usage never fetches inside the daily refresh
 
   # Legacy: apps/server/src/usage/UsageService.ts (pricing fetched while transcripts stream, 10 s timeout)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A price table that is slow to fetch does not hold up the scan
     Given the price table has to be fetched and the source is slow
     When the user opens Usage
@@ -356,7 +356,7 @@ Feature: Usage
     And the two identical events inside a single rollout are both counted
 
   # Upstream #25453: compressed Codex rollouts were skipped, so those sessions were missing from the totals.
-  @backlog @mc
+  @mc
   Scenario: A compressed Codex rollout is counted
     Given a Codex rollout saved compressed as ".jsonl.zst"
     When the user opens Usage
@@ -437,7 +437,7 @@ Feature: Usage
     Then the user is told "Transcripts could not be scanned."
 
   # Upstream #15661: unreadable files used to drop their usage while the source said ok.
-  @backlog @mc
+  @mc
   Scenario: A scan that could not read every transcript says its usage is incomplete
     Given one Claude transcript cannot be read and the others can
     When the user opens Usage
@@ -447,7 +447,7 @@ Feature: Usage
 
   # Upstream #21862: records a reader skipped inside a readable transcript went unreported, and
   # the next incremental scan forgot them.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Records a scan skipped keep the usage marked incomplete
     Given a Claude transcript can be read but some of its records could not be understood
     When the user opens Usage
@@ -455,7 +455,7 @@ Feature: Usage
     And it stays marked incomplete after a later scan that reads only what was added since
 
   # Clients leave a missing source out of the totals; saved records keep counting.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A provider with no history folder on an environment is noted and its saved usage still counts
     Given an environment where Grok has never written a history folder
     And the MC counted Grok usage there before
