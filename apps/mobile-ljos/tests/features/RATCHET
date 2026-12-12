@@ -364,6 +364,7 @@ mobile/pairing-and-environments.feature: The user removes one of two environment
 mobile/pairing-and-environments.feature: The user tries a camera that stopped again without leaving the scanner
 mobile/pairing-and-environments.feature: Turning down a pairing link opened from outside the app keeps the current environment
 mobile/review-and-diffs.feature: A diff cut short by the server is shown as partial and keeps whole-file counts
+mobile/review-and-diffs.feature: A diff seen before is shown while offline
 mobile/review-and-diffs.feature: A diff that could not be loaded names the file and can be retried
 mobile/review-and-diffs.feature: A file that is no longer in the diff is no longer selected
 mobile/review-and-diffs.feature: A large file's diff is held back until the user asks for it
@@ -372,6 +373,7 @@ mobile/review-and-diffs.feature: A range cannot be carried into another file
 mobile/review-and-diffs.feature: A renamed file's header shows where it came from
 mobile/review-and-diffs.feature: A review comment names what it is about [line 10, Line 10]
 mobile/review-and-diffs.feature: A review comment names what it is about [lines 10 to 14, Lines 10-14]
+mobile/review-and-diffs.feature: A review that cannot be loaded says why above whatever is cached
 mobile/review-and-diffs.feature: A thread with nothing to review says so
 mobile/review-and-diffs.feature: An empty diff says so
 mobile/review-and-diffs.feature: Android offers to refresh the current diff from the menu
@@ -388,8 +390,10 @@ mobile/review-and-diffs.feature: The user chooses which changes to review [worki
 mobile/review-and-diffs.feature: The user collapses and expands a file's diff
 mobile/review-and-diffs.feature: The user comments on a range of lines
 mobile/review-and-diffs.feature: The user discards a review comment
+mobile/review-and-diffs.feature: The user marks a file as viewed and unmarks it
 mobile/review-and-diffs.feature: Touching and holding a line then tapping another comments on the range
 mobile/review-and-diffs.feature: Turns are offered newest first and the newest is the latest turn
+mobile/review-and-diffs.feature: Viewed files are remembered per diff source
 mobile/spaces.feature: A page that opened in the wide layout is not awaited on the phone
 mobile/spaces.feature: A phone unfolded and folded again is back on the page it showed
 mobile/spaces.feature: Browsing Spaces while a page is written opens the written page

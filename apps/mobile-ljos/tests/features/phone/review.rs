@@ -100,7 +100,7 @@ fn fake(world: &mut World) -> &mut FakeMobileReview {
 
 /// Whether the scenario reviews on this file's fake, so a step the shared
 /// steps define too is the phone review's, not theirs.
-fn reviewing(world: &mut World) -> bool {
+pub(super) fn reviewing(world: &mut World) -> bool {
     fake(world).installed
 }
 
@@ -608,6 +608,49 @@ fn touch_header(world: &mut World, path: &str) -> Outcome {
     world.sync()
 }
 
+fn viewed_paths(world: &World) -> Vec<String> {
+    tab(world, |t| t.viewed_paths()).unwrap_or_default()
+}
+
+/// The Viewed button in `path`'s file header, tapped as the user does.
+fn touch_viewed(world: &mut World, path: &str) -> Outcome {
+    let header_name = format!("diffFile-{path}");
+    if world.find(&header_name).is_none()
+        && let (Some(file), Some(rows)) = (
+            diff(world, |d| d.file_of(path)).flatten(),
+            world.find("diffRows"),
+        )
+        && let Some(row) = diff(world, |d| d.row_of_file(file)).flatten()
+    {
+        let engine = world.engine().clone();
+        engine
+            .invoke_by_name(
+                rows,
+                "positionViewAtIndex",
+                &[Js::Int(row as i32), Js::Int(1)],
+            )
+            .map_err(|e| Failure(format!("positionViewAtIndex: {e:?}")))?;
+        world.sync()?;
+    }
+    let header = world.item(&header_name)?;
+    let button = world
+        .find_under(header, |engine, item| {
+            engine
+                .to_js_string(&engine.read_by_name(item, "objectName"))
+                .to_string()
+                == "diffViewed"
+                && matches!(engine.read_by_name(item, "visible"), Js::Bool(true))
+        })
+        .ok_or_else(|| {
+            Failure(format!(
+                "{path} has no visible Viewed control; {}",
+                describe(world)
+            ))
+        })?;
+    world.touch_item(button)?;
+    world.sync()
+}
+
 pub fn register(steps: &mut Steps) {
     // The Background: three finished turns (the latest changed both files,
     // the second only the cart, the first only the price), a working tree
@@ -728,6 +771,18 @@ pub fn register(steps: &mut Steps) {
         review_screen(world)?;
         pick(world, "Working tree")
     });
+    steps.step(
+        "the user switches to the working tree and back",
+        |world, _, _| {
+            pick(world, "Working tree")?;
+            expect!(
+                !viewed_paths(world).contains(&CART.to_owned()),
+                "the cart is viewed in the working tree too; {:?}",
+                viewed_paths(world)
+            );
+            pick(world, "Latest turn")
+        },
+    );
 
     // The changed files as a list beside the diff.
     steps.step("the user hides the changed files list", |world, _, _| {
@@ -816,6 +871,60 @@ pub fn register(steps: &mut Steps) {
             describe,
         )
     });
+
+    // Viewed marks on files, remembered per diff source.
+    steps.step(&format!("the user marks {Q} as viewed"), |world, c, _| {
+        touch_viewed(world, &c[0])
+    });
+    steps.step(
+        &format!("the user marks {Q} as not viewed"),
+        |world, c, _| touch_viewed(world, &c[0]),
+    );
+    steps.step(
+        &format!("{Q} is collapsed and shown as viewed"),
+        |world, c, _| {
+            let path = c[0].clone();
+            world.wait_until(
+                move |w| {
+                    viewed_paths(w).contains(&path)
+                        && !expanded(w, &path)
+                        && line_rows(w, &path) == 0
+                },
+                describe,
+            )
+        },
+    );
+    steps.step(&format!("{Q} is expanded again"), |world, c, _| {
+        let path = c[0].clone();
+        world.wait_until(
+            move |w| {
+                !viewed_paths(w).contains(&path) && expanded(w, &path) && line_rows(w, &path) > 0
+            },
+            describe,
+        )
+    });
+    steps.step(
+        &format!("the user marked {Q} as viewed in the latest turn"),
+        |world, c, _| {
+            review_screen(world)?;
+            let path = c[0].clone();
+            touch_viewed(world, &path)?;
+            world.wait_until(
+                move |w| viewed_paths(w).contains(&path) && !expanded(w, &path),
+                describe,
+            )
+        },
+    );
+    steps.step(
+        &format!("{Q} is still viewed in the latest turn"),
+        |world, c, _| {
+            let path = c[0].clone();
+            world.wait_until(
+                move |w| viewed_paths(w).contains(&path) && !expanded(w, &path),
+                describe,
+            )
+        },
+    );
 
     // Nothing to show.
     steps.step("the latest turn changed nothing", |world, _, _| {
@@ -1492,7 +1601,10 @@ pub fn register(steps: &mut Steps) {
         world.item("diffRows").map(|_| ())
     });
     steps.step("the user is told it may be out of date", |world, _, _| {
-        world.wait_until(|w| w.find("diffStale").is_some(), describe)?;
+        world.wait_until(
+            |w| w.find("diffStale").is_some_and(|s| w.flag(s, "visible")),
+            describe,
+        )?;
         let stale = world.item("diffStale")?;
         let text = world.text_of(stale, "text");
         expect!(text.contains("may be out of date"), "{text}");

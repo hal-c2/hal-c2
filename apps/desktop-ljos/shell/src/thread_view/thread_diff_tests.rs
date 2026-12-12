@@ -434,6 +434,104 @@ fn reverting_asks_first_and_says_how_it_went() {
     assert_eq!(tab.revert_turn(), 0);
 }
 
+#[test]
+fn viewed_files_collapse_expand_and_are_remembered_per_source() {
+    let mut tab = shown(vec![ready("cp-1", 1)]);
+    tab.set_checkout("/repo");
+    let (_, _, then) = asked(&mut tab).pop().expect("a diff call");
+    tab.answer(then, Ok(json!({"diff": patch_of(&["a.rs", "b.rs"])})));
+    assert_eq!(tab.status(), "ready");
+    let a = tab.diff().file_of("a.rs").expect("a.rs");
+    let b = tab.diff().file_of("b.rs").expect("b.rs");
+    assert!(tab.diff().expanded(a) && tab.diff().expanded(b));
+
+    // Marking viewed collapses the file and emits Signal::Viewed.
+    let before = tab.facts();
+    tab.set_viewed("a.rs", true);
+    assert_eq!(tab.viewed_paths(), ["a.rs"]);
+    assert!(!tab.diff().expanded(a));
+    assert!(tab.diff().expanded(b));
+    assert_eq!(tab.facts().signals(&before), [Signal::Viewed]);
+
+    // An unknown path does nothing.
+    let before = tab.facts();
+    tab.set_viewed("missing.rs", true);
+    assert_eq!(tab.viewed_paths(), ["a.rs"]);
+    assert!(tab.facts().signals(&before).is_empty());
+
+    // Switching to another diff source has its own viewed set.
+    tab.select(WORKING_TREE);
+    assert!(tab.viewed_paths().is_empty());
+    let (_, _, then) = asked(&mut tab).pop().expect("a diff call");
+    tab.answer(
+        then,
+        Ok(json!({
+            "sources": [{
+                "kind": "working-tree",
+                "diff": patch_of(&["a.rs", "b.rs"]),
+                "diffHash": "wt-1",
+                "truncated": false
+            }]
+        })),
+    );
+    let a_wt = tab.diff().file_of("a.rs").expect("a.rs");
+    assert!(tab.diff().expanded(a_wt));
+
+    // Switching back to the latest turn remembers the viewed file and
+    // collapses it on load.
+    tab.select(-1);
+    assert_eq!(tab.viewed_paths(), ["a.rs"]);
+    let (_, _, then) = asked(&mut tab).pop().expect("a diff call");
+    tab.answer(then, Ok(json!({"diff": patch_of(&["a.rs", "b.rs"])})));
+    let a = tab.diff().file_of("a.rs").expect("a.rs");
+    let b = tab.diff().file_of("b.rs").expect("b.rs");
+    assert!(!tab.diff().expanded(a));
+    assert!(tab.diff().expanded(b));
+
+    // Unmarking expands it again.
+    let before = tab.facts();
+    tab.set_viewed("a.rs", false);
+    assert!(tab.viewed_paths().is_empty());
+    assert!(tab.diff().expanded(a));
+    assert_eq!(tab.facts().signals(&before), [Signal::Viewed]);
+}
+
+#[test]
+fn failed_reload_keeps_shown_diff_with_reason_and_different_selection_errors() {
+    let mut tab = shown(vec![ready("cp-1", 1), ready("cp-2", 2)]);
+    tab.set_checkout("/repo");
+    let (_, _, then) = asked(&mut tab).pop().expect("a diff call");
+    tab.answer(then, Ok(json!({"diff": patch_of(&["a.rs", "b.rs"])})));
+    assert_eq!(tab.status(), "ready");
+    assert_eq!(tab.message(), "");
+    assert_eq!(tab.diff().paths(), ["a.rs", "b.rs"]);
+
+    // A failed reload of the same selection keeps the earlier diff on screen
+    // with the failure reason in message.
+    tab.reload();
+    let (_, _, then) = asked(&mut tab).pop().expect("a diff call");
+    tab.answer(then, Err("git diff failed".into()));
+    assert_eq!(tab.status(), "ready");
+    assert_eq!(tab.message(), "git diff failed");
+    assert_eq!(tab.diff().paths(), ["a.rs", "b.rs"]);
+
+    // A later successful reload clears the stale reason.
+    tab.reload();
+    let (_, _, then) = asked(&mut tab).pop().expect("a diff call");
+    tab.answer(then, Ok(json!({"diff": patch_of(&["a.rs", "b.rs"])})));
+    assert_eq!(tab.status(), "ready");
+    assert_eq!(tab.message(), "");
+
+    // Switching to a different selection whose load fails clears the earlier
+    // diff and moves to error.
+    tab.select(WORKING_TREE);
+    let (_, _, then) = asked(&mut tab).pop().expect("a diff call");
+    tab.answer(then, Err("checkout gone".into()));
+    assert_eq!(tab.status(), "error");
+    assert_eq!(tab.message(), "checkout gone");
+    assert!(tab.diff().paths().is_empty());
+}
+
 // --- tst_WorkspaceThreadDiffProp -------------------------------------------------------
 
 const THREADS: [&str; 2] = ["t1", "t2"];
@@ -493,6 +591,8 @@ struct Req {
     file: String,
     /// Which of the client's requests it was: only the newest is shown.
     number: u64,
+    /// The load key captured when the request was issued.
+    key: String,
     /// Which listing of a review cut short a file's request is for.
     listing: u64,
 }
@@ -636,6 +736,8 @@ struct Model {
     compared_head: String,
     truncated: bool,
     loaded: Option<String>,
+    shown_key: String,
+    viewed: BTreeMap<String, BTreeSet<String>>,
     request: u64,
     pending: Vec<Req>,
 }
@@ -671,6 +773,8 @@ impl Default for Model {
             compared_head: String::new(),
             truncated: false,
             loaded: None,
+            shown_key: String::new(),
+            viewed: BTreeMap::new(),
             request: 0,
             pending: Vec::new(),
         }
@@ -694,6 +798,7 @@ struct MFacts {
     compared_base: String,
     compared_head: String,
     truncated: bool,
+    viewed: Vec<String>,
 }
 
 impl MFacts {
@@ -723,6 +828,9 @@ impl MFacts {
             || self.truncated != before.truncated
         {
             out.push(Signal::Review);
+        }
+        if self.viewed != before.viewed {
+            out.push(Signal::Viewed);
         }
         out
     }
@@ -816,6 +924,23 @@ impl Model {
         values
     }
 
+    fn viewed_key(&self) -> String {
+        let selection = self.effective();
+        let base = if selection == BRANCH {
+            self.base.as_str()
+        } else {
+            ""
+        };
+        format!("{ENV}:{} {selection} {base}", self.thread)
+    }
+
+    fn viewed_paths(&self) -> Vec<String> {
+        self.viewed
+            .get(&self.viewed_key())
+            .map(|paths| paths.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
     fn facts(&self) -> MFacts {
         MFacts {
             choices: self.choices(),
@@ -832,6 +957,7 @@ impl Model {
             compared_base: self.compared_base.clone(),
             compared_head: self.compared_head.clone(),
             truncated: self.truncated,
+            viewed: self.viewed_paths(),
         }
     }
 
@@ -901,6 +1027,7 @@ impl Model {
             self.loaded = None;
             self.drop_review();
             self.clear_diff();
+            self.shown_key.clear();
             return self.set_status("empty", "No completed turns yet.");
         }
         let mut next = self.wanted();
@@ -908,9 +1035,10 @@ impl Model {
         if self.loaded.as_ref() == Some(&key) {
             return;
         }
-        self.loaded = Some(key);
+        self.loaded = Some(key.clone());
         self.request += 1;
         next.number = self.request;
+        next.key = key;
         self.pending.push(next);
         if self.reviewing() && self.quiet {
             return;
@@ -990,8 +1118,12 @@ impl Model {
         }
         if let Some(error) = answer.error {
             self.loaded = None;
+            if !self.files.is_empty() && req.key == self.shown_key {
+                return self.set_status("ready", &error);
+            }
             self.drop_review();
             self.clear_diff();
+            self.shown_key.clear();
             return self.set_status("error", &error);
         }
         let review = req.method == "review.getDiffPreview";
@@ -1005,8 +1137,13 @@ impl Model {
             } else {
                 "working-tree"
             };
+            let base = if req.selection == BRANCH {
+                req.base.as_str()
+            } else {
+                ""
+            };
             let key = format!(
-                "{kind} {}{}",
+                "{kind} {base} {}{}",
                 answer.files.join(","),
                 if answer.truncated { " cut" } else { "" }
             );
@@ -1030,14 +1167,18 @@ impl Model {
             self.present(answer.files);
         }
         if !empty {
+            self.shown_key.clone_from(&req.key);
             self.set_status("ready", "");
-        } else if !review {
-            self.set_status("empty", "No net changes in this selection.");
-        } else if req.selection == BRANCH {
-            let why = format!("No changes against {}.", self.compared_base);
-            self.set_status("empty", &why);
         } else {
-            self.set_status("empty", "No uncommitted changes.");
+            self.shown_key.clear();
+            if !review {
+                self.set_status("empty", "No net changes in this selection.");
+            } else if req.selection == BRANCH {
+                let why = format!("No changes against {}.", self.compared_base);
+                self.set_status("empty", &why);
+            } else {
+                self.set_status("empty", "No uncommitted changes.");
+            }
         }
     }
 
@@ -1277,6 +1418,8 @@ enum Action {
     AnswerOne(usize, bool),
     /// A file of a review cut short is opened, or retried after it failed.
     OpenFile(usize),
+    /// A file is marked viewed or unmarked.
+    SetViewed(usize, bool),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -1299,6 +1442,7 @@ fn action() -> impl Strategy<Value = Action> {
         4 => (any::<usize>(), prop::bool::weighted(5.0 / 6.0))
             .prop_map(|(at, ok)| Action::AnswerOne(at, ok)),
         2 => any::<usize>().prop_map(Action::OpenFile),
+        2 => (any::<usize>(), any::<bool>()).prop_map(|(at, v)| Action::SetViewed(at, v)),
     ]
 }
 
@@ -1417,6 +1561,7 @@ fn act(model: &mut Model, sut: &mut Sut, action: &Action) -> bool {
                     model.request += 1;
                     model.loaded = None;
                     model.clear_diff();
+                    model.shown_key.clear();
                     model.focus.clear();
                     model.compared_base.clear();
                     model.compared_head.clear();
@@ -1556,6 +1701,29 @@ fn act(model: &mut Model, sut: &mut Sut, action: &Action) -> bool {
             model.pending.push(req);
             sut.open_file(&path, opened);
         }
+        Action::SetViewed(at, viewed) => {
+            if model.status != "ready" || model.lazy {
+                return false;
+            }
+            let shown = model.shown();
+            let path = if shown.is_empty() || at % (shown.len() + 1) == shown.len() {
+                "gone.txt".to_owned()
+            } else {
+                shown[at % shown.len()].clone()
+            };
+            if shown.contains(&path) {
+                let key = model.viewed_key();
+                if viewed {
+                    model.viewed.entry(key).or_default().insert(path.clone());
+                } else if let Some(paths) = model.viewed.get_mut(&key) {
+                    paths.remove(&path);
+                    if paths.is_empty() {
+                        model.viewed.remove(&key);
+                    }
+                }
+            }
+            sut.tab.set_viewed(&path, viewed);
+        }
     }
     sut.hold();
     true
@@ -1594,6 +1762,7 @@ fn check(
     prop_assert_eq!(tab.truncated(), model.truncated);
     prop_assert_eq!(tab.base_ref(), model.base.as_str());
     prop_assert_eq!(tab.ignore_whitespace(), model.whitespace);
+    prop_assert_eq!(tab.viewed_paths(), model.viewed_paths());
     let paths = tab.diff().paths();
     if model.status == "ready" {
         prop_assert_eq!(tab.file_total(), model.file_total);
@@ -1601,6 +1770,14 @@ fn check(
     }
     if matches!(model.status, "empty" | "error") {
         prop_assert!(paths.is_empty());
+    }
+    if model.status == "ready" && !model.lazy && model.focus.is_empty() {
+        let diff = tab.diff();
+        for path in model.viewed_paths() {
+            if let Some(file) = diff.file_of(&path) {
+                prop_assert!(!diff.expanded(file));
+            }
+        }
     }
     if model.status == "ready" && model.lazy {
         let diff = tab.diff();
