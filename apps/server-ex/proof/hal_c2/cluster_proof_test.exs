@@ -157,8 +157,9 @@ defmodule HalC2.ClusterProofTest do
 
   # One search per start refutes all five: a removal no admission came after is never
   # undone, nor an admission after every removal (an admission comes after a removal
-  # when it carries it; one stamped later that does not is concurrent, and loses); a change outranks everything its MC
-  # had heard of; a non-member is never kept connected, nor sent the table.
+  # when it carries it; one stamped later that does not is concurrent, and loses); a
+  # change outranks everything its MC had heard of; a non-member is never kept
+  # connected, nor sent the table.
   #
   # A version change keeps an MC connected, so every step after it interleaves with the
   # other members: the two-MC start takes one, with one clock step (two take past the
