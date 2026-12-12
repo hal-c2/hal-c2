@@ -281,8 +281,17 @@ defmodule HalC2.Vcs do
   # thread link to it that had left the sweep, which a long-closed snapshot
   # has (upstream #30071). A link the sweep already reads is left to it:
   # branch status is polled, and each request is another host read.
-  defp github_pull_request(cwd, _url, branch, fresh?) do
-    case HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh?) do
+  defp github_pull_request(cwd, url, branch, fresh?) do
+    lookup =
+      case HalC2.PullRequests.parse_remote(url) do
+        %{kind: "github", host: host, repository: repository} ->
+          HalC2.PullRequests.Branches.lookup_pooled(cwd, host, repository, branch, fresh: fresh?)
+
+        _ ->
+          HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh?)
+      end
+
+    case lookup do
       {{:ok, %{} = pr}, read?} ->
         if read? and pr["state"] == "open", do: reread(pr)
         Map.take(pr, ~w(number title url baseRef headRef headSha state isDraft updatedAt))

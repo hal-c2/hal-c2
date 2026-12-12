@@ -75,6 +75,41 @@ defmodule HalC2.PullRequests.Branches do
     end
   end
 
+  @doc """
+  The most recently updated open pull request in `pulls` whose head is `branch` of the
+  repository itself; a fork's branch of the same name is someone else's.
+  """
+  def open_pull(pulls, branch),
+    do: Enum.find(pulls, &(&1["headRef"] == branch and &1["crossRepository"] != true))
+
+  @doc """
+  As `lookup/3`, matching `branch` from the repository's pooled open pull requests
+  (`open_pull_requests/4`) first and falling back to `lookup/3` only when `branch` has
+  no open pull request.
+
+  With `fresh:` set, asks the branch alone rather than re-reading the repository's whole
+  open list. Option `open_cwd:` lets the pooled read run from a different checkout (such
+  as the project root) than the branch's own look-up.
+  """
+  def lookup_pooled(cwd, host, repository, branch, opts \\ []) do
+    if opts[:fresh] in [nil, false] do
+      open_cwd = Keyword.get(opts, :open_cwd, cwd)
+
+      case open_pull_requests(open_cwd, host, repository, opts) do
+        {{:ok, %{pulls: pulls}}, read?} when is_list(pulls) ->
+          case open_pull(pulls, branch) do
+            %{} = pr -> {{:ok, pr}, read?}
+            nil -> lookup(cwd, branch, opts)
+          end
+
+        {error, read?} ->
+          {error, read?}
+      end
+    else
+      lookup(cwd, branch, opts)
+    end
+  end
+
   @doc "Now, in the milliseconds of `:github_clock`, for `fresh: time`."
   def now, do: (Application.get_env(:hal_c2, :github_clock) || (&system_ms/0)).()
 

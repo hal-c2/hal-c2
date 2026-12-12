@@ -3,6 +3,7 @@ defmodule HalC2.VcsTest do
 
   alias HalC2.Vcs
 
+  @fake_gh Path.expand("../support/fake_gh.py", __DIR__)
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -461,7 +462,10 @@ defmodule HalC2.VcsTest do
        }}
     end
 
-    start_supervised!({HalC2.PullRequests.Branches, fetch: fetch})
+    start_supervised!(
+      {HalC2.PullRequests.Branches,
+       fetch: fetch, fetch_open: fn _cwd, _host, _repo -> {:ok, %{pulls: [], complete: true}} end}
+    )
 
     link = %{
       "host" => "github.com",
@@ -509,6 +513,104 @@ defmodule HalC2.VcsTest do
 
     assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
     assert_receive {:sync_cast, {:request, _ref}}
+  end
+
+  test "branch status pools open pull requests across branches and falls back when absent",
+       %{repo: repo, tmp_dir: dir} do
+    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+    start_supervised!(HalC2.PullRequests.Branches)
+
+    rules = Path.join(dir, "gh-rules.json")
+    log = Path.join(dir, "gh.log")
+    prev_cmd = Application.get_env(:hal_c2, :gh_command)
+    prev_rules = System.get_env("FAKE_GH_RULES")
+    prev_log = System.get_env("FAKE_GH_LOG")
+
+    on_exit(fn ->
+      if prev_cmd,
+        do: Application.put_env(:hal_c2, :gh_command, prev_cmd),
+        else: Application.delete_env(:hal_c2, :gh_command)
+
+      if prev_rules,
+        do: System.put_env("FAKE_GH_RULES", prev_rules),
+        else: System.delete_env("FAKE_GH_RULES")
+
+      if prev_log,
+        do: System.put_env("FAKE_GH_LOG", prev_log),
+        else: System.delete_env("FAKE_GH_LOG")
+    end)
+
+    Application.put_env(:hal_c2, :gh_command, @fake_gh)
+    System.put_env("FAKE_GH_RULES", rules)
+    System.put_env("FAKE_GH_LOG", log)
+
+    open_pulls =
+      for {n, branch} <- [{1, "feat/one"}, {2, "feat/two"}, {3, "feat/three"}] do
+        %{
+          "number" => n,
+          "title" => "PR #{n}",
+          "url" => "https://github.com/acme/app/pull/#{n}",
+          "baseRefName" => "main",
+          "headRefName" => branch,
+          "state" => "OPEN",
+          "isDraft" => false,
+          "isCrossRepository" => false,
+          "updatedAt" => "2026-08-24T00:00:00Z"
+        }
+      end
+
+    merged_pr = %{
+      "number" => 4,
+      "title" => "PR 4",
+      "url" => "https://github.com/acme/app/pull/4",
+      "baseRefName" => "main",
+      "headRefName" => "feat/merged",
+      "state" => "MERGED",
+      "isDraft" => false,
+      "isCrossRepository" => false,
+      "updatedAt" => "2026-08-24T00:00:00Z"
+    }
+
+    File.write!(
+      rules,
+      JSON.encode!([
+        %{"args" => ["pr list", "--head feat/merged"], "stdout" => [merged_pr]},
+        %{"repository" => "acme/app", "pulls" => open_pulls}
+      ])
+    )
+
+    for {n, branch} <- [{1, "feat/one"}, {2, "feat/two"}, {3, "feat/three"}] do
+      git!(repo, ["checkout", "-q", "-b", branch, "main"])
+      status = Vcs.remote_status(repo, pr: true)
+      assert status["pr"]["number"] == n
+      assert status["pr"]["state"] == "open"
+    end
+
+    assert length(gh_calls(log, &((&1["stdin"] || "") =~ "PullRequestListOpen"))) == 1
+    assert gh_calls(log, &(Enum.join(&1["args"], " ") =~ "pr list")) == []
+
+    # A branch with no open pull request still gets its one per-branch look-up.
+    git!(repo, ["checkout", "-q", "-b", "feat/merged", "main"])
+    status = Vcs.remote_status(repo, pr: true)
+    assert status["pr"]["number"] == 4
+    assert status["pr"]["state"] == "merged"
+
+    assert length(gh_calls(log, &((&1["stdin"] || "") =~ "PullRequestListOpen"))) == 1
+    pr_list_calls = gh_calls(log, &(Enum.join(&1["args"], " ") =~ "pr list"))
+    assert length(pr_list_calls) == 1
+    assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head feat/merged"
+  end
+
+  defp gh_calls(log, pred) do
+    if File.exists?(log) do
+      log
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+      |> Enum.filter(pred)
+    else
+      []
+    end
   end
 
   defp sync_dummy(test) do
