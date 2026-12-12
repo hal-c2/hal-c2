@@ -403,12 +403,15 @@ defmodule HalC2.Flows.Run do
   end
 
   # Shows the node waiting on its proposal, and waits for the person's decision on it
-  # (`decide/4`), which a decision made before a restart already is. The wait runs in
-  # its own process, so the flow's stream messages never reach the run's mailbox; it
-  # ends with the decision, or with the run, which cancelling kills.
+  # (`decide/4`), which a decision made before a restart already is. The run gives up
+  # its flow's turn as it starts to wait (`Live.waits/2`), so the flow's next run goes,
+  # and walks on once decided without taking it back. The wait runs in its own
+  # process, so the flow's stream messages never reach the run's mailbox; it ends with
+  # the decision, or with the run, which cancelling kills.
   defp propose(flow_id, run_id, id, text, checkpoint) do
     with :ok <- State.put_checkpoint(flow_id, run_id, checkpoint) do
       set_node(flow_id, run_id, id, %{"status" => "waiting", "proposal" => text}, "waiting")
+      Flows.Live.waits(flow_id, run_id)
 
       Task.async(fn ->
         Streams.watch(Flows.stream_id(flow_id), self())

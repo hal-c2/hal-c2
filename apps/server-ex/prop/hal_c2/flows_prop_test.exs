@@ -42,6 +42,12 @@ defmodule HalC2.FlowsPropTest do
   filter below the second lock keeps nothing, and a template fed by the trigger and
   past that filter feeds a probe that runs either way.
 
+  Beside it, runs of one flow each waiting on a proposal, fired, decided, restarted,
+  crashed and killed around in any order: a run waiting on a person does not hold back
+  the flow's next one, so every run fired and not yet decided waits on its proposal at
+  once, after each step and across every restart; and each goes on exactly once, down
+  the branch decided for it.
+
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
   no item starts twice; and it answers every item's result in the list's order, or
@@ -1016,6 +1022,185 @@ defmodule HalC2.FlowsPropTest do
     after
       0 -> []
     end
+  end
+
+  property "runs of one flow wait on their proposals at once, and each goes on once",
+    numtests: HalC2.Prop.numtests(30) do
+    forall steps <-
+             resize(
+               12,
+               list(
+                 frequency([
+                   {3, :fire},
+                   {3, {:decide, non_neg_integer(), oneof(~w(approved rejected))}},
+                   {2, :restart},
+                   {1, :crash},
+                   {1, :kill}
+                 ])
+               )
+             ) do
+      # Several wait before anything else happens.
+      steps = [:fire, :fire | at_most(steps, :restart, 3)]
+
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, [Probe])
+        HalC2.Prop.put_env(:flow_test_probe, self())
+
+        try do
+          flow = proposals_flow()
+
+          # waiting: run ids fired and not decided, oldest first; decided: run id to
+          # its decision.
+          {model, broke} =
+            Enum.reduce(steps, {%{waiting: [], decided: %{}, n: 0}, []}, fn step,
+                                                                            {model, broke} ->
+              {model, more} = waiting_step(step, model, flow)
+              more = more ++ all_wait(model, flow)
+              {model, broke ++ Enum.map(more, &{step, &1})}
+            end)
+
+          # Whatever still waits is decided last.
+          {model, broke} =
+            Enum.reduce(model.waiting, {model, broke}, fn _, {model, broke} ->
+              {model, more} = waiting_step({:decide, 0, "approved"}, model, flow)
+              {model, broke ++ more}
+            end)
+
+          ran = ran() |> Enum.map(fn {branch, %{"n" => n}} -> {n, branch} end) |> Enum.sort()
+
+          expected =
+            model.decided
+            |> Enum.map(fn {run_id, decision} -> {model.ns[run_id], decision} end)
+            |> Enum.sort()
+
+          runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
+
+          broke =
+            broke ++
+              if(ran == expected, do: [], else: [{:ran, ran, expected}]) ++
+              for(
+                {run_id, decision} <- model.decided,
+                runs[run_id]["status"] != "completed" or
+                  runs[run_id]["nodes"][flow.proposal]["decision"] != decision,
+                do: {:run, run_id, Map.take(runs[run_id] || %{}, ~w(status error))}
+              )
+
+          (broke == [])
+          |> when_fail(IO.inspect(%{steps: steps, broke: broke}))
+          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # A flow that is off, run by hand: a manual trigger feeds a proposal whose "approved"
+  # and "rejected" outputs each feed a probe.
+  defp proposals_flow do
+    {:ok, %{"id" => flow_id}} = Flows.create("Proposals")
+
+    add = fn type, config ->
+      {:ok, node} =
+        Flows.add_node(%{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => 0, "y" => 0},
+          "config" => config
+        })
+
+      node["id"]
+    end
+
+    trigger = add.("trigger.manual", %{})
+    proposal = add.("proposal", %{"text" => "Close issue {{n}}"})
+
+    for branch <- ~w(approved rejected) do
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow_id,
+          "from" => %{"nodeId" => proposal, "port" => branch},
+          "to" => %{"nodeId" => add.("prop.probe", %{"branch" => branch}), "port" => "value"}
+        })
+    end
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => trigger, "port" => "event"},
+        "to" => %{"nodeId" => proposal, "port" => "value"}
+      })
+
+    %{id: flow_id, proposal: proposal}
+  end
+
+  defp waiting_step(:fire, model, flow) do
+    n = model.n + 1
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow.id, "inputs" => %{"n" => n}})
+    model = %{model | n: n, waiting: model.waiting ++ [run_id]}
+    model = Map.update(model, :ns, %{run_id => n}, &Map.put(&1, run_id, n))
+    ok? = await_receipt(flow.id, run_id, &Flows.Run.proposal_waits?/1)
+    {model, if(ok?, do: [], else: [{:not_waiting, n}])}
+  end
+
+  defp waiting_step({:decide, _, _}, %{waiting: []} = model, _flow), do: {model, []}
+
+  defp waiting_step({:decide, pick, decision}, model, flow) do
+    run_id = Enum.at(model.waiting, rem(pick, length(model.waiting)))
+
+    answer =
+      Flows.decide_run(%{
+        "flowId" => flow.id,
+        "runId" => run_id,
+        "nodeId" => flow.proposal,
+        "decision" => decision
+      })
+
+    model = %{
+      model
+      | waiting: model.waiting -- [run_id],
+        decided: Map.put(model.decided, run_id, decision)
+    }
+
+    ended? = await_receipt(flow.id, run_id, &(&1["status"] in ~w(completed failed cancelled)))
+
+    {model,
+     for(
+       {ok?, what} <- [{match?({:ok, _}, answer), {:not_decided, answer}}, {ended?, :did_not_end}],
+       not ok?,
+       do: what
+     )}
+  end
+
+  defp waiting_step(:restart, model, _flow) do
+    :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+    {model, []}
+  end
+
+  defp waiting_step(how, model, flow) when how in [:crash, :kill] do
+    case live(flow.id) do
+      nil ->
+        {model, []}
+
+      live ->
+        ref = Process.monitor(live)
+
+        if how == :crash,
+          do: catch_exit(GenServer.call(live, :no_such_call)),
+          else: Process.exit(live, :kill)
+
+        {model, await_down(ref)}
+    end
+  end
+
+  # Every run not decided yet waits on its proposal, all of them at once.
+  defp all_wait(model, flow) do
+    runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
+
+    for run_id <- model.waiting,
+        not Flows.Run.proposal_waits?(runs[run_id] || %{}),
+        do: {:not_waiting, model.ns[run_id], Map.take(runs[run_id] || %{}, ~w(status))}
   end
 
   # --- for each and lock ---------------------------------------------------------------
