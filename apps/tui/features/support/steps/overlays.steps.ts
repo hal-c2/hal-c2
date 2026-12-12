@@ -371,6 +371,7 @@ step(
   /^the add-project box's second and third rows together read "([^"]*)"$/,
   async (ctx: World, text: string) => {
     const rows = await innerRows(ctx, "add-project box");
+    expect(rows.length).toBeGreaterThanOrEqual(3);
     expect(`${rows[1]!.trimEnd()} ${rows[2]!.trim()}`).toBe(text);
   },
 );
