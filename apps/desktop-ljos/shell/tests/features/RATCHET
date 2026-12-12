@@ -451,6 +451,7 @@ connections/cluster.feature: A user removes a member from the desktop
 connections/cluster.feature: A user sends this machine's version to the other machines from the desktop
 connections/cluster.feature: Another settings section takes the cluster page's place
 connections/cluster.feature: Back leaves the desktop's cluster page
+connections/cluster.feature: Removing a saved environment keeps a cluster member the shell's own MC still lists
 connections/cluster.feature: The desktop says when only this machine can open an invite
 connections/cluster.feature: The desktop's settings show this machine's cluster
 connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
