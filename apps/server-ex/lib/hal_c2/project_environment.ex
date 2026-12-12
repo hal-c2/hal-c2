@@ -67,14 +67,24 @@ defmodule HalC2.ProjectEnvironment do
       if is_binary(project) and is_binary(cwd) do
         settings = HalC2.Settings.for_project(project)
 
+        trust = if source(settings) == "auto", do: HalC2.Projects.trust(project), else: true
+
         {loaded, warnings} =
-          if source(settings) == "auto" and not HalC2.Projects.trusted?(project) do
-            {[],
-             [
-               "The project is not trusted, so mise and direnv were not run. Trust it under Settings → Project to load its environment."
-             ]}
-          else
-            load(settings, cwd)
+          case trust do
+            true ->
+              load(settings, cwd)
+
+            false ->
+              {[],
+               [
+                 "The project is not trusted, so mise and direnv were not run. Trust it under Settings → Project to load its environment."
+               ]}
+
+            :unknown ->
+              {[],
+               [
+                 "The project's trust could not be read, so mise and direnv were not run. The next turn tries again."
+               ]}
           end
 
         if warnings != [], do: notice(context, warnings)
