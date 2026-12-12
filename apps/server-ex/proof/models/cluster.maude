@@ -50,11 +50,16 @@ mod CLUSTER is
   ops admits removes faults upgrades later moves : Nat -> Item [ctor] .
 
   --- Ghosts, which the code has no part of: per MC, the latest admission and removal of
-  --- each id it has heard of, as entries e(0, admitted, removed, 0, 0) (0 for none); per
-  --- id, the latest admission and removal made anywhere; a table sent to a machine that
-  --- is no member; a change stamped no later than one its MC had heard of.
+  --- each id it has heard of, and the newest removal a member entry it heard of carried,
+  --- as entries e(0, admitted, removed, carried, 0) (0 for none); per id, the latest
+  --- admission and removal made anywhere, and the newest removal an admission carried; a
+  --- table sent to a machine that is no member; a change stamped no later than one its
+  --- MC had heard of.
+  ---
+  --- An admission comes after a removal when it carries it: the admitting MC had heard
+  --- of it. One stamped later that does not is concurrent with it, and the removal wins.
   op heard : Id Table -> Item [ctor] .
-  op made : Id Nat Nat -> Item [ctor] .
+  op made : Id Nat Nat Nat -> Item [ctor] .
   op leak : Id Id -> Item [ctor] .
   op late : Id Id -> Item [ctor] .
 
@@ -68,7 +73,7 @@ mod CLUSTER is
   op {_} : Conf -> Sys [ctor] .
 
   vars N M X Y : Id .
-  vars D D' A A' U U' V V' K F T J J' S : Nat .
+  vars D D' A A' U U' V V' K F T J J' S W : Nat .
   vars R R' : Stamp .
   vars E E' E1 E2 E3 F1 F2 F3 : Entry .
   vars Tb Tb' I H : Table .
@@ -239,13 +244,19 @@ mod CLUSTER is
   eq hm(X, N, E, E') = if X == N then E else hj(E, E') fi .
   op hj : Entry Entry -> Entry .
   eq hj(E, none) = E .
-  eq hj(none, e(D', A', R', U', V')) = e(0, A', nn(R'), 0, 0) .
-  eq hj(e(D, A, J, U, V), e(D', A', R', U', V')) = e(0, max(A, A'), max(J, nn(R')), 0, 0) .
-  ops ha hr : Entry -> Nat .
+  eq hj(none, e(D', A', R', U', V')) = e(0, A', nn(R'), cw(e(D', A', R', U', V')), 0) .
+  eq hj(e(D, A, J, U, V), e(D', A', R', U', V')) =
+       e(0, max(A, A'), max(J, nn(R')), max(U, cw(e(D', A', R', U', V'))), 0) .
+  --- The removal a member entry's admission carried.
+  op cw : Entry -> Nat .
+  eq cw(E) = if member(E) then nn(rm(E)) else 0 fi .
+  ops ha hr hw : Entry -> Nat .
   eq ha(none) = 0 .
   eq ha(e(D, A, R, U, V)) = A .
   eq hr(none) = 0 .
   eq hr(e(D, A, R, U, V)) = nn(R) .
+  eq hw(none) = 0 .
+  eq hw(e(D, A, R, U, V)) = U .
   op lateIf : Bool Id Id -> Conf .
   eq lateIf(true, N, X) = late(N, X) .
   eq lateIf(false, N, X) = empty .
@@ -267,17 +278,18 @@ mod CLUSTER is
   --- admit/1, for a machine that is no member (any more): a fresh admission carrying
   --- any removal it answers.
   crl [admit] :
-    { mc(N, true, Tb, V) time(T) skew(N, K) admits(s F) made(X, A, J) heard(N, H) C }
+    { mc(N, true, Tb, V) time(T) skew(N, K) admits(s F) made(X, A, J, W) heard(N, H) C }
     => { hear(N, only(X, E), mergeIn(N, only(X, E),
-           mc(N, true, Tb, V) time(T) skew(N, K) admits(F) made(X, max(A, S), J)
+           mc(N, true, Tb, V) time(T) skew(N, K) admits(F)
+           made(X, max(A, S), J, max(W, nn(rm(Tb[X]))))
            heard(N, H) lateIf(S <= max(ha(H[X]), hr(H[X])), N, X) C)) }
     if X =/= N /\ not member(Tb[X]) /\ S := stamp(T + K, Tb) /\ E := e(0, S, rm(Tb[X]), S, V) .
 
   --- remove/1
   crl [remove] :
-    { mc(N, true, Tb, V) time(T) skew(N, K) removes(s F) made(X, A, J) heard(N, H) C }
+    { mc(N, true, Tb, V) time(T) skew(N, K) removes(s F) made(X, A, J, W) heard(N, H) C }
     => { hear(N, only(X, E'), mergeIn(N, only(X, E'),
-           mc(N, true, Tb, V) time(T) skew(N, K) removes(F) made(X, A, max(J, S))
+           mc(N, true, Tb, V) time(T) skew(N, K) removes(F) made(X, A, max(J, S), W)
            heard(N, H) lateIf(S <= max(ha(H[X]), hr(H[X])), N, X) C)) }
     if X =/= N /\ member(Tb[X]) /\ S := stamp(T + K, Tb)
        /\ e(D, A', R, U, V') := Tb[X] /\ E' := e(D, A', S, S, V') .
@@ -371,7 +383,7 @@ mod CLUSTER is
   op ghost : -> Table .
   eq ghost = t(e(0, 1, 0, 0, 0), e(0, 1, 0, 0, 0), e(0, 1, 0, 0, 0)) .
   op ids : -> Conf .
-  eq ids = made(a, 1, 0) made(b, 1, 0) made(c, 1, 0) .
+  eq ids = made(a, 1, 0, 0) made(b, 1, 0, 0) made(c, 1, 0, 0) .
   eq two(A, F, K, U, T, J) =
        { mc(a, true, fresh, 0) mc(b, true, fresh, 0) heard(a, ghost) heard(b, ghost)
          at(a, 0) at(b, 0) moves(J)
@@ -412,14 +424,14 @@ mod CLUSTER is
 
   --- An MC holds X a member though it heard of a removal no admission came after.
   op resurrected : Sys -> Bool .
-  ceq resurrected({ mc(N, B, Tb, V) heard(N, H) made(X, A, J) C }) = true
-    if X =/= N /\ member(Tb[X]) /\ A <= hr(H[X]) .
+  ceq resurrected({ mc(N, B, Tb, V) heard(N, H) made(X, A, J, W) C }) = true
+    if X =/= N /\ member(Tb[X]) /\ (A <= hr(H[X]) or W < hr(H[X])) .
   eq resurrected({ C }) = false [owise] .
 
   --- An MC holds X removed though it heard of an admission after every removal.
   op undone : Sys -> Bool .
-  ceq undone({ mc(N, B, Tb, V) heard(N, H) made(X, A, J) C }) = true
-    if X =/= N /\ Tb[X] =/= none /\ not member(Tb[X]) /\ ha(H[X]) > J .
+  ceq undone({ mc(N, B, Tb, V) heard(N, H) made(X, A, J, W) C }) = true
+    if X =/= N /\ Tb[X] =/= none /\ not member(Tb[X]) /\ hw(H[X]) >= J .
   eq undone({ C }) = false [owise] .
 
   --- An admission or removal stamped no later than one its MC had heard of.
