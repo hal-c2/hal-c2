@@ -591,6 +591,44 @@ defmodule HalC2.CodeReviewTest do
     send(run, :stop)
   end
 
+  # #2139: a run that ended inside its claim's lock, its claim asked for and not yet
+  # answered (a `GenServer.call` that timed out, say), began when the server answered,
+  # so its exit was dropped and its review stayed running with no agent. Its lock goes
+  # with it: the review fails, and the retry's run claims it.
+  test "a run that ends inside the lock of its claim fails its review, which a retry claims",
+       context do
+    hold = Path.join(context.dir, "fetch.hold")
+    File.write!(hold, "")
+    on_exit(fn -> File.rm(hold) end)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    await_file(Path.join(context.dir, "fetch.held"))
+    server = Process.whereis(@server)
+    [run] = Map.keys(:sys.get_state(server).runs)
+    ref = Process.monitor(run)
+
+    # The server answers nothing until the run is gone, the run's claim queued.
+    :erlang.trace(server, true, [:receive])
+    :sys.suspend(server)
+    File.rm!(hold)
+
+    assert_receive {:trace, ^server, :receive,
+                    {:"$gen_call", {^run, _}, {:started, @key, _, %{"sandboxed" => false}}}},
+                   15_000
+
+    :erlang.trace(server, false, [:receive])
+    Process.exit(run, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^run, :killed}
+    :sys.resume(server)
+    settle()
+
+    assert %{"status" => "failed", "error" => error} = review()
+    assert error =~ "ended before its agent started"
+    {:ok, _} = call("retry", %{"key" => @key})
+    settle()
+    assert %{"status" => "running", "claimed" => true, "checkout" => checkout} = review()
+    assert File.dir?(checkout)
+  end
+
   test "a checkout drops the refs of attempts whose holder ended and keeps those still held",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout

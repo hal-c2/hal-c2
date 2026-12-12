@@ -441,6 +441,63 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert_gone(g)
   end
 
+  # #2139: the review process that watched the caller is gone, so the caller's end goes
+  # unseen; the new one's reconcile takes what was made, as nothing is bound to it.
+  @tag sandbox: [hold: :checkout]
+  test "a caller that ends after the review process restarted leaves no sandbox behind", %{
+    gateway: g,
+    repo: repo
+  } do
+    opener = spawn(fn -> Review.open(spec(repo)) end)
+    assert_receive {:sandbox_held, handler}, 5_000
+    name = Review.name(@thread)
+    assert Map.has_key?(FakeOpenShell.sandboxes(g), name)
+
+    stop_supervised!(Review)
+    start_supervised!(Review)
+    ref = Process.monitor(opener)
+    Process.exit(opener, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^opener, :killed}
+
+    assert_receive {:openshell_request, "DeleteSandbox", %{name: ^name}}, 5_000
+    assert_receive {:openshell_request, "DeleteProvider", %{name: ^name}}, 5_000
+    send(handler, :release)
+    assert_gone(g)
+  end
+
+  # #2139: an opener its review process restarted under is watched by no one, so its
+  # end would go unseen and leave its token live: it gets none and makes nothing.
+  test "an opener whose review process restarted after its opening gets no token and makes nothing",
+       %{gateway: g, repo: repo} do
+    review = Process.whereis(Review)
+    :erlang.trace(review, true, [:receive])
+    :sys.suspend(review)
+    test = self()
+    opener = spawn(fn -> send(test, {:open, Review.open(spec(repo))}) end)
+
+    # The review process answers one of the opener's calls at a time.
+    await_call(review, opener, :opening)
+    step(review)
+    await_call(review, opener, :conn)
+    step(review)
+    await_call(review, opener, :broker)
+
+    # Answered, but the opener goes on only once the review process restarted.
+    :erlang.suspend_process(opener)
+    :sys.resume(review)
+    :sys.get_state(review)
+    :erlang.trace(review, false, [:receive])
+    stop_supervised!(Review)
+    start_supervised!(Review)
+    :erlang.resume_process(opener)
+
+    assert_receive {:open, {:error, "Review sandboxes restarted while this one was made."}},
+                   10_000
+
+    refute_received {:openshell_request, "CreateProvider", _}
+    assert_gone(g)
+  end
+
   test "a sandbox is its owner's: no other owner closes it or opens one for its thread",
        %{repo: repo} do
     {:ok, _} = Review.open(Map.put(spec(repo), :owner, "code-review"))
@@ -852,6 +909,25 @@ defmodule HalC2.OpenShell.ReviewTest do
         :error -> Application.delete_env(:hal_c2, :git_command)
       end
     end)
+  end
+
+  # Waits for the suspended review process, traced for receives, to be sent `opener`'s
+  # call `name`.
+  defp await_call(review, opener, name) do
+    assert_receive {:trace, ^review, :receive, message}, 5_000
+
+    case message do
+      {:"$gen_call", {^opener, _}, ^name} -> :ok
+      {:"$gen_call", {^opener, _}, call} when elem(call, 0) == name -> :ok
+      _ -> await_call(review, opener, name)
+    end
+  end
+
+  # Lets the suspended review process handle what it was sent already, then suspends it
+  # again: both requests are queued behind it.
+  defp step(review) do
+    send(review, {:system, {self(), make_ref()}, :resume})
+    send(review, {:system, {self(), make_ref()}, :suspend})
   end
 
   defp assert_gone(g) do
