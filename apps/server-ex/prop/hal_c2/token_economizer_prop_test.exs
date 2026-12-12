@@ -25,7 +25,9 @@ defmodule HalC2.TokenEconomizerPropTest do
   - what the judge is shown of an edit through the shell: whatever writes the file,
     behind whatever wrapper, inside whatever list, group or nested shell, the file is
     counted and what was written into it is never shown; a secret quoted or escaped
-    into a command's words, however, is never shown.
+    into a command's words, however, is never shown; nor one a credential flag carries,
+    at the end of a group of short flags or attached, or a `NAME=value` holds, bare or
+    in a quoted argument, while the arguments after it still tell two commands apart.
 
   The plugin's process, the MC's turns and the delivery of redirects and notices are
   covered by `features/plugins/token-economizer-loop-guard.feature`.
@@ -753,6 +755,67 @@ defmodule HalC2.TokenEconomizerPropTest do
       String.contains?(shown, word)
       |> when_fail(IO.puts("Command: #{inspect(cmd)}\nShown: #{shown}"))
     end
+  end
+
+  property "a credential at the end of a flag group or in a NAME=value is never shown, nor what follows it hidden",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {cmd, other, secret} <- planted_command() do
+      shown = digest(cmd)
+
+      (not String.contains?(shown, secret) and shown != digest(other))
+      |> when_fail(IO.puts("Command: #{inspect(cmd)}\nShown: #{shown}\nOther: #{digest(other)}"))
+    end
+  end
+
+  defp digest(cmd),
+    do:
+      State.new() |> State.update("Bash", %{"command" => cmd}, "", false) |> State.recent_digest()
+
+  # Where a secret (`@W`) is planted: after a credential flag that closes a group of the
+  # program's other short flags (`@G`, from the given groups) or with its value attached,
+  # or as a `NAME=value`'s value, bare or inside a quoted argument; and a later argument
+  # (`@T`) that two commands differ in. Whether the secret may be quoted on its own.
+  @planted [
+    {"curl -@Gu user:@W https://@T.example.com/x", ["", "f", "fsS", "sSL", "kv"], true},
+    {"curl -@Guuser:@W https://@T.example.com/x", ["", "f", "fsS", "sSL", "kv"], true},
+    {"curl -@GU proxy:@W -x http://proxy.example.com https://@T.example.com", ["", "s", "fsS"],
+     true},
+    {"curl -d 'a;b' -@Gu user:@W '@T'", ["", "f", "fsS"], true},
+    {"curl -@Gu \\\n  user:@W https://@T.example.com", ["", "fsS"], true},
+    {"lftp -@Gu user,@W @T.example.com", ["", "d"], true},
+    {"smbclient //host/share -@GU user%@W -c 'ls @T'", ["", "N", "Ng"], true},
+    {"sshpass -@Gp @W ssh @T", ["", "e", "v", "ev"], true},
+    {"sshpass -@Gp@W ssh -p 22 @T", ["", "e", "v"], true},
+    {"mysql -u root -@Gp@W @T", ["", "B", "Bs"], true},
+    {"docker exec db mariadb -u root -@Gp@W @T", ["", "B"], true},
+    {"TOKEN=@W make @T", [""], true},
+    {"env A=1 TOKEN=@W ./run '@T note'", [""], true},
+    {"git commit -m 'set TOKEN=@W' -m '@T note'", [""], false},
+    {"echo \"x TOKEN=@W\" \"@T note\"", [""], false},
+    {"ssh host 'TOKEN=@W ./deploy' '@T'", [""], false}
+  ]
+
+  defp planted_command do
+    let {{template, groups, quoted?}, secret, quote, {tail, other}} <-
+          {elements(@planted), secret(), elements(["", "'", "\""]), distinct_tails()} do
+      let group <- elements(groups) do
+        word = if quoted?, do: quote <> secret <> quote, else: secret
+
+        fill = fn tail ->
+          template
+          |> String.replace("@G", group)
+          |> String.replace("@W", word)
+          |> String.replace("@T", tail)
+        end
+
+        {fill.(tail), fill.(other), secret}
+      end
+    end
+  end
+
+  defp distinct_tails do
+    word = let(cs <- vector(5, elements(~c"abcdefghijk")), do: "t" <> List.to_string(cs))
+    such_that({a, b} <- {word, word}, when: a != b)
   end
 
   # `-u` and `-p` where they name no secret: a user name, a port, a flag of their own.
