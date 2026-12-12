@@ -279,6 +279,11 @@ async fn peek_head(stream: &TcpStream) -> Option<String> {
         if let Some(line) = text.split("\r\n").next().filter(|_| text.contains("\r\n")) {
             return Some(line.to_owned());
         }
+        // A request line that fills the buffer without ending never will
+        // within it: peeking again returns the same bytes, so give up.
+        if n == buffer.len() {
+            return None;
+        }
         stream.readable().await.ok()?;
     }
 }

@@ -256,9 +256,7 @@ fn forget_then_pair_another_subscribes_only_to_the_other() {
             office.following().iter().all(|shape| {
                 shape["environment"] != "env-a"
                     && shape["environmentId"] != "env-a"
-                    // The device list of the forgotten MC is followed
-                    // still: see the ignored test below.
-                    && (shape["type"] == "devices" || shape["mc"] != "mc-a")
+                    && shape["mc"] != "mc-a"
                     && shape["threadId"].is_null()
             })
         }),
@@ -330,11 +328,7 @@ fn an_open_thread_resubscribes_on_the_phones_own_client_after_its_saved_copy_is_
 }
 
 // The device list the settings follow moves with the environment too.
-// It does not today: DeviceSettings keeps asking the Office for the
-// forgotten MC's devices (apps/desktop-ljos/shell, shared with the
-// desktop), which mobile-qt did not.
 #[test]
-#[ignore = "DeviceSettings keeps following the forgotten MC's device list on the next MC"]
 fn forgetting_lets_go_of_the_forgotten_mcs_device_list() {
     let macbook = LiveMc::start("a", "My MacBook");
     let office = LiveMc::start("b", "Office Mac");
