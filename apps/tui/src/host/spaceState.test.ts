@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import type { SpacePresenceViewer } from "@hal-c2/contracts";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
@@ -1724,7 +1724,15 @@ describe("Space search hit scroll and highlight", () => {
     await t.controller.settled();
 
     t.select("searchHit:p1");
-    t.controller.dispatch("space.activate", {});
+    // Fake timers from here, so a clock that clears the mark would fire below.
+    jest.useFakeTimers();
+    try {
+      t.controller.dispatch("space.activate", {});
+    } finally {
+      // Advance well past any lifetime a timer could give the mark.
+      jest.advanceTimersByTime(60_000);
+      jest.useRealTimers();
+    }
 
     expect(t.view().view).toBe("page");
     const visibleKeys = t.view().rows.map((row) => row.key);
@@ -1735,7 +1743,6 @@ describe("Space search hit scroll and highlight", () => {
     expect(target?.highlighted).toBe(true);
 
     // With no input the mark stays; the first selection move clears it.
-    await Bun.sleep(55);
     expect(t.view().rows.find((row) => row.key === "block:b28")?.highlighted).toBe(true);
     t.controller.dispatch("space.previous", {});
     expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
