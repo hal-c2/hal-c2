@@ -158,7 +158,7 @@ Feature: Running agents in a sandbox
   # A refused host's notice (HalC2.AgentSandbox.Refusals) in the turn: packages/qml Timeline.qml's
   # Allow, desktop-ljos steps/sandbox_refusal.rs. The TUI prints the notice's message but offers
   # no notice actions yet (nor a plugin notice's Stop, features/plugins/turn-hooks.feature).
-  @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: A host the sandbox refused offers to allow it from the thread
     Given the sandbox refused the agent "example.com" in a turn that is working
     Then the turn shows that the sandbox refused "example.com", offering to allow it
