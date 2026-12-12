@@ -1337,6 +1337,53 @@ defmodule HalC2.Web.SocketTest do
     assert {[{2, 1}], _} = refresh_frames(client)
   end
 
+  # An MC that does not answer: the socket watching a service there waits on it once,
+  # for one `remote_timeout`, not once to find the service's server and again to watch
+  # it (#2283). The peer's socket module holds every call made of it.
+  test "a watched service on an MC that does not answer costs one remote timeout", %{
+    port: port
+  } do
+    {_peer, mc} = HalC2.Test.OldMc.start(self())
+
+    [_] =
+      :erpc.call(mc, Code, :compile_string, [
+        ~S"""
+        defmodule HalC2.Web.Socket do
+          def service(name), do: hold({:service, name})
+          def watch_service(name, fun, args), do: hold({:watch_service, name, fun, args})
+          def calls, do: :counters.get(:persistent_term.get(:held), 1)
+
+          def observe(observer) do
+            :persistent_term.put(:held, :counters.new(1, []))
+            :persistent_term.put(:observer, observer)
+          end
+
+          defp hold(call) do
+            :counters.add(:persistent_term.get(:held), 1, 1)
+            send(:persistent_term.get(:observer), {:remote_call_held, call})
+            receive do: (:never -> nil)
+          end
+        end
+        """
+      ])
+
+    :ok = :erpc.call(mc, HalC2.Web.Socket, :observe, [self()])
+    Application.put_env(:hal_c2, :remote_timeout, 50)
+    on_exit(fn -> Application.delete_env(:hal_c2, :remote_timeout) end)
+
+    shape = %{"type" => "pullRequestRefreshes", "mc" => Atom.to_string(mc)}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+
+    assert_receive {:remote_call_held,
+                    {:watch_service, HalC2.PullRequests.Refreshes, :subscribe, [_socket, _ref]}},
+                   5_000
+
+    assert {%{"id" => 1, "reason" => "MC unavailable: timeout"}, _, _client} =
+             WsClient.recv_until(client, &(&1["t"] == "error"), 5_000)
+
+    assert :erpc.call(mc, HalC2.Web.Socket, :calls, []) == 1
+  end
+
   # A cluster member whose update failed stays on the release before watched services
   # took a ref.
   test "a watched service on an MC from before refs is followed without one", %{port: port} do
