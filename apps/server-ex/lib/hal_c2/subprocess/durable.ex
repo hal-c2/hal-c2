@@ -672,23 +672,28 @@ defmodule HalC2.Subprocess.Durable do
 
   @doc """
   The agent sandbox each thread's newest program started in, by thread: its key, or
-  `"off"`. Programs started without the record (an older MC's) are left out. Reads
-  only, so it can run before `survivors/0` decides which programs go on.
+  `"off"`. The newest is picked as `survivors/0` picks it, passing over a dir kept for
+  a scope it could not stop. A thread whose newest program started without the record
+  (an older MC's) is left out. Reads only, so it can run before `survivors/0` decides
+  which programs go on.
   """
   @spec sandboxes() :: %{String.t() => String.t()}
   def sandboxes do
-    for dir <- dirs(),
-        %{"thread" => thread, "agentSandbox" => key} = meta when is_binary(key) <- [meta(dir)],
-        reduce: %{} do
-      acc ->
-        created = meta["created"]
+    newest =
+      for dir <- dirs(),
+          not unstopped?(dir),
+          %{"thread" => thread} = meta <- [meta(dir)],
+          reduce: %{} do
+        acc ->
+          created = meta["created"]
 
-        case acc do
-          %{^thread => {_key, newer}} when newer > created -> acc
-          _ -> Map.put(acc, thread, {key, created})
-        end
-    end
-    |> Map.new(fn {thread, {key, _}} -> {thread, key} end)
+          case acc do
+            %{^thread => {_key, newer}} when newer > created -> acc
+            _ -> Map.put(acc, thread, {meta["agentSandbox"], created})
+          end
+      end
+
+    for {thread, {key, _}} when is_binary(key) <- newest, into: %{}, do: {thread, key}
   end
 
   @doc false

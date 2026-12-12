@@ -55,6 +55,26 @@ defmodule HalC2.SubprocessDurableTest do
     end
   end
 
+  # `survivors/0` passes over a dir kept for a scope it could not stop; the record of
+  # the sandbox a thread's session started in names the one it goes on with.
+  test "a thread's sandbox is its newest program's that can be stopped" do
+    record = fn thread, key, created, unstopped? ->
+      dir = Durable.new_dir(thread)
+      File.mkdir_p!(dir)
+      meta = %{"thread" => thread, "created" => created}
+      meta = if key, do: Map.put(meta, "agentSandbox", key), else: meta
+      File.write!(Path.join(dir, "meta"), JSON.encode!(meta))
+      if unstopped?, do: File.touch!(Path.join(dir, "unstopped"))
+    end
+
+    record.("t1", "bubblewrap", 1, false)
+    record.("t1", "microvm", 2, true)
+    record.("t2", "bubblewrap", 1, false)
+    record.("t2", nil, 2, false)
+
+    assert Durable.sandboxes() == %{"t1" => "bubblewrap"}
+  end
+
   test "a program goes on after its VM is killed, and a later VM connects to it", %{home: home} do
     # A VM of its own, killed the way a crash kills one, with no chance to tidy up.
     script = """
