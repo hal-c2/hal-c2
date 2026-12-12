@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use hal_c2_shell::controllers::connection_health::ConnectionHealth;
 use hal_c2_shell::commands::Commands;
+use hal_c2_shell::controllers::connection_health::ConnectionHealth;
 use hal_c2_shell::controllers::server_updates::ServerUpdates;
 use serde_json::{Value, json};
 
