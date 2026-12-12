@@ -796,12 +796,21 @@ impl Pairing {
         };
         self.saved = self.path.as_deref().is_some_and(|path| save(path, &next));
         if !self.saved {
+            // Names the environment, as the Qt phone's did: more than one
+            // can be paired, and the user is told which session it is.
+            let who = if next.label.is_empty() {
+                "The new session".to_owned()
+            } else {
+                format!("The new session with {}", next.label)
+            };
             controller::with::<Toasts, _>(engine, |toasts, engine| {
                 toasts.show(
                     engine,
                     "warning",
                     "Session not saved",
-                    "The new session could not be saved on this device. It stays connected, and may need a fresh pairing link the next time HAL-C2 starts.",
+                    &format!(
+                        "{who} could not be saved on this device. It stays connected, and may need a fresh pairing link the next time HAL-C2 starts."
+                    ),
                     None,
                     0,
                 );
