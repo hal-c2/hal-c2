@@ -299,12 +299,24 @@ defmodule HalC2.MixProject do
   # and default to every file; `--backlog` (or INCLUDE_BACKLOG=1) also runs the
   # `@backlog` and `@backlog-mc` ones. See test/support/features.ex. One scenario:
   # `mix features <file> --backlog -- --max-cases 1 --only "test:test <scenario name>"`;
-  # a user's `--only` (also `--only=...`) replaces the `--only cucumber` the alias adds,
+  # inside a `Rule:` the name carries the rule's: `test:test <Rule>: <scenario name>`. A
+  # filter that matches nothing fails the run (ExUnit's "no test was executed"), and test
+  # flags before the `--` are refused: left to the globs they would run the whole file,
+  # which under load is what crashed the MC. A user's `--only` (also `--only=...`) replaces the `--only cucumber` the alias adds,
   # since ExUnit ORs them, so it sets the whole scope: use a scenario's `test:` name, not a
   # tag plain tests in `test/` may carry too.
   defp features(args) do
     {ours, rest} = Enum.split_while(args, &(&1 != "--"))
     {flags, globs} = Enum.split_with(ours, &(&1 == "--backlog"))
+    stray = Enum.filter(globs, &String.starts_with?(&1, "-"))
+
+    if stray != [],
+      do:
+        Mix.raise(
+          "mix features: #{Enum.join(stray, " ")} belongs after a `--`, or the whole file runs. " <>
+            ~s|Try: mix features <file> -- --max-cases 1 --only "test:test <Rule>: <scenario name>"|
+        )
+
     if globs != [], do: System.put_env("HAL_C2_FEATURES", Enum.join(globs, ","))
     System.put_env("HAL_C2_FEATURES", System.get_env("HAL_C2_FEATURES") || "**/*.feature")
 

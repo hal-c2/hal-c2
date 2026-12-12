@@ -2377,7 +2377,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     # when it ends): set for a minute at the pace saved, and the same timer still once a
     # setting was refused. The delay is the one it was set with, not what is left of it,
     # which depends on how long the test took to get here.
-    %{timer: timer} = state = await_poll_timer(System.monotonic_time(:millisecond) + 15_000)
+    %{timer: timer} = state = await_poll_timer()
     assert state.settings["pollMinutes"] == 1
     assert trunc(state.settings["pollMinutes"] * 60_000 * state.poll_backoff) == 60_000
     assert is_integer(Process.read_timer(timer))
@@ -3786,17 +3786,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     end
   end
 
-  defp await_poll_timer(deadline) do
-    case :sys.get_state(HalC2Plugins.CodeReview) do
+  # The plugin's state once it armed the timer of its next look. Armed when a look
+  # ends (its `:DOWN`), so while the timer is unset a look is on its way; the plugin's
+  # own message receipts, traced here, say when each message was taken, and the
+  # `:sys.get_state` queued after one is answered once the plugin has handled it.
+  defp await_poll_timer do
+    plugin = Process.whereis(HalC2Plugins.CodeReview)
+    :erlang.trace(plugin, true, [:receive, tracer: self()])
+
+    try do
+      await_poll_timer(plugin)
+    after
+      :erlang.trace(plugin, false, [:receive])
+    end
+  end
+
+  defp await_poll_timer(plugin) do
+    case :sys.get_state(plugin) do
       %{timer: timer} = state when timer != nil ->
         state
 
       _ ->
-        if System.monotonic_time(:millisecond) > deadline,
-          do: flunk("code-review never armed its next look")
-
-        Process.sleep(20)
-        await_poll_timer(deadline)
+        assert_receive {:trace, ^plugin, :receive, {:DOWN, _, :process, _, _}}, 15_000
+        await_poll_timer(plugin)
     end
   end
 
