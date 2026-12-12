@@ -68,33 +68,44 @@ fn wait_for_state(world: &mut World, id: &str, state: &str) -> Outcome {
 /// Saved as pairing saves it, and connected.
 fn save_studio(world: &mut World) -> Outcome {
     let origin = studio_origin(world);
+    save_link(world, STUDIO, "Studio", origin, STUDIO_SESSION)
+}
+
+/// A link to the MC at `origin` saved as `id`, connected and heard.
+pub fn save_link(
+    world: &mut World,
+    id: &str,
+    label: &str,
+    origin: String,
+    session: &str,
+) -> Outcome {
     let saved = world.with::<SavedEnvironments, _>(|c, engine| {
         c.save(
             engine,
             SavedEnvironment {
-                id: STUDIO.into(),
-                label: "Studio".into(),
+                id: id.into(),
+                label: label.into(),
                 origin,
                 expires_at: String::new(),
             },
-            STUDIO_SESSION,
+            session,
         )
     })?;
     if let Err(refused) = saved {
-        fail!("studio could not be saved: {refused}");
+        fail!("{id} could not be saved: {refused}");
     }
     world.pump()?;
-    wait_for_state(world, STUDIO, "connected")?;
+    wait_for_state(world, id, "connected")?;
     world.wait_for_with(
         |w| {
             w.with::<SavedEnvironments, _>(|_, engine| {
-                hal_c2_shell::store::with(engine, |s| s.link_serving(STUDIO).is_some())
+                hal_c2_shell::store::with(engine, |s| s.link_serving(id).is_some())
             })
             .unwrap_or(false)
         },
         |w| {
             format!(
-                "the shell to hear Studio; saved environments are {}",
+                "the shell to hear {id}; saved environments are {}",
                 describe(w)
             )
         },

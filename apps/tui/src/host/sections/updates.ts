@@ -105,7 +105,8 @@ export function createUpdateNotice(ctx: {
   const check = () => {
     const appVersion = ctx.appVersion;
     if (appVersion === null) return;
-    const readScopes = () => ctx.client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
+    const readScopes = () =>
+      ctx.client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
     const reading = Promise.all([ctx.client.getServerConfig(), readScopes()]).then(
       ([config, sessionScopes]) => {
         const environment = config.environment as

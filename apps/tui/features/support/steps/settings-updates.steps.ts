@@ -318,15 +318,40 @@ step("{string} is behind the app", (ctx: SettingsWorld, label: string) => {
 step(
   /^the user's session is missing (access:write|terminal:operate)$/,
   (ctx: SettingsWorld, missing: string) => {
-    const base = ["orchestration:read", "orchestration:operate", "access:write", "terminal:operate"];
+    const base = [
+      "orchestration:read",
+      "orchestration:operate",
+      "access:write",
+      "terminal:operate",
+    ];
     mc(ctx).sessionScopes = base.filter((scope) => scope !== missing);
   },
 );
 
-step("the user looks at the update offer for {string}", async (ctx: SettingsWorld, _label: string) => {
-  await connected(ctx);
-  await settle(ctx);
-});
+step(
+  /^another machine "workstation" is behind the app and its link's session is missing (access:write|terminal:operate)$/,
+  (ctx: SettingsWorld, missing: string) => {
+    const base = [
+      "orchestration:read",
+      "orchestration:operate",
+      "access:write",
+      "terminal:operate",
+    ];
+    const other = linkMachine(ctx, "workstation");
+    other.serverVersion = OLD_VERSION;
+    other.capabilities = { serverSelfUpdate: "boot-service" };
+    other.scopes = base.filter((scope) => scope !== missing);
+    serversUpdate(ctx);
+  },
+);
+
+step(
+  "the user looks at the update offer for {string}",
+  async (ctx: SettingsWorld, _label: string) => {
+    await connected(ctx);
+    await settle(ctx);
+  },
+);
 
 step(
   /^the server update cannot be started and the user is told it needs (access:write|terminal:operate)$/,
@@ -358,3 +383,22 @@ step(
     expect(updates(ctx)).toEqual([]);
   },
 );
+
+step(
+  /^updating "workstation" is refused and the user is told it needs (access:write|terminal:operate)$/,
+  async (ctx: SettingsWorld, missing: string) => {
+    await openUpdates(ctx);
+    // Its row is inert and says why; the link's session decides, not this one's.
+    const pane = await paneWords(ctx);
+    expect(pane).toContain("workstation 1.3.0 → 1.4.0 · Update unavailable");
+    expect(pane).toContain(missing);
+    ctx.host!.dispatch("section.activate", { id: "server-env-workstation" });
+    await settle(ctx);
+    expect(updates(ctx)).toEqual([]);
+  },
+);
+
+step('"server" can still be updated', async (ctx: SettingsWorld) => {
+  await openUpdates(ctx);
+  expect(await paneWords(ctx)).toContain("server 1.3.0 → 1.4.0 · Update server");
+});

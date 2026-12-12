@@ -531,6 +531,8 @@ settings/updates.feature: A desktop app's install that fails is shown and can be
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated
 settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [terminal:operate]
 settings/updates.feature: A session without server-update access sees why it cannot update [access:write]
 settings/updates.feature: A session without server-update access sees why it cannot update [terminal:operate]
 settings/updates.feature: A successful update names the version it reconnected on

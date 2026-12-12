@@ -113,8 +113,7 @@ async function openUpdates(host: ReturnType<typeof createHost>) {
   return host.state.get("settingsSection") as TuiSettingsSectionState;
 }
 
-const pageWords = (page: TuiSettingsSectionState) =>
-  page.lines.join("\n").replace(/\s+/g, " ");
+const pageWords = (page: TuiSettingsSectionState) => page.lines.join("\n").replace(/\s+/g, " ");
 
 describe("TUI server update scope gating", () => {
   it("disables server updates, hides Update all, and keeps provider updates working when missing access:write", async () => {

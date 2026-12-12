@@ -302,6 +302,21 @@ Feature: Updating the server, the desktop app and providers
         | access:write     |
         | terminal:operate |
 
+    # A server another client serves is called over its own link, so that
+    # link's session decides whether it can be updated, not only this one's.
+    @shared
+    Scenario Outline: A server reached over a link missing <scope> says why it cannot update
+      Given "server" is behind the app
+      And another machine "workstation" is behind the app and its link's session is missing <scope>
+      When the user looks at the update offer for "workstation"
+      Then updating "workstation" is refused and the user is told it needs <scope>
+      And "server" can still be updated
+
+      Examples:
+        | scope            |
+        | access:write     |
+        | terminal:operate |
+
   Rule: Updating the desktop app
 
     @desktop

@@ -106,7 +106,12 @@ export function fakeSettingsMc(): FakeSettingsMc {
       handlers.set(method, handler);
     },
     callsTo: (method) => calls.filter((call) => call.method === method),
-    sessionScopes: ["orchestration:read", "orchestration:operate", "access:write", "terminal:operate"],
+    sessionScopes: [
+      "orchestration:read",
+      "orchestration:operate",
+      "access:write",
+      "terminal:operate",
+    ],
     emitScheduledTasks: (tasks) => {
       for (const watcher of taskWatchers) watcher(tasks);
     },

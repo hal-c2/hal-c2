@@ -23,7 +23,7 @@
 //! `serverUpdates.updateAll`. The palette has "Update all servers" and
 //! "Update a server..." while one is behind.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ljos::prelude::Engine;
@@ -119,8 +119,19 @@ pub struct ServerUpdates {
     app_version: String,
     machines: Vec<Machine>,
     updating: HashSet<String>,
+    /// The connection's number: a read answers only while it is still this one.
     session_read: u64,
     server_update_reason: String,
+    /// Why a remote machine's own session cannot start `server.updateServer`
+    /// (empty when it can): `server.updateServer` addressed to a machine
+    /// reached over its own link is authorized against that link's scopes.
+    /// Held for a machine until it goes offline or the connection changes.
+    link_reasons: HashMap<String, String>,
+    /// The read in flight for each machine, by its number.
+    link_reading: HashMap<String, u64>,
+    link_reads: u64,
+    /// This connection's session was asked for.
+    session_asked: bool,
     active: bool,
 }
 
@@ -135,6 +146,10 @@ impl Controller for ServerUpdates {
             updating: HashSet::new(),
             session_read: 0,
             server_update_reason: String::new(),
+            link_reasons: HashMap::new(),
+            link_reading: HashMap::new(),
+            link_reads: 0,
+            session_asked: false,
             active: false,
         }
     }
@@ -150,14 +165,11 @@ impl Controller for ServerUpdates {
             me.run(engine, move |c, engine| {
                 c.forget_session();
                 if ready {
-                    c.read_session(engine);
+                    c.read_scopes(engine);
                 }
                 c.publish(engine);
             });
         }));
-        if self.mc.is_ready() {
-            self.read_session(engine);
-        }
         self.refresh(engine);
     }
 
@@ -225,13 +237,81 @@ impl Controller for ServerUpdates {
 impl ServerUpdates {
     fn forget_session(&mut self) {
         self.session_read += 1;
+        self.session_asked = false;
         self.server_update_reason.clear();
+        self.link_reasons.clear();
+        self.link_reading.clear();
+    }
+
+    /// Whether an update of `machine` could be started, so that the scopes
+    /// it needs are worth reading.
+    fn needs_scopes(&self, machine: &Machine) -> bool {
+        machine.online && self.behind(machine) && matches!(path(machine), "update" | "desktop")
+    }
+
+    /// Reads what the update flow gates on, once per connection and only
+    /// when a machine is behind: this session, and the session of each
+    /// remote machine's own link. A MC with nothing to update is never asked.
+    fn read_scopes(&mut self, engine: &Engine) {
+        self.link_reasons
+            .retain(|id, _| self.machines.iter().any(|m| &m.id == id && m.online));
+        if !self.mc.is_ready() || !self.machines.iter().any(|m| self.needs_scopes(m)) {
+            return;
+        }
+        if !self.session_asked {
+            self.read_session(engine);
+        }
+        self.read_links();
+    }
+
+    /// Reads the session of each machine to update that another link serves,
+    /// not read yet. A machine the shell's own MC serves answers with the
+    /// shell's own session, so reading it changes nothing; one that cannot
+    /// be read is let through for the MC to refuse.
+    fn read_links(&mut self) {
+        let own = self.mc.environment();
+        let wanted: Vec<String> = self
+            .machines
+            .iter()
+            .filter(|m| self.needs_scopes(m) && m.id != own)
+            .filter(|m| {
+                !self.link_reasons.contains_key(&m.id) && !self.link_reading.contains_key(&m.id)
+            })
+            .map(|m| m.id.clone())
+            .collect();
+        for id in wanted {
+            self.link_reads += 1;
+            let (session, read) = (self.session_read, self.link_reads);
+            self.link_reading.insert(id.clone(), read);
+            let me = self.me.clone();
+            let environment = id.clone();
+            self.mc.get_on(
+                &id,
+                "/api/auth/session",
+                Box::new(move |engine, result| {
+                    me.run(engine, move |c, engine| {
+                        if c.session_read != session
+                            || c.link_reading.get(&environment) != Some(&read)
+                        {
+                            return;
+                        }
+                        c.link_reading.remove(&environment);
+                        let reason = match result {
+                            Ok(session) => server_update_scope_reason(&session),
+                            Err(_) => String::new(),
+                        };
+                        c.link_reasons.insert(environment, reason);
+                        c.publish(engine);
+                    });
+                }),
+            );
+        }
     }
 
     /// Reads `/api/auth/session` to learn whether this session holds the
     /// scopes `server.updateServer` requires.
     pub fn read_session(&mut self, _engine: &Engine) {
-        self.session_read += 1;
+        self.session_asked = true;
         let read = self.session_read;
         let me = self.me.clone();
         self.mc.get(
@@ -255,9 +335,17 @@ impl ServerUpdates {
         server_behind(&self.app_version, &machine.version)
     }
 
+    /// Why `server.updateServer` cannot start on `machine`: the shell's own
+    /// session first, then the machine's own link, as the TUI reads them.
     fn server_update_blocked(&self, machine: &Machine) -> &str {
         match path(machine) {
-            "update" | "desktop" => &self.server_update_reason,
+            "update" | "desktop" if !self.server_update_reason.is_empty() => {
+                &self.server_update_reason
+            }
+            "update" | "desktop" => self
+                .link_reasons
+                .get(&machine.id)
+                .map_or("", String::as_str),
             _ => "",
         }
     }
@@ -562,6 +650,9 @@ impl ServerUpdates {
                 })
                 .collect()
         });
+        self.link_reading
+            .retain(|id, _| self.machines.iter().any(|m| &m.id == id && m.online));
+        self.read_scopes(engine);
         self.publish(engine);
     }
 
