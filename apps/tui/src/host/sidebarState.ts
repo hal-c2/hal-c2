@@ -287,7 +287,8 @@ function rowLines(
   const idle = status.key === "idle";
   const topTrailing = idle ? time : status.label;
   const projectBudget = Math.max(1, contentWidth - 5 - Bun.stringWidth(topTrailing));
-  const textBudget = Math.max(1, contentWidth - 2);
+  // Title and branch sit under the project name, two cells past the dot.
+  const textBudget = Math.max(1, contentWidth - 4);
   return [
     styled(
       marker,
@@ -296,12 +297,12 @@ function rowLines(
       chunk(topTrailing, { fg: idle ? palette.dim : ansi(status.color) }),
     ),
     styled(
-      chunk("  ", { fg: palette.text }),
+      chunk("    ", { fg: palette.text }),
       chunk(padClip(row.thread.title, textBudget), { fg: palette.text, bold: true }),
     ),
     styled(
       row.thread.branch
-        ? chunk(`  ${padClip(row.thread.branch, textBudget)}`, { fg: palette.dim })
+        ? chunk(`    ${padClip(row.thread.branch, textBudget)}`, { fg: palette.dim })
         : null,
     ),
     styled(),

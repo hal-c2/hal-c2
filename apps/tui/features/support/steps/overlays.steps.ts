@@ -368,6 +368,14 @@ step(
 );
 
 step(
+  /^the add-project box's second and third rows together read "([^"]*)"$/,
+  async (ctx: World, text: string) => {
+    const rows = await innerRows(ctx, "add-project box");
+    expect(`${rows[1]!.trimEnd()} ${rows[2]!.trim()}`).toBe(text);
+  },
+);
+
+step(
   /^the add-project box's next rows read "([^"]*)" and "([^"]*)"$/,
   async (ctx: World, first: string, second: string) => {
     const rows = await innerRows(ctx, "add-project box");
