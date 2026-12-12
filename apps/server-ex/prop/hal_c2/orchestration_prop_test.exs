@@ -578,7 +578,13 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{gone: true}, {:call, _, fun, [how | _]}) when fun == :plugin,
     do: how == :back
 
-  def precondition(%{gone: true}, {:call, _, fun, _}), do: fun in [:start_queued, :cancel]
+  # As when the plugin is present: the message must exist, so a shrink that drops its send
+  # also drops these.
+  def precondition(%{gone: true, threads: threads}, {:call, _, fun, [tid, msg | _]})
+      when fun in [:start_queued, :cancel],
+      do: Map.has_key?((threads[tid] || %{messages: %{}}).messages, msg)
+
+  def precondition(%{gone: true}, _), do: false
 
   def precondition(%{threads: threads}, {:call, _, :plugin, [how]}),
     do: how == :gone and Enum.all?(threads, fn {_, th} -> running(th) == nil end)
