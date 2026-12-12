@@ -125,15 +125,26 @@ files/file-viewer-and-editing.feature: Mermaid diagrams are drawn in a rendered 
 files/file-viewer-and-editing.feature: The open file's text is copied whole [from the command palette]
 files/file-viewer-and-editing.feature: The open file's text is copied whole [from the viewer]
 files/file-viewer-and-editing.feature: The way back leaves a thread's files for the thread
+flows/capabilities.feature: The user accepts a node's grant from the flow editor
+flows/editor.feature: A choice setting offers the node type's options
+flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
 flows/editor.feature: A flow whose trigger cannot reach its source says why until it can
+flows/editor.feature: A list setting takes one entry per line, so an entry may hold a comma
+flows/editor.feature: A node added on the canvas lands where the add menu was opened
 flows/editor.feature: A node the run skipped is shown skipped, not failed
+flows/editor.feature: A number setting is sent as a number
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
+flows/editor.feature: An on/off setting is a switch
 flows/editor.feature: Another client's edit shows without a reload
 flows/editor.feature: Closing a flow stops following it
+flows/editor.feature: Collapsing a node keeps its wires
+flows/editor.feature: Deleting the selected nodes takes their wires with them
 flows/editor.feature: Each node shows its status in the latest run
+flows/editor.feature: Moving a node is sent once, when it is dropped
 flows/editor.feature: Opening a flow shows its nodes and wires
 flows/editor.feature: The Flows page lists the flows by name
+flows/editor.feature: The add menu finds a node type by name
 flows/editor.feature: The full value a node produced is fetched only when asked
 flows/editor.feature: The user adds a node from the add menu
 flows/editor.feature: The user approves a proposal a run waits on
@@ -141,17 +152,22 @@ flows/editor.feature: The user cancels a running flow
 flows/editor.feature: The user changes a node's setting in the inspector
 flows/editor.feature: The user creates a flow and it opens
 flows/editor.feature: The user deletes a flow
+flows/editor.feature: The user expands a collapsed node again
 flows/editor.feature: The user opens the Flows page from the command palette
 flows/editor.feature: The user opens the Flows page with its keybinding
 flows/editor.feature: The user rejects a proposal a run waits on
 flows/editor.feature: The user removes a wire
 flows/editor.feature: The user renames a flow
 flows/editor.feature: The user runs a flow now
+flows/editor.feature: The user selects nodes with a box
 flows/editor.feature: The user turns a flow <state> [off]
 flows/editor.feature: The user turns a flow <state> [on]
+flows/editor.feature: The user undoes and redoes an edit
 flows/editor.feature: The user wires a second feeder into an input that is already wired
 flows/editor.feature: The user wires an output to an input of the same type
+flows/editor.feature: Undoing a deletion brings the node and its wires back
 flows/editor.feature: Wiring the same two sockets again keeps the one wire
+flows/editor.feature: Zoom moves in steps and frames the whole graph on request
 flows/mobile.feature: "Connect…" offers an input that is already fed, but no pair already joined
 flows/mobile.feature: "Connect…" only offers the ends that fit
 flows/mobile.feature: An input with several feeders lists each in the order they run
@@ -164,6 +180,13 @@ flows/mobile.feature: The user approves a proposal a run waits on
 flows/mobile.feature: The user rejects a proposal a run waits on
 flows/mobile.feature: The user removes a node from its menu
 flows/mobile.feature: The user runs a flow from one node
+flows/plugin-flows.feature: A changed setting shows the plugin's value beside the user's
+flows/plugin-flows.feature: A held flow says why in the editor
+flows/plugin-flows.feature: A plugin's node looks different from the user's own
+flows/plugin-flows.feature: Accepting a plugin names the flows and node types it ships
+flows/plugin-flows.feature: The user duplicates a plugin's flow from the editor
+flows/plugin-flows.feature: The user resets a plugin's flow from the editor
+flows/plugin-flows.feature: The user resets one node from the editor
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
 mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
