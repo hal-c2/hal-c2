@@ -18,15 +18,20 @@ defmodule HalC2.SpaceFilesPropTest do
 
   - the folder holds exactly what the model says: only a linked page with its file in
     place, read as it was last read, writes it, and an unlinked page never does;
-  - an edit to a page whose file changed since it was last read loses to the file, and
-    the page says so;
+  - an edit to a page whose file changed since it was last read merges with the file
+    from what was last read (`HalC2.Space.Merge`), the merge written to the file unless
+    it is the file already, and a read-only file refuses that write; where the two
+    changed the same words the edit loses to the file, and the page says so;
+  - an edit naming only the revision of a block read earlier (an agent's, say) lands
+    when nothing happened since, and is refused as a conflict once the block's words
+    changed since, the file taking them among them: it never writes over them;
   - an edit to a page whose file is read-only is refused, and neither changes;
   - an edit to a page whose file is gone stays on the page, and a file that comes back
     wins over it, and the page says so; an edit that reaches the file clears that;
   - an edit that leaves a page's words as they were writes nothing, but the first a
     person makes still changes the page (it says who wrote its words last), so the page
     reads its file as any change to it does;
-  - a page writing its file does not set the server following the folder, but another
+  - a page writing its file, by an edit or a merge, does not set the server following the folder, but another
     page that is the same file through a link takes what it wrote, once the server has
     seen a page go through a link (at an open or a follow) or the write went through one;
     a link stays a link;
@@ -45,7 +50,7 @@ defmodule HalC2.SpaceFilesPropTest do
   use PropCheck.StateM
 
   alias HalC2.{Space, StreamState}
-  alias HalC2.Space.{Blocks, Files, Markdown}
+  alias HalC2.Space.{Blocks, Files, Markdown, Merge}
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -53,6 +58,8 @@ defmodule HalC2.SpaceFilesPropTest do
   @paths ~w(a.md b.md d/c.md l.md)
   # Links are made at the top of the folder, to a file there, never to another link.
   @tops ~w(a.md b.md l.md)
+  # The words an agent's stale edit writes and reads: one paragraph's word each.
+  @plain ~w(alpha beta gamma)
   @words ~w(alpha beta gamma) ++
            [
              "| a |\n| --- |\n| 1 |",
@@ -118,16 +125,29 @@ defmodule HalC2.SpaceFilesPropTest do
   # disk: path => text of the files in the folder; sym: path => path, its links;
   # locked: the files that are read-only. seen: whether a page's path went through a
   # link when the server last looked (opening it, or following the folder). links:
-  # path => %{id, word, base, missing, unwritten, conflict, typed}, the page of that file,
-  # the word it shows, the text it last read or wrote, whether its file is gone, whether
-  # it was edited since, whether it says the file won over an edit, and whether an edit
-  # of a person's has landed on its block. unlinked: pages
+  # path => %{id, word, base, missing, unwritten, conflict, typed, look}, the page of that
+  # file, the word it shows, the text it last read or wrote, whether its file is gone,
+  # whether it was edited since, whether it says the file won over an edit, whether an
+  # edit of a person's has landed on its block, and what an agent last read of its block
+  # (%{rev, word, fresh}: the revision, the word, and whether nothing happened since).
+  # unlinked: pages
   # made ordinary, %{id, word}: the pages of files an earlier MC put in the user's Space.
+  defp stale_call(s, p, w) do
+    %{id: id, look: look} = s.links[p]
+    {:call, __MODULE__, :stale_edit, [p, id, look.rev, look.word, w]}
+  end
+
   def initial_state,
     do: %{disk: %{}, sym: %{}, locked: MapSet.new(), seen: false, links: %{}, unlinked: []}
 
   def command(s) do
     linked = Map.keys(s.links)
+    looked = for {p, %{look: %{}}} <- s.links, do: p
+
+    stale =
+      if looked == [],
+        do: [],
+        else: [{3, let([p <- oneof(looked), w <- oneof(@plain)], do: stale_call(s, p, w))}]
 
     frequency(
       [
@@ -151,9 +171,11 @@ defmodule HalC2.SpaceFilesPropTest do
           else: [
             {4,
              let(p <- oneof(linked), do: {:call, __MODULE__, :edit, [p, s.links[p].id, word()]})},
-            {1, let(p <- oneof(linked), do: {:call, __MODULE__, :sync, [p, s.links[p].id]})}
+            {1, let(p <- oneof(linked), do: {:call, __MODULE__, :sync, [p, s.links[p].id]})},
+            {2, let(p <- oneof(linked), do: {:call, __MODULE__, :look, [p, s.links[p].id]})}
           ]
         ) ++
+        stale ++
         if(s.unlinked == [],
           do: [{1, {:call, __MODULE__, :delete_user_spaces, []}}],
           else: [
@@ -185,6 +207,23 @@ defmodule HalC2.SpaceFilesPropTest do
 
   def precondition(s, {:call, _, :sync, [path, id]}), do: match?(%{id: ^id}, s.links[path])
 
+  def precondition(s, {:call, _, :look, [path, id]}),
+    do: match?(%{id: ^id}, s.links[path]) and s.links[path].word in @plain
+
+  # Only where the model knows the block's revision: nothing happened since the look,
+  # or the block's words changed since. A page whose word is more than one block is not
+  # edited a block at a time.
+  def precondition(s, {:call, _, :stale_edit, [path, id, rev, looked, word]}) do
+    case s.links[path] do
+      %{id: ^id, look: %{rev: ^rev, word: ^looked} = look, word: now} ->
+        word != looked and (look.fresh or (now != looked and now != word)) and
+          now not in ["- a\n- b", "- a\n  - b"]
+
+      _ ->
+        false
+    end
+  end
+
   def precondition(s, {:call, _, :legacy, [path]}), do: text(s, path) != nil
   def precondition(s, {:call, _, :delete_user_spaces, []}), do: s.unlinked == []
 
@@ -204,7 +243,26 @@ defmodule HalC2.SpaceFilesPropTest do
   # What reading each path in the folder gives, links followed.
   defp view(s), do: for(path <- @paths, text = text(s, path), into: %{}, do: {path, text})
 
-  def next_state(s, _res, {:call, _, :write, [path, word, notify]}) do
+  # A look stays fresh only until the next command.
+  def next_state(s, res, {:call, _, :look, [path, _id]} = call) do
+    s = step(s, res, call)
+    link = s.links[path]
+    put_in(s, [:links, path], %{link | look: %{rev: res, word: link.word, fresh: true}})
+  end
+
+  def next_state(s, res, call) do
+    s = step(s, res, call)
+
+    links =
+      Map.new(s.links, fn
+        {path, %{look: %{} = look} = link} -> {path, %{link | look: %{look | fresh: false}}}
+        other -> other
+      end)
+
+    %{s | links: links}
+  end
+
+  def step(s, _res, {:call, _, :write, [path, word, notify]}) do
     path = resolve(s, path)
 
     %{s | locked: MapSet.delete(s.locked, path)}
@@ -212,7 +270,7 @@ defmodule HalC2.SpaceFilesPropTest do
     |> notified(notify)
   end
 
-  def next_state(s, _res, {:call, _, :delete, [path, notify]}),
+  def step(s, _res, {:call, _, :delete, [path, notify]}),
     do:
       %{
         s
@@ -222,20 +280,20 @@ defmodule HalC2.SpaceFilesPropTest do
       }
       |> notified(notify)
 
-  def next_state(s, _res, {:call, _, :symlink, [from, to, notify]}),
+  def step(s, _res, {:call, _, :symlink, [from, to, notify]}),
     do: notified(put_in(s, [:sym, from], to), notify)
 
-  def next_state(s, _res, {:call, _, :rename, [from, to, notify]}) do
+  def step(s, _res, {:call, _, :rename, [from, to, notify]}) do
     {text, disk} = Map.pop(s.disk, from)
     locked = MapSet.delete(MapSet.delete(s.locked, from), to)
     locked = if MapSet.member?(s.locked, from), do: MapSet.put(locked, to), else: locked
     notified(%{s | disk: Map.put(disk, to, text), locked: locked}, notify)
   end
 
-  def next_state(s, _res, {:call, _, :lock, [path]}),
+  def step(s, _res, {:call, _, :lock, [path]}),
     do: %{s | locked: MapSet.put(s.locked, path)}
 
-  def next_state(s, res, {:call, _, :open, [path]}) do
+  def step(s, res, {:call, _, :open, [path]}) do
     s = %{s | seen: s.seen or (opens?(s, path) and Map.has_key?(s.sym, path))}
 
     cond do
@@ -244,7 +302,7 @@ defmodule HalC2.SpaceFilesPropTest do
 
       text = text(s, path) ->
         link = %{id: res, word: word_of(text), base: text, missing: false}
-        link = Map.merge(link, %{unwritten: false, conflict: false, typed: false})
+        link = Map.merge(link, %{unwritten: false, conflict: false, typed: false, look: nil})
         put_in(s, [:links, path], link)
 
       true ->
@@ -252,10 +310,23 @@ defmodule HalC2.SpaceFilesPropTest do
     end
   end
 
-  def next_state(s, _res, {:call, _, :sync, [path, _id]}),
+  def step(s, _res, {:call, _, :sync, [path, _id]}),
     do: put_in(s, [:links, path], read(s.links[path], text(s, path)))
 
-  def next_state(s, _res, {:call, _, :edit, [path, _id, word]}) do
+  def step(s, _res, {:call, _, :look, _}), do: s
+
+  # Nothing happened since the look: the edit lands as any does. The block's words
+  # changed since: refused as a conflict, which the block keeps, so the page, changed,
+  # reads its file again.
+  def step(s, res, {:call, _, :stale_edit, [path, id, _rev, looked, word]}) do
+    link = s.links[path]
+
+    if link.word == looked,
+      do: step(s, res, {:call, __MODULE__, :edit, [path, id, word]}),
+      else: put_in(s, [:links, path], read(link, text(s, path)))
+  end
+
+  def step(s, _res, {:call, _, :edit, [path, _id, word]}) do
     link = s.links[path]
     text = text(s, path)
     file = resolve(s, path)
@@ -269,9 +340,26 @@ defmodule HalC2.SpaceFilesPropTest do
       word == link.word ->
         put_in(s, [:links, path], read(%{link | typed: true}, text))
 
-      # The file changed since it was read, or came back: it wins over the edit.
-      text != nil and (link.missing or text != link.base) ->
+      # The file came back: it wins over the edit.
+      text != nil and link.missing ->
         put_in(s, [:links, path], read(%{link | conflict: true, typed: true}, text))
+
+      # The file changed since it was read: the edit merges with it, from what was last
+      # read. The merge is written unless it is the file already, refused when the file
+      # is read-only. Where both changed the same words, the file wins over the edit.
+      text != nil and text != link.base ->
+        case Merge.merge_document(link.base, doc(word), text) do
+          {:ok, ^text} ->
+            put_in(s, [:links, path], %{read(link, text) | conflict: false, typed: true})
+
+          {:ok, merged} ->
+            if MapSet.member?(s.locked, file),
+              do: s,
+              else: written(s, path, file, merged)
+
+          :conflict ->
+            put_in(s, [:links, path], read(%{link | conflict: true, typed: true}, text))
+        end
 
       # The file is gone: the edit stays on the page.
       text == nil ->
@@ -282,38 +370,41 @@ defmodule HalC2.SpaceFilesPropTest do
       MapSet.member?(s.locked, file) ->
         s
 
-      # Written; nothing else is read but the pages that are the same file by a link.
       true ->
-        s = put_in(s.disk[file], doc(word))
-
-        twins? = Map.has_key?(s.sym, path) or s.seen
-
-        links =
-          Map.new(s.links, fn
-            {^path, link} ->
-              {path, %{link | word: word, base: doc(word), conflict: false, typed: true}}
-
-            {other, link} ->
-              {other,
-               if(twins? and resolve(s, other) == file, do: read(link, doc(word)), else: link)}
-          end)
-
-        %{s | links: links}
+        written(s, path, file, doc(word))
     end
   end
 
   # Planted as it was, then the start after the update makes it an ordinary page.
-  def next_state(s, res, {:call, _, :legacy, [path]}) do
+  def step(s, res, {:call, _, :legacy, [path]}) do
     s = follow(s)
     %{s | unlinked: [%{id: res, word: word_of(text(s, path))} | s.unlinked]}
   end
 
-  def next_state(s, _res, {:call, _, :delete_user_spaces, []}), do: s
+  def step(s, _res, {:call, _, :delete_user_spaces, []}), do: s
 
-  def next_state(s, _res, {:call, _, :edit_unlinked, [id, word]}),
+  def step(s, _res, {:call, _, :edit_unlinked, [id, word]}),
     do: %{s | unlinked: Enum.map(s.unlinked, &if(&1.id == id, do: %{&1 | word: word}, else: &1))}
 
-  def next_state(s, _res, {:call, _, :restart, []}), do: follow(s)
+  def step(s, _res, {:call, _, :restart, []}), do: follow(s)
+
+  # `text` written by the page of `path`, the file `file`; nothing else is read but the
+  # pages that are the same file by a link.
+  defp written(s, path, file, text) do
+    s = put_in(s.disk[file], text)
+    twins? = Map.has_key?(s.sym, path) or s.seen
+
+    links =
+      Map.new(s.links, fn
+        {^path, link} ->
+          {path, %{link | word: word_of(text), base: text, conflict: false, typed: true}}
+
+        {other, link} ->
+          {other, if(twins? and resolve(s, other) == file, do: read(link, text), else: link)}
+      end)
+
+    %{s | links: links}
+  end
 
   defp notified(s, true), do: follow(s)
   defp notified(s, false), do: s
@@ -370,16 +461,31 @@ defmodule HalC2.SpaceFilesPropTest do
     }
   end
 
-  # An edit the model refuses: to the page of a read-only file that is as it was read.
+  # An edit the model refuses: to the page of a read-only file it would write, as it was
+  # read or merged with what it is now.
   defp refused?(s, {:call, _, :edit, [path, _id, word]}) do
     link = s.links[path]
     text = text(s, path)
 
-    word != link.word and text == link.base and not link.missing and
-      MapSet.member?(s.locked, resolve(s, path))
+    word != link.word and text != nil and not link.missing and
+      MapSet.member?(s.locked, resolve(s, path)) and
+      (text == link.base or
+         match?(
+           {:ok, merged} when merged != text,
+           Merge.merge_document(link.base, doc(word), text)
+         ))
   end
 
+  defp refused?(s, {:call, _, :stale_edit, [path, id, _rev, looked, word]}),
+    do: s.links[path].word == looked and refused?(s, {:call, __MODULE__, :edit, [path, id, word]})
+
   defp refused?(_s, _call), do: false
+
+  # A stale edit made once the block's words changed since its look.
+  defp stale?(s, {:call, _, :stale_edit, [path, _id, _rev, looked, _word]}),
+    do: s.links[path].word != looked
+
+  defp stale?(_s, _call), do: false
 
   def postcondition(s, {:call, _, :open, [path]} = call, res) do
     expected =
@@ -399,8 +505,17 @@ defmodule HalC2.SpaceFilesPropTest do
   def postcondition(s, {:call, _, :delete_user_spaces, []} = call, res),
     do: res == ["Personal"] and agrees(next_state(s, res, call))
 
+  def postcondition(s, {:call, _, :look, _} = call, res),
+    do: is_integer(res) and agrees(next_state(s, res, call))
+
   def postcondition(s, call, res) do
-    expected = if refused?(s, call), do: {:error, :unavailable}, else: :ok
+    expected =
+      cond do
+        stale?(s, call) -> {:error, :conflict}
+        refused?(s, call) -> {:error, :unavailable}
+        true -> :ok
+      end
+
     res == expected and agrees(next_state(s, res, call))
   end
 
@@ -522,6 +637,24 @@ defmodule HalC2.SpaceFilesPropTest do
   end
 
   def edit_unlinked(id, word), do: edit_in(Process.get(:space), id, word)
+
+  # The revision of the page's block, as an agent reading it gets it.
+  def look(_path, id) do
+    {:ok, state} = Space.state(Space.project_space_id("demo"))
+    [block] = Blocks.of_page(state, id)
+    Blocks.revision(block)
+  end
+
+  # An edit of the page's block naming only the revision it was read at, as an agent's
+  # made from an earlier read.
+  def stale_edit(_path, id, rev, _looked, word) do
+    space = Space.project_space_id("demo")
+    {:ok, state} = Space.state(space)
+    [block] = Blocks.of_page(state, id)
+    result = done(Space.edit_block(space, block["id"], %{"text" => word, "baseRevision" => rev}))
+    :sys.get_state(Files)
+    result
+  end
 
   # A page of the file as an MC before the update made it, in a Space of the user's,
   # and the start after the update.

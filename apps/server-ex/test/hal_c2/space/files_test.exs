@@ -120,4 +120,37 @@ defmodule HalC2.Space.FilesTest do
 
     assert texts(space, l) == ["gamma"]
   end
+
+  test "a large file's change merges with an edit to another of its blocks",
+       %{root: root} do
+    filler = String.duplicate("word ", 60_000)
+    a = open!(root, "a.md", "# A\n\nalpha\n\n#{filler}\n")
+    space = space()
+    File.write!(Path.join(root, "a.md"), "# A\n\nalpha\n\n#{filler}more\n")
+
+    {:ok, state} = Space.state(space)
+    [block | _] = Blocks.of_page(state, a)
+    {:ok, _} = Space.update_block(space, block["id"], "gamma")
+    :ok = Files.drain()
+
+    assert File.read!(Path.join(root, "a.md")) == "# A\n\ngamma\n\n#{filler}more\n"
+    assert hd(texts(space, a)) == "gamma"
+  end
+
+  # A merge word by word over the whole file took minutes here, in the Space's stream.
+  test "a file rewritten throughout wins over an edit made after it changed", %{root: root} do
+    para = fn tag, i -> Enum.map_join(1..12, " ", &"#{tag}#{i}w#{&1}") end
+    doc = fn tag -> "# A\n\n" <> Enum.map_join(1..2_000, "\n\n", &para.(tag, &1)) <> "\n" end
+    a = open!(root, "a.md", doc.("a"))
+    space = space()
+    File.write!(Path.join(root, "a.md"), doc.("b"))
+
+    {:ok, state} = Space.state(space)
+    [block | _] = Blocks.of_page(state, a)
+    {:ok, _} = Space.update_block(space, block["id"], "x " <> block["text"])
+    :ok = Files.drain()
+
+    assert File.read!(Path.join(root, "a.md")) == doc.("b")
+    assert hd(texts(space, a)) == para.("b", 1)
+  end
 end
