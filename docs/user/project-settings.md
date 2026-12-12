@@ -193,7 +193,9 @@ A contained agent:
 - reaches only its provider's own hosts, GitHub, GitLab, Bitbucket and Codeberg over HTTPS, and the
   hosts you add under **Allowed hosts**. Name a host as `example.com`, its subdomains as
   `*.example.com` (which does not include `example.com` itself), or a port other than HTTPS as
-  `host:8443`. Package registries and any other host stay blocked until you list them.
+  `host:8443`. Package registries and any other host stay blocked until you list them. When the
+  sandbox turns an agent away from a host, the turn says so; **Allow** on that notice adds the host
+  to the project's allowed hosts, and the thread's next turn can reach it.
 
 Git over SSH is blocked: use HTTPS remotes in a contained project. A provider's own sandbox still
 runs inside this one.
