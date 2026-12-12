@@ -51,12 +51,12 @@ defmodule HalC2.CodeReviewTest do
     ssh = Path.join(dir, "fake-ssh")
 
     # Serves `git@github.com:acme/api.git` from `remotes/`; while `fetch.hold` exists a
-    # fetch waits, and says so in `fetch.held`.
+    # fetch waits, and says so in `fetch.held`, which names the waiting process.
     File.write!(ssh, """
     #!/bin/sh
     for last; do :; done
     if [ -e '#{dir}/fetch.hold' ]; then
-      touch '#{dir}/fetch.held'
+      echo $$ > '#{dir}/fetch.held.tmp' && mv '#{dir}/fetch.held.tmp' '#{dir}/fetch.held'
       while [ -e '#{dir}/fetch.hold' ]; do sleep 0.05; done
     fi
     cd '#{dir}/remotes' && exec sh -c "$last"
@@ -543,6 +543,34 @@ defmodule HalC2.CodeReviewTest do
     settle()
     assert %{"status" => "running", "checkout" => checkout} = review()
     assert File.dir?(checkout)
+  end
+
+  # #1855: Stop failed the review but left its fetch running to its deadline, writing
+  # a pull request's objects no review wanted. It ends the run checking out, and the
+  # programs its git started go with it.
+  test "stopping a review while its checkout is fetched ends the fetch", context do
+    hold = Path.join(context.dir, "fetch.hold")
+    File.write!(hold, "")
+    on_exit(fn -> File.rm(hold) end)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    held = Path.join(context.dir, "fetch.held")
+    await_file(held)
+    fetching = held |> File.read!() |> String.trim()
+    thread_id = review()["threadId"]
+
+    [run] =
+      for {pid, %{review: %{"threadId" => ^thread_id}}} <- :sys.get_state(@server).runs,
+          do: pid
+
+    ref = Process.monitor(run)
+    {:ok, _} = call("stop", %{"key" => @key})
+    assert_receive {:DOWN, ^ref, :process, _, _}, 15_000
+    settle()
+
+    assert %{"status" => "failed", "error" => "Stopped."} = review()
+    refute alive?(fetching)
+    checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
+    assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
   end
 
   # A run that has its claim, here where no sandbox is made, began: its deadline,
@@ -5594,6 +5622,14 @@ defmodule HalC2.CodeReviewTest do
   defp await_file_call(fs) do
     assert_receive {:trace, ^fs, :receive, {:"$gen_call", {from, _}, _}}, 5_000
     if from != Process.whereis(@server), do: await_file_call(fs)
+  end
+
+  # Whether process `pid` runs: a zombie, which only waits to be reaped, does not.
+  defp alive?(pid) do
+    case File.read("/proc/#{pid}/stat") do
+      {:ok, stat} -> not (stat |> String.split(") ", parts: 2) |> List.last() =~ ~r/^Z/)
+      _ -> false
+    end
   end
 
   defp await_file(path) do
