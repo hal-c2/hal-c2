@@ -48,6 +48,9 @@ mod CLUSTER is
   op skew : Id Nat -> Item [ctor] .
   op at : Id Nat -> Item [ctor] .
   ops admits removes faults upgrades later moves : Nat -> Item [ctor] .
+  --- A machine that holds the key issued to one id, about to present it as another:
+  --- poses(holder, key, claimed).
+  op poses : Id Id Id -> Item [ctor] .
 
   --- Ghosts, which the code has no part of: per MC, the latest admission and removal of
   --- each id it has heard of, as entries e(0, admitted, removed, 0, 0) (0 for none); per
@@ -57,6 +60,8 @@ mod CLUSTER is
   op made : Id Nat Nat -> Item [ctor] .
   op leak : Id Id -> Item [ctor] .
   op late : Id Id -> Item [ctor] .
+  --- An MC admitted a machine as an id, presenting the key issued to an id.
+  op posed : Id Id Id Id -> Item [ctor] .
 
   --- Three entries drawn for the laws of merge/3, and what they are drawn from.
   op law : Entry Entry Entry Nat -> Item [ctor] .
@@ -67,7 +72,7 @@ mod CLUSTER is
   op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
   op {_} : Conf -> Sys [ctor] .
 
-  vars N M X Y : Id .
+  vars N M X Y Z : Id .
   vars D D' A A' U U' V V' K F T J J' S : Nat .
   vars R R' : Stamp .
   vars E E' E1 E2 E3 F1 F2 F3 : Entry .
@@ -342,6 +347,17 @@ mod CLUSTER is
     => { link(N, M) up(N, M) up(M, N) mc(N, true, Tb, V) mc(M, true, Tb', V') C }
     if N << M /\ not linked(N, M, C) /\ member(Tb[M]) /\ member(Tb'[N]) .
 
+  --- A machine presents the key issued to Y as Z. Each pin is bound to the member it
+  --- was issued to and a certificate names that member alone, so the handshake passes
+  --- only for the member that key is pinned for: verify_peer/3, with the names
+  --- Distribution.allow/1 lets each member claim. Before pins were bound, any pinned key
+  --- passed as any member: `member(Tb[Y])` alone. The model does not go on to connect
+  --- the machine: what it would be told is `leaked`'s concern, and a refusal is all this
+  --- rule shows.
+  crl [present] :
+    { poses(X, Y, Z) mc(N, true, Tb, V) C } => { mc(N, true, Tb, V) posed(N, X, Z, Y) C }
+    if X =/= N /\ member(Tb[Y]) /\ Y == Z .
+
   --- environment ----------------------------------------------------------------------
 
   rl [crash] :
@@ -362,7 +378,8 @@ mod CLUSTER is
   --- states -------------------------------------------------------------------------
 
   --- a and b running (and c in three), connected, every id a member admitted at 1;
-  --- b's clock (and c's) runs ahead of a's. Then admits, removes, faults, upgrades,
+  --- b's clock (and c's) runs ahead of a's. b (c in three) holds a key issued to
+  --- another member and presents it as a third. Then admits, removes, faults, upgrades,
   --- clock steps and moves to come. Two gossips in turn, for the liveness checks; three
   --- is only checked for safety, so its timers fire in any order.
   ops two three : Nat Nat Nat Nat Nat Nat -> Sys .
@@ -376,7 +393,7 @@ mod CLUSTER is
        { mc(a, true, fresh, 0) mc(b, true, fresh, 0) heard(a, ghost) heard(b, ghost)
          at(a, 0) at(b, 0) moves(J)
          link(a, b) ch(a, b, nothing) ch(b, a, nothing) skew(a, 0) skew(b, 1)
-         ids turn(a) time(1) admits(A) removes(F) faults(K) upgrades(U) later(T) } .
+         poses(b, a, c) ids turn(a) time(1) admits(A) removes(F) faults(K) upgrades(U) later(T) } .
   eq three(A, F, K, U, T, J) =
        { mc(a, true, fresh, 0) mc(b, true, fresh, 0) mc(c, true, fresh, 0)
          at(a, 0) at(b, 0) at(c, 0) moves(J)
@@ -384,7 +401,7 @@ mod CLUSTER is
          link(a, b) link(a, c) link(b, c)
          ch(a, b, nothing) ch(b, a, nothing) ch(a, c, nothing) ch(c, a, nothing)
          ch(b, c, nothing) ch(c, b, nothing) skew(a, 0) skew(b, 1) skew(c, 2)
-         ids timers time(1) admits(A) removes(F) faults(K) upgrades(U) later(T) } .
+         poses(c, b, a) ids timers time(1) admits(A) removes(F) faults(K) upgrades(U) later(T) } .
 
   --- Three entries to draw for the laws, from every entry with addresses 0 or 1,
   --- admitted at 1 to 3, removed never or at 2, updated at 1 or 2, on version 0 or 1.
@@ -427,10 +444,15 @@ mod CLUSTER is
   eq unordered({ late(N, X) C }) = true .
   eq unordered({ C }) = false [owise] .
 
-  --- Any of the five above, so one search refutes them all.
+  --- An MC admitted a machine as a member whose key it does not hold.
+  op impersonated : Sys -> Bool .
+  ceq impersonated({ posed(N, X, Z, Y) C }) = true if Y =/= Z .
+  eq impersonated({ C }) = false [owise] .
+
+  --- Any of the six above, so one search refutes them all.
   op unsafe : Sys -> Bool .
   eq unsafe(Y:Sys) = kept(Y:Sys) or leaked(Y:Sys) or resurrected(Y:Sys) or undone(Y:Sys)
-                     or unordered(Y:Sys) .
+                     or unordered(Y:Sys) or impersonated(Y:Sys) .
 
   --- Merging the drawn entries depends on their order, grouping or repetition.
   op broken : Sys -> Bool .

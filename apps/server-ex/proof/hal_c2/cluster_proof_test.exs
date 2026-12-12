@@ -42,7 +42,7 @@ defmodule HalC2.ClusterProofTest do
       "HalC2.Cluster.merge/3" => ~w(merge mergeE),
       "HalC2.Cluster.stamp/1" => "stamp",
       "HalC2.Cluster.member?/1" => "member",
-      "HalC2.Cluster.verify_peer/3" => "connect",
+      "HalC2.Cluster.verify_peer/3" => ~w(connect present),
       "HalC2.Cluster handle_call :peers" => "connect",
       "HalC2.Cluster handle_call {:admit, _}" => "admit",
       "HalC2.Cluster handle_call {:joined, _, _, _}" => "merge",
@@ -54,6 +54,7 @@ defmodule HalC2.ClusterProofTest do
       "HalC2.Cluster.Distribution.start/2" => "restart",
       "HalC2.Cluster.Distribution.connected/0" => ~w(broadcast gossip cut),
       "HalC2.Cluster.Distribution.disconnect/1" => "cut",
+      "HalC2.Cluster.Distribution.allow/1" => "present",
       "HalC2.Cluster.Distribution.send/2" => "send",
       "HalC2.Cluster.Distribution.version_changed/1" => "version-changed",
       "HalC2.Cluster.Discovery.poll/0" => "connect",
@@ -141,6 +142,7 @@ defmodule HalC2.ClusterProofTest do
         "A member removed from the cluster can no longer connect",
         "A removed member's projects and threads leave the sidebar",
         "An MC that is not a member is turned away",
+        "A pin presented by another node is refused",
         "Members find each other again after restarting",
         "A member whose cluster process restarted learns of a removal it missed",
         "Members on different HAL-C2 versions connect",
@@ -155,9 +157,10 @@ defmodule HalC2.ClusterProofTest do
     refute_reachable(proof, "laws", "broken", [])
   end
 
-  # One search per start refutes all five: a removal no admission came after is never
+  # One search per start refutes all six: a removal no admission came after is never
   # undone, nor an admission after every removal; a change outranks everything its MC
-  # had heard of; a non-member is never kept connected, nor sent the table.
+  # had heard of; a non-member is never kept connected, nor sent the table; no machine
+  # is admitted as a member with a key issued to another.
   #
   # A version change keeps an MC connected, so every step after it interleaves with the
   # other members: the two-MC start takes one, with one clock step (two take past the

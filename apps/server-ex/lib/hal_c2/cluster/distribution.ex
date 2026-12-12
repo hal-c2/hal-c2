@@ -32,6 +32,21 @@ defmodule HalC2.Cluster.Distribution do
 
   def disconnect(mc), do: Node.disconnect(mc)
 
+  @doc """
+  Lets members `ids` connect, each only as its own MC: `net_kernel` then admits a
+  connection only under a name at a host its certificate names. Hosts are listed too so
+  that a hidden node a member starts for debugging, at its host, still gets in. The
+  list only grows; a removed member is kept out by its pin, not by this list.
+  """
+  def allow(ids) do
+    if Node.alive?(),
+      do:
+        :net_kernel.allow(
+          Enum.flat_map(ids, &[Cluster.mc_name(&1), String.to_atom(Cluster.host(&1))])
+        ),
+      else: :ok
+  end
+
   @doc "Sends `message` to the `HalC2.Cluster` of the connected member `mc`."
   def send(mc, message), do: GenServer.cast({Cluster, mc}, message)
 
