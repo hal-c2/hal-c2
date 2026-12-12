@@ -92,10 +92,12 @@ Item {
                     settings.errorPageEnabled: false
                     settings.focusOnNavigationEnabled: false
 
-                    // The page this frame was last sent back to: a load that
-                    // ends elsewhere than `pageUrl` (the one it superseded
-                    // aborting after the new one started) is put right once
-                    // per page, so a frame never stays on the old page.
+                    // A superseded load can abort after the new one started and
+                    // leave the frame on the page it was sent away from (`leftUrl`).
+                    // A load that ends back there is sent on to `pageUrl` once per
+                    // page (`retried`); one that ends anywhere else (a redirect, a
+                    // trailing slash, a fragment) is where the page went, and stays.
+                    property string leftUrl: ""
                     property string retried: ""
 
                     function applyAppearance() {
@@ -120,7 +122,7 @@ Item {
                     onLoadingChanged: info => {
                         if (info.status === WebEngineView.LoadStartedStatus || root.pageUrl.length === 0)
                             return;
-                        if (view.url.toString() !== root.pageUrl && view.retried !== root.pageUrl) {
+                        if (view.leftUrl.length > 0 && view.url.toString() === view.leftUrl && view.retried !== root.pageUrl) {
                             view.retried = root.pageUrl;
                             view.url = root.pageUrl;
                         }
@@ -129,8 +131,10 @@ Item {
                     Connections {
                         target: root
                         function onPageUrlChanged() {
-                            if (root.pageUrl.length > 0 && view.url.toString() !== root.pageUrl)
+                            if (root.pageUrl.length > 0 && view.url.toString() !== root.pageUrl) {
+                                view.leftUrl = view.url.toString();
                                 view.url = root.pageUrl;
+                            }
                         }
                         function onAppearanceChanged() {
                             view.applyAppearance();
