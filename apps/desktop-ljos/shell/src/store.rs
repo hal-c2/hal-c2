@@ -498,9 +498,9 @@ impl ShellStore {
             })
             .map(|(name, _)| name.clone())
             .collect();
-        let changed = forget && !names.is_empty();
+        let mut changed = false;
         for name in names {
-            self.unlist(&name, &link, !forget);
+            changed |= self.unlist(&name, &link, !forget);
         }
         changed
     }
@@ -514,10 +514,10 @@ impl ShellStore {
 
     /// `client` no longer lists `mc`. Another client that does speaks for it,
     /// keeping its rows and version; with none left it goes, or with `keep`
-    /// stays, listed by no client, until one lists it again.
-    fn unlist(&mut self, mc: &str, client: &Client, keep: bool) {
+    /// stays, listed by no client, until one lists it again. Whether it went.
+    fn unlist(&mut self, mc: &str, client: &Client, keep: bool) -> bool {
         let Some(entry) = self.mcs.get_mut(mc) else {
-            return;
+            return false;
         };
         entry.listers.remove(client);
         if let Some(next) = entry.listers.first() {
@@ -528,7 +528,9 @@ impl ShellStore {
             entry.link = None;
         } else {
             self.remove_mc(mc);
+            return true;
         }
+        false
     }
 
     /// The saved environment whose link serves `environment_id`; none when

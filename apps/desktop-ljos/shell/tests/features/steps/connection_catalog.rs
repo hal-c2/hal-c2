@@ -234,6 +234,10 @@ fn studio_listed(world: &World) -> Vec<String> {
     listed
 }
 
+/// The open timeline's row count when the message was sent.
+#[derive(Default)]
+struct RowsBeforeMessage(usize);
+
 fn both_studio_threads_listed(world: &mut World) -> Outcome {
     world.sync()?;
     world.wait_for_with(
@@ -333,16 +337,21 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("a message arrives on the open thread {Q} through the app's MC"),
         |world, c, _| {
+            // The thread may already show rows: remember how many, so the
+            // next step waits for the message's own row.
+            let before = crate::steps::stream::row_count(world).unwrap_or(0);
+            world.part::<RowsBeforeMessage>().0 = before;
             world.mc.part::<crate::steps::stream::FakeStreams>().thread = c[0].clone();
             crate::steps::stream::start_running(world).map(|_| ())
         },
     );
     steps.step("the open timeline shows the message", |world, _, _| {
+        let before = world.part::<RowsBeforeMessage>().0;
         world.wait_for_with(
-            |w| crate::steps::stream::row_count(w).is_ok_and(|n| n > 0),
-            |w| {
+            move |w| crate::steps::stream::row_count(w).is_ok_and(|n| n > before),
+            move |w| {
                 format!(
-                    "the open timeline to show the message; {}",
+                    "the open timeline to grow past its {before} rows with the message; {}",
                     crate::steps::stream::describe(w)
                 )
             },

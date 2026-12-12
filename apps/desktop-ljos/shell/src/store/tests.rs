@@ -452,7 +452,8 @@ fn removing_a_saved_environment_keeps_a_member_the_shell_still_lists() {
             store.apply_from(&cluster_with_c(), &link);
             store.apply(&cluster_with_c());
         }
-        store.remove_link("env-c", true);
+        // Handed to the shell's own MC, nothing was removed: no rebuild.
+        assert!(!store.remove_link("env-c", true), "link last: {link_last}");
         assert_eq!(
             keys(&store),
             ["env-c:t1", "env-c:t2"],
