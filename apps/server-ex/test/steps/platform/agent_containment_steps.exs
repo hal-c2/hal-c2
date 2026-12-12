@@ -511,7 +511,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
   step "the agent is released after 30 minutes idle", context do
     %{thread: thread} = context.scoped_agent
     id = World.thread_id(context, thread)
-    backdate_activity(context, thread, 31)
+    World.backdate_thread(context, thread, 31 * 60_000)
     Mc.ensure(IdleSessions)
     released = IdleSessions.check()
     assert id in released
@@ -728,32 +728,6 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     """)
 
     File.chmod!(path, 0o755)
-  end
-
-  defp backdate_activity(context, thread, minutes) do
-    at = World.iso_from_now(-minutes * 60_000)
-    id = World.thread_id(context, thread)
-    state = World.stream(context, thread)
-
-    runs =
-      for run <- StreamState.list(state, "run"),
-          fields =
-            for(key <- ~w(requestedAt startedAt completedAt), run[key], into: %{}, do: {key, at}),
-          do: {"run", run["id"], %{"s" => fields}}
-
-    messages =
-      for message <- StreamState.list(state, "message"),
-          do: {"message", message["id"], %{"s" => %{"createdAt" => at, "updatedAt" => at}}}
-
-    {:ok, _} =
-      HalC2.Streams.commit(
-        id,
-        :thread,
-        [{"thread", id, %{"s" => %{"createdAt" => at}}}] ++ runs ++ messages
-      )
-
-    World.await_row(id, &(&1["createdAt"] == at))
-    context
   end
 
   defp await_scope_gone(scope, 0) do
