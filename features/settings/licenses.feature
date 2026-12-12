@@ -24,12 +24,12 @@ Feature: Open source licenses
       When the user opens About HAL-C2 and then Open source licenses
       Then the list of third-party notices is shown
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Each notice names its version, license and where it is used
       Given the user has opened the open source licenses
       Then each entry shows its version when known, its license identifier and the parts of HAL-C2 that use it
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Opening an entry shows its full notice text
       Given the user has opened the open source licenses
       When the user opens the entry "react"

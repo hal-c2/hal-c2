@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::shell;
 use hal_c2_shell::bridge::Bridge;
-use hal_c2_shell::controllers::licenses::{SECTION, set_manifest_path};
+use hal_c2_shell::controllers::licenses::{SECTION, set_manifest_path, set_manifest_text};
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::{Disconnected, Mc};
 use ljos::prelude::Engine;
@@ -130,6 +130,27 @@ fn nothing_is_read_until_the_page_opens() {
     assert_eq!(page["status"], "ready");
     assert_eq!(page["total"], 7);
     assert_eq!(page["message"], Json::Null);
+}
+
+#[test]
+fn a_manifest_the_binary_carries_is_read_as_a_file_is() {
+    let mc: Rc<dyn Mc> = Rc::new(Disconnected::default());
+    let (engine, _) = shell(EMPTY, mc);
+    // The phone's: the last of the two setters is the source.
+    set_manifest_path(&engine, std::path::Path::new("/nonexistent/licenses.json"));
+    set_manifest_text(&engine, Box::leak(good().into_boxed_str()));
+    open_page(&engine);
+    assert_eq!(licenses(&engine)["status"], "ready");
+    assert_eq!(licenses(&engine)["total"], 7);
+
+    // A build that never made the manifest embeds nothing.
+    set_manifest_text(&engine, "");
+    dispatch(&engine, "licenses.retry", json!({}));
+    assert_eq!(licenses(&engine)["status"], "error");
+    assert_eq!(
+        licenses(&engine)["message"],
+        "The license manifest could not load."
+    );
 }
 
 #[test]
