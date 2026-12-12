@@ -1150,6 +1150,59 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        "the agent asked a question that has no options and allows no custom answer",
+        |world, _, _| {
+            request(
+                world,
+                "user_input_request",
+                json!({"questions": [{"id": QUESTION, "header": "Database",
+                    "question": "Which database?", "options": [], "multiSelect": false,
+                    "allowCustomAnswer": false}]}),
+                "live",
+            )?;
+            world.sync()
+        },
+    );
+    steps.step("the user is not asked it", |world, _, _| {
+        expect!(
+            listed(world, "questions").is_empty(),
+            "the turn is {}",
+            show(&turn(world))
+        );
+        expect!(
+            question_shown_now(world).is_empty(),
+            "the question card shows \"{}\"",
+            question_shown_now(world)
+        );
+        Ok(())
+    });
+    steps.step(
+        &format!("a thread recorded an approval of the native type {Q}"),
+        |world, c, _| {
+            request(
+                world,
+                "approval_request",
+                json!({"requestType": c[0], "prompt": "npm test"}),
+                "live",
+            )?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "the approval is shown as a request to (run a command|change files|read a file|answer an MCP request)",
+        |world, c, _| {
+            let wanted = match c[0].as_str() {
+                "run a command" => "Command approval",
+                "change files" => "File change approval",
+                "read a file" => "File read approval",
+                _ => "App access approval",
+            };
+            let title = text(&first(world, "approvals")?["title"]);
+            expect!(title == wanted, "the approval is titled \"{title}\"");
+            Ok(())
+        },
+    );
 
     // Plans.
     steps.step(
