@@ -15,7 +15,7 @@ use serde_json::{Value as Json, json};
 
 use super::browser::{
     active_tab, browsing, dev_server, find, panel, read_flag, read_text, server_url, show_tab,
-    state, view, view_url, wait_for_engine, wait_for_title,
+    state, view, wait_for_engine, wait_for_title,
 };
 use super::navigation::{browser_panel, call, choose, run};
 use super::update;
@@ -571,7 +571,7 @@ fn register_devices(steps: &mut Steps) {
         wait_for_engine(
             world,
             |w| mc_viewport(w, &tab)["presetId"] == id.as_str(),
-            |w| super::describe(w),
+            super::describe,
         )
     });
     steps.step(
@@ -916,7 +916,7 @@ fn register_toolbar(steps: &mut Steps) {
             wait_for_engine(
                 world,
                 |w| mc_viewport(w, &first)["presetId"] == id.as_str(),
-                |w| describe(w),
+                describe,
             )
         },
     );

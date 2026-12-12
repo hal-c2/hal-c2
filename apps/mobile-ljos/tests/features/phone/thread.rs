@@ -78,10 +78,7 @@ pub fn shown_thread(world: &World) -> String {
     if let Some(screen) = world.find("threadScreen") {
         return world
             .find_under(screen, |engine, item| {
-                engine
-                    .to_js_string(&engine.read_by_name(item, "objectName"))
-                    .to_string()
-                    == "title"
+                engine.to_js_string(&engine.read_by_name(item, "objectName")) == "title"
             })
             .map(|title| world.text_of(title, "text"))
             .unwrap_or_default();

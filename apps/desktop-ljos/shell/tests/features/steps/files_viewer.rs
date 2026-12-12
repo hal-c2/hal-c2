@@ -1841,10 +1841,11 @@ pub fn register(steps: &mut Steps) {
         world.wait_for_with(
             |w| {
                 // Noted for "not shown as saved": the wait goes on.
-                if !both(w) && !flag_prop(w, "unsaved") {
-                    if let Some(viewer) = w.mc.peek::<Viewer>() {
-                        viewer.saved_early.set(true);
-                    }
+                if !both(w)
+                    && !flag_prop(w, "unsaved")
+                    && let Some(viewer) = w.mc.peek::<Viewer>()
+                {
+                    viewer.saved_early.set(true);
                 }
                 both(w)
             },
@@ -2295,7 +2296,8 @@ pub fn register(steps: &mut Steps) {
                 |w| {
                     w.mc.calls.iter().any(|rpc| {
                         rpc.method == "preview.open"
-                            && text(at(&rpc.payload, "url")).contains(&format!("/api/assets/file-"))
+                            && text(at(&rpc.payload, "url"))
+                                .contains(&"/api/assets/file-".to_string())
                     })
                 },
                 |w| {

@@ -13,9 +13,9 @@
 //!    message: a sentence for the user, "" when none}
 //!
 //! Actions: `scanner.open`, `scanner.close`,
-//! `scanner.preview {sink}` (the preview's sink, for the frame
-//! producer that will feed it), `scanner.settings`,
-//! `scanner.retry`; `scanner.requestAccess` and
+//! `scanner.preview` (with the preview's video sink, which
+//! `Shell.dispatchObject` carries beside the payload, for the camera to
+//! feed), `scanner.settings`, `scanner.retry`; `scanner.requestAccess` and
 //! `scanner.openSettings` are kept as aliases of the asking and
 //! the settings.
 
@@ -61,7 +61,7 @@ pub struct Scanner {
     bridge: Bridge,
     me: Me<Scanner>,
     camera: Rc<dyn ScanCamera>,
-    /// The preview's sink, for the frame producer beside the camera.
+    /// The preview's sink, which the camera feeds beside the decoder.
     sink: Option<ObjectId>,
     open: bool,
     active: bool,
@@ -171,12 +171,18 @@ impl Scanner {
         self.update(engine);
     }
 
-    /// The screen's preview is up. The sink reaches the controller
-    /// as a QML value the bridge cannot carry as an object yet,
-    /// and no frame producer feeds it on this host (scan_camera's
-    /// note), so for now the action only says the screen is there:
-    /// the camera's frames come through the seam's callback.
+    /// The screen's preview is up: its sink (offered with the action,
+    /// which JSON cannot carry) is where the camera shows what it sees.
+    /// The screen makes it after the camera has started, so a camera
+    /// that runs is told.
     fn preview(&mut self, engine: &Engine) {
+        let sink = Bridge::take_offered(engine, "scanner.preview");
+        if self.open && sink != self.sink {
+            self.sink = sink;
+            if self.started {
+                self.camera.set_sink(engine, sink);
+            }
+        }
         self.update(engine);
     }
 

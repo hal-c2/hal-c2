@@ -195,10 +195,7 @@ fn wait_side_by_side(world: &mut World, title: &str) -> Outcome {
 fn icon_button(world: &mut World, name: &str) -> Outcome<ObjectId> {
     let find = |w: &World| {
         w.find_where(|engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "iconName"))
-                .to_string()
-                == name
+            engine.to_js_string(&engine.read_by_name(item, "iconName")) == name
                 && matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
         })
     };
@@ -213,10 +210,7 @@ fn icon_button(world: &mut World, name: &str) -> Outcome<ObjectId> {
 fn row_list(world: &mut World) -> Outcome<ObjectId> {
     let find = |w: &World| {
         w.find_where(|engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                == "list"
+            engine.to_js_string(&engine.read_by_name(item, "objectName")) == "list"
                 && !matches!(engine.read_by_name(item, "dragKey"), Value::Undefined)
         })
     };
@@ -252,10 +246,9 @@ fn palette_field_focused(world: &World) -> bool {
 
 /// Waits for the command palette, its field taking the keys.
 fn wait_palette(world: &mut World) -> Outcome {
-    world.wait_until(
-        |w| palette_open(w),
-        |w| format!("the command palette; the screen says: {}", screen_texts(w)),
-    )?;
+    world.wait_until(palette_open, |w| {
+        format!("the command palette; the screen says: {}", screen_texts(w))
+    })?;
     world.wait_until(palette_field_focused, |_| {
         "the palette's field to have the keyboard".into()
     })
@@ -754,7 +747,7 @@ pub fn register(steps: &mut Steps) {
         // Both actions belong to the Tax line row, not to some other row.
         let shows = move |w: &World, name: &str| {
             w.find_under(row, |engine, item| {
-                engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string() == name
+                engine.to_js_string(&engine.read_by_name(item, "objectName")) == name
             })
             .is_some_and(|a| on_screen(w.engine(), a))
         };
@@ -928,11 +921,13 @@ pub fn register(steps: &mut Steps) {
             "a terminal is on screen, which says: {}",
             screen_texts(world)
         );
-        for call in world
+        if let Some(call) = world
             .mc
             .peek::<crate::steps::terminal::FakeTerminals>()
             .map(|t| t.calls.clone())
             .unwrap_or_default()
+            .into_iter()
+            .next()
         {
             fail!("the environment was asked for {}", show(&call));
         }
@@ -1158,10 +1153,7 @@ pub fn register(steps: &mut Steps) {
         // And none of the threads it listed before the sign.
         let listed = world.find_where(|engine, item| {
             !matches!(engine.read_by_name(item, "runnable"), Value::Undefined)
-                && engine
-                    .to_js_string(&engine.read_by_name(item, "title"))
-                    .to_string()
-                    == "Tax line"
+                && engine.to_js_string(&engine.read_by_name(item, "title")) == "Tax line"
         });
         expect!(
             listed.is_none(),

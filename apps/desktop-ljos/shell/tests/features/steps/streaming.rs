@@ -269,8 +269,8 @@ pub fn register(steps: &mut Steps) {
         let body = match c[0].as_str() {
             "600 characters on one line" => "a".repeat(600),
             "601 characters on one line" => "a".repeat(601),
-            "8 short lines" => vec!["line"; 8].join("\n"),
-            "9 short lines" => vec!["line"; 9].join("\n"),
+            "8 short lines" => ["line"; 8].join("\n"),
+            "9 short lines" => ["line"; 9].join("\n"),
             "only spaces and blank lines" => {
                 format!("   \n\n  \n\n\n\n\n\n\n   {}", " ".repeat(600))
             }

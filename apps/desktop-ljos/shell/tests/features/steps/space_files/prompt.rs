@@ -1147,7 +1147,7 @@ fn register_window(steps: &mut Steps) {
             }
             let ran = world.part::<PaletteKey>().ran.clone();
             let engine = world.engine() as *const _ as usize;
-            if std::mem::replace(&mut world.part::<PaletteKey>().hooked, Some(engine)) != Some(engine) {
+            if world.part::<PaletteKey>().hooked.replace(engine) != Some(engine) {
                 let log = ran.clone();
                 Commands::of(world.engine()).on_ran(move |_, command| {
                     log.borrow_mut().push(command.to_owned());
