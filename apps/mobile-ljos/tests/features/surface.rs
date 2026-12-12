@@ -118,3 +118,30 @@ pub fn files_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::b
     }
     Ok(panel(world).map(crate::brick::Brick::over))
 }
+
+/// The phone's own composer, when its thread screen is already open.
+pub fn composer_now(world: &World) -> Option<crate::brick::Brick> {
+    use crate::phone::PhoneWorld;
+    if !world.is_open() {
+        return None;
+    }
+    PhoneWorld::find(world, "composer").map(crate::brick::Brick::over)
+}
+
+/// The phone's own composer, inside its thread screen and at the phone's
+/// size (`optionsInModelControl: false`), when the phone is paired.
+pub fn composer(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    use crate::phone::PhoneWorld;
+    let paired = world.state("pairing")["phase"] == "paired";
+    if !world.is_open() && !paired {
+        return Ok(None);
+    }
+    let item = |w: &World| PhoneWorld::find(w, "composer");
+    let screen = |w: &World| format!("the screen says: {}", w.texts().join(" | "));
+    world.open()?;
+    world.wait_until(
+        |w| item(w).is_some(),
+        |w| format!("the phone's composer; {}", screen(w)),
+    )?;
+    Ok(item(world).map(crate::brick::Brick::over))
+}

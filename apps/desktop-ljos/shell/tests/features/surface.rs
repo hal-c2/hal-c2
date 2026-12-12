@@ -59,3 +59,15 @@ pub fn show_page(_world: &mut World, _page_id: &str) -> crate::harness::Outcome 
 pub fn files_panel(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
     Ok(None)
 }
+
+/// The composer already on the surface's own screen; the desktop's steps
+/// show the composer as a brick instead.
+pub fn composer_now(_world: &World) -> Option<crate::brick::Brick> {
+    None
+}
+
+/// The composer the surface's own screen shows, inside its thread screen
+/// and at its size; the desktop's steps show the composer as a brick instead.
+pub fn composer(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}

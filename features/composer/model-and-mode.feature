@@ -806,7 +806,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # default; they change from the effort menu or the permissions key. HAL-C2 departs from
   # upstream here: a started thread always names its permissions, because switching a
   # thread back to the default left no sign that the switch happened.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A started thread always names its permissions
     Given the default permissions are Supervised
     And the open thread runs in Supervised
@@ -830,9 +830,8 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the composer names "Full access" beside the model
 
   # The phone's system back steps out of the model control's permissions menu
-  # before it leaves the control (MobileShell.stepBack). The steps were in
-  # the retired mobile-qt runner, not yet ported to apps/mobile-ljos/tests/features.
-  @backlog @mobile
+  # before it leaves the control (MobileShell.stepBack).
+  @mobile
   Scenario: The phone's back leaves the permissions menu before the model control
     When the user opens the permissions in the model control
     And the user presses the system's back
@@ -843,7 +842,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # Upstream #25869: a new thread always says which permissions its first message will use,
   # and choosing them there opens the permissions as the permissions key does.
   # Upstream #30275: choosing them opens the permissions menu directly, not the model list first.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A new thread says which permissions its first message uses
     Given the default permissions are Full access
     When the user starts a new thread
@@ -853,7 +852,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Choosing them hands the keyboard back to the prompt: the next keys typed write the prompt,
   # not choose other permissions.
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-tui
   Scenario: Typing after choosing a new thread's permissions writes the prompt
     Given the default permissions are Full access
     When the user starts a new thread

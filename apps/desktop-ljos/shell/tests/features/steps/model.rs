@@ -113,6 +113,13 @@ fn add(world: &mut World, entry: Value) -> Outcome {
     offer(world, providers)
 }
 
+/// Seeds Codex and Claude on `world.mc` and publishes them to the shell.
+pub fn seed_codex_and_claude(world: &mut World) {
+    let providers = codex_and_claude();
+    world.mc.part::<Catalogue>().providers = providers.clone();
+    publish_providers(&mut world.mc, providers);
+}
+
 /// Codex and Claude, as an MC with both signed in.
 fn codex_and_claude() -> Vec<Value> {
     vec![
