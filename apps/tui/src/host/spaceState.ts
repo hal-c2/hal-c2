@@ -210,6 +210,8 @@ export interface SpaceControllerOptions {
   readonly promptChanged?: () => void;
   /** Starts an ask in the page's prompt, keeping what is written there. */
   readonly askInPrompt?: () => void;
+  /** How long after a Space stream change an open links view waits to refresh. */
+  readonly linksRefreshMs?: number;
 }
 
 /** A palette entry; one offered several times is told apart by its payload. */
@@ -277,8 +279,9 @@ const AGENT_ERROR_MOST = 200;
 /** How many versions a look at the history starts with, and the most a refresh asks for again. */
 const HISTORY_STRETCH = 30;
 const HISTORY_MOST = 100;
-/** How long after the Space's stream moves an open history asks again. */
+/** How long after the Space's stream moves an open history or links view asks again. */
 const HISTORY_REFRESH_MS = 1000;
+const LINKS_REFRESH_MS = 1000;
 
 /** The open page's versions, as far back as the user has looked. */
 interface PageHistory {
@@ -527,6 +530,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let searchAsked = 0;
   let linksState: SpaceLinksState | null = null;
   let linksAsked = 0;
+  let linksRefreshing = false;
+  let linksRefreshAgain = false;
+  let linksTimer: ReturnType<typeof setTimeout> | null = null;
+  const linksRefreshMs = options.linksRefreshMs ?? LINKS_REFRESH_MS;
   // The open page's prompt: whether it has the keys, what its plain words write (as "/"
   // chose), where an ask naming no project runs (as the MC last said), and what it
   // last published, so the prompt is told only when that changes.
@@ -1671,8 +1678,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   // The open page went away (deleted for good): back to the tree.
   const onSpaceChanged = () => {
-    const onPage = view === "page" || view === "history" || view === "version";
-    if (onPage && space.ready && !pageById(pageId)) {
+    const showingPageLinks = view === "links" && linksState !== null && !linksState.deadOnly;
+    const onPage = view === "page" || view === "history" || view === "version" || showingPageLinks;
+    const watchedPageId = showingPageLinks ? (linksState?.pageId ?? null) : pageId;
+    if (onPage && space.ready && !pageById(watchedPageId)) {
       closeHistory();
       closeSearch();
       closeLinks();
@@ -1692,6 +1701,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         historyTimer = null;
         askHistory();
       }, HISTORY_REFRESH_MS);
+    }
+    // Any edit, rename, trash or restore in the Space can add, change or break links.
+    if (view === "links" && linksState) {
+      if (linksRefreshing) {
+        linksRefreshAgain = true;
+      } else if (linksTimer === null) {
+        linksTimer = setTimeout(() => {
+          linksTimer = null;
+          refreshLinks();
+        }, linksRefreshMs);
+      }
     }
     if ((view === "deck" || view === "present") && space.ready && !deckById(deckId)) {
       deckId = null;
@@ -1723,6 +1743,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     generation += 1;
     if (spaceList().some((entry) => entry.id === id)) homeSpaceId = id;
     if (spaceId !== id) {
+      closeHistory();
+      closeSearch();
+      closeLinks();
       spaceId = id;
       selected.pages = null;
       selectedIndex.pages = 0;
@@ -1850,6 +1873,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const leaveSpace = () => {
     generation += 1;
     closeHistory();
+    closeSearch();
+    closeLinks();
     stopSpace();
     spaceId = null;
     pageId = null;
@@ -2131,9 +2156,41 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     searchState = null;
   };
 
+  const cancelLinksTimer = () => {
+    if (linksTimer !== null) clearTimeout(linksTimer);
+    linksTimer = null;
+  };
+
   const closeLinks = () => {
     linksAsked += 1;
     linksState = null;
+    linksRefreshing = false;
+    linksRefreshAgain = false;
+    cancelLinksTimer();
+  };
+
+  /** Opens a linked page only if it and every ancestor are live; otherwise says why. */
+  const openLinkedPage = (
+    targetPageId: string | null | undefined,
+    title?: string,
+    beforeOpen?: () => void,
+  ) => {
+    const target = pageById(targetPageId ?? null);
+    if (target && isLive(target)) {
+      beforeOpen?.();
+      openPage(target.id);
+      return;
+    }
+    if (target) {
+      const label = title?.trim() || target.title.trim();
+      options.status(
+        label ? `"${label}" is in the trash.` : "Linked page is in the trash.",
+        "info",
+      );
+      return;
+    }
+    const label = title?.trim() ?? "";
+    options.status(label ? `"${label}" could not be found.` : "Linked page not found.", "info");
   };
 
   const runSearch = (query: string) => {
@@ -2211,8 +2268,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (!deadOnly && view === "pages" && targetPage) {
       openPage(targetPage, selected.pages ?? `page:${targetPage}`);
     }
+    cancelLinksTimer();
+    // What an earlier ask answers is dropped; this view asks afresh.
     linksAsked += 1;
-    const asked = linksAsked;
+    linksRefreshing = false;
     linksState = {
       pageId: targetPage,
       deadOnly,
@@ -2228,30 +2287,51 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     view = "links";
     top = 0;
     publish();
+    refreshLinks();
+  };
 
+  /** Refreshes an open links view in place, keeping its rows and selection until new data arrives. */
+  const refreshLinks = () => {
+    const id = spaceId;
+    const current = linksState;
+    if (view !== "links" || !current || !id) return;
+    if (linksRefreshing) {
+      linksRefreshAgain = true;
+      return;
+    }
+    const asked = linksAsked;
+    linksRefreshing = true;
+    linksRefreshAgain = false;
     const pageReq =
-      !deadOnly && targetPage
+      !current.deadOnly && current.pageId
         ? call<SpacePageLinksResult>(WS_METHODS.spacePageLinks, {
             spaceId: id,
-            pageId: targetPage,
+            pageId: current.pageId,
           })
         : Promise.resolve<SpacePageLinksResult | null>(null);
     const deadReq = call<SpaceDeadLinksResult>(WS_METHODS.spaceLinksDead, { spaceId: id });
     void track(
       Promise.all([pageReq, deadReq]).then(
         ([pageRes, deadRes]) => {
-          if (asked !== linksAsked || !linksState) return;
-          linksState.outgoing = pageRes?.outgoing ?? [];
-          linksState.backlinks = pageRes?.backlinks ?? [];
-          linksState.deadLinks = deadRes.deadLinks;
-          linksState.loading = false;
-          linksState.failed = false;
+          if (asked !== linksAsked || linksState !== current || spaceId !== id) return;
+          linksRefreshing = false;
+          current.outgoing = pageRes?.outgoing ?? [];
+          current.backlinks = pageRes?.backlinks ?? [];
+          current.deadLinks = deadRes.deadLinks;
+          current.loading = false;
+          current.failed = false;
           publish();
+          if (linksRefreshAgain) {
+            linksRefreshAgain = false;
+            refreshLinks();
+          }
         },
         () => {
-          if (asked !== linksAsked || !linksState) return;
-          linksState.loading = false;
-          linksState.failed = true;
+          if (asked !== linksAsked || linksState !== current || spaceId !== id) return;
+          linksRefreshing = false;
+          linksRefreshAgain = false;
+          current.loading = false;
+          current.failed = true;
           publish();
         },
       ),
@@ -2281,25 +2361,39 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     if (view === "search") {
       if (entry?.kind === "searchHit") {
-        closeSearch();
-        openPage(entry.id);
+        const hit = searchState?.results.find((item) => item.pageId === entry.id);
+        openLinkedPage(entry.id, hit?.title, closeSearch);
       }
       return;
     }
     if (view === "links") {
       if (!entry) return;
-      if (entry.kind === "linkDead") {
-        options.status("That linked page is missing or in the trash.", "info");
-      } else if (entry.kind === "link") {
-        const target = linksState?.outgoing[Number(entry.id)]?.targetPageId;
-        if (!target) return;
-        closeLinks();
-        openPage(target);
+      if (entry.kind === "link" || entry.kind === "linkDead") {
+        const item = linksState?.outgoing[Number(entry.id)];
+        const label = item?.targetTitle?.trim() || item?.label?.trim() || item?.raw || "";
+        if (item?.dead) {
+          options.status(
+            item.reason === "trashed"
+              ? label
+                ? `"${label}" is in the trash.`
+                : "Linked page is in the trash."
+              : label
+                ? `"${label}" could not be found.`
+                : "Linked page not found.",
+            "info",
+          );
+          return;
+        }
+        openLinkedPage(item?.targetPageId, label, closeLinks);
       } else if (entry.kind === "backlink" || entry.kind === "deadLink") {
         const at = entry.id.indexOf("|");
         const sourceId = at >= 0 ? entry.id.slice(0, at) : entry.id;
-        closeLinks();
-        openPage(sourceId);
+        const index = at >= 0 ? Number(entry.id.slice(at + 1)) : -1;
+        const title =
+          entry.kind === "backlink"
+            ? linksState?.backlinks[index]?.sourceTitle
+            : linksState?.deadLinks[index]?.sourceTitle;
+        openLinkedPage(sourceId, title, closeLinks);
       }
       return;
     }
@@ -2322,9 +2416,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if (entry.kind === "block") {
       const block = blocksOf(pageId ?? "").find((candidate) => candidate.id === entry.id);
       if (block?.kind === "subpage_link" && block.linkedPageId) {
-        const linked = pageById(block.linkedPageId);
-        if (linked && isLive(linked)) openPage(linked.id);
-        else options.status("The linked page is in the trash or gone.", "info");
+        openLinkedPage(block.linkedPageId, block.text);
       } else edit();
     } else if (entry.kind === "image" || entry.kind === "imageTrash") {
       options.status("A terminal cannot draw an image; the desktop and the phone show it.", "info");
@@ -4050,6 +4142,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       unsubscribeSpaces?.();
       unsubscribeSpaces = null;
       closeHistory();
+      closeSearch();
+      closeLinks();
       stopSpace();
     },
   };

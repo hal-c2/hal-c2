@@ -2627,6 +2627,9 @@ pub fn decide(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
             );
             Answer::ok(json!({"comment": one(mc, &stream, "comment", &comment_id)}))
         }
+        "search" => answer_search(mc, &space, input),
+        "page.links" => answer_page_links(mc, &space, input),
+        "links.dead" => answer_dead_links(mc, &space),
         _ => refused(
             "invalid",
             &format!("space.{method} is missing a required field."),
@@ -2743,10 +2746,15 @@ pub fn extension(mc: &mut FakeMc) {
     // Every `space.*` call.
     mc.on_rpc("space.", |mc, rpc| {
         let name = rpc.method.clone();
-        // The desktop counts a Space's dead links behind whatever the user is doing.
-        // This fake keeps no links, and that read is not the request a step asks about.
-        if name == "space.links.dead" {
-            mc.reply(rpc, json!({"deadLinks": []}));
+        // The desktop and phone read a Space's dead links and open links panel behind
+        // whatever the user is doing; answer them without clobbering `last_method`.
+        if name == "space.links.dead" || name == "space.page.links" {
+            let answer = call(mc, &name, &rpc.payload);
+            if answer.error.is_empty() {
+                mc.reply(rpc, answer.result);
+            } else {
+                mc.refuse(rpc, &answer.error);
+            }
             return Ok(());
         }
         let respond = move |mc: &mut FakeMc, rpc: &Rpc| {
@@ -2807,4 +2815,365 @@ pub fn agent_target(mc: &mut FakeMc, accepted: bool) -> Answer {
         return Answer::ok(json!({"projectId": Value::Null}));
     }
     Answer::ok(json!({"projectId": project}))
+}
+
+struct RawFakeLink {
+    kind: &'static str,
+    raw: String,
+    label: String,
+    target_page_id: String,
+    target_title: String,
+}
+
+fn norm_title(title: &str) -> String {
+    let t = title.trim().to_lowercase();
+    if t.is_empty() {
+        "untitled".to_owned()
+    } else {
+        t
+    }
+}
+
+fn strip_inline_code(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            // The escaped character may be multibyte; step over all of it.
+            let escaped = src[i + 1..].chars().next().unwrap().len_utf8();
+            for _ in 0..1 + escaped {
+                out.push(' ');
+            }
+            i += 1 + escaped;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let run = i - start;
+            let mut j = i;
+            let mut closed = None;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let s = j;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        j += 1;
+                    }
+                    if j - s == run {
+                        closed = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = closed {
+                for _ in start..end {
+                    out.push(' ');
+                }
+                i = end;
+            } else {
+                for _ in start..i {
+                    out.push('`');
+                }
+            }
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn extract_block_links(block: &Value) -> Vec<RawFakeLink> {
+    let kind = text(&block["kind"]);
+    if kind == "code" {
+        return Vec::new();
+    }
+    if kind == "subpage_link" {
+        let target_id = text(&block["linkedPageId"]);
+        if target_id.is_empty() {
+            return Vec::new();
+        }
+        let label = text(&block["text"]);
+        return vec![RawFakeLink {
+            kind: "subpage_link",
+            raw: target_id.clone(),
+            label,
+            target_page_id: target_id,
+            target_title: String::new(),
+        }];
+    }
+    let clean = strip_inline_code(&text(&block["text"]));
+    let bytes = clean.as_bytes();
+    let mut links = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            if let Some(rel_end) = clean[i + 2..].find("]]") {
+                let inner = &clean[i + 2..i + 2 + rel_end];
+                if !inner.contains('[') && !inner.contains(']') && !inner.contains('\n') {
+                    let raw = clean[i..i + 2 + rel_end + 2].to_owned();
+                    let (target, label) = match inner.split_once('|') {
+                        Some((t, l)) => (t.trim(), l.trim()),
+                        None => (inner.trim(), inner.trim()),
+                    };
+                    if !target.is_empty() {
+                        links.push(RawFakeLink {
+                            kind: "wikilink",
+                            raw,
+                            label: if label.is_empty() {
+                                target.to_owned()
+                            } else {
+                                label.to_owned()
+                            },
+                            target_page_id: String::new(),
+                            target_title: target.to_owned(),
+                        });
+                    }
+                    i = i + 2 + rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'!') {
+            if let Some(close_br) = clean[i + 1..].find("](#") {
+                let label = &clean[i + 1..i + 1 + close_br];
+                let after = i + 1 + close_br + 3;
+                if let Some(close_paren) = clean[after..].find(')') {
+                    let page_id = &clean[after..after + close_paren];
+                    if !label.contains('\n')
+                        && !page_id.is_empty()
+                        && !page_id.chars().any(char::is_whitespace)
+                    {
+                        let raw = clean[i..after + close_paren + 1].to_owned();
+                        links.push(RawFakeLink {
+                            kind: "page_link",
+                            raw,
+                            label: label.trim().to_owned(),
+                            target_page_id: page_id.to_owned(),
+                            target_title: String::new(),
+                        });
+                        i = after + close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = clean[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    links
+}
+
+fn resolve_fake_link(
+    mc: &mut FakeMc,
+    space: &str,
+    pages: &[Value],
+    link: &RawFakeLink,
+) -> (Option<String>, Option<String>, bool, Option<&'static str>) {
+    if !link.target_page_id.is_empty() {
+        if let Some(page) = pages.iter().find(|p| text(&p["id"]) == link.target_page_id) {
+            let id = text(&page["id"]);
+            let title = text(&page["title"]);
+            if live(mc, space, page.clone()) {
+                return (Some(id), Some(title), false, None);
+            }
+            return (Some(id), Some(title), true, Some("trashed"));
+        }
+        return (None, None, true, Some("missing"));
+    }
+    let wanted = norm_title(&link.target_title);
+    let mut live_hits: Vec<&Value> = Vec::new();
+    let mut trashed_hits: Vec<&Value> = Vec::new();
+    for page in pages {
+        if norm_title(&text(&page["title"])) == wanted {
+            if live(mc, space, page.clone()) {
+                live_hits.push(page);
+            } else {
+                trashed_hits.push(page);
+            }
+        }
+    }
+    live_hits.sort_by(|a, b| {
+        text(&a["createdAt"])
+            .cmp(&text(&b["createdAt"]))
+            .then_with(|| text(&a["id"]).cmp(&text(&b["id"])))
+    });
+    if let Some(hit) = live_hits.first() {
+        return (
+            Some(text(&hit["id"])),
+            Some(text(&hit["title"])),
+            false,
+            None,
+        );
+    }
+    if let Some(hit) = trashed_hits.first() {
+        return (
+            Some(text(&hit["id"])),
+            Some(text(&hit["title"])),
+            true,
+            Some("trashed"),
+        );
+    }
+    (None, Some(link.target_title.clone()), true, Some("missing"))
+}
+
+fn answer_search(mc: &mut FakeMc, space: &str, input: &Value) -> Answer {
+    let query = text(&input["query"]).trim().to_lowercase();
+    if query.is_empty() {
+        return Answer::ok(json!({"results": []}));
+    }
+    let limit = input["limit"].as_u64().unwrap_or(50) as usize;
+    let stream = stream_of(space);
+    let pages = sorted_by(all(mc, &stream, "page"), "createdAt");
+    let blocks = sorted_by(all(mc, &stream, "block"), "order");
+    let mut hits: Vec<(u8, String, String, Value)> = Vec::new();
+    for page in pages {
+        if !live(mc, space, page.clone()) {
+            continue;
+        }
+        let pid = text(&page["id"]);
+        let title = text(&page["title"]);
+        let title_hit = title.to_lowercase().contains(&query);
+        let body_block = blocks.iter().find(|b| {
+            text(&b["pageId"]) == pid && text(&b["text"]).to_lowercase().contains(&query)
+        });
+        let (matched_in, rank, snippet, block_id) = match (title_hit, body_block) {
+            (true, Some(b)) => ("both", 0u8, text(&b["text"]), json!(text(&b["id"]))),
+            (true, None) => {
+                let first = blocks
+                    .iter()
+                    .find(|b| text(&b["pageId"]) == pid)
+                    .map(|b| text(&b["text"]))
+                    .unwrap_or_default();
+                ("title", 0u8, first, Value::Null)
+            }
+            (false, Some(b)) => ("body", 1u8, text(&b["text"]), json!(text(&b["id"]))),
+            (false, None) => continue,
+        };
+        hits.push((
+            rank,
+            text(&page["createdAt"]),
+            pid.clone(),
+            json!({
+                "pageId": pid,
+                "title": title,
+                "snippet": snippet,
+                "matchedIn": matched_in,
+                "blockId": block_id,
+            }),
+        ));
+    }
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let results: Vec<Value> = hits.into_iter().take(limit).map(|(_, _, _, v)| v).collect();
+    Answer::ok(json!({"results": results}))
+}
+
+fn answer_page_links(mc: &mut FakeMc, space: &str, input: &Value) -> Answer {
+    let page_id = text(&input["pageId"]);
+    let stream = stream_of(space);
+    let pages = sorted_by(all(mc, &stream, "page"), "createdAt");
+    let blocks = sorted_by(all(mc, &stream, "block"), "order");
+    let mut outgoing = Vec::new();
+    for block in blocks.iter().filter(|b| text(&b["pageId"]) == page_id) {
+        let block_id = text(&block["id"]);
+        for link in extract_block_links(block) {
+            let (target_id, target_title, dead, reason) =
+                resolve_fake_link(mc, space, &pages, &link);
+            let label = if !link.label.is_empty() {
+                link.label
+            } else {
+                target_title.clone().unwrap_or_else(|| link.raw.clone())
+            };
+            outgoing.push(json!({
+                "blockId": block_id,
+                "kind": link.kind,
+                "raw": link.raw,
+                "label": label,
+                "targetPageId": target_id,
+                "targetTitle": target_title,
+                "dead": dead,
+                "reason": reason,
+            }));
+        }
+    }
+    let mut backlinks = Vec::new();
+    for source in &pages {
+        let source_id = text(&source["id"]);
+        if source_id == page_id || !live(mc, space, source.clone()) {
+            continue;
+        }
+        let source_title = text(&source["title"]);
+        for block in blocks.iter().filter(|b| text(&b["pageId"]) == source_id) {
+            let block_id = text(&block["id"]);
+            let snippet = text(&block["text"]);
+            for link in extract_block_links(block) {
+                let (target_id, _, dead, _) = resolve_fake_link(mc, space, &pages, &link);
+                if !dead && target_id.as_deref() == Some(page_id.as_str()) {
+                    backlinks.push(json!({
+                        "sourcePageId": source_id,
+                        "sourceTitle": source_title,
+                        "blockId": block_id,
+                        "kind": link.kind,
+                        "label": if !link.label.is_empty() { link.label } else { link.raw },
+                        "snippet": snippet,
+                    }));
+                }
+            }
+        }
+    }
+    Answer::ok(json!({
+        "pageId": page_id,
+        "outgoing": outgoing,
+        "backlinks": backlinks,
+    }))
+}
+
+fn answer_dead_links(mc: &mut FakeMc, space: &str) -> Answer {
+    let stream = stream_of(space);
+    let pages = sorted_by(all(mc, &stream, "page"), "createdAt");
+    let blocks = sorted_by(all(mc, &stream, "block"), "order");
+    let mut dead_links = Vec::new();
+    for source in &pages {
+        if !live(mc, space, source.clone()) {
+            continue;
+        }
+        let source_id = text(&source["id"]);
+        let source_title = text(&source["title"]);
+        for block in blocks.iter().filter(|b| text(&b["pageId"]) == source_id) {
+            let block_id = text(&block["id"]);
+            for link in extract_block_links(block) {
+                let (target_id, target_title, dead, reason) =
+                    resolve_fake_link(mc, space, &pages, &link);
+                if dead {
+                    let label = if !link.label.is_empty() {
+                        link.label
+                    } else {
+                        target_title.clone().unwrap_or_else(|| link.raw.clone())
+                    };
+                    dead_links.push(json!({
+                        "sourcePageId": source_id,
+                        "sourceTitle": source_title,
+                        "blockId": block_id,
+                        "kind": link.kind,
+                        "raw": link.raw,
+                        "label": label,
+                        "targetPageId": target_id,
+                        "targetTitle": target_title,
+                        "reason": reason.unwrap_or("missing"),
+                    }));
+                }
+            }
+        }
+    }
+    Answer::ok(json!({"deadLinks": dead_links}))
 }

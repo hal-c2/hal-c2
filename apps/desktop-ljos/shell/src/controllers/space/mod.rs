@@ -2568,22 +2568,30 @@ impl Space {
     }
 
     fn open_link(&mut self, engine: &Engine, target_page_id: &str, target_title: &str) {
-        let target = links::resolve(
-            self.shown_stream().borrow().of("page"),
-            target_page_id,
-            target_title,
-        );
+        let (target, fallback_title) = {
+            let stream = self.shown_stream();
+            let borrowed = stream.borrow();
+            let pages = borrowed.of("page");
+            let target = links::resolve(pages, target_page_id, target_title);
+            let title = if !target_title.is_empty() {
+                target_title.to_owned()
+            } else {
+                pages
+                    .get(target_page_id)
+                    .map(|page| text(page, "title"))
+                    .unwrap_or_else(|| target_page_id.to_owned())
+            };
+            (target, title)
+        };
         match target {
             Target::Live(id) => self.select_page(engine, &id),
-            Target::Trashed => toast(engine, "info", "Linked page is in the trash", target_title),
-            Target::Missing => {
-                let label = if !target_title.is_empty() {
-                    target_title
-                } else {
-                    target_page_id
-                };
-                toast(engine, "info", "Linked page not found", label);
-            }
+            Target::Trashed => toast(
+                engine,
+                "info",
+                "Linked page is in the trash",
+                &fallback_title,
+            ),
+            Target::Missing => toast(engine, "info", "Linked page not found", &fallback_title),
         }
     }
 
@@ -3548,6 +3556,10 @@ impl Space {
             "images" => self.images.rows(),
             "imageTrash" => self.image_trash.rows(),
             "projects" => self.project_rows.rows(),
+            "searchResults" => self.search_results.rows(),
+            "linksOutgoing" => self.links_outgoing.rows(),
+            "linksBacklinks" => self.links_backlinks.rows(),
+            "deadLinks" => self.links_dead.rows(),
             _ => Vec::new(),
         }
     }
@@ -3562,6 +3574,14 @@ impl Space {
 
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    pub fn search(&self) -> &Search {
+        &self.search
+    }
+
+    pub fn links(&self) -> &Links {
+        &self.links
     }
 
     pub fn history_blocks(&self) -> Vec<Row> {

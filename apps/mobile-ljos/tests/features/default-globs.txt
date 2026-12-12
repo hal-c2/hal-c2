@@ -135,3 +135,4 @@ timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command
 providers/claude.feature:A Claude monitor stays listed while the next turn runs
+space/search-and-links.feature
