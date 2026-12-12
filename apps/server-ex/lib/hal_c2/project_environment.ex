@@ -529,14 +529,39 @@ defmodule HalC2.ProjectEnvironment do
 
   # --- the notice --------------------------------------------------------------------
 
+  @doc """
+  Tells the run launching `label`'s session in an untrusted project that the provider
+  has no switch to skip the project's own configuration (its hooks, MCP servers and
+  rules), so the session may load it: deferring it is not supported here. HAL-C2's own
+  setup and environment gates still apply. `context` is the launch's, as for
+  `for_turn/3`.
+  """
+  def config_not_deferred(context, label) do
+    notice(
+      context,
+      [
+        "#{label} has no switch to skip this untrusted project's own configuration " <>
+          "(hooks, MCP servers, rules), so it may load it: not supported here. " <>
+          "HAL-C2's setup scripts and project environment stay off."
+      ],
+      "project-config",
+      "Project configuration not deferred"
+    )
+  end
+
   # One notice per run, on the run whose session was launched; a launch outside a run
   # (a rewind) is only logged.
-  defp notice(context, warnings) do
+  defp notice(
+         context,
+         warnings,
+         kind \\ "project-environment",
+         title \\ "Project environment not loaded"
+       ) do
     message = Enum.join(warnings, " ")
-    Logger.warning("project environment not fully loaded: #{message}")
+    Logger.warning("#{String.downcase(title)}: #{message}")
 
     with %{thread: thread, run: run} = ids when is_binary(run) <- Map.get(context, :ids) do
-      id = "turn-item:project-environment:#{run}"
+      id = "turn-item:#{kind}:#{run}"
 
       HalC2.Streams.transact(thread, :thread, fn stream ->
         if StreamState.get(stream, "turn-item")[id] do
@@ -550,7 +575,7 @@ defmodule HalC2.ProjectEnvironment do
               Orchestration.next_ordinal(stream),
               "completed",
               Entities.now(),
-              %{"title" => "Project environment not loaded", "message" => message}
+              %{"title" => title, "message" => message}
             )
 
           {[Orchestration.create("turn-item", id, item)], :ok}
@@ -561,7 +586,7 @@ defmodule HalC2.ProjectEnvironment do
     :ok
   rescue
     error ->
-      Logger.warning("project environment notice not written: #{Exception.message(error)}")
+      Logger.warning("#{kind} notice not written: #{Exception.message(error)}")
       :ok
   end
 end

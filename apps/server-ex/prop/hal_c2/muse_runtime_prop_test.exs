@@ -10,7 +10,9 @@ defmodule HalC2.MuseRuntimePropTest do
   answer the question; switch the running turn's access, which on full access answers its
   open command prompt; interrupt the
   turn; crash the runtime mid-turn; have `muse serve` exit under it, idle or mid-turn;
-  release the idle thread's session as IdleSessions does; send a message whose turn
+  release the idle thread's session as IdleSessions does; trust or distrust the
+  idle thread's project, which the next turn's `muse serve` starts under (with or
+  without `--trust-workspace`) while the session goes on; send a message whose turn
   Muse reports its context usage for only as the next turn starts; have the store
   refuse one of a waiting turn's writes (a full disk, hal-c2#1285) while Muse ignores
   the stop that sends, so the turn runs on unrecorded and Muse refuses the user's stop
@@ -171,6 +173,16 @@ defmodule HalC2.MuseRuntimePropTest do
 
         HalC2.Acp.forget("muse")
 
+        # The thread's project; a new project begins untrusted.
+        {:ok, %{"trusted" => false}} =
+          HalC2.Projects.mutate(%{
+            "type" => "project.create",
+            "projectId" => "project-1",
+            "workspaceRoot" => work
+          })
+
+        HalC2.Streams.flush_shell("project-1")
+
         {:ok, _} =
           HalC2.Settings.put(
             %{"providers" => %{"muse" => %{"enabled" => true, "binaryPath" => bin}}},
@@ -206,7 +218,9 @@ defmodule HalC2.MuseRuntimePropTest do
   # quota: the last run was refused on the quota, so the thread is limited;
   # history: what Muse's session has been sent, oldest first;
   # replies: the replies naming that history, in order;
-  # late: the messages whose turns Muse reports usage for as the next turn starts.
+  # late: the messages whose turns Muse reports usage for as the next turn starts;
+  # trusted: the project's workspace trust; host_trusted: the trust the `muse serve`
+  # the last turn ran on started under (nil before any turn).
   def initial_state,
     do: %{
       runs: [],
@@ -217,7 +231,9 @@ defmodule HalC2.MuseRuntimePropTest do
       next: 1,
       mode: "approval-required",
       quota: false,
-      late: []
+      late: [],
+      trusted: false,
+      host_trusted: nil
     }
 
   def command(%{turn: turn, next: next}) do
@@ -244,6 +260,7 @@ defmodule HalC2.MuseRuntimePropTest do
         ]}},
       {1, {:call, __MODULE__, :set_mode, [oneof(~w(approval-required full-access)), false]}},
       {1, {:call, __MODULE__, :release, []}},
+      {1, {:call, __MODULE__, :set_trust, [boolean()]}},
       {1, {:call, __MODULE__, :host_exit, []}}
     ]
 
@@ -294,7 +311,7 @@ defmodule HalC2.MuseRuntimePropTest do
     frequency(if(turn == nil, do: idle, else: busy))
   end
 
-  def precondition(%{turn: turn}, {:call, _, fun, _}) when fun in [:send, :release],
+  def precondition(%{turn: turn}, {:call, _, fun, _}) when fun in [:send, :release, :set_trust],
     do: turn == nil
 
   # A running turn takes a new mode at once; `ends?` says full access answered its prompt.
@@ -324,7 +341,14 @@ defmodule HalC2.MuseRuntimePropTest do
 
   def next_state(state, _result, {:call, _, :send, [msg, kind]}) do
     text = "#{kind} #{msg}"
-    state = %{state | next: state.next + 1, history: state.history ++ [text], quota: false}
+
+    state = %{
+      state
+      | next: state.next + 1,
+        history: state.history ++ [text],
+        quota: false,
+        host_trusted: state.trusted
+    }
 
     case kind do
       # The quota refusal fails the run at once, and the thread is limited until the reset.
@@ -389,6 +413,9 @@ defmodule HalC2.MuseRuntimePropTest do
   def next_state(state, _result, {:call, _, :crash, _}), do: end_turn(state, "failed")
   def next_state(state, _result, {:call, _, :release, _}), do: state
 
+  def next_state(state, _result, {:call, _, :set_trust, [trusted]}),
+    do: %{state | trusted: trusted}
+
   def next_state(state, _result, {:call, _, :set_mode, [mode, true]}),
     do: end_turn(%{state | mode: mode}, "completed")
 
@@ -432,7 +459,8 @@ defmodule HalC2.MuseRuntimePropTest do
         end,
       replies: model.replies,
       subs: model.subs,
-      limited: model.quota
+      limited: model.quota,
+      host_trusted: model.host_trusted
     }
 
     reply == :ok and projection == expected and counted -- model.late == []
@@ -620,14 +648,30 @@ defmodule HalC2.MuseRuntimePropTest do
     :exit, _ -> nil
   end
 
-  defp host_pid do
+  defp host_pid, do: with(%{"pid" => pid} <- last_host(), do: pid)
+
+  # The fake's last thread host start (not a read-only one, as titles use), or nil.
+  defp last_host do
     log = Path.join(Process.get(:fake_dir), "log.jsonl")
 
-    for line <- String.split(File.read!(log), "\n", trim: true),
-        %{"start" => %{"argv" => argv, "pid" => pid}} <- [JSON.decode!(line)],
+    for line <-
+          String.split(if(File.exists?(log), do: File.read!(log), else: ""), "\n", trim: true),
+        %{"start" => %{"argv" => argv} = start} <- [JSON.decode!(line)],
         "--disable-write" not in argv,
         reduce: nil,
-        do: (_ -> pid)
+        do: (_ -> start)
+  end
+
+  def set_trust(trusted) do
+    {:ok, %{"trusted" => ^trusted}} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => "project-1",
+        "trusted" => trusted
+      })
+
+    HalC2.Streams.flush_shell("project-1")
+    reply({:ok, %{}}, [])
   end
 
   def release do
@@ -759,6 +803,7 @@ defmodule HalC2.MuseRuntimePropTest do
           do: {run["userMessageId"], sub["status"]}
         ),
       limited: HalC2.Projection.Shell.thread_shell(state)["lastErrorClass"] == "usage_limit",
+      host_trusted: with(%{"argv" => argv} <- last_host(), do: "--trust-workspace" in argv),
       # The runs whose provider turns carry the usage Muse reports late.
       counted:
         for(
