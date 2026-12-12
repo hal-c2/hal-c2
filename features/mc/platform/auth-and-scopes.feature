@@ -28,6 +28,8 @@
 #   apps/server/src/auth/EnvironmentAuth.ts (client ordering, DPoP session lifetime, startup link hidden)
 #   apps/server/src/auth/PairingGrantStore.ts (token alphabet and length, single use, key-bound grants)
 #   apps/server/src/auth/dpop.ts (proof checks and replay)
+#   apps/server-ex/lib/hal_c2/auth/exchange_limit.ex (failed exchanges limited per client and per grant)
+#   apps/server-ex/lib/hal_c2/auth/dpop.ex (proofs from before a restart refused)
 #   apps/server/src/auth/http.ts (credential responses are no-store)
 #   apps/server/src/auth/utils.ts (client metadata, per-port cookie name)
 #   apps/server/src/cli/auth.ts, apps/server/src/cliAuthFormat.ts (hal-c2 auth pairing and session
@@ -604,6 +606,31 @@ Feature: MC authentication and scopes
       | names another method or address than the request | request_mismatch |
       | was made for a different access token            | token_mismatch   |
       | is not a well-formed proof                       | invalid_proof    |
+
+  # A proof the last run accepted is forgotten with its replay table, so a new MC
+  # refuses every proof dated before it could have claimed one (#1034).
+  @mc
+  Scenario: A restarted MC refuses DPoP proofs signed in its first seconds
+    Given a client that paired with a DPoP key
+    When the MC starts again in a new process
+    And it presents its access token with a proof signed as the MC started
+    Then the MC refuses it as time_window
+    And a proof signed once the MC has been up for five seconds is accepted
+
+  @mc
+  Scenario: A client that keeps failing to pair is turned away, but a valid grant still pairs it
+    Given a client whose last 20 token exchanges failed
+    When it tries to pair with a grant the MC does not know
+    Then the MC answers that it is busy and says when to try again
+    And a pairing token the MC minted still pairs the client
+
+  @mc
+  Scenario: Attempts from many addresses do not give a grant back its spent budget of failed proofs
+    Given a client whose last 20 token exchanges failed
+    And it sent 10 bad proofs with a pairing token the MC minted
+    When attempts from more than a thousand other addresses arrive
+    And the client fails 20 more token exchanges
+    Then pairing with that token from the client is still turned away until its minute is up
 
   @mc
   Scenario: A reusable development credential signs in every worktree on one host

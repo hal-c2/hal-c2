@@ -9,6 +9,7 @@
 mod agents;
 mod approvals;
 mod composer;
+mod composer_permissions;
 mod composer_phone;
 mod connection;
 mod files;
@@ -70,6 +71,7 @@ pub fn register(steps: &mut Steps) {
     terminal::register(steps);
     tablet::register(steps);
     composer::register(steps);
+    composer_permissions::register(steps);
     composer_phone::register(steps);
     question::register(steps);
 }

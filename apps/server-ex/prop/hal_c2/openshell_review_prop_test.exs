@@ -16,6 +16,8 @@ defmodule HalC2.OpenShellReviewPropTest do
     * a review whose caller ends while its sandbox is made leaves no sandbox, provider
       or token, and its thread ends as a close ends it, so no later opening of it is
       taken by that deletion (#2007);
+    * a review whose opener goes on only after the review process restarted, which
+      then watches no one, gets no token and makes nothing (#2139);
     * a thread's sandbox is the first owner's to open or close it: another owner's
       open or close is refused and changes nothing, until a restart, or its end
       being forgotten, forgets owners;
@@ -156,6 +158,7 @@ defmodule HalC2.OpenShellReviewPropTest do
       [
         {4, {:call, __MODULE__, :open, [oneof(@threads), oneof(@owners), oneof(@losses)]}},
         {1, {:call, __MODULE__, :open_ended, [oneof(@threads), oneof(@owners)]}},
+        {1, {:call, __MODULE__, :open_restarted, [oneof(@threads), oneof(@owners)]}},
         {3,
          {:call, __MODULE__, :close,
           [oneof(@threads), oneof(["stopped", "discarded"]), oneof(@owners)]}},
@@ -190,6 +193,12 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   # Only an open that gets as far as the checkout can end there.
   def precondition(state, {:call, _, :open_ended, [t, owner]}),
+    do:
+      state.threads[t] == nil and not theirs?(state, t, owner) and
+        Review.name(t) not in state.pending
+
+  # Only an open of a fresh thread gets as far as its token.
+  def precondition(state, {:call, _, :open_restarted, [t, owner]}),
     do:
       state.threads[t] == nil and not theirs?(state, t, owner) and
         Review.name(t) not in state.pending
@@ -255,6 +264,10 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   defp model(state, {:call, _, :reap, []}), do: reaped(state, nil)
   defp model(state, {:call, _, :reap_unlisted, [method]}), do: reaped(state, method)
+
+  # The open is refused once its review process restarted, which is all it changes.
+  defp model(state, {:call, _, :open_restarted, _}),
+    do: model(state, {:call, __MODULE__, :restart, []})
 
   # The review process's tables go with it: no binding, and no ending, is kept.
   defp model(state, {:call, _, :restart, []}) do
@@ -364,6 +377,9 @@ defmodule HalC2.OpenShellReviewPropTest do
     end
   end
 
+  defp result_ok(_state, {:call, _, :open_restarted, _}, result),
+    do: result == {:error, "Review sandboxes restarted while this one was made."}
+
   defp result_ok(_state, _call, result), do: result == :ok
 
   defp theirs(t), do: "The sandbox of thread #{t} is another plugin's."
@@ -437,6 +453,78 @@ defmodule HalC2.OpenShellReviewPropTest do
 
       {:ok, [Review.name(t)]}
     end)
+  end
+
+  # An open of `t` answered as far as its broker goes on only once the review process
+  # restarted. The restart deletes what `restart/0` does.
+  def open_restarted(t, owner) do
+    spec = Map.put(spec(t), :owner, owner)
+    deleting = mine()
+    forget_left()
+
+    observe(
+      fn ->
+        test = self()
+        review = Process.whereis(Review)
+        :erlang.trace(review, true, [:receive])
+        :sys.suspend(review)
+        opener = spawn(fn -> send(test, {:open_returned, Review.open(spec)}) end)
+
+        # The review process answers one of the opener's calls at a time.
+        await_call(review, opener, :opening)
+        step(review)
+        await_call(review, opener, :conn)
+        step(review)
+        await_call(review, opener, :broker)
+        :erlang.suspend_process(opener)
+        :sys.resume(review)
+        :sys.get_state(review)
+        :erlang.trace(review, false, [:receive])
+        untraced(review)
+
+        HalC2.Prop.restart_service(Review)
+        settle()
+        :erlang.resume_process(opener)
+
+        receive do
+          {:open_returned, result} ->
+            settle()
+            result
+        after
+          @wait -> raise "the open of #{t} never answered"
+        end
+      end,
+      deleting
+    )
+  end
+
+  # Waits for the suspended review process, traced for receives, to be sent `opener`'s
+  # call `name`.
+  defp await_call(review, opener, name) do
+    receive do
+      {:trace, ^review, :receive, {:"$gen_call", {^opener, _}, call}}
+      when call == name or (is_tuple(call) and elem(call, 0) == name) ->
+        :ok
+    after
+      @wait -> raise "the opener never called #{inspect(name)}"
+    end
+  end
+
+  # Lets the suspended review process handle what it was sent already, then suspends it
+  # again: both requests are queued behind it.
+  defp step(review) do
+    send(review, {:system, {self(), make_ref()}, :resume})
+    send(review, {:system, {self(), make_ref()}, :suspend})
+  end
+
+  # Drops what the trace of `review` and its system replies left in the mailbox.
+  defp untraced(review) do
+    receive do
+      {:trace, ^review, _, _} -> untraced(review)
+      {ref, _} when is_reference(ref) -> untraced(review)
+    after
+      0 -> :ok
+    end
   end
 
   # Run by the gateway for each command: the checkout's first piece waits while a step

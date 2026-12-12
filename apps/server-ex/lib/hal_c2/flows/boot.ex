@@ -4,19 +4,33 @@ defmodule HalC2.Flows.Boot do
   and after every restart of them: `:settle` fails the runs nothing runs any more, before
   any `HalC2.Flows.Live` starts; `:start` starts the flows that are on. Each then stays,
   idle, so the supervisor takes it again when it restarts the rest.
+
+  The first `:settle` under a supervisor ends runs the MC's last stop cut off, and says
+  so; a later one, runs its restarted children cut off.
   """
 
   use GenServer
   require Logger
 
   @restarted "The MC's flows restarted during this run."
+  @started {__MODULE__, :started}
 
   def child_spec(step),
     do: %{id: {__MODULE__, step}, start: {GenServer, :start_link, [__MODULE__, step]}}
 
+  # The supervisor starting, not restarting its children: the next `:settle` is the
+  # first. An upgrade in place does not come through here.
+  def first_start, do: :persistent_term.erase(@started)
+
   @impl true
   def init(:settle) do
-    HalC2.Flows.fail_cut_off(@restarted)
+    if :persistent_term.get(@started, false) do
+      HalC2.Flows.fail_cut_off(@restarted)
+    else
+      HalC2.Flows.fail_cut_off()
+      :persistent_term.put(@started, true)
+    end
+
     {:ok, :settle, :hibernate}
   end
 

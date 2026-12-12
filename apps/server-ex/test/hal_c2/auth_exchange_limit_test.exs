@@ -45,4 +45,20 @@ defmodule HalC2.AuthExchangeLimitTest do
 
     assert admitted == 20
   end
+
+  # The table is bounded oldest first, and a grant's window used to sort with the
+  # addresses: a sender with many addresses could push a spent grant's entry out
+  # and get its budget back (#2092).
+  test "a flood from many addresses does not reset a grant's spent budget" do
+    now = HalC2.Auth.now()
+    grant = "pairing-secret"
+
+    for _ <- 1..10, do: assert(ExchangeLimit.reserve_grant(grant, now) == :ok)
+    assert {:limited, _} = ExchangeLimit.reserve_grant(grant, now)
+
+    for i <- 0..1_099, do: ExchangeLimit.reserve({172, 16, div(i, 256), rem(i, 256)}, now + 1)
+
+    assert :ets.info(ExchangeLimit.table(), :size) <= 1_024
+    assert {:limited, _} = ExchangeLimit.reserve_grant(grant, now + 2)
+  end
 end

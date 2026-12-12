@@ -1677,7 +1677,7 @@ defmodule HalC2.PullRequests do
       for {{_mc, _}, {"thread", row}} <-
             HalC2.Shell.query(mc: :local, kind: "thread", present: "pullRequests"),
           host != nil and row["deletedAt"] == nil,
-          Enum.any?(row["pullRequests"] || [], &linked?(&1, host, repository, ref["number"])) do
+          Enum.any?(all_links(row), &linked?(&1, host, repository, ref["number"])) do
         row
       end
       |> Enum.sort_by(& &1["id"])
@@ -1701,6 +1701,17 @@ defmodule HalC2.PullRequests do
       Logger.warning("linked threads could not be loaded: #{kind} #{inspect(reason)}")
       refuse("linkedThreads", "Could not load linked threads.")
   end
+
+  # A row carries a bounded share of its thread's finished links
+  # (`HalC2.Projection.PullRequests.for_row/1`); the thread has the rest.
+  defp all_links(%{"pullRequestsOmitted" => omitted} = row) when omitted > 0 do
+    case HalC2.StreamState.get(HalC2.Streams.state(row["id"]), "thread")[row["id"]] do
+      nil -> row["pullRequests"] || []
+      thread -> HalC2.Projection.PullRequests.of(thread)
+    end
+  end
+
+  defp all_links(row), do: row["pullRequests"] || []
 
   defp linked?(link, host, repository, number) do
     normalized = HalC2.Projection.PullRequests.normalize(link)

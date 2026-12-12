@@ -6,7 +6,9 @@ defmodule HalC2.AuthExchangeLimitPropTest do
   end; a window that ran out starts again; the table never holds more than 1024
   addresses, forgetting run-out windows and then the oldest ones, and a VM
   restart forgets it all. Attempts on a known grant from a limited address are
-  counted against the grant the same way, keyed by its hash, with a budget of 10.
+  counted against the grant the same way, keyed by its hash, with a budget of 10,
+  and a full table forgets every address before any grant, so a flood cannot
+  reset a grant's budget.
   Time is the model's clock, which commands advance. Concurrent attempts and
   successes on a few addresses and grants linearize against the same model.
 
@@ -107,7 +109,7 @@ defmodule HalC2.AuthExchangeLimitPropTest do
       {1, {:call, __MODULE__, :grant_succeeded, [oneof(@grants)]}},
       {3, {:call, __MODULE__, :advance, [oneof([1_000, 20_000, 59_999, 60_000, 61_000])]}},
       {1, {:call, __MODULE__, :prune, [state.clock]}},
-      {1, {:call, __MODULE__, :flood, [state.next, oneof([300, 700]), state.clock]}},
+      {1, {:call, __MODULE__, :flood, [state.next, oneof([300, 700, 1_100]), state.clock]}},
       {1, {:call, __MODULE__, :size, []}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
@@ -169,13 +171,14 @@ defmodule HalC2.AuthExchangeLimitPropTest do
   def postcondition(state, {:call, _, :prune, [now]}, result),
     do: result == elem(pruned(state.entries, now), 0)
 
-  # Every attempt of a flood from a new address is admitted, and the table stays
-  # bounded throughout.
-  def postcondition(state, {:call, _, :flood, [_from, n, _now]} = call, {admitted, peak}) do
+  # Every attempt of a flood from a new address is admitted, the table stays
+  # bounded throughout, and it keeps every grant's window the model keeps.
+  def postcondition(state, {:call, _, :flood, [_from, n, _now]} = call, {admitted, peak, grants}) do
     entries = next_state(state, nil, call).entries
 
     admitted == n and peak <= @max_entries and map_size(entries) <= @max_entries and
-      size() == map_size(entries)
+      size() == map_size(entries) and
+      grants == entries |> Map.keys() |> Enum.filter(&match?({:grant, _}, &1)) |> Enum.sort()
   end
 
   def postcondition(state, {:call, _, :size, []}, result),
@@ -221,14 +224,16 @@ defmodule HalC2.AuthExchangeLimitPropTest do
     {length(gone), Map.new(kept)}
   end
 
-  # A full table forgets run-out windows, then the oldest, down to seven eighths.
+  # A full table forgets run-out windows, then the oldest, down to seven eighths,
+  # every address before any grant: a flood of new addresses never resets a
+  # grant's budget (#2092).
   defp bounded(entries, now) when map_size(entries) >= @max_entries do
     {_, entries} = pruned(entries, now)
 
     if map_size(entries) >= @max_entries do
       gone =
         entries
-        |> Enum.sort_by(fn {ip, {started, _}} -> {started, ip} end)
+        |> Enum.sort_by(fn {ip, {started, _}} -> {match?({:grant, _}, ip), started, ip} end)
         |> Enum.take(map_size(entries) - (@max_entries - div(@max_entries, 8)))
         |> Enum.map(&elem(&1, 0))
 
@@ -259,12 +264,19 @@ defmodule HalC2.AuthExchangeLimitPropTest do
 
   def advance(_ms), do: :ok
 
-  # How many of the flood's attempts were admitted, and the most the table held.
+  # How many of the flood's attempts were admitted, the most the table held, and
+  # the grant windows it holds afterwards.
   def flood(from, n, now) do
-    Enum.reduce(flood_ips(from, n), {0, 0}, fn ip, {admitted, peak} ->
-      admitted = if ExchangeLimit.reserve(ip, now) == :ok, do: admitted + 1, else: admitted
-      {admitted, max(peak, size())}
-    end)
+    {admitted, peak} =
+      Enum.reduce(flood_ips(from, n), {0, 0}, fn ip, {admitted, peak} ->
+        admitted = if ExchangeLimit.reserve(ip, now) == :ok, do: admitted + 1, else: admitted
+        {admitted, max(peak, size())}
+      end)
+
+    grants =
+      :ets.select(ExchangeLimit.table(), [{{{:grant, :_}, :_, :_}, [], [{:element, 1, :"$_"}]}])
+
+    {admitted, peak, Enum.sort(grants)}
   end
 
   def size, do: :ets.info(ExchangeLimit.table(), :size)

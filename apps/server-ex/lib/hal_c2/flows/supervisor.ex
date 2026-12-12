@@ -4,20 +4,24 @@ defmodule HalC2.Flows.Supervisor do
   and the registries that find them, their triggers and the keys their locks hold
   (`HalC2.Flows.Nodes.Lock`).
 
-  Starting, it first ends the runs a stop cut off (`HalC2.Flows.fail_cut_off/1`), so no
-  run shows as going that nothing runs; then `HalC2.Flows.boot/0` starts the flows that
-  are on. Its children restart together, and do both again as they do
-  (`HalC2.Flows.Boot`): the runs they ran end failed, and the flows that are on start.
+  Its children start with two steps (`HalC2.Flows.Boot`): the runs nothing runs any
+  more end failed, so none shows as going, and then the flows that are on start. They
+  restart together and take both steps again.
+
+  `init/1` only names the children: an upgrade in place calls it again from
+  `code_change/3` while the release handler holds the streams suspended, and a write
+  to a flow's stream from there waits on them until the upgrade times out.
   """
 
   use Supervisor
 
-  def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts) do
+    HalC2.Flows.Boot.first_start()
+    Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  end
 
   @impl true
   def init(_opts) do
-    HalC2.Flows.fail_cut_off()
-
     children = [
       {Registry, keys: :unique, name: HalC2.Flows.Registry},
       {Registry, keys: :duplicate, name: HalC2.Flows.Triggers},

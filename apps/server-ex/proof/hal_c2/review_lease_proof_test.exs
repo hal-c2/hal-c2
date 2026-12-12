@@ -25,7 +25,7 @@ defmodule HalC2.ReviewLeaseProofTest do
     ],
     covers: %{
       "HalC2.OpenShell.Review.open/1" =>
-        ~w(opening stopped-first issue create-provider create-sandbox bind bind-refused),
+        ~w(opening stopped-first issue issue-refused create-provider create-sandbox bind bind-refused),
       "HalC2.OpenShell.Review.close/3" => ~w(stop reported),
       "HalC2.OpenShell.Review.spent/3" => "spent",
       "HalC2.OpenShell.Review.reconcile/0" => ~w(reconcile wiped),
@@ -35,6 +35,7 @@ defmodule HalC2.ReviewLeaseProofTest do
       "HalC2.OpenShell.Review handle_cast {:opened, _, _}" => "opened",
       "HalC2.OpenShell.Review handle_info {:DOWN, _, :process, _, _}" => "opener-ends",
       "HalC2.OpenShell.Review state :openers" => ~w(opening opened opener-ends),
+      "HalC2.OpenShell.Review handle_call {:issue, _}" => ~w(issue issue-refused),
       "HalC2.OpenShell.Review handle_call {:bind, _}" => ~w(bind bind-refused),
       "HalC2.OpenShell.Review handle_call {:close, _, _, _}" => ~w(stop reported close delete),
       "HalC2.OpenShell.Review handle_cast {:spent, _, _, _}" => "spent",
@@ -106,6 +107,8 @@ defmodule HalC2.ReviewLeaseProofTest do
       "report" => "the agent sends its report, as many times and as often as it likes",
       "reject" => "the plugin refuses a report, which the agent may send again",
       "restart" => "the review process crashes and its supervisor starts it again",
+      "opener-ends-unseen" =>
+        "the opener's caller ends after the review process that watched it restarted",
       "down" => "the MC goes down, with every process of its own",
       "up" => "the MC comes back",
       "tick" => "the lease runs out"
@@ -122,27 +125,40 @@ defmodule HalC2.ReviewLeaseProofTest do
       ]
     }
 
-  @code ~w(opening opened stopped-first issue create-provider create-sandbox bind bind-refused
+  @code ~w(opening opened stopped-first issue issue-refused create-provider create-sandbox bind bind-refused
            deadline take reported reconcile wiped delete tick)
 
   test "no interleaving takes two reports or leaves a token or binding on a closed review",
        %{proof: proof} do
-    refute_reachable(proof, "start(1, 1, 1, 1)", "unsafe", [])
+    refute_reachable(proof, "start(1, 1, 1, 1, 1)", "unsafe", [])
   end
 
   test "a review always ends with nothing left on the gateway", %{proof: proof} do
-    refute_deadlock(proof, "start(1, 1, 1, 1)", "settled",
-      besides: ~w(open-fails opener-ends delete-fails stop spent report reject restart down up)
+    refute_deadlock(proof, "start(1, 1, 1, 1, 1)", "settled",
+      besides:
+        ~w(open-fails opener-ends opener-ends-unseen delete-fails stop spent report reject restart down up)
     )
   end
 
   test "an MC that stays up deletes its review's sandbox on its own", %{proof: proof} do
-    # A deletion the gateway refuses is the reaper's, below.
-    assert_ltl(proof, "start(0, 1, 1, 0)", "<> [] gone", fair: @code)
+    # A deletion the gateway refuses is the reaper's, below, and so is a sandbox made
+    # after a restart's reconcile by an opener that then ends unseen.
+    assert_ltl(proof, "start(0, 1, 1, 0, 0)", "<> [] gone", fair: @code)
   end
 
   test "the reaper deletes the sandbox of a review whose MC never comes back",
        %{proof: proof} do
-    assert_ltl(proof, "start(1, 1, 1, 1)", "<> [] gone", fair: @code ++ ["reap"])
+    assert_ltl(proof, "start(1, 1, 1, 1, 1)", "<> [] gone", fair: @code ++ ["reap"])
+  end
+
+  # #2139: no review process watches an opener that outlives the one it called.
+  test "an opener that ends after its review process restarted has its sandbox deleted by the reconcile or the reaper",
+       %{proof: proof} do
+    assert_ltl(proof, "start(0, 1, 0, 0, 1)", "<> [] gone", fair: @code ++ ["reap"])
+  end
+
+  test "the sandbox of an opener that ends unseen, made after the reconcile, is the reaper's",
+       %{proof: proof} do
+    assert_reachable(proof, "start(0, 1, 0, 0, 1)", "stray")
   end
 end

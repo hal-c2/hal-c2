@@ -64,7 +64,7 @@ defmodule HalC2.ShellProjectionPropTest do
         }
 
         (Enum.all?(Map.values(results), &(&1 == whole)) and
-           (whole == nil or persisted == [whole]))
+           (whole == nil or persisted == [whole]) and bounded?(whole, in_memory))
         |> when_fail(
           IO.puts("""
           events: #{inspect(events, pretty: true, limit: :infinity)}
@@ -77,6 +77,20 @@ defmodule HalC2.ShellProjectionPropTest do
         HalC2.Prop.stop_services()
       end
     end
+  end
+
+  # A row carries at most 20 finished links and no finished tombstone, and
+  # every link it leaves out is counted.
+  defp bounded?(nil, _state), do: true
+
+  defp bounded?({"thread", row}, state) do
+    all = HalC2.Projection.PullRequests.of(StreamState.get(state, "thread")[@thread])
+    finished = Enum.filter(row["pullRequests"], &(&1["snapshot"]["state"] in ~w(merged closed)))
+    unfinished = Enum.reject(all, &(&1["snapshot"]["state"] in ~w(merged closed)))
+
+    length(finished) <= 20 and not Enum.any?(finished, &(&1["source"] == "stack-dismissed")) and
+      Enum.all?(unfinished, &(&1 in row["pullRequests"])) and
+      (row["pullRequestsOmitted"] || 0) == length(all) - length(row["pullRequests"])
   end
 
   defp fold(state, events, seq) do
@@ -183,12 +197,44 @@ defmodule HalC2.ShellProjectionPropTest do
       {"archivedAt", iso()},
       {"activeProviderThreadId", maybe(oneof(["pt1", "pt2"]))},
       {"forkedFrom", oneof([nil, %{"type" => "run", "threadId" => "t0", "runId" => "r1"}])},
-      {"pullRequests", oneof([[], [%{"url" => "https://example.com/a/b/pull/1"}]])},
+      {"pullRequests",
+       oneof([
+         [],
+         [%{"url" => "https://example.com/a/b/pull/1"}],
+         list(link()),
+         let(n <- integer(20, 60), do: vector(n, link()))
+       ])},
       {"historyOrigin", maybe("v1_import")},
       {"moving", maybe(%{"to" => "env-b"})},
       {"settledOverride", maybe(oneof(["settled", "unsettled"]))},
       {"pinnedAt", iso()}
     ])
+  end
+
+  # Times drawn from a few seconds, so links tie and the row's order must hold anyway.
+  defp link do
+    let {number, source, state, linked, done} <-
+          {integer(1, 40), oneof(~w(manual stack stack-dismissed)),
+           oneof([nil, "open", "merged", "closed"]), integer(0, 3), integer(0, 3)} do
+      at = &"2026-09-01T00:00:0#{&1}.000Z"
+
+      %{
+        "host" => "github.com",
+        "repository" => "a/b",
+        "number" => number,
+        "url" => "https://github.com/a/b/pull/#{number}",
+        "source" => source,
+        "linkedAt" => at.(linked),
+        "snapshot" =>
+          state &&
+            %{
+              "state" => state,
+              "mergedAt" => state == "merged" && at.(done),
+              "closedAt" => at.(done)
+            },
+        "stack" => nil
+      }
+    end
   end
 
   @run_statuses ~w(preparing starting running waiting completed failed cancelled interrupted rolled_back)

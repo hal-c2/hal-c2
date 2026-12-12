@@ -14,7 +14,8 @@ defmodule HalC2.Auth.ExchangeLimit do
   attempts are then reserved against the grant itself (`reserve_grant/2`), so bad
   proofs on a live grant are bounded too. The table is bounded: expired windows go
   on `HalC2.Auth`'s pruning and whenever it fills, and past the cap the
-  longest-held windows go first. `HalC2.Auth` creates the table and keeps it
+  longest-held address windows go first, and grant windows only after them.
+  `HalC2.Auth` creates the table and keeps it
   across its restarts; without it every attempt is allowed (the
   exchange then fails for want of an Auth server anyway).
   """
@@ -102,8 +103,11 @@ defmodule HalC2.Auth.ExchangeLimit do
   # Keeps the table under `@max_entries`: run-out windows go first, then the
   # longest-held ones (oldest window, then lowest key, so the order is the same
   # every time) down to seven eighths of the cap, so a flood of new addresses
-  # pays for a sort once in a while rather than on every one. Only called before
-  # a new key goes into a full table.
+  # pays for a sort once in a while rather than on every one. Address windows go
+  # before any grant's: a sender with many addresses must not be able to push a
+  # grant's spent budget out and start it again (#2092). Grant windows are still
+  # held under the same cap, and only a grant Auth knows gets one. Only called
+  # before a new key goes into a full table.
   defp bound(now) do
     if :ets.info(@table, :size) >= @max_entries do
       prune(now)
@@ -112,12 +116,14 @@ defmodule HalC2.Auth.ExchangeLimit do
       if size >= @max_entries do
         @table
         |> :ets.tab2list()
-        |> Enum.sort_by(fn {key, started, _count} -> {started, key} end)
+        |> Enum.sort_by(fn {key, started, _count} -> {grant?(key), started, key} end)
         |> Enum.take(size - (@max_entries - div(@max_entries, 8)))
         |> Enum.each(&:ets.delete(@table, elem(&1, 0)))
       end
     end
   end
+
+  defp grant?(key), do: match?({:grant, _}, key)
 
   defp table?, do: :ets.whereis(@table) != :undefined
 end
