@@ -96,9 +96,9 @@ defmodule HalC2.Flows.Nodes.AwsBilling do
     end
 
     bill = fn op ->
-      with {:error, why} = refused <- ctx.bill.(op) do
+      with {:error, why} = err <- ctx.bill.(op) do
         Agent.update(floor, &(&1 || why))
-        refused
+        err
       end
     end
 
