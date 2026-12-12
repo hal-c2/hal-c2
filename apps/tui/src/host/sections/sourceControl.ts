@@ -88,8 +88,8 @@ export function sourceControlSection(host: SectionHost): SettingsSection {
     commands: () => [
       {
         id: "section.sourceControl",
-        title: "Source control settings",
-        keywords: "git github gitlab hosting tools sign in",
+        title: "Source Control",
+        keywords: "settings git github gitlab hosting tools sign in",
         action: "section.open",
         payload: { id: "sourceControl" },
       },

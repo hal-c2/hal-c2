@@ -313,7 +313,7 @@ Feature: Command palette
 
   Rule: Choosing entries
 
-    @shared @backlog-mobile @backlog-tui @priority-high
+    @shared @backlog-mobile @priority-high
     Scenario: Enter runs the highlighted entry
       Given the command palette lists "Open settings"
       When the user moves the highlight to "Open settings" and presses Enter

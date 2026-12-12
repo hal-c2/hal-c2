@@ -1,6 +1,7 @@
 # Sources:
 #   hal-c2/hal-c2#1970 (contain agent processes: workspace-only writes, allowlisted egress)
 #   hal-c2/hal-c2#1971 and features/settings/agent-microvm.feature (microVM tier)
+#   hal-c2/hal-c2#2001 (remote project sandbox toggle writes the owning MC, or disables when offline)
 #   "Clean-Room Requirements and System Design" (Tiered Containment Broker, the OS tier)
 #   docs/user/project-settings.md (Agent sandbox)
 #   apps/server-ex/lib/hal_c2/agent_sandbox.ex, agent_sandbox/bubblewrap.ex,
@@ -158,3 +159,21 @@ Feature: Running agents in a sandbox
     And the allowed hosts of "shop" are not offered
     When the user starts a new thread in "shop"
     Then the composer no longer says the thread is sandboxed
+
+  # A project on another MC writes its sandbox setting to that MC, never to the connected MC's
+  # own settings. Desktop and mobile share ProjectSettingsController, which already routes writes
+  # through SettingsScope::write to the owning MC; desktop/mobile feature steps are not wired yet.
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile
+  Scenario: Turning on the agent sandbox for a project on another MC writes that MC's settings
+    Given the project "farm" lives on "attic", another MC of the cluster
+    When the user turns on the agent sandbox in the project settings of "farm"
+    Then "attic" records the agent sandbox of "farm" as on
+    And "laptop" keeps its own settings unchanged
+    And the project settings of "farm" show the agent sandbox on
+
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile
+  Scenario: The agent sandbox of a project on an offline MC cannot be changed
+    Given the project "farm" lives on "attic", another MC of the cluster, which is offline
+    When the user opens the project settings of "farm"
+    Then the agent sandbox of "farm" cannot be changed because "attic" is offline
+    And "laptop" keeps its own settings unchanged

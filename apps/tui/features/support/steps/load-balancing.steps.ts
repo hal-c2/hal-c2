@@ -35,7 +35,7 @@ const weights = (ctx: World) =>
 
 /** The "Load balancing" group of the settings overview, by row label; null when not offered. */
 async function settingsShown(ctx: World): Promise<Record<string, string> | null> {
-  await runPaletteCommand(ctx, "Settings");
+  await runPaletteCommand(ctx, "Open settings");
   const screen = await settle(ctx);
   const group = (ctx.host!.state.get("settings") as TuiSettingsState).groups.find(
     (candidate) => candidate.title === "Load balancing",
@@ -155,7 +155,7 @@ step("only one machine is connected", (ctx: World) => {
 
 step("the user opens connection settings", async (ctx: World) => {
   await ui(ctx);
-  await runPaletteCommand(ctx, "Settings");
+  await runPaletteCommand(ctx, "Open settings");
   expect(ctx.host!.state.get("mode")).toBe("settings");
 });
 

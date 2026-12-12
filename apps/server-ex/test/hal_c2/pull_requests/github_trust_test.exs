@@ -196,7 +196,8 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
 
   # Synthetic: who supplied the head, from the verified signatures on its commits
   # and its last force-push, each with its immutable id and standing. A GitHub-signed
-  # commit linked to no account names no one.
+  # commit linked to no account is whoever can push to the head: on this branch of
+  # the repository, its writers, who add no supplier.
   test "who supplied the head: its committers and its last force-pusher", context do
     user = fn login, id -> %{"__typename" => "User", "login" => login, "id" => id} end
 
@@ -255,12 +256,11 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
 
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
 
-    # The author by their association, the stranger by their read permission, the
-    # unlinked commit by no one; web-flow's commit counts as its author's.
+    # The author by their association, the stranger by their read permission; the
+    # unlinked commit adds no one, and web-flow's commit counts as its author's.
     assert [
              %{"login" => "olafura", "id" => _, "association" => "MEMBER"},
-             %{"login" => "stranger", "id" => "U_2", "type" => "User", "role" => "read"},
-             %{"login" => nil}
+             %{"login" => "stranger", "id" => "U_2", "type" => "User", "role" => "read"}
            ] = trust["committers"]
 
     assert trust["committersComplete"] == false
@@ -444,8 +444,10 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
   end
 
   # Synthetic: GitHub signed a commit whose author links to a member, but whose
-  # committer links to no account. Whoever committed it is unknown, never the author.
-  test "an unlinked committer is no one, whoever its author is linked to", context do
+  # committer links to no account. Whoever committed it is whoever can push to the
+  # head, never the author its email links to: on a branch of the repository its
+  # writers, who add no supplier.
+  test "an unlinked committer is whoever can push, never the email-linked author", context do
     edit = fn answer ->
       put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
         "pageInfo" => %{"hasNextPage" => false},
@@ -464,7 +466,7 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     end
 
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
-    assert trust["committers"] == [%{"login" => nil}]
+    assert trust["committers"] == []
     assert trust["committersComplete"] == true
   end
 
@@ -593,38 +595,106 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     assert [%{"login" => "stranger", "id" => "U_2", "role" => "read"}] = trust["committers"]
   end
 
-  # Synthetic (#2094): GitHub's `GitActor.user` is a `User`, so a commit GitHub signed
-  # for a bot (such as Dependabot) links no account: its supplier is unknown, never
-  # the bot by the name and email it carries.
-  test "a GitHub-signed bot commit is someone unknown", context do
-    web_flow = %{"__typename" => "User", "login" => "web-flow", "id" => "U_3"}
+  # Dependabot's pull request on cli/cli (#2207): GitHub signed its commit (signer
+  # `web-flow`), the committer `GitHub <noreply@github.com>` links no account, and the
+  # author's `user` is a `User`-typed `dependabot[bot]` with the bot's node id, linked
+  # by its noreply email alone. On a branch of the repository, which only its
+  # writers can push to, the commit adds no supplier: the bot that opened it stands
+  # behind it.
+  test "a GitHub-signed bot commit on a branch of the repository adds no supplier",
+       context do
+    trust = trust(context, "cli_cli_15302", nil)
 
-    edit = fn answer ->
-      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
-        "pageInfo" => %{"hasNextPage" => false},
-        "nodes" => [
-          %{
-            "commit" => %{
-              "committer" => %{"user" => web_flow},
-              "author" => %{
-                "name" => "dependabot[bot]",
-                "email" => "49699333+dependabot[bot]@users.noreply.github.com",
-                "user" => nil
-              },
-              "signature" => %{
-                "isValid" => true,
-                "wasSignedByGitHub" => true,
-                "signer" => nil
-              }
-            }
-          }
-        ]
+    assert %{"login" => "dependabot", "id" => "MDM6Qm90NDk2OTkzMzM=", "type" => "Bot"} =
+             trust["author"]
+
+    assert trust["isCrossRepository"] == false
+    assert trust["committers"] == []
+    assert trust["committersComplete"] == true
+    assert trust["pusher"] == nil
+  end
+
+  # Dependabot's commit as GitHub returns it, on someone else's head.
+  defp bot_commit(answer, head) do
+    commit =
+      answer
+      |> get_in(["data", "repository", "pullRequest", "commits", "nodes"])
+      |> hd()
+
+    answer
+    |> update_in(["data", "repository", "pullRequest"], &Map.merge(&1, head))
+    |> put_in(["data", "repository", "pullRequest", "commits", "nodes"], [commit])
+  end
+
+  @stranger %{"__typename" => "User", "login" => "stranger", "id" => "U_2"}
+
+  # Synthetic (#2207): a stranger makes GitHub sign a commit on their fork carrying
+  # Dependabot's noreply email, which links its author to the bot. The fork's owner
+  # supplied it, never the bot.
+  test "a GitHub-signed commit with a bot's email on a fork is the fork owner's", context do
+    edit =
+      &bot_commit(&1, %{
+        "isCrossRepository" => true,
+        "headRepositoryOwner" => @stranger
       })
+
+    trust = trust(context, "cli_cli_15302", nil, %{"stranger" => "read"}, edit)
+    assert [%{"login" => "stranger", "id" => "U_2", "role" => "read"}] = trust["committers"]
+  end
+
+  # Synthetic (#2207): an unsigned commit carrying Dependabot's name and email on a
+  # stranger's fork is the stranger's.
+  test "an unsigned commit with a bot's name on a fork is the fork owner's", context do
+    edit = fn answer ->
+      answer
+      |> bot_commit(%{"isCrossRepository" => true, "headRepositoryOwner" => @stranger})
+      |> put_in(
+        [
+          "data",
+          "repository",
+          "pullRequest",
+          "commits",
+          "nodes",
+          Access.at(0),
+          "commit",
+          "signature"
+        ],
+        nil
+      )
     end
 
-    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
+    trust = trust(context, "cli_cli_15302", nil, %{"stranger" => "read"}, edit)
+    assert [%{"login" => "stranger", "id" => "U_2", "role" => "read"}] = trust["committers"]
+  end
 
-    assert trust["committers"] == [%{"login" => nil}]
+  # Synthetic (#2207): someone rebases Dependabot's commit, signing it themself, and
+  # force-pushes it. The commit keeps the bot's email, but it and the head are theirs.
+  test "a bot's commit rebased by a person is that person's", context do
+    edit = fn answer ->
+      answer
+      |> bot_commit(%{})
+      |> update_in(
+        ["data", "repository", "pullRequest", "commits", "nodes", Access.at(0), "commit"],
+        &Map.merge(&1, %{
+          "committer" => %{"user" => @stranger},
+          "signature" => %{"isValid" => true, "wasSignedByGitHub" => false, "signer" => @stranger}
+        })
+      )
+      |> update_in(["data", "repository", "pullRequest", "timelineItems", "nodes"], fn nodes ->
+        nodes ++
+          [
+            %{
+              "__typename" => "HeadRefForcePushedEvent",
+              "createdAt" => "2026-12-10T00:00:00Z",
+              "actor" => @stranger
+            }
+          ]
+      end)
+    end
+
+    trust = trust(context, "cli_cli_15302", nil, %{"stranger" => "read"}, edit)
+    assert [%{"login" => "stranger", "id" => "U_2", "role" => "read"}] = trust["committers"]
+    assert %{"login" => "stranger", "id" => "U_2", "role" => "read"} = trust["pusher"]
   end
 
   # Synthetic: a hundred later label events push the last force-push out of the page

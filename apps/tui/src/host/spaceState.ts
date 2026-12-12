@@ -221,6 +221,7 @@ export interface SpaceControllerOptions {
 /** A palette entry; one offered several times is told apart by its payload. */
 export interface SpaceCommand {
   readonly title: string;
+  readonly keywords?: string;
   readonly action: string;
   readonly payload?: unknown;
 }
@@ -4087,12 +4088,16 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     },
     commands: () => {
       const entries: SpaceCommand[] = [
-        { title: open ? "Close Spaces" : "Spaces", action: open ? "space.close" : "space.open" },
+        {
+          title: open ? "Close Spaces" : "Open Space",
+          ...(open ? {} : { keywords: "spaces" }),
+          action: open ? "space.close" : "space.open",
+        },
       ];
       if ((options.projects?.() ?? []).length > 0) {
         entries.push(
-          { title: "Edit a project file as a page…", action: "space.openProjectFile" },
-          { title: "Scan a project for Space files…", action: "space.scanFiles" },
+          { title: "Edit a project file as a page", action: "space.openProjectFile" },
+          { title: "Scan project for Space files", action: "space.scanFiles" },
         );
       }
       if (!open) return entries;
@@ -4112,15 +4117,15 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Delete page for good", action: "space.deleteForGood" },
           { title: "Restore page from the trash", action: "space.restore" },
           { title: "Import a Markdown file as a page", action: "space.import" },
-          { title: "Write a page from a thread", action: "space.fromThread" },
+          { title: "Create page from thread", keywords: "write", action: "space.fromThread" },
           { title: "Copy page as Markdown", action: "space.export" },
-          { title: "Page history", action: "space.history" },
+          { title: "Show page history", action: "space.history" },
           { title: "Search Space", action: "space.search" },
           { title: "Page links & backlinks", action: "space.links" },
           { title: "Dead links in Space", action: "space.deadLinks" },
           { title: "New deck", action: "space.newDeck" },
-          { title: "Make a deck from the selected page", action: "space.deckFromPage" },
-          { title: "Present the selected deck", action: "space.present" },
+          { title: "Make a deck from page", action: "space.deckFromPage" },
+          { title: "Present deck", action: "space.present" },
           ...siteCommands(),
           { title: "Images in this Space", action: "space.images" },
         );
@@ -4178,9 +4183,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Link a subpage", action: "space.link" },
           { title: "This page's update", action: "space.update" },
           { title: "Copy page as Markdown", action: "space.export" },
-          { title: "Make a deck from this page", action: "space.deckFromPage" },
+          { title: "Make a deck from page", action: "space.deckFromPage" },
           { title: "Restore page from the trash", action: "space.restore" },
-          { title: "Page history", action: "space.history" },
+          { title: "Show page history", action: "space.history" },
           { title: "Search Space", action: "space.search" },
           { title: "Page links & backlinks", action: "space.links" },
           { title: "Dead links in Space", action: "space.deadLinks" },

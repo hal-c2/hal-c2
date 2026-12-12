@@ -40,7 +40,7 @@ export function detailCommands(input: {
     },
     {
       id: "settings",
-      title: "Settings",
+      title: "Open settings",
       keywords: "keybindings reference help providers",
       action: "settings.open",
     },

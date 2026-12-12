@@ -87,7 +87,7 @@ export function usageSection(host: SectionHost): SettingsSection {
     commands: () => [
       {
         id: "section.usage",
-        title: "Usage",
+        title: "Open usage",
         keywords: "tokens cost spend totals providers settings",
         action: "section.open",
         payload: { id: "usage" },

@@ -153,8 +153,9 @@ export function storageSection(host: SectionHost): SettingsSection {
     commands: () => [
       {
         id: "section.storage",
-        title: "Storage settings",
-        keywords: "cleanup worktrees disk logs artifacts delete temporary files tmp tmpdir folder",
+        title: "Storage",
+        keywords:
+          "settings cleanup worktrees disk logs artifacts delete temporary files tmp tmpdir folder",
         action: "section.open",
         payload: { id: "storage" },
       },

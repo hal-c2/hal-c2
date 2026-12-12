@@ -1058,7 +1058,12 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
              "curl -fsS --user … https://"},
             {"/usr/bin/curl -uuser:hunter2 https://x.example.com", "/usr/bin/curl -u… https://"},
             {"lftp -u user,hunter2 ftp.example.com", "lftp -u … ftp.example.com"},
-            {"sshpass -p hunter2 ssh host", "sshpass -p … ssh host"}
+            {"sshpass -p hunter2 ssh host", "sshpass -p … ssh host"},
+            {"mongosh -u admin -p hunter2 mongodb://db.example.com",
+             "mongosh -u admin -p … mongodb://db.example.com"},
+            {"mongo --password=hunter2 app", "mongo --password=… app"},
+            {"redis-cli -a hunter2 ping", "redis-cli -a … ping"},
+            {"redis-cli -h cache --pass hunter2 get k", "redis-cli -h cache --pass … get k"}
           ] do
         text = digest(cmd)
         refute text =~ "hunter2", "#{inspect(cmd)} showed #{inspect(text)}"
@@ -1073,12 +1078,72 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
             "docker run -u 1000:1000 image",
             "mysql -u alice app",
             "mysql -p app; ls -p2 x",
-            "psql -U alice -W app"
+            "psql -U alice -W app",
+            "mongosh -u alice app; nc -p 4000 host",
+            "redis-cli ping; grep -a x log"
           ] do
         assert digest(cmd) =~ cmd
       end
 
       refute digest("mysql -u alice app") == digest("mysql -u bob app")
+    end
+
+    test "a credential flag is masked at the end of a group of short flags and with its value attached" do
+      for {cmd, shown} <- [
+            {"curl -fsSu user:hunter2 https://x.example.com", "curl -fsSu … https://x"},
+            {"curl -fsSuuser:hunter2 https://x.example.com", "curl -fsSu… https://x"},
+            {"curl -fsSu 'user:hunter2' https://x.example.com", "curl -fsSu … https://x"},
+            {"curl -sU proxy:hunter2 -x http://proxy.example.com https://x.example.com",
+             "curl -sU … -x http://proxy.example.com"},
+            {"curl --user=user:hunter2 https://x.example.com", "curl --user=… https://x"},
+            {"lftp -du user,hunter2 ftp.example.com", "lftp -du … ftp.example.com"},
+            {"smbclient //host/share -NU user%hunter2 -c ls",
+             "smbclient //host/share -NU … -c ls"},
+            {"sshpass -ep hunter2 ssh host", "sshpass -ep … ssh host"},
+            {"sshpass -phunter2 ssh host", "sshpass -p… ssh host"},
+            {"mysql -u root -Bphunter2 app", "mysql -u root -Bp… app"},
+            # The flag is found past a quoted `;` and a continued line, as the shell reads them.
+            {"curl -d 'a;b' -u user:hunter2 https://x.example.com",
+             "curl -d 'a;b' -u … https://x"},
+            {"curl -u \\\n  user:hunter2 https://x.example.com", "curl -u … https://x"}
+          ] do
+        text = digest(cmd)
+        refute text =~ "hunter2", "#{inspect(cmd)} showed #{inspect(text)}"
+        assert text =~ shown, "#{inspect(cmd)} showed #{inspect(text)}"
+      end
+
+      # The other letters of the group, a flag group without one, the program's other
+      # words and the mysql family's `-p` with nothing attached keep theirs.
+      for cmd <- [
+            "curl -fsS -o out.txt https://x.example.com/u",
+            "sort -fu names.txt",
+            "mysql -u root -Bp app",
+            "sshpass -f pw.txt ssh -p2222 host"
+          ] do
+        assert digest(cmd) =~ cmd
+      end
+
+      refute digest("curl -fsSu user:hunter2 https://one.example.com") ==
+               digest("curl -fsSu user:hunter2 https://two.example.com")
+    end
+
+    test "a NAME=value's value is masked up to its own quoting's end, never past it" do
+      for {cmd, shown} <- [
+            {"git commit -m 'set TOKEN=hunter2' -m 'first note'",
+             "git commit -m 'set TOKEN=…' -m 'first note'"},
+            {~s(echo "x TOKEN=hunter2" "first note"), ~s(echo "x TOKEN=…" "first note")},
+            {"echo 'TOKEN=hunter2' first", "echo 'TOKEN=…' first"},
+            {"TOKEN='a hunter2' make first", "TOKEN=… make first"},
+            {~s(TOKEN="a b hunter2" make first), "TOKEN=… make first"},
+            {"TOKEN=a\\ hunter2 make first", "TOKEN=… make first"},
+            {"env A=1 TOKEN=hunter2 pytest -q first", "env A=… TOKEN=… pytest -q first"}
+          ] do
+        text = digest(cmd)
+        refute text =~ "hunter2", "#{inspect(cmd)} showed #{inspect(text)}"
+        assert text =~ shown, "#{inspect(cmd)} showed #{inspect(text)}"
+        # The argument after it still tells two commands apart.
+        refute text == digest(String.replace(cmd, "first", "second")), inspect(cmd)
+      end
     end
 
     test "ends a heredoc where the shell does, and hides the rest when nothing ends it" do

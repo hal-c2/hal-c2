@@ -961,7 +961,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     commands: () => [
       {
         id: "section.scheduledTasks",
-        title: "Scheduled tasks",
+        title: "Scheduled Tasks",
         keywords: "schedule timer cron recurring automation settings",
         action: "section.open",
         payload: { id: "scheduledTasks" },

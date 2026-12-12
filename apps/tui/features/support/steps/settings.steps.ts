@@ -15,7 +15,7 @@ const rowValue = (ctx: World, group: string, label: string) =>
     .groups.find((entry) => entry.title === group)
     ?.rows.find((row) => row.label === label)?.value;
 
-/** Open settings as the palette's "Settings" command does. */
+/** Open settings as the palette's "Open settings" command does. */
 async function openSettings(ctx: World): Promise<void> {
   await ready(ctx);
   ctx.host!.dispatch("settings.open");

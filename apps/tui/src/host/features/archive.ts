@@ -55,7 +55,7 @@ export function createArchiveFeature(kit: FeatureKit): Feature {
     commands: () => [
       {
         id: "archive.open",
-        title: "Archived threads",
+        title: "Open archived threads",
         keywords: "archive unarchive restore old",
         action: "archive.open",
       },

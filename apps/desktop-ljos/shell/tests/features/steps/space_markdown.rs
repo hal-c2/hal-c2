@@ -578,13 +578,25 @@ fn register_markdown(steps: &mut Steps) {
         |world, _, _| {
             let page = draw_page(world)?;
             let said = "``[[Roadmap]]`` is how [[Roadmap|the plan]] is linked.";
-            shown_of(world, page, "spaceBlockText:", said)?;
+            let drawn_item = shown_of(world, page, "spaceBlockText:", said)?;
             let block = shown_of(world, page, "spaceBlock:", said)?;
             let drawn = string_of(world, block, "drawnSource");
             expect!(
                 drawn
                     == "``[[Roadmap]]`` is how [the plan](hal-c2-space-wiki://Roadmap) is linked.",
                 "the block draws {drawn:?}"
+            );
+            let Some(prose) = find_editor(world, page, drawn_item, "markdownProse") else {
+                fail!("no markdownProse under spaceBlockText");
+            };
+            let html = string_of(world, prose, "text");
+            expect!(
+                html.contains("href=\"hal-c2-space-wiki://Roadmap\">the plan</a>"),
+                "the wikilink outside code is not drawn as an anchor in {html}"
+            );
+            expect!(
+                !html.contains("href=\"hal-c2-space-wiki://Roadmap\">Roadmap</a>"),
+                "the wikilink inside code was drawn as an anchor in {html}"
             );
             Ok(())
         },

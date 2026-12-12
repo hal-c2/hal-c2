@@ -51,8 +51,19 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   # A quoted string, which a newline in it shows to be text (a commit message's body, a
   # file's lines), not a word.
   @quoted ~S{\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"}
+  # The pieces a command line splits into, as the shell reads it: a run of blanks (a
+  # backslash-newline among them), a newline or an operator, which ends a command, or a
+  # word, whose quoted parts (`'...'`, `$'...'`, `"..."`) and escapes keep their text in
+  # it. A quote left open runs to the end. Joined, they give the line back.
+  @word_part ~S{\$'(?:\\.|[^'\\])*'?|'[^']*'?|"(?:\\.|[^"\\])*"?|\\.?|[^\s;&|()`'"\\]}
+  @piece Regex.compile!("(?:[^\\S\\n]|\\\\\\n)+|[\\n;&|()`]|(?:#{@word_part})+", "s")
+  @word_parts Regex.compile!(@word_part, "s")
+  @quoted_whole Regex.compile!("^(?:#{@quoted})$", "s")
   # `NAME=value`, set before a command, by `export` or `env`, or passed to one (`make
-  # TOKEN=...`): any of them may be a secret. A flag's (`--maxfail=1`) is not one.
+  # TOKEN=...`): any of them may be a secret. A flag's (`--maxfail=1`) is not one. A
+  # word that is one is masked whole; in a quoted word's text (`-m 'set TOKEN=...'`,
+  # `sh -c "TOKEN=... run"`) only up to that text's end, never past its closing quote.
+  @assignment_word ~r/^[A-Za-z_]\w*=/
   @assignment Regex.compile!("(^|[\\s;&|(`])([A-Za-z_]\\w*)=#{@value}*")
   # A here-string's text, `<<< '...'`.
   @here_string Regex.compile!("<<<\\s*#{@value}+")
@@ -82,24 +93,29 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   @userinfo ~r{(\b[a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@}
   @query_secret Regex.compile!("(?i)([?&][\\w-]*#{@secret_word}[\\w-]*=)[^\\s&'\"]+")
   # Short flags that carry a secret only for the programs that read one there: a
-  # word as a program (`mysql`, `/usr/bin/curl`), then anything short of the
-  # command's end, then the flag. Elsewhere `-u` and `-p` are other things (`sort
-  # -u`, `ssh -p2222`, `docker run -u 1000`), and a user name is no secret
-  # (`mysql -u alice`), so they keep their values and the digest tells them apart.
-  @in_command "(^|[\\s;&|(/])("
-  @to_flag "\\s(?:[^;&|\\n]*?\\s)?"
-  # The mysql family's password, only ever attached (`-p secret` asks, and
-  # `secret` is the database): `mysql -u root -phunter2`, `mysqldump -phunter2`.
-  @mysql_password Regex.compile!(
-                    "#{@in_command}(?:mysql\\w*|mariadb[\\w-]*)#{@to_flag}-p)#{@value}+"
-                  )
-  # `sshpass -p hunter2 ssh host`.
-  @sshpass_password Regex.compile!("#{@in_command}sshpass#{@to_flag}-p\\s*)#{@value}+")
-  # `user:password` (`user,password` for lftp, `user%password` for smbclient):
-  # `curl -u user:hunter2`, `curl --proxy-user ...`, `lftp -u user,hunter2`.
-  @user_password Regex.compile!(
-                   "#{@in_command}(?:curl|lftp|smbclient)#{@to_flag}(?:-[uU]\\s*|--(?:proxy-)?user[=\\s]\\s*))#{@value}+"
-                 )
+  # word as a program (`mysql`, `/usr/bin/curl`), then, anywhere short of the command's
+  # end, the flag. Elsewhere `-u` and `-p` are other things (`sort -u`, `ssh -p2222`,
+  # `docker run -u 1000`), and a user name is no secret (`mysql -u alice`), so they keep
+  # their values and the digest tells them apart. The flag may close a group of short
+  # flags (`curl -fsSu user:...`, `sshpass -ep ...`), whose letters before it are kept;
+  # what follows it in its word is its value (`-uuser:...`, `-fsSuuser:...`), as getopt
+  # reads it. That masks a word too many when an earlier letter takes a value of its own
+  # (`mysql -hpg.example.com`), never one too few.
+  #
+  # `user:password` (`user,password` for lftp, `user%password` for smbclient), by `-u`,
+  # `-U`, `--user` or `--proxy-user`, attached or as the next word: `curl -u user:...`.
+  # `sshpass -p ... ssh host`, attached or not. The mysql family's password, only ever
+  # attached (`-p secret` asks, and `secret` is the database): `mysql -u root -p...`.
+  # mongosh's and the old mongo shell's `-p` or `--password`, and redis-cli's `-a` or
+  # `--pass`, attached or as the next word: `mongosh -u admin -p ...`, `redis-cli -a ...`.
+  @credential_flags %{
+    user: {~r/^(-[A-Za-z0-9]*?[uU]|--(?:proxy-)?user(?:=|$))(.*)$/s, :next_word},
+    sshpass: {~r/^(-[A-Za-z0-9]*?p)(.*)$/s, :next_word},
+    mysql: {~r/^(-[A-Za-z0-9]*?p)(.*)$/s, :attached},
+    mongo: {~r/^(-p|--password(?:=|$))(.*)$/s, :next_word},
+    redis: {~r/^(-a|--pass(?:=|$))(.*)$/s, :next_word}
+  }
+  @mysql ~r/^(?:mysql\w*|mariadb[\w-]*)$/
 
   def test_run_re, do: @test_run
   def error_re, do: @error
@@ -344,16 +360,101 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
       end)
 
     shell = Regex.replace(@here_string, shell, "<<< …")
-    shell = Regex.replace(@assignment, shell, "\\1\\2=…")
+    shell = mask_words(shell)
     shell = Regex.replace(@userinfo, shell, "\\1…@")
     shell = Regex.replace(@header, shell, &mask_header/4)
     shell = Regex.replace(@bearer, shell, "\\1…")
     shell = Regex.replace(@flag_equals, shell, "\\1…")
     shell = Regex.replace(@flag_space, shell, "\\1…")
-    shell = Regex.replace(@query_secret, shell, "\\1…")
-    shell = Regex.replace(@mysql_password, shell, "\\1\\2…")
-    shell = Regex.replace(@sshpass_password, shell, "\\1\\2…")
-    Regex.replace(@user_password, shell, "\\1\\2…")
+    Regex.replace(@query_secret, shell, "\\1…")
+  end
+
+  # Masks, word by word, a `NAME=value`'s value and a credential a short flag carries
+  # for its program (`@credential_flags`). `next` says what the next word is: the
+  # credential (`:mask`) or another flag's value (`:keep`).
+  defp mask_words(shell) do
+    @piece
+    |> Regex.scan(shell)
+    |> Enum.map(&hd/1)
+    |> mask_pieces(nil, nil, [])
+  end
+
+  defp mask_pieces([], _, _, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp mask_pieces([piece | rest], program, next, acc) do
+    cond do
+      String.match?(piece, ~r/^(?:[^\S\n]|\\\n)/) ->
+        mask_pieces(rest, program, next, [piece | acc])
+
+      String.match?(piece, ~r/^[\n;&|()`]/) ->
+        mask_pieces(rest, nil, nil, [piece | acc])
+
+      next == :mask ->
+        mask_pieces(rest, program, nil, ["…" | acc])
+
+      next == :keep ->
+        mask_pieces(rest, program, nil, [piece | acc])
+
+      true ->
+        {shown, program, next} = mask_word(piece, program)
+        mask_pieces(rest, program, next, [shown | acc])
+    end
+  end
+
+  defp mask_word(word, program) do
+    {flag, takes} = Map.get(@credential_flags, program, {nil, nil})
+
+    cond do
+      name = Regex.run(@assignment_word, word) ->
+        {hd(name) <> "…", program, nil}
+
+      flag && Regex.match?(flag, word) ->
+        case Regex.run(flag, word, capture: :all_but_first) do
+          [shown, ""] -> {shown, program, if(takes == :next_word, do: :mask)}
+          [shown, _value] -> {shown <> "…", program, nil}
+        end
+
+      # sshpass reads its options up to the command it runs (`sshpass -f pw ssh -p 22`).
+      program == :sshpass and word in ["-f", "-d", "-P"] ->
+        {word, program, :keep}
+
+      program == :sshpass and not String.starts_with?(word, "-") ->
+        {word, credential_program(word), nil}
+
+      true ->
+        shown = Regex.replace(@word_parts, word, &mask_quoted/1)
+        {shown, credential_program(word) || program, nil}
+    end
+  end
+
+  defp credential_program(word) do
+    case word |> String.split("/") |> List.last() do
+      name when name in ["curl", "lftp", "smbclient"] -> :user
+      "sshpass" -> :sshpass
+      name when name in ["mongosh", "mongo"] -> :mongo
+      "redis-cli" -> :redis
+      name -> if Regex.match?(@mysql, name), do: :mysql
+    end
+  end
+
+  # A quoted part of a word keeps its quotes, and of its text all but an assignment's
+  # value. A part left open has no closing quote to keep.
+  defp mask_quoted(part) do
+    open =
+      cond do
+        String.starts_with?(part, "$'") -> 2
+        String.starts_with?(part, ["'", "\""]) -> 1
+        true -> 0
+      end
+
+    if open == 0 do
+      part
+    else
+      close = if Regex.match?(@quoted_whole, part), do: 1, else: 0
+      {head, rest} = String.split_at(part, open)
+      {text, tail} = String.split_at(rest, String.length(rest) - close)
+      head <> Regex.replace(@assignment, text, "\\1\\2=…") <> tail
+    end
   end
 
   # A quoted word keeps its quotes, and of its text all but a header's value.

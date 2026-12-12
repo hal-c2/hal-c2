@@ -13,7 +13,7 @@ Feature: Settings in the terminal client
 
   @tui
   Scenario: Settings opens a read-only reference
-    When the user chooses "Settings" from the command palette
+    When the user chooses "Open settings" from the command palette
     Then the overlay shows providers, source control and keybindings
 
   @tui
@@ -32,14 +32,14 @@ Feature: Settings in the terminal client
   Scenario: Settings is found by what it contains
     Given the command palette is open
     When the user types "keybindings"
-    Then "Settings" is offered
+    Then "Open settings" is offered
 
   # The OpenTUI client's SettingsView: it takes the conversation pane's place
   # only; the prompt stays, and the detail panel steps aside while it is open.
 
   @tui
   Scenario: Settings takes the conversation's place and keeps the prompt
-    When the user chooses "Settings" from the command palette
+    When the user chooses "Open settings" from the command palette
     Then the settings pane has a rounded border in the accent colour
     And the settings pane's first row reads "settings  ·  PgUp/PgDn scroll · Esc close"
     And "settings" is in the accent colour and "  ·  PgUp/PgDn scroll · Esc close" in the dim colour
@@ -47,7 +47,7 @@ Feature: Settings in the terminal client
 
   @tui
   Scenario: Settings lines up its labels and parts its groups with a blank row
-    When the user chooses "Settings" from the command palette
+    When the user chooses "Open settings" from the command palette
     Then the settings pane's rows start:
       | row                             |
       | Providers                       |
@@ -65,7 +65,7 @@ Feature: Settings in the terminal client
   Scenario: The source-control panel steps aside while settings are open
     Given the terminal is 150 columns wide
     And the source-control panel is open beside the conversation
-    When the user chooses "Settings" from the command palette
+    When the user chooses "Open settings" from the command palette
     Then the source-control panel is not shown
     When the user presses "Esc"
     Then the source-control panel is shown again
