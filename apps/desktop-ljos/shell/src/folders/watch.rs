@@ -179,6 +179,7 @@ impl Watch {
                         shared.push(id, event.paths);
                     }
                 })
+                .inspect_err(|error| eprintln!("[folders] cannot create a watcher: {error}"))
                 .ok();
         }
         let Some(watcher) = self.watcher.as_mut() else {
@@ -190,8 +191,15 @@ impl Watch {
         }
         let mut watching = HashSet::new();
         for dir in &dirs {
-            if self.dirs.contains(dir) || watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+            if self.dirs.contains(dir) {
                 watching.insert(dir.clone());
+            } else {
+                match watcher.watch(dir, RecursiveMode::NonRecursive) {
+                    Ok(()) => {
+                        watching.insert(dir.clone());
+                    }
+                    Err(error) => eprintln!("[folders] cannot watch {}: {error}", dir.display()),
+                }
             }
         }
         self.dirs = watching;

@@ -16,6 +16,8 @@ HalC2.Test.TmpDir.ensure_short!()
 slowest = if HalC2.Test.SlowestFormatter.count() > 0, do: [HalC2.Test.SlowestFormatter], else: []
 
 ExUnit.start(
+  # Scaled with the waits on subprocess work (`HalC2.Test.Wait`, hal-c2#2112).
+  timeout: round(60_000 * HalC2.Test.Wait.scale()),
   exclude: [:codex, :claude, :opencode, :parity, :backlog, :systemd_scope],
   formatters: [ExUnit.CLIFormatter | slowest]
 )

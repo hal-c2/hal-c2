@@ -1116,7 +1116,7 @@ pub fn register(steps: &mut Steps) {
             }
             world.close()?;
             let mut found = Vec::new();
-            kept(&world.home_dir(), &mut found);
+            kept(world.home_dir(), &mut found);
             expect!(
                 found.is_empty(),
                 "the phone keeps them in {}",
