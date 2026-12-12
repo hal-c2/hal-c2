@@ -38,6 +38,66 @@ const NEWER_DRAFT: &str =
 const MULTIPLE_NEED_GIT: &str =
     "Multiple models need a new thread in a Git project. Each gets its own worktree.";
 
+/// What one message can carry (packages/contracts: a provider turn's
+/// attachments, and COMPOSER_CONTEXT_MAX_RECORDS / its serialized size).
+const MAX_ATTACHMENTS: usize = 100;
+const MAX_CONTEXT_RECORDS: usize = 200;
+const MAX_CONTEXT_CHARS: usize = 16_000_000;
+
+const ANTIGRAVITY_UNAVAILABLE_TITLE: &str = "Antigravity model unavailable";
+const ANTIGRAVITY_UNAVAILABLE_BODY: &str =
+    "Set up Antigravity on the desktop, or choose another model.";
+
+fn utf16_size(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        model::utf16_len(text)
+    }
+}
+
+/// Why a draft cannot be sent for what it carries, else None.
+pub(crate) fn carry_problem(attachments: &[Attachment], excerpts: &[Excerpt]) -> Option<String> {
+    if attachments.len() > MAX_ATTACHMENTS {
+        return Some(format!(
+            "Remove attachments until there are at most {MAX_ATTACHMENTS}."
+        ));
+    }
+    // Each excerpt rides as one context record (with_excerpts); a quote rides
+    // as a link with none, and a blank terminal excerpt is omitted on send.
+    let mut records: usize = 0;
+    let mut chars: usize = 0;
+    for context in excerpts {
+        if !context.citation.is_empty() {
+            continue;
+        }
+        if !context.review.is_empty() {
+            records += 1;
+            chars += utf16_size(&context.text)
+                + utf16_size(field(&context.review, "filePath"))
+                + utf16_size(field(&context.review, "diff"));
+            continue;
+        }
+        if context.text.trim().is_empty() {
+            continue;
+        }
+        records += 1;
+        chars += utf16_size(&context.text) + utf16_size(&context.terminal_label);
+    }
+    if records > MAX_CONTEXT_RECORDS {
+        return Some(format!(
+            "Remove context items until there are at most {MAX_CONTEXT_RECORDS}."
+        ));
+    }
+    if chars > MAX_CONTEXT_CHARS {
+        return Some(
+            "This draft has too much context to send. Remove some context items and try again."
+                .into(),
+        );
+    }
+    None
+}
+
 /// What a send gives back when it fails.
 #[derive(Clone, Debug, Default)]
 struct Prompt {
@@ -269,7 +329,12 @@ impl Composer {
         if !self.draft_id.is_empty() {
             return self.submit_draft(engine, &target, payload);
         }
-        let has_extras = kept::draft_of(engine, &target).carries();
+        let kept = kept::draft_of(engine, &target);
+        if let Some(problem) = carry_problem(&kept.attachments, &kept.excerpts) {
+            toast_error(engine, "Message not sent", &problem);
+            return true;
+        }
+        let has_extras = kept.carries();
         let plan_follow_up = !has_extras && !self.turn_state(engine)["plan"].is_null();
         if text.trim().is_empty() && !has_extras && !plan_follow_up {
             return true;
@@ -311,6 +376,17 @@ impl Composer {
         let Some(thread) = thread_of(engine, target) else {
             return false;
         };
+        // An Antigravity model its environment has not set up cannot be sent
+        // to: its setup lives on the desktop, so say so instead of dispatching.
+        let chosen = self.selection(engine, target);
+        if model::antigravity_unavailable(self.instance_of(&chosen), &chosen) {
+            toast_error(
+                engine,
+                ANTIGRAVITY_UNAVAILABLE_TITLE,
+                ANTIGRAVITY_UNAVAILABLE_BODY,
+            );
+            return true;
+        }
         // Nothing leaves while the MC is out of reach: the draft stays as it
         // is.
         if !self.mc.is_ready() || !store::with(engine, |s| s.thread_online(target)) {
@@ -968,6 +1044,10 @@ impl Composer {
         if text.trim().is_empty() && attachments.is_empty() && excerpts.is_empty() {
             return true;
         }
+        if let Some(problem) = carry_problem(&attachments, &excerpts) {
+            toast_error(engine, "Message not sent", &problem);
+            return true;
+        }
         if stop_for_expired(engine, &text, &kept::draft_of(engine, draft_id)) {
             return true;
         }
@@ -1018,6 +1098,21 @@ impl Composer {
         }
         let trimmed = text.trim();
         let model_selection = self.selection(engine, draft_id);
+        let multiple = kept::read(engine, |d| {
+            d.drafts
+                .get(draft_id)
+                .and_then(|k| k.multiple_models.clone())
+        });
+        if multiple.is_none()
+            && model::antigravity_unavailable(self.instance_of(&model_selection), &model_selection)
+        {
+            toast_error(
+                engine,
+                ANTIGRAVITY_UNAVAILABLE_TITLE,
+                ANTIGRAVITY_UNAVAILABLE_BODY,
+            );
+            return true;
+        }
         let message_id = uuid();
         let first_name = attachments.first().map(|a| a.name.as_str()).unwrap_or("");
         let mut initial = object(json!({
@@ -1052,11 +1147,6 @@ impl Composer {
             excerpts,
         };
 
-        let multiple = kept::read(engine, |d| {
-            d.drafts
-                .get(draft_id)
-                .and_then(|k| k.multiple_models.clone())
-        });
         if let Some(models) = multiple {
             return self.submit_to_models(
                 engine,
@@ -1858,4 +1948,79 @@ fn selection_stale(error: &McError) -> bool {
 /// The send's choice at `index` made against `base`.
 fn rebase(send: &mut Send, index: usize, base: i64) {
     send.commands[index].insert("selectionBase".into(), json!(base));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn excerpt(text: &str) -> Excerpt {
+        Excerpt {
+            text: text.into(),
+            ..Excerpt::default()
+        }
+    }
+
+    fn citation(text: &str) -> Excerpt {
+        Excerpt {
+            citation: object(json!({"quote": text})),
+            ..Excerpt::default()
+        }
+    }
+
+    #[test]
+    fn carry_problem_caps_attachments_at_100() {
+        let hundred = vec![Attachment::default(); MAX_ATTACHMENTS];
+        assert_eq!(carry_problem(&hundred, &[]), None);
+
+        let too_many = vec![Attachment::default(); MAX_ATTACHMENTS + 1];
+        assert_eq!(
+            carry_problem(&too_many, &[]),
+            Some("Remove attachments until there are at most 100.".into())
+        );
+    }
+
+    #[test]
+    fn carry_problem_caps_non_citation_non_blank_contexts_at_200() {
+        let mut excerpts: Vec<Excerpt> = (0..MAX_CONTEXT_RECORDS)
+            .map(|i| excerpt(&format!("line {i}")))
+            .collect();
+        // Citations and blank excerpts do not count toward the 200-record cap.
+        excerpts.push(citation("quoted assistant text"));
+        excerpts.push(excerpt("   \n\t  "));
+        assert_eq!(carry_problem(&[], &excerpts), None);
+
+        excerpts.push(excerpt("one too many"));
+        assert_eq!(
+            carry_problem(&[], &excerpts),
+            Some("Remove context items until there are at most 200.".into())
+        );
+    }
+
+    #[test]
+    fn carry_problem_caps_context_utf16_chars_at_16m() {
+        // Surrogate pairs ("😀") count as 2 UTF-16 code units.
+        let at_limit = vec![excerpt(&"😀".repeat(MAX_CONTEXT_CHARS / 2))];
+        assert_eq!(carry_problem(&[], &at_limit), None);
+
+        let over_limit = vec![excerpt(&"😀".repeat(MAX_CONTEXT_CHARS / 2)), excerpt("x")];
+        assert_eq!(
+            carry_problem(&[], &over_limit),
+            Some(
+                "This draft has too much context to send. Remove some context items and try again."
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn carry_problem_reports_attachments_before_context() {
+        let too_many_attachments = vec![Attachment::default(); MAX_ATTACHMENTS + 1];
+        let too_many_contexts: Vec<Excerpt> =
+            (0..=MAX_CONTEXT_RECORDS).map(|_| excerpt("x")).collect();
+        assert_eq!(
+            carry_problem(&too_many_attachments, &too_many_contexts),
+            Some("Remove attachments until there are at most 100.".into())
+        );
+    }
 }
