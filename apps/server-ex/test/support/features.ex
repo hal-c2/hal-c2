@@ -52,7 +52,8 @@ defmodule HalC2.Test.Features do
     )
   end
 
-  defp select_mc_scenarios(feature, backlog?) do
+  @doc false
+  def select_mc_scenarios(feature, backlog?) do
     select = fn scenarios, inherited ->
       scenarios
       |> Enum.filter(&mc?(&1, inherited))

@@ -26,7 +26,10 @@ its name with a later held one in its file: backlogging it would
 renumber the held one's RATCHET id.
 """
 
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -451,6 +454,19 @@ def apply_fix(retag) -> None:
         path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def ambiguous_steps() -> int:
+    """The MC's step definitions are checked by the MC (`mix features.ambiguous`: no
+    MC boot, one line two definitions match is a failure). A machine without Elixir,
+    CI's Ledger job, leaves it to mc_check, which runs the same task."""
+    server = ROOT / "apps/server-ex"
+    mix = ["mise", "exec", "--", "mix"] if shutil.which("mise") else ["mix"]
+    if not shutil.which(mix[0]):
+        print("features:check: no Elixir here, so MC step definitions are not checked for ambiguity")
+        return 0
+    env = {**os.environ, "MIX_ENV": "test"}
+    return subprocess.run([*mix, "features.ambiguous"], cwd=server, env=env).returncode
+
+
 def main() -> int:
     fix = "--fix" in sys.argv[1:]
     retag, ambiguous, unmatched, stale, unrun, unclaimed = analyse()
@@ -466,7 +482,7 @@ def main() -> int:
             print("Run `mise run features:check --fix` to add the missing @backlog-<surface> tags.")
         return 1
     print("features:check: every desktop/mobile scenario the ledger claims is held in a RATCHET, and every RATCHET id names a scenario")
-    return 0
+    return ambiguous_steps()
 
 
 if __name__ == "__main__":

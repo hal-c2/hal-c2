@@ -52,7 +52,10 @@ defmodule HalC2.MixProject do
   defp test_paths(:proof), do: ["proof"]
   defp test_paths(_), do: ["test"]
 
-  def cli, do: [preferred_envs: [features: :test, prop: :prop, proof: :proof]]
+  def cli,
+    do: [
+      preferred_envs: [features: :test, "features.ambiguous": :test, prop: :prop, proof: :proof]
+    ]
 
   def application do
     [
