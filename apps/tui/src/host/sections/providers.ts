@@ -179,7 +179,10 @@ export function providersSection(host: SectionHost): SettingsSection {
     edit(provider, (instance) => {
       const config = { ...object(instance.config) };
       const value = fieldValue(field, text);
-      if (value === "" && !field.keepEmpty) delete config[field.key];
+      // Only text can be kept empty: the MC takes a boolean or number field
+      // as JSON of that type, so clearing one removes it.
+      const keepEmpty = field.keepEmpty && field.kind !== "boolean" && field.kind !== "number";
+      if (value === "" && !keepEmpty) delete config[field.key];
       else config[field.key] = value;
       const { config: _old, ...rest } = instance;
       return Object.keys(config).length > 0 ? { ...rest, config } : rest;
