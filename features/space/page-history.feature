@@ -310,3 +310,20 @@ Feature: A page's history
       And the user deletes the page "Roadmap" for good
       When the user opens the history of the kept page
       Then the page request is refused
+
+  # The window's own palette and keys reach what the page's menu does: the desktop lists
+  # "Show page history" in the command palette and binds space.history.open
+  # (mod+alt+shift+h). The terminal client has an entry and a chord (apps/tui/src/keymap.ts);
+  # the phone has neither a palette nor keys.
+  @desktop
+  Rule: The user opens a page's history from the command palette and the keyboard
+
+    Scenario: The user opens the open page's history from the command palette
+      When the user opens the page "Roadmap"
+      And the user runs "Show page history" from the command palette
+      Then the history has 2 versions
+
+    Scenario: The user opens the open page's history with its keybinding
+      When the user opens the page "Roadmap"
+      And the user presses the "space.history.open" keybinding
+      Then the history has 2 versions

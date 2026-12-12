@@ -51,6 +51,7 @@ QtObject {
         property bool active: false
         property bool loading: false
         property bool failed: false
+        property bool focusPending: false
         readonly property SpaceRows results: SpaceRows {}
     }
     readonly property QtObject links: QtObject {
