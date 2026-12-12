@@ -25,9 +25,10 @@ defmodule HalC2.Flows.Nodes.Schedule do
   (`HalC2.ScheduledTasks.put_flow_task/1`) fires it. The cadence is the one
   scheduled tasks have always had (`packages/contracts/src/scheduledTask.ts`):
   an interval, a local time of day on chosen weekdays, or one date and time. A
-  `runAt` in the config picks the last, then a `timeOfDay` the second; otherwise the interval is `everyMs` when a client
-  that counts milliseconds set it (the scheduled tasks form does), else
-  `everyMinutes`.
+  `runAt` in the config picks the last and a `timeOfDay` the second, and a
+  config holding both is refused, so neither hides the other; otherwise the
+  interval is `everyMs` when a client that counts milliseconds set it (the
+  scheduled tasks form does), else `everyMinutes`.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -45,14 +46,15 @@ defmodule HalC2.Flows.Nodes.Schedule do
       "config" => [
         setting("everyMinutes", "Every (minutes)", "number", %{"default" => 60}),
         setting("timeOfDay", "At (HH:MM)", "text", %{
-          "description" => "Run at this local time instead of every so many minutes."
+          "description" =>
+            "Run at this local time instead of every so many minutes. Leave it empty for a run once at a date and time."
         }),
         setting("weekdays", "Weekdays", "list", %{
           "description" => "For a time of day: 0 is Sunday, 6 is Saturday. Empty is every day."
         }),
         setting("runAt", "Once at", "text", %{
           "description" =>
-            "Run once at this date and time, with its offset, such as 2026-11-03T09:00Z."
+            "Run once at this date and time, with its offset, such as 2026-11-03T09:00Z. Leave the time of day empty."
         })
       ]
     })
@@ -77,6 +79,10 @@ defmodule HalC2.Flows.Nodes.Schedule do
       run_at != nil and run_at(run_at) == nil ->
         {:error,
          "The run time must be a date and time with an offset, such as 2026-11-03T09:00Z."}
+
+      run_at != nil and text(config, "timeOfDay") != nil ->
+        {:error,
+         "A schedule runs at a time of day or once at a date and time, not both. Clear one of them."}
 
       run_at != nil ->
         :ok

@@ -24,9 +24,13 @@ export interface TaskDraft {
   readonly title: string;
   readonly prompt: string;
   readonly enabled: boolean;
-  readonly scheduleMode: "fixed" | "interval";
+  readonly scheduleMode: ScheduleMode;
   readonly intervalMinutes: string;
   readonly timeOfDay: string;
+  /** A one-time run's local date and time, as "YYYY-MM-DD HH:MM". */
+  readonly runAt: string;
+  /** The saved one-time run, sent back as it was while the field still shows it. */
+  readonly savedRunAt: string | null;
   /** 0 is Sunday; a fixed-time task runs on at least one day. */
   readonly weekdays: ReadonlyArray<number>;
   readonly projectId: string;
@@ -40,11 +44,51 @@ export interface TaskDraft {
   readonly interactionMode: ProviderInteractionMode;
 }
 
+export type ScheduleMode = "fixed" | "interval" | "once";
+
+const SCHEDULE_ORDER: ReadonlyArray<ScheduleMode> = ["fixed", "interval", "once"];
+const SCHEDULE_LABEL: Record<ScheduleMode, string> = {
+  fixed: "At a time of day",
+  interval: "Every few minutes",
+  once: "Once, at a date and time",
+};
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** Monday first, as the editor lists them. */
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 const TIME_OF_DAY = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+const LOCAL_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[ T]([01]?\d|2[0-3]):([0-5]\d)$/;
+
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/** An instant as the editor shows it: local "YYYY-MM-DD HH:MM". */
+export function localDateTime(at: Date): string {
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+/** The instant a local "YYYY-MM-DD HH:MM" names, or null when it names none. */
+export function parseLocalDateTime(text: string): Date | null {
+  const match = LOCAL_DATE_TIME.exec(text.trim());
+  if (!match) return null;
+  const [year, month, day, hours, minutes] = match.slice(1).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const at = new Date(year, month - 1, day, hours, minutes);
+  // new Date rolls 2026-02-30 over into March; that is not the date the user typed.
+  return at.getMonth() === month - 1 && at.getDate() === day ? at : null;
+}
+
+/** Tomorrow at 09:00, where a new one-time run starts. */
+const tomorrowMorning = () => {
+  const at = new Date();
+  at.setDate(at.getDate() + 1);
+  at.setHours(9, 0, 0, 0);
+  return localDateTime(at);
+};
 
 /** A new task: a new worktree from main fetched from origin, 09:00 on weekdays, full access. */
 export function newTaskDraft(input: {
@@ -59,6 +103,8 @@ export function newTaskDraft(input: {
     scheduleMode: "fixed",
     intervalMinutes: "15",
     timeOfDay: "09:00",
+    runAt: tomorrowMorning(),
+    savedRunAt: null,
     weekdays: WEEKDAYS,
     projectId: input.projectId,
     threadId: null,
@@ -80,11 +126,14 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
     title: task.title,
     prompt: task.prompt,
     enabled: task.enabled,
-    scheduleMode: schedule.type === "interval" ? "interval" : "fixed",
+    scheduleMode:
+      schedule.type === "interval" ? "interval" : schedule.type === "once" ? "once" : "fixed",
     // A task from an older version may run more often than a minute; saving raises it.
     intervalMinutes:
       schedule.type === "interval" ? String(Math.max(1, schedule.everyMs / 60_000)) : "15",
     timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay : "09:00",
+    runAt: schedule.type === "once" ? localDateTime(new Date(schedule.runAt)) : tomorrowMorning(),
+    savedRunAt: schedule.type === "once" ? schedule.runAt : null,
     weekdays:
       schedule.type === "fixed_time" && schedule.weekdays && schedule.weekdays.length > 0
         ? schedule.weekdays
@@ -138,6 +187,20 @@ export function draftToUpsert(
       type: "interval",
       everyMs: Math.max(MIN_SCHEDULED_TASK_INTERVAL_MS, Math.round(minutes * 60_000)),
     };
+  } else if (draft.scheduleMode === "once") {
+    const at = parseLocalDateTime(draft.runAt);
+    if (at === null) {
+      return {
+        problem: {
+          title: "Invalid date and time",
+          detail: "Enter the date and time as YYYY-MM-DD HH:MM, such as 2026-06-01 09:00.",
+        },
+      };
+    }
+    // The field shows minutes; a saved run at 09:00:30 stays at 09:00:30 unless it is changed.
+    const saved = draft.savedRunAt;
+    const kept = saved !== null && localDateTime(new Date(saved)) === localDateTime(at);
+    schedule = { type: "once", runAt: kept ? saved : at.toISOString() };
   } else {
     if (!TIME_OF_DAY.test(draft.timeOfDay.trim())) {
       return {
@@ -726,8 +789,12 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       kind: "row",
       id: "field-scheduleMode",
       label: "Schedule",
-      value: draft.scheduleMode === "fixed" ? "At a time of day" : "Every few minutes",
-      run: () => change({ scheduleMode: draft.scheduleMode === "fixed" ? "interval" : "fixed" }),
+      value: SCHEDULE_LABEL[draft.scheduleMode],
+      run: () =>
+        change({
+          scheduleMode:
+            SCHEDULE_ORDER[(SCHEDULE_ORDER.indexOf(draft.scheduleMode) + 1) % SCHEDULE_ORDER.length]!,
+        }),
     });
     if (draft.scheduleMode === "fixed") {
       items.push(text("timeOfDay", "Time", draft.timeOfDay, "timeOfDay", "09:00"));
@@ -741,6 +808,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           run: () => change({ weekdays: toggleDay(draft.weekdays, day) }),
         });
       }
+    } else if (draft.scheduleMode === "once") {
+      items.push(text("runAt", "Runs at", draft.runAt, "runAt", "2026-06-01 09:00"));
     } else {
       items.push(
         text("intervalMinutes", "Every (minutes)", draft.intervalMinutes, "intervalMinutes", "15"),

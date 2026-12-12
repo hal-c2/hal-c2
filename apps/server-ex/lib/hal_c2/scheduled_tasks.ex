@@ -57,6 +57,7 @@ defmodule HalC2.ScheduledTasks do
 
   @min_interval 60_000
   @past_run "The run time has passed. Pick a time in the future."
+  @flows_down "Flows had not started yet on this MC."
   @missed_grace 10 * 60_000
   @max_sleep 60_000
   @run_timeout_ms 60 * 60_000
@@ -1071,6 +1072,8 @@ defmodule HalC2.ScheduledTasks do
       message_id: message_id(fire_key),
       flow: task["flow"],
       fire_key: fire_key,
+      # What the record showed before the run, for a run flows were down for.
+      before: %{"lastRunStatus" => task["lastRunStatus"], "updatedAt" => task["updatedAt"]},
       timer: arm_timeout(pid)
     }
 
@@ -1381,6 +1384,7 @@ defmodule HalC2.ScheduledTasks do
     {%{id: id, started: started, from: from} = run, runs} = Map.pop(state.runs, pid)
     if run[:timer], do: Process.cancel_timer(run.timer)
     state = %{state | runs: runs}
+    held? = result == :held and run[:trigger] != "manual" and is_map_key(run, :before)
 
     case state.tasks[id] do
       # Deleted while it ran.
@@ -1388,7 +1392,15 @@ defmodule HalC2.ScheduledTasks do
         if from, do: GenServer.reply(from, error("Schedule task not found.", id))
         {state, nil}
 
+      # Flows were down as a scheduled run went to start: it never began, so the
+      # record is as it was and still due. Flows arm the timer again as they start
+      # (`{:refresh_view, _, _}`), and it fires then.
+      task when held? ->
+        task = Map.merge(task, run.before)
+        {put(state, task), task}
+
       task ->
+        result = if result == :held, do: {:error, @flows_down}, else: result
         task = finished(task, result, started, run[:trigger])
         if from, do: GenServer.reply(from, {:ok, %{"task" => task}})
         {put(state, task), task}
@@ -1398,7 +1410,8 @@ defmodule HalC2.ScheduledTasks do
   # A scheduled run aims the next one afresh; a run asked for by hand ("manual")
   # leaves the schedule where it was, so the pending run still fires when due.
   # A one-time task is aimed from the run's start: a run by hand that started
-  # before its time does not use it up, and its own run does.
+  # before its time does not use it up, and its own run does. A run that found
+  # flows down never began, so it uses up no run: a one-time task keeps its time.
   defp finished(task, result, started, trigger \\ "scheduled") do
     at = now()
     from = if match?(%{"type" => "once"}, task["schedule"]), do: started, else: at
@@ -1407,6 +1420,7 @@ defmodule HalC2.ScheduledTasks do
       cond do
         not task["enabled"] -> nil
         trigger == "manual" and task["nextRunAt"] != nil -> task["nextRunAt"]
+        result == {:error, @flows_down} and task["nextRunAt"] != nil -> task["nextRunAt"]
         true -> next_run(task["schedule"], from)
       end
 
@@ -1446,6 +1460,8 @@ defmodule HalC2.ScheduledTasks do
 
     case result do
       {:ok, _} -> :ok
+      # Flows are down: the run never began (`complete/3` holds it).
+      {:error, :not_started} -> :held
       {:error, %{"message" => message}} -> {:error, message}
       {:error, reason} when is_binary(reason) -> {:error, reason}
       other -> {:error, inspect(other)}
@@ -1602,14 +1618,15 @@ defmodule HalC2.ScheduledTasks do
   # to fire: the flows' boot makes its flow before its slot can be aimed.
   defp due?(task, at), do: armed?(task) and before?(task["nextRunAt"], at, 0)
 
-  # The timer starts before flows do. A flow's record waits for them rather than fire
-  # into a run that fails: flows arm their records as they start, which ticks again,
-  # so a run missed while the MC was off (a one-time run's only one) still goes.
+  # The timer starts before flows do, and flows can restart under it. A flow's record
+  # waits while they are down rather than fire into a run that fails: flows arm the
+  # timer again as they start, so a run missed meanwhile (a one-time run's only one)
+  # still goes. One that saw them up and found them down as it started is held
+  # (`complete/3`) and waits the same way.
   defp armed?(task),
     do:
       task["enabled"] and
-        (task["page"] != nil or
-           (task["flow"] != nil and Process.whereis(HalC2.Flows.Lives) != nil))
+        (task["page"] != nil or (task["flow"] != nil and HalC2.Flows.started() == :ok))
 
   defp missed?(%{"schedule" => %{"type" => "fixed_time"}} = task, at),
     do: before?(task["nextRunAt"], at, @missed_grace)

@@ -881,9 +881,12 @@ defmodule HalC2.Flows do
   timer records any other answer as a failed run, so a scheduled task's history says
   how its prompt fared, not merely that its run queued). The timer only fires a
   schedule it armed, which arming only a flow that is on does; a timer run someone
-  asked for by hand (a scheduled task's "run now") fires a paused flow too. The timer
-  starts before flows do and holds their records until they have; one fired by hand
-  before then fails saying so.
+  asked for by hand (a scheduled task's "run now") fires a paused flow too.
+
+  Flows that are down (not started yet, or restarting) answer `{:error, :not_started}`,
+  whether the run finds them down as it starts or they go down before its flow's
+  `Live` takes it: the run never began, and the timer holds the record until they are
+  back rather than count a failed run.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
     with :ok <- started(),
@@ -903,8 +906,13 @@ defmodule HalC2.Flows do
       # The key already started its run: a fire delivered twice answers that run.
       {:ok, run_id} when is_binary(run_id) -> {:ok, flow_id}
       {:ok, run, _answer} -> {:error, node_error(run) || "The flow's run #{run["status"]}."}
+      {:error, :not_started} -> {:error, :not_started}
       {:error, %{"message" => message}} -> {:error, message}
     end
+  catch
+    # The flows' supervisor of Lives went away between the check and the start of the
+    # flow's Live: no Live took the run.
+    :exit, {_reason, {GenServer, :call, [HalC2.Flows.Lives | _]}} -> {:error, :not_started}
   end
 
   def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
@@ -924,10 +932,13 @@ defmodule HalC2.Flows do
     failed || run["error"]
   end
 
-  defp started do
-    if Process.whereis(HalC2.Flows.Lives),
-      do: :ok,
-      else: {:error, %{"message" => "Flows had not started yet on this MC."}}
+  @doc """
+  Whether flows can take a run: `:ok` once their processes are up, `{:error,
+  :not_started}` before they start and while they restart. The scheduled tasks'
+  timer arms a flow's record on the same answer.
+  """
+  def started do
+    if Process.whereis(HalC2.Flows.Lives), do: :ok, else: {:error, :not_started}
   end
 
   # --- boot --------------------------------------------------------------------------

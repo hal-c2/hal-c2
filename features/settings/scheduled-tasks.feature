@@ -380,6 +380,13 @@ Feature: Scheduled tasks
       Then the editor says saving raises the interval to a minute
       And saving it runs every minute
 
+    # #2385: the editors read a one-time task as a daily one and saved it as one.
+    @shared @backlog-mobile @priority-low
+    Scenario: Editing a one-time task keeps it one-time
+      Given a task "Release notes" saved to run once at 2099-06-01T09:00:30Z
+      When the user changes that task's prompt and saves it
+      Then the task still runs once at 2099-06-01T09:00:30Z
+
     # Upstream #26658: the editor kept a task's destination thread without ever showing it.
     @backlog @shared @priority-low
     Scenario Outline: The task editor says where the task's runs go

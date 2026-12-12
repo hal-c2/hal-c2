@@ -1241,6 +1241,61 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     refute Map.has_key?(entry, "_scheduleNodeId")
   end
 
+  # The timer saw flows up and started the run; flows restarted before the run reached
+  # them. The run used to fail with "Flows had not started yet", and a one-time task's
+  # only run was gone.
+  test "a due one-time run that finds flows down is held, and fires when they are back",
+       %{dir: dir} do
+    clock = {__MODULE__, :flows_down_clock}
+    :persistent_term.put(clock, ~U[2026-06-01 00:00:00.000Z])
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> :persistent_term.get(clock) end)
+    on_exit(fn -> :persistent_term.erase(clock) end)
+
+    start_mc(dir)
+    test = self()
+
+    # Each run asks the test what to do: go on into the real flows, or succeed.
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn record, key ->
+      send(test, {:attempt, self()})
+
+      receive do
+        :real -> Flows.scheduled(record, key)
+        :ok -> {:ok, %{}}
+      end
+    end)
+
+    {:ok, %{"task" => %{"nextRunAt" => run_at}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Release notes",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "once", "runAt" => "2026-06-01T00:02:00Z"},
+        "projectId" => "p1"
+      })
+
+    [_timer] = await_flow_tasks("t1", 1)
+    :ok = await_boot()
+
+    :persistent_term.put(clock, ~U[2026-06-01 00:03:00.000Z])
+    send(ScheduledTasks, :tick)
+    assert_receive {:attempt, run}, @wait
+
+    :ok = stop_supervised(Flows.Supervisor)
+    send(run, :real)
+
+    held = await_task("t1", &(&1["lastRunStatus"] != "running"))
+    assert %{"lastRunStatus" => "never", "runCount" => 0, "nextRunAt" => ^run_at} = held
+
+    # Flows' boot arms the timer again: the run comes without another tick.
+    start_supervised!(Flows.Supervisor)
+    assert_receive {:attempt, again}, @wait
+    send(again, :ok)
+
+    assert %{"runCount" => 1, "nextRunAt" => nil} =
+             await_task("t1", &(&1["lastRunStatus"] == "succeeded"))
+  end
+
   # Every list the watchers were told, oldest first, without waiting.
   defp told_tasks do
     receive do

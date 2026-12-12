@@ -1156,6 +1156,65 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        "a task \"Release notes\" saved to run once at 2099-06-01T09:00:30Z",
+        |world, _, _| {
+            providers_here(world);
+            seed(
+                world,
+                task(
+                    "task-once",
+                    "Release notes",
+                    "api",
+                    json!({"schedule": {"type": "once", "runAt": "2099-06-01T09:00:30.000Z"}}),
+                ),
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user changes that task's prompt and saves it",
+        |world, _, _| {
+            open_tasks(world)?;
+            world.wait_for_with(
+                |w| {
+                    let own = w.mc.environment_id.clone();
+                    environment(w, &own)["tasks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|task| text(&task["schedule"]).starts_with("Once, "))
+                },
+                |w| format!("the task to be listed as once; it is {}", show(&section(w))),
+            )?;
+            let environment_id = world.mc.environment_id.clone();
+            world.dispatch(
+                "scheduledTasks.edit",
+                json!({"environmentId": environment_id, "id": "task-once"}),
+            )?;
+            world.wait_for_with(
+                |w| editor(w)["draft"]["scheduleMode"] == "once",
+                |w| format!("a one-time editor; the editor is {}", show(&editor(w))),
+            )?;
+            let mut draft = editor(world)["draft"].clone();
+            draft["prompt"] = json!("Draft the release notes");
+            save(world, &draft)
+        },
+    );
+    steps.step(
+        "the task still runs once at 2099-06-01T09:00:30Z",
+        |world, _, _| {
+            let saved = saved_task(world)?;
+            expect!(
+                saved["prompt"] == "Draft the release notes"
+                    && saved["schedule"]
+                        == json!({"type": "once", "runAt": "2099-06-01T09:00:30.000Z"}),
+                "the task is {}",
+                show(&saved)
+            );
+            Ok(())
+        },
+    );
     steps.step("the user edits it", |world, _, _| {
         open_tasks(world)?;
         world.wait_for_with(

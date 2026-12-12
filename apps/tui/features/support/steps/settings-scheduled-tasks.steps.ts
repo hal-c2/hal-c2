@@ -649,6 +649,34 @@ step("saving it runs every minute", async (ctx: TasksWorld) => {
   expect(words(pageText(ctx))).toContain("Every 1 min");
 });
 
+step('a task "Release notes" saved to run once at 2099-06-01T09:00:30Z', (ctx: TasksWorld) => {
+  seed(
+    ctx,
+    task("task-once", "Release notes", "api", {
+      schedule: { type: "once", runAt: "2099-06-01T09:00:30.000Z" },
+    }),
+  );
+});
+
+step("the user changes that task's prompt and saves it", async (ctx: TasksWorld) => {
+  await openTasks(ctx);
+  expect(words(pageText(ctx))).toContain("Once,");
+  await chooseRow(ctx, "Release notes");
+  const page = words(pageText(ctx));
+  expect(page).toContain("Schedule Once, at a date and time");
+  expect(page).toContain("Runs at 2099-06-01");
+  expect(page).not.toContain("Monday");
+  await chooseRow(ctx, "Prompt");
+  await fillField(ctx, "Draft the release notes");
+  await save(ctx);
+});
+
+step("the task still runs once at 2099-06-01T09:00:30Z", (ctx: TasksWorld) => {
+  const saved = savedTask(ctx);
+  expect(saved.prompt).toBe("Draft the release notes");
+  expect(saved.schedule).toEqual({ type: "once", runAt: "2099-06-01T09:00:30.000Z" });
+});
+
 step("the user edits the task and another client deletes it", async (ctx: TasksWorld) => {
   await openTasks(ctx);
   await chooseRow(ctx, "Check Sentry");

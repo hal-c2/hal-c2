@@ -44,6 +44,11 @@ defmodule HalC2.ScheduledTasksPropTest do
   one on, or aims one anew, at a time already past is refused, and so is turning a
   paused one back on once its time has passed.
 
+  Flows can go down and come back around a due run (`flows_bounce/2`): down before the
+  tick, or after the tick has started the run and before the run reaches them. Either
+  way the run is held, not failed — the record shows as it was, uncounted — and it
+  fires once when flows are back, as the same tick would have fired it.
+
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
   """
@@ -61,6 +66,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   @min_interval 60_000
   @start ~U[2026-06-01 00:00:00.000Z]
   @clock {__MODULE__, :clock}
+  @gate {__MODULE__, :gate}
 
   property "tasks fire when due, once, and the schedule survives everything",
     numtests: HalC2.Prop.numtests(100),
@@ -97,7 +103,30 @@ defmodule HalC2.ScheduledTasksPropTest do
 
     test = self()
 
+    # The fake stands in for the flow's run once the run has found flows up, as
+    # `HalC2.Flows.scheduled/2` checks first. A bounce in progress holds each run at
+    # its gate until flows are down.
     Application.put_env(:hal_c2, :scheduled_tasks_fire, fn record, key ->
+      with gate when is_pid(gate) <- :persistent_term.get(@gate, nil) do
+        send(gate, {:at_gate, self()})
+        receive(do: (:go -> :ok))
+      end
+
+      fire(record, key, test)
+    end)
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      ScheduledTasks,
+      HalC2.Flows.Supervisor
+    ])
+
+    {:ok, _} = ScheduledTasks.subscribe(self())
+  end
+
+  defp fire(record, key, test) do
+    with :ok <- HalC2.Flows.started() do
       {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
       task = Enum.find(tasks, &(&1["id"] == record["flow"]["flowId"]))
       send(test, {:fired, task["id"], key})
@@ -118,21 +147,13 @@ defmodule HalC2.ScheduledTasksPropTest do
             :never -> {:ok, %{}}
           end
       end
-    end)
-
-    HalC2.Prop.start_services([
-      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-      HalC2.Streams,
-      ScheduledTasks,
-      HalC2.Flows.Supervisor
-    ])
-
-    {:ok, _} = ScheduledTasks.subscribe(self())
+    end
   end
 
   defp teardown do
     HalC2.Prop.stop_services()
     :persistent_term.erase(@clock)
+    :persistent_term.erase(@gate)
     Application.delete_env(:hal_c2, :scheduled_tasks_clock)
     Application.delete_env(:hal_c2, :scheduled_tasks_fire)
     Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
@@ -171,6 +192,7 @@ defmodule HalC2.ScheduledTasksPropTest do
         {3, {:call, __MODULE__, :run_now, [ids]}},
         {8, {:call, __MODULE__, :advance, [delta(state)]}},
         {2, {:call, __MODULE__, :restart_after, [oneof([0, 5_000, 1_800_000, 7_200_000])]}},
+        {3, {:call, __MODULE__, :flows_bounce, [oneof([:before, :during]), delta(state)]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
         {1, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :migrate, []}},
@@ -293,6 +315,12 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   def next_state(state, _result, {:call, _, :advance, [delta]}) do
+    {state, _fired} = tick(%{state | now: state.now + delta})
+    state
+  end
+
+  # A run flows were down for fires once they are back, as the tick would have.
+  def next_state(state, _result, {:call, _, :flows_bounce, [_when, delta]}) do
     {state, _fired} = tick(%{state | now: state.now + delta})
     state
   end
@@ -455,6 +483,9 @@ defmodule HalC2.ScheduledTasksPropTest do
     Enum.sort(fired)
   end
 
+  defp expected_fires(state, {:call, _, :flows_bounce, [_when, delta]}),
+    do: expected_fires(state, {:call, __MODULE__, :advance, [delta]})
+
   defp expected_fires(state, {:call, _, :run_now, [id]}),
     do: if(state.tasks[id], do: [id], else: [])
 
@@ -551,6 +582,13 @@ defmodule HalC2.ScheduledTasksPropTest do
       _ ->
         false
     end
+  end
+
+  # While flows were down no run counted, failed or fired: every task showed its
+  # runs and last outcome as before.
+  defp ok?(state, {:call, _, :flows_bounce, _}, {:flows_bounce, held, fired_down}) do
+    expected = for {id, task} <- Enum.sort(state.tasks), do: {id, task.status, task.count}
+    held == expected and fired_down == []
   end
 
   defp ok?(_state, _call, result), do: result == :ok
@@ -897,6 +935,59 @@ defmodule HalC2.ScheduledTasksPropTest do
     flush()
     :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
     tick_and_settle()
+  end
+
+  # Flows go down and come back while the clock moves past `delta`: `:before` the
+  # tick, so the timer sees them down, or `:during` it, after the tick has started
+  # its runs and before each reaches flows. Flows' boot arms the timer again as they
+  # start; the tick here only makes the firing it caused land within the command.
+  def flows_bounce(moment, delta) do
+    flush()
+    sup = Process.get({HalC2.Prop, :services})
+    :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
+
+    case moment do
+      :before ->
+        :ok = Supervisor.terminate_child(sup, HalC2.Flows.Supervisor)
+        send(ScheduledTasks, :tick)
+        :sys.get_state(ScheduledTasks)
+
+      :during ->
+        :persistent_term.put(@gate, self())
+        send(ScheduledTasks, :tick)
+        # The tick has started every due run once the service answers.
+        gated = map_size(:sys.get_state(ScheduledTasks).runs)
+        pids = for _ <- 1..gated//1, do: receive(do: ({:at_gate, pid} -> pid))
+        :persistent_term.erase(@gate)
+        :ok = Supervisor.terminate_child(sup, HalC2.Flows.Supervisor)
+        for pid <- pids, do: send(pid, :go)
+    end
+
+    settle()
+    fired_down = fired()
+
+    {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+
+    held =
+      for task <- Enum.sort_by(tasks, & &1["id"]),
+          do: {task["id"], task["lastRunStatus"], task["runCount"]}
+
+    {:ok, _} = Supervisor.restart_child(sup, HalC2.Flows.Supervisor)
+    :ok = await_boot()
+    {:ok, tasks, fired} = tick_and_settle()
+    {{:flows_bounce, held, fired_down}, tasks, fired}
+  end
+
+  # `HalC2.Flows.Boot` runs the boot in its `handle_continue/2` and answers a system
+  # message only after it, so its state comes back once the boot has armed the timer.
+  defp await_boot do
+    {_, pid, _, _} =
+      HalC2.Flows.Supervisor
+      |> Supervisor.which_children()
+      |> List.keyfind({HalC2.Flows.Boot, :start}, 0)
+
+    _ = :sys.get_state(pid, 30_000)
+    :ok
   end
 
   # The service stops, the clock moves while it is down, and it starts again.
