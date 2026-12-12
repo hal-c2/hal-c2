@@ -51,9 +51,11 @@ elif printf '%s\n' "$main_checks" | awk -F '\t' '$2 != "completed" || $3 != "suc
 fi
 
 for name in "${required[@]}"; do
-  # The newest run of the name, alone or as a called job's (a re-run supersedes the old one).
+  # The newest run of the name, alone or as ci.yml's call (job `desktop-ljos`) of it; a
+  # re-run supersedes the old one. Only that caller: another called workflow's job of
+  # the same name is not desktop-ljos's.
   row="$(printf '%s\n' "$runs" |
-    awk -F '\t' -v name="$name" '$2 == name || substr($2, length($2) - length(name) - 2) == " / " name' |
+    awk -F '\t' -v name="$name" '$2 == name || $2 == "desktop-ljos / " name' |
     sort -k1,1n | tail -n 1)"
   if [[ -z "$row" ]]; then
     echo "release-required-checks: '$name' never ran on $sha" >&2
