@@ -15,7 +15,7 @@ use crate::harness::{Failure, Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
 use crate::phone::composer::{
     commands_of, composer, flag_of, input_text, screen_texts, thread_id, turn, type_message,
-    update_row, write_follow_up,
+    update_row, working_run, write_follow_up,
 };
 use crate::phone::terminal::{finger, hold, toast_says};
 use crate::phone::thread::{editor, have_thread};
@@ -352,6 +352,21 @@ pub fn register(steps: &mut Steps) {
                 "session-1",
                 json!({"id": "session-1", "status": "ready",
                    "capabilities": {"turns": {"supportsActiveSteering": false}}}),
+            )?;
+            // The running turn is the session's: only the active session
+            // speaks for the thread.
+            stream::set(
+                world,
+                "provider-thread",
+                "provider-thread-1",
+                json!({"id": "provider-thread-1", "providerSessionId": "session-1"}),
+            )?;
+            let run = working_run(world);
+            stream::set(
+                world,
+                "run",
+                &run,
+                json!({"providerThreadId": "provider-thread-1"}),
             )?;
             world.sync()
         },

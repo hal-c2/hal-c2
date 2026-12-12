@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::Hub;
 use crate::composer::{
-    DISPATCH, commands, draft, on_threads, open, pending_to, running_with_session,
+    DISPATCH, commands, draft, on_threads, open, pending_to, running_with_session, use_session,
 };
 
 const THREADS: [&str; 2] = ["t1", "t2"];
@@ -251,18 +251,23 @@ proptest! {
     }
 }
 
-/// A running thread whose session may or may not steer, sent to with each
-/// intent: steer is offered, and used, only while the session can steer.
+/// A running thread whose provider sessions may or may not steer, sent to
+/// with each intent: steer is offered, and used, only while the session
+/// of the current run can steer, whatever the sessions it left behind say.
 #[derive(Clone, Debug)]
 enum SteerOp {
-    /// The session reports whether it can steer (a new session replaces it).
+    /// The current session reports whether it can steer.
     Session(bool),
+    /// The thread moves to a new provider: a new run on a new session,
+    /// the old one left behind.
+    Switch(bool),
     Send(&'static str),
 }
 
 fn steer_op() -> impl Strategy<Value = SteerOp> {
     prop_oneof![
         any::<bool>().prop_map(SteerOp::Session),
+        any::<bool>().prop_map(SteerOp::Switch),
         prop_oneof![Just("steer"), Just("restart"), Just("")].prop_map(SteerOp::Send),
     ]
 }
@@ -278,7 +283,9 @@ proptest! {
         let hub = running_with_session(true);
         let mut streams = Streams::default();
         streams.answer(&hub);
+        use_session(&hub, &mut streams, 1, true);
         let mut steers = true;
+        let mut session = 1;
         let mut seen = 0;
         for op in ops {
             match op {
@@ -287,10 +294,14 @@ proptest! {
                         &hub,
                         "t1",
                         "provider-session",
-                        "s1",
-                        json!({"id": "s1",
-                            "capabilities": {"turns": {"supportsActiveSteering": now}}}),
+                        &format!("s{session}"),
+                        json!({"capabilities": {"turns": {"supportsActiveSteering": now}}}),
                     );
+                    steers = now;
+                }
+                SteerOp::Switch(now) => {
+                    session += 1;
+                    use_session(&hub, &mut streams, session, now);
                     steers = now;
                 }
                 SteerOp::Send(intent) => {

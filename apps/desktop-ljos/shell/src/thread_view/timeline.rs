@@ -1633,11 +1633,28 @@ impl Timeline {
     }
 
     /// Whether the thread's provider can take a message into its running
-    /// turn (a session's `turns.supportsActiveSteering`); a provider that
-    /// cannot is only offered the queue. No session known reads as able.
+    /// turn (the active session's `turns.supportsActiveSteering`); a
+    /// provider that cannot is only offered the queue. The active session
+    /// is the one of the latest running run's provider thread, as
+    /// client-runtime's `activeProviderSession`: sessions are never
+    /// deleted, so an earlier provider's session must not speak for the
+    /// current one. With no running run, or no session known for it, the
+    /// provider reads as able.
     pub fn can_steer(&self) -> bool {
-        !self.entities("provider-session").values().any(|session| {
-            session["capabilities"]["turns"]["supportsActiveSteering"] == json!(false)
+        let run = self
+            .entities("run")
+            .values()
+            .filter(|run| RUNNING.contains(&text(run, "status")))
+            .max_by_key(|run| number(run, "ordinal") as i64);
+        let session = run
+            .map(|run| self.entity("provider-thread", text(run, "providerThreadId")))
+            .map(|thread| self.entity("provider-session", text(thread, "providerSessionId")));
+        session.is_none_or(|session| {
+            session
+                .get("capabilities")
+                .and_then(|c| c.get("turns"))
+                .and_then(|t| t.get("supportsActiveSteering"))
+                != Some(&json!(false))
         })
     }
 

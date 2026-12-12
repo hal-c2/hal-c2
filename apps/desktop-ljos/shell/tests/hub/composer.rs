@@ -526,14 +526,45 @@ pub fn running_with_session(steers: bool) -> Hub {
     shell(&hub, vec![project(json!({})), row]);
     let mut streams = Streams::default();
     streams.answer(&hub);
+    use_session(&hub, &mut streams, 1, steers);
+    hub
+}
+
+/// Run `n` of t1 starts on provider session `n`, which `steers` or not;
+/// the runs before it are over, their sessions left behind as the MC
+/// leaves them (detached, never deleted).
+pub fn use_session(hub: &Hub, streams: &mut crate::composer_queue::Streams, n: u32, steers: bool) {
+    for earlier in 1..n {
+        streams.set(
+            hub,
+            "t1",
+            "run",
+            &format!("r{earlier}"),
+            json!({"status": "completed"}),
+        );
+    }
+    let (run, thread, session) = (format!("r{n}"), format!("pt{n}"), format!("s{n}"));
     streams.set(
-        &hub,
+        hub,
         "t1",
         "provider-session",
-        "s1",
-        json!({"id": "s1", "capabilities": {"turns": {"supportsActiveSteering": steers}}}),
+        &session,
+        json!({"id": session, "capabilities": {"turns": {"supportsActiveSteering": steers}}}),
     );
-    hub
+    streams.set(
+        hub,
+        "t1",
+        "provider-thread",
+        &thread,
+        json!({"id": thread, "providerSessionId": session}),
+    );
+    streams.set(
+        hub,
+        "t1",
+        "run",
+        &run,
+        json!({"id": run, "ordinal": n, "status": "running", "providerThreadId": thread}),
+    );
 }
 
 #[test]
@@ -566,6 +597,24 @@ fn a_session_that_steers_is_offered_the_steer() {
     assert_eq!(composer["followUpBehavior"], "steer");
     send(&hub, "now");
     assert_eq!(commands(&hub)[0]["deliveryIntent"], "steer");
+}
+
+#[test]
+fn a_thread_that_moved_from_a_provider_that_cannot_steer_to_one_that_can_is_offered_the_steer() {
+    use crate::composer_queue::Streams;
+    let hub = on_threads(&["t1"]);
+    let mut row = thread_row("t1");
+    row[3]["activeRunId"] = json!("r2");
+    shell(&hub, vec![project(json!({})), row]);
+    let mut streams = Streams::default();
+    streams.answer(&hub);
+    use_session(&hub, &mut streams, 1, false);
+    assert_eq!(hub.published("composer")["canSteer"], false);
+    // The first provider's session stays in the stream, detached.
+    use_session(&hub, &mut streams, 2, true);
+    let composer = hub.published("composer");
+    assert_eq!(composer["canSteer"], true);
+    assert_eq!(composer["followUpBehavior"], "steer");
 }
 
 /// A hub on t1 with a second thread, "Thread t2", and the draft "look @".

@@ -644,8 +644,8 @@ impl Composer {
             "canSend": !(busy || offline || no_provider || needs_pick) && (has_content || show_plan_follow_up),
             "sendDisabledReason": disabled_reason,
             "isRunning": is_running,
-            "followUpBehavior": follow_up,
             // A provider that cannot take a steer is offered no other way.
+            "followUpBehavior": follow_up,
             "effortDisplay": if setting(engine, "effortDisplay").as_str() == Some("bars") { "bars" } else { "label" },
             "enterIntents": model::enter_intents(
                 &keymap.bindings(),
