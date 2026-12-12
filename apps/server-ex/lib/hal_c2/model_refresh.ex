@@ -28,18 +28,30 @@ defmodule HalC2.ModelRefresh do
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
+  # Options (for tests): `:interval` and `:retry` in place of the app env's
+  # `:model_refresh_ms` and `:model_refresh_retry_ms`, and `:read`, the function
+  # each tick's reads run (`run/1`).
   @impl true
-  def init(_opts) do
-    case Application.get_env(:hal_c2, :model_refresh_ms, @interval_ms) do
+  def init(opts) do
+    case Keyword.get_lazy(opts, :interval, fn ->
+           Application.get_env(:hal_c2, :model_refresh_ms, @interval_ms)
+         end) do
       interval when is_integer(interval) and interval > 0 ->
-        retry = min(Application.get_env(:hal_c2, :model_refresh_retry_ms, @retry_ms), interval)
+        retry =
+          opts
+          |> Keyword.get_lazy(:retry, fn ->
+            Application.get_env(:hal_c2, :model_refresh_retry_ms, @retry_ms)
+          end)
+          |> min(interval)
+
         now = System.monotonic_time(:millisecond)
         # Boot reads the lists itself; the first tick only retries what it failed.
         state = %{interval: interval, retry: retry, full_at: now + interval, backoff: retry}
         Process.send_after(self(), :tick, retry)
         # Linked, so its reads end with this process.
         {:ok, tasks} = Task.Supervisor.start_link()
-        {:ok, Map.merge(state, %{task: nil, tasks: tasks})}
+        read = Keyword.get(opts, :read, &run/1)
+        {:ok, Map.merge(state, %{task: nil, tasks: tasks, read: read})}
 
       _off ->
         :ignore
@@ -50,7 +62,7 @@ defmodule HalC2.ModelRefresh do
   def handle_info(:tick, %{task: nil} = state) do
     now = System.monotonic_time(:millisecond)
     action = if now >= state.full_at, do: :full, else: :retry
-    task = Task.Supervisor.async_nolink(state.tasks, fn -> run(action) end)
+    task = Task.Supervisor.async_nolink(state.tasks, fn -> state.read.(action) end)
     {:noreply, %{state | task: {task.ref, action}}}
   end
 

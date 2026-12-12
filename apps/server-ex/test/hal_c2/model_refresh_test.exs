@@ -27,4 +27,28 @@ defmodule HalC2.ModelRefreshTest do
     {_, state} = ModelRefresh.schedule(%{@state | backoff: 480}, 0, :retry, false)
     assert state.backoff == 60
   end
+
+  @tag :capture_log
+  test "a read that crashes is retried on the short clock, not the end of the refresh" do
+    test = self()
+    handler = "model-refresh-crash-#{inspect(test)}"
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :read],
+      fn _, _, read, _ -> send(test, {:read, read}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    read = fn _action -> raise "the provider list exploded" end
+    pid = start_supervised!({ModelRefresh, interval: 60_000, retry: 10, read: read})
+
+    # Two crashed retries in a row, from the same process.
+    for _ <- 1..2,
+        do: assert_receive({:read, %{action: :retry, acp: [], failing: true}}, 5_000)
+
+    assert Process.alive?(pid)
+    assert pid == Process.whereis(ModelRefresh)
+  end
 end
