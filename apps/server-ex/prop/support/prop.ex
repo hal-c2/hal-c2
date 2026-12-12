@@ -42,10 +42,10 @@ defmodule HalC2.Prop do
   For `setup_all`: sets the `claude_command` and `codex_command` for the whole module
   (the fakes in `test/support`, unless `commands` gives another) and puts a recording
   `claude` and `codex` on the PATH that fail the module if either is ever run. The Shell
-  reads every provider, so a module that fakes only one still needs the other. A case that sets and deletes the command
-  leaves gaps in which the Shell's provider reads fall back to the real CLI on the PATH
-  (#2347); a command set here is never deleted, and a case that needs another one sets it
-  and leaves it.
+  reads every provider, so a module that fakes only one still needs the other. A case that
+  sets and deletes the command leaves gaps in which the Shell's provider reads fall back to
+  the real CLI on the PATH (#2347); a command set here is never deleted, and a case that
+  needs another one sets it and leaves it.
   """
   def trap_real_clis(commands \\ []) do
     fakes = Path.expand("../../test/support", __DIR__)
@@ -59,8 +59,16 @@ defmodule HalC2.Prop do
         commands
       )
 
-    dir = Path.join(scratch_home("real-cli-trap"), "bin")
+    # Not `scratch_home/1`: that sets `:home` and GIT_CEILING_DIRECTORIES in this
+    # setup_all process, where no case's `restore_env/0` would undo them.
+    dir =
+      Path.expand(
+        "../../tmp/prop/real-cli-trap-#{System.pid()}-#{System.unique_integer([:positive])}/bin",
+        __DIR__
+      )
+
     called = Path.join(dir, "called")
+    File.rm_rf!(dir)
     File.mkdir_p!(dir)
 
     for name <- ~w(claude codex) do
