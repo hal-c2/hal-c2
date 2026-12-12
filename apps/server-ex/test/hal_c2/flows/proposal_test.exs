@@ -238,7 +238,8 @@ defmodule HalC2.Flows.ProposalTest do
 
     # Taken up again: the flow's Live runs it, waiting on the proposal.
     assert [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
-    assert %{running: %{run_id: ^run_id}} = :sys.get_state(live)
+    live = :sys.get_state(live)
+    assert match?(%{run_id: ^run_id}, live.running) or Map.has_key?(live.parked, run_id)
     assert Run.proposal_waits?(await(flow.flow, run_id, &(&1["status"] == "waiting")))
 
     assert {:ok, %{}} = decide(flow, run_id, "rejected")
@@ -359,6 +360,53 @@ defmodule HalC2.Flows.ProposalTest do
 
   # Once the flows' boot step has started the flows it starts: it does so in a continue,
   # which the step's state call waits behind.
+  # Regression (#2200): a run waiting on a proposal held its flow's turn, so the flow's
+  # next run stayed queued until a person decided the first.
+  test "runs of one flow wait on their proposals at once, and each goes on as decided" do
+    flow = branching()
+    first = waiting(flow)
+    second = waiting(flow)
+
+    assert Run.proposal_waits?(await(flow.flow, first, & &1))
+    assert {:ok, %{}} = decide(flow, second, "rejected")
+    assert ended(flow.flow, second)["nodes"][flow.rejected]["status"] == "completed"
+    assert Run.proposal_waits?(await(flow.flow, first, & &1))
+
+    assert {:ok, %{}} = decide(flow, first, "approved")
+    assert ended(flow.flow, first)["nodes"][flow.approved]["status"] == "completed"
+  end
+
+  test "a run that gave up its turn to wait on a proposal is still cancelled" do
+    flow = branching()
+    first = waiting(flow)
+    second = waiting(flow)
+
+    assert {:ok, %{}} = Flows.cancel_run(%{"flowId" => flow.flow, "runId" => first})
+    assert ended(flow.flow, first)["status"] == "cancelled"
+    assert Run.proposal_waits?(await(flow.flow, second, & &1))
+    assert {:error, _} = decide(flow, first, "approved")
+  end
+
+  test "runs of one flow waiting on proposals across a restart each wait again, at once" do
+    flow = branching()
+    runs = for _ <- 1..3, do: waiting(flow)
+
+    :ok = stop_supervised(Flows.Supervisor)
+    start_supervised!(Flows.Supervisor)
+    booted()
+
+    for run_id <- runs,
+        do: assert(Run.proposal_waits?(await(flow.flow, run_id, &(&1["status"] == "waiting"))))
+
+    [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
+    :sys.get_state(live)
+
+    for run_id <- Enum.reverse(runs) do
+      assert {:ok, %{}} = decide(flow, run_id, "approved")
+      assert ended(flow.flow, run_id)["status"] == "completed"
+    end
+  end
+
   defp booted do
     for {{HalC2.Flows.Boot, :start}, pid, _, _} <- Supervisor.which_children(Flows.Supervisor),
         do: :sys.get_state(pid)

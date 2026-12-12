@@ -369,7 +369,7 @@ pub fn writable(mc: &mut FakeMc, space: &str, page_id: &str) -> Option<Answer> {
 pub enum After {
     Absent,
     First,
-    After(String),
+    Id(String),
 }
 
 impl After {
@@ -377,13 +377,13 @@ impl After {
         match payload.get(field) {
             None => After::Absent,
             Some(Value::Null) => After::First,
-            Some(value) => After::After(text(value)),
+            Some(value) => After::Id(text(value)),
         }
     }
 
     pub fn said(&self) -> String {
         match self {
-            After::After(id) => id.clone(),
+            After::Id(id) => id.clone(),
             _ => String::new(),
         }
     }
@@ -400,7 +400,7 @@ pub fn place_in(rows: &[Value], after: &After, moving: &str) -> Option<String> {
     match after {
         After::Absent => Some(between(orders.last().map_or("", String::as_str), None)),
         After::First => Some(between("", orders.first().map(String::as_str))),
-        After::After(id) => rows
+        After::Id(id) => rows
             .iter()
             .position(|row| &text(&row["id"]) == id)
             .map(|i| between(&orders[i], orders.get(i + 1).map(String::as_str))),
@@ -2627,9 +2627,9 @@ pub fn decide(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
             );
             Answer::ok(json!({"comment": one(mc, &stream, "comment", &comment_id)}))
         }
-        "search" => answer_search(mc, &space, input),
-        "page.links" => answer_page_links(mc, &space, input),
-        "links.dead" => answer_dead_links(mc, &space),
+        "search" => answer_search(mc, space, input),
+        "page.links" => answer_page_links(mc, space, input),
+        "links.dead" => answer_dead_links(mc, space),
         _ => refused(
             "invalid",
             &format!("space.{method} is missing a required field."),
@@ -2913,54 +2913,57 @@ fn extract_block_links(block: &Value) -> Vec<RawFakeLink> {
     let mut links = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            if let Some(rel_end) = clean[i + 2..].find("]]") {
-                let inner = &clean[i + 2..i + 2 + rel_end];
-                if !inner.contains('[') && !inner.contains(']') && !inner.contains('\n') {
-                    let raw = clean[i..i + 2 + rel_end + 2].to_owned();
-                    let (target, label) = match inner.split_once('|') {
-                        Some((t, l)) => (t.trim(), l.trim()),
-                        None => (inner.trim(), inner.trim()),
-                    };
-                    if !target.is_empty() {
-                        links.push(RawFakeLink {
-                            kind: "wikilink",
-                            raw,
-                            label: if label.is_empty() {
-                                target.to_owned()
-                            } else {
-                                label.to_owned()
-                            },
-                            target_page_id: String::new(),
-                            target_title: target.to_owned(),
-                        });
-                    }
-                    i = i + 2 + rel_end + 2;
-                    continue;
+        if i + 1 < bytes.len()
+            && bytes[i] == b'['
+            && bytes[i + 1] == b'['
+            && let Some(rel_end) = clean[i + 2..].find("]]")
+        {
+            let inner = &clean[i + 2..i + 2 + rel_end];
+            if !inner.contains('[') && !inner.contains(']') && !inner.contains('\n') {
+                let raw = clean[i..i + 2 + rel_end + 2].to_owned();
+                let (target, label) = match inner.split_once('|') {
+                    Some((t, l)) => (t.trim(), l.trim()),
+                    None => (inner.trim(), inner.trim()),
+                };
+                if !target.is_empty() {
+                    links.push(RawFakeLink {
+                        kind: "wikilink",
+                        raw,
+                        label: if label.is_empty() {
+                            target.to_owned()
+                        } else {
+                            label.to_owned()
+                        },
+                        target_page_id: String::new(),
+                        target_title: target.to_owned(),
+                    });
                 }
+                i = i + 2 + rel_end + 2;
+                continue;
             }
         }
-        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'!') {
-            if let Some(close_br) = clean[i + 1..].find("](#") {
-                let label = &clean[i + 1..i + 1 + close_br];
-                let after = i + 1 + close_br + 3;
-                if let Some(close_paren) = clean[after..].find(')') {
-                    let page_id = &clean[after..after + close_paren];
-                    if !label.contains('\n')
-                        && !page_id.is_empty()
-                        && !page_id.chars().any(char::is_whitespace)
-                    {
-                        let raw = clean[i..after + close_paren + 1].to_owned();
-                        links.push(RawFakeLink {
-                            kind: "page_link",
-                            raw,
-                            label: label.trim().to_owned(),
-                            target_page_id: page_id.to_owned(),
-                            target_title: String::new(),
-                        });
-                        i = after + close_paren + 1;
-                        continue;
-                    }
+        if bytes[i] == b'['
+            && (i == 0 || bytes[i - 1] != b'!')
+            && let Some(close_br) = clean[i + 1..].find("](#")
+        {
+            let label = &clean[i + 1..i + 1 + close_br];
+            let after = i + 1 + close_br + 3;
+            if let Some(close_paren) = clean[after..].find(')') {
+                let page_id = &clean[after..after + close_paren];
+                if !label.contains('\n')
+                    && !page_id.is_empty()
+                    && !page_id.chars().any(char::is_whitespace)
+                {
+                    let raw = clean[i..after + close_paren + 1].to_owned();
+                    links.push(RawFakeLink {
+                        kind: "page_link",
+                        raw,
+                        label: label.trim().to_owned(),
+                        target_page_id: page_id.to_owned(),
+                        target_title: String::new(),
+                    });
+                    i = after + close_paren + 1;
+                    continue;
                 }
             }
         }

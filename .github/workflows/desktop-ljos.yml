@@ -169,6 +169,9 @@ jobs:
 
       - run: cargo clippy -q -p hal_c2_shell -p hal_c2_mc --lib --tests --bins -- -D warnings
 
+      # The features runner is `test = false` (opt-in), so --tests skips it.
+      - run: cargo clippy -q -p hal_c2_shell --test features -- -D warnings
+
       - &cef-strip
         name: Strip CEF for the cache
         id: cef-strip

@@ -254,7 +254,7 @@ defmodule HalC2.PullRequests.Discovery do
         Map.merge(p, %{source: :none, answer: answer, fetched?: false})
 
       {{:ok, %{pulls: pulls, complete: complete?}}, read?} ->
-        case open_pull(pulls, branch(p)) do
+        case Branches.open_pull(pulls, branch(p)) do
           %{} = pr ->
             Map.merge(p, %{source: :open, answer: {:ok, pr}, fetched?: read?})
 
@@ -270,11 +270,6 @@ defmodule HalC2.PullRequests.Discovery do
         Map.merge(p, %{source: :open, answer: error, fetched?: read?})
     end
   end
-
-  # The most recently updated open pull request whose head is `branch` of the repository
-  # itself; a fork's branch of the same name is someone else's.
-  defp open_pull(pulls, branch),
-    do: Enum.find(pulls, &(&1["headRef"] == branch and &1["crossRepository"] != true))
 
   # What a thread's branch answer was decided from; the same again needs no new ask.
   defp asked_key(row),
@@ -502,7 +497,7 @@ defmodule HalC2.PullRequests.Discovery do
         root = p.project["workspaceRoot"]
 
         case Branches.open_pull_requests(root, host, repository, fresh: p.since) do
-          {{:ok, %{pulls: pulls}}, _} -> {:ok, open_pull(pulls, branch)}
+          {{:ok, %{pulls: pulls}}, _} -> {:ok, Branches.open_pull(pulls, branch)}
           {error, _} -> error
         end
       else
@@ -587,21 +582,14 @@ defmodule HalC2.PullRequests.Discovery do
         {host, repository} = repository(p)
         root = project["workspaceRoot"]
 
-        answer =
-          if opts[:fresh] in [nil, false] do
-            case Branches.open_pull_requests(root, host, repository, opts) do
-              {{:ok, %{pulls: pulls}}, _} when is_list(pulls) ->
-                case open_pull(pulls, branch) do
-                  %{} = pr -> {:ok, pr}
-                  nil -> Branches.pull_request(cwd, branch, opts)
-                end
-
-              {error, _} ->
-                error
-            end
-          else
-            Branches.pull_request(cwd, branch, opts)
-          end
+        {answer, _read?} =
+          Branches.lookup_pooled(
+            cwd,
+            host,
+            repository,
+            branch,
+            Keyword.put(opts, :open_cwd, root)
+          )
 
         with {:ok, %{} = found} <- detected(p, answer),
              {:ok, pr} = answer,

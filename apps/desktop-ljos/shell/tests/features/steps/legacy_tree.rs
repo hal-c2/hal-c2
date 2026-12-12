@@ -32,7 +32,7 @@ fn tree(world: &World) -> Vec<Value> {
 }
 
 fn mode(world: &World) -> String {
-    text(&at(&world.state("sidebar"), "mode"))
+    text(at(&world.state("sidebar"), "mode"))
 }
 
 fn member_key(world: &World, project_id: &str) -> String {
@@ -47,7 +47,7 @@ fn tree_project(world: &World, project_id: &str) -> Outcome<Value> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|k| text(k))
+            .map(text)
             .collect();
         if members.contains(&member) {
             return Ok(project);
@@ -685,7 +685,7 @@ pub fn register(steps: &mut Steps) {
             .and_then(|v| v.as_array())
             .into_iter()
             .flatten()
-            .map(|v| text(v))
+            .map(text)
             .collect();
         expect!(
             kept == expected,
@@ -842,7 +842,7 @@ pub fn register(steps: &mut Steps) {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|k| text(k))
+                .map(text)
                 .collect();
             let mut wanted: Vec<String> = expected
                 .iter()

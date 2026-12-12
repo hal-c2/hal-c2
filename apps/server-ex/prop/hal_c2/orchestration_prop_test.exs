@@ -16,7 +16,10 @@ defmodule HalC2.OrchestrationPropTest do
   has not started (#461);
   crash a provider runtime mid-turn, or end only its provider stream (the app-server
   exiting), which fails the run, unless the MC is shutting down, when the run is left
-  for the next boot's recovery to settle; stop a run nothing drives any more, which
+  for the next boot's recovery to settle; turn the bundled Codex plugin off, under a
+  queue or a running turn (#2240), which fails the running run naming the plugin and
+  each queued message that comes up naming its provider, and on again; stop a run
+  nothing drives any more, which
   settles it as interrupted with its checkpoint; release a thread's provider session as
   IdleSessions does; stop a thread as the plugin that started it does, after which no
   message queued at the stop ever starts, on it or on a task delegated from it, and the
@@ -37,6 +40,8 @@ defmodule HalC2.OrchestrationPropTest do
   message too, closes the questions asked before it and still open for a message once
   the agent gets it (its run starts, or the running turn takes it): the agent reads it
   instead. A message still queued, the MC's own and a steer Codex refuses close none.
+  A question no one could answer (Codex asks with no question in it) is shown to no
+  one, so the MC dismisses it at once: it is cancelled and the turn does not wait on it.
 
   A thread can hold a proposed plan, which a message to it or to the other thread
   implements (the composer's "Implement it" and "Implement in a new thread"): the plan
@@ -442,7 +447,8 @@ defmodule HalC2.OrchestrationPropTest do
           {1, {:call, __MODULE__, :restart_stuck, [oneof(running)]}},
           {1, {:call, __MODULE__, :restart_capturing, [oneof(running)]}},
           {14,
-           {:call, __MODULE__, :ask, [oneof(running), oneof([:live, :message]), "ask-#{next}"]}}
+           {:call, __MODULE__, :ask,
+            [oneof(running), oneof([:live, :message, :unanswerable]), "ask-#{next}"]}}
         ]
 
     asked = for {t, thread} <- threads, rid <- Map.keys(thread.requests), do: {t, rid}
@@ -503,12 +509,24 @@ defmodule HalC2.OrchestrationPropTest do
       end
 
     # The plugin removed under a queue nothing is running ahead of (a held one), so that
-    # the next turn to come up finds no provider: too rare to draw otherwise.
+    # the next turn to come up finds no provider, or under a running turn, most of all
+    # one with a queue behind it (#2240): too rare to draw otherwise.
+    live_queue? = fn th -> th.status == :live and th.queue != [] end
+
     on_gone =
-      if Enum.any?(threads, fn {_, th} -> th.status == :live and th.queue != [] end) and
-           Enum.all?(threads, fn {_, th} -> running(th) == nil end),
-         do: [{40, {:call, __MODULE__, :plugin, [:gone]}}],
-         else: []
+      cond do
+        Enum.any?(threads, fn {_, th} -> running(th) != nil and live_queue?.(th) end) ->
+          [{20, {:call, __MODULE__, :plugin, [:gone]}}]
+
+        running != [] ->
+          [{3, {:call, __MODULE__, :plugin, [:gone]}}]
+
+        Enum.any?(threads, fn {_, th} -> live_queue?.(th) end) ->
+          [{40, {:call, __MODULE__, :plugin, [:gone]}}]
+
+        true ->
+          []
+      end
 
     frequency(
       always ++
@@ -586,8 +604,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   def precondition(%{gone: true}, _), do: false
 
-  def precondition(%{threads: threads}, {:call, _, :plugin, [how]}),
-    do: how == :gone and Enum.all?(threads, fn {_, th} -> running(th) == nil end)
+  def precondition(_state, {:call, _, :plugin, [how]}), do: how == :gone
 
   def precondition(%{threads: threads}, {:call, _, :dismiss, [tid, rid]}),
     do: match?(%{status: :live, requests: %{^rid => _}}, threads[tid])
@@ -641,7 +658,14 @@ defmodule HalC2.OrchestrationPropTest do
     |> update(tid, fn thread ->
       # The messages written before it, which do not answer it (`close_written_over/2`).
       seen = MapSet.new(Map.keys(thread.messages))
-      put_in(thread.requests[rid], %{kind: kind, status: "pending", run: run.msg, seen: seen})
+
+      # One no one could answer is dismissed as it is asked.
+      request =
+        if kind == :unanswerable,
+          do: %{kind: :live, status: "cancelled", run: run.msg, seen: seen},
+          else: %{kind: kind, status: "pending", run: run.msg, seen: seen}
+
+      put_in(thread.requests[rid], request)
     end)
   end
 
@@ -686,15 +710,22 @@ defmodule HalC2.OrchestrationPropTest do
     %{state | off: off, threads: Map.new(state.threads, fn {t, th} -> {t, %{th | off: off}} end)}
   end
 
-  # The plugin goes or comes back, for every thread.
+  # The plugin goes or comes back, for every thread. Going, it stops the runtimes: a
+  # running turn fails as at a crash, and the queue behind it comes up, each message
+  # failing as it finds no provider (`started/2`), but for those held.
   defp step(state, _result, {:call, _, :plugin, [how]}) do
     gone = how == :gone
 
-    %{
-      state
-      | gone: gone,
-        threads: Map.new(state.threads, fn {t, th} -> {t, Map.put(th, :gone, gone)} end)
-    }
+    threads =
+      Map.new(state.threads, fn {t, th} ->
+        th = Map.put(th, :gone, gone)
+
+        if gone and running(th) != nil,
+          do: {t, th |> end_running(:failed) |> start_next()},
+          else: {t, th}
+      end)
+
+    %{state | gone: gone, threads: threads}
   end
 
   # A steer meant only for its run that names none leaves the thread as it was.
@@ -2113,7 +2144,8 @@ defmodule HalC2.OrchestrationPropTest do
 
   # The provider asks the user a question in its running turn: one it waits on
   # (`item/tool/requestUserInput`), or one answered by message (an async agent
-  # message carrying questions).
+  # message carrying questions), or one it waits on with no question in it, which
+  # no one could answer: the MC dismisses that one, and the turn must not wait on it.
   def ask(tid, kind, rid) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, tid)
     runtime = :sys.get_state(pid)
@@ -2137,6 +2169,14 @@ defmodule HalC2.OrchestrationPropTest do
             }}}
         )
 
+      :unanswerable ->
+        send(
+          pid,
+          {:json_rpc, runtime.conn,
+           {:request, System.unique_integer([:positive]), "item/tool/requestUserInput",
+            %{"itemId" => rid, "questions" => []}}}
+        )
+
       :message ->
         send(
           pid,
@@ -2156,8 +2196,20 @@ defmodule HalC2.OrchestrationPropTest do
         )
     end
 
-    await_stream(tid, &(request_of(&1, rid)["status"] == "pending"))
-    reply({:ok, %{}}, [])
+    if kind == :unanswerable do
+      await_stream(tid, &(request_of(&1, rid)["status"] not in [nil, "pending"]))
+      state = current(tid)
+      request = request_of(state, rid)
+
+      # Its node is settled, so nothing shows the turn waiting on the user.
+      case StreamState.get(state, "node")[request["nodeId"]]["status"] do
+        "waiting" -> reply({:error, "the turn still waits on #{rid}"}, [])
+        _ -> reply({:ok, %{}}, [])
+      end
+    else
+      await_stream(tid, &(request_of(&1, rid)["status"] == "pending"))
+      reply({:ok, %{}}, [])
+    end
   end
 
   # Answers in text (`:full`), or a number where text belongs (`:number`).
@@ -2581,13 +2633,28 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   # The bundled Codex plugin, the only provider plugin, is turned off or on again
-  # (what removing and reinstalling it comes to for the turns that come up).
+  # (what removing and reinstalling it comes to for the turns that come up). A turn
+  # running as it goes fails naming the plugin, its runtime gone with it.
   def plugin(how) do
+    ending = if how == :gone, do: Enum.flat_map(@threads, &active_runs/1), else: []
+
     {:ok, _} =
       HalC2.Plugins.handle(if(how == :gone, do: "disable", else: "enable"), %{"id" => "codex"})
 
     Process.put(:gone, how == :gone)
-    reply({:ok, %{}}, [])
+    result = reply({:ok, %{}}, ending)
+
+    for tid <- @threads, run <- runs(current(tid)), run["id"] in ending do
+      unless run["status"] == "failed" and is_binary(run["failure"]) and
+               run["failure"] =~ ~s(plugin "Codex"),
+             do:
+               raise(
+                 "the run #{run["id"]} running as its plugin went did not fail naming it: " <>
+                   inspect(Map.take(run, ["status", "failure"]))
+               )
+    end
+
+    result
   end
 
   def cancel(tid, msg),
