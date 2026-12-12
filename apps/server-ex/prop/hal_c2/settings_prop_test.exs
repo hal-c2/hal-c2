@@ -140,7 +140,7 @@ defmodule HalC2.SettingsPropTest do
             {1, {:call, __MODULE__, :unwatch, []}},
             {4, {:call, __MODULE__, :drain, []}},
             {2, {:call, __MODULE__, :restart, []}},
-            {2, {:call, __MODULE__, :crash, []}},
+            {2, {:call, __MODULE__, :crash, [oneof([:keep, :watch, :unwatch])]}},
             {1, {:call, __MODULE__, :restart_unreadable_then_removed, []}},
             {4, {:call, __MODULE__, :gossip, [incoming()]}},
             {2, {:call, __MODULE__, :gossip_unwritable, [unwritable(), incoming()]}},
@@ -351,14 +351,16 @@ defmodule HalC2.SettingsPropTest do
     }
   end
 
-  # The server alone, its heir kept: a watcher stays one and is sent what this run read.
-  def next_state(state, result, {:call, _, :crash, []}) do
+  # The server alone, its heir kept: watchers stay kept across the restart, and a watch
+  # or unwatch in the gap takes effect before the next run pushes what it read.
+  def next_state(state, result, {:call, _, :crash, [mode]}) do
     restarted = next_state(state, result, {:call, __MODULE__, :restart, []})
+    watching = watching_after_crash(state.watching, mode)
 
     %{
       restarted
-      | watching: state.watching,
-        pending: if(state.watching, do: [restarted.doc | state.pending], else: state.pending)
+      | watching: watching,
+        pending: if(watching, do: [restarted.doc | state.pending], else: state.pending)
     }
   end
 
@@ -555,11 +557,15 @@ defmodule HalC2.SettingsPropTest do
       end)
   end
 
-  # The rules a crash sends: once to a watcher it kept, nothing to anyone else.
-  def postcondition(state, {:call, _, :crash, _}, rules),
-    do: rules == if(state.watching, do: [state.rules], else: [])
+  # The rules a crash sends: once to a watcher it kept (or added while down), nothing else.
+  def postcondition(state, {:call, _, :crash, [mode]}, rules),
+    do: rules == if(watching_after_crash(state.watching, mode), do: [state.rules], else: [])
 
   def postcondition(_state, _call, result), do: result in [:ok, true]
+
+  defp watching_after_crash(watching, :keep), do: watching
+  defp watching_after_crash(_watching, :watch), do: true
+  defp watching_after_crash(_watching, :unwatch), do: false
 
   # --- system under test --------------------------------------------------------
 
@@ -713,11 +719,18 @@ defmodule HalC2.SettingsPropTest do
 
   def restart, do: HalC2.Prop.restart_service(Settings)
 
-  # Stops the server under its heir's supervisor, and returns the keybinding rules a
-  # watcher was sent once the next run started.
-  def crash do
+  # Stops the server under its heir's supervisor, optionally watching or unwatching in
+  # the gap, and returns the keybinding rules a watcher was sent once the next run started.
+  def crash(mode) do
     rules_sent()
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+
+    case mode do
+      :keep -> :ok
+      :watch -> :ok = Settings.watch(self())
+      :unwatch -> :ok = Settings.unwatch(self())
+    end
+
     {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
     :sys.get_state(Settings)
     rules_sent()

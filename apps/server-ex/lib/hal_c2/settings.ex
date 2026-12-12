@@ -42,9 +42,9 @@ defmodule HalC2.Settings do
 
   require Logger
 
-  # The watchers, `{:watchers, HalC2.Watchers.t()}`: held by the heir while this server
-  # starts again, so every service and client socket watching keeps hearing changes
-  # without watching again.
+  # The watchers, one `{{:sub, pid, ref}, true}` row per subscription: held by the
+  # heir while this server starts again, and public so a watch or unwatch in that gap
+  # lands in the table the next run claims.
   @watchers __MODULE__.Watchers
   @heir __MODULE__.Heir
 
@@ -551,10 +551,45 @@ defmodule HalC2.Settings do
   def watch(pid, ref \\ nil) do
     GenServer.call(__MODULE__, {:watch, pid, ref})
   catch
-    :exit, {:noproc, _} -> :ok
+    :exit, {:noproc, _} ->
+      # Between restarts while the heir still holds `@watchers`: record the
+      # subscription so the next run claims and monitors it. If the server
+      # registered its name right before the insert, its `claim_watchers/0` may
+      # have run already, so call it once to ensure `pid` is monitored.
+      put_watcher(pid, ref)
+
+      if Process.whereis(__MODULE__) != nil do
+        try do
+          GenServer.call(__MODULE__, {:watch, pid, ref})
+        catch
+          :exit, {:noproc, _} -> :ok
+        end
+      else
+        :ok
+      end
   end
 
-  def unwatch(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unwatch, pid, ref})
+  def unwatch(pid, ref \\ nil) do
+    delete_watcher(pid, ref)
+    GenServer.cast(__MODULE__, {:unwatch, pid, ref})
+  end
+
+  # Without `@watchers` (`Settings` and its heir both down, the supervisor
+  # restart of #2225) the subscription is dropped silently: `watch/2` still
+  # returns `:ok`, as every watcher's subscription is lost with the table.
+  defp put_watcher(pid, ref) do
+    :ets.insert(@watchers, {{:sub, pid, ref}, true})
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp delete_watcher(pid, ref) do
+    :ets.delete(@watchers, {:sub, pid, ref})
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
 
   @doc """
   Saves `fun.(settings)` as one step, whatever the version. Without a running
@@ -701,35 +736,52 @@ defmodule HalC2.Settings do
     {:noreply, state}
   end
 
-  # The watchers the last run kept, each monitored by this one; none after a stop of
-  # the heir too.
+  # The watchers the last run kept (plus any added while it was down), each monitored
+  # by this one; none after a stop of the heir too.
   defp claim_watchers do
     case HalC2.Heir.claim(@heir, [@watchers]) do
       [@watchers] ->
-        watchers =
-          case :ets.lookup(@watchers, :watchers) do
-            [{_, watchers}] ->
-              Map.new(watchers, fn {pid, entry} ->
-                {pid, HalC2.Watchers.monitor_entry(entry, pid)}
-              end)
+        rows = :ets.tab2list(@watchers)
 
-            [] ->
-              %{}
+        # A table carried from before `@watchers` was public is replaced while this
+        # server owns it, so `watch/2` and `unwatch/2` can write to it while down.
+        recreated? =
+          if :ets.info(@watchers, :protection) != :public do
+            :ets.delete(@watchers)
+            new_watchers_table()
+            true
+          else
+            false
           end
 
-        keep_watchers(watchers)
+        Enum.reduce(rows, %{}, fn
+          {{:sub, pid, ref}, _}, acc ->
+            if recreated?, do: :ets.insert(@watchers, {{:sub, pid, ref}, true})
+            HalC2.Watchers.add(acc, pid, ref)
+
+          # Legacy `{:watchers, map}` row from before per-subscription rows.
+          {:watchers, map}, acc ->
+            :ets.delete(@watchers, :watchers)
+
+            Enum.reduce(map, acc, fn {pid, entry}, inner ->
+              Enum.reduce(HalC2.Watchers.refs(entry), inner, fn ref, watchers ->
+                :ets.insert(@watchers, {{:sub, pid, ref}, true})
+                HalC2.Watchers.add(watchers, pid, ref)
+              end)
+            end)
+
+          _, acc ->
+            acc
+        end)
 
       [] ->
-        :ets.new(@watchers, [:named_table, :protected] ++ HalC2.Heir.option(@heir))
-        keep_watchers(%{})
+        new_watchers_table()
+        %{}
     end
   end
 
-  # Every change to the watchers goes through here, so the heir holds what the server does.
-  defp keep_watchers(watchers) do
-    :ets.insert(@watchers, {:watchers, watchers})
-    watchers
-  end
+  defp new_watchers_table,
+    do: :ets.new(@watchers, [:named_table, :public] ++ HalC2.Heir.option(@heir))
 
   # The records of what changed while this MC was not running, stamped at the time
   # their file changed. A document that cannot be read holds nothing to compare, and
@@ -1004,7 +1056,8 @@ defmodule HalC2.Settings do
   end
 
   def handle_call({:watch, pid, ref}, _from, state) do
-    watchers = state.watchers |> HalC2.Watchers.add(pid, ref) |> keep_watchers()
+    watchers = HalC2.Watchers.add(state.watchers, pid, ref)
+    :ets.insert(@watchers, {{:sub, pid, ref}, true})
     {:reply, :ok, %{state | watchers: watchers}}
   end
 
@@ -1034,13 +1087,17 @@ defmodule HalC2.Settings do
   end
 
   def handle_cast({:unwatch, pid, ref}, state) do
-    watchers = state.watchers |> HalC2.Watchers.remove(pid, ref) |> keep_watchers()
+    watchers = HalC2.Watchers.remove(state.watchers, pid, ref)
+    :ets.delete(@watchers, {:sub, pid, ref})
     {:noreply, %{state | watchers: watchers}}
   end
 
   @impl true
-  def handle_info({:DOWN, _ref, :process, pid, _}, state),
-    do: {:noreply, %{state | watchers: state.watchers |> Map.delete(pid) |> keep_watchers()}}
+  def handle_info({:DOWN, ref, :process, pid, _}, state) do
+    watchers = HalC2.Watchers.down(state.watchers, ref, pid)
+    if watchers != state.watchers, do: :ets.match_delete(@watchers, {{:sub, pid, :_}, :_})
+    {:noreply, %{state | watchers: watchers}}
+  end
 
   # The watchers table claimed back from the heir.
   def handle_info({:"ETS-TRANSFER", _table, _from, _data}, state), do: {:noreply, state}
@@ -1234,10 +1291,18 @@ defmodule HalC2.Settings do
   end
 
   defp keep_watchers_table(state) do
-    if :ets.whereis(@watchers) == :undefined,
-      do: :ets.new(@watchers, [:named_table, :protected] ++ HalC2.Heir.option(@heir))
+    if :ets.whereis(@watchers) != :undefined and :ets.info(@watchers, :protection) != :public do
+      :ets.delete(@watchers)
+    end
 
-    %{state | watchers: keep_watchers(state.watchers)}
+    if :ets.whereis(@watchers) == :undefined, do: new_watchers_table()
+    :ets.delete(@watchers, :watchers)
+
+    for {pid, entry} <- state.watchers, ref <- HalC2.Watchers.refs(entry) do
+      :ets.insert(@watchers, {{:sub, pid, ref}, true})
+    end
+
+    state
   end
 
   defp publish(settings, version, held),

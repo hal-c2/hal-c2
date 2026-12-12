@@ -83,6 +83,9 @@ defmodule HalC2.Watchers do
       else: send(pid, {:hal_c2_watched, MapSet.to_list(refs), message})
   end
 
+  @doc "The subscription refs held in `entry`."
+  def refs(entry), do: elem(entry(entry), 1)
+
   @doc "`entry` monitoring `pid` anew, its subscriptions kept (a service started again)."
   def monitor_entry(entry, pid), do: {Process.monitor(pid), elem(entry(entry), 1)}
 

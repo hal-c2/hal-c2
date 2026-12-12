@@ -22,9 +22,10 @@ defmodule HalC2.PullRequests.Wakes do
   heard — so turning them back on delivers what changed in one message (this
   process watches settings and sweeps then). While the settings process is
   between restarts, its table gone, the read reports `:unavailable` and this
-  process holds what it last heard and wakes nothing until it watches again,
-  for the same reason: watching again sweeps if they are on, so nothing is
-  lost. Each link's host plugin (`HalC2.PullRequests.host_plugin_on?/1`) gates
+  process holds what it last heard and wakes nothing; `HalC2.Settings` keeps
+  its watchers across restarts (`HalC2.Heir`) and pushes the document it
+  reads on start, which sweeps any held news once settings are back and wakes
+  are on, so nothing is lost. Each link's host plugin (`HalC2.PullRequests.host_plugin_on?/1`) gates
   it the same way, link by link: while that host's bundled plugin is off, the
   link's news — news recorded before it was turned off included — wakes nothing
   and is not marked heard, so turning the plugin back on tells it at the next
@@ -68,107 +69,69 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def init(_opts) do
     :ok = HalC2.Shell.subscribe(self())
-    settings = watch_settings()
+    :ok = HalC2.Settings.watch(self())
     # What the wakes were last known to be, so a settings change sweeps only
     # for an off-to-on turn (or from not knowing, when one may have been
-    # missed), never for an unrelated write while they are on.
-    enabled = if settings != nil, do: known_wakes()
-    {:ok, %{settings: settings, wakes_enabled: enabled}, {:continue, :sweep}}
+    # missed or rows were held while Settings was down), never for an
+    # unrelated write while they are on.
+    {:ok, %{wakes_enabled: known_wakes()}, {:continue, :sweep}}
   end
 
-  # Before the settings watch was restored, the state held nothing. Settings
-  # may be suspended for the same upgrade, so the call waits for the next
-  # message (`HalC2.ProviderUsageLimits.code_change/3`).
+  # Before the settings watch was kept in Settings itself, older releases held
+  # either nil or a monitor of `HalC2.Settings` (`:settings`). Settings may
+  # be suspended for the same upgrade, so watching a release that never
+  # watched waits for the next message (`HalC2.ProviderUsageLimits.code_change/3`).
   @impl true
   def code_change(_old_vsn, nil, _extra) do
     send(self(), :watch_settings)
-    {:ok, %{settings: nil, wakes_enabled: nil}}
+    {:ok, %{wakes_enabled: nil}}
   end
 
-  # A state from before `wakes_enabled` was kept does not know what the wakes
-  # were: nil, so the next settings change that finds them on sweeps once.
-  def code_change(_old_vsn, state, _extra),
-    do: {:ok, Map.put_new(state, :wakes_enabled, nil)}
+  def code_change(_old_vsn, state, _extra) do
+    {monitor, state} = Map.pop(state, :settings)
+    if is_reference(monitor), do: Process.demonitor(monitor, [:flush])
+    {:ok, Map.put_new(state, :wakes_enabled, nil)}
+  end
 
   @impl true
   def handle_continue(:sweep, state) do
-    check_all(state[:wakes_enabled])
-    {:noreply, state, :hibernate}
+    {:noreply, check_all(state), :hibernate}
   end
 
   @impl true
   def handle_call(:sweep, _from, state) do
-    check_all(state[:wakes_enabled])
-    {:reply, :ok, state, :hibernate}
+    {:reply, :ok, check_all(state), :hibernate}
   end
 
   @impl true
   def handle_info({:hal_c2_settings, mc, settings}, state) when mc == node() do
-    # Wakes turned (back) on: what changed while they were off was not marked
-    # heard, and no row changes to say so, so sweep now and tell it in one
-    # message per thread. Only that turn sweeps (from not knowing counts,
-    # once): an unrelated settings write while the wakes are on has no news
-    # a row change would not bring, and must not walk every thread.
+    # Wakes turned (back) on: what changed while they were off (or while
+    # Settings was down) was not marked heard, and no row changes to say so,
+    # so sweep now and tell it in one message per thread. Only that turn
+    # sweeps (from not knowing counts, once): an unrelated settings write
+    # while the wakes are on has no news a row change would not bring, and
+    # must not walk every thread.
     enabled = settings["pullRequestWakesEnabled"] != false
-    if enabled and state[:wakes_enabled] != true, do: check_all(enabled)
-    {:noreply, Map.put(state, :wakes_enabled, enabled), :hibernate}
+    next = Map.put(state, :wakes_enabled, enabled)
+    next = if enabled and state[:wakes_enabled] != true, do: check_all(next), else: next
+    {:noreply, next, :hibernate}
   end
 
   def handle_info({:hal_c2_shell, {:rows, mc, rows}}, state) when mc == node() do
-    known = state[:wakes_enabled]
-
-    for {id, {"thread", row}} <- rows do
-      if due?(row, gate(known)), do: safe_check(id, known)
-    end
-
-    {:noreply, state, :hibernate}
+    {:noreply, check_rows(rows, state), :hibernate}
   end
 
-  # Settings restarted (`one_for_one`, so this process survived): its watchers
-  # started empty, so watch again, then sweep for an enable not heard of —
-  # still only while the wakes are on, as `due?/2` and `decide/4` also hold.
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{settings: ref} = state) do
-    {:noreply, rewatch(state), :hibernate}
-  end
-
-  def handle_info(:watch_settings, %{settings: nil} = state) do
-    {:noreply, rewatch(state), :hibernate}
+  # Deferred watch from `code_change/3` on an ancient release (or a timer
+  # queued before upgrading off the old monitor).
+  def handle_info(:watch_settings, state) do
+    :ok = HalC2.Settings.watch(self())
+    enabled = known_wakes()
+    next = Map.put(state, :wakes_enabled, enabled)
+    next = if enabled and state[:wakes_enabled] != true, do: check_all(next), else: next
+    {:noreply, next, :hibernate}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
-
-  # Watching again after the watch was lost sweeps as before — an off-to-on
-  # turn may have gone unheard meanwhile — and what the wakes are now is
-  # known again. While Settings is still down, what was last heard is kept:
-  # forgetting it would read as never having heard, whose defaults are on.
-  defp rewatch(state) do
-    case watch_settings() do
-      nil ->
-        Map.put(state, :settings, nil)
-
-      ref ->
-        enabled = known_wakes()
-        if enabled, do: check_all(enabled)
-        state |> Map.put(:settings, ref) |> Map.put(:wakes_enabled, enabled)
-    end
-  end
-
-  # The settings process's monitor, having told it to tell of every change, or
-  # nil (and a retry due) while it is between restarts. Watching by name may
-  # land on the replacement when the monitored one has just gone; its `:DOWN`
-  # then watches the replacement again, which a watcher holds once either way.
-  defp watch_settings do
-    case Process.whereis(HalC2.Settings) do
-      nil ->
-        Process.send_after(self(), :watch_settings, 100)
-        nil
-
-      pid ->
-        ref = Process.monitor(pid)
-        HalC2.Settings.watch(self())
-        ref
-    end
-  end
 
   # Whether a thread may be woken now, read again for every thread: what this
   # process last heard of the user's switch (`known`, its `wakes_enabled`)
@@ -178,10 +141,24 @@ defmodule HalC2.PullRequests.Wakes do
   # or a batch of rows is under way stops it at the next thread, whose news
   # then waits unheard. While the settings cannot say (their process between
   # restarts, their table gone) the gate is off, never their defaults, which
-  # read as on: the settings message or the rewatch behind any rows handled
-  # meanwhile then sweeps, so news kept unheard is not lost.
-  defp gate(false), do: false
-  defp gate(_known), do: wakes_on?()
+  # read as on: `check_rows/2` then marks `wakes_enabled` nil so the settings
+  # message pushed on restart sweeps, and news kept unheard is not lost.
+  # Returns `{enabled?, unavailable?}` for one thread check. Only unavailable
+  # when the switch was not already known off and auto actions are enabled —
+  # i.e., when Settings being down actually held a wake back.
+  defp gate_status(false), do: {false, false}
+
+  defp gate_status(_known) do
+    if Application.get_env(:hal_c2, :auto_actions, true) do
+      case known_wakes() do
+        true -> {true, false}
+        false -> {false, false}
+        nil -> {false, true}
+      end
+    else
+      {false, false}
+    end
+  end
 
   # What the settings say the wakes are now, or nil while they cannot say.
   defp known_wakes do
@@ -191,25 +168,38 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  # An MC started without automatic actions (`HAL_C2_MC_NO_AUTO_ACTIONS`)
-  # wakes nothing either, whatever the switch: a wake starts a real agent,
-  # which is exactly what such an MC — a scratch copy of real data, say —
-  # must never do. Its news waits unheard, as with the switch off.
-  defp wakes_on?,
-    do: Application.get_env(:hal_c2, :auto_actions, true) and known_wakes() == true
+  defp check_all(state) do
+    rows =
+      for {{_mc, id}, entry} <-
+            HalC2.Shell.query(mc: :local, kind: "thread", present: "pullRequests"),
+          do: {id, entry}
 
-  defp check_all(known) do
-    for {{_mc, id}, {"thread", row}} <-
-          HalC2.Shell.query(mc: :local, kind: "thread", present: "pullRequests") do
-      if due?(row, gate(known)), do: safe_check(id, known)
-    end
+    check_rows(rows, state)
+  end
+
+  defp check_rows(rows, state) do
+    known = state[:wakes_enabled]
+
+    held? =
+      Enum.reduce(rows, false, fn
+        {id, {"thread", row}}, held? ->
+          {enabled?, unavailable?} = gate_status(known)
+          held_in_check? = if due?(row, enabled?), do: safe_check(id, known), else: false
+          held? or unavailable? or held_in_check?
+
+        _, held? ->
+          held?
+      end)
+
+    if held?, do: Map.put(state, :wakes_enabled, nil), else: state
   end
 
   defp safe_check(id, known) do
-    check(id, known)
+    elem(do_check(id, known), 1)
   rescue
     error ->
       Logger.warning("pull request wake check for #{id} failed: #{Exception.message(error)}")
+      false
   end
 
   # A quick look at a sidebar row before its stream decides: whether a link has a
@@ -255,40 +245,43 @@ defmodule HalC2.PullRequests.Wakes do
   Marks what thread `thread_id` hears of its links' snapshots, and wakes it when that
   is news. Returns `:woken`, `:quiet` (nothing to tell) or `{:error, reason}` when the
   wake was refused; what needed no telling is marked heard either way. The user's
-  switch is read for this check (`gate/1`): a caller without the wakes process
+  switch is read for this check (`gate_status/1`): a caller without the wakes process
   takes the settings' word now, the wakes process itself checks with what it
   last heard, and while the settings cannot say either way nothing is woken,
   so a settings restart cannot briefly turn the wakes on. Each link's host
   plugin gate is read for this check too (`host_gates/1`).
   """
-  def check(thread_id), do: check(thread_id, nil)
+  def check(thread_id), do: elem(do_check(thread_id, nil), 0)
 
-  defp check(thread_id, known) do
+  defp do_check(thread_id, known) do
     # Read inside this thread's check, not once for the sweep or batch it came
     # with: a switch turned off meanwhile applies from this thread on.
-    enabled? = gate(known)
+    {enabled?, unavailable?} = gate_status(known)
     gates = host_gates(thread_id)
 
-    HalC2.Streams.transact(thread_id, :thread, fn state ->
-      case StreamState.get(state, "thread")[thread_id] do
-        nil -> {[], :quiet}
-        thread -> decide(state, thread_id, thread, enabled?, gates)
-      end
-    end)
-    |> case do
-      {:woken, command, sent} ->
-        Orchestration.dispatched(thread_id, command, sent)
-        :woken
+    result =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        case StreamState.get(state, "thread")[thread_id] do
+          nil -> {[], :quiet}
+          thread -> decide(state, thread_id, thread, enabled?, gates)
+        end
+      end)
+      |> case do
+        {:woken, command, sent} ->
+          Orchestration.dispatched(thread_id, command, sent)
+          :woken
 
-      other ->
-        # A delegated child done with its task kept what it heard for its caller.
-        Delegation.hand_over_pull_requests(thread_id)
-        other
-    end
+        other ->
+          # A delegated child done with its task kept what it heard for its caller.
+          Delegation.hand_over_pull_requests(thread_id)
+          other
+      end
+
+    {result, unavailable?}
   end
 
   # The host plugin gate for each served kind among a thread's links, read
-  # before its transact as the user's switch is (`gate/1`), so the decision
+  # before its transact as the user's switch is (`gate_status/1`), so the decision
   # itself stays pure. The peek only names the kinds to ask for: a link added
   # after it is absent from the map and heard as on (`host_on?/2`), and its
   # first snapshot is only a baseline, so no news of it can be told until a
