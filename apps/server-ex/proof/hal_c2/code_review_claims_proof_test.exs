@@ -150,6 +150,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview state :failures" => @pause,
       "HalC2Plugins.CodeReview state :poll_backoff" =>
         "how long until the next look; the model looks at any time",
+      "HalC2Plugins.CodeReview state :poll_until" =>
+        "when the next look is after a rate limit with a known reset; the model looks at any time",
       "HalC2Plugins.CodeReview state :timer" =>
         "when the next look is; the model looks at any time",
       "HalC2Plugins.CodeReview state :lister" => @shown,

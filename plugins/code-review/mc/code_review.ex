@@ -57,7 +57,7 @@ defmodule HalC2Plugins.CodeReview do
   @replaced_kept 20
   # What a review carries over to a push that only rebases it (`carry?/4`).
   @carried ~w(status threadId verdict report summary comments general validation finishedAt
-              error publishError autoPost publishedAt publishNote sandboxed)
+              error publishError publishRetries publishRetriedAt autoPost publishedAt publishNote sandboxed)
   # The shape of a report's findings: their text is made safe to post and to show where
   # it is reported (`findings/2`). A review saved before had it as the agent wrote it,
   # and has no `report`; once `safe/1` has made it safe it has report 1, never posted.
@@ -83,6 +83,18 @@ defmodule HalC2Plugins.CodeReview do
   @max_body 60_000
   # The window the review limits count in.
   @day_seconds 24 * 60 * 60
+  @day_ms @day_seconds * 1_000
+  @half_day_ms div(@day_ms, 2)
+  # Margin past a host's reported rate-limit reset time before looking again: clears
+  # the second truncation of `HH:MM:SS UTC` and spreads machines out slightly.
+  @reset_margin_ms 2_000
+  @reset_jitter_ms 3_000
+  # How many times an automatic post that a peer MC could not answer for (or was
+  # restarting through) is retried before it is left waiting for the user. A retry is
+  # spent at most once per poll interval (`retry_due?/2`), however many looks come in
+  # between, so three retries span ~12 minutes at the default 4-minute poll — enough
+  # for a peer restart or brief blip without stalling on a silent peer indefinitely.
+  @peer_publish_retries 3
   # Where this machine shares the reviews started in the last day (`starts/0`).
   @starts HalC2Plugins.CodeReview.Starts
   # How long after one sweep of the checkouts no review owns the next one starts
@@ -509,6 +521,7 @@ defmodule HalC2Plugins.CodeReview do
       paused_reason: loaded.paused_reason,
       failures: 0,
       poll_backoff: 1,
+      poll_until: nil,
       claimed_at: %{},
       # The reviews started in the last day, this machine's and those its peers said
       # they started, which the review limits count (`budget/1`).
@@ -684,7 +697,7 @@ defmodule HalC2Plugins.CodeReview do
       if settings["host"] != old["host"] do
         reviews = Map.reject(state.reviews, fn {_key, review} -> review["status"] == "ready" end)
 
-        %{state | reviews: reviews, looked: System.monotonic_time()}
+        %{state | reviews: reviews, looked: System.monotonic_time(), poll_until: nil}
         |> look_again()
       else
         state
@@ -712,7 +725,10 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call(:reviews, _from, state), do: {:reply, state.reviews, state}
 
   def handle_call({:looked, found, :asked}, _from, state) do
-    {:reply, :ok, state |> unpause() |> apply_look(found) |> pump() |> republish() |> changed()}
+    was = {state.poll_backoff, state.poll_until}
+    state = state |> unpause() |> apply_look(found)
+    state = if {state.poll_backoff, state.poll_until} != was, do: rearm(state), else: state
+    {:reply, :ok, state |> pump() |> republish() |> changed()}
   end
 
   def handle_call({:start, key, trigger}, _from, state) when is_binary(key) do
@@ -1068,6 +1084,7 @@ defmodule HalC2Plugins.CodeReview do
               Map.merge(review, %{
                 "status" => "publishing",
                 "publishError" => nil,
+                "publishRetries" => 0,
                 "autoPost" => false
               })
 
@@ -1112,6 +1129,7 @@ defmodule HalC2Plugins.CodeReview do
               Map.merge(review, %{
                 "status" => "published",
                 "publishError" => nil,
+                "publishRetries" => 0,
                 "publishedAt" => now(),
                 "publishNote" => with({:posted, why} <- outcome, do: why)
               })
@@ -1218,6 +1236,8 @@ defmodule HalC2Plugins.CodeReview do
             "finishedAt" => now(),
             "error" => nil,
             "publishError" => nil,
+            "publishRetries" => 0,
+            "publishRetriedAt" => nil,
             "autoPost" => mode == "automatic"
           })
 
@@ -1487,8 +1507,14 @@ defmodule HalC2Plugins.CodeReview do
 
   def handle_info(:poll, state), do: {:noreply, state}
 
-  def handle_info({:polled, found}, state),
-    do: {:noreply, state |> apply_look(found) |> pump() |> republish() |> changed()}
+  # A look that was not asked for (a peer let a review go, `look_again/1`) can
+  # move the deadline too, so it rearms the wait the same way an asked-for one does.
+  def handle_info({:polled, found}, state) do
+    was = {state.poll_backoff, state.poll_until}
+    state = apply_look(state, found)
+    state = if {state.poll_backoff, state.poll_until} != was, do: rearm(state), else: state
+    {:noreply, state |> pump() |> republish() |> changed()}
+  end
 
   # A wake is named for the pause it was armed under; one left over from a pause
   # since ended or replaced does nothing.
@@ -1511,7 +1537,12 @@ defmodule HalC2Plugins.CodeReview do
       if reason == :normal,
         do: %{state | polling: nil},
         else:
-          %{state | polling: nil, problem: "Looking for pull requests failed: #{inspect(reason)}"}
+          %{
+            state
+            | polling: nil,
+              poll_until: nil,
+              problem: "Looking for pull requests failed: #{inspect(reason)}"
+          }
           |> changed()
 
     {:noreply, %{state | timer: arm(state)}}
@@ -2109,6 +2140,16 @@ defmodule HalC2Plugins.CodeReview do
         end
       end)
 
+    {poll_backoff, poll_until} =
+      if rate_limited?(found.problem) do
+        case rate_limit_reset(found.problem, clock_ms()) do
+          nil -> {min(state.poll_backoff * 2, 8), nil}
+          until -> {1, until}
+        end
+      else
+        {1, nil}
+      end
+
     state = %{
       state
       | reviews: reviews,
@@ -2117,8 +2158,8 @@ defmodule HalC2Plugins.CodeReview do
         checked_at: now(),
         looked: found.at,
         claimed_at: Map.take(state.claimed_at, Map.keys(reviews)),
-        poll_backoff:
-          if(rate_limited?(found.problem), do: min(state.poll_backoff * 2, 8), else: 1)
+        poll_backoff: poll_backoff,
+        poll_until: poll_until
     }
 
     unknown = MapSet.new(found.unknown_sizes)
@@ -2377,6 +2418,8 @@ defmodule HalC2Plugins.CodeReview do
         "error" => nil,
         "stopped" => false,
         "publishError" => nil,
+        "publishRetries" => nil,
+        "publishRetriedAt" => nil,
         "changed" => false,
         "claimed" => false,
         "elsewhere" => nil,
@@ -2460,13 +2503,58 @@ defmodule HalC2Plugins.CodeReview do
 
   defp limited?(_failure), do: false
 
+  # The wait delivers `:poll`; a property that must not see a look begin on its own
+  # sets `:code_review_poll_message` to a message nothing handles.
   defp arm(state),
     do:
       Process.send_after(
         self(),
-        :poll,
-        trunc(state.settings["pollMinutes"] * 60_000 * state.poll_backoff)
+        Application.get_env(:hal_c2, :code_review_poll_message, :poll),
+        poll_delay(state)
       )
+
+  defp poll_delay(%{poll_until: until}) when is_integer(until) do
+    max(until - clock_ms(), 0) + @reset_margin_ms + :rand.uniform(@reset_jitter_ms)
+  end
+
+  defp poll_delay(state),
+    do: trunc(state.settings["pollMinutes"] * 60_000 * state.poll_backoff)
+
+  # Parses reset times formatted by `HalC2.GitHub` (`until it resets at HH:MM:SS UTC`)
+  # relative to `now_ms`. Because only time-of-day is given, each reset is placed at the
+  # nearest occurrence within (-12h, +12h] of `now_ms`, so midnight wraparound resolves to
+  # tomorrow while a reset that just passed stays in the past rather than jumping a day.
+  # When a look reports multiple resets, returns the earliest.
+  defp rate_limit_reset(problem, now_ms) when is_binary(problem) do
+    ~r/until it resets at (\d{2}):(\d{2}):(\d{2}) UTC/
+    |> Regex.scan(problem)
+    |> Enum.flat_map(fn [_, h, m, s] ->
+      h = String.to_integer(h)
+      m = String.to_integer(m)
+      s = String.to_integer(s)
+
+      if h in 0..23 and m in 0..59 and s in 0..59 do
+        reset_tod = (h * 3_600 + m * 60 + s) * 1_000
+        now_tod = Integer.mod(now_ms, @day_ms)
+        diff = reset_tod - now_tod
+
+        diff =
+          cond do
+            diff > @half_day_ms -> diff - @day_ms
+            diff <= -@half_day_ms -> diff + @day_ms
+            true -> diff
+          end
+
+        [now_ms + diff]
+      else
+        []
+      end
+    end)
+    |> Enum.min(fn -> nil end)
+  end
+
+  defp clock_ms, do: (Application.get_env(:hal_c2, :github_clock) || (&system_ms/0)).()
+  defp system_ms, do: System.system_time(:millisecond)
 
   # Waits for the next look at the pace saved. A look under way, or a wait already
   # over (its `:poll` is on its way), arms at that pace when it ends, so only one
@@ -3847,9 +3935,14 @@ defmodule HalC2Plugins.CodeReview do
   # --- publishing ----------------------------------------------------------------------
 
   # A post its repository publishes on its own that the host's rate limit turned
-  # away is tried again at the next look that the limit lets through. One the user
-  # asked for (`autoPost` false) was checked against what they saw, so it waits for
-  # them, as does any other refusal: they may have to change the review first.
+  # away — or, up to `@peer_publish_retries` times, once per poll interval, that a peer
+  # MC could not answer for or was restarting through — is tried again at the next
+  # look that the limit lets through. A look in between (a peer going down or coming
+  # back looks at once) leaves the peer's post and its retries alone.
+  #
+  # One the user asked for (`autoPost` false) was checked against what they saw, so
+  # it waits for them, as does any other refusal: they may have to change the review
+  # first.
   defp republish(state) do
     settings = state.settings
 
@@ -3858,17 +3951,53 @@ defmodule HalC2Plugins.CodeReview do
     else
       for {_key, %{"status" => "waiting", "publishError" => error} = review} <- state.reviews,
           review["autoPost"] != false,
-          rate_limited?(error),
+          republishable?(state, review, error),
           publishing(settings, review["repository"]) == "automatic",
           untrusted(settings, review) == nil,
           reduce: state do
         state ->
+          retried =
+            if peer_unsure?(error),
+              do: %{
+                "publishRetries" => publish_retries(review) + 1,
+                "publishRetriedAt" => clock_ms()
+              },
+              else: %{}
+
           review = Map.merge(review, %{"status" => "publishing", "publishError" => nil})
+          review = Map.merge(review, retried)
+
           spawn_link(fn -> publish(review, settings, nil) end)
           put(state, review)
       end
     end
   end
+
+  defp republishable?(state, review, error) do
+    rate_limited?(error) or
+      (peer_unsure?(error) and publish_retries(review) < @peer_publish_retries and
+         retry_due?(state, review))
+  end
+
+  # Whether a poll interval has passed since the last retry of `review`'s post; the
+  # first one is not held back. The interval is the settings' one, not the backed-off
+  # delay, so a rate-limited host does not stretch it.
+  defp retry_due?(state, review) do
+    case review["publishRetriedAt"] do
+      at when is_integer(at) -> clock_ms() - at >= trunc(state.settings["pollMinutes"] * 60_000)
+      _ -> true
+    end
+  end
+
+  defp peer_unsure?(error) when is_binary(error),
+    do:
+      error =~ ~r/is restarting code review; try again\.$/ or
+        error =~ ~r/did not answer whether it posted this review; try again\.$/
+
+  defp peer_unsure?(_error), do: false
+
+  defp publish_retries(%{"publishRetries" => n}) when is_integer(n) and n >= 0, do: n
+  defp publish_retries(_review), do: 0
 
   defp publishing(settings, repository) do
     Enum.find_value(settings["publishingByRepository"] || %{}, settings["publishing"], fn {repo,

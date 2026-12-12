@@ -5310,6 +5310,381 @@ defmodule HalC2.CodeReviewTest do
     end
   end
 
+  test "a rate-limited look with a known reset schedules the next look just after the reset instead of doubling backoff",
+       context do
+    start_supervised!(HalC2.GitHub.Limits)
+    now_ms = DateTime.to_unix(~U[2026-09-01 19:55:00Z], :millisecond)
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, now_ms)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    save_settings(%{"pollMinutes" => 4})
+    reset_ms = now_ms + 120_000
+    reset_s = div(reset_ms, 1_000)
+
+    rules!(context,
+      head: 1,
+      account_rules: [
+        %{
+          "args" => ["api graphql"],
+          "head" => %{
+            "status" => "HTTP/2.0 403 Forbidden",
+            "headers" => %{
+              "x-ratelimit-remaining" => "0",
+              "x-ratelimit-reset" => Integer.to_string(reset_s)
+            }
+          }
+        },
+        %{
+          "args" => ["api graphql"],
+          "stderr" => "gh: API rate limit exceeded\n",
+          "exit" => 1
+        }
+      ]
+    )
+
+    send(Process.whereis(@server), :poll)
+    state = await_look()
+
+    assert state.problem =~ "until it resets at 19:57:00 UTC"
+    assert state.poll_backoff == 1
+    assert state.poll_until == reset_ms
+    remaining = Process.read_timer(state.timer)
+    assert remaining in 121_000..126_000
+
+    # A second rate-limited look before the reset stays anchored at the reset, without doubling.
+    send(Process.whereis(@server), :poll)
+    state = await_look()
+    assert state.poll_backoff == 1
+    assert state.poll_until == reset_ms
+    remaining = Process.read_timer(state.timer)
+    assert remaining in 121_000..126_000
+
+    # Once past the reset and GitHub answers again, normal polling resumes.
+    :atomics.put(clock, 1, reset_ms + 5_000)
+    rules!(context, head: 1)
+    send(Process.whereis(@server), :poll)
+    state = await_look()
+
+    assert state.problem == nil
+    assert state.poll_backoff == 1
+    assert state.poll_until == nil
+    assert Process.read_timer(state.timer) in 230_000..240_000
+  end
+
+  test "a rate-limit reset resolves across midnight UTC and does not jump a day when already passed" do
+    clock = :atomics.new(1, signed: true)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    save_settings(%{"pollMinutes" => 4})
+
+    # 23:55:00 UTC with reset at 00:05:00 UTC -> tomorrow (+10 minutes).
+    before_midnight = DateTime.to_unix(~U[2026-09-01 23:55:00Z], :millisecond)
+    :atomics.put(clock, 1, before_midnight)
+
+    found = fn problem ->
+      %{
+        at: System.monotonic_time(),
+        entries: [],
+        read: [],
+        closed: [],
+        problem: problem,
+        unwatched: [],
+        unknown_sizes: []
+      }
+    end
+
+    :ok =
+      GenServer.call(
+        @server,
+        {:looked,
+         found.(
+           "github.com's rate limit was reached; calls are paused until it resets at 00:05:00 UTC."
+         ), :asked}
+      )
+
+    state = :sys.get_state(@server)
+    assert state.poll_backoff == 1
+    assert state.poll_until == DateTime.to_unix(~U[2026-09-02 00:05:00Z], :millisecond)
+    assert Process.read_timer(state.timer) in 601_000..606_000
+
+    # 00:00:01 UTC with reset at 23:59:59 UTC (2s in the past across midnight) -> small margin only.
+    after_midnight = DateTime.to_unix(~U[2026-09-02 00:00:01Z], :millisecond)
+    :atomics.put(clock, 1, after_midnight)
+
+    :ok =
+      GenServer.call(
+        @server,
+        {:looked,
+         found.(
+           "github.com's rate limit was reached; calls are paused until it resets at 23:59:59 UTC."
+         ), :asked}
+      )
+
+    state = :sys.get_state(@server)
+    assert state.poll_backoff == 1
+    assert state.poll_until == DateTime.to_unix(~U[2026-09-01 23:59:59Z], :millisecond)
+    assert Process.read_timer(state.timer) in 1_000..6_000
+  end
+
+  test "a look that was not asked for re-arms the wait when it moves the deadline, and only then" do
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, DateTime.to_unix(~U[2026-09-01 19:55:00Z], :millisecond))
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    save_settings(%{"pollMinutes" => 4})
+    %{timer: armed} = await_look()
+    assert Process.read_timer(armed) in 230_000..240_000
+
+    found = fn problem ->
+      %{
+        at: System.monotonic_time(),
+        entries: [],
+        read: [],
+        closed: [],
+        problem: problem,
+        unwatched: [],
+        unknown_sizes: []
+      }
+    end
+
+    limited = fn at ->
+      "github.com's rate limit was reached; calls are paused until it resets at #{at} UTC."
+    end
+
+    # What a peer letting a review go starts (`look_again/1`) reports back as a
+    # `:polled`: a reset twenty minutes out is not waited for by a four-minute timer.
+    send(@server, {:polled, found.(limited.("20:15:00"))})
+    state = :sys.get_state(@server)
+    assert state.poll_until == DateTime.to_unix(~U[2026-09-01 20:15:00Z], :millisecond)
+    refute Process.read_timer(armed)
+    assert Process.read_timer(state.timer) in 1_201_000..1_206_000
+
+    # The same deadline again keeps the timer it has.
+    moved = state.timer
+    send(@server, {:polled, found.(limited.("20:15:00"))})
+    assert %{timer: ^moved} = :sys.get_state(@server)
+    assert Process.read_timer(moved)
+  end
+
+  test "a rate-limited look without a reset time keeps doubling poll_backoff up to 8x" do
+    save_settings(%{"pollMinutes" => 4})
+
+    found = fn problem ->
+      %{
+        at: System.monotonic_time(),
+        entries: [],
+        read: [],
+        closed: [],
+        problem: problem,
+        unwatched: [],
+        unknown_sizes: []
+      }
+    end
+
+    no_reset = "forgejo.example's rate limit was reached. Try again in a few minutes."
+
+    for {expected_backoff, expected_min_ms, expected_max_ms} <- [
+          {2, 470_000, 480_000},
+          {4, 950_000, 960_000},
+          {8, 1_910_000, 1_920_000},
+          {8, 1_910_000, 1_920_000}
+        ] do
+      :ok = GenServer.call(@server, {:looked, found.(no_reset), :asked})
+      state = :sys.get_state(@server)
+      assert state.poll_backoff == expected_backoff
+      assert state.poll_until == nil
+      assert Process.read_timer(state.timer) in expected_min_ms..expected_max_ms
+    end
+
+    :ok = GenServer.call(@server, {:looked, found.(nil), :asked})
+    state = :sys.get_state(@server)
+    assert state.poll_backoff == 1
+    assert state.poll_until == nil
+    assert Process.read_timer(state.timer) in 230_000..240_000
+  end
+
+  @tag :laptop
+  test "an automatic post held because a peer MC did not answer is retried on a later look",
+       %{laptop: laptop} = context do
+    save_settings(%{"publishing" => "automatic"})
+    review = start_review()
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :unanswered])
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "did not answer whether it posted this review; try again."
+    assert posts(context) == []
+
+    # Once the peer answers again, the next look retries and posts the review.
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    refresh()
+
+    assert %{"status" => "published", "publishError" => nil} = review()
+    assert [_] = posts(context)
+  end
+
+  @tag :laptop
+  test "an automatic post held while a peer MC restarts learns if the peer already posted on retry",
+       %{laptop: laptop} = context do
+    save_settings(%{"publishing" => "automatic"})
+    review = start_review()
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :restarting])
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error == "laptop is restarting code review; try again."
+    assert posts(context) == []
+
+    # The peer finishes restarting and reports it already posted this commit.
+    posted = %{"status" => "published", "sha" => context.shas[1], "claimed" => true}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => posted}])
+    refresh()
+
+    assert %{"status" => "published", "publishError" => nil, "publishNote" => note} = review()
+    assert note =~ "laptop already posted"
+    assert posts(context) == []
+  end
+
+  @tag :laptop
+  test "an automatic post held by a silent peer retries a bounded number of times then waits for the user",
+       %{laptop: laptop} = context do
+    clock = peer_clock()
+    save_settings(%{"publishing" => "automatic", "pollMinutes" => 4})
+    review = start_review()
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :unanswered])
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "did not answer whether it posted this review; try again."
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 0
+
+    # Three automatic retries on subsequent looks, a poll interval apart, while the peer
+    # stays silent.
+    for expected <- 1..3 do
+      :atomics.add(clock, 1, 4 * 60_000)
+      refresh()
+      assert %{"status" => "waiting", "publishError" => err} = review()
+      assert err =~ "did not answer whether it posted this review; try again."
+      assert :sys.get_state(@server).reviews[@key]["publishRetries"] == expected
+    end
+
+    # Even once the peer recovers, the bound has been reached so it waits for the user.
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    :atomics.add(clock, 1, 4 * 60_000)
+    refresh()
+    assert %{"status" => "waiting", "publishError" => err} = review()
+    assert err =~ "did not answer whether it posted this review; try again."
+    assert posts(context) == []
+
+    # The user can still publish it manually.
+    assert {:ok, _} = call("publish", seen())
+    assert %{"status" => "published", "publishError" => nil} = review()
+    assert [_] = posts(context)
+  end
+
+  @tag :laptop
+  test "a burst of looks while a peer is down spends one retry per poll interval, not one per look",
+       %{laptop: laptop} = context do
+    clock = peer_clock()
+    save_settings(%{"publishing" => "automatic", "pollMinutes" => 4})
+    review = start_review()
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :restarting])
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting"} = review()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 0
+
+    # The peer going down and coming back look at once (`look_again/1`), as do the
+    # user's own refreshes: together they spend the first retry and no more.
+    peer = laptop.node
+
+    for message <- [{:nodedown, peer}, {:nodeup, peer}, {:nodedown, peer}, {:nodeup, peer}] do
+      send(Process.whereis(@server), message)
+      settle()
+    end
+
+    refresh()
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 1
+    assert %{"status" => "waiting"} = review()
+
+    # Another interval on, the next look spends the next one.
+    :atomics.add(clock, 1, 4 * 60_000)
+    refresh()
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 2
+    assert posts(context) == []
+  end
+
+  # The clock the plugin reads the time against, which only the test moves.
+  defp peer_clock do
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, DateTime.to_unix(~U[2026-09-01 19:55:00Z], :millisecond))
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+    clock
+  end
+
+  @tag :laptop
+  test "a manual post held by a peer MC is not retried automatically on a later look",
+       %{laptop: laptop} = context do
+    report_findings()
+    save_settings(%{"publishing" => "automatic"})
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :restarting])
+
+    assert {:error, %{"message" => message}} = call("publish", seen())
+    assert message =~ "laptop is restarting code review; try again."
+
+    assert %{
+             "status" => "waiting",
+             "publishError" => "laptop is restarting code review; try again."
+           } =
+             review()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    refresh()
+
+    assert %{
+             "status" => "waiting",
+             "publishError" => "laptop is restarting code review; try again."
+           } =
+             review()
+
+    assert posts(context) == []
+  end
+
   # The fake answers no `turn/interrupt` until the returned file is removed.
   defp hold_interrupts(context) do
     hold = Path.join(context.dir, "hold-interrupt")
@@ -5853,8 +6228,15 @@ defmodule HalC2.CodeReviewTest do
     -module('Elixir.HalC2.Plugins.Host').
     -export([peer/3]).
     peer(<<"code-review">>, claims, [Keys]) ->
-        Rows = maps:with(Keys, persistent_term:get(claims, #{})),
-        {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => Rows}};
+        case persistent_term:get(claims, #{}) of
+            restarting ->
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => restarting}};
+            unanswered ->
+                error(unanswered);
+            Map ->
+                Rows = maps:with(Keys, Map),
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => Rows}}
+        end;
     peer(<<"code-review">>, Function, _) when Function == starts; Function == count_start ->
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => []}};
     peer(_, _, _) ->
