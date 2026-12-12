@@ -162,10 +162,37 @@ step(
   "the message shows {string} with its kind and size",
   async (ctx: ThreadWorld, name: string) => {
     const rows = itemsOf(ctx, "message").flatMap(linesOf);
-    expect(rows.some((row) => row === `▤ ${name} · PDF · 2 MB  link unavailable`)).toBe(true);
-    expect(await snapshot(ctx)).toContain(`▤ ${name} · PDF · 2 MB`);
+    expect(rows.some((row) => row === `▤ ${name} · PDF · 2.0 MB  link unavailable`)).toBe(true);
+    expect(await snapshot(ctx)).toContain(`▤ ${name} · PDF · 2.0 MB`);
   },
 );
+
+// The size a sent attachment reads, for a file and for an image alike.
+const SIZED = new WeakMap<object, number>();
+
+step("an attachment of {int} bytes", async (ctx: ThreadWorld, bytes: number) => {
+  SIZED.set(ctx, bytes);
+  // The composer Background opened the thread (`thread()`) without a thread world.
+  ctx.thread ??= thread();
+  await updateThread(ctx, () => ({
+    messages: [
+      message("m-1", "user", "Here they are", 1, {
+        attachments: [
+          { type: "file", id: "att-f", name: "a.pdf", mimeType: "application/pdf", sizeBytes: bytes },
+          { type: "image", id: "att-i", name: "a.png", mimeType: "image/png", sizeBytes: bytes },
+        ],
+      } as never),
+    ],
+  }));
+});
+
+step("its size reads {string}", async (ctx: ThreadWorld, size: string) => {
+  expect(SIZED.has(ctx)).toBe(true);
+  const rows = itemsOf(ctx, "message").flatMap(linesOf);
+  expect(rows.some((row) => row.startsWith(`▤ a.pdf · PDF · ${size}`))).toBe(true);
+  expect(rows.some((row) => row.startsWith(`▣ a.png · ${size}`))).toBe(true);
+  expect(await snapshot(ctx)).toContain(`· ${size}`);
+});
 
 // --- A thread's error ----------------------------------------------------------------
 

@@ -616,11 +616,18 @@ type ImageAttachment = {
 };
 type FileAttachment = ImageAttachment & { readonly type: "file"; readonly mimeType: string };
 
-/** `2 MB`, `12 KB`, `300 B`: a file's size at the unit it reads best in. */
-function fileSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
+/**
+ * `2.0 MB`, `12 KB`, `300 B`: an attachment's size in the unit it rounds to. A size
+ * that rounds to 1024 KB reads in MB, never "1024 KB" (upstream #29165). Megabytes
+ * take a decimal under ten.
+ */
+export function attachmentSize(bytes: number): string {
+  const kilobytes = Math.round(bytes / 1024);
+  if (kilobytes >= 1024) {
+    const megabytes = bytes / (1024 * 1024);
+    return `${megabytes < 10 ? megabytes.toFixed(1) : Math.round(megabytes)} MB`;
+  }
+  return bytes >= 1024 ? `${kilobytes} KB` : `${bytes} B`;
 }
 
 /** A file's kind as people say it: its extension (`PDF`), else its mime subtype. */
@@ -634,7 +641,7 @@ const FILE_GLYPH = "▤";
 
 /** `▤ name · PDF · 2 MB`: what a sent file is called. */
 export function fileLabel(file: FileAttachment): string {
-  return `${FILE_GLYPH} ${file.name} · ${fileKind(file)} · ${fileSize(file.sizeBytes)}`;
+  return `${FILE_GLYPH} ${file.name} · ${fileKind(file)} · ${attachmentSize(file.sizeBytes)}`;
 }
 
 /** What a message's input intent reads as; a plain turn start says nothing. */
@@ -649,8 +656,7 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
 
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
-  const sizeKb = Math.max(1, Math.round(attachment.sizeBytes / 1024));
-  return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${sizeKb} KB`;
+  return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
 /** The attachment's link part: its URL, or why there is none yet. */
