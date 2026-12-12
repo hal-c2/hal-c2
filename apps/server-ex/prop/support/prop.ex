@@ -39,6 +39,50 @@ defmodule HalC2.Prop do
   end
 
   @doc """
+  For `setup_all`: sets the `claude_command` and `codex_command` for the whole module
+  (the fakes in `test/support`, unless `commands` gives another) and puts a recording
+  `claude` and `codex` on the PATH that fail the module if either is ever run. The Shell
+  reads every provider, so a module that fakes only one still needs the other. A case that sets and deletes the command
+  leaves gaps in which the Shell's provider reads fall back to the real CLI on the PATH
+  (#2347); a command set here is never deleted, and a case that needs another one sets it
+  and leaves it.
+  """
+  def trap_real_clis(commands \\ []) do
+    fakes = Path.expand("../../test/support", __DIR__)
+
+    commands =
+      Keyword.merge(
+        [
+          claude_command: ["python3", "-u", Path.join(fakes, "fake_claude.py")],
+          codex_command: ["python3", "-u", Path.join(fakes, "fake_codex.py")]
+        ],
+        commands
+      )
+
+    dir = Path.join(scratch_home("real-cli-trap"), "bin")
+    called = Path.join(dir, "called")
+    File.mkdir_p!(dir)
+
+    for name <- ~w(claude codex) do
+      shim = Path.join(dir, name)
+      File.write!(shim, "#!/bin/sh\necho \"#{name} $@\" >> '#{called}'\nexit 1\n")
+      File.chmod!(shim, 0o755)
+    end
+
+    path = System.get_env("PATH")
+    System.put_env("PATH", dir <> ":" <> path)
+    for {key, command} <- commands, do: Application.put_env(:hal_c2, key, command)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      System.put_env("PATH", path)
+      for {key, _} <- commands, do: Application.delete_env(:hal_c2, key)
+
+      if File.exists?(called),
+        do: ExUnit.Assertions.flunk("a real CLI ran: #{File.read!(called)}")
+    end)
+  end
+
+  @doc """
   A scratch home holding a throwaway git repository on `main` with one commit, cloned
   from a bare `origin.git` beside it, so commit and push stay in the scratch home.
   Returns `{home, repo}`.
