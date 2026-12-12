@@ -3398,9 +3398,112 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
   end
 
+  # #1834: the machine handing a review over needed it sandboxed; one that would run
+  # it unsandboxed as its own settings say must not take it.
+  test "a review handed over to be sandboxed is refused by a machine that cannot open one" do
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "sandbox" => true}
+    assert take(ask) == {:error, "Review sandboxes can't run on this machine either."}
+    settle()
+    refute match?(%{"status" => status} when status in ~w(queued running), review())
+  end
+
+  # #1835: the machine handing a review over gave up waiting for this one's answer
+  # (`untake/1` with its ask) and went on to another.
+  describe "a review handed over whose ask the machine handing it withdrew" do
+    @ask %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "ask" => "run-1"}
+
+    test "is refused when its take comes after the withdrawal" do
+      assert untake(@ask) == {:ok, nil}
+      assert {:error, message} = take(@ask)
+      assert message =~ "stopped waiting"
+      settle()
+      refute match?(%{"status" => status} when status in ~w(queued running), review())
+    end
+
+    test "is stopped once taken, and only by a withdrawal of the ask that took it" do
+      assert take(@ask) == {:ok, nil}
+      settle()
+      assert %{"status" => "running"} = review()
+
+      assert untake(%{@ask | "ask" => "run-2"}) == {:ok, nil}
+      settle()
+      assert %{"status" => "running"} = review()
+
+      assert untake(@ask) == {:ok, nil}
+      settle()
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
+  end
+
+  # #1836: the machine a review was handed to still runs an earlier head, its row naming
+  # that head until the run ends. Read as nobody's, the review was looked at and handed
+  # over again at once, and again, until then.
+  @tag :laptop
+  test "a review handed to a machine still running an earlier head stays there until that run ends",
+       %{laptop: laptop} do
+    refresh()
+    node = to_string(laptop.node)
+
+    handed = %{
+      "machine" => "laptop",
+      "node" => node,
+      "status" => "queued",
+      "claimed" => false,
+      "handed" => true
+    }
+
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], &Map.put(&1, "elsewhere", handed))
+    end)
+
+    row = %{"sha" => "earlier", "status" => "running", "claimed" => true}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    assert %{@key => _} = peer_claims()
+    assert %{"elsewhere" => %{"handed" => true, "node" => ^node}} = review()
+
+    # Its run over, the laptop has the handed head no more: the review is let go.
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    peer_claims()
+    assert %{"elsewhere" => nil} = review()
+  end
+
+  # #1833: a review that failed here for want of a sandbox is offered again once a
+  # machine that can open one joins.
+  @tag :laptop
+  test "a review that failed for want of a sandbox is offered to a machine that joins",
+       %{laptop: laptop} = context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed"))
+    assert %{"unboxed" => true} = review()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
+    send(@server, {:nodeup, laptop.node})
+    await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
+
+    assert %{"sandbox" => true, "ask" => ask} =
+             :erpc.call(laptop.node, :persistent_term, :get, [:taken])
+
+    assert is_binary(ask)
+  end
+
+  # The server's read of the other machines' claims, which it sends itself: what it
+  # read, once it applied it.
+  defp peer_claims do
+    server = Process.whereis(@server)
+    :erlang.trace(server, true, [:receive])
+    send(server, :peer_claims)
+    assert_receive {:trace, ^server, :receive, {:elsewhere_seen, heads, _, _}}, 15_000
+    :erlang.trace(server, false, [:receive])
+    :sys.get_state(server)
+    heads
+  end
+
   # Compiled when the plugin starts, so unknown to the compiler here.
   defp take(ask), do: apply(@server, :take, [ask])
-  defp untake, do: apply(@server, :untake, [%{"repository" => "acme/api", "number" => 1}])
+
+  defp untake(ask \\ %{"repository" => "acme/api", "number" => 1}),
+    do: apply(@server, :untake, [ask])
 
   defmodule Unreached do
     @moduledoc false
@@ -5864,8 +5967,9 @@ defmodule HalC2.CodeReviewTest do
   end
 
   # A bare node connected to this one (`@tag :laptop`), with no MC: only a `HalC2.Plugins.Host` whose
-  # `peer/3` answers the code-review claims in its `:claims` persistent term, and no
-  # shared starts. It stops with the test, and the distribution started for it too.
+  # `peer/3` answers the code-review claims in its `:claims` persistent term, takes a
+  # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
+  # refuses it otherwise, and has no shared starts. It stops with the test, and the distribution started for it too.
   defp start_laptop do
     alive? = Node.alive?()
 
@@ -5906,6 +6010,15 @@ defmodule HalC2.CodeReviewTest do
     peer(<<"code-review">>, claims, [Keys]) ->
         Rows = maps:with(Keys, persistent_term:get(claims, #{})),
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => Rows}};
+    peer(<<"code-review">>, take, [Ask]) ->
+        case persistent_term:get(takes, false) of
+            true ->
+                persistent_term:put(taken, Ask),
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            false ->
+                Why = <<"Review sandboxes can't run on this machine either.">>,
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {error, Why}}}
+        end;
     peer(<<"code-review">>, Function, _) when Function == starts; Function == count_start ->
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => []}};
     peer(_, _, _) ->

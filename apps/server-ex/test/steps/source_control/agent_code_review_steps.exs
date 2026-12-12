@@ -3291,6 +3291,112 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "{string} shows its review of \#{int} failed saying {string}",
+       %{args: [label, number, why]} = context do
+    {review, context} = await_peer(context, number, &(&1["status"] == "failed"))
+    assert review["elsewhere"] == nil, inspect(review)
+    assert String.ends_with?(review["error"], why), "the review says #{inspect(review["error"])}"
+    assert context.peer == label
+    context
+  end
+
+  # Read once whatever this machine was asked has been answered.
+  step "this machine is not reviewing \#{int}", %{args: [number]} = context do
+    review = :sys.get_state(HalC2Plugins.CodeReview).reviews[key(context, number)]
+    assert review == nil or review["status"] not in ~w(queued running), inspect(review)
+    context
+  end
+
+  # The peer gives up on this machine's answer after a second, not twenty. This
+  # machine's plugin server is traced from here on, so the steps see what it was told.
+  step "{string} waits only a moment for another machine to take a review",
+       %{args: [label]} = context do
+    Machines.on(context, label, Application, :put_env, [:hal_c2, :code_review_take_ms, 1_000])
+    pid = Process.whereis(HalC2Plugins.CodeReview)
+    1 = :erlang.trace(pid, true, [:receive])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if Process.alive?(pid), do: :erlang.trace(pid, false, [:receive])
+    end)
+
+    Map.put(context, :traced, pid)
+  end
+
+  # The peer stops waiting while this machine reads the pull request, tells it so, and
+  # goes on; then this machine's read ends and its take of the review is answered.
+  step "this machine takes \#{int} after {string} stopped waiting for it",
+       %{args: [number, _label]} = context do
+    %{held: held, release: release} = context.handoff_hold
+    pid = context.traced
+    reading = Task.async(fn -> :file.read_file(held, [:raw]) end)
+    assert {:ok, "held" <> _} = Task.await(reading, 15_000)
+
+    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, {:untake, _, ask}}}
+                   when is_binary(ask),
+                   15_000
+
+    {_, context} = await_peer(context, number, &(&1["status"] == "failed"))
+    letting_go = Task.async(fn -> File.write(release, "go\n", [:raw]) end)
+    assert :ok = Task.await(letting_go, 15_000)
+    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, {:take, _, _}}}, 15_000
+    :erlang.trace(pid, false, [:receive])
+    context
+  end
+
+  step "this machine is reviewing \#{int}", %{args: [number]} = context do
+    running(context, number)
+  end
+
+  step "this machine's review of \#{int} ends", %{args: [number]} = context do
+    context
+    |> report(findings("approve", 1))
+    |> await_review!(number, &(&1["status"] == "waiting"))
+  end
+
+  # Once the peer shows the review here, it does not show it anywhere else: it does not
+  # take it back to look at the pull request again while this machine runs the commit
+  # before.
+  step "{string} shows \#{int} reviewing on this machine, having shown it there since it handed it over",
+       %{args: [label, number]} = context do
+    {:ok, shown} = Agent.start_link(fn -> false end)
+
+    reviewing = fn review ->
+      here = match?(%{"machine" => "desk"}, review["elsewhere"])
+      if here, do: Agent.update(shown, fn _ -> true end)
+
+      assert here or not Agent.get(shown, & &1),
+             "#{label} took ##{number} back: #{inspect(review)}"
+
+      match?(
+        %{"machine" => "desk", "status" => "running", "claimed" => true},
+        review["elsewhere"]
+      )
+    end
+
+    {review, context} = await_peer(context, number, reviewing)
+    assert review["status"] == "ready" and review["threadId"] == nil, inspect(review)
+    Agent.stop(shown)
+    context
+  end
+
+  step "the user's review of \#{int} on {string} failed, as no machine could run its sandbox",
+       %{args: [number, label]} = context do
+    input = %{"repository" => context.repository, "number" => number}
+    assert {:ok, _} = on_plugin(context, label, "start", input)
+
+    {review, context} =
+      await_peer(context, number, &(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    assert review["elsewhere"] == nil, inspect(review)
+    context
+  end
+
+  step "{string} comes back", %{args: [label]} = context do
+    home = Machines.home(context, label)
+    context = put_in(context, [:machines, label], Machines.start(context, label, :cluster, home))
+    peer_ready(context, label)
+  end
+
   step "the pull request \#{int} is opened and both machines look at {string} at once",
        %{args: [number, _repo]} = context do
     context = open(context, number)

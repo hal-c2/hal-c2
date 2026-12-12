@@ -229,18 +229,26 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ])
   end
 
-  defp replay(steps) do
+  defp replay(steps, sandbox \\ false) do
     Process.flag(:trap_exit, true)
 
     cmds =
-      for {{name, args}, i} <- Enum.with_index(steps, 1),
-          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+      [{:init, initial_state(true, sandbox)}] ++
+        for {{name, args}, i} <- Enum.with_index(steps, 1),
+            do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
-    begin_case(true)
+    begin_case(true, sandbox)
     {history, state, result} = run_commands(__MODULE__, cmds)
     end_case()
 
     assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
+  # Found by this property: the review handed to the laptop showed its row at the head
+  # handed over as a plain row, so the laptop moving on to a newer head let it go, and
+  # this machine, which cannot sandbox it, started it again.
+  test "a review handed to the laptop stays there as the laptop moves on to a newer head" do
+    replay([{:peer_set, ["acme/api#2", {2, {"running", true}, nil}]}], true)
   end
 
   # --- model ----------------------------------------------------------------------------
@@ -540,7 +548,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       else: {m, :ok}
   end
 
-  defp step(m, {:call, _, :reconnect, []}), do: {%{m | laptop: true}, :ok}
+  defp step(m, {:call, _, :reconnect, []}), do: {reoffer(%{m | laptop: true}), :ok}
 
   defp step(m, {:call, _, :hold, [true]}), do: {%{m | hold: true}, :ok}
 
@@ -627,7 +635,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # The user stops the review the laptop is taking: it failed here, stopped.
   defp step(%{handing: {key, false}} = m, {:call, _, :stop, [key]}) do
     m = %{m | handing: {key, true}}
-    {m |> put_review(key, %{m.reviews[key] | status: :failed}) |> pump(), :ok}
+    r = Map.delete(m.reviews[key], :reoffer)
+    {m |> put_review(key, %{r | status: :failed}) |> pump(), :ok}
   end
 
   # The plugin starts again from what it saved, a run it had in hand failed, and looks.
@@ -636,10 +645,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     reviews =
       Map.new(m.reviews, fn {key, r} ->
         {key,
-         %{r | status: if(r.status == :running, do: :failed, else: r.status), elsewhere: nil}}
+         Map.delete(
+           %{r | status: if(r.status == :running, do: :failed, else: r.status), elsewhere: nil},
+           :handed
+         )}
       end)
 
-    {look(%{m | reviews: reviews, crashes: m.crashes + 1, failures: 0}), nil}
+    m = %{m | reviews: reviews, crashes: m.crashes + 1, failures: 0}
+    {look(if m.laptop, do: reoffer(m), else: m), nil}
   end
 
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
@@ -664,15 +677,38 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     changed =
       for {key, r} <- m.reviews,
           r.status not in [:queued, :running] and r.reviewed != r.seen,
-          other <- [laptop_status(m, key, r.seen) || away(m, r, r.seen)],
+          other <-
+            [
+              laptop_status(m, key, r.seen) || away(m, r, r.seen) ||
+                handed_there(m, key, r, r.seen)
+            ],
           other != r.elsewhere,
           other != nil or not unsure?(m),
           into: %{},
-          do: {key, %{r | elsewhere: other}}
+          do:
+            {key,
+             Map.put(%{r | elsewhere: other}, :handed, other != nil and still_handed?(r, r.seen))}
 
     m = %{m | reviews: Map.merge(m.reviews, changed)}
     if Enum.any?(changed, fn {_, r} -> r.elsewhere == nil end), do: look(m), else: m
   end
+
+  # What a review handed to the laptop at `head` (`handed/3`) shows, while the laptop
+  # has the pull request queued or running at any head: one still running an earlier
+  # head has the handed one queued behind that run. Nothing once it has neither.
+  defp handed_there(m, key, %{handed: true, seen: head, elsewhere: other}, head)
+       when other != nil do
+    case laptop_rows(m, key) do
+      [{_, status, _} | _] when status in ["queued", "running"] -> other
+      _ -> nil
+    end
+  end
+
+  defp handed_there(_m, _key, _review, _head), do: nil
+
+  # The laptop's row at the head a review was handed to it at keeps it handed.
+  defp still_handed?(review, head),
+    do: match?(%{handed: true, seen: ^head}, review)
 
   # The laptop's `{status, claimed}` of `key` at `head`, a claim over a queued one.
   defp laptop_status(m, key, head) do
@@ -744,7 +780,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         publish_error: false
     }
 
-    %{put_review(m, key, review) | seq: m.seq + 1}
+    %{put_review(m, key, Map.drop(review, [:unboxed, :reoffer, :handed])) | seq: m.seq + 1}
   end
 
   # A look at both open pull requests, in the listing's order. Any row of the laptop's
@@ -755,9 +791,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       known = m.reviews[key]
       reviewed = known && known.reviewed
 
+      kept = handed_there(m, key, known, head)
       other = laptop_status(m, key, head) || away(m, known, head)
 
+      {other, kept} =
+        if other, do: {other, still_handed?(known, head)}, else: {kept, kept != nil}
+
       seen = %{(known || fresh(head)) | seen: head, trust: head, elsewhere: nil}
+      seen = Map.put(seen, :handed, kept)
 
       cond do
         known && known.status in [:queued, :running] ->
@@ -799,7 +840,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     case {running, queued} do
       {false, [{key, r} | _]} ->
-        if m.sandbox and m.takes and tells?(m), do: hand_off(m, key, r), else: budget(m, key, r)
+        cond do
+          m.sandbox and m.takes and tells?(m) -> hand_off(m, key, r)
+          m.sandbox and r[:reoffer] -> unoffer(m, key, r)
+          true -> budget(m, key, Map.delete(r, :reoffer))
+        end
 
       _ ->
         m
@@ -822,10 +867,54 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   defp handed(m, key, r) do
+    # One offered again never reviewed the head it failed at.
+    r = if r[:reoffer], do: %{r | reviewed: nil}, else: r
+    r = Map.delete(r, :reoffer)
+
     %{m | rows: Map.put(m.rows, key, {m.prs[key], "queued", false, nil})}
-    |> put_review(key, %{r | status: :ready, elsewhere: {"queued", false}})
+    |> put_review(
+      key,
+      Map.put(%{r | status: :ready, elsewhere: {"queued", false}}, :handed, true)
+    )
     |> pump()
     |> peer_claims()
+  end
+
+  # The reviews that failed here for want of a sandbox, at the head they saw, are
+  # queued again when the laptop connects, or this plugin starts with it connected, to
+  # be handed to it; unless the queue is paused.
+  defp reoffer(%{paused: true} = m), do: m
+
+  defp reoffer(m) do
+    offered = for {key, %{unboxed: true} = r} <- m.reviews, r.reviewed == r.seen, do: {key, r}
+
+    if offered == [],
+      do: m,
+      else:
+        offered
+        |> Enum.reduce(m, fn {key, r}, m ->
+          m = queue(m, key, r.asked)
+          put_review(m, key, Map.put(m.reviews[key], :reoffer, r))
+        end)
+        |> pump()
+  end
+
+  # A review offered again that the laptop does not take fails again as it was,
+  # without its claim and without counting as a failure, never launching the thread id
+  # it had for the offer; the next queued starts.
+  defp unoffer(m, key, r) do
+    failed = r.reoffer
+    runs = (m.runs[key] || []) ++ [false]
+
+    back =
+      Map.merge(
+        Map.delete(r, :reoffer),
+        Map.take(failed, ~w(status run reviewed elsewhere limited held unboxed publish_error)a)
+      )
+
+    %{m | runs: Map.put(m.runs, key, runs)}
+    |> put_review(key, %{back | claimed: false})
+    |> pump()
   end
 
   # The start is counted with the laptop's of the last day, if it can say them; one
@@ -898,7 +987,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           # the next queued starts.
           m.sandbox ->
             m
-            |> put_review(key, %{r | status: :failed, reviewed: head, claimed: true})
+            |> put_review(
+              key,
+              Map.put(%{r | status: :failed, reviewed: head, claimed: true}, :unboxed, true)
+            )
             |> failed_run()
             |> pump()
 
@@ -1557,7 +1649,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # A bare node: no MC, only a `HalC2.Plugins.Host` whose `peer/3` answers the rows
   # in its `:cr_peer_rows`, and takes a review handed to it while `:cr_peer_takes`,
-  # queued at its head in `:cr_peer_heads`. It is named as the cluster's member `id` is
+  # queued at its head in `:cr_peer_heads`; a withdrawal with another ask leaves it. It is named as the cluster's member `id` is
   # (`HalC2.Cluster.mc_name/1`), and reached as members are, without a port mapper
   # (`HalC2.Prop.Epmd`). Its control runs over standard io, so cutting the
   # distribution connection leaves it running. It stops with a process of its own,
@@ -1652,12 +1744,20 @@ defmodule HalC2.CodeReviewClaimsPropTest do
                 Key = <<(maps:get(<<"repository">>, Ask))/binary, "#", (integer_to_binary(maps:get(<<"number">>, Ask)))/binary>>,
                 Row = \#{<<"sha">> => maps:get(Key, persistent_term:get(cr_peer_heads)), <<"status">> => <<"queued">>, <<"claimed">> => false},
                 persistent_term:put(cr_peer_rows, maps:put(Key, Row, persistent_term:get(cr_peer_rows, \#{}))),
+                persistent_term:put(cr_peer_asks, maps:put(Key, maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_asks, \#{}))),
                 {ok, nil}
         end,
         {ok, \#{<<"machine">> => <<"laptop">>, <<"result">> => Result}};
     answer(<<"code-review">>, untake, [Ask]) ->
         Key = <<(maps:get(<<"repository">>, Ask))/binary, "#", (integer_to_binary(maps:get(<<"number">>, Ask)))/binary>>,
-        persistent_term:put(cr_peer_rows, maps:remove(Key, persistent_term:get(cr_peer_rows, \#{}))),
+        Asks = persistent_term:get(cr_peer_asks, \#{}),
+        Taken = maps:get(Key, Asks, none),
+        case maps:find(<<"ask">>, Ask) of
+            {ok, Id} when Id =/= Taken -> ok;
+            _ ->
+                persistent_term:put(cr_peer_asks, maps:remove(Key, Asks)),
+                persistent_term:put(cr_peer_rows, maps:remove(Key, persistent_term:get(cr_peer_rows, \#{})))
+        end,
         {ok, \#{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
     answer(_, _, _) ->
         none.
