@@ -65,6 +65,8 @@ pub fn start_shell(engine: &Engine, start: &Start, mc: Rc<dyn hal_c2_shell::mc::
         start.launch.data_dir.clone(),
         start.launch.config_dir.clone(),
     );
+    // The licenses travel in the binary: an APK has no directory beside it.
+    hal_c2_shell::controllers::licenses::set_manifest_text(engine, crate::LICENSES);
     hal_c2_shell::start_with(engine, &start.launch, mc, crate::registrations());
     // The MC's folders are never this device's (MobileApp).
     Bridge::of(engine).set_local_folder_import_enabled(engine, false);

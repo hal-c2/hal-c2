@@ -23,14 +23,26 @@ use crate::json::Json;
 
 pub const SECTION: &str = "/settings/open-source-licenses";
 
-/// Where every window reads the manifest from.
+/// Where every window reads the manifest from: a file, or text the binary
+/// carries (the phone's: an APK has no directory beside the binary).
 #[derive(Default)]
-struct ManifestPath(RefCell<Option<PathBuf>>);
+struct ManifestPath(RefCell<Option<PathBuf>>, RefCell<Option<&'static str>>);
 
 /// Says where the manifest is (the launch does, before the controllers start;
 /// each test does for its own).
 pub fn set_manifest_path(engine: &Engine, path: &Path) {
-    *engine.extension::<ManifestPath>().0.borrow_mut() = Some(path.to_owned());
+    let source = engine.extension::<ManifestPath>();
+    *source.0.borrow_mut() = Some(path.to_owned());
+    *source.1.borrow_mut() = None;
+}
+
+/// Says the manifest is this text, not a file: the last of this and
+/// [`set_manifest_path`] to be called wins. Empty is no manifest: the page
+/// says it could not load.
+pub fn set_manifest_text(engine: &Engine, text: &'static str) {
+    let source = engine.extension::<ManifestPath>();
+    *source.0.borrow_mut() = None;
+    *source.1.borrow_mut() = Some(text);
 }
 
 /// What a bundle id of the manifest is shown as; an id without a label shows
@@ -45,6 +57,7 @@ fn bundle_label(bundle: &str) -> &str {
         "device-tools" => "Device tools",
         "ios" => "iOS",
         "mobile" => "Mobile",
+        "mobile-ljos" => "Mobile",
         "mobile-qt" => "Qt mobile",
         "server" => "Server",
         "web" => "Web",
@@ -167,8 +180,14 @@ impl Licenses {
     fn load(&mut self, engine: &Engine) {
         self.status = Status::Loading;
         self.entries.clear();
-        let path = engine.extension::<ManifestPath>().0.borrow().clone();
-        let Some(file) = path.and_then(|p| std::fs::read(p).ok()) else {
+        let source = engine.extension::<ManifestPath>();
+        let embedded = *source.1.borrow();
+        let path = source.0.borrow().clone();
+        let file = match embedded {
+            Some(text) => Some(text.as_bytes().to_vec()),
+            None => path.and_then(|p| std::fs::read(p).ok()),
+        };
+        let Some(file) = file.filter(|f| !f.is_empty()) else {
             return self.fail(engine, "The license manifest could not load.".into());
         };
         let manifest: Json = serde_json::from_slice(&file).unwrap_or(Json::Null);

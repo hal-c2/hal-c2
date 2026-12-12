@@ -23,7 +23,11 @@
  * SPDX texts; the release writes it into the staged runtime's licenses/
  * (share/hal-c2/licenses/), which stage-runtime.mjs lays out.
  *
- * Usage: node third-party-licenses.ts <output> [--offline]
+ * `--app mobile-ljos` writes the phone's instead (#2132): the crates of
+ * apps/mobile-ljos's own Cargo.lock and the notices tagged `mobile-ljos`,
+ * with no sidecar packages; its build.rs compiles that file into the binary.
+ *
+ * Usage: node third-party-licenses.ts <output> [--app desktop-ljos|mobile-ljos] [--offline]
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
@@ -39,9 +43,12 @@ import {
 
 const configFile = new URL("../../../third-party-licenses.config.json", import.meta.url);
 const scriptDir = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
-const appDir = NodePath.resolve(scriptDir, "..");
-const repoRoot = NodePath.resolve(appDir, "../..");
-const BUNDLE = "desktop-ljos";
+const repoRoot = NodePath.resolve(scriptDir, "../../..");
+
+/** The apps this writes a manifest for: the bundle id its notices carry in
+ * third-party-licenses.config.json is the app's directory name. */
+const APPS = ["desktop-ljos", "mobile-ljos"] as const;
+type App = (typeof APPS)[number];
 
 interface CargoPackage {
   readonly id: string;
@@ -71,14 +78,14 @@ interface CargoMetadata {
 
 const NOTICE_FILE = /^(?:licen[cs]e|copying|notice)(?:[._-].*)?$/i;
 
-function cargoMetadata(offline: boolean): CargoMetadata {
+function cargoMetadata(app: App, offline: boolean): CargoMetadata {
   const args = [
     "metadata",
     "--locked",
     "--format-version",
     "1",
     "--manifest-path",
-    NodePath.join(appDir, "Cargo.toml"),
+    NodePath.join(repoRoot, "apps", app, "Cargo.toml"),
     ...(offline ? ["--offline"] : []),
   ];
   const out = NodeChildProcess.execFileSync("cargo", args, {
@@ -173,10 +180,13 @@ function spdxIds(license: string): ReadonlyArray<string> {
   return ids;
 }
 
-async function crateEntries(offline: boolean): Promise<ReadonlyArray<ThirdPartyLicenseEntry>> {
+async function crateEntries(
+  app: App,
+  offline: boolean,
+): Promise<ReadonlyArray<ThirdPartyLicenseEntry>> {
   const entries: ThirdPartyLicenseEntry[] = [];
   const failures: string[] = [];
-  for (const pkg of reachable(cargoMetadata(offline))) {
+  for (const pkg of reachable(cargoMetadata(app, offline))) {
     const license = pkg.license?.trim() || null;
     if (!license && !pkg.license_file) {
       failures.push(`${pkg.name}@${pkg.version} declares no license in its Cargo.toml.`);
@@ -194,7 +204,7 @@ async function crateEntries(offline: boolean): Promise<ReadonlyArray<ThirdPartyL
       continue;
     }
     entries.push({
-      bundles: [BUNDLE],
+      bundles: [app],
       kind: "package",
       license: license ?? "See notice",
       name: pkg.name,
@@ -205,13 +215,14 @@ async function crateEntries(offline: boolean): Promise<ReadonlyArray<ThirdPartyL
   }
   if (failures.length > 0) {
     throw new Error(
-      `desktop-ljos license generation found ${String(failures.length)} invalid crate notice(s):\n${failures.map((f) => `- ${f}`).join("\n")}`,
+      `${app} license generation found ${String(failures.length)} invalid crate notice(s):\n${failures.map((f) => `- ${f}`).join("\n")}`,
     );
   }
   return entries;
 }
 
-export async function writeDesktopLjosLicenseManifest(
+export async function writeLjosLicenseManifest(
+  app: App,
   output: string,
   offline: boolean,
 ): Promise<void> {
@@ -219,16 +230,20 @@ export async function writeDesktopLjosLicenseManifest(
   // checkout two passes at once would download and write the same files.
   const base = await generateThirdPartyLicenseManifest({
     configFile,
-    packageManifests: [
-      {
-        bundle: BUNDLE,
-        path: new URL("../../../packages/cursor-acp/package.json", import.meta.url),
-      },
-    ],
-    bundleName: BUNDLE,
+    // The Cursor sidecar is the staged MC's, which only the desktop ships.
+    packageManifests:
+      app === "desktop-ljos"
+        ? [
+            {
+              bundle: app,
+              path: new URL("../../../packages/cursor-acp/package.json", import.meta.url),
+            },
+          ]
+        : [],
+    bundleName: app,
     allowMissingGeneratedNotices: offline,
   });
-  const crates = await crateEntries(offline);
+  const crates = await crateEntries(app, offline);
   const entries = [...base.entries, ...crates].sort(
     (a, b) =>
       a.name.localeCompare(b.name) ||
@@ -240,7 +255,7 @@ export async function writeDesktopLjosLicenseManifest(
     const identity = JSON.stringify([entry.kind, entry.name, entry.version]);
     if (identities.has(identity)) {
       throw new Error(
-        `desktop-ljos license generation found a duplicate ${entry.kind} notice for ${entry.name}${entry.version ? `@${entry.version}` : ""}.`,
+        `${app} license generation found a duplicate ${entry.kind} notice for ${entry.name}${entry.version ? `@${entry.version}` : ""}.`,
       );
     }
     identities.add(identity);
@@ -251,12 +266,14 @@ export async function writeDesktopLjosLicenseManifest(
 }
 
 if (import.meta.main) {
-  const output = process.argv[2];
-  if (output === undefined) {
-    throw new Error("Usage: third-party-licenses.ts <output> [--offline]");
+  const args = process.argv.slice(2);
+  const flag = args.indexOf("--app");
+  const app = flag < 0 ? "desktop-ljos" : args.splice(flag, 2)[1];
+  const output = args.find((arg) => !arg.startsWith("--"));
+  if (output === undefined || !APPS.includes(app as App)) {
+    throw new Error(
+      `Usage: third-party-licenses.ts <output> [--app ${APPS.join("|")}] [--offline]`,
+    );
   }
-  await writeDesktopLjosLicenseManifest(
-    NodePath.resolve(output),
-    process.argv.includes("--offline"),
-  );
+  await writeLjosLicenseManifest(app as App, NodePath.resolve(output), args.includes("--offline"));
 }

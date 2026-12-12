@@ -3,9 +3,11 @@
 License notices are generated independently for each client that ships them. The Ljós desktop
 stages its own beside its binary (`apps/desktop-ljos/scripts/third-party-licenses.ts`).
 
-- The phone (mobile-ljos) has no manifest yet. The custom notices tagged `mobile-ljos` are what
-  it ships of the shared ones; an APK has no directory beside the binary, so its manifest will
-  have to be compiled in.
+- The phone (mobile-ljos) runs the same script with `--app mobile-ljos` (`mise run
+  mobile-ljos:licenses`, which `mobile-ljos:android` runs first): the crates of its own
+  Cargo.lock plus the custom notices tagged `mobile-ljos`. An APK has no directory beside the
+  binary, so its build.rs compiles the generated file in; a build that never ran the task embeds
+  nothing and the page says it could not load.
 
 No path depends on the connected environment or an RPC.
 
