@@ -693,6 +693,39 @@ defmodule HalC2.SubprocessDurableTest do
     Subprocess.stop(sub)
   end
 
+  # A revocation could be in the ledger it cannot read, so no program, revoked or not,
+  # gets its credentials back until a start of Durable can read it.
+  test "an unreadable ledger holds back every program's credentials" do
+    start_supervised!(HalC2.Mcp)
+    dir = program_dir("t1")
+    ledger = Path.join(HalC2.Paths.data_dir(), "durable-revoked")
+    on_exit(fn -> File.chmod(ledger, 0o644) end)
+
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    Durable.checkpoint(%{dir: dir, offset: 1, channel: %{}, wrote: true}, __MODULE__, state, & &1)
+    assert [{"token", _, _}] = saved(dir).mcp
+    stop_supervised!(HalC2.Mcp)
+
+    File.mkdir_p!(Path.dirname(ledger))
+    File.write!(ledger, "")
+    File.chmod!(ledger, 0o000)
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, saved(dir)) end))
+    assert HalC2.Mcp.credentials("t1") == []
+
+    # Readable again, the next start restores what was never revoked.
+    stop_supervised!(HalC2.Mcp)
+    stop_supervised!(Durable)
+    File.chmod!(ledger, 0o644)
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, saved(dir)) end))
+    assert [{"token", _, _}] = HalC2.Mcp.credentials("t1")
+  end
+
   # A runtime that relaunched its program saves for the new one: what the earlier one
   # held may have been rotated away, and is not kept for it.
   test "a program's last save keeps no credential an earlier program held", %{home: home} do
