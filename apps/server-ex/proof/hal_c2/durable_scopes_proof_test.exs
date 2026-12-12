@@ -102,6 +102,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.restored/4" => @durable_io,
       "HalC2.Subprocess.Durable.revoked/2" => @durable_io,
       "HalC2.Subprocess.Durable.root/0" => @durable_io,
+      "HalC2.Subprocess.Durable.sandboxes/0" =>
+        "read-only lookup of the agent sandbox each program started in; the restart rule is in the agent sandbox property",
       "HalC2.Subprocess.Durable.save_due/2" => @durable_io,
       "HalC2.Subprocess.Durable.scope/1" => @durable_io,
       "HalC2.Subprocess.Durable.start_link/1" => @outside,

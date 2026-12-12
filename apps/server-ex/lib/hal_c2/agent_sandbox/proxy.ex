@@ -16,8 +16,10 @@ defmodule HalC2.AgentSandbox.Proxy do
   that allowlist again: one listener's failure never takes the others down.
 
   It also keeps which sandbox each thread's provider session was started in
-  (`session/1`), which `HalC2.Orchestration` compares to restart a session whose
-  sandbox changed.
+  (`session/1`), which `reseat/3` compares to restart a session whose sandbox changed.
+  A durable program keeps the same record in its own folder
+  (`HalC2.Subprocess.Durable.sandboxes/0`), which the proxy reads back when it starts,
+  so a session that outlived the MC (or the proxy) is not restarted for nothing.
   """
 
   use GenServer
@@ -69,6 +71,29 @@ defmodule HalC2.AgentSandbox.Proxy do
     :ok
   rescue
     ArgumentError -> :ok
+  end
+
+  @doc """
+  Readies `thread_id`'s provider session for a turn that wants the sandbox `wanted` (a
+  key, or `:off`). A session runs in the sandbox it started in, so one that started in
+  another (turned on or off, or its allowlist or folders changed) is stopped by
+  `release`, and the turn starts it again in the new one. A session nothing recorded
+  restarts when the turn wants a sandbox. `release` answers `:ok` once the session is
+  gone, or anything else when it is busy and keeps running.
+  """
+  @spec reseat(String.t(), String.t() | :off, (-> :ok | term)) :: :ok | {:error, String.t()}
+  def reseat(thread_id, wanted, release) do
+    started = session(thread_id)
+
+    result =
+      cond do
+        started == wanted or (started == nil and wanted == :off) -> :ok
+        release.() == :ok -> :ok
+        true -> {:error, "the provider's session is busy"}
+      end
+
+    if result == :ok, do: put_session(thread_id, wanted)
+    result
   end
 
   @doc """
@@ -127,6 +152,10 @@ defmodule HalC2.AgentSandbox.Proxy do
 
     if :ets.whereis(@sessions) == :undefined,
       do: :ets.new(@sessions, [:named_table, :public, :set, read_concurrency: true])
+
+    # The sessions that outlived the MC (or this proxy) keep the sandbox they started in.
+    for {thread_id, key} <- HalC2.Subprocess.Durable.sandboxes(),
+        do: put_session(thread_id, if(key == "off", do: :off, else: key))
 
     base = base_dir()
     state = %{base: base, listeners: %{}}

@@ -1827,23 +1827,10 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # A session runs in the sandbox it started in, so one whose sandbox changed (turned
-  # on or off, or its allowlist or folders changed) stops while idle, and the turn
-  # starts it again in the new one. A session nothing recorded (one an earlier MC
-  # started) restarts when the turn wants a sandbox.
+  # A session runs in the sandbox it started in (`HalC2.AgentSandbox.Proxy.reseat/3`).
   defp reseat(thread_id, turn) do
     wanted = if spec = Map.get(turn, :contain), do: spec.key, else: :off
-    started = HalC2.AgentSandbox.Proxy.session(thread_id)
-
-    result =
-      cond do
-        started == wanted or (started == nil and wanted == :off) -> :ok
-        release_runtimes(thread_id) == :ok -> :ok
-        true -> {:error, "the provider's session is busy"}
-      end
-
-    if result == :ok, do: HalC2.AgentSandbox.Proxy.put_session(thread_id, wanted)
-    result
+    HalC2.AgentSandbox.Proxy.reseat(thread_id, wanted, fn -> release_runtimes(thread_id) end)
   end
 
   # The failure of a bare `/compact` with no provider conversation to compact: no fork

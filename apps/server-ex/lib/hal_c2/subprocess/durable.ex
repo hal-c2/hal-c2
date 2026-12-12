@@ -187,7 +187,9 @@ defmodule HalC2.Subprocess.Durable do
   @doc """
   Starts `cmd` detached for `thread_id`, and returns `{:ok, %{dir, pid, started, group}}`.
   A one-argument `cmd` receives the new durable directory before the program starts, so
-  launch files can live and be removed with it. `opts`: `:cd`, `:env`, and `:scope`.
+  launch files can live and be removed with it. `opts`: `:cd`, `:env`, `:scope`, and
+  `:agent_sandbox`, the agent sandbox key (or `"off"`) the program starts in, which the
+  next MC reads back (`sandboxes/0`).
   """
   def launch(thread_id, cmd, opts) do
     dir = new_dir(thread_id)
@@ -211,6 +213,12 @@ defmodule HalC2.Subprocess.Durable do
         }
 
         meta = if scope, do: Map.put(meta, "scope", scope), else: meta
+
+        meta =
+          if sandbox = opts[:agent_sandbox],
+            do: Map.put(meta, "agentSandbox", sandbox),
+            else: meta
+
         File.write!(Path.join(dir, "meta"), JSON.encode!(meta))
         {:ok, %{dir: dir, pid: pid, started: started, group: group, scope: scope}}
       else
@@ -660,6 +668,32 @@ defmodule HalC2.Subprocess.Durable do
       %{"scope" => scope} when is_binary(scope) -> Scopes.stop(scope, mode)
       _ -> :ok
     end
+  end
+
+  @doc """
+  The agent sandbox each thread's newest program started in, by thread: its key, or
+  `"off"`. The newest is picked as `survivors/0` picks it, passing over a dir kept for
+  a scope it could not stop. A thread whose newest program started without the record
+  (an older MC's) is left out. Reads only, so it can run before `survivors/0` decides
+  which programs go on.
+  """
+  @spec sandboxes() :: %{String.t() => String.t()}
+  def sandboxes do
+    newest =
+      for dir <- dirs(),
+          not unstopped?(dir),
+          %{"thread" => thread} = meta <- [meta(dir)],
+          reduce: %{} do
+        acc ->
+          created = meta["created"]
+
+          case acc do
+            %{^thread => {_key, newer}} when newer > created -> acc
+            _ -> Map.put(acc, thread, {meta["agentSandbox"], created})
+          end
+      end
+
+    for {thread, {key, _}} when is_binary(key) <- newest, into: %{}, do: {thread, key}
   end
 
   @doc false
