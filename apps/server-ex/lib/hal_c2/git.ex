@@ -180,11 +180,18 @@ defmodule HalC2.Git do
   @doc false
   # `HalC2.Pump`'s step for `stopping_children/3`'s guard: it watches the caller and,
   # when the caller ends before the run does, stops what git started.
-  # It tells the caller once it watches, so no part of the run goes unwatched.
-  def step(%{guard: _file, caller: caller} = guard, :start) do
+  # It makes the run's file itself once it watches, and tells the caller how that went:
+  # a caller that dies while the file is made cannot leave it behind, because the
+  # guard's stop comes after the file exists.
+  def step(%{guard: file, caller: caller} = guard, :start) do
     ref = Process.monitor(caller)
-    send(caller, {__MODULE__, :guarding, self()})
-    {:receive, %{DOWN: true}, :infinity, %{guard | ref: ref}}
+    made = with :ok <- File.mkdir_p(Path.dirname(file)), do: File.touch(file)
+    send(caller, {__MODULE__, :guarding, self(), made})
+
+    case made do
+      :ok -> {:receive, %{DOWN: true}, :infinity, %{guard | ref: ref}}
+      {:error, _reason} -> {:done, :ok}
+    end
   end
 
   def step(%{guard: file, ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}) do
@@ -243,23 +250,24 @@ defmodule HalC2.Git do
   # trap) has a guard that watches it do so.
   #
   # The program is told where `stop_children/1` finds it by a file of the run's own
-  # under `state/git`: the run creates it, and the program claims it before it becomes
-  # git by renaming it to carry its pid (Exile's stream does not tell it). A rename is
-  # atomic, so `stop_children/1` deleting the unclaimed file first means a program that
-  # has not claimed it yet never will: it finds the file gone and exits instead of
-  # becoming git. There is no mark to outlive the run: a stop with no run in progress
-  # finds no file and writes none, and the run removes its file, claimed or not, once
-  # it ends (the guard's stop does when the caller is gone).
+  # under `state/git`: the run's guard creates it, and the program claims it before it
+  # becomes git by renaming it to carry its pid (Exile's stream does not tell it). A
+  # rename is atomic, so `stop_children/1` deleting the unclaimed file first means a
+  # program that has not claimed it yet never will: it finds the file gone and exits
+  # instead of becoming git. There is no mark to outlive the run: a stop with no run in
+  # progress finds no file and writes none, and the run removes its file, claimed or
+  # not, once it ends (the guard's stop does when the caller is gone).
   defp stopping_children(key, argv, run) do
     file = run_file(key)
     guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), ref: nil})
 
     receive do
-      {__MODULE__, :guarding, ^guard} -> :ok
-    end
+      {__MODULE__, :guarding, ^guard, :ok} ->
+        :ok
 
-    File.mkdir_p!(Path.dirname(file))
-    File.touch!(file)
+      {__MODULE__, :guarding, ^guard, {:error, reason}} ->
+        raise File.Error, reason: reason, action: "create run file", path: file
+    end
 
     result =
       try do
