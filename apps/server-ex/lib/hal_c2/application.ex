@@ -119,6 +119,7 @@ defmodule HalC2.Application do
       HalC2.LocalServers,
       HalC2.Devices,
       HalC2.Diagnostics,
+      HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
       HalC2.PullRequests.Held,

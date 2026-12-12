@@ -152,7 +152,7 @@ Feature: MC diagnostics
     Then the trace records a stall with the CPU and memory use around it
 
   # Legacy: apps/server/src/observability/RpcInstrumentation.ts (RPC_SPAN_PREFIX, DEFAULT_RPC_SPAN_ATTRIBUTES)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Each request a client makes is a span naming its method
     Given tracing is enabled on the MC
     When a client makes a request over its connection
@@ -160,7 +160,7 @@ Feature: MC diagnostics
     And the span says the request came over a websocket
 
   # Legacy: apps/server/src/observability/RpcInstrumentation.ts (RPC_METHODS_WITH_TRACING_DISABLED)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Reading diagnostics does not fill the trace with its own requests
     Given tracing is enabled on the MC
     When a client reads trace diagnostics, process diagnostics or a process's resource history, or signals a process
@@ -344,7 +344,7 @@ Feature: MC diagnostics
     Then the log keeps lifecycle events, responses and failures but not the deltas
 
   # Upstream #19789: provider logs skip Claude's thinking-token counters
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: Claude's thinking-token counters are left out of provider event logs
     Given provider event logging is on
     When a Claude turn thinks and finishes
@@ -352,9 +352,9 @@ Feature: MC diagnostics
     And it keeps Claude's usage and result records
 
   # Rotation and retention of apps/server/src/provider/Layers/EventNdjsonLogger.ts
-  # (10 MiB a file, ten files a thread, 512 MiB and 14 days in all). The MC's provider_log.ex
-  # appends to one file per thread and neither rotates nor prunes it.
-  @backlog @mc @priority-low
+  # (10 MiB a file, ten files a thread, 512 MiB and 14 days in all). The MC rotates in
+  # provider_log.ex and prunes in provider_log/retention.ex.
+  @mc @priority-low
   Scenario: Provider event logs rotate at 10 MiB and keep ten files for each thread
     Given provider event logging is on
     When a thread's provider log passes 10 MiB
@@ -363,7 +363,7 @@ Feature: MC diagnostics
 
   # Upstream #29770: delegated thread IDs share a long prefix, so every delegated thread of one
   # parent wrote into the same provider log.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Delegated threads each get their own provider event log
     Given provider event logging is on
     And "parent" delegated two tasks whose thread IDs share a prefix longer than a log name holds
@@ -371,7 +371,7 @@ Feature: MC diagnostics
     Then each writes its events to a provider log of its own
     And a thread with a short ID keeps its log's name
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Old and excess provider event logs are removed
     Given provider event logging is on
     And the provider logs hold files older than 14 days and more than 512 MiB in all
@@ -381,7 +381,7 @@ Feature: MC diagnostics
     And the file a thread is still writing to is kept
 
   # Upstream #23274: a running server held every finished thread's current log as in use, so neither limit reclaimed it.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A finished thread's provider log falls under the limits while the MC keeps running
     Given provider event logging is on
     And a thread wrote its provider log and has written nothing since the last check
@@ -389,7 +389,7 @@ Feature: MC diagnostics
     Then that thread's log is removed like any other once it is older than 14 days
     And it counts as removable when the logs pass 512 MiB
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Provider events outside any thread share one log
     Given provider event logging is on
     When a provider sends an event that belongs to no thread

@@ -15,7 +15,8 @@ defmodule HalC2.RedactPropTest do
 
   # A secret long enough that it cannot turn up in the rest of the address by chance.
   defp secret do
-    let chars <- vector(16, oneof([range(?a, ?z), range(?A, ?Z), range(?0, ?9), oneof([?-, ?_, ?.])])) do
+    let chars <-
+          vector(16, oneof([range(?a, ?z), range(?A, ?Z), range(?0, ?9), oneof([?-, ?_, ?.])])) do
       "S" <> List.to_string(chars)
     end
   end
@@ -54,7 +55,11 @@ defmodule HalC2.RedactPropTest do
 
   property "no credential survives anywhere in a term" do
     forall {secret, line} <- let(s <- secret(), do: {s, line(s)}) do
-      term = %{"spans" => [%{"attributes" => {:url, line}, "status" => %{"code" => 1}}], line: [line]}
+      term = %{
+        "spans" => [%{"attributes" => {:url, line}, "status" => %{"code" => 1}}],
+        line: [line]
+      }
+
       redacted = Redact.term(term)
 
       not String.contains?(inspect(redacted, limit: :infinity), secret) and

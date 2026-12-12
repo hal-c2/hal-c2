@@ -1270,4 +1270,304 @@ defmodule HalC2.Steps.Platform.Diagnostics do
       ]
     }
   end
+
+  # --- provider event log files ----------------------------------------------------------
+
+  @day 24 * 3600
+
+  # A file `size` bytes long without writing them: its size is what the limits read.
+  defp sized(path, size, age_s \\ 0) do
+    File.mkdir_p!(Path.dirname(path))
+    {:ok, fd} = :file.open(path, [:write, :raw, :binary])
+    {:ok, _} = :file.position(fd, size)
+    :ok = :file.truncate(fd)
+    :ok = :file.close(fd)
+    aged(path, age_s)
+  end
+
+  defp aged(path, age_s) do
+    File.touch!(path, System.os_time(:second) - age_s)
+    path
+  end
+
+  defp provider_event(thread_id, method),
+    do: HalC2.ProviderLog.native(thread_id, JSON.encode!(%{"method" => method, "params" => %{}}))
+
+  defp logged_methods(path) do
+    path
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(fn line ->
+      [_, json] = Regex.run(~r/^\[[^\]]+\] NTIVE: (.*)$/, line)
+      JSON.decode!(json)
+    end)
+  end
+
+  defp retention do
+    Mc.ensure(HalC2.ProviderLog.Retention)
+    :ok
+  end
+
+  step "a thread's provider log passes 10 MiB", context do
+    path = HalC2.ProviderLog.path("thread-rotated")
+    File.mkdir_p!(Path.dirname(path))
+    for n <- 1..9, do: File.write!("#{path}.#{n}", "backup-#{n}\n")
+    sized(path, 10 * @mib)
+    provider_event("thread-rotated", "turn/started")
+    Map.put(context, :rotated, path)
+  end
+
+  step "the log continues in a new file for that thread", context do
+    path = context.rotated
+    assert [%{"method" => "turn/started"}] = logged_methods(path)
+    assert File.stat!("#{path}.1").size == 10 * @mib
+    context
+  end
+
+  step "at most ten files are kept for that thread, the oldest dropped first", context do
+    path = context.rotated
+    dir = Path.dirname(path)
+    files = dir |> File.ls!() |> Enum.filter(&String.starts_with?(&1, Path.basename(path)))
+    assert length(files) == 10
+    for n <- 2..9, do: assert(File.read!("#{path}.#{n}") == "backup-#{n - 1}\n")
+    refute File.exists?("#{path}.10")
+    context
+  end
+
+  step "{string} delegated two tasks whose thread IDs share a prefix longer than a log name holds",
+       %{args: [parent]} = context do
+    prefix = parent <> "-delegated-" <> String.duplicate("0123456789", 30)
+    Map.put(context, :delegated, [prefix <> "-first", prefix <> "-second"])
+  end
+
+  step "both delegated threads run", context do
+    for id <- context.delegated,
+        do: provider_event(id, "turn/started/" <> String.slice(id, -6..-1))
+
+    context
+  end
+
+  step "each writes its events to a provider log of its own", context do
+    paths = Enum.map(context.delegated, &HalC2.ProviderLog.path/1)
+    assert length(Enum.uniq(paths)) == 2
+
+    for {id, path} <- Enum.zip(context.delegated, paths) do
+      # Room for a backup's suffix in a 255-byte file name.
+      assert byte_size(Path.basename(path) <> ".10") <= 255
+      assert [%{"method" => method}] = logged_methods(path)
+      assert String.ends_with?(id, String.replace_prefix(method, "turn/started/", ""))
+    end
+
+    context
+  end
+
+  step "a thread with a short ID keeps its log's name", context do
+    assert Path.basename(HalC2.ProviderLog.path("thread-1")) == "events.thread-1.log"
+    context
+  end
+
+  step "the provider logs hold files older than 14 days and more than 512 MiB in all",
+       context do
+    retention()
+    dir = HalC2.ProviderLog.dir()
+    # The file a thread is writing, older than any limit allows.
+    provider_event("thread-current", "turn/started")
+    current = aged(HalC2.ProviderLog.path("thread-current"), 20 * @day)
+
+    files = %{
+      old: dir |> Path.join("events.thread-old.log") |> sized(1024, 15 * @day),
+      oldest_big: dir |> Path.join("events.thread-a.log") |> sized(300 * @mib, 3 * @day),
+      newer_big: dir |> Path.join("events.thread-b.log") |> sized(300 * @mib, 2 * @day),
+      current: current
+    }
+
+    Map.put(context, :log_files, files)
+  end
+
+  step "the MC checks the provider logs", context do
+    Map.put(context, :removed, HalC2.ProviderLog.Retention.check())
+  end
+
+  step "files older than 14 days are removed", context do
+    refute File.exists?(context.log_files.old)
+    assert context.log_files.old in context.removed
+    context
+  end
+
+  step "the oldest files are removed until the logs fit in 512 MiB", context do
+    refute File.exists?(context.log_files.oldest_big)
+    assert File.exists?(context.log_files.newer_big)
+    dir = HalC2.ProviderLog.dir()
+    total = dir |> File.ls!() |> Enum.map(&File.stat!(Path.join(dir, &1)).size) |> Enum.sum()
+    assert total <= 512 * @mib
+    context
+  end
+
+  step "the file a thread is still writing to is kept", context do
+    assert File.exists?(context.log_files.current)
+    refute context.log_files.current in context.removed
+    context
+  end
+
+  step "a thread wrote its provider log and has written nothing since the last check",
+       context do
+    retention()
+    provider_event("thread-finished", "turn/completed")
+    path = HalC2.ProviderLog.path("thread-finished")
+    # The check after the write spares it, as the log a thread is writing.
+    assert path not in HalC2.ProviderLog.Retention.check()
+    assert File.exists?(path)
+    Map.put(context, :finished_log, path)
+  end
+
+  step "the MC checks the provider logs again without restarting", context do
+    aged(context.finished_log, 15 * @day)
+    Map.put(context, :removed, HalC2.ProviderLog.Retention.check())
+  end
+
+  step "that thread's log is removed like any other once it is older than 14 days", context do
+    assert context.finished_log in context.removed
+    refute File.exists?(context.finished_log)
+    context
+  end
+
+  step "it counts as removable when the logs pass 512 MiB", context do
+    path = context.finished_log
+    provider_event("thread-finished", "turn/completed")
+    assert path not in HalC2.ProviderLog.Retention.check()
+    aged(path, @day)
+    newer = HalC2.ProviderLog.dir() |> Path.join("events.thread-newer.log") |> sized(512 * @mib)
+
+    assert [^path] = HalC2.ProviderLog.Retention.check()
+    assert File.exists?(newer)
+    context
+  end
+
+  step "a provider sends an event that belongs to no thread", context do
+    path = Path.join(Mc.tmp_dir(context.mc, "provider"), "unthreaded.py")
+
+    File.write!(path, """
+    import json, sys
+    sys.stdout.write(json.dumps({"method": "account/updated", "params": {}}) + "\\n")
+    sys.stdout.flush()
+    sys.stdin.read()
+    """)
+
+    {:ok, conn} =
+      HalC2.JsonRpc.Connection.start_link(cmd: ["python3", "-u", path], handler: self())
+
+    # Logged before it is handed on.
+    assert_receive {:json_rpc, ^conn, {:notification, "account/updated", _}}, 5_000
+    context
+  end
+
+  step "the event is written to the shared provider log", context do
+    path = HalC2.ProviderLog.path(nil)
+    assert Path.basename(path) == "events._global.log"
+    assert [%{"method" => "account/updated"}] = logged_methods(path)
+    context
+  end
+
+  # Claude's frames for a turn that thinks, as its session hands each line to the log.
+  step "a Claude turn thinks and finishes", context do
+    frames = [
+      %{"type" => "system", "subtype" => "init", "session_id" => "s-1"},
+      %{"type" => "system", "subtype" => "thinking_tokens", "tokens" => 12},
+      %{"type" => "system", "subtype" => "thinking_tokens", "tokens" => 40},
+      %{
+        "type" => "stream_event",
+        "event" => %{"type" => "message_delta", "usage" => %{"output_tokens" => 90}}
+      },
+      %{"type" => "system", "subtype" => "thinking_tokens", "tokens" => 77},
+      %{
+        "type" => "result",
+        "subtype" => "success",
+        "usage" => %{"output_tokens_details" => %{"thinking_tokens" => 77}}
+      }
+    ]
+
+    for frame <- frames, do: HalC2.ProviderLog.native("thread-claude", JSON.encode!(frame))
+    Map.put(context, :claude_log, logged_methods(HalC2.ProviderLog.path("thread-claude")))
+  end
+
+  step "the log has no thinking-token counter updates", context do
+    refute Enum.any?(context.claude_log, &(&1["subtype"] == "thinking_tokens"))
+    context
+  end
+
+  step "it keeps Claude's usage and result records", context do
+    assert [
+             %{"subtype" => "init"},
+             %{"event" => %{"type" => "message_delta"}},
+             %{"type" => "result"}
+           ] = context.claude_log
+
+    context
+  end
+
+  # --- request spans -------------------------------------------------------------------
+
+  # Each with a payload it accepts; the signal is refused, pid 1 is not under the MC.
+  @diagnostic_reads [
+    {"server.getTraceDiagnostics", %{}},
+    {"server.getProcessDiagnostics", %{}},
+    {"server.getProcessResourceHistory", %{"windowMs" => 60_000, "bucketMs" => 5_000}},
+    {"server.signalProcess", %{"pid" => 1, "startTimeMs" => 0, "signal" => "SIGINT"}}
+  ]
+
+  # A request answered over the client's socket, waited on by its span's receipt.
+  defp traced_request(context, method) do
+    :ok = HalC2.Traces.subscribe("ws.rpc." <> method)
+    {_, context} = World.call!(context, method)
+    assert_receive {:hal_c2_span, "ws.rpc." <> ^method, _}, 5_000
+    context
+  end
+
+  defp rpc_spans do
+    for %{"name" => "ws.rpc." <> _} = record <- read_records(), do: record
+  end
+
+  step "a client makes a request over its connection", context do
+    context |> traced_request("server.getSettings") |> Map.put(:rpc_method, "server.getSettings")
+  end
+
+  step "trace diagnostics list a span {string} for it", %{args: [name]} = context do
+    name = String.replace(name, "<method>", context.rpc_method)
+    {traces, context} = rpc!(context, "server.getTraceDiagnostics")
+    assert name in Enum.map(traces["topSpansByCount"], & &1["name"])
+    context
+  end
+
+  step "the span says the request came over a websocket", context do
+    name = "ws.rpc." <> context.rpc_method
+    assert [span | _] = Enum.filter(rpc_spans(), &(&1["name"] == name))
+    assert span["attributes"]["rpc.transport"] == "websocket"
+    assert span["attributes"]["rpc.method"] == context.rpc_method
+    context
+  end
+
+  step "a client reads trace diagnostics, process diagnostics or a process's resource history, or signals a process",
+       context do
+    services()
+
+    context =
+      Enum.reduce(@diagnostic_reads, context, fn {method, payload}, context ->
+        {_reply, context} = World.call!(context, method, payload)
+        context
+      end)
+
+    # A request after them, so theirs were done before it was.
+    traced_request(context, "server.getSettings")
+  end
+
+  step "those requests leave no spans", context do
+    names = Enum.map(rpc_spans(), & &1["name"])
+    for {method, _} <- @diagnostic_reads, do: refute(("ws.rpc." <> method) in names)
+    context
+  end
+
+  step "other requests still do", context do
+    assert "ws.rpc.server.getSettings" in Enum.map(rpc_spans(), & &1["name"])
+    context
+  end
 end

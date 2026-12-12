@@ -161,7 +161,12 @@ defmodule HalC2.Traces do
   end
 
   @doc false
-  def handle_request([:bandit, :request, :start], _measurements, %{telemetry_span_context: ctx}, _) do
+  def handle_request(
+        [:bandit, :request, :start],
+        _measurements,
+        %{telemetry_span_context: ctx},
+        _
+      ) do
     if enabled?(), do: Process.put({__MODULE__, ctx}, System.system_time(:nanosecond))
     :ok
   end
@@ -202,8 +207,16 @@ defmodule HalC2.Traces do
         _ -> nil
       end
 
-    exit = if failure, do: %{"_tag" => "Failure", "cause" => failure}, else: %{"_tag" => "Success"}
-    record_span("http.server #{method}", attributes, started, System.system_time(:nanosecond), exit)
+    exit =
+      if failure, do: %{"_tag" => "Failure", "cause" => failure}, else: %{"_tag" => "Success"}
+
+    record_span(
+      "http.server #{method}",
+      attributes,
+      started,
+      System.system_time(:nanosecond),
+      exit
+    )
 
     # Bandit logs a crash without the address it was for.
     if event == :exception, do: Logger.warning("#{method} #{url} failed: #{failure}")
@@ -339,12 +352,17 @@ defmodule HalC2.Traces do
       :error
   end
 
-  defp rotate(path) do
+  @doc """
+  Moves `path` aside as `path.1` once it holds `max_bytes`, shifting older backups up and
+  dropping `path.<backups>`, so a log keeps at most `backups` older files beside it. The trace
+  file and the provider event logs rotate here.
+  """
+  def rotate(path, max_bytes \\ @max_bytes, backups \\ @max_files) do
     case File.stat(path) do
-      {:ok, %{size: size}} when size >= @max_bytes ->
-        File.rm("#{path}.#{@max_files}")
+      {:ok, %{size: size}} when size >= max_bytes ->
+        File.rm("#{path}.#{backups}")
 
-        for n <- (@max_files - 1)..1//-1,
+        for n <- (backups - 1)..1//-1,
             do: File.rename("#{path}.#{n}", "#{path}.#{n + 1}")
 
         File.rename(path, "#{path}.1")
