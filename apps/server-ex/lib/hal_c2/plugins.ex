@@ -78,6 +78,9 @@ defmodule HalC2.Plugins do
   @compile {:no_warn_undefined, HalC2.Plugins.Sandbox}
   # `{{:list, pid}, ref}`, `{{:topic, id, topic, pid}, ref}` and `{{:last, id, topic}, value}`.
   @watchers __MODULE__.Watchers
+  # `{ref, id, method, pid}`: a call the host let run without `terminal:operate`, from the
+  # reply until the caller is out of the plugin's code (`unscoped_calls/1`).
+  @calls __MODULE__.Calls
   @heir __MODULE__.Heir
   @shapes __MODULE__.Shapes
   # The tables a scan fills (`sync/1`), held by the heir across a restart of the host.
@@ -176,25 +179,32 @@ defmodule HalC2.Plugins do
     GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
   end
 
-  # Plugin code runs in the caller, so a slow plugin holds up only its own request.
+  # Plugin code runs in the caller, so a slow plugin holds up only its own request. The
+  # host decides on the manifest it holds whether the call needs `terminal:operate`; a
+  # call it let run without is recorded until it ends, so a reload cannot load a version
+  # that marks the method exec under it (`unscoped_calls/1`).
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
-    with {:ok, module, context} <-
+    with {:ok, module, context, admitted} <-
            GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}, @compiles) do
-      case safely(fn ->
-             with(
-               {:ok, value} <- module.call(method, input["input"], context),
-               do: {:ok, json(value)}
-             )
-           end) do
-        {:ok, value} ->
-          {:ok, value}
+      try do
+        case safely(fn ->
+               with(
+                 {:ok, value} <- module.call(method, input["input"], context),
+                 do: {:ok, json(value)}
+               )
+             end) do
+          {:ok, value} ->
+            {:ok, value}
 
-        {:error, message} ->
-          {:error, %{"_tag" => "PluginCallFailed", "message" => "#{id}: #{text(message)}"}}
+          {:error, message} ->
+            {:error, %{"_tag" => "PluginCallFailed", "message" => "#{id}: #{text(message)}"}}
 
-        other ->
-          {:error,
-           %{"_tag" => "PluginCallFailed", "message" => "#{id}: answered #{inspect(other)}"}}
+          other ->
+            {:error,
+             %{"_tag" => "PluginCallFailed", "message" => "#{id}: answered #{inspect(other)}"}}
+        end
+      after
+        if admitted, do: :ets.delete(@calls, admitted)
       end
     end
   end
@@ -242,6 +252,18 @@ defmodule HalC2.Plugins do
 
   defp shell?(:all), do: true
   defp shell?(scopes), do: "terminal:operate" in scopes
+
+  # Records a call the host lets run without `terminal:operate` (`pid` nil: with it).
+  defp admit({:reply, {:ok, module, context}, state}, _id, _method, nil),
+    do: {:reply, {:ok, module, context, nil}, state}
+
+  defp admit({:reply, {:ok, module, context}, state}, id, method, pid) do
+    ref = make_ref()
+    :ets.insert(@calls, {ref, id, method, pid})
+    {:reply, {:ok, module, context, ref}, state}
+  end
+
+  defp admit(refused, _id, _method, _pid), do: refused
 
   # What a session without `terminal:operate` is told when it asks for an `exec` change.
   defp shell_required(what),
@@ -1360,10 +1382,13 @@ defmodule HalC2.Plugins do
     # made in `sync/1`, not here: its being there is what says the host has
     # scanned (`rows/0`), and an empty one made at start read as having no agents,
     # so a thread move to this MC was refused while the host came back.
-    claimed = HalC2.Heir.claim(@heir, [@watchers, @providers | @scanned])
+    claimed = HalC2.Heir.claim(@heir, [@watchers, @calls, @providers | @scanned])
 
     if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
+
+    # The calls a restart catches running still keep a reload from loading under them.
+    if @calls not in claimed, do: new_calls()
 
     for name <- @scanned, name not in claimed, do: new_scanned(name)
 
@@ -1594,15 +1619,22 @@ defmodule HalC2.Plugins do
     {:reply, {:ok, last}, state}
   end
 
-  def handle_call({:context, id, method, shell?}, from, state) do
+  # A call without `terminal:operate` is recorded as it is let run, in the same step as
+  # the decision, and the caller drops the record once it is out of the plugin's code.
+  def handle_call({:context, id, method, shell?}, {pid, _} = from, state) do
     case state.plugins[id] do
       %{manifest: %{exec_calls: calls}} = plugin when not shell? ->
         if method in calls,
           do: {:reply, shell_required("#{name(plugin)}'s #{method}"), state},
-          else: handle_call({:context, id}, from, state)
+          else: admit(handle_call({:context, id}, from, state), id, method, pid)
 
       _ ->
-        handle_call({:context, id}, from, state)
+        admit(
+          handle_call({:context, id}, from, state),
+          id,
+          method,
+          if(shell?, do: nil, else: pid)
+        )
     end
   end
 
@@ -1775,6 +1807,9 @@ defmodule HalC2.Plugins do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  defp new_calls,
+    do: :ets.new(@calls, [:named_table, :public, :set] ++ HalC2.Heir.option(@heir))
+
   defp new_scanned(name),
     do:
       :ets.new(
@@ -1789,6 +1824,8 @@ defmodule HalC2.Plugins do
   # before its tables had an heir hands them to it now.
   @impl true
   def code_change(_old, state, _extra) do
+    if :ets.whereis(@calls) == :undefined, do: new_calls()
+
     for name <- @scanned do
       if :ets.whereis(name) == :undefined,
         do: new_scanned(name),
@@ -2176,14 +2213,44 @@ defmodule HalC2.Plugins do
   end
 
   # The package compiled; when it does not, `failed/3` keeps the version that ran.
+  # One refused for a call running under it keeps no hash, so the next scan tries again.
   defp compile_package(plugin, previous) do
-    with {:ok, modules} <- compile_all(plugin.sources),
+    with :ok <- unscoped_calls(plugin),
+         {:ok, modules} <- compile_all(plugin.sources),
          {:ok, module, kinds} <- package_module(modules) |> unload_unless_ok(modules) do
       [%{plugin | module: module, kinds: kinds, binaries: modules, sources: []}]
     else
-      {:error, message} -> failed(previous, message, fn -> %{plugin | sources: []} end)
+      {:busy, message} ->
+        failed(previous, message, fn -> %{plugin | sources: [], hash: nil} end)
+
+      {:error, message} ->
+        failed(previous, message, fn -> %{plugin | sources: []} end)
     end
   end
+
+  # A call runs the module loaded when it dispatches, not the one the host decided on.
+  # A version that marks a method exec, loaded while a call of it the host let run
+  # without `terminal:operate` is under way, would run that method without the scope
+  # (hal-c2/hal-c2#1817), so it does not load until those calls end. Compiling loads,
+  # and it runs in the host, as do the decisions: none is let run meanwhile.
+  defp unscoped_calls(%{id: id, manifest: %{exec_calls: [_ | _] = exec}} = plugin) do
+    for {ref, _, _, pid} <- :ets.tab2list(@calls),
+        not Process.alive?(pid),
+        do: :ets.delete(@calls, ref)
+
+    case for([method] <- :ets.match(@calls, {:_, id, :"$1", :_}), method in exec, do: method)
+         |> Enum.uniq() do
+      [] ->
+        :ok
+
+      methods ->
+        {:busy,
+         "#{name(plugin)}'s #{Enum.join(methods, ", ")} is running for a session without " <>
+           "terminal:operate, which this version needs for it: it loads once that call ends."}
+    end
+  end
+
+  defp unscoped_calls(_plugin), do: :ok
 
   # A version of a package loads from a copy of its directory, which then serves its
   # files: clients get the version that runs, whatever the directory holds since.
