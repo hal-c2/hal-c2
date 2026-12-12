@@ -625,7 +625,10 @@ impl ProviderSettings {
     /// A wizard action; false for one this does not know.
     fn handle_wizard(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {
         if action == "providerSettings.wizardOpen" {
-            if self.followed.is_empty() {
+            // A wizard that is saving is not replaced: its save is still on
+            // its way, and a second wizard would add the same id again, closing
+            // as added over an instance it never wrote.
+            if self.followed.is_empty() || self.wizard.as_ref().is_some_and(|w| w.saving) {
                 return true;
             }
             self.wizards += 1;
