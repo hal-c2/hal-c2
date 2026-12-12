@@ -327,6 +327,28 @@ fn removing_own_saved_copy_in_settings_keeps_what_it_showed() {
 }
 
 #[test]
+fn removing_own_saved_copy_clears_an_earlier_error() {
+    let mut phone = Phone::start("remove-copy-error", "session-own", &[]);
+    phone.listed_beside("env-b");
+    let error = |phone: &Phone| {
+        shell_controller::with::<controller::SavedEnvironments, _>(&phone.engine, |c, _| {
+            c.error().to_owned()
+        })
+        .expect("the controller")
+    };
+    // The catalog cannot be written: the forget is refused, and says so.
+    let partial = phone.data.join(format!("{FILE}.partial"));
+    std::fs::create_dir(&partial).unwrap();
+    phone.dispatch("savedEnvironments.remove", "id", "env-b");
+    assert!(!error(&phone).is_empty(), "a refused forget said nothing");
+
+    std::fs::remove_dir(&partial).unwrap();
+    phone.dispatch("savedEnvironments.remove", "id", "env-b");
+
+    assert_eq!(error(&phone), "", "the stale error outlived the forget");
+}
+
+#[test]
 fn removing_own_saved_copy_takes_the_open_thread_off_its_link() {
     let held = holds_after_removal("remove-held", |phone| {
         phone.dispatch("savedEnvironments.remove", "id", "env-b");

@@ -443,8 +443,14 @@ impl SavedEnvironments {
         // What was held on its link is the shell's own to hold now.
         self.mc.reroute();
         self.blocked.remove(id);
+        self.error.clear();
         self.publish(engine);
         Ok(())
+    }
+
+    /// Why the last pairing or forget failed; "" when none.
+    pub fn error(&self) -> &str {
+        &self.error
     }
 
     /// Why the record of `id` could not be forgotten; None once it is gone.
