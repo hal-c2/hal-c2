@@ -1380,8 +1380,10 @@ mod tests {
                         }
                         Action::Tell => {
                             // A worker's check, passed; its send to
-                            // the inbox lands later, unlocked.
-                            if life.may_publish(current) {
+                            // the inbox lands later, unlocked. Only
+                            // a started run has a worker (generation
+                            // 0 and a stop's have none).
+                            if run == Some(current) && life.may_publish(current) {
                                 inbox.push(current);
                             }
                         }

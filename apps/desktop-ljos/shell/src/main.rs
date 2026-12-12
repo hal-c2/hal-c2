@@ -1271,7 +1271,10 @@ fn run(app: App, options: Options) -> Result<(), String> {
             Message::Host(told) => {
                 // Dropped if a later start or stop superseded its run
                 // while it waited in the inbox (#1830).
-                let event = heard_slot.borrow().as_ref().and_then(|host| host.heard(told));
+                let event = heard_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(|host| host.heard(told));
                 if let Some(event) = event {
                     hosted_said(engine, event);
                 }
