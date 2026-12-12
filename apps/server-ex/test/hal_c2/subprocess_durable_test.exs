@@ -670,6 +670,79 @@ defmodule HalC2.SubprocessDurableTest do
     refute File.exists?(ledger)
   end
 
+  # A crash mid-append can leave the ledger's last line torn, with no newline: the next
+  # revocation's line is still a line of its own, and outlives a restart.
+  test "a revocation appended after a torn ledger line outlives a restart" do
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    ledger = Path.join(HalC2.Paths.data_dir(), "durable-revoked")
+    File.mkdir_p!(Path.dirname(ledger))
+    File.write!(ledger, "torn")
+    %{dir: dir, state: state} = revoked_on_a_read_only_disk()
+
+    stop_supervised!(Durable)
+    start_supervised!(Durable)
+    Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, saved(dir)) end))
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # A program dir that cannot be looked at (its parent unreadable) is not known gone:
+  # a start of Durable then keeps its ledger lines for one that can.
+  test "a ledger line whose dir cannot be looked at is kept" do
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    %{dir: dir, revoked: revoked, state: state} = revoked_on_a_read_only_disk()
+    root = Durable.root()
+
+    on_exit(fn ->
+      File.chmod(root, 0o755)
+      File.chmod(dir, 0o755)
+      File.chmod(revoked, 0o644)
+    end)
+
+    stop_supervised!(Durable)
+    File.chmod!(root, 0o000)
+    start_supervised!(Durable)
+    stop_supervised!(Durable)
+    File.chmod!(root, 0o755)
+
+    start_supervised!(Durable)
+    Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, saved(dir)) end))
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # The ledger could hold a revocation of any program: with no Durable running, or one
+  # whose memory is not yet filled from it, no restore hands a credential back.
+  test "no credential is restored before Durable has read the ledger" do
+    start_supervised!(HalC2.Mcp)
+    dir = program_dir("t1")
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    Durable.checkpoint(%{dir: dir, offset: 1, channel: %{}, wrote: true}, __MODULE__, state, & &1)
+    snapshot = saved(dir)
+    assert [{"token", _, _}] = snapshot.mcp
+
+    restore = fn ->
+      Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, snapshot) end))
+    end
+
+    stop_supervised!(HalC2.Mcp)
+    start_supervised!(HalC2.Mcp)
+    restore.()
+    assert HalC2.Mcp.credentials("t1") == []
+
+    # Its memory there, as `start_link/1` makes it before the ledger is read.
+    table = :ets.new(HalC2.Subprocess.Durable.Memory, [:named_table, :public, :bag])
+    restore.()
+    assert HalC2.Mcp.credentials("t1") == []
+    :ets.delete(table)
+
+    start_supervised!(Durable)
+    restore.()
+    assert [{"token", _, _}] = HalC2.Mcp.credentials("t1")
+  end
+
   # What it holds in memory goes with the process: a runtime that crashed and is
   # restored after that restores no revoked credential either.
   test "a revocation the disk takes no part of outlives a restart of what remembers it" do
