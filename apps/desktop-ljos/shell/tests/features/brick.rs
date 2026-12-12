@@ -849,8 +849,7 @@ mod over {
         walk(engine, item, visible_only, &mut items);
         items.into_iter().any(|each| {
             let shown = engine.read_by_name(each, "text");
-            !matches!(shown, Value::Undefined | Value::Null)
-                && engine.to_js_string(&shown).to_string() == text
+            !matches!(shown, Value::Undefined | Value::Null) && engine.to_js_string(&shown) == text
         })
     }
 

@@ -6,7 +6,9 @@ defmodule HalC2.Orchestration.TurnWatch do
   turn ends as failed from what the thread recorded (`TurnWriter.abandon/4`) and the
   thread's next message starts. A process that stops (`:normal`, `:shutdown`) leaves
   its turn alone: an MC shutting down settles its turns at boot
-  (`HalC2.Orchestration.Recovery`), and a stop on a turn nothing drives ends it. So
+  (`HalC2.Orchestration.Recovery`), and a stop on a turn nothing drives ends it,
+  unless its plugin is being stopped while the MC runs (`stopping/2`): that turn ends
+  as failed, as at a crash, saying so. So
   does a process killed while the MC stops, as one stuck in a call to its provider is
   at its shutdown limit: this outlives the runtimes, and a failed run is one boot
   recovery would skip, leaving a steer it cut off pending.
@@ -47,6 +49,18 @@ defmodule HalC2.Orchestration.TurnWatch do
   """
   def claim(thread_id, run_id) do
     GenServer.call(__MODULE__, {:claim, self(), thread_id, run_id})
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc """
+  The supervisor `sup` stops with the plugin it runs (turned off, restarted,
+  replaced) while the MC runs: a run a process under it drives fails as it goes,
+  saying `failure`, as at a crash. Nothing would end it otherwise, and the turn
+  queued behind it would wait for good. Returns once those processes are marked.
+  """
+  def stopping(sup, failure) do
+    GenServer.call(__MODULE__, {:stopping, sup, failure})
   catch
     :exit, _ -> :ok
   end
@@ -137,7 +151,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   @impl true
   def init(nil) do
     endings()
-    {:ok, %{claims: %{}, pending: %{}, waiters: %{}, leftovers: %{}}}
+    {:ok, %{claims: %{}, pending: %{}, waiters: %{}, leftovers: %{}, stopping: %{}}}
   end
 
   @impl true
@@ -189,6 +203,18 @@ defmodule HalC2.Orchestration.TurnWatch do
     end
   end
 
+  # The claiming processes `sup` spawned, by their parents: asking `sup` for its
+  # children would wait on a supervisor that is busy, as one ending its children is.
+  # Marks of processes the stop left running go with the next stop.
+  def handle_call({:stopping, sup, failure}, _from, state) do
+    kept = for {pid, _} = mark <- state.stopping, Process.alive?(pid), into: %{}, do: mark
+
+    marks =
+      for {_, {_, pid, _}} <- state.claims, under?(pid, sup), into: kept, do: {pid, failure}
+
+    {:reply, :ok, %{state | stopping: marks}}
+  end
+
   def handle_call({:watch_leftover, pid, thread_id, id}, _from, state) do
     key = {thread_id, id}
     state = forget_leftover(state, key)
@@ -207,15 +233,16 @@ defmodule HalC2.Orchestration.TurnWatch do
   end
 
   @impl true
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+  def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     case Enum.find(state.claims, fn {_run_id, {run_ref, _, _}} -> run_ref == ref end) do
       {run_id, {_, _, thread_id}} ->
-        state = %{state | claims: Map.delete(state.claims, run_id)}
+        {stopped, stopping} = Map.pop(state.stopping, pid)
+        state = %{state | claims: Map.delete(state.claims, run_id), stopping: stopping}
 
         # A runtime that went after the store failed its turn keeps that failure,
         # whatever it went by; its provider turn went with it, and so did the work
-        # it kept running (`lost`).
-        if (crashed?(reason) or Map.has_key?(state.pending, run_id)) and
+        # it kept running (`lost`). One stopped with its plugin fails it too.
+        if (crashed?(reason) or stopped != nil or Map.has_key?(state.pending, run_id)) and
              not HalC2.Orchestration.Recovery.stopping?() do
           Logger.warning("run #{run_id} lost its runtime: #{inspect(reason)}")
 
@@ -225,7 +252,7 @@ defmodule HalC2.Orchestration.TurnWatch do
               failures: 0,
               trying: false,
               at: Entities.now(),
-              failure: "The provider's session ended unexpectedly."
+              failure: stopped || "The provider's session ended unexpectedly."
             })
             |> gone()
 
@@ -291,12 +318,28 @@ defmodule HalC2.Orchestration.TurnWatch do
   @impl true
   def code_change(_old, %{claims: _} = state, _extra) do
     endings()
-    {:ok, state |> Map.delete(:endings) |> Map.put_new(:leftovers, %{})}
+
+    {:ok,
+     state
+     |> Map.delete(:endings)
+     |> Map.put_new(:leftovers, %{})
+     |> Map.put_new(:stopping, %{})}
   end
 
   def code_change(_old, claims, _extra) do
     endings()
-    {:ok, %{claims: claims, pending: %{}, waiters: %{}, leftovers: %{}}}
+    {:ok, %{claims: claims, pending: %{}, waiters: %{}, leftovers: %{}, stopping: %{}}}
+  end
+
+  defp under?(pid, sup, depth \\ 16)
+  defp under?(_pid, _sup, 0), do: false
+
+  defp under?(pid, sup, depth) do
+    case Process.info(pid, :parent) do
+      {:parent, ^sup} -> true
+      {:parent, parent} when is_pid(parent) -> under?(parent, sup, depth - 1)
+      _ -> false
+    end
   end
 
   defp endings do

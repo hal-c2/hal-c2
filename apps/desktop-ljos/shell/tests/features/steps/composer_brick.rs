@@ -1435,7 +1435,7 @@ pub fn register(steps: &mut Steps) {
                 "bold" => span.weight.is_some(),
                 _ => span.strikeout,
             };
-            for span in spans.iter().filter(|span| styled(span)) {
+            if let Some(span) = spans.iter().find(|span| styled(span)) {
                 fail!(
                     "\"{}\" is {}",
                     typed.get(span.range.clone()).unwrap_or_default(),

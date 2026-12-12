@@ -117,8 +117,8 @@ fn row_top(brick: &Brick, world: &World, key: &str) -> Outcome<f64> {
     let (_, row_y) = brick.at(world, row, 0.0, 0.0)?;
     let (_, list_y) = brick.at(world, list, 0.0, 0.0)?;
     let top = row_y - list_y;
-    let height = number(&brick, world, row, "height");
-    let list_height = number(&brick, world, list, "height");
+    let height = number(brick, world, row, "height");
+    let list_height = number(brick, world, list, "height");
     Ok(if top >= 0.0 && top + height <= list_height {
         top
     } else {

@@ -18,7 +18,7 @@ use crate::fake_mc::Download;
 use super::fake_files::media_fixture;
 use super::stream::{PROJECT, look_at_thread, set, start_run};
 use crate::brick::{Brick, shown as brick_shown};
-use crate::harness::{self, Outcome, Q, Steps, at, show};
+use crate::harness::{self, Outcome, Q, Steps, show};
 use crate::world::World;
 use crate::{expect, fail};
 
