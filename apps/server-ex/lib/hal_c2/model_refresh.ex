@@ -1,0 +1,126 @@
+defmodule HalC2.ModelRefresh do
+  @moduledoc """
+  Reads the providers' model lists again while the MC runs. Boot reads each list
+  once, so without this a model a provider ships later, or a list a slow or failed
+  boot check missed, only shows after a restart or a refresh by hand.
+
+  Every `:model_refresh_ms` (15 minutes) Codex's and Claude's lists are read again
+  and every ACP agent gets the status read it gets at boot (`HalC2.Acp.load/1`,
+  which launches no Antigravity runtime). Each keeps what it had when a read
+  fails, so a refresh never loses a model, and clients hear only of a change. A
+  Codex check or ACP read that failed is retried sooner, a minute after, then
+  backing off to the interval. `config :hal_c2, model_refresh_ms: false` turns it off.
+
+  The reads run in a task, so this process stays free for an upgrade to suspend.
+  """
+
+  use GenServer
+  require Logger
+
+  @interval_ms :timer.minutes(15)
+  @retry_ms :timer.minutes(1)
+
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @impl true
+  def init(_opts) do
+    case Application.get_env(:hal_c2, :model_refresh_ms, @interval_ms) do
+      interval when is_integer(interval) and interval > 0 ->
+        retry = min(Application.get_env(:hal_c2, :model_refresh_retry_ms, @retry_ms), interval)
+        now = System.monotonic_time(:millisecond)
+        # Boot reads the lists itself; the first tick only retries what it failed.
+        state = %{interval: interval, retry: retry, full_at: now + interval, backoff: retry}
+        Process.send_after(self(), :tick, retry)
+        {:ok, Map.put(state, :task, nil)}
+
+      _off ->
+        :ignore
+    end
+  end
+
+  @impl true
+  def handle_info(:tick, %{task: nil} = state) do
+    now = System.monotonic_time(:millisecond)
+    action = if now >= state.full_at, do: :full, else: :retry
+    task = Task.async(fn -> run(action) end)
+    {:noreply, %{state | task: {task.ref, action}}}
+  end
+
+  def handle_info({ref, failing?}, %{task: {ref, action}} = state) do
+    Process.demonitor(ref, [:flush])
+    {delay, next} = schedule(state, System.monotonic_time(:millisecond), action, failing?)
+    Process.send_after(self(), :tick, delay)
+    {:noreply, %{next | task: nil}}
+  end
+
+  # A read that crashed counts as failing: it is retried on the short clock.
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: {ref, action}} = state) do
+    Logger.warning("refreshing provider models failed: #{inspect(reason)}")
+    {delay, next} = schedule(state, System.monotonic_time(:millisecond), action, true)
+    Process.send_after(self(), :tick, delay)
+    {:noreply, %{next | task: nil}}
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  @doc """
+  When the next tick comes after a `:full` or `:retry` tick at `now`, and the state
+  it finds: a full read every `interval`, and while a check is `failing?` a retry
+  after `backoff`, which doubles up to the interval and starts over once nothing
+  fails. Never later than the next full read, never sooner than `retry`.
+  """
+  @spec schedule(map, integer, :full | :retry, boolean) :: {pos_integer, map}
+  def schedule(state, now, action, failing?) do
+    full_at = if action == :full, do: now + state.interval, else: state.full_at
+    until_full = max(full_at - now, 1)
+
+    if failing? do
+      {min(state.backoff, until_full),
+       %{state | full_at: full_at, backoff: min(state.backoff * 2, state.interval)}}
+    else
+      {until_full, %{state | full_at: full_at, backoff: state.retry}}
+    end
+  end
+
+  # Whether a check still fails once this tick's reads are done.
+  defp run(:full) do
+    codex_load()
+    HalC2.Claude.Provider.load()
+    HalC2.Acp.load()
+    failing?()
+  end
+
+  defp run(:retry) do
+    if codex_failing?(), do: codex_load()
+
+    case acp_failing() do
+      [] -> :ok
+      ids -> HalC2.Acp.load(ids)
+    end
+
+    failing?()
+  end
+
+  # Codex's check tells no one itself (a refresh tells clients once all are read).
+  defp codex_load do
+    before = HalC2.Codex.Provider.checked()
+    HalC2.Codex.Provider.load()
+    if HalC2.Codex.Provider.checked() != before, do: HalC2.Settings.notify_providers()
+  end
+
+  defp failing?, do: codex_failing?() or acp_failing() != []
+
+  # An installed, enabled Codex whose check failed or never got its model list.
+  defp codex_failing? do
+    Enum.any?(HalC2.Codex.Provider.entries(), fn entry ->
+      id = entry["instanceId"]
+
+      entry["enabled"] == true and entry["installed"] == true and
+        (HalC2.Codex.Provider.check_state(id) != :ok or
+           HalC2.Codex.Provider.listed_models(id) == nil)
+    end)
+  end
+
+  defp acp_failing,
+    do: Enum.filter(HalC2.Acp.instances(), &(HalC2.Acp.enabled?(&1) and HalC2.Acp.failed?(&1)))
+end

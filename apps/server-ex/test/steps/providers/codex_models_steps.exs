@@ -33,6 +33,78 @@ defmodule HalC2.Steps.Providers.CodexModels do
     context
   end
 
+  # --- model lists read again while the MC runs (`HalC2.ModelRefresh`) ------------------
+
+  step "Codex lists the model {string}", %{args: [slug]} = context do
+    context = World.fake_providers(context)
+    list_models([slug])
+    Map.put(context, :listed, [slug])
+  end
+
+  step "the MC has checked Codex's models", context do
+    HalC2.Codex.Provider.load()
+    context
+  end
+
+  step "Codex starts listing the model {string}", %{args: [slug]} = context do
+    listed = context.listed ++ [slug]
+    list_models(listed)
+    Map.put(context, :listed, listed)
+  end
+
+  # The check runs at a tenth of real time: its model list waits two seconds.
+  step "Codex did not answer its model list when the MC checked it", context do
+    World.put_app_env(:codex_probe_time_scale, 0.1)
+    World.put_os_env("FAKE_CODEX_MODELS_HANG", "1")
+    HalC2.Codex.Provider.load()
+    assert HalC2.Codex.Provider.listed_models("codex") == nil
+    context
+  end
+
+  step "Codex answers its model list again", context do
+    World.put_os_env("FAKE_CODEX_MODELS_HANG", nil)
+    context
+  end
+
+  # A full read comes after the first tick, which only retries what failed.
+  step "the MC's model refresh comes round", context do
+    start_refresh(context, 200)
+  end
+
+  # The next full read is far off: only the retry can read the list.
+  step "the MC retries the checks that failed", context do
+    start_refresh(context, :timer.minutes(10))
+  end
+
+  step "Codex offers the model {string}", %{args: [slug]} = context do
+    await_codex_model(slug)
+    {providers, context} = World.provider_list(context)
+    assert slug in for(m <- codex(providers)["models"], do: m["slug"])
+    context
+  end
+
+  defp list_models(slugs) do
+    models = for slug <- slugs, do: %{"id" => slug, "model" => slug, "displayName" => slug}
+    World.put_os_env("FAKE_CODEX_MODELS", JSON.encode!(models))
+  end
+
+  defp start_refresh(context, interval) do
+    HalC2.Settings.watch(self())
+    World.put_app_env(:model_refresh_ms, interval)
+    World.put_app_env(:model_refresh_retry_ms, 20)
+    ExUnit.Callbacks.start_supervised!(HalC2.ModelRefresh)
+    context
+  end
+
+  # Each change to the provider list is told to watchers; the one that adds the
+  # model is the refresh's.
+  defp await_codex_model(slug) do
+    unless Enum.any?(HalC2.Codex.Provider.listed_models("codex") || [], &(&1["slug"] == slug)) do
+      assert_receive {:hal_c2_providers_changed, _}, 15_000
+      await_codex_model(slug)
+    end
+  end
+
   # --- models the installed Codex does not know yet --------------------------------------
 
   step "Codex is signed in with a ChatGPT account", context do
