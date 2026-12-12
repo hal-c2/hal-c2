@@ -145,6 +145,54 @@ defmodule HalC2.AgentSandboxRefusalsTest do
     assert HalC2.Settings.for_project("shop")["agentSandboxAllowedHosts"] == nil
   end
 
+  test "Allow in a thread whose row names no project says so", %{thread_id: thread_id} do
+    run(thread_id, "run-1", "running")
+    :ok = Refusals.record(thread_id, "example.com", 443)
+    [notice] = notices(thread_id)
+
+    :ok =
+      HalC2.Streams.transact(thread_id, :thread, fn stream ->
+        {[Orchestration.upsert(stream, "thread", thread_id, &Map.put(&1, "projectId", nil))], :ok}
+      end)
+
+    assert {:error, "This thread belongs to no project."} =
+             Refusals.allow(thread_id, notice["id"])
+  end
+
+  # The listeners are Unix sockets on Linux.
+  @tag skip: :os.type() != {:unix, :linux}
+  test "a thread's listener closes when its runtime stops, and not while a durable program uses it",
+       %{thread_id: thread_id} do
+    start_supervised!(Proxy)
+    hosts = ["example.com"]
+
+    # The turn asks for the listener from a process of its own, which ends at once; the
+    # runtime launching the agent asks again and holds it.
+    {:ok, %{socket: socket}} = Task.await(Task.async(fn -> Proxy.listen(hosts, thread_id) end))
+    released(nil)
+    refute File.exists?(socket)
+
+    runtime = runtime(hosts, thread_id)
+    assert File.exists?(socket)
+    stop(runtime)
+    refute File.exists?(socket)
+    refute File.exists?(Path.dirname(socket))
+
+    # A durable program going out through it keeps it past its runtime, until its folder goes.
+    runtime = runtime(hosts, thread_id)
+    durable = Path.join(HalC2.Subprocess.Durable.root(), "d1")
+    File.mkdir_p!(durable)
+    :ok = Proxy.used_by(durable, hosts, thread_id)
+
+    stop(runtime)
+    assert File.exists?(socket)
+
+    File.rm_rf!(durable)
+    :ok = Proxy.durable_gone()
+    released(nil)
+    refute File.exists?(socket)
+  end
+
   test "a refused IP literal shows without an Allow the allowed hosts could not hold",
        %{thread_id: thread_id} do
     run(thread_id, "run-1", "running")
@@ -175,6 +223,36 @@ defmodule HalC2.AgentSandboxRefusalsTest do
 
         {[Orchestration.create("run", run_id, run) | others], :ok}
       end)
+  end
+
+  # A runtime: a process that asked for the listener and lives until stopped.
+  defp runtime(hosts, thread_id) do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        {:ok, _} = Proxy.listen(hosts, thread_id)
+        send(test, :listening)
+        receive do: (:stop -> :ok)
+      end)
+
+    receive do: (:listening -> pid)
+  end
+
+  defp stop(pid) do
+    ref = Process.monitor(pid)
+    send(pid, :stop)
+    receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+    released(pid)
+  end
+
+  # Until the proxy has seen `pid` end (any ended holder, with nil).
+  defp released(pid) do
+    holders = :sys.get_state(Proxy).holders
+
+    if Enum.any?(Map.keys(holders), &(&1 == pid or (pid == nil and not Process.alive?(&1)))),
+      do: released(pid),
+      else: :ok
   end
 
   defp notices(thread_id) do

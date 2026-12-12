@@ -415,6 +415,8 @@ defmodule HalC2.AgentSandbox do
   defp thread_dir(nil), do: nil
   defp thread_dir(thread_id), do: HalC2.Scratch.thread_dir(thread_id)
 
+  # Not the endpoint: a listener stays open while a session uses it, but one closed
+  # between turns may open again on another port (macOS), which changes no sandbox.
   defp key(spec) do
     spec
     |> Map.take([
@@ -426,8 +428,7 @@ defmodule HalC2.AgentSandbox do
       :readable,
       :protected,
       :no_delete,
-      :hosts,
-      :endpoint
+      :hosts
     ])
     |> :erlang.term_to_binary()
     |> then(&:crypto.hash(:sha256, &1))

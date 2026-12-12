@@ -98,8 +98,7 @@ defmodule HalC2.AgentSandbox.Refusals do
     thread = StreamState.get(stream, "thread")[thread_id]
 
     with %{"sandboxHost" => entry} <- item || {:error, "This thread has no such refused host."},
-         %{"projectId" => project_id} when is_binary(project_id) <-
-           thread || {:error, "This thread belongs to no project."},
+         {:ok, project_id} <- project(thread),
          {:ok, pattern} <- pattern(entry),
          {:ok, _version} <- HalC2.Settings.update(&add(&1, project_id, pattern)) do
       HalC2.Streams.transact(thread_id, :thread, fn stream ->
@@ -123,6 +122,9 @@ defmodule HalC2.AgentSandbox.Refusals do
       _not_a_refusal -> {:error, "This thread has no such refused host."}
     end
   end
+
+  defp project(%{"projectId" => project_id}) when is_binary(project_id), do: {:ok, project_id}
+  defp project(_thread), do: {:error, "This thread belongs to no project."}
 
   defp pattern(entry) do
     case HalC2.AgentSandbox.host_pattern(entry) do

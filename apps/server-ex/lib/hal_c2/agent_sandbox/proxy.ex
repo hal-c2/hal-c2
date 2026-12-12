@@ -14,6 +14,14 @@ defmodule HalC2.AgentSandbox.Proxy do
   on the folders those name, so an agent that outlived the MC keeps its way out, and
   removes the rest.
 
+  A listener stays open while something uses it: a process that asked for it
+  (`listen/2`, monitored: the turn starting, the runtime that launches a contained
+  program, `HalC2.Subprocess`), one that took over a durable program going out through
+  it (`adopted/1`), or a durable program's record (`used_by/3`). When the last of them
+  ends (the monitor fires, or `HalC2.Subprocess.Durable` removes a program's folder and
+  says so, `durable_gone/0`), the listener closes and its folder goes. So a thread
+  whose runtime stopped, or whose allowed hosts changed, keeps no listener behind.
+
   Each listener's acceptor is linked to the proxy, which traps its exit and listens on
   that allowlist again: one listener's failure never takes the others down.
 
@@ -44,7 +52,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   @doc """
   The listener for `hosts` (patterns `host`, `*.domain`, each with an optional `:port`;
   443 when none), opened if it is not yet. With `thread_id` the listener is that
-  thread's own, and the hosts it refuses are shown in the thread.
+  thread's own, and the hosts it refuses are shown in the thread. It stays open at
+  least until the calling process ends.
   """
   @spec listen([String.t()], String.t() | nil) :: {:ok, endpoint} | {:error, String.t()}
   def listen(hosts, thread_id \\ nil) do
@@ -53,6 +62,26 @@ defmodule HalC2.AgentSandbox.Proxy do
     :exit, reason ->
       {:error, "The agent sandbox's egress proxy is not running (#{inspect(reason)})."}
   end
+
+  @doc """
+  The calling process takes over the durable program in `durable_dir` (`HalC2.Subprocess.adopt/3`):
+  the listener it goes out through stays open at least until the caller ends.
+  """
+  @spec adopted(String.t()) :: :ok
+  # `durable_dir` is a durable program's own folder; the file name is fixed.
+  # sobelow_skip ["Traversal.FileModule"]
+  def adopted(durable_dir) do
+    case File.read(Path.join(durable_dir, @egress)) do
+      {:ok, name} -> GenServer.call(__MODULE__, {:hold, String.trim(name)})
+      _ -> :ok
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc "A durable program's folder is gone: the listeners nothing uses any more close."
+  @spec durable_gone() :: :ok
+  def durable_gone, do: GenServer.cast(__MODULE__, :sweep)
 
   @doc "The sandbox key `thread_id`'s provider session started in: a key, `:off`, or nil when unknown."
   @spec session(String.t()) :: String.t() | :off | nil
@@ -137,7 +166,7 @@ defmodule HalC2.AgentSandbox.Proxy do
       do: :ets.new(@sessions, [:named_table, :public, :set, read_concurrency: true])
 
     base = base_dir()
-    state = %{base: base, listeners: %{}}
+    state = %{base: base, listeners: %{}, holders: %{}}
     used = in_use()
 
     # Listen again where the MC before this one did, for the agents that outlived it;
@@ -194,12 +223,24 @@ defmodule HalC2.AgentSandbox.Proxy do
   def handle_call({:listen, hosts}, from, state),
     do: handle_call({:listen, hosts, nil}, from, state)
 
-  def handle_call({:listen, hosts, thread_id}, _from, state) do
+  def handle_call({:listen, hosts, thread_id}, {pid, _}, state) do
     case open(state, hosts, thread_id) do
-      {:ok, state, endpoint} -> {:reply, {:ok, endpoint}, state}
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:ok, state, endpoint} ->
+        {:reply, {:ok, endpoint}, hold(state, pid, folder(hosts, thread_id))}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
+
+  def handle_call({:hold, key}, {pid, _}, state) do
+    if Map.has_key?(state.listeners, key),
+      do: {:reply, :ok, hold(state, pid, key)},
+      else: {:reply, :ok, state}
+  end
+
+  @impl true
+  def handle_cast(:sweep, state), do: {:noreply, sweep(state)}
 
   # An acceptor that ended: its allowlist is listened on again, the others untouched.
   @impl true
@@ -223,7 +264,45 @@ defmodule HalC2.AgentSandbox.Proxy do
     end
   end
 
+  # A process that used listeners ended: those nothing else uses close.
+  def handle_info({:DOWN, _ref, :process, pid, _reason}, state),
+    do: {:noreply, sweep(%{state | holders: Map.delete(state.holders, pid)})}
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  # `pid` uses the listener `key`, until it ends.
+  defp hold(state, pid, key) do
+    holder =
+      case state.holders do
+        %{^pid => {ref, keys}} -> {ref, MapSet.put(keys, key)}
+        _ -> {Process.monitor(pid), MapSet.new([key])}
+      end
+
+    put_in(state.holders[pid], holder)
+  end
+
+  # Closes the listeners no live process and no durable program uses, and removes their
+  # folders. The durable programs' records are read only when some listener has no holder.
+  # Only folders under `base_dir/0`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp sweep(state) do
+    held = for {_pid, {_ref, keys}} <- state.holders, key <- keys, into: MapSet.new(), do: key
+    idle = state.listeners |> Map.keys() |> Enum.reject(&MapSet.member?(held, &1))
+    used = if idle == [], do: MapSet.new(), else: in_use()
+
+    Enum.reduce(idle, state, fn key, state ->
+      if MapSet.member?(used, key) do
+        state
+      else
+        %{acceptor: acceptor, socket: socket} = state.listeners[key]
+        Process.unlink(acceptor)
+        Process.exit(acceptor, :kill)
+        :gen_tcp.close(socket)
+        _ = File.rm_rf(Path.join(state.base, key))
+        %{state | listeners: Map.delete(state.listeners, key)}
+      end
+    end)
+  end
 
   # The folder is `base_dir/0` joined with a hash of the allowlist.
   # sobelow_skip ["Traversal.FileModule"]

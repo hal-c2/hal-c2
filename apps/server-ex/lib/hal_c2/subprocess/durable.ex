@@ -849,7 +849,10 @@ defmodule HalC2.Subprocess.Durable do
          :kept <- sweep(Path.join(dir, "meta"), group, mark) do
       :ok
     else
-      _ -> File.rm_rf(dir)
+      _ ->
+        File.rm_rf(dir)
+        # The agent sandbox's listener it went out through may be used by nothing now.
+        HalC2.AgentSandbox.Proxy.durable_gone()
     end
   end
 
