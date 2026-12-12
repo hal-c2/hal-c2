@@ -1259,10 +1259,13 @@ impl Workspace {
             .filter(|env| {
                 *env != self.mc.environment() && store::with(engine, |s| s.environment_online(env))
             });
-        self.watch_config(engine, elsewhere.as_deref().unwrap_or(""));
+        let rewatched = self.watch_config(engine, elsewhere.as_deref().unwrap_or(""));
         let source = config_source(engine);
-        if *shared.config_source.borrow() != source {
+        let moved = *shared.config_source.borrow() != source;
+        if moved {
             *shared.config_source.borrow_mut() = source;
+        }
+        if rewatched || moved {
             emit(engine, &shared.config_changed);
         }
         // The row caught up with the switch.
@@ -1406,19 +1409,20 @@ impl Workspace {
     }
 
     /// A thread on another machine has that machine's editors and providers.
-    fn watch_config(&mut self, engine: &Engine, environment_id: &str) {
+    /// Watches `environment_id`'s config ("" for none), dropping what the
+    /// last watch heard. True when that changed the watch; the caller emits.
+    fn watch_config(&mut self, engine: &Engine, environment_id: &str) -> bool {
         let shared = shared(engine);
         if *shared.config_environment.borrow() == environment_id {
-            return;
+            return false;
         }
         if let Some(id) = self.config.take() {
             self.mc.unsubscribe(id);
         }
         *shared.config_environment.borrow_mut() = environment_id.to_owned();
         shared.config_elsewhere.borrow_mut().clear();
-        emit(engine, &shared.config_changed);
         if environment_id.is_empty() {
-            return;
+            return true;
         }
         let me = self.me.clone();
         self.config = Some(self.mc.subscribe(
@@ -1429,6 +1433,7 @@ impl Workspace {
             }),
             None,
         ));
+        true
     }
 
     fn on_config(&mut self, engine: &Engine, frame: &Map<String, Json>) {
