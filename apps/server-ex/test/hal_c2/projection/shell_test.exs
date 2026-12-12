@@ -404,6 +404,40 @@ defmodule HalC2.Projection.ShellTest do
            ]
   end
 
+  test "a row carries every unfinished link but only the latest finished ones" do
+    link = fn number, source, state, at ->
+      %{
+        "host" => "github.com",
+        "repository" => "acme/widgets",
+        "number" => number,
+        "url" => "https://github.com/acme/widgets/pull/#{number}",
+        "source" => source,
+        "linkedAt" => "2026-09-01T00:00:00.000Z",
+        "snapshot" => state && %{"state" => state, "mergedAt" => at, "closedAt" => at},
+        "stack" => nil
+      }
+    end
+
+    at = &"2026-09-02T00:00:#{String.pad_leading("#{&1}", 2, "0")}Z"
+    finished = for n <- 1..25, do: link.(n, "manual", "merged", at.(n))
+    # Dismissed after the rest finished, but a finished tombstone is never shown.
+    dismissed = link.(26, "stack-dismissed", "closed", at.(59))
+    open = [link.(27, "manual", "open", nil), link.(28, "stack-dismissed", "open", nil)]
+    unsynced = link.(29, "manual", nil, nil)
+    links = open ++ finished ++ [dismissed, unsynced]
+
+    shell = Shell.thread_shell(state([{"thread", Map.put(@thread, "pullRequests", links)}]))
+
+    assert Enum.map(shell["pullRequests"], & &1["number"]) ==
+             [27, 28] ++ Enum.to_list(6..25) ++ [29]
+
+    assert shell["pullRequestsOmitted"] == 6
+
+    small = Shell.thread_shell(state([{"thread", Map.put(@thread, "pullRequests", open)}]))
+    assert small["pullRequests"] == open
+    refute Map.has_key?(small, "pullRequestsOmitted")
+  end
+
   describe "visible items" do
     test "rolled-back runs and superseded interrupts are not counted" do
       shell =

@@ -206,3 +206,90 @@ fn the_draft_changing_moves_the_markers() {
         vec![(0..1, Some(DIM)), (1..2, None), (2..3, Some(DIM))]
     );
 }
+
+/// How each stretch of `text` reads, with the markers left as the text's.
+fn plain(text: &str) -> Vec<(String, String)> {
+    read(text, None)
+}
+
+#[test]
+fn an_emphasis_delimiter_inside_code_is_not_matched() {
+    // Upstream #25659: a closing "*" matched an opening one inside earlier code.
+    for (text, style) in [
+        ("`*foo` `bar*", 'i'),
+        ("`**foo` `bar**", 'b'),
+        ("`~~foo` `bar~~", 's'),
+        ("`*foo` and `bar*`", 'i'),
+    ] {
+        let found = read(text, Some(DIM));
+        assert!(
+            found.iter().all(|(_, how)| !how.contains(style)),
+            "{text}: {found:?}"
+        );
+    }
+    // The code keeps its text, delimiter and all.
+    assert_eq!(
+        read("`*foo` and `bar*`", Some(DIM)),
+        pairs(&[
+            ("`", "m"),
+            ("*foo", "c"),
+            ("`", "m"),
+            ("`", "m"),
+            ("bar*", "c"),
+            ("`", "m"),
+        ])
+    );
+}
+
+#[test]
+fn emphasis_around_code_still_formats() {
+    assert_eq!(
+        read("*`code` bar*", Some(DIM)),
+        pairs(&[
+            ("*", "m"),
+            ("`", "mi"),
+            ("code", "ic"),
+            ("`", "mi"),
+            (" bar", "i"),
+            ("*", "m"),
+        ])
+    );
+    // And a delimiter pair either side of a span is not read through it.
+    assert_eq!(
+        read("**a `x` b**", Some(DIM)).first(),
+        Some(&("**".to_owned(), "m".to_owned()))
+    );
+}
+
+#[test]
+fn a_code_span_closes_on_a_run_of_the_same_length() {
+    // A longer run holds shorter ones as text.
+    assert_eq!(
+        read("``a`b``", Some(DIM)),
+        pairs(&[("``", "m"), ("a`b", "c"), ("``", "m")])
+    );
+    assert_eq!(
+        read("`a``b`", Some(DIM)),
+        pairs(&[("`", "m"), ("a``b", "c"), ("`", "m")])
+    );
+    // A run of another length is not the close, so it is all text.
+    assert!(plain("``a`").is_empty());
+    assert!(plain("`a``").is_empty());
+    // The first run with a partner opens; an unpaired one before it is text.
+    assert_eq!(
+        read("``a `b`", Some(DIM)),
+        pairs(&[("`", "m"), ("b", "c"), ("`", "m")])
+    );
+}
+
+#[test]
+fn backticks_with_no_close_are_text_and_hide_nothing() {
+    assert!(plain("`").is_empty());
+    assert!(plain("`unclosed").is_empty());
+    // An unclosed run does not stop emphasis after it.
+    assert_eq!(plain("` *a*"), pairs(&[("a", "i")]));
+    // An unclosed backtick inside emphasis leaves the emphasis alone.
+    assert_eq!(plain("*a ` b*"), pairs(&[("a ` b", "i")]));
+    // Code is read per line: a span does not run on to the next.
+    assert!(plain("`a\nb`").is_empty());
+}

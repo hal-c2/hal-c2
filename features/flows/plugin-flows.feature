@@ -3,6 +3,7 @@
 #   packages/contracts/src/flow.ts (FlowOwner, FlowHold, flowNode origin/overrides/hidden)
 #   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate, flow.run.decide)
 #   apps/server-ex/lib/hal_c2/flows/nodes/proposal.ex (proposal and decision; a wait that outlives a restart)
+#   apps/server-ex/lib/hal_c2/flows/live.ex (a run waiting on a proposal gives up its flow's turn)
 #   apps/server-ex/lib/hal_c2/flows/nodes/control.ex (forEach, lock and filter)
 #   apps/server-ex/lib/hal_c2/flows/nodes/steps.ex (HalC2.Flows.Nodes.AgentRun: the report it asks for)
 #   apps/server-ex/lib/hal_c2/flows/nodes/effects.ex (HalC2.Flows.Nodes.GitHubComment: the GitHub write)
@@ -236,6 +237,15 @@ Feature: Plugins made of flows, and the user's changes to them
       When the agent proposes "Close issue 12"
       And the MC restarts
       Then the run still waits on the proposal "Close issue 12"
+
+    # A run waiting on a person does not hold back the flow's later runs; a lock is how
+    # a flow keeps runs apart.
+    Scenario: Runs of one flow wait on their proposals at once
+      Given a flow that proposes what it is given
+      When it runs for "Close issue 12" and for "Close issue 13"
+      Then both runs wait on their proposals at once
+      When the person approves the first and rejects the second
+      Then the first goes on approved and the second rejected
 
     Scenario Outline: A proposal's decision goes on as the person chose
       Given a run waiting on the proposal "Close issue 12"

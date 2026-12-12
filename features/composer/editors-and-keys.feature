@@ -638,7 +638,7 @@ Feature: Editing the draft
 
   # Upstream #25659: a closing "*" matched an opening one inside earlier inline code, and the
   # line was italicised with the delimiter pulled out of the code.
-  @backlog @desktop
+  @desktop
   Scenario Outline: An emphasis delimiter inside inline code is not matched
     Given rich text editing is on
     When the user types "<typed>"
@@ -646,12 +646,12 @@ Feature: Editing the draft
 
     Examples:
       | typed           | style          |
-      | `*foo` `bar*    | in italics     |
-      | `**foo` `bar**  | bold           |
-      | `~~foo` `bar~~  | struck through |
+      | `*foo` `bar*`   | in italics     |
+      | `**foo` `bar**` | bold           |
+      | `~~foo` `bar~~` | struck through |
 
   # Upstream #25659
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Emphasis typed around inline code still formats
     Given rich text editing is on
     When the user types "*`code` bar*"

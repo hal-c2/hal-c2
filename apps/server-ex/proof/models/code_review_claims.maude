@@ -664,6 +664,15 @@ mod CODE-REVIEW-CLAIMS is
     => { nosb(X) set(X, rv(running, true, Rd, Hd, E, Ho), rv(failed, true, Rd, Hd, E, Ho),
            mc(X, true, N, rv(running, true, Rd, Hd, E, Ho)) C) } .
 
+  --- ... or the run ends or runs out of time to start once it claimed the commit and
+  --- before it began: a sandboxed run before its sandbox opened, or any run that ended
+  --- with its claim asked for and answered after (#2139). The review failed there, its
+  --- claim standing.
+  rl [start-ended] :
+    { mc(X, true, N, rv(running, true, Rd, Hd, E, Ho)) fails(s F) C }
+    => { set(X, rv(running, true, Rd, Hd, E, Ho), rv(failed, true, Rd, Hd, E, Ho),
+           mc(X, true, N, rv(running, true, Rd, Hd, E, Ho)) fails(F) hurt(X) C) } .
+
   --- claim/3: trans/3 takes [node() | Node.list()] once ...
   rl [claim] : { run(X, out(S)) C } => { run(X, want(S, X & near(X, C))) C } .
 

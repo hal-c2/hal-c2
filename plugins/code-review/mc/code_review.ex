@@ -2524,9 +2524,14 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   # The run `pid` has begun: its deadline is over, and its exit no longer fails its
-  # review.
+  # review. A run that ended before its call was answered (one killed inside its
+  # claim's lock, or whose call timed out) has not: it stays, and its exit, queued
+  # behind the call, fails its review (#2139).
   defp begin(state, pid) do
-    case Map.pop(state.runs, pid) do
+    case Process.alive?(pid) && Map.pop(state.runs, pid) do
+      false ->
+        state
+
       {%{timer: timer}, runs} ->
         Process.cancel_timer(timer)
         %{state | runs: runs}

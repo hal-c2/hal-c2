@@ -10,7 +10,10 @@ sload model-checker
 --- deletes what is past its lease whether the MC runs or not. The opener's caller may end
 --- mid-open (a run stopped at its time to start, #2007): the review process watches each
 --- opener from its first call until it returns, deletes what an ended one made and ends
---- its thread, so no later opening makes what that deletion takes.
+--- its thread, so no later opening makes what that deletion takes. One that ends after
+--- the review process restarted ends unseen (#2139): the reconcile of the restart takes
+--- what was made before it listed, and the reaper what was made after; one not yet
+--- given its token gets none.
 --- proof/hal_c2/review_lease_proof_test.exs maps it to the code and checks it.
 
 mod REVIEW-LEASE is
@@ -43,13 +46,13 @@ mod REVIEW-LEASE is
   --- What the boot reconcile listed, the sandbox and the provider, being deleted.
   op wipe : Bool Bool -> Item [ctor] .
   --- Budgets of the environment.
-  ops downs restarts stops fails : Nat -> Item [ctor] .
+  ops downs restarts stops fails unseen : Nat -> Item [ctor] .
 
   op empty : -> Conf [ctor] .
   op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
   op {_} : Conf -> Sys [ctor] .
 
-  vars N K J F : Nat .
+  vars N K J F U : Nat .
   vars B B' B'' B3 B4 : Bool .
   var S : Stage .
   var T : Tok .
@@ -100,7 +103,10 @@ mod REVIEW-LEASE is
   rl [opening] : opener(ask) ended(false) mc(up) watched(B)
     => opener(checked) ended(false) mc(up) watched(true) .
   rl [stopped-first] : opener(ask) ended(true) mc(up) => opener(dead) ended(true) mc(up) .
-  rl [issue] : opener(checked) tok(T) => opener(issued) tok(live) .
+  --- The token is issued by the review process, to an opener it watches: one that
+  --- outlived the process it called, its end unseen, would leave it live (#2139).
+  rl [issue] : opener(checked) watched(true) tok(T) => opener(issued) watched(true) tok(live) .
+  rl [issue-refused] : opener(checked) watched(false) => opener(dead) watched(false) .
   rl [create-provider] : opener(issued) prov(B) => opener(provided) prov(true) .
   rl [create-sandbox] : opener(provided) box(B) => opener(made) box(true) .
   rl [bind] : opener(made) ended(false) mc(up) bound(false) timer(false)
@@ -114,11 +120,13 @@ mod REVIEW-LEASE is
   --- The opener returns and is no longer watched.
   crl [opened] : opener(S) watched(true) => opener(S) watched(false) if settledOpener(S) .
   --- Its caller ends mid-open: the review process revokes the token, ends the thread and
-  --- deletes the sandbox and provider off the server. A caller that ends unwatched, after
-  --- the review process restarted, leaves them to the reconcile or the reaper; that is
-  --- not modeled.
+  --- deletes the sandbox and provider off the server.
   crl [opener-ends] : opener(S) watched(true) tok(T) ended(B) dels(N)
     => opener(dead) watched(false) tok(revoke(T)) ended(true) dels(s N) if inflight(S) .
+  --- Its caller ends after the review process that watched it restarted: no one sees it,
+  --- and what it made is left to the reconcile or the reaper.
+  crl [opener-ends-unseen] : { opener(S) watched(false) unseen(s U) C }
+    => { opener(dead) watched(false) unseen(U) C } if inflight(S) .
 
   --- close/2, the deadline, a budget used up ---------------------------------------------
   --- remove/2 off the server; a deletion that fails or never settles is left there.
@@ -159,11 +167,11 @@ mod REVIEW-LEASE is
   rl [reap-no-providers] : { late(true) box(true) prov(B) fails(s K) C }
     => { late(true) box(false) prov(false) fails(K) C } .
 
-  op start : Nat Nat Nat Nat -> Sys .
-  eq start(N, K, J, F) =
+  op start : Nat Nat Nat Nat Nat -> Sys .
+  eq start(N, K, J, F, U) =
     { opener(ask) tok(none) mc(up) bound(false) ended(false) timer(false) closing(false)
       box(false) prov(false) late(false) calls(0) taken(0) dels(0) watched(false)
-      downs(N) restarts(K) stops(J) fails(F) } .
+      downs(N) restarts(K) stops(J) fails(F) unseen(U) } .
 
   --- Two reports taken; a binding on an ended thread; a token that takes reports on a
   --- thread ended once its opener is through; two reports with the plugin at once.
@@ -175,6 +183,15 @@ mod REVIEW-LEASE is
   op cleared : Sys -> Bool .
   eq cleared({ opener(S) bound(B) box(B') prov(B'') C })
    = settledOpener(S) and not B and not B' and not B'' .
+
+  --- A sandbox no one will delete but the reaper: its opener gone, nothing bound, the
+  --- MC up and its reconcile through, no deletion under way.
+  op stray : Sys -> Bool .
+  eq stray({ opener(S) mc(M) bound(B) box(B') dels(N) C })
+   = S == dead and M == up and not B and B' and N == 0 and not wiping(C) .
+  op wiping : Conf -> Bool .
+  eq wiping(wipe(B, B') C) = true .
+  eq wiping(C) = false [owise] .
 
   op settled : Sys -> Bool .
   eq settled(X:Sys) = cleared(X:Sys) .

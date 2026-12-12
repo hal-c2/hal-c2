@@ -1078,8 +1078,6 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   defp write_bound_error?(reason) when is_binary(reason),
     do: reason =~ ~r/ to .+ wrote more than \d+ bytes$/
 
-  defp write_bound_error?(_), do: false
-
   # Reviews of one repository share its clone and the store of submodules in it; one
   # at a time makes either or changes the clone's worktrees, as two `git init` of one
   # directory fail each other and one's prune takes another's worktree while it is

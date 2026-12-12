@@ -57,6 +57,7 @@ ColumnLayout {
         delegate: SpaceBlockRow {
             width: ListView.view.width
             readOnly: true
+            onLinkOpened: (targetPageId, targetTitle) => view.screen.openLink(targetPageId, targetTitle)
         }
     }
 }

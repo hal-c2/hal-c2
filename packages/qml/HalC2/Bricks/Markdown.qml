@@ -21,6 +21,9 @@ Item {
     // Files viewer makes of its checklists (`task:<n>` links) are kept, to be
     // ticked. A reply must never have them, or it could tick a box in a file.
     property bool trusted: false
+    // Space blocks pass `[[Title]]` as `hal-c2-space-wiki://` links; keep them
+    // only where Space links are rendered, never in chat replies.
+    property bool spaceLinks: false
     // Someone else wrote the text (a pull request and its comments, a code
     // review, a planner run's summary): its link menu offers only opening the
     // link through linkActivated, whose owner hands it to Shell.openWebLink,
@@ -269,7 +272,7 @@ Item {
     function sync() {
         if (reading === null)
             reading = Md.state();
-        const next = Md.segments(text, { streaming: streaming, lineBreaks: lineBreaks, tasks: trusted, ulDepth: bulletDepth, olDepth: numberDepth }, reading);
+        const next = Md.segments(text, { streaming: streaming, lineBreaks: lineBreaks, tasks: trusted, spaceLinks: spaceLinks, ulDepth: bulletDepth, olDepth: numberDepth }, reading);
         const roles = ["html", "code", "language", "title", "open", "indent", "payload", "alert", "gap"];
         for (let i = Math.min(reading.stable, segmentModel.count); i < next.length; ++i) {
             const segment = next[i];
@@ -316,6 +319,7 @@ Item {
     onStreamingChanged: sync()
     onLineBreaksChanged: sync()
     onTrustedChanged: sync()
+    onSpaceLinksChanged: sync()
     onBulletDepthChanged: sync()
     onNumberDepthChanged: sync()
     Component.onCompleted: sync()
@@ -502,6 +506,7 @@ Item {
             font.pixelSize: root.fontSize
             font.weight: root.fontWeight
             font.strikeout: root.struck
+            onLinkActivated: link => root.linkActivated(link, false)
         }
     }
 
@@ -1130,6 +1135,7 @@ Item {
                                 // Before the text, which is parsed as it is set.
                                 brick.lineBreaks = Qt.binding(() => root.lineBreaks);
                                 brick.trusted = Qt.binding(() => root.trusted);
+                                brick.spaceLinks = Qt.binding(() => root.spaceLinks);
                                 brick.webLinksOnly = Qt.binding(() => root.webLinksOnly);
                                 brick.selectable = Qt.binding(() => root.selectable);
                                 brick.fontSize = Qt.binding(() => root.fontSize);

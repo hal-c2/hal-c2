@@ -436,6 +436,7 @@ Item {
                                 objectName: "spaceBlockText:" + block.text
                                 width: parent.width
                                 selectable: false
+                                spaceLinks: true
                                 text: block.drawnSource
                                 bulletDepth: block.listBullets
                                 numberDepth: block.listNumbers
@@ -444,6 +445,11 @@ Item {
                                 fontWeight: block.kind === "heading" ? Font.DemiBold : Font.Normal
                                 struck: block.kind === "checklist" && block.checked
                                 opacity: block.kind === "checklist" && block.checked ? 0.7 : 1
+                                onLinkActivated: link => {
+                                    const target = block.openable(link);
+                                    if (target.length > 0)
+                                        block.openTarget(target);
+                                }
                             }
 
                             MouseArea {
@@ -664,7 +670,13 @@ Item {
                 Markdown {
                     objectName: "spaceGenerated"
                     Layout.fillWidth: true
-                    text: block.text
+                    spaceLinks: true
+                    text: SpaceLinks.renderWikilinks(block.text)
+                    onLinkActivated: link => {
+                        const target = block.openable(link);
+                        if (target.length > 0)
+                            block.openTarget(target);
+                    }
                 }
 
                 Text {

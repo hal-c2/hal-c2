@@ -36,8 +36,10 @@ function escapeHtml(text) {
 // opens those in the file panel). A one-letter "scheme" is a Windows drive.
 // With `tasks`, a link to a task box (`task:<n>`, which the Files viewer makes
 // of the boxes in a file it renders) is kept too; in a reply it never is, or
-// the model could write a link that ticks a box in the user's file.
-function safeHref(url, tasks) {
+// the model could write a link that ticks a box in the user's file. With
+// `spaceLinks`, Space wikilinks (`hal-c2-space-wiki://...`, which SpaceLinks
+// draws from `[[Title]]` outside code) are kept for Space blocks.
+function safeHref(url, tasks, spaceLinks) {
     var href = (url || "").trim();
     if (href.length === 0 || /[\u0000-\u001f]/.test(href))
         return null;
@@ -45,6 +47,8 @@ function safeHref(url, tasks) {
     if (!scheme || scheme[1].length === 1)
         return href;
     if (tasks && /^task:\d+$/.test(href))
+        return href;
+    if (spaceLinks && /^hal-c2-space-wiki:\/\//i.test(href))
         return href;
     return SAFE_SCHEMES.indexOf(scheme[1].toLowerCase()) >= 0 ? href : null;
 }
@@ -319,7 +323,7 @@ function renderInline(src, ctx, inLink) {
             }
             processEmphasis(nodes, o + 1, true);
             var inner = nodesHtml(nodes.slice(o + 1), true);
-            var safe = safeHref(href, ctx.tasks);
+            var safe = safeHref(href, ctx.tasks, ctx.spaceLinks);
             var html;
             if (opener.image) {
                 // Images never load: the alt text links to the source.
@@ -915,8 +919,8 @@ function fold(out, prose, entries, streaming) {
 // ones a parse defined, when someone asks. `tasks` lets task links through.
 // `outer` counts the lists ({ ul, ol }) the text sits inside, whose nesting
 // its own lists take their markers from.
-function context(lineBreaks, refs, tasks, outer) {
-    return { refs: refs, lineBreaks: lineBreaks, tasks: tasks, olDepth: outer.ol, ulDepth: outer.ul, used: null, defined: null };
+function context(lineBreaks, refs, tasks, spaceLinks, outer) {
+    return { refs: refs, lineBreaks: lineBreaks, tasks: tasks, spaceLinks: !!spaceLinks, olDepth: outer.ol, ulDepth: outer.ul, used: null, defined: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,8 +1034,8 @@ function takeTally() {
 }
 
 // The segments of a whole text, read in one go.
-function read(text, lineBreaks, streaming, tasks, outer) {
-    var ctx = context(lineBreaks, new Map(), tasks, outer);
+function read(text, lineBreaks, streaming, tasks, spaceLinks, outer) {
+    var ctx = context(lineBreaks, new Map(), tasks, spaceLinks, outer);
     var lines = withCitations(text).replace(/\r\n?/g, "\n").split("\n").map(expandTabs);
     var blocks = parseBlocks(lines, ctx);
     tally.chars += text.length;
@@ -1051,15 +1055,15 @@ function read(text, lineBreaks, streaming, tasks, outer) {
 var cache = new Map();
 var CACHE_LIMIT = 200;
 
-function finished(text, lineBreaks, tasks, outer) {
-    var key = (lineBreaks ? "b" : "-") + (tasks ? "t" : "-") + outer.ul + "." + outer.ol + ":" + text;
+function finished(text, lineBreaks, tasks, spaceLinks, outer) {
+    var key = (lineBreaks ? "b" : "-") + (tasks ? "t" : "-") + (spaceLinks ? "s" : "-") + outer.ul + "." + outer.ol + ":" + text;
     var hit = cache.get(key);
     if (hit !== undefined) {
         cache.delete(key);
         cache.set(key, hit);
         return hit;
     }
-    var result = read(text, lineBreaks, false, tasks, outer);
+    var result = read(text, lineBreaks, false, tasks, spaceLinks, outer);
     cache.set(key, result);
     if (cache.size > CACHE_LIMIT)
         cache.delete(cache.keys().next().value);
@@ -1076,10 +1080,11 @@ function finished(text, lineBreaks, tasks, outer) {
 // One thing reaches back over settled blocks: a link definition turns every
 // earlier `[label]` into a link. Each block remembers the labels it looked up,
 // and a definition that appears, changes or goes renders those blocks again.
-function following(lineBreaks, tasks, outer) {
+function following(lineBreaks, tasks, spaceLinks, outer) {
     return {
         lineBreaks: lineBreaks,
         tasks: tasks,
+        spaceLinks: spaceLinks,
         outer: outer,
         length: -1, // of the text as last read
         cut: 0, // where the first unsettled block starts in the text
@@ -1182,7 +1187,7 @@ function readTail(live, text) {
     before.forEach(function (url, label) {
         refs.delete(label);
     });
-    var ctx = context(live.lineBreaks, refs, live.tasks, live.outer);
+    var ctx = context(live.lineBreaks, refs, live.tasks, live.spaceLinks, live.outer);
     var parsed = [];
     var i = 0;
     while (i < lines.length) {
@@ -1356,20 +1361,21 @@ function segments(text, options, state) {
     var lineBreaks = !!opts.lineBreaks;
     var streaming = !!opts.streaming;
     var tasks = !!opts.tasks;
+    var spaceLinks = !!opts.spaceLinks;
     var outer = { ul: opts.ulDepth || 0, ol: opts.olDepth || 0 };
     if (!state)
-        return streaming ? read(text, lineBreaks, true, tasks, outer) : finished(text, lineBreaks, tasks, outer);
+        return streaming ? read(text, lineBreaks, true, tasks, spaceLinks, outer) : finished(text, lineBreaks, tasks, spaceLinks, outer);
     var before = state.text;
     var grown = before !== null && text.length >= before.length && text.startsWith(before);
     state.text = text;
-    if (state.live !== null && !(grown && state.live.lineBreaks === lineBreaks && state.live.tasks === tasks && state.live.outer.ul === outer.ul && state.live.outer.ol === outer.ol))
+    if (state.live !== null && !(grown && state.live.lineBreaks === lineBreaks && state.live.tasks === tasks && state.live.spaceLinks === spaceLinks && state.live.outer.ul === outer.ul && state.live.outer.ol === outer.ol))
         state.live = null;
     // A text is followed while it streams, and once it has grown.
     if (state.live === null && (streaming || (grown && before.length > 0 && text.length > before.length)))
-        state.live = following(lineBreaks, tasks, outer);
+        state.live = following(lineBreaks, tasks, spaceLinks, outer);
     try {
         if (state.live === null) {
-            var result = finished(text, lineBreaks, tasks, outer);
+            var result = finished(text, lineBreaks, tasks, spaceLinks, outer);
             state.stable = result === state.kept ? result.length : 0;
             state.kept = result;
             return result;

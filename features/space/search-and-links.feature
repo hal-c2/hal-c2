@@ -87,8 +87,8 @@ Feature: Searching a Space and following its links
       When the user inspects links on "Architecture"
       Then "Architecture" has backlinks from "Style Guide"
 
-  @desktop
-  Rule: The desktop draws wikilinks as the MC reads them
+  @desktop @mobile
+  Rule: The client draws wikilinks as the MC reads them
 
     Scenario: A wikilink inside code is not drawn as a link
       Given the page "Hub" reads "``[[Roadmap]]`` is how [[Roadmap|the plan]] is linked."

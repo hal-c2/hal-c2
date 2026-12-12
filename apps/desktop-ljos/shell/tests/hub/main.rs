@@ -41,6 +41,7 @@ mod file_actions;
 mod flows_parity_prop;
 mod git;
 mod identity;
+mod kept_models_prop;
 mod keybindings;
 mod keybindings_parity_prop;
 mod keybindings_regression_parity;

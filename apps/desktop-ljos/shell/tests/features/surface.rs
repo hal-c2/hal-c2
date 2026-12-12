@@ -71,3 +71,15 @@ pub fn scheduled_tasks_page(world: &mut World) -> crate::harness::Outcome {
         1200.0,
     )
 }
+
+/// The composer already on the surface's own screen; the desktop's steps
+/// show the composer as a brick instead.
+pub fn composer_now(_world: &World) -> Option<crate::brick::Brick> {
+    None
+}
+
+/// The composer the surface's own screen shows, inside its thread screen
+/// and at its size; the desktop's steps show the composer as a brick instead.
+pub fn composer(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}

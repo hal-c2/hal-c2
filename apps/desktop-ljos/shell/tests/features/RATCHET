@@ -130,6 +130,9 @@ composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [one image and no text, (1 image)]
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [one image, one file and no text, (2 attachments)]
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [two images and no text, (2 images)]
+composer/editors-and-keys.feature: An emphasis delimiter inside inline code is not matched [`**foo` `bar**`, bold]
+composer/editors-and-keys.feature: An emphasis delimiter inside inline code is not matched [`*foo` `bar*`, in italics]
+composer/editors-and-keys.feature: An emphasis delimiter inside inline code is not matched [`~~foo` `bar~~`, struck through]
 composer/editors-and-keys.feature: An empty stash says how to fill it
 composer/editors-and-keys.feature: Composing an accented letter adds no quotes
 composer/editors-and-keys.feature: Copied text is pasted where the draft is selected [mod+v]
@@ -138,6 +141,7 @@ composer/editors-and-keys.feature: Down in a draft the user typed recalls nothin
 composer/editors-and-keys.feature: Each thread recalls only its own prompts
 composer/editors-and-keys.feature: Earlier prompts are recalled in an empty composer
 composer/editors-and-keys.feature: Editing a recalled prompt makes it an ordinary draft
+composer/editors-and-keys.feature: Emphasis typed around inline code still formats
 composer/editors-and-keys.feature: Enter after a number with no space keeps it
 composer/editors-and-keys.feature: Enter does not send while it is doing something else [and holds it so the key repeats]
 composer/editors-and-keys.feature: Enter does not send while it is doing something else [to accept a word from their input method]
