@@ -389,6 +389,8 @@ struct FakeReview {
     /// The stack cannot be read from the host now, and how often it was asked.
     stack_fails: bool,
     stack_reads: usize,
+    /// The pull request a step gave a comment linking somewhere.
+    commented: i64,
 }
 
 const CART_PATCH: &str = "diff --git a/src/cart.ts b/src/cart.ts\n--- a/src/cart.ts\n+++ b/src/cart.ts\n@@ -1,2 +1,2 @@\n const total = 0;\n-const tax = 1;\n+const tax = 2;\n";
@@ -659,7 +661,7 @@ fn expanded(world: &World, path: &str) -> bool {
     .unwrap_or(false)
 }
 
-fn open_review(world: &mut World, number: i64) -> Outcome {
+pub fn open_review(world: &mut World, number: i64) -> Outcome {
     let key = key_of(world, number)?;
     world.dispatch("rightPanel.review", json!({"key": key}))?;
     world.sync()?;
@@ -682,6 +684,11 @@ fn review_thread(world: &World) -> Outcome<Value> {
         Some(thread) => Ok(thread),
         None => fail!("{}", describe_review(world)),
     }
+}
+
+/// The pull request a step gave a comment linking somewhere.
+pub fn commented(world: &mut World) -> i64 {
+    world.mc.part::<FakeReview>().commented
 }
 
 /// Shows the review panel's brick over the open review.
@@ -2536,6 +2543,20 @@ pub fn register(steps: &mut Steps) {
                 "id": "th1", "path": "src/cart.ts", "line": 2,
                 "isResolved": false, "isOutdated": false,
                 "comments": [{"author": actor("ada"), "body": "Round down here."}]})];
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("a comment on pull request (\\d+) links {Q} to {Q}"),
+        |world, c, _| {
+            let fake = world.mc.part::<FakeReview>();
+            fake.commented = c[0].parse().unwrap_or(0);
+            fake.comments = vec![
+                json!({"id": "c2", "kind": "comment", "author": actor("ada"),
+                                        "body": format!("See [{}]({}).", c[1], c[2]),
+                                        "createdAt": "2026-09-23T09:40:00Z",
+                                        "reviewState": null}),
+            ];
             Ok(())
         },
     );

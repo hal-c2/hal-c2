@@ -931,13 +931,28 @@ Feature: Reviewing a pull request
   # #1801: a link's words can name one address and lead to another, so where it goes is shown
   # before it opens. The desktop names it as the pointer rests on the link, and its menu (a
   # right-click, or holding it) only opens or copies it (tst_Markdown, tst_TextEditMenu); the
-  # feature runners' steps are #1808. On a phone a tap opens it at once: #1815.
-  @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  # feature runners' steps are #1808. A finger has no hover: on a phone, pointing at a link is
+  # tapping it, which shows its address, its host set apart, and opens it only on "Open"
+  # (#1815).
+  @desktop @mobile @backlog-desktop @priority-high
   Scenario: A link in a pull request's text shows where it goes before it opens
     Given a comment on pull request 42 links "the docs" to "https://example.com/docs"
     When the user points at "the docs" in the comment
     Then "https://example.com/docs" is shown
     And nothing opens
+
+  # #1815: the address a tap shows opens only on "Open"; "Cancel" lets it be.
+  @mobile @priority-high
+  Scenario Outline: On the phone a tapped link in a pull request's text opens only on Open
+    Given a comment on pull request 42 links "the docs" to "https://example.com/docs"
+    When the user points at "the docs" in the comment
+    And the user taps <choice> under the address
+    Then <result>
+
+    Examples:
+      | choice   | result                                          |
+      | "Open"   | "https://example.com/docs" opens in the browser |
+      | "Cancel" | nothing opens                                   |
 
   # As in an agent's reply, a plain click selects text, and a link opens on a Ctrl-click (Cmd on
   # macOS) or a tap. The same holds for a code review's summary and comments and a planner

@@ -1,13 +1,77 @@
 //! The phone's Pull requests screen (source-control/pull-request-threads.
 //! feature), mobile-qt's PullRequestSteps: the thread's linked reviews and
-//! the stacks they are layers of.
+//! the stacks they are layers of; and a pull request's review, where a
+//! tapped link in someone else's text shows its address before it opens.
+
+use std::rc::Rc;
+
+use ljos::item::{PointerEvent, PointerId, PointerSource};
+use ljos::prelude::{Engine, ObjectId, Value as Js};
 
 use crate::expect;
+use crate::harness::Outcome;
 use crate::harness::{Q, Steps};
 use crate::phone::PhoneWorld;
-use crate::steps::pull_request::{FakePullRequests, describe, look_at, sync_links, wait_for_row};
+use crate::steps::pull_request::{
+    FakePullRequests, commented, describe, look_at, open_review, sync_links, wait_for_row,
+};
 use crate::steps::stream::THREAD;
 use crate::world::World;
+
+/// Where `words` are drawn in a piece of prose on screen, in the window.
+fn prose_point(world: &World, words: &str) -> Option<(f64, f64)> {
+    let holds = |engine: &Engine, item: ObjectId| -> Option<usize> {
+        if !matches!(engine.read_by_name(item, "objectName"),
+                     Js::String(name) if name.as_str() == "markdownProse")
+        {
+            return None;
+        }
+        let length = engine.read_by_name(item, "length");
+        let drawn = engine
+            .invoke_by_name(item, "getText", &[Js::from(0.0), length])
+            .ok()?;
+        let drawn = engine.to_js_string(&drawn).to_string();
+        let at = drawn.find(words)?;
+        Some(drawn[..at].encode_utf16().count())
+    };
+    let item = world.find_where(|engine, item| holds(engine, item).is_some())?;
+    let engine = world.engine();
+    let at = holds(engine, item)?;
+    let Ok(Js::Rect(place)) =
+        engine.invoke_by_name(item, "positionToRectangle", &[Js::from(at as f64)])
+    else {
+        return None;
+    };
+    match engine.invoke_by_name(
+        item,
+        "mapToItem",
+        &[
+            Js::Null,
+            Js::from(place.x + 4.0),
+            Js::from(place.y + place.height / 2.0),
+        ],
+    ) {
+        Ok(Js::Point(point)) => Some((point.x, point.y)),
+        _ => None,
+    }
+}
+
+/// The host of `address`, as the confirmation names it: no `user@`.
+fn host_of(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority.rsplit('@').next().unwrap_or(authority)
+}
+
+/// The confirmation shows `address` and its host.
+fn confirmation_shows(world: &World, address: &str) -> bool {
+    let text = |name: &str| world.find(name).map(|item| world.text_of(item, "text"));
+    world
+        .find("webLinkConfirm")
+        .is_some_and(|dialog| world.flag(dialog, "visible"))
+        && text("webLinkAddress").as_deref() == Some(address)
+        && text("webLinkHost").as_deref() == Some(host_of(address))
+}
 
 fn panel_open(world: &World) -> bool {
     world
@@ -45,6 +109,79 @@ pub fn register(steps: &mut Steps) {
                     w.texts().join(" | ")
                 )
             })
+        },
+    );
+    // A finger has nothing to rest on a link: pointing at one is a tap.
+    steps.step(
+        &format!("the user points at {Q} in the comment"),
+        |world, c, _| {
+            let number = commented(world);
+            open_review(world, number)?;
+            world.open()?;
+            // The comment is in the review's conversation.
+            world.touch("reviewSection-conversation")?;
+            let words = c[0].clone();
+            world.wait_until(
+                |w| prose_point(w, &words).is_some(),
+                |w| {
+                    format!(
+                        "the comment to show \"{words}\"; the screen says: {}",
+                        w.texts().join(" | ")
+                    )
+                },
+            )?;
+            let (x, y) = prose_point(world, &c[0]).unwrap_or_default();
+            let finger = |event: PointerEvent| {
+                event
+                    .with_source(PointerSource::FINGER)
+                    .with_id(PointerId(1))
+            };
+            world.pointer(|now| finger(PointerEvent::press(x, y, now)))?;
+            world.pointer(|now| finger(PointerEvent::release(x, y, now)))?;
+            world.on_settings_page.insert(
+                "isShown".into(),
+                Rc::new(|world: &mut World, c: &Vec<String>| -> Outcome {
+                    let address = c[0].clone();
+                    world.wait_until(
+                        |w| confirmation_shows(w, &address),
+                        |w| {
+                            format!(
+                                "the link's address and host to be shown before it opens; the screen says: {}",
+                                w.texts().join(" | ")
+                            )
+                        },
+                    )
+                }),
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user taps {Q} under the address"),
+        |world, c, _| {
+            let name = match c[0].as_str() {
+                "Open" => "webLinkOpen",
+                "Copy" => "webLinkCopy",
+                "Cancel" => "webLinkCancel",
+                other => {
+                    return Err(crate::harness::Failure(format!(
+                        "no {other} under the address"
+                    )));
+                }
+            };
+            world.touch(name)?;
+            world.wait_until(
+                |w| {
+                    !w.find("webLinkConfirm")
+                        .is_some_and(|dialog| w.flag(dialog, "visible"))
+                },
+                |w| {
+                    format!(
+                        "the address to go; the screen says: {}",
+                        w.texts().join(" | ")
+                    )
+                },
+            )
         },
     );
     steps.step(

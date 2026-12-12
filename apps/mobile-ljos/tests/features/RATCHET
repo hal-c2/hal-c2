@@ -541,6 +541,9 @@ settings/updates.feature: The phone lists only the enabled providers of an envir
 settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
+source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens
+source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Cancel", nothing opens]
+source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Open", "https://example.com/docs" opens in the browser]
 source-control/pull-request-threads.feature: A pull request from another repository on a host a project reads
 source-control/pull-request-threads.feature: A pull request on a host no project can read
 source-control/pull-request-threads.feature: A pull request the MC does not link says why

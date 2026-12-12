@@ -212,6 +212,88 @@ Item {
         }
     }
 
+    // Asks before a tapped link in text someone else wrote opens
+    // (`webLinksOnly`): a finger has no hover to show where it goes, and the
+    // link's words can name another address. The host, without any
+    // `user@` before it, stands out above the whole address (#1815).
+    Component {
+        id: webLinkConfirm
+
+        Dialog {
+            id: confirm
+
+            property string link: ""
+            // As ShellBridge::webLink, which still decides: an http or https address with a host.
+            readonly property string authority: (/^https?:\/\/([^\/?#\s]+)/i.exec(link) ?? ["", ""])[1]
+            readonly property string host: authority.replace(/^.*@/, "")
+
+            objectName: "webLinkConfirm"
+            parent: Overlay.overlay
+            modal: true
+            anchors.centerIn: parent
+            scale: Shell.state.layout?.zoom ?? 1
+            transformOrigin: Item.TopLeft
+            width: Math.min(440, (parent?.width ?? 472) / scale - 32)
+            padding: Theme.space.lg
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            onClosed: confirm.destroy()
+
+            Overlay.modal: ShellScrim {}
+            background: ShellPopoverSurface {}
+            contentItem: Column {
+                spacing: Theme.space.sm
+                Label {
+                    objectName: "webLinkHost"
+                    width: parent.width
+                    text: confirm.host.length > 0 ? confirm.host : qsTr("Not a web address")
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                    color: Theme.palette.color("text", "#e4e4e7")
+                    wrapMode: Text.WrapAnywhere
+                }
+                Label {
+                    objectName: "webLinkAddress"
+                    width: parent.width
+                    text: confirm.link
+                    textFormat: Text.PlainText
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.family: root.monoFamily
+                    font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.WrapAnywhere
+                }
+                Row {
+                    anchors.right: parent.right
+                    topPadding: Theme.space.sm
+                    spacing: Theme.space.sm
+                    ShellButton {
+                        objectName: "webLinkCopy"
+                        text: qsTr("Copy")
+                        onClicked: {
+                            Shell.setClipboardText(confirm.link);
+                            confirm.close();
+                        }
+                    }
+                    ShellButton {
+                        objectName: "webLinkCancel"
+                        text: qsTr("Cancel")
+                        onClicked: confirm.close()
+                    }
+                    ShellButton {
+                        objectName: "webLinkOpen"
+                        text: qsTr("Open")
+                        primary: true
+                        enabled: confirm.host.length > 0
+                        onClicked: {
+                            const link = confirm.link;
+                            confirm.close();
+                            root.linkActivated(link, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // The link at (x, y) in the brick, or "".
     function linkAt(x: real, y: real): string {
         for (let i = 0; i < segments.count; ++i) {
@@ -453,12 +535,22 @@ Item {
                 });
             }
         }
-        // A finger follows a link with a tap, and holds it for its menu.
+        // A finger follows a link with a tap, and holds it for its menu. In
+        // text someone else wrote the tap asks first, showing the address; a
+        // mouse's Ctrl-click does not, as the pointer has shown it already.
         TapHandler {
             id: touchLink
             acceptedDevices: PointerDevice.TouchScreen
             // ljos-allow(focus-pointer-only): a read-only TextEdit has no keyboard path to its links yet, hal-c2#574
-            onTapped: eventPoint => richText.follow(eventPoint)
+            onTapped: eventPoint => {
+                const link = richText.linkAt(eventPoint.position.x, eventPoint.position.y);
+                if (link.length > 0 && root.webLinksOnly)
+                    webLinkConfirm.createObject(root, {
+                        link: link
+                    }).open();
+                else
+                    richText.follow(eventPoint);
+            }
             onLongPressed: richText.linkMenu(touchLink.point.position, touchLink.point.scenePosition)
         }
         // The secondary button on a link offers what can be done with it,
