@@ -71,10 +71,13 @@ defmodule HalC2.Space.Merge do
       else: Enum.reject([del: a, ins: b], &match?({_, []}, &1))
   end
 
-  # The blocks a document merge works in: text between blank lines, and the blank lines.
+  # The blocks a document merge works in: text between blank lines, and the blank lines,
+  # with either line end (a CRLF file's text keeps its CRLFs).
   defp blocks(text),
     do:
-      ~r/\n(?:[ \t]*\n)+/ |> Regex.split(text, include_captures: true) |> Enum.reject(&(&1 == ""))
+      ~r/\r?\n(?:[ \t]*\r?\n)+/
+      |> Regex.split(text, include_captures: true)
+      |> Enum.reject(&(&1 == ""))
 
   @doc "The tokens a merge works in: runs of whitespace and runs of the rest, in order."
   def tokens(text), do: Regex.scan(~r/\s+|\S+/u, text) |> Enum.map(&hd/1)

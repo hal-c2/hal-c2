@@ -137,6 +137,24 @@ defmodule HalC2.Space.FilesTest do
     assert hd(texts(space, a)) == "gamma"
   end
 
+  test "a large CRLF file's change merges with an edit to another of its blocks",
+       %{root: root} do
+    filler = String.duplicate("word ", 60_000)
+    a = open!(root, "a.md", "# A\r\n\r\nalpha\r\n\r\n#{filler}\r\n")
+    space = space()
+    File.write!(Path.join(root, "a.md"), "# A\r\n\r\nalpha\r\n\r\n#{filler}more\r\n")
+
+    {:ok, state} = Space.state(space)
+    [block | _] = Blocks.of_page(state, a)
+    {:ok, _} = Space.update_block(space, block["id"], "gamma")
+    :ok = Files.drain()
+
+    assert File.read!(Path.join(root, "a.md")) ==
+             "# A\r\n\r\ngamma\r\n\r\n#{filler}more\r\n"
+
+    assert hd(texts(space, a)) == "gamma"
+  end
+
   # A merge word by word over the whole file took minutes here, in the Space's stream.
   test "a file rewritten throughout wins over an edit made after it changed", %{root: root} do
     para = fn tag, i -> Enum.map_join(1..12, " ", &"#{tag}#{i}w#{&1}") end
