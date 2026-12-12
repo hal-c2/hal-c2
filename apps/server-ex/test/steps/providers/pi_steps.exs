@@ -154,6 +154,20 @@ defmodule HalC2.Steps.Providers.Pi do
     context
   end
 
+  step "Pi is launched for an untrusted project", context do
+    Map.put(context, :launch, HalC2.Pi.launch("pi", trusted: false))
+  end
+
+  step "the launch is refused with a message to update to Pi 0.80.5 or newer", context do
+    assert {:error, "Pi 0.79.0 is unsupported. Update to Pi 0.80.5 or newer."} = context.launch
+    context
+  end
+
+  step "Pi is not started", context do
+    assert FakeAcp.starts(context) |> Enum.filter(&("rpc" in &1["argv"])) == []
+    context
+  end
+
   step "Pi reports no models", context do
     install(context, %{"models" => []})
   end
