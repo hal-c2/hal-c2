@@ -31,8 +31,18 @@ defmodule HalC2.Test.Wait do
 
   defp read_scale do
     case System.get_env("HAL_C2_TEST_WAIT_SCALE") do
-      nil -> load_scale()
-      value -> value |> Float.parse() |> elem(0) |> max(1.0)
+      nil ->
+        load_scale()
+
+      value ->
+        case Float.parse(value) do
+          {scale, ""} ->
+            max(scale, 1.0)
+
+          _ ->
+            raise ArgumentError,
+                  "HAL_C2_TEST_WAIT_SCALE must be a number, such as 2 or 1.5, not #{inspect(value)}"
+        end
     end
   end
 
