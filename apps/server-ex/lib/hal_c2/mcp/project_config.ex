@@ -20,15 +20,19 @@ defmodule HalC2.Mcp.ProjectConfig do
   environment, its secret store or a connector's secrets. A variable it does not
   set and that has no default leaves its server out.
 
-  A file that is not valid JSON or not the documented shape, and a server a
-  variable leaves out, is a per-project error (`status/2`, shown in Settings), never
-  a crash: the well-formed servers still load.
+  A file that is not valid JSON or not the documented shape, a server a variable
+  leaves out, and an HTTP server whose URL is not `http://` or `https://` (which a
+  session would drop, `HalC2.Mcp.Connectors.http_url?/1`), is a per-project error
+  (`status/2`, shown in Settings), never a crash: the well-formed servers still
+  load.
   """
 
   require Logger
 
   @file_name ".mcp.json"
   @name ~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/
+  @bad_url "the \"url\" must start with http:// or https://"
+  @status_concurrency 4
   @variable ~r/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/
 
   @doc "The file a project's MCP servers are read from, relative to its checkout."
@@ -112,7 +116,8 @@ defmodule HalC2.Mcp.ProjectConfig do
       config["type"] in ["http", "streamable-http"] ->
         case config["url"] do
           url when is_binary(url) and url != "" ->
-            with {:ok, headers} <- strings(config["headers"], "headers"),
+            with :ok <- url(url),
+                 {:ok, headers} <- strings(config["headers"], "headers"),
                  do:
                    {:ok,
                     %{name: name, transport: :http, url: url, headers: headers, command: nil}}
@@ -137,6 +142,14 @@ defmodule HalC2.Mcp.ProjectConfig do
   end
 
   defp server(_name, _config), do: {:error, "a server must be an object"}
+
+  # A URL a session would drop (`HalC2.Mcp.Connectors.http_url?/1`) is the server's
+  # error. One that uses a variable is checked once it is expanded (`expand/2`).
+  defp url(url) do
+    if String.contains?(url, "${") or HalC2.Mcp.Connectors.http_url?(url),
+      do: :ok,
+      else: {:error, @bad_url}
+  end
 
   defp args(nil), do: {:ok, []}
 
@@ -175,6 +188,10 @@ defmodule HalC2.Mcp.ProjectConfig do
           )
 
           []
+
+        {:error, message} ->
+          Logger.warning("#{@file_name} server #{server.name} left out: #{message}")
+          []
       end
     end)
   end
@@ -199,8 +216,10 @@ defmodule HalC2.Mcp.ProjectConfig do
 
   @doc """
   `server` with every `${VAR}` and `${VAR:-default}` expanded from `vars` (a map):
-  `{:ok, server}`, or `{:missing, names}` when a variable without a default is not
-  in `vars`. Nothing else is consulted.
+  `{:ok, server}`, `{:missing, names}` when a variable without a default is not
+  in `vars`, or `{:error, message}` when an HTTP server's expanded URL is not one a
+  session can be given (`HalC2.Mcp.Connectors.http_url?/1`). Nothing else is
+  consulted.
   """
   def expand(server, vars) do
     {server, missing} =
@@ -220,7 +239,16 @@ defmodule HalC2.Mcp.ProjectConfig do
           {%{server | command: command, args: args, env: env}, missing}
       end
 
-    if missing == [], do: {:ok, server}, else: {:missing, missing |> Enum.uniq() |> Enum.sort()}
+    cond do
+      missing != [] ->
+        {:missing, missing |> Enum.uniq() |> Enum.sort()}
+
+      server.transport == :http and not HalC2.Mcp.Connectors.http_url?(server.url) ->
+        {:error, @bad_url}
+
+      true ->
+        {:ok, server}
+    end
   end
 
   defp substitute_pairs(pairs, vars, missing) do
@@ -302,22 +330,56 @@ defmodule HalC2.Mcp.ProjectConfig do
   def status(projects \\ local_projects(), settings \\ settings()) do
     user = user_names(settings)
 
-    for %{"id" => id, "workspaceRoot" => root} = project <- projects,
-        is_binary(id) and is_binary(root),
-        project_status = project_status(project, root, user),
-        project_status != nil do
-      project_status
-    end
+    projects =
+      for %{"id" => id, "workspaceRoot" => root} = project <- projects,
+          is_binary(id) and is_binary(root),
+          do: project
+
+    # Each project's environment may run mise and direnv (up to their timeout), so
+    # projects load side by side, and one that runs past it is an error, not a hang.
+    projects
+    |> Task.async_stream(&project_status(&1, &1["workspaceRoot"], user),
+      max_concurrency: @status_concurrency,
+      timeout: status_timeout(),
+      on_timeout: :kill_task
+    )
+    |> Enum.zip(projects)
+    |> Enum.flat_map(fn
+      {{:ok, nil}, _project} -> []
+      {{:ok, status}, _project} -> [status]
+      {{:exit, _reason}, project} -> [timed_out(project)]
+    end)
   end
 
-  defp project_status(project, root, user) do
-    base = %{
-      "projectId" => project["id"],
-      "projectTitle" => project["title"] || project["id"],
+  # Past the project environment's own timeout, so only a load that hangs is cut off.
+  defp status_timeout do
+    Application.get_env(:hal_c2, :mcp_project_status_timeout_ms) ||
+      Application.get_env(:hal_c2, :project_environment_timeout_ms, 10_000) + 5_000
+  end
+
+  defp timed_out(project) do
+    project
+    |> base()
+    |> Map.merge(%{
+      "state" => "error",
+      "errors" => ["the project environment took too long to load, so its servers are not shown"]
+    })
+  end
+
+  defp base(project) do
+    id = project["id"]
+
+    %{
+      "projectId" => id,
+      "projectTitle" => project["title"] || id,
       "source" => @file_name,
       "errors" => [],
       "servers" => []
     }
+  end
+
+  defp project_status(project, root, user) do
+    base = base(project)
 
     cond do
       not HalC2.Projects.trusted?(project["id"]) ->
@@ -364,6 +426,9 @@ defmodule HalC2.Mcp.ProjectConfig do
              [
                "#{server.name}: left out, the project environment sets no #{Enum.join(names, ", ")}"
              ]}
+
+        {:error, message} ->
+          {kept, errors ++ ["#{server.name}: #{message}"]}
       end
     end)
   end

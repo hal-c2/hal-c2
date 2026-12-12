@@ -168,6 +168,17 @@ Feature: MCP connectors configured once for every agent
     Then the agent is still given the "hal-c2" server
     And the MC lists the .mcp.json of project "demo" with the error "is not valid JSON"
 
+  # Agents take HTTP servers only at http:// or https:// URLs, so any other is an
+  # error for that server alone, never listed as loaded.
+  @mc
+  Scenario: A .mcp.json HTTP server at a URL agents cannot take is reported, not loaded
+    Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"
+    And project "demo" has a .mcp.json with an HTTP server "docs" at "mcp.example.test"
+    When a run of "caller" starts on "codex"
+    Then the agent is given no connector "docs"
+    And the agent is given the connector "lint" as the command "lint-mcp"
+    And the MC lists the .mcp.json of project "demo" with the error "must start with http:// or https://"
+
   @mc
   Scenario: An ACP agent is given a trusted project's .mcp.json server
     Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"

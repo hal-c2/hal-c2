@@ -132,6 +132,14 @@ defmodule HalC2.Mcp.Connectors do
     end
   end
 
+  @doc """
+  Whether `url` is one an HTTP connector can be given: `http://` or `https://`.
+  Any other is dropped from a session, so a project's `.mcp.json` reports it
+  (`HalC2.Mcp.ProjectConfig`).
+  """
+  def http_url?(url) when is_binary(url), do: String.starts_with?(url, ["http://", "https://"])
+  def http_url?(_url), do: false
+
   defp normalize(%{"id" => id, "name" => name} = connector)
        when is_binary(id) and is_binary(name) do
     name = String.trim(name)
@@ -158,9 +166,7 @@ defmodule HalC2.Mcp.Connectors do
   defp source(connector, _source), do: connector
 
   defp transport(%{"transport" => "http", "url" => url}) when is_binary(url) do
-    if String.starts_with?(url, ["http://", "https://"]),
-      do: {:ok, {:http, url}},
-      else: :error
+    if http_url?(url), do: {:ok, {:http, url}}, else: :error
   end
 
   defp transport(connector) do
