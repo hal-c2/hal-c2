@@ -259,7 +259,7 @@ defmodule HalC2.Space.Files do
     base = markdown(state, before, text)
 
     with true <- hash(base) == page["file"]["hash"],
-         {:ok, merged} <- Merge.merge(base, markdown(next, page, text), text),
+         {:ok, merged} <- Merge.merge_document(base, markdown(next, page, text), text),
          :ok <- if(merged == text, do: :ok, else: put(page, merged)) do
       settled = put_in(page, ["file", "conflictAt"], nil)
       {changes, _} = take(next, page, settled, merged, nil)
@@ -394,7 +394,8 @@ defmodule HalC2.Space.Files do
       end)
 
     blocks = Blocks.of_page(state, page["id"])
-    diff = List.myers_difference(Enum.map(blocks, &key/1), Enum.map(specs, &key/1))
+    # Bounded: a page rewritten throughout takes the file's blocks in place, in order.
+    diff = Merge.diff(Enum.map(blocks, &key/1), Enum.map(specs, &key/1))
     block_changes = edits(state, page["id"], diff, blocks, specs)
 
     fields = %{

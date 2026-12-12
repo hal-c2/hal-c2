@@ -2,7 +2,9 @@ defmodule HalC2.Space.Merge do
   @moduledoc """
   A three-way merge of one block's text: the words both editors started from
   (`base`), the words now on the page (`current`), and the words a concurrent
-  edit proposes (`proposed`). Pure, like `HalC2.Patch`.
+  edit proposes (`proposed`). Pure, like `HalC2.Patch`. A page's whole file merges
+  with `merge_document/3`, block by block, so its cost stays bounded in the Space's
+  stream.
 
   Texts are split into word and whitespace tokens, so edits to different
   words of the same sentence merge and edits to the same words do not. A
@@ -32,6 +34,48 @@ defmodule HalC2.Space.Merge do
 
   def merge(_, _, _), do: :conflict
 
+  # A document merge works in Markdown blocks, so its diff costs blocks, not words. It
+  # runs in the Space's stream, which edits wait on, so past these bounds the document
+  # is a conflict (the file wins) instead of a stall.
+  @max_blocks 20_000
+  @max_changes 600
+  @word_bytes 2 * 1024
+
+  @doc """
+  Merges `proposed` onto `current`, whole Markdown documents both made from `base`:
+  `{:ok, text}` or `:conflict`. Blocks (runs of text between blank lines) only one side
+  changed take that side's change; blocks both sides changed merge word by word, as
+  `merge/3`. The work is bounded: a document past `@max_blocks` blocks, either side
+  inserting and deleting more than `@max_changes` blocks, or both sides changing more
+  than `@word_bytes` of the same blocks, is a conflict.
+  """
+  def merge_document(base, current, proposed)
+      when is_binary(base) and is_binary(current) and is_binary(proposed) do
+    cond do
+      proposed == base -> {:ok, current}
+      current == base -> {:ok, proposed}
+      current == proposed -> {:ok, current}
+      true -> merge_blocks(blocks(base), blocks(current), blocks(proposed))
+    end
+  end
+
+  def merge_document(_, _, _), do: :conflict
+
+  @doc """
+  `List.myers_difference/2`, bounded like a document merge: lists more than `@max_changes`
+  insertions and deletions apart are `a` deleted and `b` inserted, whole.
+  """
+  def diff(a, b) do
+    if near?(a, b),
+      do: List.myers_difference(a, b),
+      else: Enum.reject([del: a, ins: b], &match?({_, []}, &1))
+  end
+
+  # The blocks a document merge works in: text between blank lines, and the blank lines.
+  defp blocks(text),
+    do:
+      ~r/\n(?:[ \t]*\n)+/ |> Regex.split(text, include_captures: true) |> Enum.reject(&(&1 == ""))
+
   @doc "The tokens a merge works in: runs of whitespace and runs of the rest, in order."
   def tokens(text), do: Regex.scan(~r/\s+|\S+/u, text) |> Enum.map(&hd/1)
 
@@ -45,6 +89,121 @@ defmodule HalC2.Space.Merge do
       {:ok, base |> apply_hunks(mine ++ theirs) |> Enum.join()}
     end
   end
+
+  defp merge_blocks(base, current, proposed) do
+    if Enum.any?([base, current, proposed], &(length(&1) > @max_blocks)) or
+         not near?(base, current) or not near?(base, proposed) do
+      :conflict
+    else
+      mine = hunks(base, current)
+      theirs = hunks(base, proposed)
+      {clusters, plain} = clusters(mine, theirs)
+
+      clusters
+      |> Enum.reduce_while({:ok, plain, 0}, fn cluster, {:ok, acc, spent} ->
+        case word_merge(base, cluster, spent) do
+          {:ok, hunk, spent} -> {:cont, {:ok, [hunk | acc], spent}}
+          :conflict -> {:halt, :conflict}
+        end
+      end)
+      |> case do
+        {:ok, hunks, _} -> {:ok, base |> apply_hunks(hunks) |> Enum.join()}
+        :conflict -> :conflict
+      end
+    end
+  end
+
+  # Where both sides changed the same blocks: those blocks of base, with each side's
+  # changes there, merge word by word into one replacement, within the byte budget.
+  defp word_merge(base, {s, e, mine, theirs}, spent) do
+    region = Enum.slice(base, s, e - s)
+    shift = fn hunks -> Enum.map(hunks, fn {at, len, r} -> {at - s, len, r} end) end
+    one = region |> apply_hunks(shift.(mine)) |> Enum.join()
+    two = region |> apply_hunks(shift.(theirs)) |> Enum.join()
+    region = Enum.join(region)
+    spent = spent + byte_size(region) + byte_size(one) + byte_size(two)
+
+    with true <- spent <= @word_bytes * 3,
+         {:ok, text} <- merge(region, one, two) do
+      {:ok, {s, e - s, [text]}, spent}
+    else
+      _ -> :conflict
+    end
+  end
+
+  # Clashing changes, grouped into the base spans they cover, each with the changes of
+  # either side inside it: `{[{start, end, mine, theirs}], other changes}`. A change at
+  # a span's edge that clashes with nothing stays outside it.
+  defp clusters(mine, theirs) do
+    spans =
+      for a <- mine, b <- theirs, clash?(a, b) do
+        {min(elem(a, 0), elem(b, 0)), max(stop(a), stop(b))}
+      end
+
+    spans = grow(spans, mine ++ theirs)
+    inside = fn hunk -> Enum.find(spans, &inside?(hunk, &1)) end
+    plain = Enum.reject(mine ++ theirs, inside)
+
+    clusters =
+      for {s, e} = span <- spans do
+        {s, e, Enum.filter(mine, &inside?(&1, span)), Enum.filter(theirs, &inside?(&1, span))}
+      end
+
+    {clusters, plain}
+  end
+
+  # Spans joined where they overlap and widened over every change inside them, until
+  # nothing changes.
+  defp grow(spans, hunks) do
+    widened =
+      Enum.map(spans, fn span ->
+        hunks
+        |> Enum.filter(&inside?(&1, span))
+        |> Enum.reduce(span, fn {at, _, _} = h, {s, e} -> {min(s, at), max(e, stop(h))} end)
+      end)
+
+    joined =
+      widened
+      |> Enum.sort()
+      |> Enum.reduce([], fn
+        {s, e}, [{s0, e0} | rest] when s < e0 -> [{s0, max(e, e0)} | rest]
+        span, acc -> [span | acc]
+      end)
+      |> Enum.reverse()
+
+    if joined == spans, do: spans, else: grow(joined, hunks)
+  end
+
+  defp stop({at, len, _}), do: at + len
+
+  # Whether `a` becomes `b` in at most `@max_changes` inserted and deleted blocks. This is
+  # Myers' forward pass cut off at that many, so it costs at most that many squared steps
+  # (plus the snakes), where `List.myers_difference/2` costs its whole distance squared.
+  defp near?(a, b) do
+    a = List.to_tuple(a)
+    b = List.to_tuple(b)
+    {n, m} = {tuple_size(a), tuple_size(b)}
+
+    Enum.reduce_while(0..@max_changes, %{1 => 0}, fn d, v ->
+      Enum.reduce_while(-d..d//2, v, fn k, v ->
+        x = if k == -d or (k != d and v[k - 1] < v[k + 1]), do: v[k + 1], else: v[k - 1] + 1
+        x = snake(a, b, x, x - k, n, m)
+        if x >= n and x - k >= m, do: {:halt, :near}, else: {:cont, Map.put(v, k, x)}
+      end)
+      |> case do
+        :near -> {:halt, true}
+        v -> {:cont, v}
+      end
+    end) == true
+  end
+
+  defp snake(a, b, x, y, n, m) when x < n and y < m and elem(a, x) == elem(b, y),
+    do: snake(a, b, x + 1, y + 1, n, m)
+
+  defp snake(_a, _b, x, _y, _n, _m), do: x
+
+  defp inside?({at, 0, _}, {s, e}), do: at > s and at < e
+  defp inside?({at, len, _}, {s, e}), do: at < e and at + len > s
 
   # One side's changes against base, as {start, length, replacement} over base
   # token indexes. An insertion has length 0.
@@ -89,24 +248,22 @@ defmodule HalC2.Space.Merge do
   # base token itself. Equal hunks are applied once.
   defp apply_hunks(base, hunks) do
     by_start = hunks |> Enum.uniq() |> Enum.group_by(fn {s, _, _} -> s end)
-    walk(base, 0, length(base), by_start, [])
+    base |> walk(0, by_start, []) |> Enum.reverse() |> Enum.concat()
   end
 
-  defp walk(_base, at, total, by_start, out) when at > total,
-    do: out ++ inserts(by_start, at)
-
-  defp walk(base, at, total, by_start, out) do
-    out = out ++ inserts(by_start, at)
+  # `out` holds runs of tokens, newest first, so each step is constant work.
+  defp walk(base, at, by_start, out) do
+    out = [inserts(by_start, at) | out]
 
     case Enum.find(Map.get(by_start, at, []), fn {_, len, _} -> len > 0 end) do
       {_, len, replacement} ->
-        walk(base, at + len, total, by_start, out ++ replacement)
-
-      nil when at < total ->
-        walk(base, at + 1, total, by_start, out ++ [Enum.at(base, at)])
+        walk(Enum.drop(base, len), at + len, by_start, [replacement | out])
 
       nil ->
-        out
+        case base do
+          [token | rest] -> walk(rest, at + 1, by_start, [[token] | out])
+          [] -> out
+        end
     end
   end
 

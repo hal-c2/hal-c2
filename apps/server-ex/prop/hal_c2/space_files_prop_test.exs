@@ -348,7 +348,7 @@ defmodule HalC2.SpaceFilesPropTest do
       # read. The merge is written unless it is the file already, refused when the file
       # is read-only. Where both changed the same words, the file wins over the edit.
       text != nil and text != link.base ->
-        case Merge.merge(link.base, doc(word), text) do
+        case Merge.merge_document(link.base, doc(word), text) do
           {:ok, ^text} ->
             put_in(s, [:links, path], %{read(link, text) | conflict: false, typed: true})
 
@@ -470,7 +470,10 @@ defmodule HalC2.SpaceFilesPropTest do
     word != link.word and text != nil and not link.missing and
       MapSet.member?(s.locked, resolve(s, path)) and
       (text == link.base or
-         match?({:ok, merged} when merged != text, Merge.merge(link.base, doc(word), text)))
+         match?(
+           {:ok, merged} when merged != text,
+           Merge.merge_document(link.base, doc(word), text)
+         ))
   end
 
   defp refused?(s, {:call, _, :stale_edit, [path, id, _rev, looked, word]}),
