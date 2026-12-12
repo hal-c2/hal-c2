@@ -184,6 +184,11 @@ Rectangle {
         Connections {
             target: Spaces.search
 
+            function onFocusRequested() {
+                searchField.forceActiveFocus();
+                searchField.selectAll();
+            }
+
             function onChanged() {
                 if (!Spaces.search.active && !searchDebounce.running)
                     searchField.text = "";
