@@ -29,11 +29,134 @@ defmodule HalC2.GitTest do
 
     max = 64 * 1024
 
-    assert {:ok, %{status: 1, err: err, truncated: true}} =
+    assert {:ok, %{status: 1, err: err, truncated: false}} =
              HalC2.Git.run(dir, ["push"], max_bytes: max)
 
     assert byte_size(err) <= max
     assert String.ends_with?(err, "without `workflow` scope\n")
+  end
+
+  # #2101: stderr keeps its own rolling tail and must not count against stdout's
+  # `max_bytes` or mark a small stdout as truncated.
+  test "chatty stderr past max_bytes does not drop stdout or mark it truncated", %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    head -c 204800 /dev/zero | tr '\\0' 'e' >&2
+    printf 'kept-stdout\n'
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    max = 64 * 1024
+
+    assert {:ok, %{status: 0, out: "kept-stdout\n", err: err, truncated: false}} =
+             HalC2.Git.run(dir, ["status"], max_bytes: max)
+
+    assert byte_size(err) <= max
+  end
+
+  test "chatty stderr past max_bytes does not stop an on_stdout caller early", %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    head -c 204800 /dev/zero | tr '\\0' 'e' >&2
+    printf 'first\n'
+    printf 'second\n'
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    max = 64 * 1024
+    {:ok, taken} = Agent.start_link(fn -> [] end)
+
+    assert {:ok, %{status: 0, out: "", truncated: false}} =
+             HalC2.Git.run(dir, ["diff"],
+               max_bytes: max,
+               on_stdout: fn chunk -> Agent.update(taken, &[chunk | &1]) end
+             )
+
+    assert taken |> Agent.get(& &1) |> Enum.reverse() |> IO.iodata_to_binary() ==
+             "first\nsecond\n"
+  end
+
+  test "write_baseline lets multiple watched runs share one byte budget", %{tmp_dir: dir} do
+    watched = Path.join(dir, "watched")
+    File.mkdir_p!(watched)
+    git = Path.join(dir, "git")
+    marker = Path.join(dir, "ran")
+
+    File.write!(git, """
+    #!/bin/sh
+    touch '#{marker}'
+    head -c 600000 /dev/zero > "#{watched}/$PART"
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    opts = [
+      watch: watched,
+      write_baseline: 0,
+      max_write_bytes: 1_000_000,
+      stop_children: {__MODULE__, dir}
+    ]
+
+    assert {:ok, %{status: 0}} = HalC2.Git.run(dir, ["part1"], [{:env, [{"PART", "1"}]} | opts])
+
+    assert {:error, "git part2 to " <> rest} =
+             HalC2.Git.run(dir, ["part2"], [{:env, [{"PART", "2"}]} | opts])
+
+    assert String.ends_with?(rest, "wrote more than 1000000 bytes")
+
+    # Already over the shared budget: a further step fails without spawning git.
+    File.rm!(marker)
+
+    assert {:error, "git part3 to " <> rest} =
+             HalC2.Git.run(dir, ["part3"], [{:env, [{"PART", "3"}]} | opts])
+
+    assert String.ends_with?(rest, "wrote more than 1000000 bytes")
+    refute File.exists?(marker)
+
+    # An explicit `write_baseline: nil` falls back to measuring growth from the current size.
+    assert {:error, "git part4 to " <> rest} =
+             HalC2.Git.run(dir, ["part4"],
+               env: [{"PART", "4"}],
+               watch: watched,
+               write_baseline: nil,
+               max_write_bytes: 500_000,
+               stop_children: {__MODULE__, dir}
+             )
+
+    assert String.ends_with?(rest, "wrote more than 500000 bytes")
   end
 
   # A plugin's run, linked to the plugin, is stopped with it mid-fetch: it must not go

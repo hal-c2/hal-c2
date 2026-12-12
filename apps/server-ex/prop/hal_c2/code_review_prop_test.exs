@@ -2858,12 +2858,27 @@ defmodule HalC2.CodeReviewPropTest do
     for ref <- refs, do: Process.demonitor(ref, [:flush])
   end
 
-  # Runs held at the fetch, posts held at GitHub and posts waiting behind those.
+  # Runs held at the fetch, runs waiting behind one on the clone's fetch lock,
+  # posts held at GitHub and posts waiting behind those.
   defp parked(kids) do
-    if(File.exists?(fx_path("fetch.hold")), do: length(markers()), else: 0) +
+    held = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+
+    if(held != [], do: length(held) + Enum.count(kids, &behind_a_fetch?/1), else: 0) +
       if File.exists?(fx_path("gate.closed")),
         do: length(gated()) + Enum.count(kids, &behind_a_post?/1),
         else: 0
+  end
+
+  # Whether a run failed to get its repository's fetch lock and is backing off while
+  # another run of the same repository is held in `fake-ssh`.
+  defp behind_a_fetch?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, [{:global, :random_sleep, 1, _} | frames]} ->
+        Enum.any?(frames, &match?({HalC2Plugins.CodeReview.Checkout, :prepare_attempt, 8, _}, &1))
+
+      _ ->
+        false
+    end
   end
 
   # Whether a process failed to get a post's lock and is backing off to try again. Steps

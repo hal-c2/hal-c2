@@ -140,32 +140,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     base_ref = "refs/hal-c2/code-review/#{number}/base"
 
     with :ok <- alone(clone, fn -> init(clone, url) end),
-         :ok <- sweep(clone, number),
          {:ok, {credentials, env}} <- credentials(clone, remote, url),
-         {:ok, _} <-
-           git(
-             clone,
-             credentials ++
-               [
-                 # A transfer under 1 KB/s for a minute is dropped long before the deadline.
-                 "-c",
-                 "http.lowSpeedLimit=1000",
-                 "-c",
-                 "http.lowSpeedTime=60",
-                 "fetch",
-                 "-q",
-                 "--no-tags",
-                 # Reviews fetch side by side; FETCH_HEAD is the one file they would share.
-                 "--no-write-fetch-head",
-                 url,
-                 "+refs/pull/#{number}/head:#{attempt}/head",
-                 "+refs/heads/#{base}:#{attempt}/base"
-               ],
-             env,
-             timeout: @fetch_ms,
-             watch: clone,
-             max_write_bytes: Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
-           ),
+         {:ok, _} <- fetch_attempt(clone, credentials, env, url, number, base, attempt),
          {:ok, head} <- git(clone, ["rev-parse", "#{attempt}/head"]),
          :ok <- bound(only, :head, head),
          {:ok, base_sha} <- git(clone, ["rev-parse", "#{attempt}/base"]),
@@ -176,6 +152,125 @@ defmodule HalC2Plugins.CodeReview.Checkout do
       {:ok,
        %{"path" => path, "headSha" => head, "baseSha" => base_sha, "mergeBase" => merge_base}}
     end
+  end
+
+  # Serialises fetches into one clone's object store, so concurrent reviews do not
+  # inflate each other's write-bound measurements. The fetch goes into a repository of
+  # its own (`incoming/2`) that borrows the clone's objects, so it downloads only what
+  # is new and nothing in the clone names what it wrote until it has finished: then its
+  # packs are moved into the clone and the attempt refs set. A failed fetch is removed
+  # by removing that repository, leaving the clone, and whatever an agent's own git
+  # wrote into it meanwhile, as it was.
+  defp fetch_attempt(clone, credentials, env, url, number, base, attempt) do
+    fetching(clone, fn ->
+      sweep(clone, number)
+      # Fetches are serialised, so any incoming repository left now is one whose fetch
+      # was stopped.
+      File.rm_rf(Path.join(clone, "hal-c2-incoming"))
+      max_write = Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
+
+      with {:ok, incoming} <- incoming(clone, attempt) do
+        result =
+          with {:ok, _} <-
+                 git(
+                   incoming,
+                   credentials ++
+                     [
+                       # A transfer under 1 KB/s for a minute is dropped long before the deadline.
+                       "-c",
+                       "http.lowSpeedLimit=1000",
+                       "-c",
+                       "http.lowSpeedTime=60",
+                       # No repack behind the fetch: it would write past the bound.
+                       "-c",
+                       "gc.auto=0",
+                       "-c",
+                       "maintenance.auto=false",
+                       # What it receives stays one pack, never loose objects, so moving
+                       # its packs moves all it wrote.
+                       "-c",
+                       "fetch.unpackLimit=1",
+                       "fetch",
+                       "-q",
+                       "--no-tags",
+                       "--no-write-fetch-head",
+                       url,
+                       "+refs/pull/#{number}/head:refs/head",
+                       "+refs/heads/#{base}:refs/base"
+                     ],
+                   env,
+                   timeout: @fetch_ms,
+                   watch: incoming,
+                   max_write_bytes: max_write
+                 ),
+               {:ok, head} <- git(incoming, ["rev-parse", "refs/head"]),
+               {:ok, base_sha} <- git(incoming, ["rev-parse", "refs/base"]),
+               :ok <- absorb(incoming, clone),
+               :ok <- publish(clone, [{"#{attempt}/head", head}, {"#{attempt}/base", base_sha}]) do
+            {:ok, head}
+          else
+            error ->
+              drop(clone, attempt)
+              error
+          end
+
+        File.rm_rf(incoming)
+        result
+      end
+    end)
+  end
+
+  # A bare repository under `clone` for `attempt`'s fetch, with the clone's objects as
+  # its alternate: git sends what the clone has (its refs included) as what it need not
+  # download. Made with no template, so it starts with no hooks.
+  defp incoming(clone, attempt) do
+    incoming = Path.join([clone, "hal-c2-incoming", Path.basename(attempt)])
+    File.mkdir_p!(Path.dirname(incoming))
+
+    with {:ok, _} <-
+           git(Path.dirname(incoming), ["init", "-q", "--bare", "--template=", incoming]),
+         :ok <-
+           File.write(
+             Path.join([incoming, "objects", "info", "alternates"]),
+             Path.join(clone, "objects") <> "\n"
+           ) do
+      {:ok, incoming}
+    else
+      {:error, reason} when is_atom(reason) ->
+        {:error, "Could not make the fetch's repository: #{:file.format_error(reason)}."}
+
+      error ->
+        error
+    end
+  end
+
+  # Moves the packs `incoming` received into `clone`, each pack's index last: git finds
+  # a pack by its index, so another git in the clone never sees an index without its
+  # pack. The two are on one filesystem, so each move is a rename. A `.keep` left by a
+  # fetch cut short stays behind, to be removed with `incoming`.
+  defp absorb(incoming, clone) do
+    from = Path.join([incoming, "objects", "pack"])
+    to = Path.join([clone, "objects", "pack"])
+    File.mkdir_p!(to)
+
+    files =
+      case File.ls(from) do
+        {:ok, files} -> Enum.reject(files, &String.ends_with?(&1, ".keep"))
+        {:error, _} -> []
+      end
+
+    {indexes, rest} = Enum.split_with(files, &String.ends_with?(&1, ".idx"))
+
+    Enum.reduce_while(rest ++ indexes, :ok, fn file, :ok ->
+      case File.rename(Path.join(from, file), Path.join(to, file)) do
+        :ok ->
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:halt,
+           {:error, "Could not move #{file} into the clone: #{:file.format_error(reason)}."}}
+      end
+    end)
   end
 
   # The merge-base of `base` and `head` in `clone`, read before anything is
@@ -299,7 +394,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
           args: credentials,
           env: [{"GIT_ALLOW_PROTOCOL", "https:http:ssh"} | ssh_env() ++ checked ++ env],
           store: store,
-          watch: [clone, path]
+          # Watch only this review's own worktree admin dir (where git stores every
+          # nested submodule's repository) and its worktree path, measured from zero
+          # so `place/3` and every nested submodule level share one checkout budget.
+          watch: [worktree_dir(clone, path), path],
+          max_write_bytes:
+            Application.get_env(:hal_c2, :code_review_checkout_bytes, @checkout_bytes)
         }
 
         approved = approved_hosts(url, base_entries)
@@ -310,7 +410,11 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
         # What the update fetched before it failed or ran out of time still reaches the
         # store, as removing the checkout takes it; the error still tells the agent.
-        store(store, path)
+        # Skip storing on a write-bound breach so oversized objects stay out of the store.
+        unless match?({:error, reason} when is_binary(reason), updated) and
+                 write_bound_error?(elem(updated, 1)) do
+          store(store, path)
+        end
 
         case updated do
           {:ok, []} ->
@@ -372,32 +476,30 @@ defmodule HalC2Plugins.CodeReview.Checkout do
           fetch.env,
           timeout: @submodules_ms,
           watch: fetch.watch,
-          max_write_bytes:
-            Application.get_env(:hal_c2, :code_review_checkout_bytes, @checkout_bytes)
+          write_baseline: 0,
+          max_write_bytes: fetch.max_write_bytes
         )
       end
 
     with {:ok, _} <- updated do
-      nested =
-        if depth > 0,
-          do: Enum.flat_map(trusted, &fetch_nested(dir, &1, approved, fetch, depth - 1)),
-          else: []
+      initial = Enum.map(skipped, & &1.path)
 
-      case Enum.find(nested, &match?({:error, _}, &1)) do
-        nil ->
-          {:ok,
-           Enum.map(skipped, & &1.path) ++
-             Enum.flat_map(nested, fn {:ok, paths} -> paths end)}
-
-        error ->
-          error
+      if depth > 0 do
+        Enum.reduce_while(trusted, {:ok, initial}, fn entry, {:ok, acc} ->
+          case fetch_nested(dir, entry, approved, fetch, depth - 1) do
+            {:ok, paths} -> {:cont, {:ok, acc ++ paths}}
+            error -> {:halt, error}
+          end
+        end)
+      else
+        {:ok, initial}
       end
     end
   end
 
   # The trusted submodules the submodule `entry` of `dir` pins, fetched as its own
-  # level: a list holding one `{:ok, skipped}` (paths relative to `dir`) or one
-  # error. A level whose `.gitmodules` cannot be read fetches none of it.
+  # level: `{:ok, skipped}` (paths relative to `dir`) or an error. A level whose
+  # `.gitmodules` cannot be read fetches none of it.
   defp fetch_nested(dir, entry, approved, fetch, depth) do
     sub = Path.join(dir, entry.path)
 
@@ -413,15 +515,15 @@ defmodule HalC2Plugins.CodeReview.Checkout do
       case gitmodules(sub, "HEAD") do
         {:ok, entries} ->
           case fetch_level(sub, entries, %{}, approved, host, fetch, depth) do
-            {:ok, skipped} -> [{:ok, Enum.map(skipped, &Path.join(entry.path, &1))}]
-            error -> [error]
+            {:ok, skipped} -> {:ok, Enum.map(skipped, &Path.join(entry.path, &1))}
+            error -> error
           end
 
         {:error, _} ->
-          [{:ok, [entry.path]}]
+          {:ok, [entry.path]}
       end
     else
-      [{:ok, []}]
+      {:ok, []}
     end
   end
 
@@ -926,10 +1028,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     File.rm_rf(path)
     git(root, ["worktree", "prune"])
     File.mkdir_p!(Path.dirname(path))
+    admin = next_worktree_dir(root, path)
 
     case git(root, ["worktree", "add", "-q", "--detach", "--force", path, sha], [],
            timeout: @checkout_ms,
-           watch: [root, path],
+           watch: [admin, path],
+           write_baseline: 0,
            max_write_bytes:
              Application.get_env(:hal_c2, :code_review_checkout_bytes, @checkout_bytes)
          ) do
@@ -945,12 +1049,49 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
+  # The admin directory `git worktree add` will create under `root/worktrees` for `path`,
+  # called under `alone/2` after `git worktree prune`.
+  defp next_worktree_dir(root, path) do
+    worktrees = Path.join(root, "worktrees")
+    base = Path.basename(path)
+
+    Stream.iterate(0, &(&1 + 1))
+    |> Enum.find_value(fn
+      0 ->
+        dir = Path.join(worktrees, base)
+        if not File.exists?(dir), do: dir
+
+      n ->
+        dir = Path.join(worktrees, "#{base}#{n}")
+        if not File.exists?(dir), do: dir
+    end)
+  end
+
+  # The existing worktree's own admin directory inside the clone.
+  defp worktree_dir(clone, path) do
+    case git(path, ["rev-parse", "--git-dir"]) do
+      {:ok, dir} when dir != "" -> Path.expand(dir, path)
+      _ -> Path.join([clone, "worktrees", Path.basename(path)])
+    end
+  end
+
+  defp write_bound_error?(reason) when is_binary(reason),
+    do: reason =~ ~r/ to .+ wrote more than \d+ bytes$/
+
+  defp write_bound_error?(_), do: false
+
   # Reviews of one repository share its clone and the store of submodules in it; one
   # at a time makes either or changes the clone's worktrees, as two `git init` of one
   # directory fail each other and one's prune takes another's worktree while it is
   # being added.
   defp alone(repository, fun),
     do: :global.trans({{__MODULE__, repository}, self()}, fun, [node()])
+
+  # One fetch at a time into a shared clone's object store. Separate from `alone/2` so
+  # a slow fetch does not block worktree cleanup; when pruning also takes `alone/2`,
+  # the lock order is always `fetching/2` then `alone/2`.
+  defp fetching(repository, fun),
+    do: :global.trans({{__MODULE__, :fetch, repository}, self()}, fun, [node()])
 
   # Run each time, as `git init` leaves a clone alone and finishes one it was cut short making.
   # `origin` is for the agent's git in a checkout; the plugin fetches `url` itself.
@@ -1077,6 +1218,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
            input: opts[:input],
            on_stdout: opts[:on_stdout],
            watch: opts[:watch],
+           write_baseline: opts[:write_baseline],
            max_write_bytes: opts[:max_write_bytes],
            stop_children: if(command(args) in @starting, do: {__MODULE__, make_ref()})
          ) do
