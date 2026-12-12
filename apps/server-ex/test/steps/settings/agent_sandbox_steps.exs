@@ -276,7 +276,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
 
     File.chmod!(bwrap, 0o755)
     World.put_app_env(:bwrap_paths, %{"bwrap" => bwrap})
-    context
+    Map.put(context, :fake_bwrap, bwrap)
   end
 
   step "this machine runs Windows", context do

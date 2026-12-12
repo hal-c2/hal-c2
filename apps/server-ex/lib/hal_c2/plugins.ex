@@ -3062,6 +3062,7 @@ defmodule HalC2.Plugins do
       "contributes" => package["contributes"] || %{},
       "runsCode" => (plugin.module != nil or plugin.sources != []) and not plugin.bundled,
       "sandboxed" => plugin.pure != nil,
+      "sandboxError" => sandbox_error(plugin),
       "denied" => plugin.denied,
       "revision" => revision(plugin),
       "enabled" => enabled,
@@ -3081,6 +3082,18 @@ defmodule HalC2.Plugins do
         )
     }
     |> Map.merge(provider_entry(plugin))
+  end
+
+  # Why a plugin with pure code could not start its sandbox on this machine, from the
+  # probe the sandbox keeps (`HalC2.Plugins.Sandbox.check/0`), so the list says it before
+  # a flow runs a pure node.
+  defp sandbox_error(%{pure: nil}), do: nil
+
+  defp sandbox_error(_plugin) do
+    case HalC2.Plugins.Sandbox.check() do
+      :ok -> nil
+      {:error, reason} -> reason
+    end
   end
 
   defp permissions(plugin) do
