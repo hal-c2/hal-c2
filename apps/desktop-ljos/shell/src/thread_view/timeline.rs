@@ -283,6 +283,7 @@ pub enum Out {
     CountChanged,
     StatusChanged,
     WorkingChanged,
+    PhoneChanged,
     /// After a snapshot, or events that touched runs, requests, plans or
     /// the request and user message items: what `entities()` gives the
     /// composer.
@@ -432,6 +433,13 @@ pub struct Timeline {
     thread_titles: Option<ThreadTitles>,
     /// `fork_shown` as last drawn.
     fork_shown: String,
+    /// Phone mode: enables hold-to-copy, the Thinking live row, and hides
+    /// workspace preparation, delegations with a subagent card, and calls
+    /// that never reported an end in settled turns unless still running in
+    /// the background.
+    phone: bool,
+    /// Task ids of `pendingBackgroundTasks` on this thread's row.
+    background_work: HashSet<String>,
     workspace_root: Option<WorkspaceRoot>,
     timestamp_format: String,
     cursor: Cursor,
@@ -900,6 +908,68 @@ fn repeats_command(output: &str, commands: &[&str]) -> bool {
     })
 }
 
+/// The id the MC gives a call's background task (HalC2.Projection.BackgroundWork).
+fn background_task_id(item: &Obj) -> &str {
+    let native = text(object(item, "nativeItemRef"), "nativeId");
+    if native.is_empty() {
+        text(item, "id")
+    } else {
+        native
+    }
+}
+
+/// An icon address a provider supplied: http(s) or a data: image.
+fn explicit_icon_url(value: Option<&Json>) -> String {
+    let address = value.and_then(Json::as_str).unwrap_or("");
+    if address.is_empty() || address.len() > 4096 {
+        return String::new();
+    }
+    match url::Url::parse(address) {
+        Ok(url) if matches!(url.scheme(), "http" | "https" | "data") => url.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The site's own icon for a page, in one appearance (toolActivityFaviconUrl):
+/// what the provider supplied, a site whose usual favicon is illegible in that
+/// appearance, then the origin's favicon.ico.
+fn website_icon_url(icon: &Obj, dark: bool) -> String {
+    let page = text(icon, "pageUrl");
+    let parsed = (page.len() <= 4096)
+        .then(|| url::Url::parse(page).ok())
+        .flatten()
+        .filter(|url| matches!(url.scheme(), "http" | "https"));
+    let site = parsed
+        .as_ref()
+        .and_then(|url| url.host_str())
+        .filter(|host| host.eq_ignore_ascii_case("github.com"))
+        .map(|_| {
+            if dark {
+                "https://github.githubassets.com/favicons/favicon-dark.svg"
+            } else {
+                "https://github.githubassets.com/favicons/favicon.svg"
+            }
+        })
+        .unwrap_or("");
+    let origin = parsed
+        .as_ref()
+        .and_then(|url| url.join("/favicon.ico").ok())
+        .map(|url| url.to_string())
+        .unwrap_or_default();
+    let mut chosen = if dark {
+        explicit_icon_url(icon.get("faviconUrlDark"))
+    } else {
+        explicit_icon_url(icon.get("faviconUrl"))
+    };
+    if chosen.is_empty() {
+        chosen = site.to_owned();
+    }
+    if chosen.is_empty() && dark {
+        chosen = explicit_icon_url(icon.get("faviconUrl"));
+    }
+    if chosen.is_empty() { origin } else { chosen }
+}
+
 /// A web address the details may link to: http(s) only, "//host" read
 /// as https (resolveExternalWebLinkHref); empty for anything else.
 fn safe_web_address(address: &str) -> String {
@@ -1156,6 +1226,8 @@ impl Timeline {
             clock: Clock::default(),
             thread_titles: None,
             fork_shown: String::new(),
+            phone: false,
+            background_work: HashSet::new(),
             workspace_root: None,
             timestamp_format: "locale".into(),
             cursor: Cursor::default(),
@@ -1331,12 +1403,40 @@ impl Timeline {
         self.thread_titles = titles;
     }
 
+    /// Whether this timeline runs on the phone.
+    pub fn phone(&self) -> bool {
+        self.phone
+    }
+
+    /// Switches phone-only timeline rules on or off (Thinking live row,
+    /// hold-to-copy, phone tool-call filtering).
+    pub fn set_phone(&mut self, phone: bool) {
+        if phone == self.phone {
+            return;
+        }
+        self.phone = phone;
+        self.out.push(Out::PhoneChanged);
+        self.restructure(&HashSet::new());
+    }
+
+    fn row_background_work(&self) -> HashSet<String> {
+        let row = self.thread_row_of(self.own_thread_id());
+        array(&row, "pendingBackgroundTasks")
+            .iter()
+            .filter_map(|task| {
+                let id = text(as_object(task), "taskId");
+                (!id.is_empty()).then(|| id.to_owned())
+            })
+            .collect()
+    }
+
     /// A thread's row by id, for its source and where it was forked from;
     /// a change of either redraws the rows. The closed inherited run
     /// count clears with it.
     pub fn set_thread_rows(&mut self, rows: Option<ThreadRow>) {
         self.thread_row = rows;
         self.fork_shown = self.fork_shown();
+        self.background_work = self.row_background_work();
         self.open_subagent_groups.clear();
         let rows = self.project();
         self.apply_rows(rows, &HashSet::new());
@@ -1408,16 +1508,25 @@ impl Timeline {
     }
 
     /// The store's thread rows changed: redraws the fork marker and
-    /// inherited work when where this thread came from did.
+    /// inherited work when where this thread came from did, and on the
+    /// phone re-projects when pending background tasks changed.
     pub fn thread_rows_changed(&mut self) {
         let shown = self.fork_shown();
-        if shown == self.fork_shown {
+        let fork_changed = shown != self.fork_shown;
+        let work = self.row_background_work();
+        let work_changed = work != self.background_work;
+        if !fork_changed && !work_changed {
             return;
         }
         self.fork_shown = shown;
-        let rows = self.project();
-        self.apply_rows(rows, &HashSet::new());
-        self.everything_changed(&HashSet::new(), &HashSet::new());
+        self.background_work = work;
+        if fork_changed {
+            let rows = self.project();
+            self.apply_rows(rows, &HashSet::new());
+            self.everything_changed(&HashSet::new(), &HashSet::new());
+        } else if self.phone {
+            self.restructure(&HashSet::new());
+        }
     }
 
     /// The fork's run as a turn item: its items group under it, as a run's
@@ -2328,8 +2437,22 @@ impl Timeline {
         }
         let mut fields: Vec<&str> = object(patch, "s").keys().map(String::as_str).collect();
         fields.extend(array(patch, "u").iter().map(|f| f.as_str().unwrap_or("")));
-        let structural =
+        let mut structural =
             !existed || next.is_none() || replaced || fields.iter().any(|f| STRUCTURAL.contains(f));
+        if !structural
+            && self.phone
+            && let (Some(before), Some(after)) = (current.as_ref(), next.as_ref())
+        {
+            structural = text(before, "status") != text(after, "status")
+                || summary::call_failed(before) != summary::call_failed(after)
+                || summary::delegated_task(before) != summary::delegated_task(after)
+                || (text(before, "type") == "command_execution"
+                    && (text(before, "input") == "Preparing workspace")
+                        != (text(after, "input") == "Preparing workspace"))
+                || (text(before, "type") == "subagent"
+                    && (text(before, "origin") != text(after, "origin")
+                        || text(before, "subagentId") != text(after, "subagentId")));
+        }
         if !existed || next.is_none() || replaced || !fields.is_empty() {
             self.restated.insert(id.to_owned());
         }
@@ -2433,12 +2556,45 @@ impl Timeline {
             .filter(|item| text(item, "type") == "run_interrupt_request")
             .map(|item| text(item, "runId"))
             .collect();
+        // The phone (apps/mobile/src/lib/threadActivity.ts): the subagents
+        // whose cards the timeline shows, by run, stand in for the calls
+        // that delegated them.
+        let carded: HashSet<String> = if self.phone {
+            items
+                .values()
+                .filter(|item| {
+                    text(item, "type") == "subagent" && text(item, "origin") == "app_owned"
+                })
+                .map(|item| format!("{}\n{}", text(item, "runId"), text(item, "subagentId")))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let visible = |item: &Obj| {
             let run_id = text(item, "runId");
             let kind = text(item, "type");
             let status = text(run(run_id), "status");
             if status == "rolled_back" {
                 return false;
+            }
+            if self.phone {
+                // A call that never said it ended once its turn settled, the
+                // workspace's preparation, and a delegation its subagent's
+                // card shows.
+                if settled(status)
+                    && classify(item) == Kind::Work
+                    && text(item, "status") == "running"
+                    && !self.background_work.contains(background_task_id(item))
+                {
+                    return false;
+                }
+                if kind == "command_execution" && text(item, "input") == "Preparing workspace" {
+                    return false;
+                }
+                let task = summary::delegated_task(item);
+                if !task.is_empty() && carded.contains(&format!("{run_id}\n{task}")) {
+                    return false;
+                }
             }
             if status == "cancelled"
                 && kind == "user_message"
@@ -2867,6 +3023,36 @@ impl Timeline {
                 item: Some(self.synthetic_fork_item()),
                 ..Row::default()
             });
+        }
+        // On the phone, a running turn ends in one live row: its latest
+        // call when that says what the agent is doing (still running, or
+        // done without failing), a reply it is writing or a compaction
+        // under way, else that it is thinking.
+        if self.phone && RUNNING.contains(&text(run(latest_run), "status")) {
+            let told = rows
+                .last()
+                .and_then(|last_row| last_row.items.last().map(|id| (last_row, item(id))))
+                .is_some_and(|(last_row, last)| {
+                    if text(last, "runId") != latest_run {
+                        return false;
+                    }
+                    let kind = text(last, "type");
+                    let status = text(last, "status");
+                    if last_row.kind == "work" {
+                        status == "running"
+                            || (status == "completed" && !summary::call_failed(last))
+                    } else {
+                        (kind == "assistant_message" && flag(last, "streaming"))
+                            || (kind == "compaction" && status == "running")
+                    }
+                });
+            if !told {
+                rows.push(Row {
+                    id: format!("thinking:{latest_run}"),
+                    kind: "thinking",
+                    ..Row::default()
+                });
+            }
         }
         rows
     }
@@ -3314,6 +3500,57 @@ impl Timeline {
             "time".into(),
             Json::from(self.stamp(item_time(item, &self.clock))),
         );
+        // A website's, an integration's or an app's own icon, drawn over
+        // the kind's until it loads (ToolActivityIconView): an address for
+        // each appearance, or an app's icon the environment serves, signed
+        // like an attachment.
+        let tool_icon = {
+            let direct = object(item, "toolIcon");
+            if direct.is_empty() {
+                object(object(item, "toolSource"), "icon")
+            } else {
+                direct
+            }
+        };
+        let mut icon_url = String::new();
+        let mut icon_url_dark = String::new();
+        let mut icon_id = String::new();
+        match text(tool_icon, "_tag") {
+            "website" => {
+                icon_url = website_icon_url(tool_icon, false);
+                icon_url_dark = website_icon_url(tool_icon, true);
+            }
+            "themed-logo" => {
+                icon_url = explicit_icon_url(tool_icon.get("logoUrl"));
+                let dark = explicit_icon_url(tool_icon.get("logoUrlDark"));
+                icon_url_dark = if dark.is_empty() {
+                    icon_url.clone()
+                } else {
+                    dark
+                };
+            }
+            "native-app" => {
+                if let Some(app @ Json::Object(_)) = tool_icon.get("app") {
+                    let id = format!(
+                        "native-app-icon:{}",
+                        serde_json::to_string(app).unwrap_or_default()
+                    );
+                    let signed = self
+                        .attachment_urls
+                        .get(&id)
+                        .filter(|known| known.expires_at.is_some_and(|e| e > self.clock.now()))
+                        .map_or("", |known| known.url.as_str())
+                        .to_owned();
+                    icon_id = id;
+                    icon_url = signed.clone();
+                    icon_url_dark = signed;
+                }
+            }
+            _ => {}
+        }
+        entry.insert("iconUrl".into(), Json::from(icon_url));
+        entry.insert("iconUrlDark".into(), Json::from(icon_url_dark));
+        entry.insert("iconId".into(), Json::from(icon_id));
         let mut label: String;
         let mut detail = String::new();
         match kind {
@@ -3737,6 +3974,13 @@ impl Timeline {
                 Role::HiddenCount => Some(Json::from(row.hidden)),
                 Role::Expanded => Some(Json::from(row.expanded)),
                 Role::Time => Some(Json::from(self.stamp(row.at))),
+                _ => None,
+            };
+        }
+        if row.kind == "thinking" {
+            return match role {
+                Role::Title => Some(Json::from("Thinking")),
+                Role::Icon => Some(Json::from("brain")),
                 _ => None,
             };
         }

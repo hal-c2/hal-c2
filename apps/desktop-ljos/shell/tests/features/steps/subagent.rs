@@ -670,7 +670,8 @@ pub fn register(steps: &mut Steps) {
         "a subagent returned its result while background work it started is still running",
         |world, _, _| {
             start_run(world, 30, "running")?;
-            add_item(
+            // The MC's task id is the call's own id when it has no native one.
+            let command = add_item(
                 world,
                 "command_execution",
                 json!({"input": "npm run dev", "status": "running"}),
@@ -693,7 +694,8 @@ pub fn register(steps: &mut Steps) {
                     .entry(THREAD.into())
                     .or_insert_with(|| json!({"id": THREAD}));
                 row["activeRunId"] = Value::Null;
-                row["pendingBackgroundTasks"] = json!([{"taskType": "command_execution",
+                row["pendingBackgroundTasks"] = json!([{"taskId": command,
+                                                        "taskType": "command_execution",
                                                         "description": "npm run dev"}]);
                 row.clone()
             };

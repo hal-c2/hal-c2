@@ -5,9 +5,11 @@
 //! rows are read from the timeline and from the Timeline brick drawing it
 //! (timeline_activity.rs).
 
+use ljos::prelude::{Engine, ObjectId, Value as Js};
 use serde_json::{Value, json};
 
-use crate::harness::{Outcome, Q, Steps, text};
+use crate::fake_mc::Download;
+use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
 use crate::phone::thread::shown_thread;
 use crate::steps::stream::{
@@ -15,7 +17,7 @@ use crate::steps::stream::{
 };
 use crate::steps::timeline::{last_row_of, rows_of};
 use crate::steps::timeline_activity::{
-    drawn, draws, entries, finish_turn, hal_c2_call, last_call, open_fold, timeline_brick,
+    drawn, draws, entries, finish_turn, hal_c2_call, last_call, open_fold, summary, timeline_brick,
     toggle_group,
 };
 use crate::world::World;
@@ -141,6 +143,211 @@ fn all_entries(world: &World) -> Vec<Value> {
                 .unwrap_or_default()
         })
         .collect()
+}
+
+fn object_name(engine: &Engine, item: ObjectId) -> String {
+    match engine.read_by_name(item, "objectName") {
+        Js::String(s) => s.as_str().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// First descendant of `item` (or `item` itself) named `name`, even if hidden.
+fn find_any_under(engine: &Engine, item: ObjectId, name: &str) -> Option<ObjectId> {
+    if object_name(engine, item) == name {
+        return Some(item);
+    }
+    engine
+        .children(item)
+        .into_iter()
+        .find_map(|child| find_any_under(engine, child, name))
+}
+
+fn collect_visible(engine: &Engine, item: ObjectId, name: &str, out: &mut Vec<ObjectId>) {
+    if engine.read_by_name(item, "visible") != Js::Bool(true) {
+        return;
+    }
+    if object_name(engine, item) == name {
+        out.push(item);
+    }
+    for child in engine.children(item) {
+        collect_visible(engine, child, name, out);
+    }
+}
+
+fn visible_texts(engine: &Engine, item: ObjectId, out: &mut Vec<String>) {
+    if engine.read_by_name(item, "visible") != Js::Bool(true) {
+        return;
+    }
+    if let Js::String(s) = engine.read_by_name(item, "text")
+        && !s.as_str().is_empty()
+    {
+        out.push(s.as_str().to_owned());
+    }
+    for child in engine.children(item) {
+        visible_texts(engine, child, out);
+    }
+}
+
+fn brick_texts(world: &mut World) -> Outcome<Vec<String>> {
+    let brick = timeline_brick(world)?;
+    let mut out = Vec::new();
+    if let Some(root) = brick.root(world) {
+        visible_texts(world.engine(), root, &mut out);
+    }
+    Ok(out)
+}
+
+fn parent_of(world: &World, item: ObjectId) -> Option<ObjectId> {
+    match world.engine().read_by_name(item, "parent") {
+        Js::Object(parent) => Some(parent),
+        _ => None,
+    }
+}
+
+fn call_field(world: &World, item: ObjectId, name: &str) -> String {
+    let engine = world.engine();
+    let data = engine.read_by_name(item, "modelData");
+    let json = hal_c2_shell::json::from_value(engine, &data);
+    if let Some(found) = json.get(name) {
+        return text(found);
+    }
+    match data {
+        Js::Object(entry) => match engine.read_by_name(entry, name) {
+            Js::String(s) => s.as_str().to_owned(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// The visible WorkLine drawn for the tool call `id`.
+fn call_line(world: &mut World, id: &str) -> Outcome<ObjectId> {
+    let brick = timeline_brick(world)?;
+    let id = id.to_owned();
+    let mut found = None;
+    world.wait_for(&format!("the timeline to draw call {id}"), |w| {
+        let mut items = Vec::new();
+        if let Some(root) = brick.root(w) {
+            collect_visible(w.engine(), root, "workCall", &mut items);
+        }
+        found = items
+            .into_iter()
+            .rev()
+            .find(|&item| parent_of(w, item).is_some_and(|p| call_field(w, p, "id") == id));
+        found.is_some()
+    })?;
+    match found {
+        Some(item) => Ok(item),
+        None => fail!("no drawn call line for {id}"),
+    }
+}
+
+/// The icon item (`workLineIcon` or `workLineOwnIcon`) on the newest call's line.
+fn line_icon(world: &mut World, name: &str) -> Outcome<ObjectId> {
+    let id = text(&last_call(world)?["id"]);
+    let line = call_line(world, &id)?;
+    match find_any_under(world.engine(), line, name) {
+        Some(icon) => Ok(icon),
+        None => fail!("the call's line has no {name}"),
+    }
+}
+
+fn image_status(world: &World, item: ObjectId) -> i64 {
+    match world.engine().read_by_name(item, "status") {
+        Js::Int(n) => i64::from(n),
+        Js::Real(r) => r as i64,
+        _ => -1,
+    }
+}
+
+/// A small PNG, as a site, a logo host or the environment serves an icon.
+fn picture() -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(40, 20, image::Rgb([0, 139, 139]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    let _ = image.write_to(&mut png, image::ImageFormat::Png);
+    png.into_inner()
+}
+
+fn serve_picture(world: &mut World, path: &str) {
+    let bytes = picture();
+    world.mc.on_download(path, move |_| Download {
+        status: 200,
+        content_type: "image/png",
+        body: bytes.clone(),
+    });
+}
+
+/// Waits for the newest call's line to draw `source` as its own icon and hide the generic one.
+fn expect_own_icon(world: &mut World, source: &str) -> Outcome {
+    let id = text(&last_call(world)?["id"]);
+    let _ = call_line(world, &id)?;
+    let brick = timeline_brick(world)?;
+    let source = source.to_owned();
+    let find_pair = {
+        let id = id.clone();
+        move |w: &World| -> Option<(ObjectId, ObjectId)> {
+            let mut items = Vec::new();
+            if let Some(root) = brick.root(w) {
+                collect_visible(w.engine(), root, "workCall", &mut items);
+            }
+            let line = items
+                .into_iter()
+                .rev()
+                .find(|&item| parent_of(w, item).is_some_and(|p| call_field(w, p, "id") == id))?;
+            let own = find_any_under(w.engine(), line, "workLineOwnIcon")?;
+            let generic = find_any_under(w.engine(), line, "workLineIcon")?;
+            Some((own, generic))
+        }
+    };
+    let find_again = find_pair.clone();
+    let expected = source.clone();
+    world.wait_for_with(
+        move |w| {
+            find_pair(w).is_some_and(|(own, generic)| {
+                let got = w.text_of(own, "source");
+                got == expected
+                    && image_status(w, own) == 1
+                    && w.flag(own, "visible")
+                    && !w.flag(generic, "visible")
+            })
+        },
+        move |w| match find_again(w) {
+            Some((own, generic)) => format!(
+                "the call to show {source}; it shows {} (status {}, visible {}, generic visible {})",
+                w.text_of(own, "source"),
+                image_status(w, own),
+                w.flag(own, "visible"),
+                w.flag(generic, "visible"),
+            ),
+            None => format!("the call to show {source}; no call line drawn"),
+        },
+    )
+}
+
+/// Long presses `line` until it copies `expected` and shows "Copied".
+fn copies(world: &mut World, line: ObjectId, expected: &str) -> Outcome {
+    world.set_clipboard("");
+    world.hold(line, |w| !w.clipboard().is_empty(), "the row to copy")?;
+    let copied = world.clipboard();
+    expect!(
+        copied == expected,
+        "the long press copied \"{copied}\", expected \"{expected}\""
+    );
+    world.wait_for("the row to say it copied", |w| {
+        find_any_under(w.engine(), line, "workLineCopied")
+            .is_some_and(|item| w.flag(item, "visible"))
+    })
+}
+
+fn group_line(world: &World) -> Outcome<String> {
+    let read = summary(world)?;
+    let shown = entries(world)?;
+    Ok(if !read.is_empty() || shown.len() != 1 {
+        read
+    } else {
+        text(&shown[0]["label"])
+    })
 }
 
 pub fn register(steps: &mut Steps) {
@@ -676,6 +883,303 @@ pub fn register(steps: &mut Steps) {
             expect!(
                 brick.find_visible(world, "thinkingRow")?.is_none(),
                 "the phone draws a Thinking row too"
+            );
+            Ok(())
+        },
+    );
+
+    // A call's own icon: a website's, an integration's logo, an app's from the environment.
+    steps.step(
+        "the agent's tool call (used a website|used an integration that has its own logo|drove an app on the environment's machine|used a website whose icon cannot be loaded)",
+        |world, c, _| {
+            let origin = world.mc.origin();
+            let mut fields = json!({
+                "toolName": "mcp__chrome__navigate",
+                "input": {"url": format!("{origin}/shop")},
+            });
+            match c[0].as_str() {
+                "used a website" => {
+                    // A page the provider named no icon for: its site's favicon.ico.
+                    serve_picture(world, "/favicon.ico");
+                    fields["toolIcon"] = json!({
+                        "_tag": "website",
+                        "pageUrl": format!("{origin}/shop"),
+                    });
+                }
+                "used an integration that has its own logo" => {
+                    serve_picture(world, "/logo-light.png");
+                    serve_picture(world, "/logo-dark.png");
+                    fields["toolSource"] = json!({
+                        "key": "linear",
+                        "name": "Linear",
+                        "kind": "integration",
+                        "icon": {
+                            "_tag": "themed-logo",
+                            "logoUrl": format!("{origin}/logo-light.png"),
+                            "logoUrlDark": format!("{origin}/logo-dark.png"),
+                        },
+                    });
+                }
+                "drove an app on the environment's machine" => {
+                    // The environment signs the app's icon (assets.createUrl's native-app-icon) and serves it.
+                    let expires = (world.now() + chrono::Duration::hours(1)).timestamp_millis() as f64;
+                    world.mc.on_rpc("assets.createUrl", move |mc, rpc| {
+                        let resource = &rpc.payload["resource"];
+                        let calculator = resource["_tag"] == "native-app-icon"
+                            && resource["app"]["displayName"] == "Calculator";
+                        if !calculator {
+                            mc.refuse(rpc, "no such asset");
+                            return Ok(());
+                        }
+                        mc.reply(
+                            rpc,
+                            json!({
+                                "relativeUrl": "/api/assets/app-icon",
+                                "expiresAt": expires,
+                            }),
+                        );
+                        Ok(())
+                    });
+                    serve_picture(world, "/api/assets/app-icon");
+                    fields = json!({
+                        "toolName": "mcp__computer-use__click",
+                        "toolIcon": {
+                            "_tag": "native-app",
+                            "app": {
+                                "_tag": "display-name",
+                                "displayName": "Calculator",
+                            },
+                        },
+                    });
+                }
+                _ => {
+                    // Nothing is served there.
+                    world.mc.on_download("/missing.png", |_| Download {
+                        status: 404,
+                        content_type: "text/plain",
+                        body: Vec::new(),
+                    });
+                    fields["toolIcon"] = json!({
+                        "_tag": "website",
+                        "pageUrl": format!("{origin}/shop"),
+                        "faviconUrl": format!("{origin}/missing.png"),
+                    });
+                }
+            }
+            start_run(world, 30, "running")?;
+            add_item(world, "dynamic_tool", fields).map(drop)
+        },
+    );
+    steps.step(
+        "the call is shown with that website's own icon",
+        |world, _, _| {
+            let source = format!("{}/favicon.ico", world.mc.origin());
+            expect_own_icon(world, &source)
+        },
+    );
+    steps.step(
+        "the call is shown with the logo made for the phone's light or dark appearance",
+        |world, _, _| {
+            let origin = world.mc.origin();
+            for mode in ["light", "dark"] {
+                world.dispatch("theme.mode", json!({"mode": mode}))?;
+                expect_own_icon(world, &format!("{origin}/logo-{mode}.png"))?;
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the call is shown with that app's icon, fetched from the environment",
+        |world, _, _| {
+            let source = format!("{}/api/assets/app-icon", world.mc.origin());
+            expect_own_icon(world, &source)
+        },
+    );
+    steps.step(
+        "the call is shown with the generic icon for that kind of work, without a gap",
+        |world, _, _| {
+            let id = text(&last_call(world)?["id"]);
+            let _ = call_line(world, &id)?;
+            let brick = timeline_brick(world)?;
+            let find_own = move |w: &World| -> Option<ObjectId> {
+                let mut items = Vec::new();
+                if let Some(root) = brick.root(w) {
+                    collect_visible(w.engine(), root, "workCall", &mut items);
+                }
+                let line = items
+                    .into_iter()
+                    .rev()
+                    .find(|&item| parent_of(w, item).is_some_and(|p| call_field(w, p, "id") == id))?;
+                find_any_under(w.engine(), line, "workLineOwnIcon")
+            };
+            let find_again = find_own.clone();
+            world.wait_for_with(
+                move |w| find_own(w).is_some_and(|own| image_status(w, own) == 3),
+                move |w| {
+                    format!(
+                        "the icon to fail to load; it is {}",
+                        find_again(w).map_or(-1, |own| image_status(w, own))
+                    )
+                },
+            )?;
+            let kind = line_icon(world, "workLineIcon")?;
+            let own = line_icon(world, "workLineOwnIcon")?;
+            let expected = text(&last_call(world)?["icon"]);
+            let shown = world.text_of(kind, "name");
+            let visible = world.flag(kind, "visible");
+            let own_visible = world.flag(own, "visible");
+            expect!(
+                visible && shown == expected && !own_visible,
+                "the call shows the \"{shown}\" icon (expected \"{expected}\"), visible {visible}, own visible {own_visible}"
+            );
+            Ok(())
+        },
+    );
+
+    // Long pressing a tool call or a failure copies what it says.
+    steps.step(
+        "the activity log shows a tool call and a failed turn",
+        |world, _, _| {
+            start_run(world, 30, "running")?;
+            add_item(
+                world,
+                "command_execution",
+                json!({"input": "bun test cart", "output": "12 passed", "exitCode": 0}),
+            )?;
+            add_failure(world, json!({"message": STOPPED}))?;
+            settle_run(world, "failed", 30)?;
+            if !rows_of(world, "fold")?.is_empty() {
+                open_fold(world)?;
+            }
+            Ok(())
+        },
+    );
+    steps.step("the user long presses the tool call", |world, _, _| {
+        let id = text(&last_call(world)?["id"]);
+        let line = call_line(world, &id)?;
+        copies(world, line, "bun test cart\n12 passed")
+    });
+    steps.step("the user long presses the failure", |world, _, _| {
+        let row = last_row_of(world, "error")?;
+        let title = text(&role(world, row, "title"));
+        let line = failure_row(world)?;
+        copies(world, line, &format!("{title}\n{STOPPED}"))
+    });
+    for pattern in [
+        format!("its text is copied and the row says {Q} for a moment"),
+        format!("the failure message is copied and the row says {Q} for a moment"),
+    ] {
+        steps.step(&pattern, |world, _, _| {
+            let brick = timeline_brick(world)?;
+            // "Copied" goes again on its own after the 1500 ms timer.
+            world.wait_for("\"Copied\" to go", move |w| {
+                brick
+                    .find_visible(w, "workLineCopied")
+                    .ok()
+                    .flatten()
+                    .is_none()
+            })
+        });
+    }
+
+    // Calls the phone does not list.
+    steps.step(
+        "a tool call in a turn that has settled never reported that it ended",
+        |world, _, _| {
+            start_run(world, 30, "running")?;
+            add_command(world, 1, "completed")?;
+            add_item(
+                world,
+                "command_execution",
+                json!({"id": "command:lost", "input": "bun run watch", "status": "running"}),
+            )?;
+            finish_turn(world)?;
+            open_fold(world)
+        },
+    );
+    steps.step(
+        "the call is not listed among the turn's tool calls",
+        |world, _, _| {
+            let calls = entries(world)?;
+            expect!(
+                calls.iter().all(|call| call["id"] != "command:lost"),
+                "the calls are {}",
+                show(&Value::Array(calls))
+            );
+            draws(world, "bun test cart-1")?;
+            let shown = brick_texts(world)?;
+            expect!(
+                !shown.iter().any(|t| t.contains("bun run watch")),
+                "the phone draws the call that never ended: {}",
+                shown.join(" | ")
+            );
+            Ok(())
+        },
+    );
+
+    // A delegation whose subagent already has a card.
+    steps.step(
+        &format!("the agent delegated {Q} and the subagent's card is in the timeline"),
+        |world, _, _| {
+            delegate(world, json!({}))?;
+            card(world, "task-1")
+        },
+    );
+    steps.step(
+        "the delegating call is not also listed among the tool calls",
+        |world, _, _| {
+            expect!(
+                !delegation_listed(world)?,
+                "the delegation is listed; {}",
+                describe(world)
+            );
+            expect!(
+                !rows_of(world, "subagent")?.is_empty(),
+                "the card is gone; {}",
+                describe(world)
+            );
+            let _ = timeline_brick(world)?;
+            let shown = brick_texts(world)?;
+            expect!(
+                !shown.iter().any(|t| t.contains("Delegate a child task")),
+                "the phone draws the delegation: {}",
+                shown.join(" | ")
+            );
+            Ok(())
+        },
+    );
+
+    // The workspace's preparation.
+    steps.step(
+        "the MC prepared the thread's workspace before the first turn",
+        |world, _, _| {
+            start_run(world, 30, "running")?;
+            add_item(
+                world,
+                "command_execution",
+                json!({"input": "Preparing workspace", "exitCode": 0}),
+            )?;
+            add_command(world, 1, "completed")?;
+            finish_turn(world)?;
+            open_fold(world)
+        },
+    );
+    steps.step(
+        "the activity log does not show a command for preparing the workspace",
+        |world, _, _| {
+            let line = group_line(world)?;
+            let sum = summary(world)?;
+            expect!(
+                line == "bun test cart-1" || sum == "Ran 1 command",
+                "the group is {}",
+                describe(world)
+            );
+            let _ = timeline_brick(world)?;
+            let shown = brick_texts(world)?;
+            expect!(
+                !shown.iter().any(|t| t.contains("Preparing workspace")),
+                "the phone draws the workspace's preparation: {}",
+                shown.join(" | ")
             );
             Ok(())
         },

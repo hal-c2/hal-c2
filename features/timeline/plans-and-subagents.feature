@@ -633,7 +633,7 @@ Feature: Plans and subagents
 
   # The phone drops a call a settled turn never said had ended; pending
   # background work keeps only its own call, not every such call.
-  @mobile @backlog-mobile
+  @mobile
   Scenario: Background work does not bring back other calls that never ended
     Given a subagent returned its result while background work it started is still running
     And a later turn left "npm test" running without saying it ended
