@@ -13,12 +13,15 @@ defmodule HalC2.ClaudeWakePropTest do
   wake of its own, never answers, or the user's next turn comes first; until one of
   those, the command holds the thread working. Or the user stops the thread, rewinds
   it, or its CLI exits while the notice is held: the command still ends as Claude
-  reported it, and the next user turn starts a new process.
+  reported it, and the next user turn starts a new process. Or a wake ends on a
+  gateway's cooldown ("(reset after 4m 6s)", a wrapped 503 or a direct 429) while the
+  user's turn holds the thread, and its run replays it some time later (#1849).
 
   The promise: every run ends once Claude has said all it will, with no run left
   running or queued, no subagent or command left running, and the runtime holding no
   turn, no wake and no notice; each user message reaches Claude once, and a wake's run
-  sends Claude nothing.
+  sends Claude nothing. A wake's gateway cooldown resets that long after its result
+  arrived, however long its run waited.
   """
 
   use ExUnit.Case, async: false
@@ -32,6 +35,9 @@ defmodule HalC2.ClaudeWakePropTest do
   @tid "claude-wake-thread"
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
+  # The runtime's clock (`:claude_clock`) starts here; a gateway wake moves it on.
+  @epoch DateTime.to_unix(~U[2026-09-24 13:00:00Z])
+  @cooldown_s 4 * 60 + 6
 
   property "every Claude run ends, whether Claude wakes by itself or a user turn takes the wake over",
     numtests: HalC2.Prop.numtests(30),
@@ -42,6 +48,7 @@ defmodule HalC2.ClaudeWakePropTest do
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
         Application.delete_env(:hal_c2, :claude_command)
+        Application.delete_env(:hal_c2, :claude_clock)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -57,6 +64,10 @@ defmodule HalC2.ClaudeWakePropTest do
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
     prompts = Path.join(home, "prompts.log")
     Process.put(:prompts, prompts)
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, @epoch)
+    Process.put(:clock, clock)
+    Application.put_env(:hal_c2, :claude_clock, fn -> :atomics.get(clock, 1) end)
 
     Application.put_env(:hal_c2, :claude_command, [
       "env",
@@ -105,8 +116,9 @@ defmodule HalC2.ClaudeWakePropTest do
   # --- model ----------------------------------------------------------------------
 
   # runs: the thread's runs, every one ended. prompts: the user messages Claude got.
-  # n: the next message number. live: whether Claude has a process.
-  def initial_state, do: %{runs: 0, prompts: 0, n: 1, live: false}
+  # n: the next message number. live: whether Claude has a process. failed: the runs
+  # a gateway's cooldown ended.
+  def initial_state, do: %{runs: 0, prompts: 0, n: 1, live: false, failed: 0}
 
   # Claude wakes only once it has a process, which a user turn starts.
   def command(%{live: false, n: n}), do: {:call, __MODULE__, :user_turn, [n]}
@@ -119,7 +131,8 @@ defmodule HalC2.ClaudeWakePropTest do
        {:call, __MODULE__, :take_over, [n, oneof([:steer, :fold, :ended, :ended_with_subagent])]}},
       {2,
        {:call, __MODULE__, :awaited_command,
-        [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}}
+        [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
+      {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}}
     ])
   end
 
@@ -135,6 +148,16 @@ defmodule HalC2.ClaudeWakePropTest do
   # The user's run and the wake's, queued behind it.
   def next_state(state, _result, {:call, _, :take_over, [_n, _how]}),
     do: %{state | runs: state.runs + 2, prompts: state.prompts + 1, n: state.n + 1}
+
+  # The user's run, and the wake's, which the cooldown fails.
+  def next_state(state, _result, {:call, _, :gateway_wake, [_n, _status, _delay]}),
+    do: %{
+      state
+      | runs: state.runs + 2,
+        failed: state.failed + 1,
+        prompts: state.prompts + 1,
+        n: state.n + 1
+    }
 
   # The wake that launched the command, then Claude's answer or the user's turn.
   def next_state(state, _result, {:call, _, :awaited_command, [_n, :answered]}),
@@ -157,10 +180,19 @@ defmodule HalC2.ClaudeWakePropTest do
       when ended != {"completed", "Built"},
       do: false
 
+  # The reset counts from the result's arrival, not from its replay `delay` later.
+  def postcondition(_state, {:call, _, :gateway_wake, _}, %{reset: reset, arrived_reset: want})
+      when reset != want,
+      do: false
+
   def postcondition(state, call, seen) do
     next = next_state(state, seen, call)
 
-    seen.statuses == List.duplicate("completed", next.runs) and seen.prompts == next.prompts and
+    statuses =
+      List.duplicate("completed", next.runs - next.failed) ++
+        List.duplicate("failed", next.failed)
+
+    Enum.sort(seen.statuses) == Enum.sort(statuses) and seen.prompts == next.prompts and
       seen.subagents == [] and seen.commands == [] and seen.runtime == {nil, nil, []}
   end
 
@@ -233,6 +265,80 @@ defmodule HalC2.ClaudeWakePropTest do
     :ok = :sys.resume(pid)
     Task.await(send_task, @wait_ms)
     settled(runs + 2)
+  end
+
+  # Claude ends a wake on a gateway's cooldown while the runtime is held, and the
+  # user's message ("wait", which the fake holds open) is sent before it is let go: the
+  # wake's run queues behind the user's turn, which Claude ends `delay` seconds after
+  # the wake's result arrived. `reset` is the wake's failure's reset; `arrived_reset`
+  # the one counted from the result's arrival.
+  def gateway_wake(n, status, delay) do
+    runs = run_count()
+    prompts = prompts()
+    clock = Process.get(:clock)
+    arrived = :atomics.get(clock, 1)
+    pid = runtime_pid()
+    :ok = :sys.suspend(pid)
+
+    text =
+      if status == 503,
+        do:
+          "API Error: 503 " <>
+            Jason.encode!(%{
+              "type" => "error",
+              "error" => %{"type" => "rate_limit_error", "message" => "(reset after 4m 6s)"}
+            }),
+        else: "API Error: 429 (reset after 4m 6s)"
+
+    claude_says(assistant("m-gateway-#{runs}", text))
+
+    claude_says(%{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "api_error_status" => status,
+      "terminal_reason" => "completed",
+      "result" => text
+    })
+
+    send_task = Task.async(fn -> send_message(n, "wait for me") end)
+    await(fn -> run_count() == runs + 1 end)
+    :ok = :sys.resume(pid)
+    Task.await(send_task, @wait_ms)
+    await_prompts(prompts + 1)
+
+    :atomics.add(clock, 1, delay)
+    claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+
+    settled(runs + 2)
+    |> Map.put(:reset, last_reset())
+    |> Map.put(:arrived_reset, HalC2.Projection.JS.iso((arrived + @cooldown_s) * 1000))
+  end
+
+  # The reset of the thread's latest failure.
+  defp last_reset do
+    current()
+    |> StreamState.list("turn-item")
+    |> Enum.filter(&(&1["type"] == "error"))
+    |> Enum.max_by(& &1["ordinal"])
+    |> get_in(["failure", "resetAt"])
+  end
+
+  # The fake logs a prompt as it reads it, from another OS process: no message to wait on.
+  defp await_prompts(count, deadline \\ System.monotonic_time(:millisecond) + @wait_ms) do
+    cond do
+      prompts() >= count ->
+        :ok
+
+      System.monotonic_time(:millisecond) > deadline ->
+        raise "Claude never got the prompt"
+
+      true ->
+        receive do
+        after
+          20 -> await_prompts(count, deadline)
+        end
+    end
   end
 
   # A wake launches a background command the thread then waits on, and Claude reports

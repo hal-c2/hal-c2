@@ -4209,6 +4209,64 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # A wake's gateway 503 arrives at 13:00 while the user's turn holds the thread, so the
+  # wake's run, queued behind it, replays the result once that turn ends at 13:10.
+  # `:claude_clock` is the MC's clock for the scenario.
+  step ~r/^a Claude wake result saying "\(reset after (?<cooldown>[^"]+)\)" arrived at 13:00$/,
+       %{args: [cooldown]} = context do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, DateTime.to_unix(~U[2026-09-24 13:00:00Z]))
+    World.put_app_env(:claude_clock, fn -> :atomics.get(clock, 1) end)
+
+    context =
+      context |> World.fake_providers() |> World.launch_on(@thread, "claudeAgent", "hello")
+
+    World.await_runs(context, @thread, ["completed"])
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    :ok = :sys.suspend(pid)
+    text = "API Error: 503 " <> Jason.encode!(rate_limit_body("(reset after #{cooldown})"))
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{"id" => "m-wake", "content" => [%{"type" => "text", "text" => text}]}
+    })
+
+    claude_says(context, %{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "api_error_status" => 503,
+      "terminal_reason" => "completed",
+      "result" => text
+    })
+
+    # The user's run goes on the stream ahead of the wake's before the runtime reads
+    # the wake, and the fake holds its turn ("wait") open.
+    send_task = Task.async(fn -> World.post_message(context, @thread, "wait for me") end)
+    World.await_value(context, @thread, fn _ -> length(World.runs(context, @thread)) == 2 end)
+    :ok = :sys.resume(pid)
+    Task.await(send_task)
+    World.await_provider_log(context, "claude", fn _ -> length(user_messages(context)) == 2 end)
+    Map.put(context, :claude_clock, clock)
+  end
+
+  step "its continuation starts at 13:10", context do
+    :atomics.add(context.claude_clock, 1, 600)
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, @thread, ["completed", "completed", "failed"])
+    context
+  end
+
+  step "the thread's reset time is 13:04:06", context do
+    World.await_row(
+      World.thread_id(context, @thread),
+      &(&1["lastErrorClass"] == "usage_limit" and
+          &1["usageLimitResetAt"] == "2026-09-24T13:04:06.000Z")
+    )
+
+    context
+  end
+
   step ~r/^a Claude turn ends with a 503 (?<error>that is not a rate_limit_error|rate_limit_error saying "\(reset after 0s\)"|rate_limit_error with a cooldown it cannot read)$/,
        %{args: [error]} = context do
     body =
