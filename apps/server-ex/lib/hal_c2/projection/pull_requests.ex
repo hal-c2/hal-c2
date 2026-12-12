@@ -35,6 +35,47 @@ defmodule HalC2.Projection.PullRequests do
     end
   end
 
+  @finished_kept 20
+
+  @doc """
+  The links a sidebar row carries: every unfinished one, and the #{@finished_kept}
+  finished (merged or closed) ones that most recently were linked or finished, but no
+  finished tombstone. The thread itself keeps every link; a row is broadcast on every
+  change, so it stays bounded however many pull requests a thread gathers. Returns the
+  links in their order and how many were left out.
+  """
+  @spec for_row([map]) :: {[map], non_neg_integer}
+  def for_row(links) do
+    indexed = Enum.with_index(links)
+
+    kept =
+      indexed
+      |> Enum.filter(fn {link, _} ->
+        finished?(link) and get(link, "source") != "stack-dismissed"
+      end)
+      |> Enum.sort_by(fn {link, _} -> recency(link) end, :desc)
+      |> Enum.take(@finished_kept)
+      |> MapSet.new(fn {_, index} -> index end)
+
+    row =
+      for {link, index} <- indexed,
+          not finished?(link) or MapSet.member?(kept, index),
+          do: link
+
+    {row, length(links) - length(row)}
+  end
+
+  defp finished?(link), do: get(get(link, "snapshot") || %{}, "state") in ["merged", "closed"]
+
+  # ISO timestamps sort as strings; the later of when it was linked and when it finished.
+  defp recency(link) do
+    snapshot = get(link, "snapshot") || %{}
+
+    [get(link, "linkedAt"), get(snapshot, "mergedAt"), get(snapshot, "closedAt")]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.max(fn -> "" end)
+  end
+
   @doc "Links a user sees: every one but the tombstones of unlinked stack layers."
   @spec visible([map]) :: [map]
   def visible(links), do: Enum.reject(links, &(get(&1, "source") == "stack-dismissed"))
