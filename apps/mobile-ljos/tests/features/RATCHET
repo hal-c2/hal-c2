@@ -90,6 +90,9 @@ connections/connection-health.feature: What the environment answers decides whet
 files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
+files/adding-projects.feature: A folder the environment refuses to add says why
+files/adding-projects.feature: Adding a folder from the desktop and mobile apps registers it and starts a thread
+files/adding-projects.feature: Adding an existing project from the desktop and mobile apps opens its latest thread
 files/adding-projects.feature: Clone progress is shown while the user keeps working
 files/file-viewer-and-editing.feature: A Mermaid file that cannot be drawn shows its source and says why
 files/file-viewer-and-editing.feature: A media preview that fails to load can be retried [assets/logo.png, image, is shown]
