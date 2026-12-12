@@ -94,6 +94,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
       "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
+      "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.provider_turn_ended/3" =>
         "how a provider turn kept running past its run ended; the model's provider turns end with their runs, and unrecorded_turns.maude models the rest",
       "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with"

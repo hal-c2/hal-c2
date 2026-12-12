@@ -620,6 +620,11 @@ for line in sys.stdin:
             send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": "inProgress"}}})
             send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": "cmd-1", "command": "touch x"}})
             continue
+        # "ask nothing" asks with no question to answer, which no client shows.
+        if "ask nothing" in text:
+            pending_ctx = ctx
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": []}})
+            continue
         if "ask" in text:
             pending_ctx = ctx
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
