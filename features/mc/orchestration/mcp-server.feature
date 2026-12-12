@@ -248,7 +248,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #18109: a disabled provider is reported only as disabled, not as missing its
   # executable or failing its health and sign-in checks, which it never ran.
-  @mc @backlog
+  @mc
   Scenario: A switched-off provider is reported as switched off and nothing else
     Given provider "claude" is switched off
     When the agent of "caller" asks for the orchestrator capabilities
@@ -321,7 +321,7 @@ Feature: The HAL-C2 MCP server agents receive
     Then its instructions say nothing about devices
 
   # Upstream #25661: a failed screenshot said only "Device screenshot failed.".
-  @backlog @mc
+  @mc
   Scenario: A device tool that fails says why
     Given no device is open in the thread of "caller"
     When the agent of "caller" asks for a device screenshot
@@ -436,7 +436,7 @@ Feature: The HAL-C2 MCP server agents receive
     But a credential that was revoked stays refused
 
   # Upstream #18552: a turn waiting over a day on a question or approval lost its credential.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A credential stays valid while its turn waits longer than the idle limit
     Given "caller" has a turn in progress waiting on the user's answer
     When the user answers after longer than the idle limit
@@ -880,7 +880,7 @@ Feature: The HAL-C2 MCP server agents receive
       | "https://studio.ts.net" and "http://10.0.0.5:3773", neither connected | on the first ranked of them, "https://studio.ts.net" |
 
   # Upstream #20411: optional tool arguments accept null as left out.
-  @backlog @mc
+  @mc
   Scenario: A HAL-C2 tool called with null for an optional argument treats it as left out
     When an agent reads a thread with "afterPosition" set to null
     Then the thread is read as if "afterPosition" had not been given
