@@ -47,11 +47,11 @@ QtObject {
     }
     readonly property QtObject search: QtObject {
         signal changed
-        signal focusRequested
         property string query: ""
         property bool active: false
         property bool loading: false
         property bool failed: false
+        property bool focusPending: false
         readonly property SpaceRows results: SpaceRows {}
     }
     readonly property QtObject links: QtObject {

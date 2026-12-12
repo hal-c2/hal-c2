@@ -165,3 +165,19 @@ Feature: Searching a Space and following its links
       Given the Space's sidebar is on screen
       When the user presses the "space.search.focus" keybinding
       Then the Space's search field has the keyboard
+
+    # The Space view is not loaded yet when the command runs from a thread, so the request
+    # waits for the field instead of being lost.
+    Scenario: The user starts a search from a thread with the command palette
+      Given a thread is on screen while the Space is followed
+      When the user runs "Search Space" from the command palette
+      Then the window shows the Space
+      And the Space's sidebar is drawn
+      And the Space's search field has the keyboard
+
+    Scenario: The user starts a search from a thread with its keybinding
+      Given a thread is on screen while the Space is followed
+      When the user presses the "space.search.focus" keybinding
+      Then the window shows the Space
+      And the Space's sidebar is drawn
+      And the Space's search field has the keyboard

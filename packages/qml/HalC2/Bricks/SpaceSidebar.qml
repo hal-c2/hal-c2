@@ -46,6 +46,19 @@ Rectangle {
         nameField.forceActiveFocus();
     }
 
+    // "Search Space" asks for the search field's keyboard by setting Spaces.search.focusPending,
+    // which stays set until a field takes it: run from a thread, the command opens the Space
+    // view and this sidebar is loaded after it. The field says so, which clears the request.
+    function takeSearchFocus() {
+        if (!Spaces.search.focusPending || !searchField.visible)
+            return;
+        searchField.forceActiveFocus();
+        searchField.selectAll();
+        Shell.dispatch("space.search.focused", {});
+    }
+
+    Component.onCompleted: takeSearchFocus()
+
     function finishNaming() {
         const text = nameField.text.trim();
         if (text.length > 0) {
@@ -184,9 +197,8 @@ Rectangle {
         Connections {
             target: Spaces.search
 
-            function onFocusRequested() {
-                searchField.forceActiveFocus();
-                searchField.selectAll();
+            function onFocusPendingChanged() {
+                sidebar.takeSearchFocus();
             }
 
             function onChanged() {
@@ -219,6 +231,7 @@ Rectangle {
                 objectName: "spaceSearchField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Search Space…")
+                onVisibleChanged: sidebar.takeSearchFocus()
                 onTextEdited: searchDebounce.restart()
                 onAccepted: {
                     searchDebounce.stop();

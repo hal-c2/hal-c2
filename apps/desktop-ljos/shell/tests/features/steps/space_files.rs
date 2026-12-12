@@ -468,6 +468,35 @@ fn register_sections(steps: &mut Steps) {
         look_at_sidebar(world)?;
         show_sidebar(world).map(|_| ())
     });
+    // The search run from a thread: the Space view, and the sidebar in it, load after the
+    // command ran, as RouteView's loader does, so nothing is listening when it runs.
+    steps.step(
+        "a thread is on screen while the Space is followed",
+        |world, _, _| {
+            let space = current(world)?;
+            look(world, &space)?;
+            ensure_project(world, PROJECT)?;
+            stream::look_at_thread(world, PROJECT)?;
+            expect!(
+                world.state("route")["kind"] == "thread",
+                "the route is {}",
+                world.state("route")
+            );
+            Ok(())
+        },
+    );
+    steps.step("the window shows the Space", |world, _, _| {
+        world.sync()?;
+        expect!(
+            world.state("route")["kind"] == "space",
+            "the route is {}",
+            world.state("route")
+        );
+        Ok(())
+    });
+    steps.step("the Space's sidebar is drawn", |world, _, _| {
+        show_sidebar(world).map(|_| ())
+    });
     steps.step(
         "the Space's search field has the keyboard",
         |world, _, _| {
