@@ -574,6 +574,9 @@ defmodule HalC2.Settings do
     GenServer.cast(__MODULE__, {:unwatch, pid, ref})
   end
 
+  # Without `@watchers` (`Settings` and its heir both down, the supervisor
+  # restart of #2225) the subscription is dropped silently: `watch/2` still
+  # returns `:ok`, as every watcher's subscription is lost with the table.
   defp put_watcher(pid, ref) do
     :ets.insert(@watchers, {{:sub, pid, ref}, true})
     :ok
