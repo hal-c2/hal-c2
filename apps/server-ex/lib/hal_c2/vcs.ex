@@ -277,14 +277,28 @@ defmodule HalC2.Vcs do
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
   # Unauthenticated, offline or rate limited `gh` means no pull request, quietly.
-  # A look-up that read the host and found the pull request open revives a
-  # thread link to it that had left the sweep, which a long-closed snapshot
-  # has (upstream #30071). A link the sweep already reads is left to it:
-  # branch status is polled, and each request is another host read.
-  defp github_pull_request(cwd, _url, branch, fresh?) do
-    case HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh?) do
+  # A read of the host that finds a pull request open revives a thread link to it
+  # that had left the sweep, which a long-closed snapshot has (upstream #30071).
+  # The repository's open list is read once for every checkout polling it, so the
+  # call that reads it revives every open pull request in it, not just its own
+  # branch's. A link the sweep already reads is left to it: branch status is
+  # polled, and each request is another host read.
+  defp github_pull_request(cwd, url, branch, fresh?) do
+    lookup =
+      case HalC2.PullRequests.parse_remote(url) do
+        %{kind: "github", host: host, repository: repository} ->
+          HalC2.PullRequests.Branches.lookup_pooled(cwd, host, repository, branch,
+            fresh: fresh?,
+            on_read: &reread/1
+          )
+
+        _ ->
+          HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh?)
+      end
+
+    case lookup do
       {{:ok, %{} = pr}, read?} ->
-        if read? and pr["state"] == "open", do: reread(pr)
+        if read? and pr["state"] == "open", do: reread([pr])
         Map.take(pr, ~w(number title url baseRef headRef headSha state isDraft updatedAt))
 
       _ ->
@@ -292,48 +306,44 @@ defmodule HalC2.Vcs do
     end
   end
 
-  # The pull request the host named, by its own URL: `gh` chooses the
+  # The pull requests the host named, by their own URLs: `gh` chooses the
   # repository from the checkout's remotes, which need not be `origin`.
-  defp reread(%{"number" => number, "url" => url}) when is_integer(number) do
-    with %{} = remote <- HalC2.Projection.PullRequests.parse_change_request_url(url),
-         true <- left_sweep?(remote, number) do
-      HalC2.PullRequests.Sync.request(%{
-        "host" => remote.host,
-        "repository" => remote.repository,
-        "number" => number
-      })
+  defp reread(pulls) do
+    left = left_sweep()
+
+    if MapSet.size(left) > 0 do
+      for %{"number" => number, "url" => url} <- pulls,
+          is_integer(number),
+          %{} = remote <- [HalC2.Projection.PullRequests.parse_change_request_url(url)],
+          MapSet.member?(left, {String.downcase(remote.repository), number}) do
+        HalC2.PullRequests.Sync.request(%{
+          "host" => remote.host,
+          "repository" => remote.repository,
+          "number" => number
+        })
+      end
     end
 
     :ok
   end
 
-  defp reread(_pr), do: :ok
-
-  # A live thread links this pull request with a snapshot the sweep no longer
-  # reads: not open. No snapshot yet is the sweep's next read, and an open
-  # one is read every sweep already — settled or not, asking again only
-  # repeats a host read whose answer stays open.
-  defp left_sweep?(remote, number) do
-    repository = String.downcase(remote.repository)
-
-    Process.whereis(HalC2.Shell) != nil and
-      Enum.any?(HalC2.Shell.rows(), fn
-        {{mc, _id}, {"thread", row}} when mc == node() ->
-          row["archivedAt"] == nil and row["deletedAt"] == nil and
-            Enum.any?(
-              HalC2.Projection.PullRequests.visible(row["pullRequests"] || []),
-              fn link ->
-                normalized = HalC2.Projection.PullRequests.normalize(link)
-                snapshot = link["snapshot"]
-
-                normalized["repository"] == repository and normalized["number"] == number and
-                  is_map(snapshot) and snapshot["state"] != "open"
-              end
-            )
-
-        _other ->
-          false
-      end)
+  # The `{repository, number}` of every pull request a live thread links with a
+  # snapshot the sweep no longer reads: not open. No snapshot yet is the sweep's
+  # next read, and an open one is read every sweep already — settled or not,
+  # asking again only repeats a host read whose answer stays open.
+  defp left_sweep do
+    if Process.whereis(HalC2.Shell) == nil do
+      MapSet.new()
+    else
+      for {{mc, _id}, {"thread", row}} <- HalC2.Shell.rows(),
+          mc == node(),
+          row["archivedAt"] == nil and row["deletedAt"] == nil,
+          link <- HalC2.Projection.PullRequests.visible(row["pullRequests"] || []),
+          normalized = HalC2.Projection.PullRequests.normalize(link),
+          is_map(link["snapshot"]) and link["snapshot"]["state"] != "open",
+          into: MapSet.new(),
+          do: {normalized["repository"], normalized["number"]}
+    end
   end
 
   # A host that does not answer in ten seconds has no change request, as with `gh`.
