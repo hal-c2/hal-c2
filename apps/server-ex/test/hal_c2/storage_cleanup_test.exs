@@ -1,6 +1,7 @@
 defmodule HalC2.StorageCleanupTest do
   use ExUnit.Case, async: false
 
+  @fake_gh Path.expand("../support/fake_gh.py", __DIR__)
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -257,6 +258,134 @@ defmodule HalC2.StorageCleanupTest do
 
     :ok = HalC2.StorageCleanup.sweep()
     assert kept(path) == "Untracked files exceed the inspection limit"
+  end
+
+  test "merged-worktree cleanup pools open pull requests and asks per branch only when none is open",
+       %{repo: repo, tmp_dir: dir} do
+    start_supervised!(HalC2.PullRequests.Branches)
+
+    # Serve `git@github.com:acme/repo.git` from the test's local bare origin so
+    # `git fetch` stays offline while `origin` names a GitHub repository.
+    remotes = Path.join(dir, "remotes")
+    File.mkdir_p!(Path.join(remotes, "acme"))
+    File.ln_s!(Path.join(dir, "origin.git"), Path.join(remotes, "acme/repo.git"))
+    ssh = Path.join(dir, "fake-ssh")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    for arg; do last="$arg"; done
+    cd "#{remotes}" && exec sh -c "$last"
+    """)
+
+    File.chmod!(ssh, 0o755)
+    git(repo, ~w(remote set-url origin git@github.com:acme/repo.git))
+
+    rules = Path.join(dir, "gh-rules.json")
+    log = Path.join(dir, "gh.log")
+    prev_ssh = System.get_env("GIT_SSH_COMMAND")
+    prev_cmd = Application.get_env(:hal_c2, :gh_command)
+    prev_rules = System.get_env("FAKE_GH_RULES")
+    prev_log = System.get_env("FAKE_GH_LOG")
+
+    on_exit(fn ->
+      if prev_ssh,
+        do: System.put_env("GIT_SSH_COMMAND", prev_ssh),
+        else: System.delete_env("GIT_SSH_COMMAND")
+
+      if prev_cmd,
+        do: Application.put_env(:hal_c2, :gh_command, prev_cmd),
+        else: Application.delete_env(:hal_c2, :gh_command)
+
+      if prev_rules,
+        do: System.put_env("FAKE_GH_RULES", prev_rules),
+        else: System.delete_env("FAKE_GH_RULES")
+
+      if prev_log,
+        do: System.put_env("FAKE_GH_LOG", prev_log),
+        else: System.delete_env("FAKE_GH_LOG")
+    end)
+
+    System.put_env("GIT_SSH_COMMAND", ssh)
+    Application.put_env(:hal_c2, :gh_command, @fake_gh)
+    System.put_env("FAKE_GH_RULES", rules)
+    System.put_env("FAKE_GH_LOG", log)
+
+    # Turn the rule on before creating the worktrees so only the explicit sweep below inspects them.
+    settings(%{"worktreeOnMerge" => true})
+
+    open_worktrees =
+      for {n, id} <- [{1, "open-1"}, {2, "open-2"}, {3, "open-3"}] do
+        path = thread(repo, id)
+        File.write!(Path.join(path, "#{id}.txt"), "#{id}\n")
+        git(path, ~w(add .))
+        git(path, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [id])
+        {n, "hal-c2/#{id}", path}
+      end
+
+    merged_path = thread(repo, "merged-1")
+    File.write!(Path.join(merged_path, "merged.txt"), "merged\n")
+    git(merged_path, ~w(add .))
+    git(merged_path, ~w(-c user.name=t -c user.email=t@t commit -q -m merged))
+    {merged_head, 0} = System.cmd("git", ~w(rev-parse HEAD), cd: merged_path)
+    merged_head = String.trim(merged_head)
+
+    open_pulls =
+      for {n, branch, _path} <- open_worktrees do
+        %{
+          "number" => n,
+          "title" => "PR #{n}",
+          "url" => "https://github.com/acme/repo/pull/#{n}",
+          "baseRefName" => "main",
+          "headRefName" => branch,
+          "state" => "OPEN",
+          "isDraft" => false,
+          "isCrossRepository" => false,
+          "updatedAt" => "2026-08-24T00:00:00Z"
+        }
+      end
+
+    merged_pr = %{
+      "number" => 4,
+      "title" => "PR 4",
+      "url" => "https://github.com/acme/repo/pull/4",
+      "baseRefName" => "main",
+      "headRefName" => "hal-c2/merged-1",
+      "headRefOid" => merged_head,
+      "state" => "MERGED",
+      "isDraft" => false,
+      "isCrossRepository" => false,
+      "updatedAt" => "2026-08-24T00:00:00Z"
+    }
+
+    File.write!(
+      rules,
+      JSON.encode!([
+        %{"args" => ["pr list", "--head hal-c2/merged-1"], "stdout" => [merged_pr]},
+        %{"repository" => "acme/repo", "pulls" => open_pulls}
+      ])
+    )
+
+    :ok = HalC2.StorageCleanup.sweep()
+
+    for {_n, _branch, path} <- open_worktrees do
+      assert File.exists?(path)
+      assert kept(path) == "Not merged"
+    end
+
+    refute File.exists?(merged_path)
+
+    calls =
+      log
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+
+    open_calls = Enum.filter(calls, &((&1["stdin"] || "") =~ "PullRequestListOpen"))
+    pr_list_calls = Enum.filter(calls, &(Enum.join(&1["args"], " ") =~ "pr list"))
+
+    assert length(open_calls) == 1
+    assert length(pr_list_calls) == 1
+    assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head hal-c2/merged-1"
   end
 
   @doc false
