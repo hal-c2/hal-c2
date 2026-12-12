@@ -1607,6 +1607,45 @@ pub fn skill_items(instance: Option<&Instance>, trigger: &Trigger) -> Vec<Sugges
     )
 }
 
+/// The @ menu's threads, ranked by title: the open threads as
+/// (environment, id, title), `query` matched against the title (all of
+/// them for none), the best ten. Selecting one carries the thread as
+/// context (`thread:<environment>:<id>`).
+pub fn thread_items(threads: &[(String, String, String)], query: &str) -> Vec<Suggestion> {
+    let query = query.to_lowercase();
+    let mut scored: Vec<(i32, Suggestion)> = threads
+        .iter()
+        .filter_map(|(environment, id, title)| {
+            let score = if query.is_empty() {
+                Some(0)
+            } else {
+                score_query_match(
+                    &title.to_lowercase(),
+                    &query,
+                    0,
+                    2,
+                    Some(4),
+                    Some(6),
+                    Some(100),
+                    BOUNDARIES,
+                )
+            }?;
+            Some((
+                score,
+                Suggestion {
+                    id: format!("thread:{environment}:{id}"),
+                    kind: "thread".into(),
+                    label: title.clone(),
+                    description: "Thread".into(),
+                    replacement: format!("@{title} "),
+                },
+            ))
+        })
+        .collect();
+    scored.sort_by_key(|(score, _)| *score);
+    scored.into_iter().take(10).map(|(_, item)| item).collect()
+}
+
 /// The @ menu: the entries of a workspace search (path, is a directory),
 /// as file links.
 pub fn path_items(entries: &[(String, bool)]) -> Vec<Suggestion> {

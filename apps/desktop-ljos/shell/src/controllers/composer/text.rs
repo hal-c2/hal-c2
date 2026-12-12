@@ -271,6 +271,19 @@ pub fn with_excerpts(message: &mut Obj, excerpts: &[Excerpt]) {
             links.push(citation_link(&excerpt.citation));
             continue;
         }
+        if !excerpt.thread.is_empty() {
+            // A thread carried as context: its link is already in the text
+            // where it was chosen; the record says which thread it names.
+            records.push(json!({
+                "version": 1,
+                "contextId": format!("thread_{}", excerpt.id),
+                "kind": "thread",
+                "environmentId": text(&excerpt.thread, "environmentId"),
+                "threadId": text(&excerpt.thread, "threadId"),
+                "title": text(&excerpt.thread, "title"),
+            }));
+            continue;
+        }
         if !excerpt.review.is_empty() {
             // reviewCommentRecord: the note with the file, the lines and their text.
             let file_path = text(&excerpt.review, "filePath");
@@ -318,18 +331,21 @@ pub fn with_excerpts(message: &mut Obj, excerpts: &[Excerpt]) {
             "text": excerpt.text,
         }));
     }
-    // A quote is a link with no record, so the links decide whether anything is added.
-    if links.is_empty() {
+    // A quote is a link with no record, and a thread's record has its link
+    // in the text already: either alone adds its half.
+    if links.is_empty() && records.is_empty() {
         return;
     }
-    let joined = links.join(" ");
-    let current = text(message, "text").to_owned();
-    let next = if current.is_empty() {
-        joined
-    } else {
-        format!("{current}\n\n{joined}")
-    };
-    message.insert("text".into(), json!(next));
+    if !links.is_empty() {
+        let joined = links.join(" ");
+        let current = text(message, "text").to_owned();
+        let next = if current.is_empty() {
+            joined
+        } else {
+            format!("{current}\n\n{joined}")
+        };
+        message.insert("text".into(), json!(next));
+    }
     if records.is_empty() {
         return;
     }

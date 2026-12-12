@@ -12,7 +12,9 @@ use proptest::prelude::*;
 use serde_json::json;
 
 use crate::Hub;
-use crate::composer::{DISPATCH, draft, on_threads, open, pending_to};
+use crate::composer::{
+    DISPATCH, commands, draft, on_threads, open, pending_to, running_with_session,
+};
 
 const THREADS: [&str; 2] = ["t1", "t2"];
 
@@ -245,6 +247,69 @@ proptest! {
         for op in ops {
             world.step(op);
             world.check();
+        }
+    }
+}
+
+/// A running thread whose session may or may not steer, sent to with each
+/// intent: steer is offered, and used, only while the session can steer.
+#[derive(Clone, Debug)]
+enum SteerOp {
+    /// The session reports whether it can steer (a new session replaces it).
+    Session(bool),
+    Send(&'static str),
+}
+
+fn steer_op() -> impl Strategy<Value = SteerOp> {
+    prop_oneof![
+        any::<bool>().prop_map(SteerOp::Session),
+        prop_oneof![Just("steer"), Just("restart"), Just("")].prop_map(SteerOp::Send),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+
+    #[test]
+    fn steer_is_offered_only_when_the_session_can_steer(
+        ops in proptest::collection::vec(steer_op(), 1..12)
+    ) {
+        use crate::composer_queue::Streams;
+        let hub = running_with_session(true);
+        let mut streams = Streams::default();
+        streams.answer(&hub);
+        let mut steers = true;
+        let mut seen = 0;
+        for op in ops {
+            match op {
+                SteerOp::Session(now) => {
+                    streams.set(
+                        &hub,
+                        "t1",
+                        "provider-session",
+                        "s1",
+                        json!({"id": "s1",
+                            "capabilities": {"turns": {"supportsActiveSteering": now}}}),
+                    );
+                    steers = now;
+                }
+                SteerOp::Send(intent) => {
+                    hub.dispatch(
+                        "composer.text.set",
+                        json!({"target": "env-1:t1", "text": "more", "cursor": 4}),
+                    );
+                    hub.dispatch("composer.submit", json!({"intent": intent}));
+                    hub.mc.answer(&hub.engine, DISPATCH, Ok(json!({})));
+                    let sent = commands(&hub);
+                    prop_assert_eq!(sent.len(), seen + 1);
+                    let mode = sent[seen]["dispatchMode"]["type"].clone();
+                    seen += 1;
+                    if !steers {
+                        prop_assert_eq!(mode, "queue_after_active");
+                    }
+                }
+            }
+            prop_assert_eq!(hub.published("composer")["canSteer"].clone(), json!(steers));
         }
     }
 }

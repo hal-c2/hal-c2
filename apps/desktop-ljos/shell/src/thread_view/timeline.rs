@@ -47,12 +47,13 @@ pub const WINDOW_ITEMS: i64 = 200;
 /// How long changes wait for more before they go to the cache.
 pub const FLUSH_DELAY_MS: i32 = 500;
 
-/// The entity kinds the timeline reads; the stream's others (nodes,
-/// provider sessions, ...) are left out. Plans and the user's messages are
-/// kept for the composer (turnChanged), checkpoints for the diff panel
+/// The entity kinds the timeline reads; the stream's others (nodes, ...)
+/// are left out. Plans, the user's messages and provider sessions (what
+/// their turns can do: steering) are kept for the composer (turnChanged),
+/// checkpoints for the diff panel
 /// (checkpointsChanged) and a reply's revert (checkpointOf), subagents for
 /// the Agents tab (agentsChanged); they draw no rows.
-pub const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 10] = [
     "turn-item",
     "run",
     "run-attempt",
@@ -62,6 +63,7 @@ pub const KINDS: [&str; 9] = [
     "checkpoint",
     "subagent",
     "provider-thread",
+    "provider-session",
 ];
 /// The kinds a window bounds (HalC2.Streams.View): the client holds those
 /// of the runs from its floor on. The rest are held whole.
@@ -1630,6 +1632,15 @@ impl Timeline {
         self.entities.get(kind).unwrap_or(&NO_ENTITIES)
     }
 
+    /// Whether the thread's provider can take a message into its running
+    /// turn (a session's `turns.supportsActiveSteering`); a provider that
+    /// cannot is only offered the queue. No session known reads as able.
+    pub fn can_steer(&self) -> bool {
+        !self.entities("provider-session").values().any(|session| {
+            session["capabilities"]["turns"]["supportsActiveSteering"] == json!(false)
+        })
+    }
+
     fn row_time(&self, row: &Row) -> Option<DateTime<Utc>> {
         if row.kind == "fold" {
             return row.at;
@@ -2260,7 +2271,7 @@ impl Timeline {
             self.store(kind, id, next);
             return false;
         }
-        if kind == "plan" || kind == "message" {
+        if kind == "plan" || kind == "message" || kind == "provider-session" {
             // The agent's streamed replies are the turn items'; only the
             // user's messages (a queued run's text) are kept.
             if kind == "message" && text(next.as_ref().unwrap_or(&NONE), "role") != "user" {

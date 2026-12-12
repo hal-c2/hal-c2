@@ -188,6 +188,7 @@ mobile/composer.feature: A queued message cannot be saved empty
 mobile/composer.feature: A queued message edit does not come back after the app restarts
 mobile/composer.feature: A queued message that starts running while it is edited keeps the edit when the draft was empty
 mobile/composer.feature: A usage limit is explained above the composer
+mobile/composer.feature: An agent that cannot take a steer is only offered the queue
 mobile/composer.feature: Dismissing the keyboard keeps the draft
 mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [FUTO, a new thread with no project]
 mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [Gboard, a saved draft reopened from the thread list]
