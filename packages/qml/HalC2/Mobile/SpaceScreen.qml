@@ -102,6 +102,10 @@ Item {
         pageExpected = false;
         // A live link to the page already selected leaves `pageId` unchanged, so
         // `onPageIdChanged` does not run; leave the links or version view for the page.
+        // The title test folds case and reads an empty title as "Untitled", as the
+        // controller's resolve does, so a live page with this title always exists and
+        // the link opens a live page: this one, or an older namesake, whose `pageId`
+        // change `onPageIdChanged` then follows.
         const currentTitle = (Spaces.page.title ?? "").trim() || "Untitled";
         const samePage = Spaces.pageId !== "" && Spaces.page.trashed !== true
             && ((id !== "" && id === Spaces.pageId)
