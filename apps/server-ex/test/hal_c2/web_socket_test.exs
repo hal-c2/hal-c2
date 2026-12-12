@@ -1413,6 +1413,28 @@ defmodule HalC2.Web.SocketTest do
     assert HalC2.Test.OldMc.watchers(old) == []
   end
 
+  # localServers' shape carries its addresses, `{:local_servers, mc, urls}`, unlike the
+  # other services': a restart of the service alone is followed all the same (#2283).
+  test "a localServers watch hears from the service again after it restarts alone",
+       %{port: port} do
+    start_supervised!(HalC2.LocalServers)
+    shape = %{"type" => "localServers", "mc" => Atom.to_string(node())}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+    local_servers? = &(&1["t"] == "localServers" and &1["id"] == 1)
+    {_frame, _, client} = WsClient.recv_until(client, local_servers?, 5_000)
+
+    pid = Process.whereis(HalC2.LocalServers)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+
+    # The socket watches the new server: its list is the next frame, and it knows the socket.
+    {_frame, _, _client} = WsClient.recv_until(client, local_servers?, 5_000)
+    restarted = Process.whereis(HalC2.LocalServers)
+    assert restarted not in [nil, pid]
+    assert map_size(:sys.get_state(restarted).watchers) == 1
+  end
+
   # An MC from before `watch_service/3` is watched as before, without a monitor.
   test "a watched service on an MC from before watch_service is followed", %{port: port} do
     {_peer, old} = HalC2.Test.OldMc.start(self())

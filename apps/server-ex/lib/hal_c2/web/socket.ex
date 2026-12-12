@@ -1075,8 +1075,10 @@ defmodule HalC2.Web.Socket do
   # `:DOWN` at once. Answers `{monitor, entry}` for `services`, or nil for any other
   # shape, a service not running, one whose parent is no supervisor to wait on
   # (`service/1`), or an MC from before `watch_service/3`.
-  defp monitor_service(id, {kind, mc}, {pid, supervisor}) when is_map_key(@services, kind),
-    do: {Process.monitor(pid), {id, mc, Map.fetch!(@services, kind), supervisor}}
+  defp monitor_service(id, shape, {pid, supervisor}) do
+    if name = service_name(shape),
+      do: {Process.monitor(pid), {id, elem(shape, 1), name, supervisor}}
+  end
 
   defp monitor_service(_id, _shape, _found), do: nil
 
@@ -1295,8 +1297,13 @@ defmodule HalC2.Web.Socket do
   defp call_watch(mc, module, fun, args, false),
     do: {:erpc.call(mc, module, fun, args, :infinity), nil}
 
-  defp service?({kind, _mc}), do: is_map_key(@services, kind)
-  defp service?(_shape), do: false
+  defp service?(shape), do: service_name(shape) != nil
+
+  # The server one of `@services` is registered as, for its shape: `{kind, mc}`, or
+  # `localServers`' `{:local_servers, mc, urls}`.
+  defp service_name({:local_servers, _mc, _urls}), do: Map.fetch!(@services, :local_servers)
+  defp service_name({kind, _mc}) when is_map_key(@services, kind), do: Map.fetch!(@services, kind)
+  defp service_name(_shape), do: nil
 
   # Lets go of the watch of `shape` under `ref`; `others`, the socket's other
   # subscriptions to it (`%{id => ref}`). Without a ref (an MC from before refs, or a
