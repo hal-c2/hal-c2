@@ -459,8 +459,14 @@ def ambiguous_steps() -> int:
     MC boot, one line two definitions match is a failure). A machine without Elixir,
     CI's Ledger job, leaves it to mc_check, which runs the same task."""
     server = ROOT / "apps/server-ex"
-    mix = ["mise", "exec", "--", "mix"] if shutil.which("mise") else ["mix"]
-    if not shutil.which(mix[0]):
+    if shutil.which("mise"):
+        # mise without the project's Elixir installed has no `mix` to exec.
+        found = subprocess.run(["mise", "which", "mix"], cwd=server, capture_output=True).returncode == 0
+        mix = ["mise", "exec", "--", "mix"]
+    else:
+        found = shutil.which("mix") is not None
+        mix = ["mix"]
+    if not found:
         print("features:check: no Elixir here, so MC step definitions are not checked for ambiguity")
         return 0
     env = {**os.environ, "MIX_ENV": "test"}
