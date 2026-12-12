@@ -256,7 +256,7 @@ defmodule HalC2.Upgrade.Source do
   Packs the release at `root` into the bundle of the version it starts, at `path`:
   its `bin`, `lib`, that version's `releases/` and its ERTS (`mix hal_c2.bundle`).
   `version:` packs that version instead, with the ERTS its `upgrade.json` names, and
-  `lib: :listed` only the applications that lists: an installed release
+  `lib: :listed` only the applications its release names: an installed release
   (`ensure_own/1`) keeps those of other versions too, and may start another next.
   """
   def pack(root, path, opts \\ []) do
@@ -274,9 +274,12 @@ defmodule HalC2.Upgrade.Source do
     erts = if opts[:version], do: manifest["erts"] || start_erts, else: start_erts
 
     lib =
-      case {opts[:lib], manifest["applications"]} do
-        {:listed, %{} = apps} -> for {name, vsn} <- apps, do: Path.join("lib", "#{name}-#{vsn}")
-        _ -> ["lib"]
+      case {opts[:lib], listed(root, version, manifest)} do
+        {:listed, apps} when apps != nil ->
+          for {name, vsn} <- apps, do: Path.join("lib", "#{name}-#{vsn}")
+
+        _ ->
+          ["lib"]
       end
 
     files =
@@ -286,6 +289,18 @@ defmodule HalC2.Upgrade.Source do
 
     File.mkdir_p!(Path.dirname(path))
     :ok = :erl_tar.create(String.to_charlist(path), files, [:compressed])
+  end
+
+  # The applications of release `version` as its release file names them (a
+  # dependency rebuilt at its version is `<vsn>+<build>` there, `HalC2.Upgrade`), or
+  # as its manifest does.
+  defp listed(root, version, manifest) do
+    rel = HalC2.Upgrade.Release.rel_file(Path.join(root, "releases"), version)
+
+    case :file.consult(String.to_charlist(rel)) do
+      {:ok, [{:release, _name, _erts, apps}]} -> for app <- apps, do: {elem(app, 0), elem(app, 1)}
+      _ -> manifest["applications"]
+    end
   end
 
   @doc """

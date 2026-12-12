@@ -805,13 +805,15 @@ defmodule HalC2.Test.Mc do
   (`{module, beam}`, or `{module, beam, running beam}` for one with no beam file) in
   place of the code it runs. Those modules join the running release at the code
   that runs, and are loaded back when the scenario ends. `changes["sys.config"]` is
-  the release's configuration rather than a manifest entry, and `changes["bin"]`
-  (`%{name => script}`) the bundle's launchers.
+  the release's configuration rather than a manifest entry, `changes["bin"]`
+  (`%{name => script}`) the bundle's launchers, and `changes["libs"]` (`%{app =>
+  {vsn, [{module, beam}]}}`) its applications besides the MC's code.
   """
   def bundle(mc, version, changes \\ %{}, modules \\ []) do
     dir = tmp_dir(mc, "bundle")
     {sys, changes} = Map.pop(changes, "sys.config", [])
     {bin, changes} = Map.pop(changes, "bin", %{})
+    {libs, changes} = Map.pop(changes, "libs", %{})
     {root, from} = {HalC2.Upgrade.release_root(), HalC2.Upgrade.version()}
 
     running =
@@ -840,12 +842,15 @@ defmodule HalC2.Test.Mc do
 
     new = for entry <- modules, do: {elem(entry, 0), elem(entry, 1)}
 
+    for {app, {vsn, beams}} <- libs, do: HalC2.Test.Release.lib(dir, app, vsn, beams)
+
     HalC2.Test.Release.write(
       dir,
       version,
       running ++ new,
       Map.merge(manifest(version), changes),
-      sys
+      sys,
+      for({app, {vsn, _}} <- libs, do: {app, vsn})
     )
 
     path =
