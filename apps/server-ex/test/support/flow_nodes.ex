@@ -6,11 +6,19 @@ defmodule HalC2.Test.FlowNodes do
   as it starts waiting; `send(pid, :let_go)` lets it finish. While `:flow_test_active`
   names an atomics of two (`:atomics.new(2, [])`), it counts the holds going in the
   first and the most going at once in the second. `test.requests` starts a run and
-  hands on the `requests` it was run with, a list no core node gives. `test.raise`
-  raises.
+  hands on the `requests` it was run with, a list no core node gives, and
+  `test.toolRequests` hands on the `requests` of an agent's tool call (`trigger.mcpTool`'s
+  arguments). `test.raise` raises.
   """
 
-  def modules, do: [__MODULE__.Fail, __MODULE__.Hold, __MODULE__.Requests, __MODULE__.Raise]
+  def modules,
+    do: [
+      __MODULE__.Fail,
+      __MODULE__.Hold,
+      __MODULE__.Requests,
+      __MODULE__.ToolRequests,
+      __MODULE__.Raise
+    ]
 
   defmodule Fail do
     @moduledoc false
@@ -124,5 +132,28 @@ defmodule HalC2.Test.FlowNodes do
     @impl true
     def run(_inputs, _config, ctx),
       do: {:ok, %{"requests" => (ctx.trigger || %{})["requests"] || []}}
+  end
+
+  defmodule ToolRequests do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "test.toolRequests",
+        "label" => "Tool requests",
+        "description" => "Hands on the requests of an agent's tool call, for a scenario.",
+        "category" => "transform",
+        "role" => "step",
+        "inputs" => [input("arguments", "Arguments", "json", true)],
+        "outputs" => [output("requests", "Requests", "list")]
+      })
+    end
+
+    @impl true
+    def run(inputs, _config, _ctx),
+      do: {:ok, %{"requests" => (inputs["arguments"] || %{})["requests"] || []}}
   end
 end
