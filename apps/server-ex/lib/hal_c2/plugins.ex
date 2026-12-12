@@ -3016,10 +3016,20 @@ defmodule HalC2.Plugins do
 
   # --- listing ------------------------------------------------------------------------
 
-  defp list(state),
-    do: state.plugins |> Map.values() |> Enum.sort_by(& &1.id) |> Enum.map(&entry/1)
+  defp list(state) do
+    plugins = state.plugins |> Map.values() |> Enum.sort_by(& &1.id)
+    sandbox = sandbox_check(plugins)
+    Enum.map(plugins, &entry(&1, sandbox))
+  end
 
-  defp entry(plugin) do
+  # The sandbox probe is machine-global, so a listing asks it once for all its pure plugins.
+  defp sandbox_check(plugins) do
+    if Enum.any?(plugins, &(&1.pure != nil)), do: HalC2.Plugins.Sandbox.check()
+  end
+
+  defp entry(plugin), do: entry(plugin, sandbox_check([plugin]))
+
+  defp entry(plugin, sandbox) do
     config = config(plugin.id)
 
     enabled = enabled?(plugin)
@@ -3062,7 +3072,7 @@ defmodule HalC2.Plugins do
       "contributes" => package["contributes"] || %{},
       "runsCode" => (plugin.module != nil or plugin.sources != []) and not plugin.bundled,
       "sandboxed" => plugin.pure != nil,
-      "sandboxError" => sandbox_error(plugin),
+      "sandboxError" => sandbox_error(plugin, sandbox),
       "denied" => plugin.denied,
       "revision" => revision(plugin),
       "enabled" => enabled,
@@ -3087,14 +3097,9 @@ defmodule HalC2.Plugins do
   # Why a plugin with pure code could not start its sandbox on this machine, from the
   # probe the sandbox keeps (`HalC2.Plugins.Sandbox.check/0`), so the list says it before
   # a flow runs a pure node.
-  defp sandbox_error(%{pure: nil}), do: nil
-
-  defp sandbox_error(_plugin) do
-    case HalC2.Plugins.Sandbox.check() do
-      :ok -> nil
-      {:error, reason} -> reason
-    end
-  end
+  defp sandbox_error(%{pure: nil}, _sandbox), do: nil
+  defp sandbox_error(_plugin, {:error, reason}), do: reason
+  defp sandbox_error(_plugin, _ok), do: nil
 
   defp permissions(plugin) do
     for permission <- plugin.manifest[:permissions] || [] do
