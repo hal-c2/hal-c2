@@ -291,7 +291,9 @@ defmodule HalC2.Upgrade.Source do
 
   # The applications of release `version` as its release file names them (a
   # dependency rebuilt at its version is `<vsn>+<build>` there, `HalC2.Upgrade`), or
-  # as its manifest does.
+  # as its manifest does. The release file is this MC's own release's, written by
+  # `mix release` or an update it installed.
+  # sobelow_skip ["DOS.Consult"]
   defp listed(root, version, manifest) do
     rel = HalC2.Upgrade.Release.rel_file(Path.join(root, "releases"), version)
 
