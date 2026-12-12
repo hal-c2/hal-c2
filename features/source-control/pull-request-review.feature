@@ -491,7 +491,7 @@ Feature: Reviewing a pull request
     When the user comments on the removed line 12 and submits the review
     Then the comment arrives on the removed line
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The review page
     When the user opens pull request 42
     Then the description, conversation, checks and code are shown on its review page
@@ -953,6 +953,27 @@ Feature: Reviewing a pull request
       | choice   | result                                          |
       | "Open"   | "https://example.com/docs" opens in the browser |
       | "Cancel" | nothing opens                                   |
+
+  # #1815: the host stands out above the whole address, and a "user@" before it is not the
+  # host: a link to "https://example.com@evil.test/" goes to evil.test.
+  @mobile @priority-high
+  Scenario Outline: On the phone a tapped link names the host it goes to
+    Given a comment on pull request 42 links "the docs" to <address>
+    When the user points at "the docs" in the comment
+    Then the host shown is <host> and the address <address>
+
+    Examples:
+      | address                          | host          |
+      | "https://example.com/docs"       | "example.com" |
+      | "https://example.com@evil.test/" | "evil.test"   |
+
+  # A finger cannot Ctrl-click: the desktop's hint to, shown while a pointer rests on a link,
+  # is not shown while a finger does.
+  @mobile @priority-low
+  Scenario: A finger resting on a link on the phone is not offered a Ctrl-click
+    Given a comment on pull request 42 links "the docs" to "https://example.com/docs"
+    When the user holds a finger on "the docs" in the comment
+    Then no hint to Ctrl-click the link is shown
 
   # As in an agent's reply, a plain click selects text, and a link opens on a Ctrl-click (Cmd on
   # macOS) or a tap. The same holds for a code review's summary and comments and a planner

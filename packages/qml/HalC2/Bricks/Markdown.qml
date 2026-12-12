@@ -491,9 +491,10 @@ Item {
             return [this];
         }
         // Shown off its own text: bound to the link instead, it could open
-        // with the previous link's text.
+        // with the previous link's text. Only a pointer that can Ctrl-click
+        // is told to: a finger resting on a link sets hoveredLink too.
         ToolTip.visible: ToolTip.text.length > 0
-        ToolTip.text: hoveredLink.length > 0 && !hoveredLink.startsWith("task:") && !previewed ? qsTr("%1\n%2-click to open").arg(hoveredLink).arg(Qt.platform.os === "osx" ? "⌘" : "Ctrl") : ""
+        ToolTip.text: linkPointer.hovered && hoveredLink.length > 0 && !hoveredLink.startsWith("task:") && !previewed ? qsTr("%1\n%2-click to open").arg(hoveredLink).arg(Qt.platform.os === "osx" ? "⌘" : "Ctrl") : ""
         ToolTip.delay: 600
         TapHandler {
             acceptedButtons: Qt.LeftButton
@@ -512,6 +513,7 @@ Item {
         }
         HoverHandler {
             id: linkPointer
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         }
         PullRequestLinkCard {
             previews: root.linkPreviews

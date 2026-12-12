@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use ljos::item::{PointerEvent, PointerId, PointerSource};
+use ljos::item::{MouseButtons, PointerEvent, PointerId, PointerSource};
 use ljos::prelude::{Engine, ObjectId, Value as Js};
 
 use crate::expect;
@@ -73,6 +73,33 @@ fn confirmation_shows(world: &World, address: &str) -> bool {
         && text("webLinkHost").as_deref() == Some(host_of(address))
 }
 
+/// A finger on the screen, as the phone's own touches are.
+fn finger(event: PointerEvent) -> PointerEvent {
+    event
+        .with_source(PointerSource::FINGER)
+        .with_id(PointerId(1))
+}
+
+/// Opens the pull request a step commented on at its conversation, and
+/// tells where `words` are drawn in the comment.
+fn reach_comment(world: &mut World, words: &str) -> Outcome<(f64, f64)> {
+    let number = commented(world);
+    open_review(world, number)?;
+    world.open()?;
+    // The comment is in the review's conversation.
+    world.touch("reviewSection-conversation")?;
+    world.wait_until(
+        |w| prose_point(w, words).is_some(),
+        |w| {
+            format!(
+                "the comment to show \"{words}\"; the screen says: {}",
+                w.texts().join(" | ")
+            )
+        },
+    )?;
+    Ok(prose_point(world, words).unwrap_or_default())
+}
+
 fn panel_open(world: &World) -> bool {
     world
         .find("pullRequestsPanel")
@@ -115,27 +142,7 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user points at {Q} in the comment"),
         |world, c, _| {
-            let number = commented(world);
-            open_review(world, number)?;
-            world.open()?;
-            // The comment is in the review's conversation.
-            world.touch("reviewSection-conversation")?;
-            let words = c[0].clone();
-            world.wait_until(
-                |w| prose_point(w, &words).is_some(),
-                |w| {
-                    format!(
-                        "the comment to show \"{words}\"; the screen says: {}",
-                        w.texts().join(" | ")
-                    )
-                },
-            )?;
-            let (x, y) = prose_point(world, &c[0]).unwrap_or_default();
-            let finger = |event: PointerEvent| {
-                event
-                    .with_source(PointerSource::FINGER)
-                    .with_id(PointerId(1))
-            };
+            let (x, y) = reach_comment(world, &c[0])?;
             world.pointer(|now| finger(PointerEvent::press(x, y, now)))?;
             world.pointer(|now| finger(PointerEvent::release(x, y, now)))?;
             world.on_settings_page.insert(
@@ -184,6 +191,77 @@ pub fn register(steps: &mut Steps) {
             )
         },
     );
+    // A finger resting on a link: it shakes a little, as one does, and
+    // stays until the link's menu shows.
+    steps.step(
+        &format!("the user holds a finger on {Q} in the comment"),
+        |world, c, _| {
+            let (x, y) = reach_comment(world, &c[0])?;
+            world.pointer(|now| finger(PointerEvent::press(x, y, now)))?;
+            world
+                .pointer(|now| finger(PointerEvent::moved(x + 1.0, y, MouseButtons::LEFT, now)))?;
+            let mut held = 0;
+            while !world
+                .find("webLinkMenu")
+                .is_some_and(|menu| world.flag(menu, "visible"))
+                && held < 3000
+            {
+                world.advance(100)?;
+                held += 100;
+            }
+            expect!(
+                world.find("webLinkMenu").is_some(),
+                "the link's menu after holding for {held} ms; the screen says: {}",
+                world.texts().join(" | ")
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the host shown is {Q} and the address {Q}"),
+        |world, c, _| {
+            let (host, address) = (c[0].clone(), c[1].clone());
+            let text = |w: &World, name: &str| w.find(name).map(|item| w.text_of(item, "text"));
+            world.wait_until(
+                |w| {
+                    w.find("webLinkConfirm")
+                        .is_some_and(|dialog| w.flag(dialog, "visible"))
+                        && text(w, "webLinkHost").as_deref() == Some(host.as_str())
+                        && text(w, "webLinkAddress").as_deref() == Some(address.as_str())
+                },
+                |w| {
+                    format!(
+                        "the host {host} above {address}; the host shown is {:?}, the address {:?}",
+                        text(w, "webLinkHost"),
+                        text(w, "webLinkAddress")
+                    )
+                },
+            )
+        },
+    );
+    // The desktop's hint shows after a pointer has rested on the link a while.
+    steps.step("no hint to Ctrl-click the link is shown", |world, _, _| {
+        world.advance(1000)?;
+        world.sync()?;
+        let hints = |w: &World| {
+            let found = std::cell::RefCell::new(Vec::new());
+            w.find_where(|engine, item| {
+                let text = engine
+                    .to_js_string(&engine.read_by_name(item, "text"))
+                    .to_string();
+                if text.contains("-click to open")
+                    && matches!(engine.read_by_name(item, "visible"), Js::Bool(true))
+                {
+                    found.borrow_mut().push(text);
+                }
+                false
+            });
+            found.into_inner()
+        };
+        let shown = hints(world);
+        expect!(shown.is_empty(), "the phone shows {shown:?}");
+        Ok(())
+    });
     steps.step(
         r"pull request (\d+) is listed with its stack",
         |world, c, _| {
