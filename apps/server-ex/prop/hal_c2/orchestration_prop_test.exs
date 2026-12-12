@@ -123,6 +123,8 @@ defmodule HalC2.OrchestrationPropTest do
         Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
         Process.put(:refused_steers, [])
         Process.put(:steer_log, {0, []})
+        # The plugin starts enabled each run; a run that ended with it gone must not leak.
+        Process.put(:gone, false)
 
         Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
 
