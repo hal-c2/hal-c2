@@ -54,7 +54,6 @@ defmodule HalC2.Plugins.Sandbox do
   @apps [:kernel, :stdlib, :compiler, :elixir, :logger]
   @purpose "Sandboxed plugin code"
   @namespaces ~w(--unshare-all --unshare-user --disable-userns)
-  @purpose "Sandboxed plugin code"
 
   @type server :: String.t() | GenServer.server()
 
