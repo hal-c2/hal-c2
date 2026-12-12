@@ -379,13 +379,20 @@ defmodule HalC2.Flows do
       ids = Enum.filter(ids, &Map.has_key?(shown, &1))
       gone = MapSet.new(ids)
 
-      # A removed node's grants go with it; a plugin's node shown again asks anew.
+      # A removed node's grants and meter go with it; a plugin's node shown again asks
+      # anew and starts a fresh budget.
       grants =
         for {key, %{"nodeId" => node_id}} <- StreamState.get(state, "flowGrant"),
             MapSet.member?(gone, node_id),
             do: {"flowGrant", key, Patch.delete()}
 
-      {Shipped.changes(graph, Overrides.remove_nodes(graph, ids), flow_id) ++ grants, {:ok, %{}}}
+      meters =
+        for {node_id, _} <- StreamState.get(state, "flowMeter"),
+            MapSet.member?(gone, node_id),
+            do: {"flowMeter", node_id, Patch.delete()}
+
+      {Shipped.changes(graph, Overrides.remove_nodes(graph, ids), flow_id) ++ grants ++ meters,
+       {:ok, %{}}}
     end)
   end
 
