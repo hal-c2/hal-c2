@@ -142,10 +142,7 @@ fn listed(world: &World) -> Vec<(String, ljos::prelude::ObjectId)> {
 fn part_of(world: &World, row: ljos::prelude::ObjectId, part: &str) -> String {
     world
         .find_under(row, |engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                == part
+            engine.to_js_string(&engine.read_by_name(item, "objectName")) == part
         })
         .map(|item| world.text_of(item, "text"))
         .unwrap_or_default()

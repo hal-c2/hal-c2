@@ -153,7 +153,7 @@ pub fn register(steps: &mut Steps) {
             let used = count(&c[0]);
             world.wait_for_with(
                 move |w| reading(w)["usedTokens"].as_f64() == Some(used),
-                |w| seen(w),
+                seen,
             )
         },
     );
@@ -214,7 +214,7 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             world.wait_for_with(
                 |w| meter_shown(w) && reading(w)["nearlyFull"] == json!(true),
-                |w| seen(w),
+                seen,
             )?;
             open_details(world)?;
             let view = composer(world)?;
@@ -243,7 +243,7 @@ pub fn register(steps: &mut Steps) {
             context_usage["cost"] =
                 json!({"amount": c[1].parse::<f64>().unwrap_or(0.0), "currency": "USD"});
             report(world, context_usage)?;
-            world.wait_for_with(|w| !text(&reading(w)["cost"]).is_empty(), |w| seen(w))
+            world.wait_for_with(|w| !text(&reading(w)["cost"]).is_empty(), seen)
         },
     );
     steps.step(
@@ -308,7 +308,7 @@ pub fn register(steps: &mut Steps) {
                     });
                     text(&reading(w)["cost"]).is_empty() && !shown_cost
                 },
-                |w| seen(w),
+                seen,
             )
         },
     );

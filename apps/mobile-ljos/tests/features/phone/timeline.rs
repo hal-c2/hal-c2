@@ -324,7 +324,7 @@ pub fn register(steps: &mut Steps) {
             if role(world, work, "entries").as_array().map_or(0, Vec::len) < 2 {
                 toggle_group(world)?;
             }
-            world.wait_for("both calls", |w| entries(w).map_or(false, |e| e.len() == 2))?;
+            world.wait_for("both calls", |w| entries(w).is_ok_and(|e| e.len() == 2))?;
             let labels: Vec<String> = entries(world)?
                 .iter()
                 .map(|call| text(&call["statusLabel"]))
@@ -467,7 +467,7 @@ pub fn register(steps: &mut Steps) {
         ),
         |world, c, _| {
             world.wait_for("one group", |w| {
-                rows_of(w, "subagents").map_or(false, |r| r.len() == 1)
+                rows_of(w, "subagents").is_ok_and(|r| r.len() == 1)
             })?;
             let row = rows_of(world, "subagents")?[0];
             let counts = "1 working · 1 done · 1 failed";
@@ -505,7 +505,7 @@ pub fn register(steps: &mut Steps) {
             let group = drawn(world, "subagentGroup")?;
             crate::steps::timeline_activity::click(world, group)?;
             world.wait_for("the group to open", |w| {
-                rows_of(w, "subagent").map_or(false, |r| r.len() == 3)
+                rows_of(w, "subagent").is_ok_and(|r| r.len() == 3)
             })?;
             let titles: Vec<String> = rows_of(world, "subagent")?
                 .into_iter()
