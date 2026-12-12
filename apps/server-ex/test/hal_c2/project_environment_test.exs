@@ -4,11 +4,15 @@ defmodule HalC2.ProjectEnvironmentTest do
   alias HalC2.ProjectEnvironment
 
   # Checkouts are made under TMPDIR, so a fixture's mise or direnv config sits under
-  # no repository's own.
+  # no repository's own. A TMPDIR under the home directory still finds the user's
+  # `~/.config/mise/config.toml`, so neither real manager ever runs: each starts as a
+  # stand-in that loads nothing, and a test's `fake/5` replaces it.
   setup do
     dir = Path.join(System.tmp_dir!(), "project-env-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
+    fake(dir, "mise", "{}")
+    fake(dir, "direnv", "{}")
 
     on_exit(fn ->
       File.rm_rf!(dir)
@@ -29,6 +33,22 @@ defmodule HalC2.ProjectEnvironmentTest do
 
     File.mkdir_p!(root)
     root
+  end
+
+  defp mise_config_above?(dir) do
+    files = ~w(mise.toml mise.local.toml .mise.toml .mise.local.toml .config/mise.toml
+               .config/mise/config.toml mise/config.toml .mise/config.toml .tool-versions)
+
+    dir
+    |> Path.expand()
+    |> Stream.iterate(&Path.dirname/1)
+    |> Enum.reduce_while(false, fn here, _ ->
+      cond do
+        Enum.any?(files, &File.regular?(Path.join(here, &1))) -> {:halt, true}
+        Path.dirname(here) == here -> {:halt, false}
+        true -> {:cont, false}
+      end
+    end)
   end
 
   # A stand-in for a manager: a script that prints `out` to stdout, `err` to stderr
@@ -142,7 +162,9 @@ defmodule HalC2.ProjectEnvironmentTest do
       assert ProjectEnvironment.load(%{"projectEnvironment" => "auto"}, Path.join(root, "sub")) ==
                {[{"FROM_MISE", "1"}], []}
 
-      assert ProjectEnvironment.load(%{"projectEnvironment" => "auto"}, bare) == {[], []}
+      # A TMPDIR under a home with a global mise config has that config apply to it.
+      unless mise_config_above?(dir),
+        do: assert(ProjectEnvironment.load(%{"projectEnvironment" => "auto"}, bare) == {[], []})
     end
 
     test "direnv's variables sit over mise's, and its unsets are left", %{dir: dir} do
@@ -281,6 +303,10 @@ defmodule HalC2.ProjectEnvironmentTest do
   end
 
   describe "the real managers" do
+    setup do
+      Application.delete_env(:hal_c2, :project_environment_commands)
+    end
+
     test "mise env reads a trusted checkout's [env]", %{dir: dir} do
       if System.find_executable("mise") do
         root = checkout(dir, %{"mise.toml" => ~s([env]\nSOME_URL = "https://example.test/mcp"\n)})

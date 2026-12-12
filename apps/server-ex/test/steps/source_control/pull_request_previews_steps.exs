@@ -12,7 +12,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
   import ExUnit.Assertions
 
   alias HalC2.Steps.SourceControl.Shared
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{Fifo, Mc}
   alias HalC2.Test.Mc.World
 
   @preview_fields "number title url state isDraft createdAt"
@@ -106,7 +106,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
     id = System.unique_integer([:positive])
     client = Mc.rpc(client, context.mc.environment, id, "pullRequests.detail", ref(context, 42))
     # Reading the fifo returns once the fake GitHub is inside the details read.
-    {_, 0} = System.cmd("cat", [started])
+    Fifo.read!(started)
 
     context
     |> World.put_client(client)

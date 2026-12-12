@@ -5,6 +5,7 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 import HalC2.Shell
 import HalC2.Bricks
+import "../Bricks/js/spaceLinks.js" as SpaceLinks
 
 // One block of the open page in the phone layout. Its text is drawn as Markdown
 // (the chat's Markdown brick, untrusted); a tap on a link opens it, and a tap
@@ -92,10 +93,11 @@ Rectangle {
     // marker, so a second paragraph stays in the item.
     // Code is drawn inside a fence longer than any it holds.
     readonly property string drawnSource: kind === "code" ? fenced(text, language)
-                                        : marker === "" ? text : marker + text.replace(/\n/g, "\n" + " ".repeat(marker.length))
+                                        : marker === "" ? SpaceLinks.renderWikilinks(text)
+                                        : marker + SpaceLinks.renderWikilinks(text).replace(/\n/g, "\n" + " ".repeat(marker.length))
 
     signal menuRequested
-    signal linkOpened
+    signal linkOpened(string targetPageId, string targetTitle)
     signal commentsRequested
 
     // The source of the one fenced "mermaid" block `text` is, or "" (as the
@@ -123,10 +125,18 @@ Rectangle {
             Shell.dispatch("space.block.update", { blockId: blockId, text: editor.text });
     }
 
-    // The link a drawn block opens: the web, mail and the app's own, which
-    // Shell.openExternal opens. A path or an in-page anchor is text to edit.
     function openable(link) {
-        return /^(https?|mailto|hal-c2):/i.test(link) ? link : "";
+        return SpaceLinks.openable(link);
+    }
+
+    function openTarget(target) {
+        const parsed = SpaceLinks.parseTarget(target);
+        if (parsed === null)
+            return;
+        if (parsed.kind === "page")
+            row.linkOpened(parsed.targetPageId, parsed.targetTitle);
+        else
+            Shell.openExternal(parsed.url);
     }
 
     // Whether an item's text, after its marker, is Markdown that is no list
@@ -307,7 +317,7 @@ Rectangle {
                                         return;
                                     const link = row.openable(drawnText.linkAt(eventPoint.position.x, eventPoint.position.y));
                                     if (link.length > 0)
-                                        Shell.openExternal(link);
+                                        row.openTarget(link);
                                     else
                                         row.edit(eventPoint.position.x, eventPoint.position.y);
                                 }
@@ -450,7 +460,7 @@ Rectangle {
                 visible: row.kind === "subpage_link"
                 subtle: true
                 text: row.linkedTitle
-                onClicked: row.linkOpened()
+                onClicked: row.linkOpened(row.linkedPageId, row.linkedTitle)
             }
 
             Label {

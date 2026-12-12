@@ -10,7 +10,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
   import ExUnit.Assertions
 
   alias HalC2.Steps.SourceControl.Shared
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{Fifo, Mc}
   alias HalC2.Test.Mc.World
 
   @stages %{
@@ -531,7 +531,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
       World.await_setup(context, &(World.setup_stage(&1, "setup-script") == "running"))
 
     # Opening the pipe waits for git to have taken the name.
-    {_, 0} = System.cmd("cat", [renamed])
+    Fifo.read!(renamed)
     context
   end
 
@@ -544,7 +544,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context = launch(context, "list the files")
 
     # Opening the pipe waits for the script to have switched.
-    {_, 0} = System.cmd("cat", [switched])
+    Fifo.read!(switched)
     context
   end
 
@@ -1269,7 +1269,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
         "again"
       )
 
-    {out, 0} = Task.await(reader, 15_000)
+    out = Task.await(reader, 20_000)
     [pid, _] = String.split(String.trim(out), " ", parts: 2)
     ExUnit.Callbacks.on_exit(fn -> System.cmd("kill", [pid], stderr_to_stdout: true) end)
     Map.put(context, :replaced, finished)
@@ -1970,7 +1970,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     root = World.project(context).root
     {reader, _pipe} = checkout_hook(context, root)
     context = launch(context, "list the files")
-    {out, 0} = Task.await(reader, 15_000)
+    out = Task.await(reader, 20_000)
     [pid, path] = String.split(String.trim(out), " ", parts: 2)
     ExUnit.Callbacks.on_exit(fn -> System.cmd("kill", [pid], stderr_to_stdout: true) end)
 
@@ -1989,7 +1989,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     hook = Path.join(root, ".git/hooks/post-checkout")
     File.write!(hook, "#!/bin/sh\necho \"$$ $(pwd)\" > '#{pipe}'\nexec sleep 600\n")
     File.chmod!(hook, 0o755)
-    {Task.async(fn -> System.cmd("cat", [pipe]) end), pipe}
+    {Task.async(fn -> Fifo.read!(pipe, 15_000) end), pipe}
   end
 
   defp ending_script(context, title, command, code) do

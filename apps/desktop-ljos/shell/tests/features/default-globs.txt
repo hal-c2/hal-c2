@@ -876,7 +876,7 @@ space/images.feature
 space/presence.feature
 space/markdown.feature
 space/project-files.feature
-space/search-and-links.feature:A wikilink inside code*
+space/search-and-links.feature
 space/prompt.feature
 composer/qt-scenarios.feature
 navigation/qt-scenarios.feature

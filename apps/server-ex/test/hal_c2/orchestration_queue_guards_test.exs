@@ -161,8 +161,10 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     :ok = :sys.suspend(stream)
     :erlang.trace(stream, true, [:receive, :send])
 
+    # What follows the end starts under `HalC2.Streams.Tasks`, its first task first.
+    tasks = Process.whereis(HalC2.Streams.Tasks)
+    :erlang.trace(tasks, true, [:procs])
     ender = spawn(fn -> TurnWriter.abandon(thread_id, running["id"], "failed", nil) end)
-    :erlang.trace(ender, true, [:procs])
     await_transact(stream, ender)
 
     test = self()
@@ -175,7 +177,8 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert {:ok, _} = receive(do: ({:unarchived, result} -> result))
 
     # What follows the end runs in a task of its own; once it is over, the queue waits.
-    task = receive(do: ({:trace, ^ender, :spawn, task, _} -> task))
+    task = receive(do: ({:trace, ^tasks, :spawn, task, _} -> task))
+    :erlang.trace(tasks, false, [:procs])
     await_down(Process.monitor(task))
     assert ["failed", "queued"] = Enum.map(runs(current(thread_id)), & &1["status"])
 

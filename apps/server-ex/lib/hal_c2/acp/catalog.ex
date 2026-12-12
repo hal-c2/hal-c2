@@ -150,7 +150,7 @@ defmodule HalC2.Acp.Catalog do
          {:ok, exe} <- executable(agent, dist, config["commandPath"]) do
       # The installed command's own folder leads its PATH, so helpers the
       # package installed beside it win over same-named commands elsewhere.
-      rest = dist.env["PATH"] || System.get_env("PATH") || ""
+      rest = dist.env["PATH"] || HalC2.Subprocess.Env.clean()["PATH"] || ""
 
       env =
         Map.put(

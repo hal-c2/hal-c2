@@ -2769,7 +2769,7 @@ defmodule HalC2.Plugins do
         do: [
           %{
             id: :sessions,
-            start: {DynamicSupervisor, :start_link, [[strategy: :one_for_one]]},
+            start: {HalC2.Plugins.Run.Sessions, :start_link, [nil]},
             type: :supervisor
           }
           | children
@@ -2779,8 +2779,9 @@ defmodule HalC2.Plugins do
     spec = %{
       id: id,
       start:
-        {Supervisor, :start_link,
+        {HalC2.Plugins.Run, :start_link,
          [
+           id,
            children,
            [strategy: :one_for_one, max_restarts: @max_restarts, max_seconds: @max_seconds]
          ]},

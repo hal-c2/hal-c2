@@ -14,9 +14,28 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
   thresholds a person may pin, and the judge's two calls. The plugin process and the MC
   are covered by `features/plugins/token-economizer-loop-guard.feature`.
   """
-  use ExUnit.Case, async: true
+  # Isolates `:hal_c2, :home` per test so plugin files never land in the worktree (hal-c2#2098).
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
 
   alias HalC2Plugins.TokenEconomizer
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    previous = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, dir)
+
+    on_exit(fn ->
+      if is_nil(previous),
+        do: Application.delete_env(:hal_c2, :home),
+        else: Application.put_env(:hal_c2, :home, previous)
+    end)
+
+    :ok
+  end
+
   alias HalC2Plugins.TokenEconomizer.ToolPrune.Evidence, as: Prune
   alias HalC2Plugins.TokenEconomizer.LoopGuard.{Envelope, Judge, Rules, ShellEdits, State, Turn}
   alias HalC2Plugins.TokenEconomizer.MicroSkills.{Distiller, EnvFacts}
@@ -2675,16 +2694,21 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
       File.mkdir_p!(tmp)
       on_exit(fn -> File.rm_rf(tmp) end)
 
-      assert {:reply, {:error, message}, state} =
-               TokenEconomizer.handle_call(
-                 {:micro_skill_drop,
-                  %{"projectId" => "p", "id" => "form_repair:run_tests:pytest"}},
-                 nil,
-                 state
-               )
+      log =
+        capture_log(fn ->
+          assert {:reply, {:error, message}, state} =
+                   TokenEconomizer.handle_call(
+                     {:micro_skill_drop,
+                      %{"projectId" => "p", "id" => "form_repair:run_tests:pytest"}},
+                     nil,
+                     state
+                   )
 
-      assert message =~ "could not be saved"
-      assert Map.has_key?(state.skills["p"].facts, "form_repair:run_tests:pytest")
+          assert message =~ "could not be saved"
+          assert Map.has_key?(state.skills["p"].facts, "form_repair:run_tests:pytest")
+        end)
+
+      assert log =~ ":eisdir"
     end
   end
 end

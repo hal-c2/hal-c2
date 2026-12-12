@@ -455,6 +455,16 @@ defmodule HalC2.Steps.Terminal.Sessions do
     end
   end
 
+  # --- started from an OTP release ------------------------------------------------------------
+
+  step "the MC runs from an OTP release at {string}", %{args: [root]} = context do
+    context = Terminal.ensure(context)
+    Terminal.put_env("RELEASE_ROOT", root)
+    Application.put_env(:hal_c2, :release_root, root)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :release_root) end)
+    context
+  end
+
   # --- started from an AppImage ---------------------------------------------------------------
 
   step "the MC was started from an AppImage with APPIMAGE, APPDIR, ARGV0 and OWD set", context do

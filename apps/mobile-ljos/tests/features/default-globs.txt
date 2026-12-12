@@ -136,3 +136,4 @@ timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command
 providers/claude.feature:A Claude monitor stays listed while the next turn runs
 timeline/markdown.feature:A link in a reply is a file only when its destination looks like one*
+space/search-and-links.feature

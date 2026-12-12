@@ -709,6 +709,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user opens the search result {Q}(?: again)?"),
         |world, c, _| {
+            if super::space::space_opens_search_result(world, &c[0])? {
+                return Ok(());
+            }
             if let Some(step) = world.on_settings_page.get("openResult").cloned() {
                 return step(world, c);
             }

@@ -128,7 +128,44 @@ Feature: Terminal sessions
         | any variable starting with HAL_C2_  |
         | any variable starting with VITE_    |
         | any variable starting with RELEASE_ |
-        | any variable starting with ERL_     |
+        | ROOTDIR                             |
+        | BINDIR                              |
+        | EMU                                 |
+        | PROGNAME                            |
+
+    # #1866: a release's launcher leads PATH with its own erts-*/bin and bin, whose erl
+    # cannot boot outside the release, so the project's erl, mix or elixir would fail.
+    @mc
+    Scenario: A shell started from an OTP release does not see the release on PATH
+      Given the MC runs from an OTP release at "/opt/hal-c2/release"
+      And PATH holds "/opt/hal-c2/release/erts-17.1.1/bin:/opt/hal-c2/release/bin" and "/usr/bin"
+      When a terminal opens
+      Then the shell sees PATH as "/usr/bin"
+
+    @mc
+    Scenario Outline: A shell started from an OTP release does not see settings that point into it
+      Given the MC runs from an OTP release at "/opt/hal-c2/release"
+      And <variable> holds only entries under "/opt/hal-c2/release"
+      When a terminal opens
+      Then the shell does not see <variable>
+
+      Examples:
+        | variable     |
+        | MIX_HOME     |
+        | MIX_ARCHIVES |
+        | ERL_LIBS     |
+
+    @mc
+    Scenario Outline: A shell started from an OTP release keeps the user's own Erlang and Mix settings
+      Given the MC runs from an OTP release at "/opt/hal-c2/release"
+      And a variable named "<variable>" is set
+      When a terminal opens
+      Then the shell sees "<variable>" unchanged
+
+      Examples:
+        | variable   |
+        | ERL_AFLAGS |
+        | MIX_HOME   |
 
     # Upstream #13359: shells no longer inherit the terminal multiplexer session the server was started from.
     @mc
