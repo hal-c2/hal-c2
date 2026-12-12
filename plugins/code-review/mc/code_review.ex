@@ -57,7 +57,7 @@ defmodule HalC2Plugins.CodeReview do
   @replaced_kept 20
   # What a review carries over to a push that only rebases it (`carry?/4`).
   @carried ~w(status threadId verdict report summary comments general validation finishedAt
-              error publishError publishRetries autoPost publishedAt publishNote sandboxed)
+              error publishError publishRetries publishRetriedAt autoPost publishedAt publishNote sandboxed)
   # The shape of a report's findings: their text is made safe to post and to show where
   # it is reported (`findings/2`). A review saved before had it as the agent wrote it,
   # and has no `report`; once `safe/1` has made it safe it has report 1, never posted.
@@ -89,10 +89,11 @@ defmodule HalC2Plugins.CodeReview do
   # the second truncation of `HH:MM:SS UTC` and spreads machines out slightly.
   @reset_margin_ms 2_000
   @reset_jitter_ms 3_000
-  # How many subsequent looks retry an automatic post that a peer MC could not answer
-  # for (or was restarting through), before leaving it waiting for the user. Three
-  # retries span ~12 minutes at the default 4-minute poll — enough for a peer restart
-  # or brief blip without stalling every look on a silent peer indefinitely.
+  # How many times an automatic post that a peer MC could not answer for (or was
+  # restarting through) is retried before it is left waiting for the user. A retry is
+  # spent at most once per poll interval (`retry_due?/2`), however many looks come in
+  # between, so three retries span ~12 minutes at the default 4-minute poll — enough
+  # for a peer restart or brief blip without stalling on a silent peer indefinitely.
   @peer_publish_retries 3
   # Where this machine shares the reviews started in the last day (`starts/0`).
   @starts HalC2Plugins.CodeReview.Starts
@@ -1236,6 +1237,7 @@ defmodule HalC2Plugins.CodeReview do
             "error" => nil,
             "publishError" => nil,
             "publishRetries" => 0,
+            "publishRetriedAt" => nil,
             "autoPost" => mode == "automatic"
           })
 
@@ -2411,6 +2413,7 @@ defmodule HalC2Plugins.CodeReview do
         "stopped" => false,
         "publishError" => nil,
         "publishRetries" => nil,
+        "publishRetriedAt" => nil,
         "changed" => false,
         "claimed" => false,
         "elsewhere" => nil,
@@ -3918,9 +3921,10 @@ defmodule HalC2Plugins.CodeReview do
   # --- publishing ----------------------------------------------------------------------
 
   # A post its repository publishes on its own that the host's rate limit turned
-  # away — or, up to `@peer_publish_retries` times, that a peer MC could not answer
-  # for or was restarting through — is tried again at the next look that the limit
-  # lets through. One the user asked for (`autoPost` false) was checked against what
+  # away — or, up to `@peer_publish_retries` times, once per poll interval, that a peer
+  # MC could not answer for or was restarting through — is tried again at the next
+  # look that the limit lets through. A look in between (a peer going down or coming
+  # back looks at once) leaves the peer's post and its retries alone. One the user asked for (`autoPost` false) was checked against what
   # they saw, so it waits for them, as does any other refusal: they may have to
   # change the review first.
   defp republish(state) do
@@ -3931,22 +3935,21 @@ defmodule HalC2Plugins.CodeReview do
     else
       for {_key, %{"status" => "waiting", "publishError" => error} = review} <- state.reviews,
           review["autoPost"] != false,
-          republishable?(review, error),
+          republishable?(state, review, error),
           publishing(settings, review["repository"]) == "automatic",
           untrusted(settings, review) == nil,
           reduce: state do
         state ->
-          retries =
+          retried =
             if peer_unsure?(error),
-              do: publish_retries(review) + 1,
-              else: publish_retries(review)
+              do: %{
+                "publishRetries" => publish_retries(review) + 1,
+                "publishRetriedAt" => clock_ms()
+              },
+              else: %{}
 
-          review =
-            Map.merge(review, %{
-              "status" => "publishing",
-              "publishError" => nil,
-              "publishRetries" => retries
-            })
+          review = Map.merge(review, %{"status" => "publishing", "publishError" => nil})
+          review = Map.merge(review, retried)
 
           spawn_link(fn -> publish(review, settings, nil) end)
           put(state, review)
@@ -3954,9 +3957,20 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
-  defp republishable?(review, error) do
+  defp republishable?(state, review, error) do
     rate_limited?(error) or
-      (peer_unsure?(error) and publish_retries(review) < @peer_publish_retries)
+      (peer_unsure?(error) and publish_retries(review) < @peer_publish_retries and
+         retry_due?(state, review))
+  end
+
+  # Whether a poll interval has passed since the last retry of `review`'s post; the
+  # first one is not held back. The interval is the settings' one, not the backed-off
+  # delay, so a rate-limited host does not stretch it.
+  defp retry_due?(state, review) do
+    case review["publishRetriedAt"] do
+      at when is_integer(at) -> clock_ms() - at >= trunc(state.settings["pollMinutes"] * 60_000)
+      _ -> true
+    end
   end
 
   defp peer_unsure?(error) when is_binary(error),

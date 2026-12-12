@@ -5525,7 +5525,8 @@ defmodule HalC2.CodeReviewTest do
   @tag :laptop
   test "an automatic post held by a silent peer retries a bounded number of times then waits for the user",
        %{laptop: laptop} = context do
-    save_settings(%{"publishing" => "automatic"})
+    clock = peer_clock()
+    save_settings(%{"publishing" => "automatic", "pollMinutes" => 4})
     review = start_review()
     :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :unanswered])
 
@@ -5541,8 +5542,10 @@ defmodule HalC2.CodeReviewTest do
     assert error =~ "did not answer whether it posted this review; try again."
     assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 0
 
-    # Three automatic retries on subsequent looks while the peer stays silent.
+    # Three automatic retries on subsequent looks, a poll interval apart, while the peer
+    # stays silent.
     for expected <- 1..3 do
+      :atomics.add(clock, 1, 4 * 60_000)
       refresh()
       assert %{"status" => "waiting", "publishError" => err} = review()
       assert err =~ "did not answer whether it posted this review; try again."
@@ -5551,6 +5554,7 @@ defmodule HalC2.CodeReviewTest do
 
     # Even once the peer recovers, the bound has been reached so it waits for the user.
     :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    :atomics.add(clock, 1, 4 * 60_000)
     refresh()
     assert %{"status" => "waiting", "publishError" => err} = review()
     assert err =~ "did not answer whether it posted this review; try again."
@@ -5560,6 +5564,56 @@ defmodule HalC2.CodeReviewTest do
     assert {:ok, _} = call("publish", seen())
     assert %{"status" => "published", "publishError" => nil} = review()
     assert [_] = posts(context)
+  end
+
+  @tag :laptop
+  test "a burst of looks while a peer is down spends one retry per poll interval, not one per look",
+       %{laptop: laptop} = context do
+    clock = peer_clock()
+    save_settings(%{"publishing" => "automatic", "pollMinutes" => 4})
+    review = start_review()
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :restarting])
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting"} = review()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 0
+
+    # The peer going down and coming back look at once (`look_again/1`), as do the
+    # user's own refreshes: together they spend the first retry and no more.
+    peer = laptop.node
+
+    for message <- [{:nodedown, peer}, {:nodeup, peer}, {:nodedown, peer}, {:nodeup, peer}] do
+      send(Process.whereis(@server), message)
+      settle()
+    end
+
+    refresh()
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 1
+    assert %{"status" => "waiting"} = review()
+
+    # Another interval on, the next look spends the next one.
+    :atomics.add(clock, 1, 4 * 60_000)
+    refresh()
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 2
+    assert posts(context) == []
+  end
+
+  # The clock the plugin reads the time against, which only the test moves.
+  defp peer_clock do
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, DateTime.to_unix(~U[2026-09-01 19:55:00Z], :millisecond))
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+    clock
   end
 
   @tag :laptop

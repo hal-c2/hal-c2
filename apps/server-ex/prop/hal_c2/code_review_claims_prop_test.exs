@@ -63,7 +63,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     by the user's start of a review not queued or running, when it started or while
     it was held at the fetch: a push none read fails it at the fetch, before it
     claims or launches anything, as a failure in a row, and the next look reads
-    that head.
+    that head;
+  - a look the host's rate limit cut short, when it names the time the limit resets,
+    arms the next look just past that time and never at the backoff interval; one that
+    names none doubles the backoff (to 8 times the poll interval); a clean look
+    resets both. The clock the reset is read against is the test's (`:github_clock`),
+    moved by `tick`;
+  - a review its repository posts on its own (`auto`) that waits because the laptop
+    did not answer or was restarting is posted again by a later look, up to three
+    times and at most once per poll interval, however many looks come between (a
+    burst of them spends one), then left waiting; a look the rate limit cut short
+    retries none; one the user published is never retried, and a published review is
+    never posted twice.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -88,6 +99,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   @settle_ms 15_000
   # The most reviews a day of the repository; no author limit.
   @per_repository 5
+  # 23:58:30 UTC, so a reset a few minutes on is past midnight; the clock the plugin
+  # reads a rate limit's reset against (`:github_clock`) starts here and `tick/1` moves it.
+  @clock_base DateTime.to_unix(~U[2026-09-01 23:58:30Z], :millisecond)
+  # `@peer_publish_retries` of the plugin: how many times an automatic post a peer could
+  # not answer for is retried, at most once per poll interval (`@poll_ms`).
+  @peer_publish_retries 3
+  @poll_ms 60 * 60_000
   @paused "code-review reports: Reviews are paused: the agent hit its usage limit. Queued reviews wait instead of failing one by one."
 
   setup_all do
@@ -121,7 +139,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
          GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0)
 
     previous_vars = Map.new(vars, &{&1, System.get_env(&1)})
-    apps = ~w(gh_command codex_command settings_check_ms home cluster_transport cluster_listen)a
+
+    apps =
+      ~w(gh_command codex_command settings_check_ms home cluster_transport cluster_listen github_clock)a
+
     previous_apps = Map.new(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
 
     System.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
@@ -175,11 +196,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   property "of two connected machines one reviews each commit, and it posts its review once",
     numtests: HalC2.Prop.numtests(60),
     max_size: 40 do
-    forall {met, sandbox} <-
-             {frequency([{3, true}, {1, false}]), frequency([{3, false}, {1, true}])} do
-      forall cmds <- commands(__MODULE__, initial_state(met, sandbox)) do
+    forall {met, sandbox, auto} <-
+             {frequency([{3, true}, {1, false}]), frequency([{3, false}, {1, true}]),
+              frequency([{1, false}, {1, true}])} do
+      forall cmds <- commands(__MODULE__, initial_state(met, sandbox, auto)) do
         trap_exit do
-          begin_case(met, sandbox)
+          begin_case(met, sandbox, auto)
           {history, state, result} = run_commands(__MODULE__, cmds)
           end_case()
 
@@ -229,14 +251,88 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ])
   end
 
-  defp replay(steps) do
+  # A peer whose answer stays unsure across two looks a poll interval apart spends
+  # only the one retry a single look would, however many looks come between.
+  test "a peer restarting across two looks within a poll interval spends only one retry" do
+    replay(
+      [
+        {:restarting, [true]},
+        {:report, [{"acme/api#1", 1}]},
+        {:refresh, []},
+        {:refresh, []}
+      ],
+      true
+    )
+  end
+
+  # A post the user asked for is checked against what they saw; a peer unsure of it
+  # waits for them, never retried on a later look the way an automatic one is.
+  test "a manual post a peer is unsure of is never retried on a later look" do
+    replay(
+      [
+        {:restarting, [true]},
+        {:report, [{"acme/api#1", 1}]},
+        {:publish, ["acme/api#1"]},
+        {:refresh, []}
+      ],
+      true
+    )
+  end
+
+  # Four rate-limited looks in a row with no reset time double the backoff three
+  # times, then hold at 8 times the poll interval.
+  test "a rate limit with no reset caps the backoff at 8 times the poll interval" do
+    replay([
+      {:limit_look, [:no_reset]},
+      {:limit_look, [:no_reset]},
+      {:limit_look, [:no_reset]},
+      {:limit_look, [:no_reset]}
+    ])
+  end
+
+  # A peer that stays unsure every poll interval is retried up to the bound, then
+  # left to the user: the bound caps retries, not just the interval between them.
+  test "a peer unsure beyond the retry bound is left to the user" do
+    replay(
+      [
+        {:restarting, [true]},
+        {:report, [{"acme/api#1", 1}]},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []}
+      ],
+      true
+    )
+  end
+
+  # A look a rate limit cuts short retries no post, even one a peer has been
+  # unsure of for over a poll interval.
+  test "a review a peer is unsure of is not retried on a look a rate limit cuts short" do
+    replay(
+      [
+        {:restarting, [true]},
+        {:report, [{"acme/api#1", 1}]},
+        {:tick, [3600]},
+        {:limit_look, [:no_reset]}
+      ],
+      true
+    )
+  end
+
+  defp replay(steps, auto \\ false) do
     Process.flag(:trap_exit, true)
+    Process.put(:cr_init_auto, auto)
 
     cmds =
       for {{name, args}, i} <- Enum.with_index(steps, 1),
           do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
-    begin_case(true)
+    begin_case(true, false, auto)
     {history, state, result} = run_commands(__MODULE__, cmds)
     end_case()
 
@@ -275,9 +371,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # and keeps reviews for the user to publish. Its first look finds both at head 1. The
   # laptop is a member of the cluster, connected at the start (`met`) or never yet in
   # reach, when this machine counts it out of reach all the same.
-  def initial_state, do: initial_state(true)
+  # `run_commands/2` (used by `replay/2`, not the property) falls back to this; it
+  # reads the `auto` setting `replay/2` stashes, so a replayed sequence sees the same
+  # initial state its commands were set against.
+  def initial_state, do: initial_state(true, false, Process.get(:cr_init_auto, false))
 
-  def initial_state(met, sandbox \\ false) do
+  def initial_state(met, sandbox \\ false, auto \\ false) do
     look(%{
       prs: Map.new(@keys, &{&1, 1}),
       reviews: %{},
@@ -302,7 +401,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       take_hold: false,
       handing: nil,
       failures: 0,
-      paused_by: nil
+      paused_by: nil,
+      auto: auto,
+      clock: @clock_base,
+      backoff: 1,
+      until: nil,
+      problem: nil,
+      rate: false
     })
   end
 
@@ -333,6 +438,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     # Mostly a review that can be published.
     waiting = for {key, %{status: :waiting}} <- m.reviews, do: key
+
+    # A review its repository posts on its own, which a peer could not answer for: the
+    # next looks retry it, so the peer is made to answer, or not.
+    retrying =
+      for {key, %{status: :waiting, auto: true, publish_error: true}} <- m.reviews, do: key
+
     published = if waiting == [], do: key, else: frequency([{3, elements(waiting)}, {1, key}])
 
     # The laptop claiming the commit a run here is about to claim, taking a head
@@ -391,14 +502,19 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     frequency(
       [
-        {3, {:call, __MODULE__, :refresh, []}},
+        {if(retrying == [], do: 3, else: 8), {:call, __MODULE__, :refresh, []}},
         {3, {:call, __MODULE__, :start, [key]}},
         {3, {:call, __MODULE__, :push, [key]}},
         {if(waiting == [], do: 2, else: 6), {:call, __MODULE__, :publish, [published]}},
         {2, {:call, __MODULE__, :hold, [boolean()]}},
         {1, {:call, __MODULE__, :peer_started, [frequency([{3, true}, {1, false}])]}},
-        {if(m.restarting, do: 4, else: 1), {:call, __MODULE__, :restarting, [not m.restarting]}},
-        {if(m.silent, do: 4, else: 1), {:call, __MODULE__, :silent, [not m.silent]}},
+        {if(retrying == [], do: 2, else: 4), {:call, __MODULE__, :limit_look, [limit_kind()]}},
+        {if(retrying == [], do: 1, else: 4),
+         {:call, __MODULE__, :tick, [oneof([integer(1, 900), integer(1_800, 5_400)])]}},
+        {if(m.restarting or retrying != [], do: 4, else: 1),
+         {:call, __MODULE__, :restarting, [not m.restarting]}},
+        {if(m.silent or retrying != [], do: 4, else: 1),
+         {:call, __MODULE__, :silent, [not m.silent]}},
         if(m.laptop,
           do: {if(left?, do: 6, else: 1), {:call, __MODULE__, :disconnect, []}},
           else: {4, {:call, __MODULE__, :reconnect, []}}
@@ -458,10 +574,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       threads: for({key, runs} <- m.runs, runs != [], into: %{}, do: {key, runs}),
       checkouts: checkouts(m),
       orphans: [],
-      posts: m.posts,
+      posts: Enum.sort(m.posts),
       starts: m.starts + MapSet.size(m.merged),
       told: m.told,
-      problems: if(m.paused, do: [paused_text(m.paused_by)], else: [])
+      limit: {m.backoff, m.until},
+      problems: problems(m)
     }
 
     if observed != expected do
@@ -555,7 +672,19 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       # A run's first report is final: one waiting has reported.
       %{run: ^k, status: s} = r when s in [:running, :failed] ->
         m = %{m | failures: 0}
-        {m |> put_review(key, %{r | status: :waiting, publish_error: false}) |> pump(), :ok}
+
+        r = %{
+          r
+          | status: :waiting,
+            publish_error: false,
+            auto: m.auto,
+            retries: 0,
+            retried_at: nil
+        }
+
+        m = m |> put_review(key, r) |> pump()
+        # A repository that posts on its own does, before the agent hears of it.
+        {if(m.auto, do: m |> attempt(key) |> elem(0), else: m), :ok}
 
       _ ->
         {m, :error}
@@ -576,30 +705,36 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   defp step(m, {:call, _, :publish, [key]}) do
     case m.reviews[key] do
-      %{status: :waiting, reviewed: reviewed} = r ->
-        cond do
-          {reviewed, "published"} in Enum.map(laptop_rows(m, key), &Tuple.delete_at(&1, 2)) ->
-            {put_review(m, key, %{r | status: :published, publish_error: false}), :refused}
-
-          # The laptop cannot say whether it posted, so the post waits for it.
-          m.laptop and m.silent ->
-            {put_review(m, key, %{r | publish_error: true}), :silent}
-
-          m.laptop and m.restarting ->
-            {put_review(m, key, %{r | publish_error: true}), :restarting}
-
-          {key, reviewed} in m.posts or {key, reviewed, true} in m.github ->
-            {put_review(m, key, %{r | status: :published, publish_error: false}), :on_github}
-
-          true ->
-            m = put_review(m, key, %{r | status: :published, publish_error: false})
-            {%{m | posts: m.posts ++ [{key, reviewed}]}, :ok}
-        end
-
-      _ ->
-        {m, :error}
+      # The user's post is never retried on a later look.
+      %{status: :waiting} = r -> attempt(put_review(m, key, %{r | auto: false, retries: 0}), key)
+      _ -> {m, :error}
     end
   end
+
+  # A look at GitHub that read nothing of the pull requests but had `kind` to say: a
+  # rate limit with the time it resets (one or two), one without, or another problem.
+  defp step(m, {:call, _, :limit_look, [kind]}) do
+    {backoff, until, rate} =
+      case kind do
+        {:reset, offsets} -> {1, Enum.min(for o <- offsets, do: m.clock + o * 1_000), true}
+        :no_reset -> {min(m.backoff * 2, 8), nil, true}
+        :plain -> {1, nil, false}
+      end
+
+    timer =
+      cond do
+        {backoff, until} == {m.backoff, m.until} -> :kept
+        until -> :reset
+        true -> :backoff
+      end
+
+    m = %{m | paused: false, backoff: backoff, until: until, rate: rate}
+    m = %{m | problem: limit_text(kind, m.clock)}
+    # A look the rate limit cut short retries no post.
+    {m |> pump() |> republish(), {:ok, timer}}
+  end
+
+  defp step(m, {:call, _, :tick, [seconds]}), do: {%{m | clock: m.clock + seconds * 1_000}, :ok}
 
   # The laptop started a review, today or (`recent` false) over a day ago.
   defp step(m, {:call, _, :peer_started, [recent]}),
@@ -640,6 +775,95 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       end)
 
     {look(%{m | reviews: reviews, crashes: m.crashes + 1, failures: 0}), nil}
+  end
+
+  # Posting the waiting review of `key`: the laptop's and GitHub's say of its commit
+  # decides, as when the user publishes it.
+  defp attempt(m, key) do
+    %{reviewed: reviewed} = r = m.reviews[key]
+
+    cond do
+      {reviewed, "published"} in Enum.map(laptop_rows(m, key), &Tuple.delete_at(&1, 2)) ->
+        {put_review(m, key, %{r | status: :published, publish_error: false, retries: 0}),
+         :refused}
+
+      # The laptop cannot say whether it posted, so the post waits for it.
+      m.laptop and m.silent ->
+        {put_review(m, key, %{r | publish_error: true}), :silent}
+
+      m.laptop and m.restarting ->
+        {put_review(m, key, %{r | publish_error: true}), :restarting}
+
+      {key, reviewed} in m.posts or {key, reviewed, true} in m.github ->
+        {put_review(m, key, %{r | status: :published, publish_error: false, retries: 0}),
+         :on_github}
+
+      true ->
+        m = put_review(m, key, %{r | status: :published, publish_error: false, retries: 0})
+        {%{m | posts: m.posts ++ [{key, reviewed}]}, :ok}
+    end
+  end
+
+  # Every look but one a rate limit cut short tries again the post of a review its
+  # repository publishes on its own that a peer could not answer for, up to
+  # `@peer_publish_retries` times and once per poll interval, so a burst of looks spends
+  # one retry; one the user published, or one that waits for a reason other than the
+  # peer, is left to the user.
+  defp republish(%{rate: true} = m), do: m
+
+  defp republish(m) do
+    Enum.reduce(@keys, m, fn key, m ->
+      case m.reviews[key] do
+        %{status: :waiting, publish_error: true, auto: true, retries: n, retried_at: at} = r
+        when n < @peer_publish_retries ->
+          if at == nil or m.clock - at >= @poll_ms,
+            do:
+              m
+              |> put_review(key, %{r | retries: n + 1, retried_at: m.clock})
+              |> attempt(key)
+              |> elem(0),
+            else: m
+
+        _ ->
+          m
+      end
+    end)
+  end
+
+  defp limit_kind do
+    offset = integer(-40, 150)
+
+    frequency([
+      {4, {:reset, oneof([vector(1, offset), vector(2, offset)])}},
+      {2, :no_reset},
+      {1, :plain}
+    ])
+  end
+
+  # What the plugin says of a look of `kind` at `clock` (a reset is a time of day, UTC).
+  defp limit_text({:reset, offsets}, clock) do
+    Enum.map_join(offsets, " ", fn offset ->
+      time =
+        (clock + offset * 1_000)
+        |> DateTime.from_unix!(:millisecond)
+        |> Calendar.strftime("%H:%M:%S")
+
+      "github.com's rate limit was reached; calls are paused until it resets at #{time} UTC."
+    end)
+  end
+
+  defp limit_text(:no_reset, _clock),
+    do: "forgejo.example's rate limit was reached. Try again in a few minutes."
+
+  defp limit_text(:plain, _clock), do: "github.com did not answer."
+
+  defp problems(m) do
+    paused = String.replace_prefix(paused_text(m.paused_by), "code-review reports: ", "")
+
+    case Enum.reject([m.problem, m.paused && paused], &(&1 in [nil, false])) do
+      [] -> []
+      problems -> ["code-review reports: " <> Enum.join(problems, " ")]
+    end
   end
 
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
@@ -712,6 +936,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       claimed: false,
       elsewhere: nil,
       publish_error: false,
+      # `autoPost` and `publishRetries` of a waiting review: whether the repository
+      # posts it on its own, and how many looks retried a post a peer could not answer for.
+      auto: false,
+      retries: 0,
+      # The clock when the last retry was spent: the next waits a poll interval.
+      retried_at: nil,
       seq: nil,
       held: nil,
       # Whether the user asked for its run, which the review limits count but never
@@ -750,6 +980,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # A look at both open pull requests, in the listing's order. Any row of the laptop's
   # at the head seen now leaves the review to it, unless this machine reviewed that head.
   defp look(m) do
+    # A look that read the pull requests ends a rate limit's wait and backoff.
+    m = %{m | backoff: 1, until: nil, problem: nil, rate: false}
+
     Enum.reduce(@keys, m, fn key, m ->
       head = m.prs[key]
       known = m.reviews[key]
@@ -782,6 +1015,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       end
     end)
     |> pump()
+    |> republish()
   end
 
   # Starts the oldest queued review while none runs and the queue is not paused, unless
@@ -958,7 +1192,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     end)
     |> Enum.map(fn {key, r} ->
       run = if r.status in [:queued, :ready], do: nil, else: r.run
-      {key, r.status, run, r.seen, r.reviewed, r.elsewhere, r.publish_error, held_back?(m, r)}
+
+      {key, r.status, run, r.seen, r.reviewed, r.elsewhere, r.publish_error, held_back?(m, r),
+       if(r.status == :waiting, do: {r.auto, r.retries})}
     end)
   end
 
@@ -1248,6 +1484,53 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     end
   end
 
+  # A look that read nothing of the pull requests but `kind` of GitHub, as the user's
+  # "Look now" ends: the plugin's poll state and the timer it armed are read before the
+  # plugin settles other work.
+  def limit_look(kind) do
+    pid = Process.whereis(@server)
+    {:ok, before} = get_state(pid)
+    clock = :atomics.get(Process.get(:cr_clock), 1)
+
+    found = %{
+      at: System.monotonic_time(),
+      entries: [],
+      read: [],
+      closed: [],
+      problem: limit_text(kind, clock),
+      unwatched: [],
+      unknown_sizes: []
+    }
+
+    :ok = GenServer.call(@server, {:looked, found, :asked})
+    {:ok, now} = get_state(pid)
+    observe({:ok, timer_class(before, now, clock)})
+  end
+
+  # How the timer the plugin holds after a look differs from before it: kept, or armed
+  # anew just past the reset (`:reset`) or at the backoff of the poll interval.
+  defp timer_class(%{timer: timer}, %{timer: timer}, _clock), do: :kept
+
+  defp timer_class(_before, %{timer: timer} = now, clock) do
+    remaining = is_reference(timer) && Process.read_timer(timer)
+
+    case now.poll_until do
+      until when is_integer(until) ->
+        wait = max(until - clock, 0)
+        if remaining in (wait + 1_000)..(wait + 5_000), do: :reset, else: {:armed, remaining}
+
+      nil ->
+        wait = @poll_ms * now.poll_backoff
+        if remaining in (wait - 5_000)..wait, do: :backoff, else: {:armed, remaining}
+    end
+  end
+
+  # Time passing, for the reset the plugin reads a rate limit against.
+  def tick(seconds) do
+    :atomics.add(Process.get(:cr_clock), 1, seconds * 1_000)
+    observe(:ok)
+  end
+
   def crash do
     pid = Process.whereis(@server)
     ref = Process.monitor(pid)
@@ -1301,6 +1584,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           into: %{},
           do: {key, {head(row["sha"]), row["status"], row["claimed"], held(row["held"])}}
 
+    # GitHub answers the next step with what has been posted by now.
+    put_world(Process.get(:cr_world))
+
     %{
       reply: reply,
       view: Enum.map(snapshot["reviews"], &review_view/1),
@@ -1308,11 +1594,20 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       threads: threads(),
       checkouts: length(checkout_dirs()),
       orphans: orphans(),
-      posts: posts(),
+      posts: Enum.sort(posts()),
       starts: length(apply(@server, :starts, [])),
       told: length(:peer.call(laptop().pid, :persistent_term, :get, [:cr_peer_told, []])),
+      limit: limit_state(pid),
       problems: Process.put(:cr_problems, []) |> Enum.reverse()
     }
+  end
+
+  # The plugin's poll backoff and the instant it waits for a rate limit's reset.
+  defp limit_state(pid) do
+    case get_state(pid) do
+      {:ok, state} -> {state.poll_backoff, state.poll_until}
+      other -> other
+    end
   end
 
   defp review_view(r) do
@@ -1334,7 +1629,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       end
 
     {key, @statuses[r["status"]], run(key, r["threadId"]), head(r["headSha"]),
-     head(r["reviewedSha"]), elsewhere, r["publishError"] != nil, r["limited"] != nil}
+     head(r["reviewedSha"]), elsewhere, r["publishError"] != nil, r["limited"] != nil,
+     if(r["status"] == "waiting", do: {r["autoPost"] == true, r["publishRetries"]})}
   end
 
   # The run a thread id is: its place among the thread ids seen for the review, in
@@ -1702,7 +1998,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   # `sandbox`: every review needs a sandbox, which this machine cannot open.
-  defp begin_case(met, sandbox \\ false) do
+  defp begin_case(met, sandbox, auto) do
+    # The clock the plugin reads a rate limit's reset against, which only `tick/1` moves.
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, @clock_base)
+    Process.put(:cr_clock, clock)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
     home = HalC2.Prop.scratch_home("code-review-claims")
     fx = fx_dir()
     File.write!(fx_path("calls.jsonl"), "")
@@ -1821,7 +2122,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           "command" => "",
           "repositories" => ["acme/api"],
           "activation" => "automatic",
-          "publishing" => "draft",
+          "publishing" => if(auto, do: "automatic", else: "draft"),
           "concurrency" => 1,
           "reviewNewPushes" => true,
           "readReviewMd" => false,
