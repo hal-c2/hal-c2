@@ -6,6 +6,13 @@ name: mobile-ljos
 # cache (the two lockfiles pin the same crates), so only the phone's own
 # crate and what its features change build cold. They never save a cache
 # of their own.
+#
+# On a pull request a newer push cancels the older run, and the first failure stops the run:
+# each job ends with a step that, after a failed step, cancels the whole run (`gh run
+# cancel`), and the shards fail fast. So no runner keeps working on a run already lost while
+# the organisation's 20 runners have hundreds of jobs queued. A push to main and a dispatch
+# run every job to its end, one run at a time; a newer one waits and replaces any already
+# waiting.
 
 on:
   push:
@@ -29,7 +36,7 @@ permissions:
 
 concurrency:
   group: mobile-ljos-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # As desktop-ljos.yml's: rust-cache keys on the CARGO_* variables, so these
 # must match for its `test` cache to restore here.
@@ -47,6 +54,9 @@ jobs:
   phone:
     name: Unit tests and QML check
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     steps:
       - &checkout
@@ -150,18 +160,33 @@ jobs:
         working-directory: apps/mobile-ljos
         run: cargo clippy -q --target-dir ../desktop-ljos/target --test features -- -D warnings
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   features:
     name: Features (${{ matrix.shard }}/3)
     # The phone's proof (tests/features/RATCHET, about 1,100 scenarios of
     # default-globs.txt) is too long for one job, so it runs in three
     # shares split by a hash of each scenario's id (HAL_C2_FEATURES_SHARD):
     # every scenario is in exactly one, whatever default-globs.txt gains.
-    # Two at a time, so they do not hold every runner. One failing does not
-    # cancel the rest.
+    # Two at a time, so they do not hold every runner. On main one failing
+    # does not cancel the rest; on a pull request it stops the run (the
+    # header).
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       max-parallel: 2
       matrix:
         shard: [1, 2, 3]
@@ -183,3 +208,14 @@ jobs:
         env:
           HAL_C2_FEATURES_SHARD: ${{ matrix.shard }}/3
         run: cargo test -q --target-dir ../desktop-ljos/target -p hal_c2_mobile --test features
+
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
