@@ -51,9 +51,13 @@ pub enum Client {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct McRows {
-    /// The client whose shell lists it; none for one read from the cache
-    /// that no client has listed yet this run.
+    /// The client that spoke for it last, one of `listers`: its `have`
+    /// carries the version. None for one read from the cache that no client
+    /// has listed yet this run.
     link: Option<Client>,
+    /// Every client whose shell lists it: when one stops, another keeps it
+    /// with its rows and version (#1756).
+    listers: BTreeSet<Client>,
     environment_id: String,
     capabilities: Row,
     environment: Row,
@@ -489,20 +493,42 @@ impl ShellStore {
             .mcs
             .iter()
             .filter(|(_, mc)| {
-                mc.link.as_ref() == Some(&link)
+                mc.listers.contains(&link)
                     || (mc.link.is_none() && mc.environment_id == environment_id)
             })
             .map(|(name, _)| name.clone())
             .collect();
         let changed = forget && !names.is_empty();
         for name in names {
-            if forget {
-                self.remove_mc(&name);
-            } else if let Some(mc) = self.mcs.get_mut(&name) {
-                mc.link = None;
-            }
+            self.unlist(&name, &link, !forget);
         }
         changed
+    }
+
+    /// `client` lists `mc`, and speaks for it from now on.
+    fn list(&mut self, mc: &str, client: &Client) {
+        let entry = self.mcs.entry(mc.to_owned()).or_default();
+        entry.listers.insert(client.clone());
+        entry.link = Some(client.clone());
+    }
+
+    /// `client` no longer lists `mc`. Another client that does speaks for it,
+    /// keeping its rows and version; with none left it goes, or with `keep`
+    /// stays, listed by no client, until one lists it again.
+    fn unlist(&mut self, mc: &str, client: &Client, keep: bool) {
+        let Some(entry) = self.mcs.get_mut(mc) else {
+            return;
+        };
+        entry.listers.remove(client);
+        if let Some(next) = entry.listers.first() {
+            if entry.link.as_ref() == Some(client) {
+                entry.link = Some(next.clone());
+            }
+        } else if keep {
+            entry.link = None;
+        } else {
+            self.remove_mc(mc);
+        }
     }
 
     /// The saved environment whose link serves `environment_id`; none when
@@ -576,7 +602,7 @@ impl ShellStore {
             && !mc.is_empty()
             && frame.get("removed").and_then(Value::as_bool) != Some(true)
         {
-            self.mcs.entry(mc.to_owned()).or_default().link = Some(client.clone());
+            self.list(mc, client);
         }
         match kind {
             "shell" => {
@@ -590,7 +616,7 @@ impl ShellStore {
                 for mc in mcs.into_iter().flatten() {
                     let name = text(mc.get("mc"));
                     listed.insert(name.clone());
-                    self.mcs.entry(name.clone()).or_default().link = Some(client.clone());
+                    self.list(&name, client);
                     if mc.get("reset").and_then(Value::as_bool).unwrap_or(true) {
                         self.reset_rows(&name, &mut replaced);
                     }
@@ -604,15 +630,20 @@ impl ShellStore {
                     let entry = self.mcs.entry(name.clone()).or_default();
                     entry.listed = !entry.epoch.is_empty();
                 }
-                // Only the MCs this client speaks for: another link's are its own.
+                // Only the MCs this client listed or speaks for: another
+                // link's are its own, and one another client still lists
+                // stays with that client.
                 let gone: Vec<String> = self
                     .mcs
                     .iter()
-                    .filter(|(name, mc)| !listed.contains(*name) && self.answers_for(client, mc))
+                    .filter(|(name, mc)| {
+                        !listed.contains(*name)
+                            && (mc.listers.contains(client) || self.answers_for(client, mc))
+                    })
                     .map(|(name, _)| name.clone())
                     .collect();
                 for name in gone {
-                    self.remove_mc(&name);
+                    self.unlist(&name, client, false);
                 }
                 let rows = frame.get("rows").and_then(Value::as_array);
                 for row in rows.into_iter().flatten() {
@@ -645,10 +676,11 @@ impl ShellStore {
             "shell.mc" => {
                 let mc = text(frame.get("mc"));
                 self.roster += 1;
-                // A machine removed from the cluster takes its rows with it;
-                // an offline one keeps them.
+                // A machine removed from the cluster takes its rows with it,
+                // unless another client still lists it; an offline one keeps
+                // them.
                 if frame.get("removed").and_then(Value::as_bool) == Some(true) {
-                    self.remove_mc(&mc);
+                    self.unlist(&mc, client, false);
                 } else {
                     let entry = self.mcs.entry(mc).or_default();
                     entry.online = frame

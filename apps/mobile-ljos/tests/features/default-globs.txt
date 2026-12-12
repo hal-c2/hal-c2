@@ -44,6 +44,7 @@ connections/connection-health.feature:Reconnecting does not repeat the user's ac
 connections/connection-health.feature:Removing an environment clears everything the client kept for it
 connections/connection-health.feature:One connection serves every MC of a cluster
 connections/connection-health.feature:A cluster connection resumes each stream from where it stopped
+connections/cluster.feature:Removing a saved environment keeps a cluster member*
 connections/connection-health.feature:A long background suspension replaces the connection
 connections/connection-health.feature:A dropped connection retries with growing delays
 connections/connection-health.feature:An offline device waits instead of retrying
