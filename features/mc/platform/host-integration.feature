@@ -805,17 +805,17 @@ Feature: The MC working with its host machine
       | provider | ending                                               |
       | Pi       | the agent exits on its own                           |
       | ACP      | the session ends while a helper still holds its pipe |
+      | Claude   | the user stops the session of the thread             |
+      | Claude   | the user deletes the thread                          |
+      | Claude   | a model change restarts the agent                    |
+      | Muse     | the agent is released after 30 minutes idle          |
 
-    # Each ending stops the agent's program and so its scope; these wait on steps that
-    # drive the real command through orchestration.
+    # Force stop has no MC orchestration command yet (orchestration/runs.feature force-stop
+    # scenarios remain @backlog).
     @backlog
     Examples:
-      | provider | ending                                      |
-      | Claude   | the user force stops the thread             |
-      | Claude   | the user stops the session of the thread    |
-      | Claude   | the user deletes the thread                 |
-      | Claude   | a model change restarts the agent           |
-      | Muse     | the agent is released after 30 minutes idle |
+      | provider | ending                          |
+      | Claude   | the user force stops the thread |
 
   # Upstream #21299: servers shared by several agents keep their helpers when one session ends.
   @backlog @mc @priority-low
