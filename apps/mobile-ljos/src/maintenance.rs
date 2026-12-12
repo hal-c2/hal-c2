@@ -38,6 +38,7 @@ use std::sync::Arc;
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::controller::{self, Controller, Init, Me};
 use hal_c2_shell::controllers::connection_health::{ConnectionHealth, server_behind};
+use hal_c2_shell::controllers::server_updates::server_update_scope_reason;
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::{Mc, SubId};
@@ -325,6 +326,10 @@ struct Waiting {
 #[derive(Default)]
 pub struct Core {
     pub session: Session,
+    /// One-line reason why this session cannot start `server.updateServer`
+    /// (empty when it holds `access:write` and `terminal:operate`, or when
+    /// the MC lists no scopes).
+    pub server_update_blocked: String,
     /// The session read in flight: a read answers only while it is
     /// still this one (see [`Core::forget_session`]).
     pub session_read: u64,
@@ -356,6 +361,7 @@ impl Core {
     /// Start reading the session; the read's number.
     pub fn begin_session_read(&mut self) -> u64 {
         self.session = Session::Reading;
+        self.server_update_blocked.clear();
         self.session_read += 1;
         self.session_read
     }
@@ -365,6 +371,7 @@ impl Core {
     pub fn forget_session(&mut self) {
         self.session_read += 1;
         self.session = Session::Unknown;
+        self.server_update_blocked.clear();
     }
 
     /// Whether `read` is still the session read in flight.
@@ -425,12 +432,26 @@ impl Core {
             .collect()
     }
 
+    /// Why a server update cannot be started on `machine`, "" when it can.
+    /// Provider updates stay gated on [`Core::blocked`] (`orchestration:operate`).
+    pub fn server_update_blocked(&self, machine: &Machine, ready: bool) -> String {
+        let why = self.blocked(machine, ready);
+        if !why.is_empty() {
+            return why;
+        }
+        if matches!(path_of(&machine.capabilities), Path::Update | Path::Desktop) {
+            self.server_update_blocked.clone()
+        } else {
+            String::new()
+        }
+    }
+
     pub fn updatable(&self, machines: &[Machine], app_version: &str, ready: bool) -> Vec<Machine> {
         machines
             .iter()
             .filter(|machine| {
                 let path = path_of(&machine.capabilities);
-                self.blocked(machine, ready).is_empty()
+                self.server_update_blocked(machine, ready).is_empty()
                     && !self.target(machine, app_version).is_empty()
                     && !self.updating.contains_key(&machine.environment_id)
                     && !self.reconnecting.contains_key(&machine.environment_id)
@@ -517,7 +538,7 @@ impl Core {
             else {
                 continue;
             };
-            if !self.blocked(machine, ready).is_empty()
+            if !self.server_update_blocked(machine, ready).is_empty()
                 || self.target(machine, app_version).is_empty()
             {
                 continue;
@@ -634,6 +655,14 @@ impl Core {
                 "online": machine.online,
                 "local": machine.local,
                 "blocked": why,
+                "serverUpdateBlocked": if matches!(
+                    path_of(&machine.capabilities),
+                    Path::Update | Path::Desktop
+                ) {
+                    self.server_update_blocked.clone()
+                } else {
+                    String::new()
+                },
                 "path": path_of(&machine.capabilities).name(),
                 "target": version,
                 "command": if version.is_empty() { String::new() } else { update_command(&version) },
@@ -873,7 +902,7 @@ impl Controller for Maintenance {
                     if let Some(machine) = machines
                         .iter()
                         .find(|m| m.environment_id == environment_id)
-                        .filter(|m| self.core.blocked(m, self.mc.is_ready()).is_empty())
+                        .filter(|m| self.core.server_update_blocked(m, self.mc.is_ready()).is_empty())
                         .cloned()
                     {
                         self.update_server(engine, &machine);
@@ -1022,7 +1051,7 @@ impl Maintenance {
                     if !c.core.session_read_is_current(read) {
                         return;
                     }
-                    c.core.session = match &result {
+                    let (session_state, server_update_blocked) = match &result {
                         Ok(session) if session.as_object().is_some_and(|s| !s.is_empty()) => {
                             let scopes = session.get("scopes");
                             // An MC that lists no scopes checks each
@@ -1037,10 +1066,15 @@ impl Maintenance {
                                             .as_array()
                                             .is_some_and(|list| list.iter().any(|s| s == OPERATE))
                                 });
-                            if may { Session::May } else { Session::MayNot }
+                            (
+                                if may { Session::May } else { Session::MayNot },
+                                server_update_scope_reason(session),
+                            )
                         }
-                        _ => Session::Failed,
+                        _ => (Session::Failed, String::new()),
                     };
+                    c.core.session = session_state;
+                    c.core.server_update_blocked = server_update_blocked;
                     if c.open && c.core.session == Session::May {
                         c.read_providers(engine);
                     }

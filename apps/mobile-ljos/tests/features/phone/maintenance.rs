@@ -623,4 +623,85 @@ fn register_blocked(steps: &mut Steps) {
             Ok(())
         },
     );
+    // Scope-gated server updates (#2080): access:write + terminal:operate,
+    // while orchestration:operate maintenance & provider actions stay enabled.
+    steps.surface_step("\"(server)\" is behind the app", |world, c, _| {
+        call_environment(world, &c[0])?;
+        describe(world, "1.3.0", service());
+        said(world).app_version = Some("1.4.0".into());
+        Ok(())
+    });
+    steps.surface_step(
+        "the user's session is missing (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = &c[0];
+            let scopes: Vec<String> = [
+                "orchestration:read",
+                "orchestration:operate",
+                "access:write",
+                "terminal:operate",
+            ]
+            .into_iter()
+            .filter(|scope| *scope != missing.as_str())
+            .map(str::to_owned)
+            .collect();
+            set_scopes(&mut world.mc, scopes);
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "the user looks at the update offer for \"(server)\"",
+        |world, _, _| {
+            pair_with_environment(world, false)?;
+            open_operable(world)
+        },
+    );
+    steps.surface_step(
+        "the server update cannot be started and the user is told it needs (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = c[0].clone();
+            let env = own(world);
+            let reason_id = format!("maintenanceServerUpdateBlocked-{env}");
+            let (watched, expected) = (reason_id.clone(), missing.clone());
+            let (named, wanted) = (reason_id.clone(), missing.clone());
+            world.wait_until(
+                move |world| text(world, &watched).contains(&expected),
+                move |world| {
+                    format!(
+                        "{named} to name {wanted}; the screen says: {}",
+                        screen(world)
+                    )
+                },
+            )?;
+            let update_btn = format!("maintenanceUpdate-{env}");
+            let update_item = world.find(&update_btn);
+            expect!(
+                update_item.is_some_and(|item| world.flag(item, "visible") && !world.flag(item, "enabled")),
+                "{update_btn} should be visible and disabled; state={}",
+                show(&world.state("maintenance"))
+            );
+            // Provider / check maintenance stays available because orchestration:operate is held.
+            for control in ["maintenanceCheck-", "maintenanceRefresh-"] {
+                let name = format!("{control}{env}");
+                expect!(
+                    world.find(&name).is_some_and(|item| world.flag(item, "visible") && world.flag(item, "enabled")),
+                    "{name} should stay enabled"
+                );
+            }
+            let state = world.state("maintenance");
+            expect!(
+                state["updatable"] == 0,
+                "Update all should be hidden: {}",
+                show(&state)
+            );
+            world.dispatch("maintenance.update", json!({"environment": env}))?;
+            world.dispatch("maintenance.updateAll", json!({}))?;
+            world.sync()?;
+            expect!(
+                calls(world, "server.updateServer").is_empty(),
+                "server.updateServer must not be called without required scopes"
+            );
+            Ok(())
+        },
+    );
 }

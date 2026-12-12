@@ -11,6 +11,21 @@ import { environmentOf, errorText, type Machine, readMachines } from "./shared.t
 // user is (the notice over the conversation) and on the Updates page, which
 // also updates every machine at once and each machine's providers.
 
+const SERVER_UPDATE_SCOPES = ["access:write", "terminal:operate"] as const;
+
+/**
+ * One-line reason why `scopes` cannot start `server.updateServer`, or null
+ * when it holds both required scopes (or when scopes are unknown / unlisted).
+ */
+export function serverUpdateScopeReason(
+  scopes: ReadonlyArray<string> | null | undefined,
+): string | null {
+  if (scopes === null || scopes === undefined) return null;
+  const missing = SERVER_UPDATE_SCOPES.filter((needed) => !scopes.includes(needed));
+  if (missing.length === 0) return null;
+  return `Updating a server needs a session that can manage this machine and use its terminal (${missing.join(", ")}).`;
+}
+
 /** Core `major.minor.patch`, dropping any prerelease or build suffix. */
 const versionCore = (version: string): string => version.replace(/[-+].*$/, "");
 
@@ -48,6 +63,14 @@ export function updatePath(machine: Machine): UpdatePath {
   return machine.capabilities?.desktopAppUpdate === true ? "desktop" : "desktop-manual";
 }
 
+const noticeUsesServerUpdate = (capabilities?: Machine["capabilities"]): boolean => {
+  if (!capabilities) return true;
+  const selfUpdate = capabilities.serverSelfUpdate ?? null;
+  if (selfUpdate === null) return false;
+  if (selfUpdate !== "desktop-managed") return true;
+  return capabilities.desktopAppUpdate === true;
+};
+
 /** Published under `updateNotice`: the offer over the conversation, or null. */
 export interface TuiUpdateNotice {
   readonly machineId: string;
@@ -55,6 +78,7 @@ export interface TuiUpdateNotice {
   readonly serverVersion: string;
   readonly targetVersion: string;
   readonly text: string;
+  readonly blockedReason?: string;
 }
 
 const dismissalKey = (machineId: string, targetVersion: string) =>
@@ -66,7 +90,8 @@ const dismissalKey = (machineId: string, targetVersion: string) =>
  * and that version, kept on this device: a newer app asks again.
  */
 export function createUpdateNotice(ctx: {
-  readonly client: Pick<TuiClient, "getServerConfig">;
+  readonly client: Pick<TuiClient, "getServerConfig"> &
+    Partial<Pick<TuiClient, "getSessionScopes">>;
   readonly appVersion: string | null;
   readonly dismissed: MutedThreadsStore;
   readonly publish: (notice: TuiUpdateNotice | null) => void;
@@ -80,10 +105,16 @@ export function createUpdateNotice(ctx: {
   const check = () => {
     const appVersion = ctx.appVersion;
     if (appVersion === null) return;
-    const reading = ctx.client.getServerConfig().then(
-      (config) => {
+    const readScopes = () => ctx.client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
+    const reading = Promise.all([ctx.client.getServerConfig(), readScopes()]).then(
+      ([config, sessionScopes]) => {
         const environment = config.environment as
-          | { environmentId?: string; label?: string; serverVersion?: string }
+          | {
+              environmentId?: string;
+              label?: string;
+              serverVersion?: string;
+              capabilities?: Machine["capabilities"];
+            }
           | undefined;
         const serverVersion = environment?.serverVersion ?? null;
         const machineId = environment?.environmentId ?? "local";
@@ -96,12 +127,19 @@ export function createUpdateNotice(ctx: {
           return;
         }
         const label = environment?.label ?? "This server";
+        const blockedReason = noticeUsesServerUpdate(environment?.capabilities)
+          ? serverUpdateScopeReason(sessionScopes)
+          : null;
         set({
           machineId,
           label,
           serverVersion,
           targetVersion: appVersion,
-          text: `${label} is on ${serverVersion}, behind this app (${appVersion}). Update it: ^K, "Updates".`,
+          text:
+            blockedReason !== null
+              ? `${label} is on ${serverVersion}, behind this app (${appVersion}). ${blockedReason}`
+              : `${label} is on ${serverVersion}, behind this app (${appVersion}). Update it: ^K, "Updates".`,
+          ...(blockedReason !== null ? { blockedReason } : {}),
         });
       },
       () => {
@@ -124,13 +162,17 @@ export function createUpdateNotice(ctx: {
     commands: (): PaletteCommand[] =>
       current
         ? [
-            {
-              id: "update.notice.open",
-              title: `Update ${current.label}…`,
-              keywords: "server version upgrade",
-              action: "section.open",
-              payload: { id: "updates" },
-            },
+            ...(current.blockedReason
+              ? []
+              : [
+                  {
+                    id: "update.notice.open",
+                    title: `Update ${current.label}…`,
+                    keywords: "server version upgrade",
+                    action: "section.open",
+                    payload: { id: "updates" },
+                  },
+                ]),
             {
               id: "update.notice.dismiss",
               title: "Dismiss the update notice",
@@ -188,6 +230,7 @@ export function updatesSection(
   const { client } = host;
   const appVersion = options.appVersion;
   let machines: Machine[] = [];
+  let sessionScopes: ReadonlyArray<string> | null = null;
   let providers: ProviderUpdate[] = [];
   let loading = true;
   const serverOutcomes = new Map<string, Outcome>();
@@ -198,6 +241,19 @@ export function updatesSection(
   const behind = (machine: Machine) => serverIsBehind(appVersion, machine.version);
   const providerKey = (update: ProviderUpdate) =>
     `${update.machine.id}\u0000${update.provider.instanceId}`;
+
+  /**
+   * One-line reason why `server.updateServer` cannot start on `machine`, or
+   * null when allowed (or when updating does not call `server.updateServer`).
+   */
+  const serverUpdateBlocked = (machine: Machine): string | null => {
+    const path = updatePath(machine);
+    if (path !== "update" && path !== "desktop") return null;
+    const sessionReason = serverUpdateScopeReason(sessionScopes);
+    if (sessionReason !== null) return sessionReason;
+    if (!machine.local) return serverUpdateScopeReason(machine.scopes);
+    return null;
+  };
 
   const readProviders = (machine: Machine): Promise<ReadonlyArray<WireProvider>> =>
     machine.local
@@ -211,10 +267,12 @@ export function updatesSection(
   const load = () => {
     const asked = ++generation;
     loading = true;
+    const readScopes = () => client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
     void host.track(
-      readMachines(client).then(async (next) => {
+      Promise.all([readMachines(client), readScopes()]).then(async ([next, scopes]) => {
         if (asked !== generation) return;
         machines = next;
+        sessionScopes = scopes;
         host.refresh();
         const lists = await Promise.all(
           next
@@ -240,7 +298,11 @@ export function updatesSection(
 
   /** Update one server to this app's version; each machine reports for itself. */
   const updateServer = (machine: Machine): Promise<void> => {
-    if (appVersion === null || serverOutcomes.get(machine.id)?.kind === "running") {
+    if (
+      appVersion === null ||
+      serverOutcomes.get(machine.id)?.kind === "running" ||
+      serverUpdateBlocked(machine) !== null
+    ) {
       return Promise.resolve();
     }
     serverOutcomes.set(machine.id, { kind: "running" });
@@ -277,8 +339,10 @@ export function updatesSection(
       (machine) =>
         machine.online &&
         behind(machine) &&
+        serverUpdateBlocked(machine) === null &&
         (updatePath(machine) === "update" || updatePath(machine) === "desktop"),
     );
+    if (eligible.length === 0) return;
     const run = () => void host.track(Promise.all(eligible.map(updateServer)));
     const desktops = eligible.filter((machine) => updatePath(machine) === "desktop");
     if (desktops.length === 0) run();
@@ -345,6 +409,7 @@ export function updatesSection(
       const path = updatePath(machine);
       const target = appVersion ?? "";
       const base = `${version} → ${target}`;
+      const blocked = serverUpdateBlocked(machine);
       items.push({
         kind: "row",
         id: `server-${machine.id}`,
@@ -367,20 +432,30 @@ export function updatesSection(
               }
             : path === "desktop-manual"
               ? { value: `${base} · Update the desktop app on that machine to update this server.` }
-              : path === "desktop"
-                ? {
-                    value: `${base} · Update the desktop app`,
-                    run: () =>
-                      host.confirm(
-                        `Update the HAL-C2 desktop app that runs ${machine.label}? It will close and relaunch on that machine.`,
-                        () => void host.track(updateServer(machine)),
-                      ),
-                  }
-                : {
-                    value: `${base} · Update server`,
-                    run: () => void host.track(updateServer(machine)),
-                  }),
+              : blocked !== null
+                ? { value: `${base} · Update unavailable` }
+                : path === "desktop"
+                  ? {
+                      value: `${base} · Update the desktop app`,
+                      run: () =>
+                        host.confirm(
+                          `Update the HAL-C2 desktop app that runs ${machine.label}? It will close and relaunch on that machine.`,
+                          () => void host.track(updateServer(machine)),
+                        ),
+                    }
+                  : {
+                      value: `${base} · Update server`,
+                      run: () => void host.track(updateServer(machine)),
+                    }),
       });
+      if (blocked !== null && outcome?.kind !== "running") {
+        items.push({
+          kind: "note",
+          indent: 2,
+          tone: "dim",
+          text: blocked,
+        });
+      }
     }
     if (outcome?.kind === "done") {
       items.push({
@@ -406,6 +481,7 @@ export function updatesSection(
     ],
     open: () => {
       machines = [];
+      sessionScopes = null;
       providers = [];
       serverOutcomes.clear();
       providerOutcomes.clear();
@@ -433,6 +509,7 @@ export function updatesSection(
         (machine) =>
           machine.online &&
           behind(machine) &&
+          serverUpdateBlocked(machine) === null &&
           (updatePath(machine) === "update" || updatePath(machine) === "desktop"),
       );
       if (updatable.length > 1) {

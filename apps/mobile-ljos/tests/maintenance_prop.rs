@@ -249,3 +249,50 @@ proptest! {
         }
     }
 }
+
+
+#[test]
+fn server_update_scope_block_gates_server_updates_without_blocking_providers() {
+    let mut core = Core::default();
+    core.session = Session::May;
+    core.server_update_blocked =
+        "Updating a server needs a session that can manage this machine and use its terminal (access:write)."
+            .into();
+    let machines = vec![
+        machine("env-a", "0.1.0", caps("boot-service", false)),
+        machine("env-b", "0.1.0", caps("desktop-managed", true)),
+    ];
+    let local = vec![provider("codex", true, "")];
+    core.providers
+        .insert("env-b".into(), vec![provider("codex", true, "")]);
+    let state = core.state(&machines, "0.2.0", true, &local);
+    // Server updates are gated off, so updatable is 0 and begin_confirm does nothing.
+    assert_eq!(state["updatable"].as_u64(), Some(0));
+    assert!(core.updatable(&machines, "0.2.0", true).is_empty());
+    assert!(
+        core.start_updates(
+            &machines,
+            &["env-a".into(), "env-b".into()],
+            "0.2.0",
+            true
+        )
+        .is_empty()
+    );
+    assert!(core.confirming.is_empty());
+    // Each machine reports serverUpdateBlocked while leaving `blocked` empty and providers updatable.
+    for shown in state["machines"].as_array().unwrap() {
+        assert_eq!(shown["blocked"].as_str(), Some(""));
+        assert!(
+            shown["serverUpdateBlocked"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("access:write"))
+        );
+        for prov in shown["providers"].as_array().unwrap() {
+            assert_eq!(prov["canUpdate"].as_bool(), Some(true));
+        }
+    }
+    assert_eq!(state["groups"].as_array().unwrap().len(), 1);
+    // Reconnecting / starting a new session read clears the old reason.
+    core.forget_session();
+    assert!(core.server_update_blocked.is_empty());
+}

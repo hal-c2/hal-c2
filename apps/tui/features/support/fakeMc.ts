@@ -19,7 +19,7 @@ const AUTH = {
   sessionMethods: ["bearer-access-token"],
   sessionCookieName: "hal_c2_session",
 };
-const SCOPES = ["orchestration:read", "orchestration:operate", "terminal:operate"];
+const SCOPES = ["orchestration:read", "orchestration:operate", "access:write", "terminal:operate"];
 
 function descriptor(origin: string, protocol = 3) {
   return {
