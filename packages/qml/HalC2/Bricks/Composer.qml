@@ -2445,7 +2445,7 @@ Rectangle {
                             iconName: current >= 0 ? composer.permissionModes[current].icon : "lock"
                             model: composer.permissionModes.map(mode => mode.label)
                             // Re-bind directly on permissionModes so a fresh model array does not leave currentIndex reset to 0 when `current` is unchanged.
-                            currentIndex: composer.permissionModes.findIndex(mode => mode.value === composer.model?.runtimeMode)
+                            currentIndex: composer.permissionModes.findIndex(mode => mode.value === composer.model.runtimeMode)
                             displayText: current >= 0 ? composer.permissionModes[current].label : ""
                             Accessible.name: qsTr("Permissions")
                             onActivated: index => {
