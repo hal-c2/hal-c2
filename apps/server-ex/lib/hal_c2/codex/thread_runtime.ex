@@ -1687,7 +1687,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp ensure_native_thread(%{native_thread_id: id} = state, turn) when is_binary(id) do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
-         state.trusted == HalC2.Projects.trusted?(turn.project_id) do
+         state.trusted == HalC2.Projects.trusted?(turn.project_id, state.trusted) do
       {:ok, state}
     else
       ensure_native_thread(%{state | native_thread_id: nil}, turn)

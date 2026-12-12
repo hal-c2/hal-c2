@@ -223,39 +223,65 @@ defmodule HalC2.Projects do
   defp identify(identity), do: &Map.put(&1, "repositoryIdentity", identity)
 
   @doc """
-  Whether repository-supplied commands may run for a project. Records written before
-  workspace trust have no flag and stay trusted; only an explicit `false` defers them.
-
-  The gate fails closed: a store that cannot be read (stopped, or a file that fails
-  to open, which raises rather than exits), or an id naming no project, is untrusted.
-  A record passed in whose id is not stored yet goes by its own flag, and no project
-  at all (`nil`) has no repository configuration to defer.
+  Whether repository-supplied commands may run for a project: `true`, `false`, or
+  `:unknown` when the store cannot be read (stopped, or a file that fails to open,
+  which raises rather than exits). Records written before workspace trust have no
+  flag and stay trusted; only an explicit `false` defers them. An id naming no
+  project is untrusted. A record passed in whose id is not stored yet goes by its
+  own flag, and no project at all (`nil`) has no repository configuration to defer.
   """
-  def trusted?(%{} = project) do
+  def trust(%{} = project) do
     case is_binary(project["id"]) and stored_project(project["id"]) do
       %{} = latest -> flag(latest)
       _ -> flag(project)
     end
   catch
-    _kind, _ -> false
+    _kind, _ -> :unknown
   end
 
-  def trusted?(id) when is_binary(id) do
+  def trust(id) when is_binary(id) do
     case stored_project(id) do
       %{} = project -> flag(project)
       _ -> false
     end
   catch
-    _kind, _ -> false
+    _kind, _ -> :unknown
   end
 
-  def trusted?(nil), do: true
+  def trust(nil), do: true
+
+  @doc """
+  Whether repository-supplied commands may run for a project, for anything that
+  starts now: a provider launch, a setup script, a one-shot generation. Fails closed:
+  a `trust/1` that cannot be read is untrusted.
+  """
+  def trusted?(project), do: trust(project) == true
+
+  @doc """
+  The trust a live session, launched under `launched`, runs its next turn under: the
+  project's, or `launched` when it cannot be read (#1965). Fail closed there and a
+  store that is briefly unreadable starts a trusted session again without its
+  repository configuration, then again with it once the store is back. A session
+  that starts anew asks `trusted?/1`; `launched` of nil, no live session, is untrusted.
+  """
+  def trusted?(project, launched) do
+    case trust(project) do
+      :unknown -> launched == true
+      trusted -> trusted
+    end
+  end
 
   defp flag(project), do: Map.get(project, "trusted", true) != false
 
   defp stored_project(id) do
-    HalC2.StreamState.get(HalC2.StreamState.load(HalC2.Store.path(), id), "project")[id]
+    HalC2.StreamState.get(HalC2.StreamState.load(HalC2.Store.path(trust_store()), id), "project")[
+      id
+    ]
   end
+
+  # The store trust is read from. Tests name one that is not running to stand for a
+  # store that cannot be read.
+  defp trust_store, do: Application.get_env(:hal_c2, :trust_store, HalC2.Store)
 
   @doc """
   The repository a checkout belongs to, as the contracts' `RepositoryIdentity`: its

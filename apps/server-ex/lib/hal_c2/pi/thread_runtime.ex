@@ -1020,13 +1020,14 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # HAL-C2's extension reads the access mode when Pi starts, so a new mode is a new Pi.
   # So is a change of the project's trust, which sets what Pi discovers and loads.
+  # A live Pi keeps its trust when the project's cannot be read; a new one fails
+  # closed (`HalC2.Projects.trusted?/2`).
   defp open(state, turn) do
-    trusted = HalC2.Projects.trusted?(turn.project_id)
-
     if state.conn != nil and state.instance == turn.instance and
-         state.mode == turn.runtime_mode and state.trusted == trusted,
+         state.mode == turn.runtime_mode and
+         state.trusted == HalC2.Projects.trusted?(turn.project_id, state.trusted),
        do: switch(state, turn.native_thread_id),
-       else: launch(state, turn, trusted)
+       else: launch(state, turn, HalC2.Projects.trusted?(turn.project_id))
   end
 
   defp launch(state, turn, trusted) do

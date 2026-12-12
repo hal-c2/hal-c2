@@ -53,7 +53,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   Between turns the user can also mark the thread's project trusted or untrusted (it
   begins untrusted). Every process launches under the project's trust as it is then,
   loading the project's Claude settings only when trusted, so a turn after a change
-  runs on a new process, which ends the background work the old one ran.
+  runs on a new process, which ends the background work the old one ran. The
+  project's trust can also become unreadable for a while (#1965): a live process then
+  keeps the trust it launched with, and one that starts meanwhile starts untrusted.
   """
 
   use ExUnit.Case, async: false
@@ -208,6 +210,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     Enum.each(~w(FAKE_SESSIONS FAKE_CLAUDE_TRACE FAKE_CLAUDE_USAGE), &System.delete_env/1)
     Application.put_env(:hal_c2, :durable_programs, false)
     Application.delete_env(:hal_c2, :claude_interrupt_timeout_ms)
+    Application.delete_env(:hal_c2, :trust_store)
   end
 
   # Claude's config dir is given absolute, or relative, as Claude takes it: from the
@@ -308,12 +311,14 @@ defmodule HalC2.ClaudeSessionPropTest do
   #   since a message last reached Claude, oldest first; lost: whether the session's
   #   transcript lost what it held; marked: whether the last prompt handed the thread
   #   over and Claude never started it; trusted: whether the project is trusted;
-  #   launched_trusted: whether it was when the thread's process launched; n: a counter.
+  #   launched_trusted: whether the thread's process launched trusted; unreadable:
+  #   whether the project's trust cannot be read now (`unreadable/1`); n: a counter.
   def initial_state,
     do: %{
       launch: nil,
       trusted: false,
       launched_trusted: false,
+      unreadable: false,
       session: false,
       background: false,
       refusing: false,
@@ -343,6 +348,7 @@ defmodule HalC2.ClaudeSessionPropTest do
       {1, {:call, __MODULE__, :refuse_tools, [boolean()]}},
       {1, {:call, __MODULE__, :policy, [oneof([:allowed, :no_bypass, :no_auto])]}},
       {1, {:call, __MODULE__, :trust, [boolean()]}},
+      {1, {:call, __MODULE__, :unreadable, [boolean()]}},
       {2,
        {:call, __MODULE__, :held_turn,
         [n, oneof(@models), oneof([:unset, false, true]), oneof(@held_texts)]}},
@@ -389,7 +395,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: state.launch != nil and not state.session and not state.lost
 
   def precondition(%{held: nil}, {:call, _, name, _}),
-    do: name in [:turn, :stop, :refuse_tools, :policy, :trust]
+    do: name in [:turn, :stop, :refuse_tools, :policy, :trust, :unreadable]
 
   def precondition(%{held: held}, {:call, _, :release, [n]}),
     do: held.n == n and (held.text != :halfway or held.interrupted)
@@ -415,7 +421,8 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: %{
       state
       | launch: {model, fast == true},
-        launched_trusted: state.trusted,
+        launched_trusted:
+          if(reused?(state, model, fast), do: state.launched_trusted, else: launch_trust(state)),
         session: true,
         # A refused turn's message reaches Claude as history, context and not a request,
         # so only the turn's own text starts work. A started turn that fails ends it, as
@@ -446,6 +453,10 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def next_state(state, _result, {:call, _, :policy, [policy]}), do: %{state | policy: policy}
   def next_state(state, _result, {:call, _, :trust, [trusted]}), do: %{state | trusted: trusted}
+
+  def next_state(state, _result, {:call, _, :unreadable, [unreadable]}),
+    do: %{state | unreadable: unreadable}
+
   def next_state(state, _result, {:call, _, :let_go, []}), do: %{state | session: false}
   def next_state(state, _result, {:call, _, :lose, [_]}), do: %{state | lost: true}
 
@@ -454,7 +465,7 @@ defmodule HalC2.ClaudeSessionPropTest do
       state
       | n: state.n + 1,
         launch: {model, fast == true},
-        launched_trusted: state.trusted,
+        launched_trusted: launch_trust(state),
         session: true,
         # A new process: one up before ends with the work it ran.
         background: false,
@@ -484,7 +495,13 @@ defmodule HalC2.ClaudeSessionPropTest do
         not starts_over?(state)
 
   # Whether the thread's process launched under other trust than the project has now.
-  defp retrusted?(state), do: state.session and state.launched_trusted != state.trusted
+  # Trust that cannot be read is no change: the process keeps its own.
+  defp retrusted?(state),
+    do: state.session and not state.unreadable and state.launched_trusted != state.trusted
+
+  # The trust a process started now launches under: the project's, or none while it
+  # cannot be read.
+  defp launch_trust(state), do: state.trusted and not state.unreadable
 
   # Whether a process started now has HAL-C2's tools: handed them, and not refusing them.
   defp takes_tools?(state), do: state.access and not state.refusing
@@ -584,6 +601,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   def postcondition(_state, {:call, _, :refuse_tools, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :policy, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :trust, [_]}, seen), do: seen == :ok
+  def postcondition(_state, {:call, _, :unreadable, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :let_go, []}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
 
@@ -600,7 +618,7 @@ defmodule HalC2.ClaudeSessionPropTest do
           seen.starts != [] and
             resumed(List.last(seen.starts)) ==
               if(fresh?(state), do: nil, else: seen.native) and
-            deferred?(List.last(seen.starts)) == not state.trusted
+            deferred?(List.last(seen.starts)) == not launch_trust(state)
   end
 
   defp deferred?(argv),
@@ -754,6 +772,11 @@ defmodule HalC2.ClaudeSessionPropTest do
     HalC2.Streams.flush_shell("project-1")
     :ok
   end
+
+  # The project's trust cannot be read, or can again: it is read from a store that is
+  # not running (`HalC2.Projects.trust/1`), while every other read and write goes on.
+  def unreadable(true), do: Application.put_env(:hal_c2, :trust_store, :"unreadable-trust-store")
+  def unreadable(false), do: Application.delete_env(:hal_c2, :trust_store)
 
   # Whether the next Claude process refuses the MCP servers it is handed.
   def refuse_tools(true), do: System.put_env("FAKE_CLAUDE_MCP_REFUSE", "1")
