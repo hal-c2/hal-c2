@@ -405,8 +405,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       ? [
           {
             id: "scroll-to-end",
-            title: "Scroll to end",
-            keywords: "bottom latest jump",
+            title: "Jump to latest",
+            keywords: "scroll end bottom",
             action: "timeline.showEnd",
           },
         ]

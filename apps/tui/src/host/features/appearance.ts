@@ -53,8 +53,8 @@ export function createAppearanceFeature(kit: FeatureKit): Feature {
       },
       {
         id: "theme.pick",
-        title: "Change colour theme…",
-        keywords: "appearance colors palette dark",
+        title: "Change theme",
+        keywords: "colour appearance colors palette dark",
         action: "theme.pick",
       },
       usesNerdFont()

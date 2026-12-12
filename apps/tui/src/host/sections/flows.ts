@@ -901,7 +901,7 @@ export function flowsSection(
     commands: () => [
       {
         id: "section.flows",
-        title: "Flows",
+        title: "Open flows",
         keywords: "nodes automation graph pipeline trigger run outline",
         action: "section.open",
         payload: { id: "flows" },

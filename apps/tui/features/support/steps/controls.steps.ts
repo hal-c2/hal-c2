@@ -992,10 +992,14 @@ step("the search field has keyboard focus", async (ctx: World) => {
   expect(findObject(ctx, "paletteQuery").get("focus")).toBe(true);
 });
 
+// Scenarios whose palette ran an entry; that entry may leave compose (Open settings).
+const ranPaletteEntry = new WeakSet<World>();
+
 step("the command palette is closed", async (ctx: World) => {
   await settle(ctx);
   expect(palette(ctx).open).toBe(false);
-  expect(ctx.host!.state.get("mode")).toBe("compose");
+  if (ranPaletteEntry.has(ctx)) expect(ctx.host!.state.get("mode")).not.toBe("palette");
+  else expect(ctx.host!.state.get("mode")).toBe("compose");
   expect(geometry(findObject(ctx, "commandPalette")).visible).toBe(false);
 });
 
@@ -1013,6 +1017,7 @@ step(
       await settle(ctx);
     }
     expect(await snapshot(ctx)).toContain(`▸ ${title}`);
+    ranPaletteEntry.add(ctx);
     await pressKey(ctx, "Enter");
     await settle(ctx);
   },
