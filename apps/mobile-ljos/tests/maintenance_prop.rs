@@ -37,6 +37,18 @@ fn caps(self_update: &str, desktop_app: bool) -> Map<String, Json> {
     caps
 }
 
+/// Whether a cached release is newer than the machine's version `n`
+/// (versions are "0.<n>.0").
+fn released_past(core: &Core, id: &str, n: u32) -> bool {
+    core.releases.get(id).is_some_and(|r| {
+        r.available
+            .strip_prefix("0.")
+            .and_then(|rest| rest.strip_suffix(".0"))
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|v| v > n)
+    })
+}
+
 fn provider(instance: &str, behind: bool, status: &str) -> Json {
     json!({
         "instanceId": instance,
@@ -284,12 +296,23 @@ proptest! {
             core.settle_links(&machines);
             if ready {
                 for machine in &machines {
-                    if let Some(number) = core.begin_link_read(machine) {
+                    if let Some(number) = core.begin_link_read(machine, &app_version) {
                         prop_assert_eq!(machine.environment_id.as_str(), "env-b");
+                        // Only a machine the desktop would read: online,
+                        // on the desktop path, and behind the app or a
+                        // newer release.
+                        let release = released_past(&core, "env-b", versions[1]);
+                        prop_assert!(machine.online);
+                        prop_assert!(
+                            versions[1] < app || release,
+                            "read a machine that is not behind"
+                        );
                         asked.push(number);
                     }
                 }
-                if online_b && link.held.is_none() && !link.open {
+                let release_b = released_past(&core, "env-b", versions[1]);
+                let behind_b = versions[1] < app || release_b;
+                if online_b && behind_b && link.held.is_none() && !link.open {
                     link.open = true;
                 }
             }
@@ -442,10 +465,10 @@ fn a_remote_machine_over_an_under_scoped_link_cannot_be_updated() {
     core.providers
         .insert("env-b".into(), vec![provider("codex", true, "")]);
     // The phone's own MC serves the first machine, so only the second is read.
-    assert!(core.begin_link_read(&machines[0]).is_none());
-    let read = core.begin_link_read(&machines[1]).expect("a read");
+    assert!(core.begin_link_read(&machines[0], "0.2.0").is_none());
+    let read = core.begin_link_read(&machines[1], "0.2.0").expect("a read");
     assert!(
-        core.begin_link_read(&machines[1]).is_none(),
+        core.begin_link_read(&machines[1], "0.2.0").is_none(),
         "once at a time"
     );
     assert!(core.finish_link_read("env-b", read, LINK_REASON.into()));
@@ -471,23 +494,56 @@ fn a_remote_machine_over_an_under_scoped_link_cannot_be_updated() {
     core.server_update_blocked.clear();
     // A new connection forgets what was read, and a read of the old one
     // answers into the void.
-    let late = core.begin_link_read(&{
-        let mut offline = machines[1].clone();
-        offline.online = false;
-        offline
-    });
+    let late = core.begin_link_read(
+        &{
+            let mut offline = machines[1].clone();
+            offline.online = false;
+            offline
+        },
+        "0.2.0",
+    );
     assert!(late.is_none(), "an offline machine is read when it is back");
     core.forget_session();
     assert!(core.link_server_update_blocked.is_empty());
-    let read = core.begin_link_read(&machines[1]).expect("a read");
+    let read = core.begin_link_read(&machines[1], "0.2.0").expect("a read");
     core.forget_session();
     assert!(!core.finish_link_read("env-b", read, LINK_REASON.into()));
     // A machine that goes offline is read again when it is back.
-    let read = core.begin_link_read(&machines[1]).expect("a read");
+    let read = core.begin_link_read(&machines[1], "0.2.0").expect("a read");
     assert!(core.finish_link_read("env-b", read, LINK_REASON.into()));
     let mut gone = machines.clone();
     gone[1].online = false;
     core.settle_links(&gone);
     assert!(core.link_server_update_blocked.is_empty());
-    assert!(core.begin_link_read(&machines[1]).is_some());
+    assert!(core.begin_link_read(&machines[1], "0.2.0").is_some());
+}
+
+#[test]
+fn only_a_machine_that_is_behind_has_its_link_read() {
+    let mut core = Core::default();
+    let up_to_date = machine("env-b", "0.2.0", caps("desktop-managed", true));
+    assert!(
+        core.begin_link_read(&up_to_date, "0.2.0").is_none(),
+        "an up-to-date machine is never read"
+    );
+    // Once the app moves past it, it is read.
+    assert!(core.begin_link_read(&up_to_date, "0.3.0").is_some());
+
+    // A newer release makes a machine behind too.
+    let mut core = Core::default();
+    assert!(core.begin_link_read(&up_to_date, "0.2.0").is_none());
+    core.releases.insert(
+        "env-b".into(),
+        Release {
+            checking: false,
+            text: String::new(),
+            available: "0.3.0".into(),
+        },
+    );
+    assert!(core.begin_link_read(&up_to_date, "0.2.0").is_some());
+
+    // A machine behind on the command path is not read.
+    let mut core = Core::default();
+    let command = machine("env-b", "0.1.0", caps("", false));
+    assert!(core.begin_link_read(&command, "0.2.0").is_none());
 }

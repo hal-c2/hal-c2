@@ -385,12 +385,16 @@ impl Core {
     }
 
     /// Starts reading the session of `machine`'s own link, unless it was
-    /// read or is being read; the number to answer with. A machine that is
-    /// not online is read when it is.
-    pub fn begin_link_read(&mut self, machine: &Machine) -> Option<u64> {
+    /// read or is being read; the number to answer with. Only a machine the
+    /// phone could update is read, as the desktop does: online, behind
+    /// (see [`Core::target`]) and on the update or desktop path. One that is
+    /// not is read when it is.
+    pub fn begin_link_read(&mut self, machine: &Machine, app_version: &str) -> Option<u64> {
         let id = &machine.environment_id;
         if machine.local
             || !machine.online
+            || !matches!(path_of(&machine.capabilities), Path::Update | Path::Desktop)
+            || self.target(machine, app_version).is_empty()
             || self.link_server_update_blocked.contains_key(id)
             || self.link_reading.contains_key(id)
         {
@@ -1285,6 +1289,9 @@ impl Maintenance {
                     c.core
                         .releases
                         .insert(machine.environment_id.clone(), release);
+                    // A machine the release shows to be behind is read now.
+                    let machines = c.machines(engine);
+                    c.read_links(&machines);
                     c.publish(engine);
                 });
             },
@@ -1395,7 +1402,7 @@ impl Maintenance {
             return;
         }
         for machine in machines {
-            let Some(read) = self.core.begin_link_read(machine) else {
+            let Some(read) = self.core.begin_link_read(machine, &self.app_version) else {
                 continue;
             };
             let environment_id = machine.environment_id.clone();
@@ -1634,8 +1641,11 @@ impl Maintenance {
                 health.client_version()
             })
             .unwrap_or_default();
-            if !version.is_empty() {
+            if !version.is_empty() && version != self.app_version {
                 self.app_version = version;
+                // A machine the new version leaves behind is read now.
+                let machines = self.machines(engine);
+                self.read_links(&machines);
             }
         }
         let machines = self.machines(engine);
