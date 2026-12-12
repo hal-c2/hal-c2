@@ -987,17 +987,22 @@ defmodule HalC2.OpenShell.Review do
   # The sandbox's cgroup holds it to the CPU and memory asked for, read from inside it
   # before anything runs there: a runtime that dropped them (a rootless one without
   # the controllers delegated, say) would give the review this machine's CPU and
-  # memory. Its cgroup namespace's root is the sandbox's own cgroup.
+  # memory. Its cgroup namespace's root is the sandbox's own cgroup. Without the memory
+  # controller there is no memory.max at all, and `cat` fails: that is no limit either.
   defp limited(conn, name) do
-    with {:ok, out} <-
-           run(conn, name, ["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"]) do
-      if limits?(String.split(out, "\n", trim: true)),
-        do: :ok,
-        else:
-          {:error,
-           "The review sandbox's CPU and memory are not limited: its runtime did not apply the #{@cpus} CPUs and #{div(@memory_bytes, 1024 * 1024 * 1024)} GiB asked for."}
+    case run(conn, name, ["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"]) do
+      {:ok, out} ->
+        if limits?(String.split(out, "\n", trim: true)), do: :ok, else: unlimited()
+
+      {:error, _} ->
+        unlimited()
     end
   end
+
+  defp unlimited,
+    do:
+      {:error,
+       "The review sandbox's CPU and memory are not limited: its runtime did not apply the #{@cpus} CPUs and #{div(@memory_bytes, 1024 * 1024 * 1024)} GiB asked for."}
 
   defp limits?([cpu, memory]) do
     with [quota, period] <- String.split(cpu),
