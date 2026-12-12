@@ -46,7 +46,10 @@ defmodule HalC2.Test.Mc do
     start_supervised!(HalC2.Auth)
     # A scenario's MC has been up a while: a fresh one refuses proofs signed in
     # its first seconds (`HalC2.Auth.Dpop.note_boot/1`), and steps sign at once.
-    HalC2.Auth.Dpop.note_boot(div(HalC2.Auth.now(), 1000) - 10)
+    # `fresh_boot: true` keeps the boot time Auth noted, for steps about it.
+    unless opts[:fresh_boot],
+      do: HalC2.Auth.Dpop.note_boot(div(HalC2.Auth.now(), 1000) - 10)
+
     start_supervised!(HalC2.Streams)
 
     start_supervised!(
@@ -128,17 +131,17 @@ defmodule HalC2.Test.Mc do
   it, continued (`HalC2.Orchestration.Recovery`), as `HalC2.Application` boots.
   Sockets are gone afterwards; steps reconnect. `while_stopped` runs after the
   services stop and before they start, as an operator's offline task would
-  (`mix hal_c2.import`).
+  (`mix hal_c2.import`). `opts` go to `start/3` (`fresh_boot: true`).
   """
-  def restart(%{home: dir, port: port} = mc, while_stopped \\ fn -> :ok end) do
+  def restart(%{home: dir, port: port} = mc, while_stopped \\ fn -> :ok end, opts \\ []) do
     stop(mc)
     while_stopped.()
     ensured = Process.get({__MODULE__, :ensured}, [])
 
     opts =
       if Map.has_key?(mc, :spec),
-        do: [home: mc.spec, migration: mc[:migration] || []],
-        else: []
+        do: [home: mc.spec, migration: mc[:migration] || []] ++ opts,
+        else: opts
 
     mc =
       if(opts[:migration],
