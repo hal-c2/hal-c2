@@ -22,6 +22,11 @@ import { scanCode, scansFiletype } from "./codeTokens.ts";
 
 /** Code read at most; what follows shows plain (the desktop's CodeHighlighter::kMaxChars). */
 export const MAX_CHARS = 512 * 1024;
+/**
+ * Code the QML scanner reads at most. It runs on the main thread, unlike tree-sitter, so it
+ * reads less: past this the block shows plain.
+ */
+export const SCAN_MAX_CHARS = 64 * 1024;
 /** Readings kept at once; the one used longest ago goes first. */
 const KEPT = 256;
 /** Text kept across all readings, in UTF-16 units: 32 MB, the desktop's codereader cache. */
@@ -56,7 +61,13 @@ const withGrammars = new WeakSet<object>();
  * (Python, Elixir); QML, which has no published wasm, is read by `codeTokens`.
  */
 export const readWithTreeSitter: ReadCode = async (text, filetype) => {
-  if (scansFiletype(filetype)) return scanCode(text, filetype);
+  if (scansFiletype(filetype)) {
+    // Out of the render that asked for it, which only wants the reading started.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const cut =
+      text.length <= SCAN_MAX_CHARS ? text.length : text.lastIndexOf("\n", SCAN_MAX_CHARS) + 1;
+    return scanCode(text.slice(0, cut), filetype);
+  }
   const client = getTreeSitterClient();
   // Only `highlightOnce` starts the worker by itself; asking for a parser first needs it
   // started, or there is no grammar yet to find.

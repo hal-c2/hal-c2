@@ -7,6 +7,7 @@ import {
   fenceFiletype,
   MAX_CHARS,
   readWithTreeSitter,
+  SCAN_MAX_CHARS,
   type ReadCode,
 } from "./codeColours.ts";
 
@@ -228,5 +229,15 @@ describe("readWithTreeSitter", () => {
     expect(scopes).toContain("keyword:import");
     expect(scopes).toContain("comment:// note");
     expect(scopes).toContain('string:"a"');
+  });
+
+  it("scans QML only up to SCAN_MAX_CHARS; the rest shows plain", async () => {
+    const line = 'Item { text: "a" }\n';
+    const text = line.repeat(Math.ceil(SCAN_MAX_CHARS / line.length) + 10);
+    const highlights = (await readWithTreeSitter(text, "qml")) ?? [];
+    expect(highlights.length).toBeGreaterThan(0);
+    const end = Math.max(...highlights.map(([, stop]) => stop));
+    expect(end).toBeLessThanOrEqual(SCAN_MAX_CHARS);
+    expect(end).toBeGreaterThan(SCAN_MAX_CHARS - 2 * line.length);
   });
 });
