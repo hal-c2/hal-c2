@@ -1,5 +1,6 @@
 import type { HalC2ProjectFile, ProjectScript, ProjectScriptIcon } from "@hal-c2/contracts";
 
+import { projectLabel } from "../../orchestrationV2Adapter.ts";
 import {
   importableProjectActions,
   nextProjectActionId,
@@ -42,7 +43,7 @@ const ENVIRONMENT_SOURCES: ReadonlyArray<EnvironmentSource> = ["off", "auto", "d
 const ENVIRONMENT_LABEL = { off: "Off", auto: "mise and direnv", dotenv: "A dotenv file" } as const;
 const DEFAULT_ENVIRONMENT_FILE = ".env";
 
-/** A project's settings are its MC's: the one the terminal is connected to. */
+/** The MC the terminal is connected to. */
 const HERE: Machine = {
   id: "local",
   label: "This machine",
@@ -100,9 +101,9 @@ export const RUN_PROJECT_ACTION = "project.action.run";
 /**
  * Projects: each one's folder and workspace trust, where its new threads start,
  * where its agent sessions load its environment from and whether they run in
- * the sandbox (the MC's settings), its actions (named commands, run in the open
- * thread's terminal after the trust check) with what its hal-c2.json offers to
- * import, and removing it from HAL-C2. Changes go to the MC as
+ * the sandbox (its owning MC's settings), its actions (named commands, run in
+ * the open thread's terminal after the trust check) with what its hal-c2.json
+ * offers to import, and removing it from HAL-C2. Changes go to the MC as
  * `project.update`; the page follows the shell snapshot. Removing a project and
  * the palette's run entries are the workspace feature's (`features/workspace.ts`).
  */
@@ -121,14 +122,50 @@ export function projectsSection(
   // Each project's hal-c2.json as last read (null: none, or not valid).
   const files = new Map<string, HalC2ProjectFile | null>();
   const reading = new Set<string>();
-  // The MC's settings as last read, for the project environment row (null: unreadable).
+  // The owning MC's settings as last read, for the project environment and sandbox rows
+  // (undefined: loading, null: offline or unreadable).
   let settings: Settings | null | undefined;
+  let settingsError: string | null = null;
+  let settingsMachineKey: string | null = null;
+  let settingsOffline = false;
+  let settingsGeneration = 0;
 
   const projects = (): ReadonlyArray<ShellProject> => store.getState().shell?.projects ?? [];
   const project = (id: string) => projects().find((candidate) => candidate.id === id) ?? null;
   const scriptsOf = (target: ShellProject): ReadonlyArray<ProjectScript> => target.scripts ?? [];
   const threadCount = (id: string) =>
     (store.getState().shell?.threads ?? []).filter((thread) => thread.projectId === id).length;
+
+  /**
+   * The MC that owns `target`: this machine when alone or matching the cluster's
+   * home entry (`shell.machines[0]`), else the peer named by `target.machineId`.
+   */
+  const machineFor = (target: ShellProject): Machine => {
+    const machines = store.getState().shell?.machines;
+    const home = machines?.[0]?.id;
+    if (target.machineId === undefined || target.machineId === home) return HERE;
+    const listed = machines?.find((candidate) => candidate.id === target.machineId);
+    return {
+      id: target.machineId,
+      label: listed?.label ?? target.machine ?? target.machineId,
+      local: false,
+      online: listed?.online ?? true,
+      version: null,
+      capabilities: null,
+      host: null,
+      scopes: null,
+    };
+  };
+
+  /**
+   * The project's id on its own MC: `makeClusterClient` prefixes peer projects
+   * with `${machineId}:` in the merged shell, while each MC keys
+   * `projectSettingsOverrides` by its own unprefixed id.
+   */
+  const ownProjectId = (target: ShellProject, machine: Machine): string =>
+    !machine.local && target.id.startsWith(`${machine.id}:`)
+      ? target.id.slice(machine.id.length + 1)
+      : target.id;
 
   /** The project the user is in: the open thread's, the list's scope, or the only one. */
   const currentProject = (): ShellProject | null => {
@@ -157,15 +194,35 @@ export function projectsSection(
     );
   };
 
-  const readEnvironment = () => {
-    void host.track(
-      readSettings(client, HERE).then(
+  const readEnvironment = (target: ShellProject): Promise<void> => {
+    const machine = machineFor(target);
+    const machineKey = machine.local ? "local" : machine.id;
+    const asked = ++settingsGeneration;
+    if (settingsMachineKey !== machineKey) {
+      settings = undefined;
+      settingsError = null;
+      settingsMachineKey = machineKey;
+    }
+    if (!machine.online) {
+      settings = null;
+      settingsError = `${machine.label} is offline.`;
+      settingsOffline = true;
+      host.refresh();
+      return Promise.resolve();
+    }
+    settingsOffline = false;
+    return host.track(
+      readSettings(client, machine).then(
         (document) => {
+          if (asked !== settingsGeneration) return;
           settings = document.settings;
+          settingsError = null;
           host.refresh();
         },
-        () => {
+        (cause: unknown) => {
+          if (asked !== settingsGeneration) return;
           settings = null;
+          settingsError = errorText(cause);
           host.refresh();
         },
       ),
@@ -173,35 +230,41 @@ export function projectsSection(
   };
 
   const changeEnvironment = (target: ShellProject, change: Record<string, unknown>) => {
-    void host
-      .track(
-        changeSettings(client, HERE, (current) => {
-          const overrides = overridesOf(current);
-          return {
-            ...current,
-            projectSettingsOverrides: {
-              ...overrides,
-              [target.id]: { ...record(overrides[target.id]), ...change },
-            },
-          };
-        }),
-      )
-      .then(readEnvironment, (cause: unknown) =>
-        host.status(`Could not save the setting: ${errorText(cause)}`, "error"),
-      );
+    const machine = machineFor(target);
+    if (!machine.online) {
+      host.status(`${machine.label} is offline.`, "warning");
+      return;
+    }
+    const projectId = ownProjectId(target, machine);
+    void host.track(
+      changeSettings(client, machine, (current) => {
+        const overrides = overridesOf(current);
+        return {
+          ...current,
+          projectSettingsOverrides: {
+            ...overrides,
+            [projectId]: { ...record(overrides[projectId]), ...change },
+          },
+        };
+      }).then(
+        () => readEnvironment(target),
+        (cause: unknown) => host.status(`Could not save the setting: ${errorText(cause)}`, "error"),
+      ),
+    );
   };
 
   // Loading runs the checkout's own configuration, which the page says beside the row.
   const environmentRows = (target: ShellProject): SectionItem[] => {
-    if (settings === undefined) {
-      return [{ kind: "row", id: "environment", label: "Project environment", value: "…" }];
-    }
-    if (settings === null) {
+    const machine = machineFor(target);
+    if (!machine.online || settings === null) {
       return [
         { kind: "row", id: "environment", label: "Project environment", value: "Unavailable" },
       ];
     }
-    const { source, file } = environmentOf(settings, target.id);
+    if (settings === undefined) {
+      return [{ kind: "row", id: "environment", label: "Project environment", value: "…" }];
+    }
+    const { source, file } = environmentOf(settings, ownProjectId(target, machine));
     const rows: SectionItem[] = [
       {
         kind: "row",
@@ -238,13 +301,40 @@ export function projectsSection(
   };
 
   // The owning MC's row decides what is active, including on another machine;
-  // the settings here are the fallback for an older MC and while edits land.
+  // its settings are the fallback for an older MC and while edits land.
   const sandboxRows = (target: ShellProject): SectionItem[] => {
-    if (!settings) return [];
-    const own = sandboxOf(settings, target.id);
+    const machine = machineFor(target);
     const state = target.agentSandbox;
-    const tier: SandboxTier =
-      state?.on === undefined ? own.tier : state.on ? (state.tier ?? "os") : "off";
+    const stateTier: SandboxTier | null =
+      state?.on === undefined ? null : state.on ? (state.tier ?? "os") : "off";
+
+    if (!machine.online || settings === null) {
+      if (machine.local && stateTier === null) return [];
+      const reason = stateTier === "off" || stateTier === null ? "" : (state?.reason ?? "");
+      const unavailableNote = !machine.online
+        ? `${machine.label} is offline. Reconnect it to change this project's sandbox settings.`
+        : `Could not read ${machine.local ? "this machine's" : `${machine.label}'s`} settings${
+            settingsError ? ` (${settingsError})` : ""
+          }. Sandbox settings cannot be changed right now.`;
+      const rows: SectionItem[] = [
+        {
+          kind: "row",
+          id: "sandbox",
+          label: "Agent sandbox",
+          value: stateTier === null ? "Unavailable" : SANDBOX_LABEL[stateTier],
+          tone: "dim",
+        },
+        { kind: "note", text: unavailableNote, tone: "dim" },
+      ];
+      if (reason !== "") {
+        rows.push({ kind: "note", text: `${reason} Its turns fail until it can.` });
+      }
+      return rows;
+    }
+
+    if (settings === undefined) return [];
+    const own = sandboxOf(settings, ownProjectId(target, machine));
+    const tier: SandboxTier = stateTier ?? own.tier;
     const reason = tier === "off" ? "" : (state?.reason ?? "");
     const { hosts } = own;
     const listed = hosts.join(", ");
@@ -373,13 +463,13 @@ export function projectsSection(
       items.push({
         kind: "row",
         id: `project-${entry.id}`,
-        label: entry.title,
+        label: projectLabel(entry),
         value: entry.trusted === false ? `Untrusted · ${entry.workspaceRoot}` : entry.workspaceRoot,
         clip: true,
         run: () => {
           view = { kind: "project", projectId: entry.id };
           readFile(entry);
-          readEnvironment();
+          void readEnvironment(entry);
           host.refresh();
         },
       });
@@ -502,7 +592,7 @@ export function projectsSection(
       tone: "error",
       run: () => options.removeProject(target.id),
     });
-    return { title: `project · ${target.title}`, items };
+    return { title: `project · ${projectLabel(target)}`, items };
   };
 
   const actionPage = (target: ShellProject, script: ProjectScript): SectionPage => {
@@ -522,7 +612,7 @@ export function projectsSection(
         if (text !== script[field]) change({ [field]: text }, "Action saved.");
       });
     return {
-      title: `project · ${target.title} · ${script.name}`,
+      title: `project · ${projectLabel(target)} · ${script.name}`,
       items: [
         {
           kind: "row",
@@ -599,7 +689,7 @@ export function projectsSection(
         }),
     });
     return {
-      title: `project · ${target.title} · new action`,
+      title: `project · ${projectLabel(target)} · new action`,
       items: [
         ...(form.problem ? [{ kind: "note", text: form.problem, tone: "error" } as const] : []),
         text("name", "Name", "Dev"),
@@ -686,11 +776,25 @@ export function projectsSection(
       const wanted = payload as { readonly projectId?: unknown };
       const target = typeof wanted?.projectId === "string" ? project(wanted.projectId) : null;
       view = target ? { kind: "project", projectId: target.id } : { kind: "list" };
-      unsubscribe ??= store.subscribe(() => host.refresh());
+      unsubscribe ??= store.subscribe(() => {
+        if (view.kind === "project") {
+          const current = project(view.projectId);
+          if (current) {
+            const online = machineFor(current).online;
+            if (!online) {
+              settingsOffline = true;
+            } else if (settingsOffline) {
+              void readEnvironment(current);
+              return;
+            }
+          }
+        }
+        host.refresh();
+      });
       if (target) {
         files.delete(target.id);
         readFile(target);
-        readEnvironment();
+        void readEnvironment(target);
       }
     },
     close: () => {
@@ -698,6 +802,10 @@ export function projectsSection(
       unsubscribe = null;
       files.clear();
       settings = undefined;
+      settingsError = null;
+      settingsMachineKey = null;
+      settingsOffline = false;
+      settingsGeneration += 1;
     },
     back: () => {
       if (view.kind === "list") return false;

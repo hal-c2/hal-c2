@@ -23,8 +23,90 @@ function boot() {
   return { fake, host, document, text };
 }
 
-const overrides = (document: { settings: Record<string, unknown> }) =>
-  (document.settings.projectSettingsOverrides as Record<string, Record<string, unknown>>)?.p1;
+const overrides = (document: { settings: Record<string, unknown> }, projectId = "p1") =>
+  (document.settings.projectSettingsOverrides as Record<string, Record<string, unknown>>)?.[
+    projectId
+  ];
+
+function bootCluster(options: { atticOnline?: boolean } = {}) {
+  const fake = fakeClient();
+  const documents = new Map<string, { settings: Record<string, unknown>; version: number }>([
+    ["local", { settings: { theme: "dark" }, version: 1 }],
+    ["env-attic", { settings: { theme: "light" }, version: 1 }],
+  ]);
+  const keyFor = (environmentId: string | undefined) => environmentId ?? "local";
+  let atticOnline = options.atticOnline ?? true;
+  let farmSandbox: Record<string, unknown> = { on: false };
+
+  const clusterShell = () =>
+    ({
+      ...shell(undefined, [
+        { ...project, id: "p1", title: "shop", machineId: "env-laptop", machine: "laptop" },
+        {
+          ...project,
+          id: "env-attic:p-farm",
+          title: "farm",
+          workspaceRoot: "/work/farm",
+          machineId: "env-attic",
+          machine: "attic",
+          agentSandbox: farmSandbox,
+        },
+      ] as never),
+      machines: [
+        { id: "env-laptop", label: "laptop", online: true },
+        { id: "env-attic", label: "attic", online: atticOnline },
+      ],
+    }) as never;
+
+  fake.settings.on("hal-c2.readSettings", (_payload, environmentId) => {
+    const doc = documents.get(keyFor(environmentId));
+    if (!doc) throw new Error(`unknown environment ${environmentId}`);
+    return { settings: doc.settings, version: doc.version };
+  });
+  fake.settings.on("hal-c2.writeSettings", (payload, environmentId) => {
+    const key = keyFor(environmentId);
+    const doc = documents.get(key);
+    if (!doc) throw new Error(`unknown environment ${environmentId}`);
+    if (payload.version !== doc.version) throw new Error("settings changed");
+    doc.settings = payload.settings;
+    doc.version += 1;
+    // Mirror the real MC: the owning MC's shell row reflects its own projectSettingsOverrides.
+    if (key === "env-attic") {
+      const tier = (
+        payload.settings.projectSettingsOverrides as Record<string, Record<string, unknown>>
+      )?.["p-farm"]?.agentSandbox;
+      farmSandbox =
+        tier === "os" || tier === true
+          ? { on: true, tier: "os", driver: "bubblewrap" }
+          : tier === "microvm"
+            ? { on: true, tier: "microvm", driver: "microvm" }
+            : { on: false };
+      fake.emitShell(clusterShell());
+    }
+    return { version: doc.version };
+  });
+
+  const host = createHost({ client: fake.client, size: { columns: 160, rows: 50 }, log: () => {} });
+  const section = () => host.state.get("settingsSection") as TuiSettingsSectionState;
+  const text = () => section().lines.join("\n");
+  fake.connect();
+  fake.emitShell(clusterShell());
+  return {
+    fake,
+    host,
+    documents,
+    section,
+    text,
+    setAtticOnline: (online: boolean) => {
+      atticOnline = online;
+      fake.emitShell(clusterShell());
+    },
+    setFarmSandbox: (next: Record<string, unknown>) => {
+      farmSandbox = next;
+      fake.emitShell(clusterShell());
+    },
+  };
+}
 
 describe("workspace trust", () => {
   it("shows an untrusted project, asks before trusting it, and can reverse trust", async () => {
@@ -189,6 +271,146 @@ describe("agent sandbox", () => {
     host.dispatch("section.open", { id: "projects", projectId: "p1" });
     await host.settled();
     expect(text()).toMatch(/Agent sandbox\s+MicroVM/);
+    host.destroy();
+  });
+
+  it("writes a remote project's sandbox, allowed hosts and environment to its owning MC under its own project id", async () => {
+    const { fake, host, documents, section, text } = bootCluster();
+    host.dispatch("section.open", { id: "projects", projectId: "env-attic:p-farm" });
+    await host.settled();
+
+    expect(section().title).toBe("project · farm · attic");
+    expect(fake.settings.callsTo("hal-c2.readSettings").map((c) => c.environmentId)).toEqual([
+      "env-attic",
+    ]);
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(documents.get("env-attic")!, "p-farm")).toEqual({ agentSandbox: "os" });
+    expect(overrides(documents.get("local")!, "p-farm")).toBeUndefined();
+    expect(overrides(documents.get("local")!, "env-attic:p-farm")).toBeUndefined();
+    expect(documents.get("local")!.version).toBe(1);
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
+
+    host.dispatch("section.activate", { id: "sandbox-hosts" });
+    host.dispatch("section.input.submit", { text: "api.internal.example" });
+    await host.settled();
+    expect(overrides(documents.get("env-attic")!, "p-farm")).toEqual({
+      agentSandbox: "os",
+      agentSandboxAllowedHosts: ["api.internal.example"],
+    });
+    expect(text()).toMatch(/Allowed hosts\s+api\.internal\.example/);
+
+    host.dispatch("section.activate", { id: "environment" });
+    await host.settled();
+    expect(overrides(documents.get("env-attic")!, "p-farm")).toEqual({
+      agentSandbox: "os",
+      agentSandboxAllowedHosts: ["api.internal.example"],
+      projectEnvironment: "auto",
+    });
+    expect(documents.get("local")!.version).toBe(1);
+    expect(fake.settings.callsTo("hal-c2.writeSettings").map((c) => c.environmentId)).toEqual([
+      "env-attic",
+      "env-attic",
+      "env-attic",
+    ]);
+    host.destroy();
+  });
+
+  it("still writes a local project in a cluster to this machine's MC", async () => {
+    const { fake, host, documents } = bootCluster();
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(documents.get("local")!, "p1")).toEqual({ agentSandbox: "os" });
+    expect(documents.get("env-attic")!.version).toBe(1);
+    expect(fake.settings.callsTo("hal-c2.writeSettings").map((c) => c.environmentId)).toEqual([
+      undefined,
+    ]);
+    host.destroy();
+  });
+
+  it("ignores a late settings read from another MC after switching projects", async () => {
+    const { fake, host, documents, text } = bootCluster();
+    documents.get("local")!.settings = {
+      projectSettingsOverrides: { p1: { agentSandbox: "microvm" } },
+    };
+    let resolveAttic!: (value: unknown) => void;
+    const atticRead = new Promise((resolve) => {
+      resolveAttic = resolve;
+    });
+    fake.settings.on("hal-c2.readSettings", (_payload, environmentId) => {
+      if (environmentId === "env-attic") return atticRead;
+      const doc = documents.get("local")!;
+      return { settings: doc.settings, version: doc.version };
+    });
+
+    host.dispatch("section.open", { id: "projects", projectId: "env-attic:p-farm" });
+    host.dispatch("section.back");
+    host.dispatch("section.activate", { id: "project-p1" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(text()).toMatch(/Agent sandbox\s+MicroVM/);
+
+    resolveAttic({ settings: { theme: "light" }, version: 1 });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+MicroVM/);
+    host.destroy();
+  });
+
+  it("disables sandbox edits while the owning MC is offline and re-enables them on reconnect", async () => {
+    const { fake, host, documents, text, setAtticOnline, setFarmSandbox } = bootCluster({
+      atticOnline: false,
+    });
+    setFarmSandbox({ on: true, tier: "os", driver: "bubblewrap" });
+    host.dispatch("section.open", { id: "projects", projectId: "env-attic:p-farm" });
+    await host.settled();
+
+    expect(fake.settings.callsTo("hal-c2.readSettings")).toEqual([]);
+    expect(text()).toMatch(/Project environment\s+Unavailable/);
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
+    expect(text()).toContain("attic is offline.");
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    host.dispatch("section.activate", { id: "environment" });
+    await host.settled();
+    expect(fake.settings.callsTo("hal-c2.writeSettings")).toEqual([]);
+    expect(documents.get("local")!.version).toBe(1);
+
+    // Coming back online reads attic's settings and re-enables the toggle.
+    setAtticOnline(true);
+    await host.settled();
+    expect(fake.settings.callsTo("hal-c2.readSettings").map((c) => c.environmentId)).toEqual([
+      "env-attic",
+    ]);
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(documents.get("env-attic")!, "p-farm")).toEqual({ agentSandbox: "microvm" });
+    expect(documents.get("local")!.version).toBe(1);
+    host.destroy();
+  });
+
+  it("disables sandbox edits with the reason when the owning MC's settings cannot be read", async () => {
+    const { fake, host, documents, text } = bootCluster();
+    fake.settings.on("hal-c2.readSettings", (_payload, environmentId) => {
+      if (environmentId === "env-attic") throw new Error("not permitted");
+      const doc = documents.get("local")!;
+      return { settings: doc.settings, version: doc.version };
+    });
+
+    host.dispatch("section.open", { id: "projects", projectId: "env-attic:p-farm" });
+    await host.settled();
+
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+    expect(text()).toContain("Could not read attic's settings (not permitted).");
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(fake.settings.callsTo("hal-c2.writeSettings")).toEqual([]);
+    expect(documents.get("local")!.version).toBe(1);
     host.destroy();
   });
 });
