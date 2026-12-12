@@ -2007,9 +2007,6 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
         do: id
   end
 
-  # --- helpers ---------------------------------------------------------------------
-
-  # The MCP tools read the thread's sidebar row, so the turn counts once the row shows it.
   # --- declared failures and refusals ------------------------------------------------
 
   step "an agent asks to read a thread that does not exist", context do
@@ -2056,6 +2053,9 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  # --- helpers ---------------------------------------------------------------------
+
+  # The MCP tools read the thread's sidebar row, so the turn counts once the row shows it.
   defp start_waiting(context, thread) do
     context = World.send_turn(context, thread, "wait for it")
     World.await_row(World.thread_id(context, thread), &(&1["activeRunId"] != nil))
