@@ -85,7 +85,11 @@ export async function startRealMc(): Promise<RealMc> {
   if (accessToken === null) {
     const stderr = NodeFS.readFileSync(NodePath.join(home, "mc.stderr"), "utf8");
     await stop();
-    throw new Error(`The MC did not start:\n${stderr}`);
+    // A checkout without the MC's deps or test build fails every scenario that starts one.
+    const hint = /Unchecked dependencies|dependency is not available|Compil/.test(stderr)
+      ? `\nThe MC runs from the test build of ${SERVER_DIR}: run \`mix deps.get && MIX_ENV=test mix compile\` there first.`
+      : "";
+    throw new Error(`The MC did not start:\n${stderr}${hint}`);
   }
   return { origin: `http://127.0.0.1:${port}`, accessToken, home, stop };
 }
