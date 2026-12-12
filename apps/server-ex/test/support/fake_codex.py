@@ -348,6 +348,11 @@ for line in sys.stdin:
             os.remove(flag)
         send({"id": mid, "result": {"thread": {"id": params.get("threadId") or thread_id}}})
     elif method in ("thread/start", "thread/resume"):
+        # FAKE_CODEX_HOLD_OPEN names a file: while it exists, opening a thread is not
+        # answered, as an app-server slow to open one.
+        hold = os.environ.get("FAKE_CODEX_HOLD_OPEN")
+        while hold and os.path.exists(hold):
+            time.sleep(0.02)
         # FAKE_CODEX_SESSION_LOG collects each thread/start and thread/resume's params.
         if os.environ.get("FAKE_CODEX_SESSION_LOG"):
             with open(os.environ["FAKE_CODEX_SESSION_LOG"], "a") as f:

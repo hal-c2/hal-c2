@@ -802,9 +802,30 @@ defmodule HalC2.Orchestration.TurnWriter do
   process drives the turn from here: if it crashes before `finish/3`, the turn ends
   as failed (`HalC2.Orchestration.TurnWatch`). Returns `:ended`, writing nothing, if
   the run ended while the turn started (the thread was deleted, or the start gave up
-  waiting); the caller then has no turn to drive.
+  waiting); the caller then has no turn to drive. A run the user asked to stop while
+  it started (`stop_requested?/1`) ends here as interrupted, and is `:ended` too: its
+  prompt never reaches the provider (#1737).
   """
   def started(state) do
+    if stop_requested?(state) do
+      finish(state, "interrupted", nil)
+      :ended
+    else
+      mark_started(state)
+    end
+  end
+
+  @doc """
+  Whether a stop was recorded for `state`'s run (its `run_interrupt_request`). A runtime
+  checks it where the turn's prompt would go out, as `started/1` does: a stop that came
+  while the session opened waits behind that opening, and must keep the prompt back.
+  """
+  def stop_requested?(%{thread_id: thread_id, turn: %{ids: %{run: run}}}) do
+    request = "turn-item:run:#{run}:signal:interrupt-request"
+    StreamState.get(HalC2.Streams.state(thread_id), "turn-item")[request] != nil
+  end
+
+  defp mark_started(state) do
     %{turn: turn} = state
     ids = turn.ids
     at = Entities.now()
