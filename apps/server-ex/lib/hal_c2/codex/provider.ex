@@ -255,6 +255,8 @@ defmodule HalC2.Codex.Provider do
                     "slug" => m["model"] || m["id"],
                     "name" => m["displayName"] || m["model"] || m["id"],
                     "isDefault" => m["isDefault"] == true,
+                    # A model Codex offers an upgrade from is superseded.
+                    "isLegacy" => m["upgrade"] not in [nil, ""],
                     "capabilities" => m |> capabilities() |> with_configured_tier(tier)
                   }
                 )
@@ -791,6 +793,7 @@ defmodule HalC2.Codex.Provider do
       "aliases" => for({alias, slug} <- Enum.sort(@aliases), slug == model["slug"], do: alias),
       "isCustom" => false,
       "isDefault" => model["isDefault"] == true,
+      "isLegacy" => model["isLegacy"] == true,
       "capabilities" => model["capabilities"]
     }
 

@@ -367,7 +367,14 @@ defmodule HalC2.Mcp.Tools.Threads do
       listed =
         for provider <- providers,
             only in [nil, provider["instanceId"]],
-            entry = capabilities_provider(provider, args, options?, only != nil),
+            entry =
+              capabilities_provider(
+                provider,
+                args,
+                options?,
+                only != nil,
+                get_in(parent, ["modelSelection", "model"])
+              ),
             not (narrowed? and entry["modelCount"] == 0),
             do: entry
 
@@ -557,19 +564,22 @@ defmodule HalC2.Mcp.Tools.Threads do
   end
 
   # One provider's entry in orchestrator_capabilities, narrowed by the call's arguments.
-  defp capabilities_provider(provider, args, options?, all?) do
+  # Legacy models stay out of the default list, counted apart; a search, a model id or
+  # the provider's full list still finds them.
+  defp capabilities_provider(provider, args, options?, all?, own) do
     constraints = constraints(provider)
     models = provider["models"] || []
-    query = if is_binary(args["query"]), do: String.downcase(args["query"])
     wanted = if is_binary(args["model"]), do: args["model"]
 
     matching =
-      Enum.filter(models, fn model ->
-        (wanted == nil or model["slug"] == wanted) and
-          (query == nil or
-             String.contains?(String.downcase(model["slug"] || ""), query) or
-             String.contains?(String.downcase(model["name"] || ""), query))
-      end)
+      models
+      |> Enum.filter(&(wanted == nil or &1["slug"] == wanted))
+      |> search(provider, args["query"], &(all? or wanted != nil or not legacy?(&1, own)))
+
+    legacy =
+      if all? or wanted != nil or is_binary(args["query"]),
+        do: [],
+        else: Enum.filter(models, &legacy?(&1, own))
 
     listed =
       cond do
@@ -586,12 +596,14 @@ defmodule HalC2.Mcp.Tools.Threads do
       "displayName" => provider["displayName"],
       "defaultModel" => Enum.find_value(models, &(&1["isDefault"] && &1["slug"])),
       "modelCount" => length(matching),
+      "legacyModelCount" => length(legacy),
       "modelsTruncated" => length(listed) < length(matching),
       "models" =>
         for model <- listed do
           options = get_in(model, ["capabilities", "optionDescriptors"])
 
           %{"id" => model["slug"], "label" => model["name"]}
+          |> then(&if(model["isLegacy"] == true, do: Map.put(&1, "legacy", true), else: &1))
           |> then(&if(options? and options, do: Map.put(&1, "options", options), else: &1))
         end,
       # As `Delegation` checks a requested mode: an empty list offers every mode.
@@ -606,11 +618,47 @@ defmodule HalC2.Mcp.Tools.Threads do
     }
   end
 
+  # A legacy model the user added or the caller runs on is one they chose.
+  defp legacy?(model, own),
+    do: model["isLegacy"] == true and model["isCustom"] != true and model["slug"] != own
+
+  @doc """
+  The models of `provider` a capabilities `query` finds, in order. Each word must be in
+  a model's id or label, legacy models included; a word that names the provider (its
+  instance id, driver, or name or a word of it) matches every model instead, and a
+  query of only such words lists the provider's models that pass `current?`, as no
+  query does.
+  """
+  def search(models, provider, query, current?) do
+    words = if is_binary(query), do: String.split(String.downcase(query)), else: []
+    names = provider_names(provider)
+
+    case Enum.reject(words, &(&1 in names)) do
+      [] ->
+        Enum.filter(models, current?)
+
+      rest ->
+        Enum.filter(models, fn model ->
+          text = String.downcase("#{model["slug"]} #{model["name"]}")
+          Enum.all?(rest, &String.contains?(text, &1))
+        end)
+    end
+  end
+
+  defp provider_names(provider) do
+    name = String.downcase(provider["displayName"] || "")
+
+    [provider["instanceId"], provider["driver"], name | String.split(name)]
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.map(&String.downcase/1)
+  end
+
   # Why a provider cannot run a thread now; empty when it can.
   @doc "Why `provider` cannot start a thread right now; empty when it can."
+  def constraints(%{"enabled" => false}), do: ["Provider instance is disabled."]
+
   def constraints(provider) do
     [
-      provider["enabled"] == false && "Provider instance is disabled.",
       provider["installed"] == false && "Provider executable is not installed.",
       provider["availability"] == "unavailable" &&
         (provider["unavailableReason"] || "Provider driver is unavailable."),

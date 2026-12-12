@@ -1056,7 +1056,79 @@ defmodule HalC2.Steps.Orchestration.McpServer do
 
   step "the local command relays it", context do
     HalC2.Mcp.Bridge.line(context.bridge, request("tools/call", %{}))
+
+    context =
+      case context[:held_stream] do
+        nil ->
+          context
+
+        # The MC holds its stream open after the first event: that event must reach
+        # the agent before the stream goes on.
+        held ->
+          assert_receive {:stream_held, server}, 10_000
+          assert_receive {:bridge_line, first}, 10_000
+          send(server, {:go, held})
+          Map.put(context, :first_line, first)
+      end
+
     HalC2.Mcp.Bridge.flush(context.bridge)
+    context
+  end
+
+  # The MC's own HTTP answer is played by a loopback server, over the real transport
+  # (`HalC2.Mcp.Bridge.Http`): a progress event, then the answer once the test lets it.
+  # A mix ends the first event's lines with CRLF and its blank line with a lone CR,
+  # whose LF-less end is also where the first chunk stops.
+  step ~r/^the MC answers a request as a stream of events ended by (?<endings>.+)$/,
+       %{args: [endings]} = context do
+    {first, second} =
+      case endings do
+        "a carriage return alone" -> {"\r", "\r"}
+        "a carriage return and a line feed" -> {"\r\n", "\r\n"}
+        "a mix of the two" -> {"\r\n", "\r"}
+      end
+
+    progress = JSON.encode!(%{"jsonrpc" => "2.0", "method" => "notifications/progress"})
+    answer = JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "result" => %{}})
+    test = self()
+    held = make_ref()
+
+    route = fn conn ->
+      conn =
+        conn
+        |> Plug.Conn.put_resp_content_type("text/event-stream")
+        |> Plug.Conn.send_chunked(200)
+
+      {:ok, conn} =
+        Plug.Conn.chunk(conn, "event: message#{first}data: #{progress}#{first}#{second}")
+
+      send(test, {:stream_held, self()})
+
+      receive do
+        {:go, ^held} -> :ok
+      after
+        10_000 -> :ok
+      end
+
+      {:ok, conn} =
+        Plug.Conn.chunk(conn, "event: message#{second}data: #{answer}#{second}#{second}")
+
+      conn
+    end
+
+    {base, _log} = HalC2.Test.FakeHttp.start(%{"/mcp" => route})
+
+    context
+    |> bridge("caller", &HalC2.Mcp.Bridge.Http.post/4, base <> "/mcp")
+    |> Map.put(:held_stream, held)
+  end
+
+  step "each event is written to the agent's output as one line as soon as it ends", context do
+    assert [first, second] = bridge_lines(context)
+    assert JSON.decode!(first)["method"] == "notifications/progress"
+    assert JSON.decode!(second)["id"] == 1
+    # Written while the MC still held the rest of the stream.
+    assert String.trim_trailing(context.first_line, "\n") == first
     context
   end
 
@@ -1741,6 +1813,371 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  # --- capabilities search ---------------------------------------------------------
+
+  # Codex's own model list, as `model/list` answers it: a model Codex offers an upgrade
+  # from is legacy.
+  step ~r/^provider "codex" offers the models (?<models>"[^"]+"(?:(?:,| and) "[^"]+")*)(?:, and the legacy model "(?<legacy>[^"]+)")?$/,
+       %{args: args} = context do
+    [models | legacy] = args
+    current = Regex.scan(~r/"([^"]+)"/, models, capture: :all_but_first) |> List.flatten()
+    codex_models(context, current, Enum.reject(legacy, &(&1 in [nil, ""])))
+  end
+
+  step "provider {string} offers current models and one legacy model {string}",
+       %{args: ["codex", legacy]} = context do
+    codex_models(context, ["gpt-6-luna", "gpt-5.5"], [legacy])
+  end
+
+  step "the agent of {string} asks for the orchestrator capabilities searching {string}",
+       %{args: [caller, query]} = context do
+    capabilities(context, caller, %{"query" => query}) |> Map.put(:query, query)
+  end
+
+  step "{string} lists {string} and not {string}",
+       %{args: [instance, listed, left_out]} = context do
+    ids = listed_ids(context, instance)
+    assert listed in ids
+    refute left_out in ids
+    context
+  end
+
+  step "a query of {string} still names the provider and lists its models",
+       %{args: [query]} = context do
+    context = capabilities(context, "caller", %{"query" => query})
+    assert Enum.sort(listed_ids(context, query)) == Enum.sort(context.codex_current)
+    context
+  end
+
+  step "the listed models are those whose id or label has both words, legacy models included",
+       context do
+    expected = models_with(context.codex_models, String.split(String.downcase(context.query)))
+    assert Enum.any?(expected, & &1["legacy"]), "no legacy model has both words"
+    assert Enum.sort(listed_ids(context, "codex")) == Enum.sort(Enum.map(expected, & &1["id"]))
+
+    legacy = for model <- provider(context, "codex")["models"], model["legacy"], do: model["id"]
+    assert legacy == for(model <- expected, model["legacy"], do: model["id"])
+    context
+  end
+
+  step "{string} lists its current models", %{args: [instance]} = context do
+    assert Enum.sort(listed_ids(context, instance)) == Enum.sort(context.codex_current)
+    context
+  end
+
+  step "searching {string} lists only its models whose id or label has {string} and {string}",
+       %{args: [query, first, second]} = context do
+    context = capabilities(context, "caller", %{"query" => query})
+    expected = models_with(context.codex_models, [first, second])
+    assert Enum.any?(expected, & &1["legacy"])
+    assert Enum.sort(listed_ids(context, "codex")) == Enum.sort(Enum.map(expected, & &1["id"]))
+    context
+  end
+
+  step "provider {string} is switched off", %{args: ["claude"]} = context do
+    World.put_settings(context, %{"providers" => %{"claudeAgent" => %{"enabled" => false}}})
+
+    refute Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "claudeAgent"))[
+             "enabled"
+           ]
+
+    context
+  end
+
+  step "{string} is unavailable because it is switched off", %{args: ["claude"]} = context do
+    provider = provider(context, "claudeAgent")
+    assert provider, "claudeAgent is not listed"
+    refute provider["canRunChildTask"]
+    assert "Provider instance is disabled." in provider["constraints"]
+    context
+  end
+
+  step "it is not reported as missing, unhealthy or signed out", context do
+    assert provider(context, "claudeAgent")["constraints"] == ["Provider instance is disabled."]
+    context
+  end
+
+  # --- device instructions -------------------------------------------------------------
+
+  step ~r/^the agent of "caller" runs on (?<provider>.+) with the device capability$/,
+       %{args: [provider]} = context do
+    context
+    |> World.put_settings(%{"enableAgentDeviceAccess" => true})
+    |> Map.put(:device_provider, provider)
+  end
+
+  step "the agent of {string} runs without the device capability", context do
+    context
+    |> World.put_settings(%{"enableAgentDeviceAccess" => false})
+    |> Map.put(:device_provider, "Codex")
+  end
+
+  step "its session starts", context do
+    Map.put(
+      context,
+      :session_instructions,
+      session_instructions(context, context.device_provider)
+    )
+  end
+
+  step "its instructions say to open devices with the device tools and run every launch, tap, screenshot and recording through them",
+       context do
+    for text <- context.session_instructions do
+      assert text =~ "`device_open`"
+      assert text =~ "Run every launch, tap, screenshot and recording through those tools"
+    end
+
+    context
+  end
+
+  step "they say ssh, simctl and adb stay for builds, installs and logs, and for device actions only when the user asks",
+       context do
+    for text <- context.session_instructions do
+      assert text =~
+               "ssh, simctl and adb stay for builds, installs and logs; use them for device actions only when the user asks"
+    end
+
+    context
+  end
+
+  step "its instructions say nothing about devices", context do
+    for text <- context.session_instructions do
+      assert text =~ "HAL-C2 orchestration"
+      refute text =~ "device_open"
+      refute text =~ "HAL-C2 devices"
+    end
+
+    context
+  end
+
+  step "no device is open in the thread of {string}", %{args: [_thread]} = context do
+    # Agents may use devices, on fake device tools, and the MC has opened none.
+    context = World.fake_device_tools(context)
+    HalC2.Test.Mc.ensure(HalC2.Devices)
+    id = World.thread_id(context, "caller")
+    refute Enum.any?(HalC2.Devices.state()["sessions"], &(&1["threadId"] == id))
+    World.put_settings(context, %{"enableAgentDeviceAccess" => true})
+  end
+
+  step "the agent of {string} asks for a device screenshot", %{args: [caller]} = context do
+    Map.put(context, :mcp_result, World.mcp_tool(context, caller, "device_screenshot"))
+  end
+
+  step "it fails saying no device is open in this thread and to open one first", context do
+    assert {:error, _code, message} = context.mcp_result
+    assert message == "No device is open in this thread. Call device_open first."
+    context
+  end
+
+  # --- background subagents -----------------------------------------------------------
+
+  step ~r/^"caller" lists a subagent (?<owner>of its own provider instance running in the background|running in the background that .+)$/,
+       %{args: [owner]} = context do
+    context = background_subagent(context, "caller")
+
+    case owner do
+      "of its own provider instance" <> _ ->
+        context
+
+      "running in the background that an earlier provider of the thread started" ->
+        put_run(context, "caller", %{"providerThreadId" => "provider-thread:earlier"})
+
+      "running in the background that runs on a different provider instance than the caller" ->
+        put_run(context, "caller", %{"providerInstanceId" => "claudeAgent"})
+
+      "running in the background that has no known owner" ->
+        World.put_entity(context, "caller", "turn-item", context.background_item, %{
+          "s" => %{"runId" => nil}
+        })
+    end
+  end
+
+  step "{string} has no active run and a subagent running in the background",
+       %{args: [thread]} = context do
+    context |> end_turn(thread) |> background_subagent(thread)
+  end
+
+  step "that subagent sends a message to another thread of {string}",
+       %{args: [project]} = context do
+    # It calls with the thread's credential, as the caller's agent does.
+    context = World.create_thread(context, "other", project)
+
+    result =
+      World.mcp_tool(context, "caller", "hal_c2_thread_send", %{
+        "threadId" => World.thread_id(context, "other"),
+        "message" => "say hi"
+      })
+
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the message is sent", context do
+    assert {:ok, _} = context.mcp_result
+    context
+  end
+
+  # A stop ends the subagent where its provider reports it: Claude reports it cancelled
+  # ("Stopping or rewinding a Claude thread ends its background work"), as this does.
+  step "the user stops the background work of {string}", %{args: [thread]} = context do
+    context =
+      World.put_entity(context, thread, "turn-item", context.background_item, %{
+        "s" => %{"status" => "cancelled"}
+      })
+
+    World.await_row(World.thread_id(context, thread), &(&1["runningBackgroundTasks"] == []))
+    context
+  end
+
+  step "that subagent delegates a task", context do
+    result =
+      World.mcp_tool(context, "caller", "delegate_task", %{
+        "task" => "look around",
+        "mode" => "async",
+        "clientRequestId" => "background-#{System.unique_integer([:positive])}"
+      })
+
+    Map.put(context, :mcp_result, result)
+  end
+
+  # Codex's model list is `current` and `legacy` (each offering an upgrade), re-read now.
+  defp codex_models(context, current, legacy) do
+    listed =
+      for slug <- current ++ legacy do
+        %{
+          "id" => slug,
+          "model" => slug,
+          "displayName" => slug,
+          "isDefault" => slug == hd(current)
+        }
+        |> then(&if(slug in legacy, do: Map.put(&1, "upgrade", hd(current)), else: &1))
+      end
+
+    World.put_os_env("FAKE_CODEX_MODELS", JSON.encode!(listed))
+    :ok = HalC2.Codex.Provider.load()
+
+    context
+    |> Map.put(:codex_current, current)
+    |> Map.put(
+      :codex_models,
+      for(slug <- current ++ legacy, do: %{"id" => slug, "legacy" => slug in legacy})
+    )
+  end
+
+  defp models_with(models, words),
+    do: Enum.filter(models, fn model -> Enum.all?(words, &String.contains?(model["id"], &1)) end)
+
+  defp listed_ids(context, instance) do
+    provider = provider(context, instance)
+    assert provider, "#{instance} is not listed"
+    Enum.map(provider["models"], & &1["id"])
+  end
+
+  # The instructions a session of `provider` gets with the scenario's settings, as its
+  # runtime sends them.
+  defp session_instructions(context, "Codex") do
+    context = new_session(context, "caller")
+    start = World.codex_requests(context, "turn/start") |> List.last()
+    entries = start["additionalContext"] || %{}
+    [entries |> Enum.sort() |> Enum.map_join("\n\n", fn {_key, entry} -> entry["value"] end)]
+  end
+
+  # Claude's system prompt, and the server's own instructions, which its native
+  # subagents are given with the server's tools.
+  defp session_instructions(context, "Claude, and its native subagents") do
+    context =
+      context
+      |> World.create_thread(@claude_thread, "demo", %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-haiku"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+      |> World.send_turn(@claude_thread, "hello")
+
+    World.await_runs(context, @claude_thread, ["completed"])
+    argv = World.claude_starts(context) |> List.last()
+    prompt = Enum.at(argv, Enum.find_index(argv, &(&1 == "--append-system-prompt")) + 1)
+    assert [auth] = claude_credentials(context, "hal-c2")
+    params = %{"protocolVersion" => "2025-03-26", "capabilities" => %{}}
+
+    {200, %{"result" => %{"instructions" => served}}} =
+      HalC2.Mcp.handle(auth, request("initialize", params))
+
+    [prompt, served]
+  end
+
+  # Cursor runs on HAL-C2's Cursor sidecar over the fake Cursor SDK, signed in; what the
+  # SDK was sent is the prompt.
+  defp session_instructions(context, "Cursor") do
+    context = HalC2.Test.AcpFixtures.ready(context)
+    path = Path.join([Application.fetch_env!(:hal_c2, :home), "provider-auth", "cursor"])
+    File.mkdir_p!(path)
+    File.write!(Path.join(path, "cursor.json"), JSON.encode!(%{"apiKey" => "cursor-key"}))
+    context = World.put_settings(context, %{"providers" => %{"cursor" => %{"enabled" => true}}})
+    context = acp_turn(context, "cursor", "default")
+
+    sent =
+      for %{"event" => "send", "message" => message} <-
+            HalC2.Test.AcpFixtures.log(context, "cursor-cursor"),
+          do: message
+
+    [List.last(sent)]
+  end
+
+  # OpenCode and Grok (an ACP agent) run on the fake ACP agent.
+  defp session_instructions(context, provider) do
+    instance = %{"OpenCode" => "opencode", "an ACP agent" => "grok"}[provider]
+    context = acp_agent(context, %{"mcpCapabilities" => %{"http" => true}})
+    context = acp_turn(context, instance, "default")
+    [List.last(acp_prompts(context))]
+  end
+
+  # One turn on `instance`, completed.
+  defp acp_turn(context, instance, model) do
+    title = "devices on #{instance}"
+
+    context =
+      context
+      |> World.create_thread(title, "demo", %{
+        "modelSelection" => %{"instanceId" => instance, "model" => model},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+      |> World.send_turn(title, "hello")
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] in ~w(completed failed)))
+    end)
+
+    assert [%{"status" => "completed"}] = World.runs(context, title)
+    context
+  end
+
+  # A subagent turn-item of the thread's latest run, still running after the run ended;
+  # the thread lists it as background work.
+  defp background_subagent(context, thread) do
+    run = World.runs(context, thread) |> Enum.max_by(& &1["ordinal"])
+    assert run["status"] not in ~w(preparing starting running waiting)
+    id = "turn-item:subagent:background-#{System.unique_integer([:positive])}"
+
+    context =
+      World.put_entity(context, thread, "turn-item", id, %{
+        "s" => %{
+          "id" => id,
+          "runId" => run["id"],
+          "ordinal" => 1_000,
+          "type" => "subagent",
+          "status" => "running",
+          "title" => "background subagent"
+        }
+      })
+
+    World.await_row(World.thread_id(context, thread), &(&1["runningBackgroundTasks"] != []))
+    context |> Map.put(:background_item, id) |> Map.put(:background_run, run["id"])
+  end
+
+  defp put_run(context, thread, fields),
+    do: World.put_entity(context, thread, "run", context.background_run, %{"s" => fields})
+
   defp capabilities(context, caller, args),
     do:
       Map.put(
@@ -1823,16 +2260,21 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     Enum.at(args, index + 1)
   end
 
-  # A bridge over `post`, collecting its output lines in an agent.
-  defp bridge(context, thread, post) do
+  # A bridge over `post`, collecting its output lines in an agent and telling the test
+  # of each as it is written.
+  defp bridge(context, thread, post, endpoint \\ HalC2.Mcp.endpoint()) do
     {:ok, lines} = Agent.start_link(fn -> [] end)
+    test = self()
 
     {:ok, bridge} =
       HalC2.Mcp.Bridge.start_link(
-        endpoint: HalC2.Mcp.endpoint(),
+        endpoint: endpoint,
         authorization: credential(context, thread),
         post: post,
-        out: fn line -> Agent.update(lines, &[line | &1]) end
+        out: fn line ->
+          Agent.update(lines, &[line | &1])
+          send(test, {:bridge_line, line})
+        end
       )
 
     ExUnit.Callbacks.on_exit(fn -> if Process.alive?(bridge), do: GenServer.stop(bridge) end)
