@@ -1164,6 +1164,28 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     context
   end
 
+  step "the run fails saying the plugin stopped while it ran", context do
+    [running, _] = Turns.await_runs(context.thread_id, ["failed", "failed"])
+
+    assert running["failure"] ==
+             ~s(The provider plugin "Acme-native" stopped while this turn ran.)
+
+    context
+  end
+
+  step "the message queued behind it fails naming the missing provider", context do
+    [_, queued] = Turns.runs(state(context.thread_id))
+    assert queued["failure"] =~ ~s("#{context.plugin}" is not available on this MC)
+    context
+  end
+
+  step "the thread runs again once the user turns the plugin back on", context do
+    context = Fixtures.enable(context, context.plugin)
+    {{:ok, _}, context} = World.dispatch(context, Turns.message(context.thread_id, "m3", "hi"))
+    [_, _, _] = Turns.await_runs(context.thread_id, ["failed", "failed", "completed"])
+    context
+  end
+
   # --- removing a provider plugin -----------------------------------------------------
 
   step "threads in {string} that ran on {string}", %{args: [project, id]} = context do
