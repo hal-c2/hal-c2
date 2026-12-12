@@ -1048,6 +1048,27 @@ impl Composer {
             toast_error(engine, "Message not sent", &problem);
             return true;
         }
+        let model_selection = self.selection(engine, draft_id);
+        let multiple = kept::read(engine, |d| {
+            d.drafts
+                .get(draft_id)
+                .and_then(|k| k.multiple_models.clone())
+        });
+        // Refused before anything leaves: no workspace, no re-uploaded files.
+        let chosen = multiple
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&model_selection));
+        if chosen
+            .iter()
+            .any(|m| model::antigravity_unavailable(self.instance_of(m), m))
+        {
+            toast_error(
+                engine,
+                ANTIGRAVITY_UNAVAILABLE_TITLE,
+                ANTIGRAVITY_UNAVAILABLE_BODY,
+            );
+            return true;
+        }
         if stop_for_expired(engine, &text, &kept::draft_of(engine, draft_id)) {
             return true;
         }
@@ -1097,22 +1118,6 @@ impl Composer {
             return true;
         }
         let trimmed = text.trim();
-        let model_selection = self.selection(engine, draft_id);
-        let multiple = kept::read(engine, |d| {
-            d.drafts
-                .get(draft_id)
-                .and_then(|k| k.multiple_models.clone())
-        });
-        if multiple.is_none()
-            && model::antigravity_unavailable(self.instance_of(&model_selection), &model_selection)
-        {
-            toast_error(
-                engine,
-                ANTIGRAVITY_UNAVAILABLE_TITLE,
-                ANTIGRAVITY_UNAVAILABLE_BODY,
-            );
-            return true;
-        }
         let message_id = uuid();
         let first_name = attachments.first().map(|a| a.name.as_str()).unwrap_or("");
         let mut initial = object(json!({

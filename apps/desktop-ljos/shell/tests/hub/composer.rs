@@ -833,3 +833,57 @@ fn a_new_thread_draft_also_refuses_excess_attachments_context_and_unready_antigr
     );
     assert_eq!(toasts(&hub)[0].0, "Antigravity model unavailable");
 }
+
+#[test]
+fn a_multi_model_draft_with_an_unready_antigravity_model_is_refused_before_launching() {
+    let (hub, _id) = on_draft();
+    // Multiple models each start in a worktree off the checkout's branch.
+    crate::workspace::snapshot(&hub, "main", json!(null));
+    let providers = |antigravity: &str| {
+        vec![
+            json!({
+                "instanceId": "codex",
+                "driver": "codex",
+                "enabled": true,
+                "installed": true,
+                "status": "ready",
+                "models": [{"slug": "gpt-a", "name": "gpt-a", "isDefault": true}],
+            }),
+            json!({
+                "instanceId": "antigravity",
+                "driver": "antigravity",
+                "displayName": "Antigravity",
+                "enabled": true,
+                "installed": antigravity == "ready",
+                "status": antigravity,
+                "models": [{"slug": "gemini-3", "name": "Gemini 3"}],
+            }),
+        ]
+    };
+    publish_providers(&hub, providers("ready"));
+    hub.dispatch(
+        "composer.model.select",
+        json!({"instanceId": "codex", "model": "gpt-a"}),
+    );
+    hub.dispatch(
+        "composer.model.multiple.toggle",
+        json!({"instanceId": "antigravity", "model": "gemini-3"}),
+    );
+    publish_providers(&hub, providers("error"));
+    send(&hub, "two models");
+    let launches = |hub: &Hub| {
+        hub.mc
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, m, _)| m == LAUNCH)
+            .count()
+    };
+    assert_eq!(launches(&hub), 0, "neither model's thread launches");
+    assert_eq!(toasts(&hub)[0].0, "Antigravity model unavailable");
+
+    // Antigravity set up again: both threads launch.
+    publish_providers(&hub, providers("ready"));
+    hub.dispatch("composer.submit", json!({}));
+    assert_eq!(launches(&hub), 2);
+}
