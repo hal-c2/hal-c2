@@ -294,6 +294,54 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     context
   end
 
+  # With what remembers a revocation its program's dir refused (`HalC2.Subprocess.Durable`,
+  # which a scenario's MC does not otherwise run), started before it as the app does.
+  step "the MC offers its agents the HAL-C2 MCP server", context do
+    HalC2.Test.Mc.ensure(Durable)
+    HalC2.Test.Mc.ensure(HalC2.Mcp)
+    context
+  end
+
+  # The credential the agent was launched with, as the program's snapshot keeps it.
+  step "the program of {string} has saved the credential of its agent",
+       %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+    "Bearer " <> token = auth = HalC2.Mcp.server(id, "codex").authorization
+    %{dir: dir} = Durable.survivors_peek()[id]
+    snapshot = :erlang.binary_to_term(File.read!(Path.join(dir, "snapshot")))
+    assert Enum.any?(snapshot.mcp, &match?({^token, _, _}, &1))
+    Map.put(context, :credential, auth)
+  end
+
+  # As a full or read-only disk would: the tombstone file and the dir refuse writes.
+  step "the files of the program of {string} cannot be written", %{args: [thread]} = context do
+    %{dir: dir} = Durable.survivors_peek()[World.thread_id(context, thread)]
+    revoked = Path.join(dir, "revoked")
+    unless File.exists?(revoked), do: File.write!(revoked, "")
+
+    ExUnit.Callbacks.on_exit(fn ->
+      File.chmod(dir, 0o755)
+      File.chmod(revoked, 0o644)
+    end)
+
+    File.chmod!(revoked, 0o444)
+    File.chmod!(dir, 0o555)
+    Map.put(context, :read_only, {dir, revoked})
+  end
+
+  step "the files of the program of {string} can be written again",
+       %{args: [_thread]} = context do
+    {dir, revoked} = context.read_only
+    File.chmod!(dir, 0o755)
+    File.chmod!(revoked, 0o644)
+    context
+  end
+
+  step "the credential of {string} is revoked", %{args: [thread]} = context do
+    :ok = HalC2.Mcp.revoke(World.thread_id(context, thread))
+    context
+  end
+
   defp programs(context, thread) do
     id = World.thread_id(context, thread)
 

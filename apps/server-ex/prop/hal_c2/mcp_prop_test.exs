@@ -13,9 +13,11 @@ defmodule HalC2.McpPropTest do
   record of revocations unwritable, unreadable, or its whole dir read-only (`:frozen`),
   and `heal` undoes it. A program then restores none once a revocation missed it; while
   unreadable, none until a later restore can read it, its saves keeping them meanwhile;
-  and while frozen, the revocation waits in memory, kept out of every save until one
-  can write it. An MC stopping before then is the gap `Durable.revoked/2` names, so a
-  reattach waits for it). Code loaded over the
+  and while frozen, the revocation waits, kept out of every save until one can write it,
+  and out of every restore, through a reattach or a `durable_restart` of the process
+  that remembers it, which forgets what it held back, even one that starts with the
+  programs' dirs out of sight (`:blind`) or after a crash tore the last line of its
+  record (`tear_ledger`)). Code loaded over the
   running server (`reload`, a `code_change` as a release upgrade runs) and a server
   whose sessions table was never made (`lose_sessions_table`, as one started
   before sessions were kept) must not break the handshake: sessions are lost,
@@ -62,6 +64,29 @@ defmodule HalC2.McpPropTest do
       {:reattach_restart, []},
       {:save, ["t-a"]}
     ])
+  end
+
+  # hal-c2/hal-c2#2111: a read-only dir took no record of the revocation, and the MC
+  # (or what remembered it) went before the dir was writable again.
+  test "a revocation a read-only dir refused is not restored after a restart" do
+    for {torn, restarts} <- [
+          {[], []},
+          {[], [{:durable_restart, [:seeing]}]},
+          {[], [{:durable_restart, [:blind]}]},
+          {[{:tear_ledger, []}], [{:durable_restart, [:seeing]}]}
+        ] do
+      replay(
+        [
+          {:mint, [{"t-a", "claudeAgent"}]},
+          {:save, ["t-a"]},
+          {:break_tombstone, ["t-a", :frozen]}
+        ] ++
+          torn ++
+          [{:revoke, ["t-a"]}] ++
+          restarts ++
+          [{:reattach_restart, []}, {:heal, ["t-a"]}, {:ping_as, [{"t-a", "claudeAgent"}]}]
+      )
+    end
   end
 
   defp replay(steps) do
@@ -249,6 +274,25 @@ defmodule HalC2.McpPropTest do
     end)
   end
 
+  # `Durable` alone restarts, the MC and its runtimes running on; `:blind`, with the
+  # programs' dirs out of its sight (their parent unreadable) while it starts.
+  def durable_restart(:seeing), do: HalC2.Prop.restart_service(Durable)
+
+  def durable_restart(:blind) do
+    HalC2.Prop.restart_service(Durable, fn ->
+      File.mkdir_p!(Durable.root())
+      File.chmod!(Durable.root(), 0o000)
+    end)
+  after
+    File.chmod!(Durable.root(), 0o755)
+  end
+
+  # A crash mid-append leaves the ledger of refused revocations ending in a torn line.
+  def tear_ledger do
+    File.mkdir_p!(HalC2.Paths.data_dir())
+    File.write!(Path.join(HalC2.Paths.data_dir(), "durable-revoked"), "torn", [:append])
+  end
+
   defp leave(pid),
     do:
       Agent.update(pid, fn {state, dir} -> {Durable.leaving(state, &Function.identity/1), dir} end)
@@ -332,6 +376,8 @@ defmodule HalC2.McpPropTest do
       {2, {:call, __MODULE__, :crash, [oneof([nil | @threads])]}},
       {3, {:call, __MODULE__, :save, [oneof(@threads)]}},
       {3, {:call, __MODULE__, :reattach_restart, []}},
+      {2, {:call, __MODULE__, :durable_restart, [oneof([:seeing, :blind])]}},
+      {1, {:call, __MODULE__, :tear_ledger, []}},
       {3,
        {:call, __MODULE__, :break_tombstone,
         [oneof(@threads), oneof([:unwritable, :unreadable, :frozen])]}},
@@ -347,11 +393,6 @@ defmodule HalC2.McpPropTest do
 
   def precondition(state, {:call, _, :heal, [thread]}),
     do: Map.has_key?(state.programs, thread)
-
-  # The gap `Durable.revoked/2` leaves open: an MC that stops while a program's dir is
-  # still read-only leaves the revocation it holds in memory only.
-  def precondition(state, {:call, _, :reattach_restart, []}),
-    do: not Enum.any?(state.unsaved, &(state.broken[&1] == :frozen))
 
   def precondition(_state, _call), do: true
 
@@ -481,10 +522,15 @@ defmodule HalC2.McpPropTest do
         kept: true,
         programs: saved,
         last: Map.new(restored, fn {thread, {now, _}} -> {thread, now} end),
-        held: Map.new(restored, fn {thread, {_, later}} -> {thread, later} end),
-        unsaved: MapSet.new()
+        held: Map.new(restored, fn {thread, {_, later}} -> {thread, later} end)
     }
   end
+
+  # What `Durable` held back is gone with it, and no runtime's save from before it can
+  # be told from one that kept a credential revoked since: a stop saves none of them.
+  # The revocations a dir refused are back from the MC's ledger.
+  def next_state(state, _result, {:call, _, :durable_restart, [_how]}),
+    do: %{state | held: %{}, last: %{}}
 
   def next_state(state, _result, _call), do: state
 
