@@ -92,6 +92,12 @@ Item {
                     settings.errorPageEnabled: false
                     settings.focusOnNavigationEnabled: false
 
+                    // The page this frame was last sent back to: a load that
+                    // ends elsewhere than `pageUrl` (the one it superseded
+                    // aborting after the new one started) is put right once
+                    // per page, so a frame never stays on the old page.
+                    property string retried: ""
+
                     function applyAppearance() {
                         view.userScripts.clear();
                         if (root.appearance !== "system") {
@@ -109,6 +115,15 @@ Item {
                         view.applyAppearance();
                         if (root.pageUrl.length > 0)
                             view.url = root.pageUrl;
+                    }
+
+                    onLoadingChanged: info => {
+                        if (info.status === WebEngineView.LoadStartedStatus || root.pageUrl.length === 0)
+                            return;
+                        if (view.url.toString() !== root.pageUrl && view.retried !== root.pageUrl) {
+                            view.retried = root.pageUrl;
+                            view.url = root.pageUrl;
+                        }
                     }
 
                     Connections {
