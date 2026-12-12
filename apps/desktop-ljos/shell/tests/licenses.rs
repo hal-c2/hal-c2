@@ -178,6 +178,20 @@ fn each_entry_names_its_version_license_and_where_it_is_used() {
 }
 
 #[test]
+fn the_ljos_apps_manifests_name_their_bundles() {
+    // The manifests the Ljós apps write tag each crate with the app's
+    // directory name (scripts/third-party-licenses.ts).
+    let manifest = json!({ "schemaVersion": 1, "entries": [
+        { "kind": "package", "name": "serde", "license": "MIT",
+          "bundles": ["desktop-ljos", "mobile-ljos"], "noticeText": "n" },
+    ]});
+    let path = manifest_file("ljos-labels", &manifest);
+    let engine = shell_over(&path);
+    open_page(&engine);
+    assert_eq!(licenses(&engine)["entries"][0]["where"], "Desktop, Mobile");
+}
+
+#[test]
 fn a_bundle_without_a_label_shows_as_it_is() {
     let manifest = json!({ "schemaVersion": 1, "entries": [
         { "kind": "package", "name": "x", "license": "MIT", "bundles": ["mobile-qt", "tui"],

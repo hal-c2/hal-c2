@@ -25,7 +25,8 @@ __screenshots__/
 .plans/
 /audits/
 apps/desktop-ljos/licenses/
-apps/mobile-ljos/licenses/
+apps/mobile-ljos/licenses/*
+!apps/mobile-ljos/licenses/.gitkeep
 /.generated/
 .github/pr-assets/
 native/**/target/

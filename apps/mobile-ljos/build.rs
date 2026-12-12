@@ -99,9 +99,12 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) {
 /// Without it (a build that never ran the task) the copy is empty and the
 /// Licenses page says it could not load, rather than listing nothing.
 fn embed_licenses(out: &Path) {
-    let manifest = Path::new("licenses/third-party-licenses.json");
-    println!("cargo::rerun-if-changed={}", manifest.display());
-    if std::fs::copy(manifest, out).is_err() {
+    // The directory, kept by its .gitkeep, not the gitignored manifest: a
+    // path that does not exist reruns this script on every build.
+    let dir = Path::new("licenses");
+    let manifest = dir.join("third-party-licenses.json");
+    println!("cargo::rerun-if-changed={}", dir.display());
+    if std::fs::copy(&manifest, out).is_err() {
         std::fs::write(out, "").unwrap_or_else(|e| panic!("{}: {e}", out.display()));
     }
 }
