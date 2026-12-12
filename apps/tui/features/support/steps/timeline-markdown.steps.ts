@@ -455,7 +455,7 @@ step("the paragraphs already shown are not drawn again", async (ctx: MarkdownWor
 
 step("the agent is writing a code block", async (ctx: MarkdownWorld) => {
   ctx.codeSoFar = ["def refund(order):", "    return order.total"];
-  await startWriting(ctx, `Checking the refund path:\n\n\`\`\`py\n${ctx.codeSoFar.join("\n")}`);
+  await startWriting(ctx, `Checking the refund path:\n\n\`\`\`text\n${ctx.codeSoFar.join("\n")}`);
 });
 
 step("the code written so far is shown as a code block", async (ctx: MarkdownWorld) => {

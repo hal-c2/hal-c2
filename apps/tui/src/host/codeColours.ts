@@ -8,6 +8,7 @@ import {
 } from "@opentui/core";
 
 import type { Palette } from "../theme.ts";
+import { scanCode, scansFiletype } from "./codeTokens.ts";
 
 // Code coloured by its fence's language with OpenTUI's tree-sitter, which reads it in a
 // worker off the render loop. Until it has been read, code shows plain. What was read is
@@ -15,7 +16,7 @@ import type { Palette } from "../theme.ts";
 // showing the same code never reads it again, and a theme change only maps the scopes to
 // the new palette. A block still being written is read up to its last finished line; the
 // line being written waits, and while a longer read is under way the lines read before
-// keep their colours. Languages OpenTUI ships no grammar for, and code past `MAX_CHARS`,
+// keep their colours. Languages with neither a grammar nor a scanner, and code past `MAX_CHARS`,
 // stay plain. Replies, pages and the file viewer share one of these.
 
 /** Code read at most; what follows shows plain (the desktop's CodeHighlighter::kMaxChars). */
@@ -46,8 +47,12 @@ export interface CodeColours {
   readonly settled: () => Promise<void>;
 }
 
-/** OpenTUI's tree-sitter worker, which knows the grammars OpenTUI ships. */
+/**
+ * OpenTUI's tree-sitter worker, which knows the grammars OpenTUI ships; Python, Elixir and
+ * QML, which it has none for, are read by `codeTokens`.
+ */
 export const readWithTreeSitter: ReadCode = async (text, filetype) => {
+  if (scansFiletype(filetype)) return scanCode(text, filetype);
   const client = getTreeSitterClient();
   // Only `highlightOnce` starts the worker by itself; asking for a parser first needs it
   // started, or there is no grammar yet to find.
