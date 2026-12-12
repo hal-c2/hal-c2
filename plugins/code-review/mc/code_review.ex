@@ -1507,8 +1507,14 @@ defmodule HalC2Plugins.CodeReview do
 
   def handle_info(:poll, state), do: {:noreply, state}
 
-  def handle_info({:polled, found}, state),
-    do: {:noreply, state |> apply_look(found) |> pump() |> republish() |> changed()}
+  # A look that was not asked for (a peer let a review go, `look_again/1`) can
+  # move the deadline too, so it rearms the wait the same way an asked-for one does.
+  def handle_info({:polled, found}, state) do
+    was = {state.poll_backoff, state.poll_until}
+    state = apply_look(state, found)
+    state = if {state.poll_backoff, state.poll_until} != was, do: rearm(state), else: state
+    {:noreply, state |> pump() |> republish() |> changed()}
+  end
 
   # A wake is named for the pause it was armed under; one left over from a pause
   # since ended or replaced does nothing.
@@ -2497,7 +2503,15 @@ defmodule HalC2Plugins.CodeReview do
 
   defp limited?(_failure), do: false
 
-  defp arm(state), do: Process.send_after(self(), :poll, poll_delay(state))
+  # The wait delivers `:poll`; a property that must not see a look begin on its own
+  # sets `:code_review_poll_message` to a message nothing handles.
+  defp arm(state),
+    do:
+      Process.send_after(
+        self(),
+        Application.get_env(:hal_c2, :code_review_poll_message, :poll),
+        poll_delay(state)
+      )
 
   defp poll_delay(%{poll_until: until}) when is_integer(until) do
     max(until - clock_ms(), 0) + @reset_margin_ms + :rand.uniform(@reset_jitter_ms)

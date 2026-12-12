@@ -5429,6 +5429,47 @@ defmodule HalC2.CodeReviewTest do
     assert Process.read_timer(state.timer) in 1_000..6_000
   end
 
+  test "a look that was not asked for re-arms the wait when it moves the deadline, and only then" do
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, DateTime.to_unix(~U[2026-09-01 19:55:00Z], :millisecond))
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    save_settings(%{"pollMinutes" => 4})
+    %{timer: armed} = await_look()
+    assert Process.read_timer(armed) in 230_000..240_000
+
+    found = fn problem ->
+      %{
+        at: System.monotonic_time(),
+        entries: [],
+        read: [],
+        closed: [],
+        problem: problem,
+        unwatched: [],
+        unknown_sizes: []
+      }
+    end
+
+    limited = fn at ->
+      "github.com's rate limit was reached; calls are paused until it resets at #{at} UTC."
+    end
+
+    # What a peer letting a review go starts (`look_again/1`) reports back as a
+    # `:polled`: a reset twenty minutes out is not waited for by a four-minute timer.
+    send(@server, {:polled, found.(limited.("20:15:00"))})
+    state = :sys.get_state(@server)
+    assert state.poll_until == DateTime.to_unix(~U[2026-09-01 20:15:00Z], :millisecond)
+    refute Process.read_timer(armed)
+    assert Process.read_timer(state.timer) in 1_201_000..1_206_000
+
+    # The same deadline again keeps the timer it has.
+    moved = state.timer
+    send(@server, {:polled, found.(limited.("20:15:00"))})
+    assert %{timer: ^moved} = :sys.get_state(@server)
+    assert Process.read_timer(moved)
+  end
+
   test "a rate-limited look without a reset time keeps doubling poll_backoff up to 8x" do
     save_settings(%{"pollMinutes" => 4})
 

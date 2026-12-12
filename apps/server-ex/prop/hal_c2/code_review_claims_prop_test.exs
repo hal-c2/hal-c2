@@ -141,7 +141,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     previous_vars = Map.new(vars, &{&1, System.get_env(&1)})
 
     apps =
-      ~w(gh_command codex_command settings_check_ms home cluster_transport cluster_listen github_clock)a
+      ~w(gh_command codex_command settings_check_ms home cluster_transport cluster_listen github_clock
+         code_review_poll_message)a
 
     previous_apps = Map.new(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
 
@@ -2004,6 +2005,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     :atomics.put(clock, 1, @clock_base)
     Process.put(:cr_clock, clock)
     Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    # The waits the plugin arms (a reset's is two to five seconds) are read, never
+    # delivered: a look beginning on its own would depend on the machine's speed.
+    Application.put_env(:hal_c2, :code_review_poll_message, :poll_held)
     home = HalC2.Prop.scratch_home("code-review-claims")
     fx = fx_dir()
     File.write!(fx_path("calls.jsonl"), "")
