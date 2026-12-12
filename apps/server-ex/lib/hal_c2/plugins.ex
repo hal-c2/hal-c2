@@ -2213,7 +2213,8 @@ defmodule HalC2.Plugins do
   end
 
   # The package compiled; when it does not, `failed/3` keeps the version that ran.
-  # One refused for a call running under it keeps no hash, so the next scan tries again.
+  # One refused for a call running under it keeps that version and its hash, which
+  # differs from the new package's, so the next scan tries the new one again.
   defp compile_package(plugin, previous) do
     with :ok <- unscoped_calls(plugin),
          {:ok, modules} <- compile_all(plugin.sources),
