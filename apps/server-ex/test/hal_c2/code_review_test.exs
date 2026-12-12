@@ -3589,6 +3589,8 @@ defmodule HalC2.CodeReviewTest do
     assert {:ok, opened} = call("review", %{"key" => @key})
     assert opened["version"] == listed["version"]
     assert opened["summary"] == "Two things."
+    refute Map.has_key?(opened, "report")
+    refute Map.has_key?(opened, "trust")
     assert [%{"id" => "c1", "dismissed" => true}, %{"id" => "c2"}] = opened["comments"]
     assert {:error, _} = call("review", %{"key" => "acme/api#999999"})
   end
@@ -5584,8 +5586,13 @@ defmodule HalC2.CodeReviewTest do
   # The review of @key as the Reviews page shows it when the user opens it.
   defp review do
     case call("review", %{"key" => @key}) do
-      {:ok, review} -> review
-      {:error, _} -> nil
+      # `report` and `trust` are the server's, so the call leaves them out; they are
+      # read where the server keeps them.
+      {:ok, review} ->
+        Map.merge(review, Map.take(:sys.get_state(@server).reviews[@key], ~w(report trust)))
+
+      {:error, _} ->
+        nil
     end
   end
 

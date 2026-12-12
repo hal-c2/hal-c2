@@ -50,16 +50,20 @@ Item {
     // read is the latest: an answer to an older one is dropped.
     property var opened: null
     property int openAsk: 0
-    // The picked review with its findings, once a read of them is of the version the
-    // list has: a review's findings change its version, so they are read again then.
+    // The picked review with the findings last read for it, the list's fresh metadata
+    // (status, headline) beside them. When the list names a newer version than the one
+    // read, the older findings stay shown, with their own version so that what is
+    // published is what was seen, until the read of the newer ones answers; the pane
+    // never blanks. Another review shows its list entry until its own read lands.
     readonly property var review: {
         const listed = page.listed;
         if (listed === null)
             return null;
         const opened = page.opened;
-        if (opened === null || opened.key !== listed.key || opened.environment !== listed.environment || (opened.version ?? "") !== (listed.version ?? ""))
+        if (opened === null || opened.key !== listed.key || opened.environment !== listed.environment)
             return listed;
         return Object.assign({}, listed, {
+            version: opened.version,
             summary: opened.summary,
             comments: opened.comments,
             general: opened.general,

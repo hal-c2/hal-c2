@@ -24,6 +24,9 @@ Item {
         property var preview: ({})
         // What `review` answers, by key: the review with its findings.
         property var details: ({})
+        // Whether `review` answers later, by `answer()`, as a slow link does.
+        property bool hold: false
+        property var held: []
 
         function watch(topic, callback, environment) {
             listener = callback;
@@ -38,10 +41,18 @@ Item {
                     method: method,
                     input: input
                 }]);
-            if (method === "review")
+            if (method === "review" && hold)
+                held = held.concat([() => callback(details[input.key] ?? {}, null)]);
+            else if (method === "review")
                 callback(details[input.key] ?? {}, null);
             else
                 callback(method === "preview" ? preview : {}, null);
+        }
+
+        function answer() {
+            const pending = held;
+            held = [];
+            pending.forEach(each => each());
         }
 
         function openThread(id, environment) {
@@ -467,6 +478,8 @@ Item {
             tryVerify(() => findChild(find("codeReviewCommentBody"), "markdownProse")?.getText(0, 100).includes("Tax is wrong."));
 
             const changed = Object.assign({}, listed, { version: "v2" });
+            // The re-read is held back, as on a slow link: the old findings stay shown.
+            plugin.hold = true;
             plugin.details = {
                 "acme/api#13": Object.assign({}, changed, {
                     summary: "Two things.",
@@ -480,6 +493,10 @@ Item {
                 reviews: [changed]
             });
             tryVerify(() => asked("review").length === 2);
+            verify(find("codeReviewSummary").visible, "the pane does not blank while the re-read is out");
+            verify(findChild(find("codeReviewCommentBody"), "markdownProse")?.getText(0, 100).includes("Tax is wrong."), "the old findings stay shown");
+            plugin.hold = false;
+            plugin.answer();
             tryVerify(() => findChild(find("codeReviewCommentBody"), "markdownProse")?.getText(0, 100).includes("Rounding is off."));
 
             // A change that leaves the findings as they were reads nothing.

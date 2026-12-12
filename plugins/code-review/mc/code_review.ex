@@ -712,7 +712,9 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:review, key}, _from, state) do
     case state.reviews[key] do
       nil -> {:reply, {:error, "There is no review of #{key}."}, state}
-      review -> {:reply, {:ok, shown(review, state)}, state}
+      # The server-only `report` and `trust` stay with the MC: the page reads the
+      # computed `untrusted` and `limited`.
+      review -> {:reply, {:ok, review |> shown(state) |> Map.drop(~w(report trust))}, state}
     end
   end
 

@@ -525,7 +525,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
     case HalC2Plugins.CodeReview.call("review", %{"key" => review["key"]}, %{}) do
       {:ok, full} ->
         full = full |> JSON.encode!() |> JSON.decode!()
-        Map.merge(review, Map.take(full, ~w(summary comments general validation report trust)))
+        Map.merge(review, Map.take(full, ~w(summary comments general validation)))
 
       _ ->
         review
