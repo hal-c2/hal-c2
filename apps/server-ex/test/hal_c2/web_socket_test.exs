@@ -1413,6 +1413,32 @@ defmodule HalC2.Web.SocketTest do
     assert HalC2.Test.OldMc.watchers(old) == []
   end
 
+  # An MC from before `watch_service/3` is watched as before, without a monitor.
+  test "a watched service on an MC from before watch_service is followed", %{port: port} do
+    {_peer, old} = HalC2.Test.OldMc.start(self())
+
+    [_] =
+      :erpc.call(old, Code, :compile_string, [
+        ~S"""
+        defmodule HalC2.Web.Socket do
+          def before_watch_service, do: true
+        end
+        """
+      ])
+
+    shape = %{"type" => "pullRequestRefreshes", "mc" => Atom.to_string(old)}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+
+    assert {[{1, 0}], client} = pong_refresh_frames(client)
+    [socket] = HalC2.Test.OldMc.watchers(old)
+
+    HalC2.Test.OldMc.bump(old)
+    assert {[{1, 1}], client} = pong_refresh_frames(client)
+
+    client |> WsClient.send_json(%{"t" => "unsub", "id" => 1}) |> pong_refresh_frames()
+    assert_receive {:old_mc_unsubscribed, ^socket}, 5_000
+  end
+
   # A service slow to be sent the subscribe (Vcs.Watch starting its server first) takes
   # it after the socket gave up waiting; an unsubscribe sent when it did lands first.
   test "a subscribe taken after the socket gave up on it is let go of after it", %{port: port} do
