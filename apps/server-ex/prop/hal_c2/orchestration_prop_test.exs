@@ -160,7 +160,7 @@ defmodule HalC2.OrchestrationPropTest do
 
         # A call behind the plugin host's first scan: Codex runs as the bundled plugin
         # it is on an MC, so its runtime is the plugin's module.
-        _ = :sys.get_state(HalC2.Plugins)
+        _ = :sys.get_state(HalC2.Plugins, 60_000)
 
         # Each instance's fake Codex names its threads and turns after the instance and
         # cannot resume another's thread, as a Codex in another home cannot.
@@ -214,7 +214,28 @@ defmodule HalC2.OrchestrationPropTest do
   #   off: the project turned codex-work off (every thread is project-1's)
   # lost: {thread, msg} -> {plan's thread, plan}, sends that stopped after claiming the plan
   # off: the project's own switch has codex-work off
-  def initial_state, do: %{threads: %{}, next: 1, held_up: nil, lost: %{}, off: false}
+  # gone: the bundled Codex plugin, the only provider plugin there is, is turned off, so no
+  #   runtime serves any instance (`:none`; every thread's `gone` copies it)
+  def initial_state,
+    do: %{threads: %{}, next: 1, held_up: nil, lost: %{}, off: false, gone: false}
+
+  # With the plugin gone, only what comes up from the queue and the way back are drawn:
+  # a new message, a switch or a steer is refused up front (`instance_refusal/2`), which
+  # is not what is under test.
+  def command(%{gone: true, threads: threads}) do
+    queued = for {t, thread} <- threads, thread.status == :live, m <- thread.queue, do: {t, m}
+
+    frequency(
+      [{3, {:call, __MODULE__, :plugin, [:back]}}] ++
+        if(queued == [],
+          do: [],
+          else: [
+            {8, let({t, m} <- oneof(queued), do: {:call, __MODULE__, :start_queued, [t, m]})},
+            {1, let({t, m} <- oneof(queued), do: {:call, __MODULE__, :cancel, [t, m]})}
+          ]
+        )
+    )
+  end
 
   def command(%{threads: threads, next: next, held_up: held_up, lost: lost, off: off}) do
     tid = oneof(@threads)
@@ -479,8 +500,17 @@ defmodule HalC2.OrchestrationPropTest do
           []
       end
 
+    # The plugin removed under a queue nothing is running ahead of (a held one), so that
+    # the next turn to come up finds no provider: too rare to draw otherwise.
+    on_gone =
+      if Enum.any?(threads, fn {_, th} -> th.status == :live and th.queue != [] end) and
+           Enum.all?(threads, fn {_, th} -> running(th) == nil end),
+         do: [{40, {:call, __MODULE__, :plugin, [:gone]}}],
+         else: []
+
     frequency(
       always ++
+        on_gone ++
         on_off ++
         after_held_up ++
         on_messages ++
@@ -542,6 +572,14 @@ defmodule HalC2.OrchestrationPropTest do
         false
     end
   end
+
+  def precondition(%{gone: true}, {:call, _, fun, [how | _]}) when fun == :plugin,
+    do: how == :back
+
+  def precondition(%{gone: true}, {:call, _, fun, _}), do: fun in [:start_queued, :cancel]
+
+  def precondition(%{threads: threads}, {:call, _, :plugin, [how]}),
+    do: how == :gone and Enum.all?(threads, fn {_, th} -> running(th) == nil end)
 
   def precondition(%{threads: threads}, {:call, _, :dismiss, [tid, rid]}),
     do: match?(%{status: :live, requests: %{^rid => _}}, threads[tid])
@@ -640,6 +678,17 @@ defmodule HalC2.OrchestrationPropTest do
     %{state | off: off, threads: Map.new(state.threads, fn {t, th} -> {t, %{th | off: off}} end)}
   end
 
+  # The plugin goes or comes back, for every thread.
+  defp step(state, _result, {:call, _, :plugin, [how]}) do
+    gone = how == :gone
+
+    %{
+      state
+      | gone: gone,
+        threads: Map.new(state.threads, fn {t, th} -> {t, Map.put(th, :gone, gone)} end)
+    }
+  end
+
   # A steer meant only for its run that names none leaves the thread as it was.
   defp step(state, _result, {:call, _, :steer_unnamed, _}), do: %{state | next: state.next + 1}
 
@@ -721,7 +770,8 @@ defmodule HalC2.OrchestrationPropTest do
           recovery: nil,
           requests: %{},
           plans: %{},
-          off: state.off
+          off: state.off,
+          gone: state.gone
         })
   end
 
@@ -1058,6 +1108,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   # The project turned the instance off: no new message names it, and no turn starts
   # on it, whatever set the turn going (`:provider_off`).
+  defp off_refusal(%{gone: true}, _instance), do: {:error, :provider_gone}
   defp off_refusal(%{off: true}, "codex-work"), do: {:error, :provider_off}
   defp off_refusal(_thread, _instance), do: nil
 
@@ -1191,6 +1242,8 @@ defmodule HalC2.OrchestrationPropTest do
       true -> nil
     end
   end
+
+  defp expected_reply(_state, :plugin, _args), do: :ok
 
   defp expected_reply(state, :create, [tid]),
     do: if(state.threads[tid], do: {:error, "Thread #{tid} already exists."}, else: :ok)
@@ -2484,13 +2537,49 @@ defmodule HalC2.OrchestrationPropTest do
         do: id
   end
 
-  def start_queued(tid, msg),
-    do:
+  def start_queued(tid, msg) do
+    reply =
       thread_command(%{
         "type" => "queued-run.start",
         "threadId" => tid,
         "runId" => run_of(tid, msg)
       })
+
+    if Process.get(:gone) == true and elem(reply, 0) == :ok, do: gone_start_checked(tid, msg)
+    reply
+  end
+
+  # The plugin is gone: the run that came up failed naming its provider, and no
+  # runtime of any thread was started in its place.
+  defp gone_start_checked(tid, msg) do
+    case Enum.find(runs(current(tid)), &(&1["userMessageId"] == msg)) do
+      %{"status" => "failed", "providerInstanceId" => instance, "failure" => failure} = run ->
+        # The project's own switch is read first (`begin_turn_now/2`), and says so.
+        unless is_binary(failure) and
+                 (failure =~ ~s(provider "#{instance}") or failure =~ "is turned off for this"),
+               do:
+                 raise(
+                   "the run #{run["id"]} failed without naming its provider: #{inspect(failure)}"
+                 )
+
+      other ->
+        raise("a run came up with the plugin gone and did not fail: #{inspect(other)}")
+    end
+
+    for t <- @threads,
+        [] != Registry.lookup(HalC2.Codex.Registry, t),
+        do: raise("a Codex runtime for #{t} started with its plugin gone")
+  end
+
+  # The bundled Codex plugin, the only provider plugin, is turned off or on again
+  # (what removing and reinstalling it comes to for the turns that come up).
+  def plugin(how) do
+    {:ok, _} =
+      HalC2.Plugins.handle(if(how == :gone, do: "disable", else: "enable"), %{"id" => "codex"})
+
+    Process.put(:gone, how == :gone)
+    reply({:ok, %{}}, [])
+  end
 
   def cancel(tid, msg),
     do:
@@ -2697,7 +2786,7 @@ defmodule HalC2.OrchestrationPropTest do
     HalC2.Prop.restart_service(HalC2.Codex.Supervisor)
     # The bundled Codex plugin's sessions live under the plugin host.
     HalC2.Prop.restart_service(HalC2.Plugins)
-    _ = :sys.get_state(HalC2.Plugins)
+    _ = :sys.get_state(HalC2.Plugins, 60_000)
     HalC2.Prop.restart_service(HalC2.Orchestration.TurnWatch)
     HalC2.Prop.restart_service(HalC2.Streams)
     # The streams wrote their sidebar rows as they stopped.
