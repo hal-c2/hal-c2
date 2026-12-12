@@ -31,6 +31,8 @@ export interface FakeSettingsMc {
   /** Answer `method` (a returned promise is awaited; a throw is the MC's refusal). */
   readonly on: (method: string, handler: FakeMcHandler) => void;
   readonly callsTo: (method: string) => FakeMcCall[];
+  /** Scopes `/api/auth/session` reports for this session (null: MC omits scopes). */
+  sessionScopes: ReadonlyArray<string> | null;
   /** Push this machine's scheduled tasks to whoever watches them. */
   readonly emitScheduledTasks: (tasks: ReadonlyArray<ScheduledTask>) => void;
   /** Called when the client starts watching scheduled tasks. */
@@ -104,6 +106,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
       handlers.set(method, handler);
     },
     callsTo: (method) => calls.filter((call) => call.method === method),
+    sessionScopes: ["orchestration:read", "orchestration:operate", "access:write", "terminal:operate"],
     emitScheduledTasks: (tasks) => {
       for (const watcher of taskWatchers) watcher(tasks);
     },
@@ -126,6 +129,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
         if (!handler) throw new Error("unsupported");
         return (await handler(payload, environmentId)) as T;
       },
+      getSessionScopes: async () => fake.sessionScopes,
       // An upload is a call as far as a fake MC goes; `upload` answers it if it keeps the bytes.
       uploadToMc: async (relativeUrl, bytes, mimeType) => {
         calls.push({

@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use hal_c2_shell::controllers::connection_health::ConnectionHealth;
+use hal_c2_shell::commands::Commands;
 use hal_c2_shell::controllers::server_updates::ServerUpdates;
 use serde_json::{Value, json};
 
@@ -660,4 +661,73 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+
+    // Scope-gated server updates (#2080): access:write + terminal:operate.
+    steps.step(
+        "the user's session is missing (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = c[0].clone();
+            let scopes: Vec<String> = [
+                "orchestration:read",
+                "orchestration:operate",
+                "access:write",
+                "terminal:operate",
+            ]
+            .into_iter()
+            .filter(|scope| *scope != missing)
+            .map(str::to_owned)
+            .collect();
+            crate::steps::files_identity::set_scopes(&mut world.mc, scopes);
+            Ok(())
+        },
+    );
+    steps.step(
+        "the server update cannot be started and the user is told it needs (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = &c[0];
+            let brick = shown(world);
+            // 1. ServerUpdateAction brick (shared by ConnectionNotice and ServerUpdatesList):
+            // button is visible and disabled, one-line reason names the missing scope.
+            world.wait_for_with(|w| visible(w, brick, "serverUpdateReason"), describe)?;
+            let button = brick.item(world, "serverUpdateButton")?;
+            let reason = brick.item(world, "serverUpdateReason")?;
+            let reason_text = brick.text_of(world, reason, "text");
+            expect!(
+                visible(world, brick, "serverUpdateButton")
+                    && !brick.flag(world, button, "enabled")
+                    && reason_text.contains(missing),
+                "button enabled={}, reason={:?}; {}",
+                brick.flag(world, button, "enabled"),
+                reason_text,
+                describe(world)
+            );
+            // 2. Settings list Update all is hidden (updatable == 0) and palette entries are gated.
+            let state = world.state("serverUpdates");
+            expect!(state["updatable"] == 0, "{}", describe(world));
+            let commands = Commands::of(world.engine());
+            let update_all = commands
+                .rows()
+                .into_iter()
+                .find(|row| row.command == "serverUpdates.updateAll");
+            expect!(
+                update_all.as_ref().is_some_and(|row| !row.enabled && !row.listed),
+                "updateAll palette row is {:?}",
+                update_all
+            );
+            let choices = commands.choices(world.engine(), "serverUpdates.update");
+            let server_choice = choices.iter().find(|choice| choice.title == OWN);
+            expect!(
+                server_choice.is_some_and(|choice| !choice.enabled && choice.description.contains(missing)),
+                "update-one palette choices are {:?}",
+                choices
+            );
+            // 3. Dispatching the update actions directly never calls server.updateServer.
+            let id = id_of(world, OWN);
+            world.dispatch("serverUpdates.update", json!({"environmentId": id}))?;
+            world.dispatch("serverUpdates.updateAll", json!({}))?;
+            world.sync()?;
+            expect!(update_calls(world).is_empty(), "{}", describe(world));
+            Ok(())
+        },
+    );
 }
