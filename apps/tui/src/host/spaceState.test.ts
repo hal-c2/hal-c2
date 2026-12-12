@@ -1696,15 +1696,19 @@ describe("Space search and links", () => {
 describe("Space search hit scroll and highlight", () => {
   const manyBlocks = (pageId: string, count: number) =>
     Array.from({ length: count }, (_, i) =>
-      block(`b${i + 1}`, pageId, `Paragraph ${String(i + 1).padStart(2, "0")}`, `a${String(i + 1).padStart(3, "0")}`),
+      block(
+        `b${i + 1}`,
+        pageId,
+        `Paragraph ${String(i + 1).padStart(2, "0")}`,
+        `a${String(i + 1).padStart(3, "0")}`,
+      ),
     );
 
   test("opening a search hit scrolls to its block, marks it, and clears the highlight after one shot", async () => {
-    const t = inResearch(
-      [page("p1", "Runbook"), ...manyBlocks("p1", 30)],
-      undefined,
-      { height: () => 12, highlightMs: 30 },
-    );
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+      highlightMs: 30,
+    });
     t.controller.dispatch("space.search", {});
     t.asks.at(-1)!.onSubmit("Paragraph 28");
     t.reply("space.search", {
@@ -1740,11 +1744,10 @@ describe("Space search hit scroll and highlight", () => {
   });
 
   test("opening a search hit whose block was deleted opens at the top without a highlight", async () => {
-    const t = inResearch(
-      [page("p1", "Runbook"), ...manyBlocks("p1", 30)],
-      undefined,
-      { height: () => 12, highlightMs: 30 },
-    );
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+      highlightMs: 30,
+    });
     t.controller.dispatch("space.search", {});
     t.asks.at(-1)!.onSubmit("Paragraph 28");
     t.reply("space.search", {
@@ -1770,11 +1773,10 @@ describe("Space search hit scroll and highlight", () => {
   });
 
   test("opening a title-only search hit (blockId null) opens at the top without a highlight", async () => {
-    const t = inResearch(
-      [page("p1", "Runbook"), ...manyBlocks("p1", 30)],
-      undefined,
-      { height: () => 12, highlightMs: 30 },
-    );
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+      highlightMs: 30,
+    });
     t.controller.dispatch("space.search", {});
     t.asks.at(-1)!.onSubmit("Runbook");
     t.reply("space.search", {

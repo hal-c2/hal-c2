@@ -3892,26 +3892,23 @@ step(
   },
 );
 
-step(
-  "the block {string} is in view and marked",
-  async (ctx: SpaceWorld, text: string) => {
-    await waitForSpace(
-      ctx,
-      () =>
-        pane(ctx).view === "page" &&
-        pane(ctx).rows.some(
-          (entry) =>
-            entry.kind === "block" && entry.text.includes(text) && entry.highlighted === true,
-        ),
-      `block ${JSON.stringify(text)} in view and marked`,
-    );
-    expect(
+step("the block {string} is in view and marked", async (ctx: SpaceWorld, text: string) => {
+  await waitForSpace(
+    ctx,
+    () =>
+      pane(ctx).view === "page" &&
       pane(ctx).rows.some(
-        (entry) => entry.kind === "block" && entry.text.trim().endsWith("Paragraph 1"),
+        (entry) =>
+          entry.kind === "block" && entry.text.includes(text) && entry.highlighted === true,
       ),
-    ).toBe(false);
-  },
-);
+    `block ${JSON.stringify(text)} in view and marked`,
+  );
+  expect(
+    pane(ctx).rows.some(
+      (entry) => entry.kind === "block" && entry.text.trim().endsWith("Paragraph 1"),
+    ),
+  ).toBe(false);
+});
 
 step(
   "the page {string} is open at the top without a marked block",
