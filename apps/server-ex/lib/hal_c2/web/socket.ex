@@ -808,7 +808,7 @@ defmodule HalC2.Web.Socket do
   defp subscribe(state, id, {:config, mc, command}, _offset) do
     shape = {:config, mc}
 
-    with {:ok, ref, :ok} <- watch(state, shape),
+    with {:ok, ref, :ok, _found} <- watch(state, shape),
          {:ok, config} <- config_or_let_go(state, shape, ref) do
       # Published themes follow the snapshot.
       themes =
@@ -1042,19 +1042,17 @@ defmodule HalC2.Web.Socket do
   # its snapshot.
   defp subscribe(state, id, shape, _offset) do
     key = elem(watch_spec(shape), 0)
-    # Before the watch, so a restart while it is made is heard.
-    monitor = monitor_service(id, shape)
 
     case watch(state, shape) do
-      {:ok, ref, reply} ->
+      {:ok, ref, reply, found} ->
         case snapshot(shape, reply) do
           {:error, detail} ->
-            {:push, Protocol.encode(error_frame(id, detail)), demonitor_service(state, monitor)}
+            {:push, Protocol.encode(error_frame(id, detail)), state}
 
           message ->
             state = %{
               state
-              | services: Enum.into(List.wrap(monitor), state.services),
+              | services: Enum.into(List.wrap(monitor_service(id, shape, found)), state.services),
                 subs: Map.put(state.subs, id, shape),
                 by_terminal:
                   Map.update(state.by_terminal, key, %{id => ref}, &Map.put(&1, id, ref))
@@ -1067,39 +1065,30 @@ defmodule HalC2.Web.Socket do
         end
 
       {:error, reason} ->
-        state = demonitor_service(state, monitor)
         {:push, Protocol.encode(error_frame(id, reason)), unreached(state, id, shape)}
     end
   end
 
-  # A shape watching one of `@services` monitors the service's server, so a restart of
-  # that service alone is followed (`handle_info/2`'s `:DOWN`). Answers `{monitor, entry}`
-  # for `services`, or nil for any other shape, a service not running, or one whose
-  # parent is no supervisor to wait on (`service/1`).
-  defp monitor_service(id, {kind, mc}) when is_map_key(@services, kind) do
-    name = Map.fetch!(@services, kind)
+  # A shape watching one of `@services` monitors the server its watch found before
+  # subscribing (`watch_service/3`), so a restart of that service alone is followed
+  # (`handle_info/2`'s `:DOWN`), one made while the watch was is too: that server is
+  # `:DOWN` at once. Answers `{monitor, entry}` for `services`, or nil for any other
+  # shape, a service not running, one whose parent is no supervisor to wait on
+  # (`service/1`), or an MC from before `watch_service/3`.
+  defp monitor_service(id, {kind, mc}, {pid, supervisor}) when is_map_key(@services, kind),
+    do: {Process.monitor(pid), {id, mc, Map.fetch!(@services, kind), supervisor}}
 
-    found =
-      if mc == node() do
-        service(name)
-      else
-        case remote(mc, __MODULE__, :service, [name]) do
-          {:ok, found} -> found
-          {:error, _} -> nil
-        end
-      end
+  defp monitor_service(_id, _shape, _found), do: nil
 
-    with {pid, supervisor} <- found,
-         do: {Process.monitor(pid), {id, mc, name, supervisor}}
-  end
-
-  defp monitor_service(_id, _shape), do: nil
-
-  defp demonitor_service(state, nil), do: state
-
-  defp demonitor_service(state, {ref, _}) do
-    Process.demonitor(ref, [:flush])
-    state
+  @doc """
+  Subscribes to the service `name` by its `fun` under `args`, on the service's MC, and
+  answers `{what it answered, the service found just before (service/1)}`: a socket
+  learns what to monitor in the same call that watches, so an MC that does not answer
+  costs the subscribe one `remote_timeout/0`.
+  """
+  def watch_service(name, fun, args) do
+    found = service(name)
+    {apply(name, fun, args), found}
   end
 
   @doc """
@@ -1206,7 +1195,8 @@ defmodule HalC2.Web.Socket do
   end
 
   # Watches the service of `shape` (`watch_spec/1`) under a new ref, answering
-  # `{:ok, ref, reply}`, or `{:error, reason}` with nothing left watching.
+  # `{:ok, ref, reply, found}` (`found`: the server of one of `@services` to monitor,
+  # `watch_service/3`, else nil), or `{:error, reason}` with nothing left watching.
   #
   # An MC from before refs (a cluster member whose update failed) has no ref arity, so
   # it is watched without one: `ref` is nil, and it tells this socket its changes bare
@@ -1225,7 +1215,7 @@ defmodule HalC2.Web.Socket do
     verdict = :atomics.new(1, [])
 
     spawn(fn ->
-      result = subscribe_call(mc, module, sub, args, make_ref())
+      result = subscribe_call(mc, module, sub, args, make_ref(), service?(shape))
 
       case :atomics.compare_exchange(verdict, 1, 0, 1) do
         :ok ->
@@ -1235,7 +1225,7 @@ defmodule HalC2.Web.Socket do
         # this process knows nothing of: one left over is let go of with the socket's
         # next subscription to it, or when the socket exits.
         _given_up ->
-          with {_, ref, _} when ref != nil <- result,
+          with {_, ref, _, _} when ref != nil <- result,
                do: :erpc.cast(mc, module, unsub, unsub_args(shape, args) ++ [ref])
       end
     end)
@@ -1266,30 +1256,47 @@ defmodule HalC2.Web.Socket do
   end
 
   # A failed subscribe may still have been taken (a service's own call timing out).
-  defp settle(_state, _shape, _key, {:ok, _ref, _reply} = ok), do: ok
+  defp settle(_state, _shape, _key, {:ok, _ref, _reply, _found} = ok), do: ok
 
   defp settle(state, shape, key, {:error, reason, ref}) do
     let_go(shape, ref, Map.get(state.by_terminal, key, %{}))
     {:error, reason}
   end
 
-  # `fun` under `args ++ [ref]`, or under `args` alone on an MC without that arity.
-  defp subscribe_call(mc, module, fun, args, ref) do
+  # `fun` under `args ++ [ref]`, or under `args` alone on an MC without that arity. One
+  # of `@services` (`service?`) is watched by `watch_service/3`, or, on an MC from before
+  # it, found nowhere.
+  defp subscribe_call(mc, module, fun, args, ref, service?) do
     with_ref = args ++ [ref]
 
     try do
-      {:ok, ref, :erpc.call(mc, module, fun, with_ref, :infinity)}
+      {reply, found} = call_watch(mc, module, fun, with_ref, service?)
+      {:ok, ref, reply, found}
     catch
+      :error, {:exception, :undef, [{__MODULE__, :watch_service, _, _} | _]} when service? ->
+        subscribe_call(mc, module, fun, args, ref, false)
+
       :error, {:exception, :undef, [{^module, ^fun, ^with_ref, _} | _]} ->
-        case remote(mc, module, fun, args, :infinity) do
-          {:ok, reply} -> {:ok, nil, reply}
-          {:error, reason} -> {:error, reason, nil}
+        try do
+          {reply, found} = call_watch(mc, module, fun, args, service?)
+          {:ok, nil, reply, found}
+        catch
+          kind, reason -> {:error, failure(mc, kind, reason), nil}
         end
 
       kind, reason ->
         {:error, failure(mc, kind, reason), ref}
     end
   end
+
+  defp call_watch(mc, module, fun, args, true),
+    do: :erpc.call(mc, __MODULE__, :watch_service, [module, fun, args], :infinity)
+
+  defp call_watch(mc, module, fun, args, false),
+    do: {:erpc.call(mc, module, fun, args, :infinity), nil}
+
+  defp service?({kind, _mc}), do: is_map_key(@services, kind)
+  defp service?(_shape), do: false
 
   # Lets go of the watch of `shape` under `ref`; `others`, the socket's other
   # subscriptions to it (`%{id => ref}`). Without a ref (an MC from before refs, or a
