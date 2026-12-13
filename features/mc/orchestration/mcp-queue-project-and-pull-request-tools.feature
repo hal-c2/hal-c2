@@ -172,7 +172,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #30564: a change the project's rules refused came back as "The operation could not be
   # completed.", so agents retried the same input.
-  @backlog @mc
+  @mc
   Scenario Outline: A project update the project's rules refuse says why
     When the agent of "caller" updates project "demo" with <change>
     Then it fails with code "invalid_request" and a reason naming <rule>
@@ -227,7 +227,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #29810: the handoff and the worktree status read the environment's "start from origin",
   # not the project's own setting.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A handoff that does not say where to start follows the project's setting
     Given new worktrees do not start from origin on the environment
     And project "demo" sets new worktrees to start from origin
@@ -276,17 +276,17 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #23899: GitCafe's own address for a pull request is /pull/<n> (/pulls/<n> redirects
   # to it), and the link, unlink and watch tools refused the address a user copies.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: An agent links a GitCafe pull request by either of its addresses
     When the agent of "caller" links the pull request "<url>"
-    Then pull request 42 of "team/shop" on "git.cafe" is linked to "caller"
+    Then pull request 42 of "team/shop" on "<host>" is linked to "caller"
     And the same address can be unlinked and watched
 
     Examples:
-      | url                                       |
-      | https://git.cafe/team/shop/pull/42        |
-      | https://git.cafe/team/shop/pulls/42       |
-      | https://staging.git.cafe/team/shop/pull/42/files |
+      | url                                              | host             |
+      | https://git.cafe/team/shop/pull/42               | git.cafe         |
+      | https://git.cafe/team/shop/pulls/42              | git.cafe         |
+      | https://staging.git.cafe/team/shop/pull/42/files | staging.git.cafe |
 
   @mc
   Scenario: Linking a pull request that is already linked changes nothing
@@ -306,7 +306,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Then the answer says it was not linked
 
   # Upstream #25561: unlinking a pull request dismissed from a stack answered that it had been linked.
-  @backlog @mc
+  @mc
   Scenario: Unlinking a pull request dismissed from a stack says it was not linked
     Given pull request 12 was dismissed from the stack of "caller"
     When the agent of "caller" unlinks pull request 12

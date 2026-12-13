@@ -379,6 +379,11 @@ defmodule HalC2Plugins.CodeReview do
     GenServer.cast(__MODULE__, {:turn_finished, thread_id, status, failure})
   end
 
+  # Another account signed in to a provider instance has a usage limit of its own.
+  def handle_event(%{"type" => "provider.account", "instanceId" => instance}, _context)
+      when is_binary(instance),
+      do: GenServer.cast(__MODULE__, {:account_changed, instance})
+
   def handle_event(_event, _context), do: :ok
 
   @impl HalC2.Plugins.Extension
@@ -1378,6 +1383,15 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   @impl GenServer
+  # A pause is the account's that hit the limit: another one signed in to the instance
+  # reviews start on ends it. Pauses are only ever that instance's (`limited/3`, and a
+  # change of agent ends one), so a change to any other instance leaves it.
+  def handle_cast({:account_changed, instance}, state) do
+    if paused?(state) and instance == String.trim(state.settings["provider"] || ""),
+      do: {:noreply, %{unpause(state) | failures: 0} |> pump() |> changed()},
+      else: {:noreply, state}
+  end
+
   def handle_cast({:turn_finished, thread_id, status, failure}, state) do
     case by_thread(state, thread_id) do
       %{"status" => "running"} = review ->

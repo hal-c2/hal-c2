@@ -343,7 +343,7 @@ Feature: Plugins made of flows, and the user's changes to them
       When the user renames the node "validate" in the flow "plugin:planner:actions" to "Double-check"
       Then the Planner page offers the action "Double-check"
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Rule: The editor shows what the user changed on a plugin's flow
 
     Scenario: A plugin's node looks different from the user's own

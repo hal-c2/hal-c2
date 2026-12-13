@@ -102,12 +102,7 @@ const HAL_C2_TOOLS: &[[&str; 4]] = &[
     ["delegate_task", "delegate", "Delegate", "a child task"],
     ["task_status", "task-status", "Get", "delegated task status"],
     ["task_cancel", "task-cancel", "Cancel", "delegated task"],
-    [
-        "schedule_task",
-        "schedule-create",
-        "Schedule",
-        "a recurring task",
-    ],
+    ["schedule_task", "schedule-create", "Schedule", "a task"],
     [
         "list_scheduled_tasks",
         "schedule-list",
@@ -1000,6 +995,24 @@ pub fn call_failed(item: &Obj) -> bool {
     kind == "dynamic_tool"
         && !orchestration_action(text(item, "toolName")).is_empty()
         && read_result(item.get("output"), 0).failed
+}
+
+/// The subagent task id a `delegate_task` call started, if it succeeded
+/// or is still running; empty for any other call or one whose result failed.
+pub fn delegated_task(item: &Obj) -> String {
+    let status = text(item, "status");
+    if text(item, "type") != "dynamic_tool"
+        || !matches!(status, "running" | "completed")
+        || orchestration_action(text(item, "toolName")) != "delegate"
+    {
+        return String::new();
+    }
+    let result = read_result(item.get("output"), 0);
+    if result.failed {
+        String::new()
+    } else {
+        text(&result.data, "taskId").to_owned()
+    }
 }
 
 /// `items` are the group's turn items, oldest first.
