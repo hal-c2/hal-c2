@@ -515,3 +515,100 @@ fn a_thread_the_mc_has_no_provider_for_is_not_switched_by_the_first_send() {
     // its own, as desktop-qt's aThreadWithNoProviderIsNotSwitchedOnItsFirstSend.
     assert!(sent[0].get("modelSelection").is_none(), "{sent:?}");
 }
+
+#[test]
+fn legacy_approval_request_types_show_their_own_titles() {
+    let hub = on_threads(&["t1"]);
+    let (id, _) = hub
+        .mc
+        .subscriptions()
+        .into_iter()
+        .find(|(_, shape)| shape["type"] == "stream" && shape["stream"] == "t1")
+        .expect("the thread is followed");
+    let rows = vec![
+        json!(["runtime-request", "req-cmd", {"id": "req-cmd", "status": "pending"}]),
+        json!(["runtime-request", "req-patch", {"id": "req-patch", "status": "pending"}]),
+        json!(["runtime-request", "req-read", {"id": "req-read", "status": "pending"}]),
+        json!(["runtime-request", "req-mcp", {"id": "req-mcp", "status": "pending"}]),
+        json!(["runtime-request", "req-perm", {"id": "req-perm", "status": "pending"}]),
+        json!(["turn-item", "ask-1", {"id": "ask-1", "type": "approval_request", "ordinal": 1,
+            "requestId": "req-cmd", "requestType": "exec_command_approval", "prompt": "npm test"}]),
+        json!(["turn-item", "ask-2", {"id": "ask-2", "type": "approval_request", "ordinal": 2,
+            "requestId": "req-patch", "requestType": "apply_patch_approval", "prompt": "edit a.rs"}]),
+        json!(["turn-item", "ask-3", {"id": "ask-3", "type": "approval_request", "ordinal": 3,
+            "requestId": "req-read", "requestType": "file_read_approval", "prompt": "read a.rs"}]),
+        json!(["turn-item", "ask-4", {"id": "ask-4", "type": "approval_request", "ordinal": 4,
+            "requestId": "req-mcp", "requestType": "mcp_elicitation_approval", "prompt": "use linear"}]),
+        json!(["turn-item", "ask-5", {"id": "ask-5", "type": "approval_request", "ordinal": 5,
+            "requestId": "req-perm", "requestType": "permission_approval", "prompt": "allow app"}]),
+    ];
+    hub.mc.frame_to(
+        &hub.engine,
+        id,
+        json!({"t": "snapshot", "part": 0, "done": true, "offset": 0, "handle": "log-1", "rows": rows}),
+    );
+    hub.mc.frame_to(
+        &hub.engine,
+        id,
+        json!({"t": "live", "offset": 0, "handle": "log-1"}),
+    );
+    let titles: Vec<String> = hub.published("turn")["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["title"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Command approval",
+            "File change approval",
+            "File read approval",
+            "App access approval",
+            "App permission approval",
+        ]
+    );
+}
+
+#[test]
+fn unanswerable_questions_are_dropped_from_turn_state() {
+    let hub = on_threads(&["t1"]);
+    let (id, _) = hub
+        .mc
+        .subscriptions()
+        .into_iter()
+        .find(|(_, shape)| shape["type"] == "stream" && shape["stream"] == "t1")
+        .expect("the thread is followed");
+    let rows = vec![
+        json!(["runtime-request", "req-empty", {"id": "req-empty", "status": "pending"}]),
+        json!(["runtime-request", "req-mixed", {"id": "req-mixed", "status": "pending"}]),
+        json!(["turn-item", "q-1", {"id": "q-1", "type": "user_input_request", "ordinal": 1,
+        "requestId": "req-empty", "questions": [
+            {"id": "dead", "header": "Dead", "question": "Nothing?", "options": [], "allowCustomAnswer": false}
+        ]}]),
+        json!(["turn-item", "q-2", {"id": "q-2", "type": "user_input_request", "ordinal": 2,
+        "requestId": "req-mixed", "questions": [
+            {"id": "dead", "header": "Dead", "question": "Nothing?", "options": [], "allowCustomAnswer": false},
+            {"id": "live", "header": "Live", "question": "Which?", "options": [], "allowCustomAnswer": true}
+        ]}]),
+    ];
+    hub.mc.frame_to(
+        &hub.engine,
+        id,
+        json!({"t": "snapshot", "part": 0, "done": true, "offset": 0, "handle": "log-1", "rows": rows}),
+    );
+    hub.mc.frame_to(
+        &hub.engine,
+        id,
+        json!({"t": "live", "offset": 0, "handle": "log-1"}),
+    );
+    let questions = hub.published("turn")["questions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    assert_eq!(questions[0]["requestId"], "req-mixed");
+    let asked = questions[0]["questions"].as_array().unwrap();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["id"], "live");
+}
