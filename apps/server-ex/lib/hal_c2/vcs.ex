@@ -771,7 +771,8 @@ defmodule HalC2.Vcs do
   `vcs.createWorktree`: checks out `refName` (or a new branch from it) in a new
   worktree, by default `<home>/worktrees/<repo>/<branch>`, with its submodules. A new
   branch remembers the branch it started from, for its pull request. `:on_progress` is
-  called with the share of files checked out as git reports it.
+  called with the share of files checked out as git reports it; `:timeout` replaces the
+  checkout's deadline (`worktree_timeout/0`), `:infinity` for none.
   """
   def create_worktree(%{"cwd" => cwd, "refName" => ref} = input, opts \\ []) do
     branch = input["newRefName"] || ref
@@ -796,7 +797,7 @@ defmodule HalC2.Vcs do
            add_worktree(
              cwd,
              args,
-             [timeout: worktree_timeout(), stop_children: path] ++
+             [timeout: Keyword.get(opts, :timeout, worktree_timeout()), stop_children: path] ++
                checkout_progress(opts[:on_progress]),
              &clear_cut_short(&1, cwd, path, fresh, if(new_branch, do: branch))
            ) do

@@ -2,12 +2,13 @@ defmodule HalC2.PreparedQueuePropTest do
   @moduledoc """
   A thread's first run waits for its worktree (`Orchestration.fail_prepared/5`,
   `retry_prepared/2`), with the user's messages queued behind it. A run that ends
-  without its worktree (`hold_queue: true`) holds the queue, and a message the user
+  without its worktree (`hold_queue: true`), or that the user stops before its agent
+  starts (`run.interrupt`, no provider asked), holds the queue, and a message the user
   queues meanwhile is held too, so none runs in the project's own checkout. The user
   can take a follow-up out of the queue at any point. A retry is taken only while no
   other run ever started (queued, or cancelled from the queue), and frees the ones
   still queued to follow it again. No run starts while the first one waits or ended
-  this way.
+  this way. Progress (`prepared-run.progress`) is taken only while the run waits.
   """
 
   use ExUnit.Case, async: false
@@ -70,6 +71,8 @@ defmodule HalC2.PreparedQueuePropTest do
       {1, {:call, __MODULE__, :cancel_queued, [queued_message(state)]}},
       {2, {:call, __MODULE__, :fail, [first, boolean()]}},
       {1, {:call, __MODULE__, :cancel, [first]}},
+      {1, {:call, __MODULE__, :interrupt, [first]}},
+      {1, {:call, __MODULE__, :progress, [first, elements(["worktree", "setup"])]}},
       {2, {:call, __MODULE__, :retry, [first]}}
     ])
   end
@@ -86,6 +89,8 @@ defmodule HalC2.PreparedQueuePropTest do
 
   def precondition(state, {:call, _, :cancel_queued, [msg]}),
     do: state.runs[msg][:status] == "queued"
+
+  def precondition(state, {:call, _, :interrupt, _}), do: preparing?(state)
 
   def precondition(_state, _call), do: true
 
@@ -104,6 +109,11 @@ defmodule HalC2.PreparedQueuePropTest do
 
   def next_state(state, _result, {:call, _, :cancel, [first]}),
     do: ended(state, first, "cancelled", true)
+
+  def next_state(state, _result, {:call, _, :interrupt, [first]}),
+    do: ended(state, first, "interrupted", true)
+
+  def next_state(state, _result, {:call, _, :progress, _}), do: state
 
   def next_state(state, _result, {:call, _, :cancel_queued, [msg]}),
     do: put_in(state.runs[msg], %{status: "cancelled"})
@@ -130,7 +140,14 @@ defmodule HalC2.PreparedQueuePropTest do
   def postcondition(state, {:call, _, :cancel_queued, _} = call, result),
     do: match?({:ok, _}, result) and matches?(next_state(state, result, call))
 
-  def postcondition(state, {:call, _, kind, _} = call, result) when kind in [:fail, :cancel] do
+  # A stop for a run that ended is not this model's: no provider runs here to answer it.
+  def postcondition(state, {:call, _, :interrupt, [first]} = call, result) do
+    match?({:ok, _}, result) and matches?(next_state(state, result, call)) and
+      interrupted_before_start?(first)
+  end
+
+  def postcondition(state, {:call, _, kind, _} = call, result)
+      when kind in [:fail, :cancel, :progress] do
     expected = if preparing?(state), do: :ok, else: :error
     elem_or(result) == expected and matches?(next_state(state, result, call))
   end
@@ -153,6 +170,21 @@ defmodule HalC2.PreparedQueuePropTest do
     else
       state
     end
+  end
+
+  # The stop's result says the agent never started, and the preparation item shows it.
+  defp interrupted_before_start?(msg) do
+    run_id = run_id(msg)
+    items = StreamState.get(stream(), "turn-item")
+
+    match?(
+      %{"message" => "Run interrupted before provider start"},
+      items["turn-item:run:#{run_id}:signal:interrupt-result"]
+    ) and
+      match?(
+        %{"status" => "interrupted", "title" => "Workspace preparation interrupted"},
+        items["turn-item:workspace-preparation:#{run_id}"]
+      )
   end
 
   defp preparing?(%{first: first, runs: runs}), do: runs[first][:status] == "preparing"
@@ -216,6 +248,17 @@ defmodule HalC2.PreparedQueuePropTest do
     do: Orchestration.fail_prepared(@thread, run_id(msg), "cancelled", nil, hold_queue: true)
 
   def retry(msg), do: Orchestration.retry_prepared(@thread, run_id(msg))
+
+  # The user's stop while the run waits for its worktree.
+  def interrupt(msg),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => @thread,
+        "runId" => run_id(msg)
+      })
+
+  def progress(msg, phase), do: Orchestration.progress_prepared(@thread, run_id(msg), phase)
 
   # The composer's remove on a queued message.
   def cancel_queued(msg),

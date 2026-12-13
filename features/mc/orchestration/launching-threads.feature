@@ -118,10 +118,10 @@ Feature: Launching a thread with its first message
 
   # Upstream #23802: a checkout past a fixed five-minute deadline was killed, leaving its branch
   # behind so Retry failed with "branch already exists".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A slow worktree checkout is left to finish
-    Given a launched thread's first run is preparing its worktree
-    And the project's post-checkout hook takes six minutes
+    Given the project's post-checkout hook takes six minutes
+    And a launched thread's first run is preparing its worktree
     When the hook finishes
     Then the worktree is ready and the run starts
     And cancelling the setup before then still stops git and its hook
@@ -191,7 +191,7 @@ Feature: Launching a thread with its first message
       | already has a message        |
       | already has a run            |
 
-  @backlog @mc
+  @mc
   Scenario Outline: The waiting run shows how its workspace preparation stands
     Given a launched thread's first run is preparing its worktree
     When <event>
@@ -206,34 +206,34 @@ Feature: Launching a thread with its first message
       | the preparation fails                  | Workspace preparation failed      | failed      |
       | the user stops the run while it waits  | Workspace preparation interrupted | interrupted |
 
-  @backlog @mc
+  @mc
   Scenario: A failed preparation records why as an error on the run
     Given a launched thread's first run is preparing its worktree
     When the preparation fails with "Setup script exited with 1."
     Then the run records an error titled "Workspace preparation failed" with that message
     And the failure is marked as not worth retrying
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Progress for a run that is not waiting for its workspace is refused
     Given thread "t1" has a run that already started
     When a client reports workspace progress for that run
     Then it fails saying the run is not awaiting workspace preparation
 
-  @backlog @mc
+  @mc
   Scenario: Stopping a run before its agent starts says so
     Given a launched thread's first run is preparing its worktree
     When the user interrupts the run
     Then the run is interrupted without the provider being asked
     And the run records "Run interrupted before provider start"
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Cancelling the setup closes its terminal and forgets what the script printed
     Given a launched thread's setup script is running in its setup terminal
     When the user cancels the setup before the agent starts
     Then the setup terminal is closed and its history is deleted
     And the thread records no branch and no worktree
 
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A failed workspace preparation can be retried
     Given a run failed with "Workspace preparation failed"
     When the user chooses Retry

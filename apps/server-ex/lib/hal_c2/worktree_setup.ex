@@ -591,7 +591,11 @@ defmodule HalC2.WorktreeSetup do
                "path" => path,
                "submodules" => false
              },
-             on_progress: &status.("checkout", "running", %{"percent" => &1})
+             on_progress: &status.("checkout", "running", %{"percent" => &1}),
+             # A big checkout, or a slow post-checkout hook, takes what it takes: a
+             # deadline killed it and left its branch for the retry to trip on
+             # (upstream #23802). The user's cancel stops git and its hook.
+             timeout: :infinity
            ) do
         {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}} -> {path, branch}
         {:error, error} -> fail("Could not create the worktree: #{message(error)}")
