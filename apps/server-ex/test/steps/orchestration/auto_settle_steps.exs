@@ -554,11 +554,14 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
   # The same thread, but the user wrote again after the merge.
   step "a message the user writes after the merge keeps it active", context do
+    # The merge syncs last: syncing it may settle the thread at once, so the user's later
+    # message has to be there already.
     context =
-      context
-      |> merged_then_woken("t2")
-      |> World.add_message("t2", "user", "One more change", World.iso_from_now(-20 * 60_000))
-      |> World.add_run("t2", "completed", World.iso_from_now(-20 * 60_000))
+      merged_then_woken(context, "t2", fn context ->
+        context
+        |> World.add_message("t2", "user", "One more change", World.iso_from_now(-20 * 60_000))
+        |> World.add_run("t2", "completed", World.iso_from_now(-20 * 60_000))
+      end)
 
     :ok = Settlement.sweep()
     assert World.row(context, "t2")["settledOverride"] != "settled"
@@ -744,13 +747,13 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
   # The user wrote two hours ago, the linked pull request merged an hour ago, and half an
   # hour ago an agent notification (a background command ending) started a turn that ended.
-  defp merged_then_woken(context, thread) do
+  # `later` adds whatever else the thread did, before the merge syncs.
+  defp merged_then_woken(context, thread, later \\ & &1) do
     at = World.iso_from_now(-div(@hour, 2))
 
     context
     |> worked(thread, -2 * @hour)
     |> link(thread)
-    |> sync(thread, "merged", -@hour)
     |> World.add_message(thread, "user", "Background command completed (exit 0)", at, %{
       "createdBy" => "agent",
       "creationSource" => "provider",
@@ -762,6 +765,8 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
       }
     })
     |> World.add_run(thread, "completed", at)
+    |> later.()
+    |> sync(thread, "merged", -@hour)
   end
 
   defp ensure_thread(context, thread) do
