@@ -1018,13 +1018,24 @@ defmodule HalC2.Store do
   # lock on, retried with a bound: each try already waited out the 5 s
   # `busy_timeout` inside SQLite. Past the bound the caller is answered
   # `{:error, "database is locked"}` instead of the match taking this process
-  # (and, for an append, its stream) down.
+  # (and, for an append, its stream) down. Any other error is answered at once.
+  # Each retry logs a warning, which is also what a test waits on.
   @begin_attempts 3
   defp begin_immediate(db, attempts \\ @begin_attempts) do
     case Sqlite3.execute(db, "BEGIN IMMEDIATE") do
-      :ok -> :ok
-      {:error, "database is locked"} when attempts > 1 -> begin_immediate(db, attempts - 1)
-      {:error, _} = error -> error
+      :ok ->
+        :ok
+
+      {:error, "database is locked"} when attempts > 1 ->
+        Logger.warning(
+          "the store found the database locked by another writer; trying again " <>
+            "(#{attempts - 1} more #{if attempts == 2, do: "try", else: "tries"})"
+        )
+
+        begin_immediate(db, attempts - 1)
+
+      {:error, _} = error ->
+        error
     end
   end
 

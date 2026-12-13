@@ -212,6 +212,62 @@ defmodule HalC2.Service do
   end
 
   @doc """
+  Runs `fun` with this home's service stopped, when it is running, and starts it
+  again afterwards, whether `fun` returns or raises. It is only started: a unit that
+  was disabled stays disabled. A unit that runs another home is left alone.
+  `{:error, message}` without running `fun` when the service would not stop, or
+  instead of `fun`'s result when it would not start again.
+  """
+  def paused(fun) do
+    case running_here() do
+      nil ->
+        fun.()
+
+      {manager, name, path} ->
+        with :ok <- run_all(pause(manager, name)) do
+          result =
+            try do
+              fun.()
+            rescue
+              error ->
+                run_all(resume(manager, name, path))
+                reraise error, __STACKTRACE__
+            end
+
+          with :ok <- run_all(resume(manager, name, path)), do: result
+        end
+    end
+  end
+
+  # This home's unit, `{manager, name, path}`, when it is running.
+  defp running_here do
+    state = Path.expand(HalC2.Paths.state_dir())
+
+    with manager when manager != nil <- manager(),
+         {name, path} <-
+           Enum.find(installed(manager), fn {_, path} ->
+             (unit_state(manager, path) || "") |> Path.expand() == state
+           end),
+         true <- running?(manager, name) do
+      {manager, name, path}
+    else
+      _ -> nil
+    end
+  end
+
+  defp running?(:systemd, unit),
+    do: probe("systemctl", ["--user", "is-active", unit]) == {:ok, "active"}
+
+  defp running?(:launchd, label),
+    do: probe("launchctl", ["print", "gui/#{uid()}/#{label}"]) != :error
+
+  defp pause(:systemd, unit), do: [{"systemctl", ["--user", "stop", unit]}]
+  defp pause(:launchd, label), do: [{"launchctl", ["bootout", "gui/#{uid()}/#{label}"]}]
+
+  defp resume(:systemd, unit, _path), do: [{"systemctl", ["--user", "start", unit]}]
+  defp resume(:launchd, _label, path), do: [{"launchctl", ["bootstrap", "gui/#{uid()}", path]}]
+
+  @doc """
   Marks the running service as behind `version`, which was installed without
   restarting it. `status` reports `restart-pending` until the service starts again
   (`clear_restart_pending/0`), or `restart/0` or `install/0` runs.
