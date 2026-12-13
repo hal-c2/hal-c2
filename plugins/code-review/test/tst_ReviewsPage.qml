@@ -12,7 +12,8 @@ Item {
     height: 800
 
     // The plugin object the page gets, with the MC part faked: `reviews` is what the
-    // topic last said, and each call is recorded.
+    // topic last said, without findings, `details` what the `review` call answers by
+    // key, and each call is recorded.
     QtObject {
         id: plugin
 
@@ -21,6 +22,11 @@ Item {
         property var listener: null
         // What `preview` answers: the post publishing would make.
         property var preview: ({})
+        // What `review` answers, by key: the review with its findings.
+        property var details: ({})
+        // Whether `review` answers later, by `answer()`, as a slow link does.
+        property bool hold: false
+        property var held: []
 
         function watch(topic, callback, environment) {
             listener = callback;
@@ -35,7 +41,18 @@ Item {
                     method: method,
                     input: input
                 }]);
-            callback(method === "preview" ? preview : {}, null);
+            if (method === "review" && hold)
+                held = held.concat([() => callback(details[input.key] ?? {}, null)]);
+            else if (method === "review")
+                callback(details[input.key] ?? {}, null);
+            else
+                callback(method === "preview" ? preview : {}, null);
+        }
+
+        function answer() {
+            const pending = held;
+            held = [];
+            pending.forEach(each => each());
         }
 
         function openThread(id, environment) {
@@ -100,8 +117,7 @@ Item {
                         status: "waiting",
                         headSha: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                         verdict: "approve",
-                        version: version,
-                        comments: []
+                        version: version
                     }]
             });
         }
@@ -118,8 +134,7 @@ Item {
             headBranch: branch,
             baseBranch: "main",
             status: status,
-            headSha: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            comments: []
+            headSha: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         };
     }
 
@@ -143,6 +158,7 @@ Item {
         function init() {
             plugin.calls = [];
             plugin.preview = {};
+            plugin.details = {};
             loader.source = "";
             loader.setSource(Qt.resolvedUrl("../ui/ReviewsPage.qml"), {
                 plugin: plugin
@@ -374,29 +390,34 @@ Item {
         // own, go to Shell.openWebLink, which opens only web addresses.
         function test_review_text_shows_its_markup_and_opens_links_only_on_the_web() {
             Shell.reset();
+            const listed = {
+                key: "acme/api#13",
+                number: 13,
+                title: "Limits",
+                repository: "acme/api",
+                author: "stranger",
+                status: "waiting",
+                headSha: first,
+                verdict: "comment",
+                version: "v1",
+                url: "https://github.com/acme/api/pull/13"
+            };
+            plugin.details = {
+                "acme/api#13": Object.assign({}, listed, {
+                    summary: "Read [the guide](https://example.com/guide) <img src=\"https://tracker.example/s.png\">",
+                    comments: [{
+                            id: "c1",
+                            path: "src/limits.ts",
+                            line: 12,
+                            body: "See [hosts](file:///etc/hosts) <img src=\"https://tracker.example/c.png\">"
+                        }]
+                })
+            };
             plugin.listener({
                 watching: ["acme/api"],
                 unwatched: [],
                 activation: "selective",
-                reviews: [{
-                        key: "acme/api#13",
-                        number: 13,
-                        title: "Limits",
-                        repository: "acme/api",
-                        author: "stranger",
-                        status: "waiting",
-                        headSha: first,
-                        verdict: "comment",
-                        version: "v1",
-                        url: "https://github.com/acme/api/pull/13",
-                        summary: "Read [the guide](https://example.com/guide) <img src=\"https://tracker.example/s.png\">",
-                        comments: [{
-                                id: "c1",
-                                path: "src/limits.ts",
-                                line: 12,
-                                body: "See [hosts](file:///etc/hosts) <img src=\"https://tracker.example/c.png\">"
-                            }]
-                    }]
+                reviews: [listed]
             });
             const summary = find("codeReviewSummary");
             tryVerify(() => summary?.visible === true);
@@ -416,6 +437,77 @@ Item {
             clickShown("codeReviewOpenOnGitHub");
             compare(Shell.webLinks, ["https://example.com/guide", "file:///etc/hosts", "https://github.com/acme/api/pull/13"]);
             compare(Shell.openedExternally, []);
+        }
+
+        // The list leaves findings out: the review opened reads them, and reads them
+        // again when the list says they changed, while it stays open.
+        function test_opening_a_review_reads_its_findings_and_follows_them() {
+            plugin.calls = [];
+            const listed = {
+                key: "acme/api#13",
+                number: 13,
+                title: "Limits",
+                repository: "acme/api",
+                author: "octocat",
+                status: "waiting",
+                headSha: first,
+                verdict: "comment",
+                version: "v1"
+            };
+            const comment = body => ({
+                    id: body,
+                    path: "src/limits.ts",
+                    line: 12,
+                    body: body
+                });
+            plugin.details = {
+                "acme/api#13": Object.assign({}, listed, {
+                    summary: "One thing.",
+                    comments: [comment("Tax is wrong.")]
+                })
+            };
+            plugin.listener({
+                watching: ["acme/api"],
+                unwatched: [],
+                activation: "selective",
+                reviews: [listed]
+            });
+            tryVerify(() => asked("review").length === 1);
+            compare(asked("review")[0].input.key, "acme/api#13");
+            tryVerify(() => find("codeReviewSummary")?.visible === true);
+            tryVerify(() => findChild(find("codeReviewCommentBody"), "markdownProse")?.getText(0, 100).includes("Tax is wrong."));
+
+            const changed = Object.assign({}, listed, { version: "v2" });
+            // The re-read is held back, as on a slow link: the old findings stay shown.
+            plugin.hold = true;
+            plugin.details = {
+                "acme/api#13": Object.assign({}, changed, {
+                    summary: "Two things.",
+                    comments: [comment("Rounding is off.")]
+                })
+            };
+            plugin.listener({
+                watching: ["acme/api"],
+                unwatched: [],
+                activation: "selective",
+                reviews: [changed]
+            });
+            tryVerify(() => asked("review").length === 2);
+            verify(find("codeReviewSummary").visible, "the pane does not blank while the re-read is out");
+            verify(findChild(find("codeReviewCommentBody"), "markdownProse")?.getText(0, 100).includes("Tax is wrong."), "the old findings stay shown");
+            plugin.hold = false;
+            plugin.answer();
+            tryVerify(() => findChild(find("codeReviewCommentBody"), "markdownProse")?.getText(0, 100).includes("Rounding is off."));
+
+            // A change that leaves the findings as they were reads nothing.
+            plugin.listener({
+                watching: ["acme/api"],
+                unwatched: [],
+                activation: "selective",
+                reviews: [Object.assign({}, changed, { publishError: "Not now." })]
+            });
+            compare(asked("review").length, 2);
+            verify(find("codeReviewSummary").visible, "the findings stay shown");
         }
 
         // An approval kept of another commit than the head can still be taken back.

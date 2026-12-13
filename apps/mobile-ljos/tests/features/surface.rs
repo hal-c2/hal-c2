@@ -157,6 +157,25 @@ pub fn space_page(world: &mut World) -> crate::harness::Outcome<Option<crate::br
     Ok(PhoneWorld::find(world, "spacePageView").map(crate::brick::Brick::over))
 }
 
+/// The Scheduled Tasks page, as the phone shows it: the settings route the
+/// scenario opened, in the phone's Settings screen at its size.
+pub fn scheduled_tasks_page(world: &mut World) -> crate::harness::Outcome {
+    use crate::phone::PhoneWorld;
+    world.open()?;
+    world.wait_until(
+        |w| PhoneWorld::find(w, "scheduledTasksSettings").is_some(),
+        |w| {
+            format!(
+                "the phone's Scheduled Tasks; the screen says: {}",
+                w.texts().join(" | ")
+            )
+        },
+    )?;
+    let page = PhoneWorld::item(world, "scheduledTasksSettings")?;
+    world.part::<crate::brick::Shown>().0 = Some(crate::brick::Brick::over(page));
+    Ok(())
+}
+
 /// The phone's own composer, when its thread screen is already open.
 pub fn composer_now(world: &World) -> Option<crate::brick::Brick> {
     use crate::phone::PhoneWorld;

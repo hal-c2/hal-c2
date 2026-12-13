@@ -247,7 +247,7 @@ Feature: Worktrees and setup scripts
 
   # Upstream #28373: a worktree that git could not add, as when its folder already existed, left
   # its new branch behind, so a retry with the same name failed on the branch.
-  @backlog @mc
+  @mc
   Scenario: A worktree git cannot add leaves no new branch behind
     Given the folder for the new worktree of "shop" already exists
     When the user sends the first message of a thread in a new worktree
@@ -280,7 +280,7 @@ Feature: Worktrees and setup scripts
 
   # Upstream #14917: Git for Windows refuses paths over 260 characters unless core.longpaths is
   # set, and a removal that fails partway strands the folder where nothing cleans it up.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A worktree with long paths works on Windows whatever Git's long-path setting
     Given the MC runs on Windows and Git's long-path setting is <setting>
     And "shop" tracks a file whose path in the worktree is longer than 260 characters
