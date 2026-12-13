@@ -30,11 +30,13 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   @run_shown ~w(/run/media /run/mnt /run/systemd/resolve /run/current-system)
   @proxy_port 39_281
 
+  # Every contained launch checks; a kept refusal is probed again, so a machine the user
+  # fixes sandboxes the next turn.
   @impl true
   def check do
     with {:ok, bwrap} <- HalC2.Bwrap.executable(@purpose),
          {:ok, _socat} <- socat() do
-      HalC2.Bwrap.namespaces(bwrap, @namespaces, @purpose)
+      HalC2.Bwrap.namespaces(bwrap, @namespaces, @purpose, retry: true)
     end
   end
 

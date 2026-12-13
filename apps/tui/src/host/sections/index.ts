@@ -9,6 +9,7 @@ import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection } from "./projectSearch.ts";
 import { pluginsSection, type PluginsPageHost } from "./plugins.ts";
 import { projectsSection } from "./projects.ts";
+import { providersSection } from "./providers.ts";
 import { resourceMonitorSection } from "./resourceMonitor.ts";
 import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
@@ -64,6 +65,7 @@ export function registerSettingsSections(
   sections.register("diagnostics", diagnosticsSection);
   sections.register("resourceMonitor", resourceMonitorSection);
   sections.register("plugins", (host) => pluginsSection(host, options.plugins));
+  sections.register("providers", providersSection);
   sections.register("usage", usageSection);
   sections.register("usageLimits", usageLimitsSection);
   sections.register("updates", (host) =>

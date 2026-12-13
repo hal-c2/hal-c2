@@ -45,7 +45,7 @@ export function parseHalC2ProjectFile(contents: string): HalC2ProjectFile | null
 /**
  * Build the publishable JSON Schema document for `hal-c2.json` (draft 2020-12).
  *
- * Served from the marketing site at {@link HAL_C2_PROJECT_FILE_SCHEMA_URL} so
+ * Served from the site (`hal-c2/hal-c2-site`) at {@link HAL_C2_PROJECT_FILE_SCHEMA_URL} so
  * editors get LSP support via a `$schema` reference.
  */
 export function buildHalC2ProjectFileJsonSchema(): Record<string, unknown> {

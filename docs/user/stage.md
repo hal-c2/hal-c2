@@ -12,8 +12,8 @@ watch a device.
   over with the timeline put away.
 - Drag a tab from the right panel onto the conversation or the centre's panes,
   and back again by its pane header.
-- Press `mod+alt+s` to move the panel's tab to the centre, or the centre's tab
-  back to the panel.
+- Press `Ctrl+Alt+S` (`Control+Cmd+M` on macOS) to move the panel's tab to the
+  centre, or the centre's tab back to the panel.
 
 A tab keeps what it was showing when it moves: an open file, its scroll
 position, a running terminal.

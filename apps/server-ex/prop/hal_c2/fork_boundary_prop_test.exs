@@ -4,7 +4,10 @@ defmodule HalC2.ForkBoundaryPropTest do
   recorded source turns: a fork point with a native reference cuts there, one
   without is trimmed by the finished turns after it on Codex and refused on
   Claude once later turns exist, and a fork point with no recorded turn is
-  refused. A plain `forall`: the boundary is pure over the source's state.
+  refused. Pi and OpenCode (`next_turn/2`) cut before the first turn after the
+  fork point still in the conversation. Any of the later turns may belong to a
+  run the user undid before forking, which is in no conversation. A plain
+  `forall`: the cut is pure over the source's state.
   """
 
   use ExUnit.Case, async: true
@@ -19,45 +22,63 @@ defmodule HalC2.ForkBoundaryPropTest do
   }
 
   property "the boundary follows the recorded turns", numtests: HalC2.Prop.numtests(100) do
-    forall {driver, first, after_count, rolled} <-
-             {oneof(["codex", "claudeAgent"]), oneof([:recorded, :missing, :gone]), integer(0, 4),
-              integer(0, 4)} do
-      # Of the turns after the boundary, the newest `rolled` are runs the
-      # source has since rolled back: they are no longer in its conversation.
-      rolled = min(rolled, after_count)
+    forall {driver, first, undone} <-
+             {oneof(["codex", "claudeAgent"]), oneof([:recorded, :missing, :gone]),
+              resize(4, list(boolean()))} do
+      kept = Enum.count(undone, &(not &1))
 
-      Handoff.fork_boundary(source(first, after_count, rolled), @point, driver) ==
-        expected(driver, first, after_count - rolled, after_count)
+      Handoff.fork_boundary(source(first, undone), @point, driver) ==
+        expected(driver, first, kept, length(undone), first_kept(undone))
     end
   end
 
-  defp expected(_driver, :recorded, _after, _total_after), do: {:native, "native-1"}
+  property "Pi and OpenCode cut before the first later turn still in the conversation",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {first, undone} <- {oneof([:recorded, :missing, :gone]), resize(4, list(boolean()))} do
+      cut = Handoff.next_turn(source(first, undone), %{"nativeId" => "native-1"})
 
-  # The cut is before the first turn still in the conversation (run 2's,
-  # the rolled-back ones being the newest).
-  defp expected("codex", :missing, after_count, _total_after),
-    do: {:trim, after_count, if(after_count > 0, do: "native-2")}
+      case first do
+        :recorded -> cut == %{before: first_kept(undone), head: nil}
+        # The fork point is not among the recorded turns: the runtime finds the cut.
+        _ -> cut == %{before: nil}
+      end
+    end
+  end
 
-  defp expected("claudeAgent", :missing, 0, _total_after), do: {:trim, 0, nil}
+  # The native id of the first later turn not undone: run 2's is "native-2".
+  defp first_kept(undone) do
+    case Enum.find_index(undone, &(not &1)) do
+      nil -> nil
+      index -> "native-#{index + 2}"
+    end
+  end
 
-  defp expected("claudeAgent", :missing, _after, _total_after) do
+  defp expected(_driver, :recorded, _kept, _total_after, _cut), do: {:native, "native-1"}
+
+  # The cut is before the first turn still in the conversation.
+  defp expected("codex", :missing, kept, _total_after, cut), do: {:trim, kept, cut}
+
+  defp expected("claudeAgent", :missing, 0, _total_after, _cut), do: {:trim, 0, nil}
+
+  defp expected("claudeAgent", :missing, _kept, _total_after, _cut) do
     {:error,
      "Cannot fork Claude thread from that turn: no message position was recorded for that turn."}
   end
 
   # No recorded turns at all: the boundary is unknown, not an error.
-  defp expected(_driver, :gone, _after, 0), do: :unknown
+  defp expected(_driver, :gone, _kept, 0, _cut), do: :unknown
 
-  defp expected(driver, :gone, _after, _total_after) do
+  defp expected(driver, :gone, _kept, _total_after, _cut) do
     label = if driver == "codex", do: "Codex", else: "Claude"
 
     {:error,
      "Cannot fork #{label} thread from that turn: the source turn was not found in the provider's conversation."}
   end
 
-  # Run 1's provider turn (absent for :gone, referenceless for :missing) and
-  # `after_count` finished turns after it, all on one provider thread.
-  defp source(first, after_count, rolled) do
+  # Run 1's provider turn (absent for :gone, referenceless for :missing) and a
+  # finished turn after it for each of `undone`, all on one provider thread: one
+  # marked true belongs to a run since rolled back.
+  defp source(first, undone) do
     turn = fn ordinal, native ->
       {"provider-turn",
        %{
@@ -78,8 +99,10 @@ defmodule HalC2.ForkBoundaryPropTest do
       end
 
     later =
-      Enum.flat_map(Enum.to_list(2..(after_count + 1)//1), fn ordinal ->
-        status = if ordinal > after_count + 1 - rolled, do: "rolled_back", else: "completed"
+      undone
+      |> Enum.with_index(2)
+      |> Enum.flat_map(fn {undone?, ordinal} ->
+        status = if undone?, do: "rolled_back", else: "completed"
 
         [
           {"run-attempt", %{"id" => "attempt-#{ordinal}", "runId" => "run-#{ordinal}"}},

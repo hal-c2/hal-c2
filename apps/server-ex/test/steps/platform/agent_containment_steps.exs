@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Platform.AgentContainment do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for agent scope containment scenarios in
   `features/mc/platform/agent-containment.feature` and
@@ -11,7 +13,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
   alias HalC2.Orchestration.{IdleSessions, Recovery}
   alias HalC2.StreamState
   alias HalC2.Subprocess
-  alias HalC2.Subprocess.{Durable, Orphans, Scopes}
+  alias HalC2.Subprocess.{Durable, Orphans, Priority, Scopes}
   alias HalC2.Test.{FakeAcp, FakeSystemd, Mc}
   alias HalC2.Test.Mc.World
 
@@ -34,6 +36,44 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     install_fake_systemd(context,
       probe: {:error, "Failed to connect to bus: No such file or directory"}
     )
+  end
+
+  # --- agents' priority ----------------------------------------------------------------
+
+  # The MC cannot raise its own priority in a test, so its agents are told they inherited
+  # nice −4 (`HalC2.Subprocess.Priority`'s probe) while really inheriting the test
+  # runner's. The agent's nice must then come out 14 above what it really inherited.
+  step "the MC runs on Linux under a systemd user manager at a raised priority", context do
+    context |> install_fake_systemd(probe: :ok) |> raised_priority()
+  end
+
+  step "the MC runs on Linux without a systemd user manager at a raised priority", context do
+    context
+    |> install_fake_systemd(
+      probe: {:error, "Failed to connect to bus: No such file or directory"}
+    )
+    |> raised_priority()
+  end
+
+  step "the agent and everything it starts run at a lower priority than the user's applications",
+       context do
+    {:ok, agent} = Exile.Process.os_pid(context.started_agent.proc)
+    child = context.started_agent_child
+    # What a program the MC starts inherits, with nothing in front of it.
+    {inherited, 0} = System.cmd("sh", ["-c", "ps -o nice= -p $$"])
+    inherited = inherited |> String.trim() |> String.to_integer()
+    expected = min(inherited + Priority.agent_nice() - context.mc_nice, 19)
+
+    # The user's applications run at nice 0.
+    assert expected > 0
+
+    for pid <- [agent, child] do
+      assert nice_of(pid) == expected,
+             "pid #{pid} runs at nice #{nice_of(pid)}, not #{expected} " <>
+               "(it inherited #{inherited} from an MC at #{context.mc_nice})"
+    end
+
+    context
   end
 
   # --- boot reap + durable survivors ---------------------------------------------------
@@ -382,14 +422,22 @@ defmodule HalC2.Steps.Platform.AgentContainment do
   # --- fallback when no user manager ---------------------------------------------------
 
   step "a thread starts an agent", context do
-    {:ok, sub} = Subprocess.start(["sh", "-c", "echo ready; sleep 60"])
-    assert_receive {:subprocess_lines, _, ["ready"]}, 5_000
+    # The agent starts one child of its own and says its pid, then waits on stdin.
+    {:ok, sub} =
+      Subprocess.start(["sh", "-c", ~S(sleep 60 & echo "ready $!"; read -r _; kill $!)])
+
+    reader = sub.reader
+    assert_receive {:subprocess_lines, ^reader, ["ready " <> child]}, 5_000
+    child = String.to_integer(child)
 
     ExUnit.Callbacks.on_exit(fn ->
+      System.cmd("kill", ["-KILL", "#{child}"], stderr_to_stdout: true)
       cleanup_subprocess(sub, Subprocess.scope(sub))
     end)
 
-    Map.put(context, :started_agent, sub)
+    context
+    |> Map.put(:started_agent, sub)
+    |> Map.put(:started_agent_child, child)
   end
 
   step "the agent starts directly, with no scope around it", context do
@@ -541,6 +589,18 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     context
   end
 
+  defp raised_priority(context) do
+    World.put_app_env(:agent_nice_probe, "echo -4")
+    Map.put(context, :mc_nice, -4)
+  end
+
+  # Field 19 of `/proc/<pid>/stat`, counted after the parenthesised command name.
+  defp nice_of(pid) do
+    stat = File.read!("/proc/#{pid}/stat")
+    [_, after_comm] = String.split(stat, ") ", parts: 2)
+    after_comm |> String.split(" ") |> Enum.at(16) |> String.to_integer()
+  end
+
   defp detached_agent_program do
     [
       "sh",
@@ -616,7 +676,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     write_detached_helper_wrapper!(
       wrapper,
       pid_file,
-      "exec python3 -u '#{@fake_claude}' \"$@\""
+      "exec python3 -u #{sh(@fake_claude)} \"$@\""
     )
 
     context =
@@ -664,8 +724,8 @@ defmodule HalC2.Steps.Platform.AgentContainment do
       fake.bin,
       pid_file,
       """
-      export FAKE_DIR='#{fake.dir}' FAKE_BIN="$0"
-      exec python3 -u '#{fake.script}' "$@"
+      export FAKE_DIR=#{sh(fake.dir)} FAKE_BIN="$0"
+      exec python3 -u #{sh(fake.script)} "$@"
       """
     )
 
@@ -718,9 +778,9 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     case " $* " in
       *" --version "*) ;;
       *)
-        if [ ! -f '#{pid_file}' ]; then
-          setsid sh -c 'echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60' _ '#{pid_file}' </dev/null >/dev/null 2>&1 &
-          while [ ! -s '#{pid_file}' ]; do sleep 0.05; done
+        if [ ! -f #{sh(pid_file)} ]; then
+          setsid sh -c 'echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60' _ #{sh(pid_file)} </dev/null >/dev/null 2>&1 &
+          while [ ! -s #{sh(pid_file)} ]; do sleep 0.05; done
         fi
         ;;
     esac

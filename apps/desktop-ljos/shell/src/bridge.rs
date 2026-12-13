@@ -996,11 +996,14 @@ impl Bridge {
     /// (`web_link`), never one of the app's own, a file or another app's.
     /// False when it is anything else, or nothing opened it.
     pub fn open_web_link(self, engine: &Engine, url: &str) -> bool {
-        if !web_link(url) {
+        let Some(link) = web_link(url) else {
             eprintln!("hal-c2: not opening a link from untrusted text that is not a web address");
             return false;
-        }
-        let opened = Platform::of(engine).open_url().open(url);
+        };
+        // As the url crate wrote it back: an opener that reads addresses its
+        // own way (Android's `Uri` takes `\` as part of the host) gets the one
+        // the phone's confirmation named.
+        let opened = Platform::of(engine).open_url().open(link.as_str());
         if !opened {
             eprintln!("hal-c2: cannot open {url}");
         }
@@ -1142,19 +1145,25 @@ impl Drop for Reset<'_> {
     }
 }
 
-/// Whether `open_web_link` hands `url` to the browser: an http or https
-/// address with a host, as desktop-qt's `ShellBridge::webLink`.
-fn web_link(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once(':') else {
-        return false;
-    };
+/// The address `open_web_link` hands the browser, if `url` is one: an http
+/// or https address with a host, as desktop-qt's `ShellBridge::webLink`.
+/// Read as a browser reads it (WHATWG), as Markdown.qml's confirmation does:
+/// a tab or newline anywhere is dropped, and `\` is `/`.
+fn web_link(url: &str) -> Option<url::Url> {
+    let url: String = url
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let (scheme, rest) = url.split_once(':')?;
     // `https:path` and `https:///path` have no host, though the url crate
     // would read one into them.
     let authority = rest.strip_prefix("//").unwrap_or("");
-    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+    let web = matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
         && !authority.is_empty()
-        && !authority.starts_with(['/', '\\', '?', '#'])
-        && url::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
+        && !authority.starts_with(['/', '\\', '?', '#']);
+    web.then(|| url::Url::parse(&url).ok())
+        .flatten()
+        .filter(|u| u.host_str().is_some_and(|h| !h.is_empty()))
 }
 
 #[cfg(test)]
@@ -1281,7 +1290,7 @@ mod tests {
             "http://example.com/a?b=c#d",
             "HTTPS://example.com",
         ] {
-            assert!(web_link(url), "{url} opens");
+            assert!(web_link(url).is_some(), "{url} opens");
         }
         for url in [
             "hal-c2://new?prompt=hello",
@@ -1295,7 +1304,45 @@ mod tests {
             "src/cart.ts#L12",
             "",
         ] {
-            assert!(!web_link(url), "{url} is refused");
+            assert!(web_link(url).is_none(), "{url} is refused");
         }
+    }
+
+    // The host opened is the one Markdown.qml's confirmation names, however
+    // the address is spelt (#1815).
+    #[test]
+    fn a_web_link_opens_the_host_a_browser_reads() {
+        for (url, host, opened) in [
+            (
+                "https://example.com@evil.test/",
+                "evil.test",
+                "https://example.com@evil.test/",
+            ),
+            (
+                "https://evil.test\\@example.com/",
+                "evil.test",
+                "https://evil.test/@example.com/",
+            ),
+            (
+                "https://example.com\t@evil.test/",
+                "evil.test",
+                "https://example.com@evil.test/",
+            ),
+            (
+                "https://example.com @evil.test/",
+                "evil.test",
+                "https://example.com%20@evil.test/",
+            ),
+            (
+                "HTTPS://Example.COM/docs",
+                "example.com",
+                "https://example.com/docs",
+            ),
+        ] {
+            let link = web_link(url).unwrap_or_else(|| panic!("{url} opens"));
+            assert_eq!(link.host_str(), Some(host), "{url}");
+            assert_eq!(link.as_str(), opened, "{url}");
+        }
+        assert!(web_link("https://example.com%40evil.test/").is_none());
     }
 }
