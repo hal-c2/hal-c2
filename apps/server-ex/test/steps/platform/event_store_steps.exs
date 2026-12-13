@@ -1470,6 +1470,19 @@ defmodule HalC2.Steps.Platform.EventStore do
     end
 
     assert Storage.service_calls(context.service_tools) == paused ++ paused
+
+    # A restart that fails after a failed repair is logged, under the repair's raise.
+    Storage.service_state(context.service_tools, "start-fails", true)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert_raise RuntimeError, ~r/not a database/, fn ->
+          Doctor.command(["--fix"], path: broken)
+        end
+      end)
+
+    assert log =~ "The service did not start again"
+    Storage.service_state(context.service_tools, "start-fails", false)
     context
   end
 

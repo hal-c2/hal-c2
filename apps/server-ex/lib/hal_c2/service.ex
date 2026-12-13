@@ -29,6 +29,8 @@ defmodule HalC2.Service do
   (`main/1`), a checkout as `mix hal_c2.service`.
   """
 
+  require Logger
+
   @unit "hal-c2.service"
   @label "io.github.halc2.service"
   # Units written before the rename (T3 Code's, and HAL-C2's first launchd label).
@@ -230,7 +232,11 @@ defmodule HalC2.Service do
               fun.()
             rescue
               error ->
-                run_all(resume(manager, name, path))
+                # The raise is what the caller sees, so a failed restart is only logged.
+                with {:error, message} <- run_all(resume(manager, name, path)) do
+                  Logger.warning("The service did not start again: #{message}")
+                end
+
                 reraise error, __STACKTRACE__
             end
 
