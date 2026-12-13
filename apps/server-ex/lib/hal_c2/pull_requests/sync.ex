@@ -6,9 +6,9 @@ defmodule HalC2.PullRequests.Sync do
   added again.
 
   A sweep a minute asks the host once per pull request however many threads link it,
-  in one batch per host (`HalC2.PullRequests.summaries/1`), and only for links that are
-  due: unsynced, open on an unsettled thread, or closed less than a day ago and last
-  read 15 minutes ago. Merged ones, a settled thread's and long-closed ones are left
+  in one batch per host (`HalC2.PullRequests.summaries/1`), every host at once, and
+  only for links that are due: unsynced, open on an unsettled thread, or closed less
+  than a day ago and last read 15 minutes ago. Merged ones, a settled thread's and long-closed ones are left
   alone. The stack is read only when the snapshot changed. A newly linked pull request
   and `request/1` (after an action or a refresh) sync at once. `sweep/0` runs a sweep
   now and returns when it is done. An MC without automatic actions
@@ -26,7 +26,7 @@ defmodule HalC2.PullRequests.Sync do
   @interval 60_000
   @slow_interval 15 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -168,14 +168,23 @@ defmodule HalC2.PullRequests.Sync do
          |> Map.put("projectId", row["projectId"])}
       end)
 
-    summaries = if refs == %{}, do: %{}, else: HalC2.PullRequests.summaries(Map.values(refs))
-
+    # Each host is read on its own and synced as soon as it answers, so a slow host
+    # does not hold back the wakes of every other one (upstream #30291).
     {state, _linked} =
-      Enum.reduce(due, {state, MapSet.new()}, fn {key, entries}, acc ->
-        case summaries[refs[key]] do
-          nil -> acc
-          summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
-        end
+      due
+      |> Enum.group_by(fn {key, _entries} -> refs[key]["host"] end)
+      |> Task.async_stream(
+        fn {host, due} -> {due, summaries(host, Enum.map(due, fn {key, _} -> refs[key] end))} end,
+        ordered: false,
+        timeout: :infinity
+      )
+      |> Enum.reduce({state, MapSet.new()}, fn {:ok, {due, summaries}}, acc ->
+        Enum.reduce(due, acc, fn {key, entries}, acc ->
+          case summaries[refs[key]] do
+            nil -> acc
+            summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
+          end
+        end)
       end)
 
     state
@@ -183,6 +192,15 @@ defmodule HalC2.PullRequests.Sync do
     error ->
       Logger.warning("pull request sync sweep failed: #{Exception.message(error)}")
       state
+  end
+
+  # A host whose read fails leaves its links for the next sweep; the others go on.
+  defp summaries(host, refs) do
+    HalC2.PullRequests.summaries(refs)
+  rescue
+    error ->
+      Logger.warning("pull request sync of #{host} failed: #{Exception.message(error)}")
+      %{}
   end
 
   @closed_horizon 24 * 60 * 60_000

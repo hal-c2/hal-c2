@@ -189,6 +189,210 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     })
   end
 
+  step "the agent of {string} was woken because {string} conflicts with its base branch",
+       %{args: [thread, pr]} = context do
+    context
+    |> change(pr, "it comes to conflict with its base branch")
+    |> read()
+    |> woken_once(thread, pr)
+  end
+
+  step "the agent of {string} was woken because the checks of {string} passed",
+       %{args: [thread, pr]} = context do
+    context
+    |> change(pr, "its checks start failing")
+    |> read()
+    |> woken_once(thread, pr)
+    |> change(pr, "its checks pass")
+    |> read()
+    |> woken_once(thread, pr)
+  end
+
+  # A thread watches a pull request's checks once it heard they failed: what it waits
+  # for is their passing again.
+  step "{string} watches {string}", %{args: [thread, pr]} = context do
+    context
+    |> change(pr, "its checks start failing")
+    |> read()
+    |> woken_once(thread, pr)
+  end
+
+  # A read a minute, as the sync sweeps, each refused for want of a connection;
+  # upstream's watch gave up after eight (#29450).
+  step "the host cannot be reached for {int} minutes", %{args: [minutes]} = context do
+    context =
+      World.cli_rules(context, %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "stderr" => "error connecting to api.github.com\n",
+        "exit" => 1,
+        "outage" => true
+      })
+
+    Enum.reduce(1..minutes, context, fn _, context ->
+      context |> read() |> tap(&assert(wakes(&1, "t1") == []))
+    end)
+  end
+
+  step "the host answers again and the checks of {string} have passed",
+       %{args: [pr]} = context do
+    rules = context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["outage"])
+    File.write!(context.cli.rules, JSON.encode!(rules))
+    context |> change(pr, "its checks pass") |> read()
+  end
+
+  # A second project, "enterprise", on a GitHub Enterprise host gh is signed in to,
+  # whose pull request thread "t2" links; the fake answers both hosts from `serve/1`.
+  step ~r/^"(?<t1>[^"]+)" watches "(?<pr1>[^"]+)" on github.com and "(?<t2>[^"]+)" watches "(?<pr2>[^"]+)" on a GitHub Enterprise host$/,
+       %{args: [_t1, _pr1, t2, pr2]} = context do
+    {repository, number} = parse(pr2)
+    context = World.create_project(context, "enterprise")
+    root = World.project(context, "enterprise").root
+    World.git!(root, ["remote", "add", "origin", "git@github.example.com:#{repository}.git"])
+    context = World.gh_sign_in_enterprise(context, "github.example.com")
+    context = context |> World.named_thread(t2, "enterprise") |> open(pr2)
+
+    context =
+      World.command(context, %{
+        "type" => "thread.pull-request.link",
+        "threadId" => World.thread_id(context, t2),
+        "host" => "github.example.com",
+        "repository" => repository,
+        "number" => number,
+        "url" => "https://github.example.com/#{repository}/pull/#{number}",
+        "source" => "manual"
+      })
+
+    assert {:ok, _} = context.reply
+    context |> read() |> tap(&assert(wakes(&1, t2) == []))
+  end
+
+  # Its reads wait on a fifo the scenario opens once it has seen what it waits for.
+  step "the GitHub Enterprise host is taking many seconds to answer", context do
+    fifo = Path.join(Mc.tmp_dir(context.mc, "slow-host"), "answer")
+    {_, 0} = System.cmd("mkfifo", [fifo])
+
+    context
+    |> World.cli_rules(%{
+      "args" => ["api graphql", "github.example.com"],
+      "stdin" => ["PullRequestSummaries"],
+      "run" => "cat '#{fifo}' > /dev/null",
+      "slow" => true
+    })
+    |> Map.put(:slow_host, fifo)
+  end
+
+  # github.com's read is synced while the Enterprise host's still waits; the host
+  # answers once the thread on github.com has been woken.
+  step ~r/^the checks of "(?<pr>[^"]+)" start failing and the MC reads both again$/,
+       %{args: [pr]} = context do
+    context = change(context, pr, "its checks start failing")
+    flush(context)
+
+    for {pr, _} <- context.prs, {repository, number} = parse(pr) do
+      HalC2.PullRequests.Sync.request(%{"repository" => repository, "number" => number})
+    end
+
+    reading = Task.async(fn -> HalC2.PullRequests.Sync.sweep() end)
+    {repository, number} = parse(pr)
+
+    # "t1" links the github.com pull request (the background's).
+    World.await_thread(context, "t1", fn state ->
+      thread = StreamState.get(state, "thread")[World.thread_id(context, "t1")]
+
+      Enum.any?(
+        HalC2.Projection.PullRequests.of(thread),
+        &(&1["repository"] == repository and &1["number"] == number and
+            get_in(&1, ["snapshot", "checksState"]) == "failing")
+      )
+    end)
+
+    context = check(context)
+    woken = wakes(context, "t1")
+    File.write!(context.slow_host, "")
+    :ok = Task.await(reading, :infinity)
+    Map.put(context, :woken_meanwhile, woken)
+  end
+
+  step "the agent of {string} is woken without waiting for the GitHub Enterprise host",
+       %{args: [_thread]} = context do
+    assert [wake] = context.woken_meanwhile
+    assert wake["text"] =~ "Checks are failing."
+    context
+  end
+
+  # A turn the fake Codex keeps running while the checks fail; the wake waits for it.
+  step "a wake about {string} is queued for {string} while it works on Codex",
+       %{args: [pr, thread]} = context do
+    context =
+      context
+      |> World.providers()
+      |> World.patch_thread(thread, %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "providerInstanceId" => "codex"
+      })
+      |> World.running_turn(thread)
+
+    context =
+      context |> Map.put(:working, context.running) |> change(pr, "its checks start failing")
+
+    context = read(context)
+    assert wakes(context, thread) == []
+    context
+  end
+
+  # The thread's agent switches it to Claude, with options of its own, and then the
+  # Codex turn ends.
+  step "Claude takes over {string} before the wake is delivered", %{args: [thread]} = context do
+    selection = %{
+      "instanceId" => "claudeAgent",
+      "model" => "claude-haiku",
+      "options" => [%{"id" => "effort", "value" => "high"}]
+    }
+
+    context =
+      World.command(context, %{
+        "type" => "provider.switch",
+        "threadId" => World.thread_id(context, thread),
+        "modelSelection" => selection
+      })
+
+    assert {:ok, _} = context.reply, "provider.switch failed: #{inspect(context.reply)}"
+    {_pid, state} = World.codex_runtime(context, thread)
+
+    World.codex_notify(context, thread, "turn/completed", %{
+      "turn" => %{"id" => state.turn.native_turn_id, "status" => "completed"}
+    })
+
+    World.await_thread(
+      context,
+      thread,
+      &(&1.entities["run"][context.running]["status"] == "completed")
+    )
+
+    context
+    |> Map.delete(:working)
+    |> Map.put(:selection, selection)
+    |> check()
+  end
+
+  step "the wake runs on Claude with the thread's current model and options", context do
+    [pr | _] = Map.keys(context.prs)
+    context = woken_once(context, "t1", pr)
+    run = World.state(context, "t1").entities["run"][context.wake["runId"]]
+    assert run["providerInstanceId"] == "claudeAgent"
+    assert run["modelSelection"] == context.selection
+    context
+  end
+
+  step "{string} stays on Claude", %{args: [thread]} = context do
+    assert %{"providerInstanceId" => "claudeAgent", "modelSelection" => selection} =
+             World.thread(context, thread)
+
+    assert selection == context.selection
+    context
+  end
+
   # --- acting -----------------------------------------------------------------------
 
   step ~r/^(?<change>.+) and the MC reads "(?<pr>[^"]+)" again$/,
@@ -197,6 +401,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   end
 
   step "the MC reads {string} again", context do
+    read(context)
+  end
+
+  step "the MC reads {string} again with nothing changed", context do
     read(context)
   end
 
@@ -260,6 +468,44 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  step ~r/^the message to the agent of "(?<thread>[^"]+)" says "(?<pr>[^"]+)" stays linked and watched$/,
+       %{args: [thread, pr]} = context do
+    context = woken_once(context, thread, pr)
+    assert context.wake["text"] =~ "#{pr} stays linked and watched"
+    context
+  end
+
+  step "it tells the agent not to link, watch or list it again", context do
+    assert context.wake["text"] =~ "do not link, watch or list it again"
+    context
+  end
+
+  step "the agent of {string} is woken again about the conflict", %{args: [thread]} = context do
+    [pr | _] = Map.keys(context.prs)
+    context = woken_once(context, thread, pr)
+    assert context.wake["text"] =~ "It conflicts with its base branch."
+    context
+  end
+
+  step "the agent of {string} is not woken until the host says it conflicts",
+       %{args: [thread]} = context do
+    assert wakes(context, thread) == []
+    [pr | _] = Map.keys(context.prs)
+
+    context
+    |> change(pr, "the host says the new head conflicts")
+    |> read()
+    |> woken_once(thread, pr)
+  end
+
+  step "the agent of {string} is woken once to say the checks passed",
+       %{args: [thread]} = context do
+    [pr | _] = Map.keys(context.prs)
+    context = woken_once(context, thread, pr)
+    assert context.wake["text"] =~ "Checks pass again."
+    context
+  end
+
   step "the message does not say {string}", %{args: [text]} = context do
     refute context.wake["text"] =~ text, "the message was:\n#{context.wake["text"]}"
     context
@@ -303,6 +549,127 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # --- a Forgejo pull request ---------------------------------------------------------
+
+  # A second project, "forge" on codeberg.org, whose pull request "acme/forge#7"
+  # thread "fj" links (a thread and a project must not share a sidebar row id); the
+  # fake server (`Shared.forgejo_api/3`) answers from `context.forge`'s Agent, the
+  # base branch's protection requiring `required` (none when nil).
+  step ~r/^a thread watches the checks of a Forgejo pull request(?: whose branch requires "(?<pattern>[^"]+)")?$/,
+       %{args: args} = context do
+    required = List.first(args)
+    context = World.create_project(context, "forge")
+    root = World.project(context, "forge").root
+
+    {_, 0} =
+      System.cmd("git", ["remote", "add", "origin", "https://codeberg.org/acme/forge.git"],
+        cd: root
+      )
+
+    pr =
+      ExUnit.Callbacks.start_supervised!(
+        {Agent, fn -> %{statuses: [], required: required} end},
+        id: :forgejo_watch
+      )
+
+    context =
+      context
+      |> Map.put(:forge, pr)
+      |> HalC2.Steps.SourceControl.Shared.forgejo_api(forgejo_routes(pr), "codeberg.org")
+      |> World.named_thread("fj", "forge")
+
+    context =
+      World.command(context, %{
+        "type" => "thread.pull-request.link",
+        "threadId" => World.thread_id(context, "fj"),
+        "host" => "codeberg.org",
+        "repository" => "acme/forge",
+        "number" => 7,
+        "url" => "https://codeberg.org/acme/forge/pulls/7",
+        "source" => "agent"
+      })
+
+    assert {:ok, _} = context.reply
+    context |> read() |> tap(&assert(wakes(&1, "fj") == []))
+  end
+
+  # Every context is the same 200 characters, which the pattern's stars must try to
+  # place in every way a backtracking match would; a client asks the MC something
+  # while the read runs.
+  step "the MC compares it with check names 200 characters long", context do
+    name = String.duplicate("a", 200)
+
+    Agent.update(context.forge, fn pr ->
+      %{pr | statuses: for(i <- 1..5, do: %{"context" => name, "status" => "success", "id" => i})}
+    end)
+
+    flush(context)
+    HalC2.PullRequests.Sync.request(%{"repository" => "acme/forge", "number" => 7})
+    reading = Task.async(fn -> HalC2.PullRequests.Sync.sweep() end)
+    {reply, context} = World.call(context, "server.getSettings")
+    :ok = Task.await(reading, :infinity)
+    Map.put(context, :answered_meanwhile, reply)
+  end
+
+  step "the comparison finishes at once", context do
+    :ok = HalC2.PullRequests.Sync.sweep()
+    flush(context)
+    link = Enum.find(links(context, "fj"), &(name(&1) == "acme/forge#7"))
+    # No context matches the pattern, so the required check has not reported.
+    assert link["snapshot"]["checksState"] == "pending"
+    context
+  end
+
+  step "other clients of the MC are answered meanwhile", context do
+    assert {:ok, %{}} = context.answered_meanwhile
+    context
+  end
+
+  defp forgejo_routes(pr) do
+    base = "/api/v1/repos/acme/forge"
+
+    %{
+      "/api/v1/user" => {200, %{"login" => "octocat"}},
+      "#{base}/collaborators" => {200, [%{"login" => "maint"}]},
+      "#{base}/pulls/7" =>
+        {200,
+         %{
+           "number" => 7,
+           "title" => "Forge it",
+           "html_url" => "https://codeberg.org/acme/forge/pulls/7",
+           "state" => "open",
+           "merged" => false,
+           "mergeable" => true,
+           "head" => %{"ref" => "forge-it", "sha" => "f00d"},
+           "base" => %{"ref" => "main", "repo" => %{"owner" => %{"login" => "acme"}}},
+           "updated_at" => "2030-01-01T10:00:00Z",
+           "user" => %{"login" => "octocat"}
+         }},
+      "#{base}/pulls/7/reviews" => {200, []},
+      "#{base}/issues/7/comments" => {200, []},
+      "#{base}/branch_protections" => fn _conn ->
+        case Agent.get(pr, & &1.required) do
+          nil ->
+            {200, []}
+
+          required ->
+            {200,
+             [
+               %{
+                 "rule_name" => "main",
+                 "enable_status_check" => true,
+                 "status_check_contexts" => [required]
+               }
+             ]}
+        end
+      end,
+      "#{base}/commits/f00d/status" => fn _conn ->
+        statuses = Agent.get(pr, & &1.statuses)
+        {200, %{"total_count" => length(statuses), "statuses" => statuses}}
+      end
+    }
+  end
+
   # --- the host ---------------------------------------------------------------------
 
   # A pull request as GitHub first says it is: open, mergeable, no checks yet.
@@ -317,6 +684,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
       "isDraft" => false,
       "mergeable" => "MERGEABLE",
       "headRefName" => "feature/#{number}",
+      "headRefOid" => "head-0",
       "baseRefName" => "main",
       "updatedAt" => World.iso_from_now(0),
       "mergedAt" => nil,
@@ -354,6 +722,18 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
           Map.put(pr_state, "title", "A better title")
 
         "it comes to conflict with its base branch" ->
+          Map.put(pr_state, "mergeable", "CONFLICTING")
+
+        "the agent pushes a new head that still conflicts" ->
+          Map.merge(pr_state, %{"headRefOid" => "head-#{at}", "mergeable" => "CONFLICTING"})
+
+        "the host reports no head for " <> _ ->
+          Map.put(pr_state, "headRefOid", nil)
+
+        "the host has not yet worked out whether the new head merges" ->
+          Map.merge(pr_state, %{"headRefOid" => "head-#{at}", "mergeable" => "UNKNOWN"})
+
+        "the host says the new head conflicts" ->
           Map.put(pr_state, "mergeable", "CONFLICTING")
 
         "it enters the merge queue" ->
@@ -501,7 +881,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     existing =
       context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["pr-wakes"])
 
-    File.write!(context.cli.rules, JSON.encode!([rule | existing]))
+    # A slow host's rule stays ahead of the one answering every host.
+    {slow, rest} = Enum.split_with(existing, & &1["slow"])
+    File.write!(context.cli.rules, JSON.encode!(slow ++ [rule | rest]))
     context
   end
 
@@ -533,6 +915,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     for {pr, _} <- context.prs, {repository, number} = parse(pr) do
       HalC2.PullRequests.Sync.request(%{"repository" => repository, "number" => number})
     end
+
+    if context[:forge],
+      do: HalC2.PullRequests.Sync.request(%{"repository" => "acme/forge", "number" => 7})
 
     :ok = HalC2.PullRequests.Sync.sweep()
     :ok = HalC2.PullRequests.Sync.sweep()
