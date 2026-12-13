@@ -440,6 +440,110 @@ defmodule HalC2.AgentSandboxTest do
     end
   end
 
+  # A home folder whose `tmp` leads to another drive, as `~/tmp/xb` did in #2289.
+  describe "bubblewrap's binds through a symlink" do
+    setup %{tmp_dir: dir} do
+      home = Path.join(dir, "home")
+      drive = Path.join(dir, "drive")
+      File.mkdir_p!(home)
+      File.mkdir_p!(Path.join(drive, "mc/providers/codex"))
+      File.mkdir_p!(Path.join(drive, "shop/.git/hooks"))
+      File.ln_s!(drive, Path.join(home, "tmp"))
+      File.mkdir_p!(Path.join(dir, "egress"))
+
+      previous = System.get_env("HOME")
+      System.put_env("HOME", home)
+      on_exit(fn -> System.put_env("HOME", previous) end)
+
+      link = Path.join(home, "tmp")
+
+      spec = %{
+        spec(:bubblewrap)
+        | workspace: Path.join(link, "shop"),
+          writable: [Path.join(link, "mc/providers/codex")],
+          readable: [Path.join(link, "mc/providers")],
+          protected: [Path.join(link, "shop/.git/hooks")],
+          endpoint: %{socket: Path.join(dir, "egress/s")}
+      }
+
+      %{home: home, drive: drive, link: link, spec: spec}
+    end
+
+    test "a writable folder behind a symlinked parent is bound at both its paths",
+         %{home: home, drive: drive, link: link, spec: spec} do
+      binds = Bubblewrap.arguments(["/usr/bin/true"], [{"HOME", home}], spec) |> pairs()
+
+      for at <- [link, drive] do
+        assert {"--bind-try", Path.join(at, "shop")} in binds
+        assert {"--ro-bind-try", Path.join(at, "shop/.git/hooks")} in binds
+      end
+    end
+
+    test "a writable folder inside a read-only one comes after it, at both its paths",
+         %{home: home, drive: drive, link: link, spec: spec} do
+      binds = Bubblewrap.arguments(["/usr/bin/true"], [{"HOME", home}], spec) |> pairs()
+
+      for at <- [link, drive] do
+        outer = index(binds, {"--ro-bind-try", Path.join(at, "mc/providers")})
+        assert outer < index(binds, {"--bind-try", Path.join(at, "mc/providers/codex")})
+      end
+    end
+
+    test "a symlinked writable folder is bound where it is and where it leads",
+         %{home: home, drive: drive, spec: spec} do
+      leaf = Path.join(home, "shop")
+      File.ln_s!(Path.join(drive, "shop"), leaf)
+
+      binds =
+        Bubblewrap.arguments(["/usr/bin/true"], [{"HOME", home}], %{spec | workspace: leaf})
+        |> pairs()
+
+      assert {"--bind-try", leaf} in binds
+      assert {"--bind-try", Path.join(drive, "shop")} in binds
+    end
+
+    test "a read-only folder inside a writable one inside a read-only one stays",
+         %{home: home, link: link, spec: spec} do
+      inner = Path.join(link, "mc/providers/codex/auth")
+      File.mkdir_p!(inner)
+
+      binds =
+        Bubblewrap.arguments(["/usr/bin/true"], [{"HOME", home}], %{
+          spec
+          | readable: [Path.join(link, "mc/providers"), inner]
+        })
+        |> pairs()
+
+      assert index(binds, {"--bind-try", Path.join(link, "mc/providers/codex")}) <
+               index(binds, {"--ro-bind-try", inner})
+    end
+
+    @bwrap (case Bubblewrap.check() do
+              :ok -> false
+              {:error, why} -> why
+            end)
+    @tag skip: @bwrap
+    test "in a real sandbox, writable folders take writes through the link and where it leads",
+         %{home: home, drive: drive, link: link, spec: spec} do
+      writable =
+        for at <- [link, drive], sub <- ["shop", "mc/providers/codex"], do: at <> "/" <> sub
+
+      read_only =
+        for at <- [link, drive], sub <- ["mc/providers", "shop/.git/hooks"], do: at <> "/" <> sub
+
+      script =
+        Enum.map_join(writable ++ read_only, "\n", fn folder ->
+          ~s{if echo x > "#{folder}/f" 2>/dev/null; then echo "wrote #{folder}"; fi}
+        end)
+
+      [bwrap | args] = Bubblewrap.wrap(["/bin/sh", "-c", script], [{"HOME", home}], spec)
+      {output, 0} = System.cmd(bwrap, args, stderr_to_stdout: true)
+
+      for folder <- writable, do: assert(output =~ "wrote #{folder}\n")
+      for folder <- read_only, do: refute(output =~ "wrote #{folder}\n")
+    end
+  end
+
   defp lookup(vars), do: fn name -> Map.get(vars, name) end
 
   defp spec(driver) do

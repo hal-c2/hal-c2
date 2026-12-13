@@ -86,6 +86,12 @@ export const FlowGrantNeed = Schema.Struct({
   scope: FlowGrantScope,
   /** "AWS Cost Explorer may read billing data with Production." */
   consent: Schema.String,
+  /**
+   * The floor of a node that bills by the request (`FlowNodeLimits`), to read beside
+   * the consent: "At most 60 Cost Explorer requests an hour, and on its own at most once
+   * every 30 minutes."
+   */
+  limit: Schema.optional(Schema.String),
 });
 export type FlowGrantNeed = typeof FlowGrantNeed.Type;
 
@@ -210,6 +216,20 @@ export const FlowGrant = Schema.Struct({
 });
 export type FlowGrant = typeof FlowGrant.Type;
 
+/**
+ * A `flowMeter` entity on `flowStreamId(flowId)`, id the node's: what a node whose type
+ * has `FlowNodeLimits` billed. `at` holds the epoch ms of each billed request still in
+ * the window; `lastAt` when the run `runId`, the last that billed, first did. The MC
+ * keeps it; a node's run refuses past its floor with a reason the run shows.
+ */
+export const FlowMeter = Schema.Struct({
+  nodeId: FlowNodeId,
+  runId: FlowRunId,
+  lastAt: Schema.Finite,
+  at: Schema.Array(Schema.Finite),
+});
+export type FlowMeter = typeof FlowMeter.Type;
+
 /** A person's answer to a proposal node. */
 export const FlowDecision = Schema.Literals(["approved", "rejected"]);
 export type FlowDecision = typeof FlowDecision.Type;
@@ -241,6 +261,8 @@ export const FlowRunTrigger = Schema.Struct({
   nodeId: FlowNodeId,
   key: Schema.String,
   summary: Schema.String,
+  /** A person asked for the run. With an agent's (`trigger.mcpTool`), it is spared a floor's interval. */
+  byHand: Schema.optional(Schema.Boolean),
 });
 export type FlowRunTrigger = typeof FlowRunTrigger.Type;
 
@@ -293,6 +315,22 @@ export const FlowOutputPort = Schema.Struct({
 });
 export type FlowOutputPort = typeof FlowOutputPort.Type;
 
+/**
+ * The floor of a node type that bills by the request (`aws.billing`): at most `requests`
+ * of what `billed` names (the run's `counts` keys) in any `windowMinutes`, and, on a run
+ * no person or agent asked for, none sooner than `minIntervalMinutes` after the node last
+ * billed. The MC holds each node of the type to it across runs and restarts.
+ */
+export const FlowNodeLimits = Schema.Struct({
+  billed: Schema.Array(Schema.String),
+  /** What a request is called: "Cost Explorer requests". */
+  unit: Schema.optional(Schema.String),
+  requests: Schema.optional(Schema.Int),
+  windowMinutes: Schema.optional(Schema.Int),
+  minIntervalMinutes: Schema.optional(Schema.Int),
+});
+export type FlowNodeLimits = typeof FlowNodeLimits.Type;
+
 export const FlowNodeTypeSpec = Schema.Struct({
   /** `"trigger.manual"` for a core type, `"<pluginId>.<type>"` for a plugin's. */
   type: TrimmedNonEmptyString,
@@ -308,6 +346,8 @@ export const FlowNodeTypeSpec = Schema.Struct({
   config: Schema.Array(PluginSettingField),
   /** What the node needs to be allowed to do (plugin permission ids). */
   permissions: Schema.Array(Schema.String),
+  /** Null unless the type bills by the request. */
+  limits: Schema.optional(Schema.NullOr(FlowNodeLimits)),
 });
 export type FlowNodeTypeSpec = typeof FlowNodeTypeSpec.Type;
 
