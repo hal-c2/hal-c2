@@ -698,15 +698,23 @@ defmodule HalC2.Orchestration do
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         thread = StreamState.get(state, "thread")[thread_id]
 
-        if thread == nil or JS.get(thread, "settledOverride") != nil or
-             JS.get(thread, "autoSettleDisabledAt") != nil or snapshot_at == nil or
-             (state.updated_at || 0) > snapshot_at do
-          {[], {:error, "Thread #{thread_id} changed before automatic settlement."}}
-        else
-          fields = thread_fields("thread.settle", command, thread, Entities.now())
+        cond do
+          thread == nil or JS.get(thread, "settledOverride") != nil or
+            JS.get(thread, "autoSettleDisabledAt") != nil or snapshot_at == nil or
+              (state.updated_at || 0) > snapshot_at ->
+            {[], {:error, "Thread #{thread_id} changed before automatic settlement."}}
 
-          {Enum.reject([upsert(state, "thread", thread_id, &Map.merge(&1, fields))], &is_nil/1),
-           :ok}
+          # The engine owns settle eligibility, whatever the sweep judged; and unlike a
+          # manual settle, it never dismisses a question, even one the provider does
+          # not block on.
+          settle_blocked?(state, Entities.now(), :automatic) ->
+            {[], {:error, unsettleable(thread_id)}}
+
+          true ->
+            fields = thread_fields("thread.settle", command, thread, Entities.now())
+
+            {Enum.reject([upsert(state, "thread", thread_id, &Map.merge(&1, fields))], &is_nil/1),
+             :ok}
         end
       end)
 
@@ -4581,16 +4589,8 @@ defmodule HalC2.Orchestration do
   # waiting on the user. A queued delegated-task result only wakes the agent, so it does
   # not count; settling cancels it (`archived_queue/3`).
   defp refusal("thread.settle", command, _thread, state) do
-    busy? =
-      Enum.any?(StreamState.list(state, "run"), fn run ->
-        run["status"] in @active_statuses or
-          (run["status"] == "queued" and not automatic?(state, run))
-      end)
-
-    if busy? or blocking_request?(state),
-      do:
-        {:error,
-         "Thread #{command["threadId"]} has active or blocked work and cannot be settled."}
+    if settle_blocked?(state, Entities.now(), :manual),
+      do: {:error, unsettleable(command["threadId"])}
   end
 
   # A snoozed thread rests until its wake time, so it must be able to: nothing may be
@@ -4673,6 +4673,52 @@ defmodule HalC2.Orchestration do
   end
 
   defp refusal(_type, _command, _thread, _state), do: nil
+
+  defp unsettleable(thread_id),
+    do: "Thread #{thread_id} has active or blocked work and cannot be settled."
+
+  # Work in the way of settling, at `at`: a run going or queued for the user, a request
+  # waiting on the user (for an automatic settle, any one), or the user's newest message
+  # still waiting for the run that takes it.
+  defp settle_blocked?(state, at, mode) do
+    runs = StreamState.list(state, "run")
+
+    Enum.any?(runs, fn run ->
+      run["status"] in @active_statuses or
+        (run["status"] == "queued" and not automatic?(state, run))
+    end) or
+      if(mode == :automatic,
+        do: Enum.any?(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending")),
+        else: blocking_request?(state)
+      ) or
+      queued_turn_start?(state, runs, at)
+  end
+
+  # `HalC2.Orchestration.Settlement.queued_turn_start?/2` on the stream, so a manual
+  # settle and the sweep judge the newest message alike. A message imported from an
+  # agent's history (`HalC2.AgentSessions`) was never sent here and waits for nothing.
+  defp queued_turn_start?(state, runs, at) do
+    newest =
+      state
+      |> StreamState.list("message")
+      |> Enum.filter(&(&1["role"] == "user" and not HalC2.AgentSessions.imported?(state, &1)))
+      |> Enum.max_by(&(JS.epoch_ms(&1["updatedAt"]) || 0), fn -> nil end)
+
+    run = HalC2.Projection.Shell.latest_run(runs) || %{}
+
+    newest != nil and
+      HalC2.Orchestration.Settlement.queued_turn_start?(
+        %{
+          "latestUserMessageAt" => newest["updatedAt"],
+          "status" => run["status"],
+          "latestRunId" => run["id"],
+          "latestRunRequestedAt" => run["requestedAt"],
+          "latestRunStartedAt" => run["startedAt"],
+          "latestRunCompletedAt" => run["completedAt"]
+        },
+        JS.epoch_ms(at)
+      )
+  end
 
   defp link_reply("thread.pull-request.link", command, thread, [], _at) do
     key = PullRequests.key(command)

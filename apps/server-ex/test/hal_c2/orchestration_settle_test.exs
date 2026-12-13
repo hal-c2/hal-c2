@@ -282,4 +282,72 @@ defmodule HalC2.OrchestrationSettleTest do
 
     assert thread(thread_id)["settledOverride"] == "settled"
   end
+
+  # The sweep's command is the MC's own, so it never dismisses what a manual settle
+  # would: a question answered by message stays pending.
+  test "an automatic settle leaves a background question pending", %{thread_id: thread_id} do
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"runtime-request", "runtime-request:codex:bg",
+         %{
+           "s" => %{
+             "id" => "runtime-request:codex:bg",
+             "status" => "pending",
+             "responseCapability" => %{"type" => "message"}
+           }
+         }}
+      ])
+
+    assert {:error, "Thread " <> _} = auto_settle(thread_id)
+
+    assert %{"status" => "pending"} =
+             StreamState.get(stream(thread_id), "runtime-request")["runtime-request:codex:bg"]
+
+    assert thread(thread_id)["settledOverride"] == nil
+  end
+
+  # `Settlement.queued_turn_start?/2`'s window, read on the stream: a message no turn
+  # took holds the thread within two minutes either way of now, unless it was imported.
+  test "a message no turn took holds a manual settle only within two minutes", %{
+    thread_id: thread_id
+  } do
+    message = fn id, offset ->
+      at = HalC2.Projection.JS.iso(System.os_time(:millisecond) + offset)
+
+      {"message", id,
+       %{
+         "s" => %{
+           "id" => id,
+           "threadId" => thread_id,
+           "role" => "user",
+           "createdAt" => at,
+           "updatedAt" => at
+         }
+       }}
+    end
+
+    settle = fn ->
+      Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+    end
+
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [message.("old", -300_000)])
+    assert {:ok, _} = settle.()
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsettle", "threadId" => thread_id})
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [message.("new", 30_000)])
+    assert {:error, "Thread " <> _} = settle.()
+
+    # Imported from an agent's history (`HalC2.AgentSessions`): it waits for nothing.
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"message", "new", HalC2.Patch.delete()},
+        message.("#{thread_id}:000001", -30_000),
+        {"turn-item", "agent-session-import:turn-item:#{thread_id}:000001",
+         %{"s" => %{"id" => "agent-session-import:turn-item:#{thread_id}:000001"}}}
+      ])
+
+    assert {:ok, _} = settle.()
+  end
 end
