@@ -10,6 +10,11 @@ defmodule HalC2.Import.V1Thread do
   revert and session stop requests change nothing: their results are logged as
   later events.
 
+  Details the earlier install could not read are migrated with its defaults, as its
+  importer reads its projection: a blank title, a damaged model selection or pull
+  request link, an unknown mode, a blank branch or worktree, damaged attachments, and
+  context records it cannot read (the message keeps its text and the rest).
+
   `apply/4` returns the entities an event changed, `nil` for one it removed.
   """
 
@@ -30,7 +35,7 @@ defmodule HalC2.Import.V1Thread do
   @spec apply(map, String.t(), map, String.t()) :: {map, [change]}
   def apply(state, "thread.created", payload, _at) do
     removed = for id <- Map.keys(state.messages), change <- message_changes(id, nil), do: change
-    thread = created(payload)
+    thread = payload |> created() |> clean()
     {%{state | thread: thread, messages: %{}, turns: %{}}, removed ++ [thread_change(thread)]}
   end
 
@@ -67,7 +72,7 @@ defmodule HalC2.Import.V1Thread do
         {state, []}
 
       fields ->
-        thread = Map.merge(state.thread, fields)
+        thread = state.thread |> Map.merge(fields) |> clean()
         {%{state | thread: thread}, [thread_change(thread)]}
     end
   end
@@ -79,14 +84,42 @@ defmodule HalC2.Import.V1Thread do
 
   defp thread_change(thread), do: {"thread", thread["id"], thread}
 
-  defp created(p) do
+  # The thread as the earlier install's importer reads it, with defaults for what it
+  # could not.
+  defp clean(t) do
     selection =
-      case p["modelSelection"] do
+      case t["modelSelection"] do
         %{"instanceId" => i, "model" => m} = s when is_binary(i) and is_binary(m) -> s
         _ -> @default_model_selection
       end
 
-    title = if String.trim(p["title"] || "") == "", do: "Untitled thread", else: p["title"]
+    Map.merge(t, %{
+      "title" => if(blank_nil(t["title"]), do: t["title"], else: "Untitled thread"),
+      "modelSelection" => selection,
+      "providerInstanceId" => selection["instanceId"],
+      "runtimeMode" =>
+        if(t["runtimeMode"] in ~w(approval-required auto-accept-edits auto full-access),
+          do: t["runtimeMode"],
+          else: "full-access"
+        ),
+      "interactionMode" => if(t["interactionMode"] == "plan", do: "plan", else: "default"),
+      "branch" => blank_nil(t["branch"]),
+      "worktreePath" => blank_nil(t["worktreePath"]),
+      "activeOrderKey" => blank_nil(t["activeOrderKey"]),
+      "pinOrderKey" => blank_nil(t["pinOrderKey"]),
+      "linkedPullRequest" => linked(t["linkedPullRequest"]),
+      "branchPullRequest" => linked(t["branchPullRequest"])
+    })
+  end
+
+  # A `ThreadLinkedPullRequest`, or nil for one that is damaged.
+  defp linked(%{"repository" => r, "url" => u, "number" => n} = link)
+       when is_binary(r) and is_binary(u) and is_integer(n) and n > 0,
+       do: if(blank_nil(r) && blank_nil(u), do: link)
+
+  defp linked(_), do: nil
+
+  defp created(p) do
     id = p["threadId"]
 
     %{
@@ -94,17 +127,12 @@ defmodule HalC2.Import.V1Thread do
       "creationSource" => "server",
       "id" => id,
       "projectId" => p["projectId"],
-      "title" => title,
-      "providerInstanceId" => selection["instanceId"],
-      "modelSelection" => selection,
-      "runtimeMode" =>
-        if(p["runtimeMode"] in ~w(approval-required auto-accept-edits auto full-access),
-          do: p["runtimeMode"],
-          else: "full-access"
-        ),
-      "interactionMode" => if(p["interactionMode"] == "plan", do: "plan", else: "default"),
-      "branch" => blank_nil(p["branch"]),
-      "worktreePath" => blank_nil(p["worktreePath"]),
+      "title" => p["title"],
+      "modelSelection" => p["modelSelection"],
+      "runtimeMode" => p["runtimeMode"],
+      "interactionMode" => p["interactionMode"],
+      "branch" => p["branch"],
+      "worktreePath" => p["worktreePath"],
       "linkedPullRequest" => nil,
       "pullRequests" => [],
       "branchPullRequest" => nil,
@@ -196,11 +224,20 @@ defmodule HalC2.Import.V1Thread do
 
   # The legacy single link owns only the manual links.
   defp fields("thread.meta-updated", p, thread) do
-    selection = Map.take(p, ["modelSelection"])
+    # An update whose model selection is damaged keeps the one the thread has.
+    selection =
+      case p["modelSelection"] do
+        %{"instanceId" => i, "model" => m} = s when is_binary(i) and is_binary(m) ->
+          %{"modelSelection" => s}
+
+        _ ->
+          %{}
+      end
 
     linked =
       case Map.fetch(p, "linkedPullRequest") do
         {:ok, linked} ->
+          linked = linked(linked)
           kept = Enum.reject(thread["pullRequests"], &(&1["source"] == "manual"))
 
           added =
@@ -217,12 +254,6 @@ defmodule HalC2.Import.V1Thread do
     p
     |> Map.take(~w(title branch worktreePath activeOrderKey branchPullRequest))
     |> Map.merge(selection)
-    |> Map.merge(
-      if(selection["modelSelection"],
-        do: %{"providerInstanceId" => selection["modelSelection"]["instanceId"]},
-        else: %{}
-      )
-    )
     |> Map.merge(linked)
     |> Map.put("updatedAt", p["updatedAt"])
   end
@@ -281,7 +312,53 @@ defmodule HalC2.Import.V1Thread do
       })
 
   # Streaming chunks append; a final message with empty text keeps what streamed.
-  defp sent(state, nil, p) do
+  defp sent(state, existing, p) do
+    p =
+      Map.new(p, fn
+        {"attachments", list} -> {"attachments", attachments(list)}
+        {"context", context} -> {"context", context(context)}
+        pair -> pair
+      end)
+
+    sent_clean(state, existing, p)
+  end
+
+  # Attachments the earlier install could not read leave the message without any.
+  defp attachments(list) when is_list(list) do
+    if Enum.all?(
+         list,
+         &match?(
+           %{"type" => t, "id" => i, "name" => n}
+           when is_binary(t) and is_binary(i) and is_binary(n),
+           &1
+         )
+       ),
+       do: list,
+       else: []
+  end
+
+  defp attachments(_), do: []
+
+  # A context's records the earlier install could not read are dropped; one it could
+  # not read at all goes.
+  defp context(%{"version" => 1, "records" => records} = context) when is_list(records) do
+    kept =
+      records
+      |> Enum.filter(&readable_record?/1)
+      |> Enum.uniq_by(& &1["contextId"])
+
+    %{context | "records" => kept}
+  end
+
+  defp context(_), do: nil
+
+  defp readable_record?(%{"version" => 1, "contextId" => id, "label" => l, "kind" => k})
+       when is_binary(id) and is_binary(l) and is_binary(k),
+       do: blank_nil(id) != nil and blank_nil(k) != nil
+
+  defp readable_record?(_), do: false
+
+  defp sent_clean(state, nil, p) do
     ordinal = state.ordinal + 1
 
     message =
@@ -294,7 +371,7 @@ defmodule HalC2.Import.V1Thread do
     {message, %{state | ordinal: ordinal}}
   end
 
-  defp sent(state, existing, p) do
+  defp sent_clean(state, existing, p) do
     text =
       cond do
         p["streaming"] -> existing["text"] <> p["text"]

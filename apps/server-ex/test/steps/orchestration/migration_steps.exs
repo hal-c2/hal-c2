@@ -16,6 +16,14 @@ defmodule HalC2.Steps.Orchestration.Migration do
   # 2026-09-01T00:00:00Z; each snapshot event is a second after the one before.
   @start 1_788_220_800_000
 
+  # A version 1 thread's linked pull request.
+  @v1_pull_request %{
+    "projectId" => "p-v1",
+    "repository" => "acme/shop",
+    "url" => "https://github.com/acme/shop/pull/7",
+    "number" => 7
+  }
+
   step "a snapshot of a Node server's database with V2 orchestration history", context do
     context
     |> Map.put(:snapshot, [])
@@ -440,6 +448,163 @@ defmodule HalC2.Steps.Orchestration.Migration do
     context
   end
 
+  # --- version 1 details ---------------------------------------------------------------
+  # A version 1 thread "Legacy work" (`v1-thread`) in a database of its own, migrated by
+  # "the thread is migrated" (`HalC2.Steps.Threads`), which reads `context.v2_log`.
+
+  step "a version 1 thread was deleted before the migration", context do
+    legacy_db(context, [
+      v1("thread.deleted", %{"deletedAt" => iso(@start + 60_000)})
+    ])
+  end
+
+  step "it is recorded as deleted and is not listed", context do
+    assert World.thread(context, "Legacy work")["deletedAt"] == iso(@start + 60_000)
+    # Clients list only the rows without `deletedAt`.
+    assert {"thread", %{"deletedAt" => deleted}} = HalC2.Shell.row(node(), "v1-thread")
+    assert deleted != nil
+    context
+  end
+
+  step "a version 1 thread has a linked pull request that is also in its list of pull requests",
+       context do
+    link = %{
+      "host" => "github.com",
+      "repository" => "acme/shop",
+      "number" => 7,
+      "url" => "https://github.com/acme/shop/pull/7",
+      "source" => "agent",
+      "linkedAt" => iso(@start),
+      "snapshot" => nil,
+      "stack" => nil
+    }
+
+    legacy_db(context, [
+      v1("thread.pull-request-linked", %{"link" => link}),
+      v1("thread.meta-updated", %{"linkedPullRequest" => @v1_pull_request})
+    ])
+  end
+
+  step "the pull request appears once in the thread's pull requests", context do
+    thread = World.thread(context, "Legacy work")
+    assert [%{"number" => 7}] = HalC2.Projection.PullRequests.of(thread)
+    context
+  end
+
+  step ~r/^a version 1 thread has (?<detail>a blank title|no model selection or one that is damaged|a permission mode the MC does not know|an interaction mode other than plan|a blank branch or worktree|a damaged pull request link|damaged attachments on a message|a reply that was still streaming|system or tool messages)$/,
+       %{args: [detail]} = context do
+    context |> legacy_db(unusable(detail)) |> Map.put(:v1_detail, detail)
+  end
+
+  step ~r/^it has (?<default>the title "Untitled thread"|Codex with its default model|full access|the default interaction mode|no branch or worktree|no linked pull request|that message without attachments|that reply marked interrupted|only its user and assistant messages)$/,
+       %{args: [default]} = context do
+    thread = World.thread(context, "Legacy work")
+    state = state("v1-thread")
+    messages = state |> HalC2.StreamState.list("message") |> Enum.sort_by(& &1["createdAt"])
+    items = HalC2.StreamState.list(state, "turn-item")
+    defaults(default, thread, messages, items)
+    context
+  end
+
+  step "a version 1 message carries one context that can be read and one that cannot",
+       context do
+    readable = %{
+      "version" => 1,
+      "contextId" => "ctx-1",
+      "label" => "cart.ts",
+      "kind" => "mention",
+      "path" => "src/cart.ts"
+    }
+
+    context = Map.put(context, :readable_context, readable)
+    context = Map.put(context, :next_thread, "v1-next")
+
+    legacy_db(context, [
+      v1(
+        "thread.message-sent",
+        message("v1-m9", "user", "With context", %{
+          "context" => %{"version" => 1, "records" => [readable, %{"kind" => 7}]}
+        })
+      ),
+      {"thread", "v1-next", "thread.created", v1_created("v1-next", "Next work"), 1},
+      {"thread", "v1-next", "thread.message-sent",
+       Map.put(message("v1-n1", "user", "Next one", %{}), "threadId", "v1-next"), 1}
+    ])
+  end
+
+  step "the message keeps its text and the readable context", context do
+    message = entity("v1-thread", "message", "v1-m9")
+    assert message["text"] == "With context"
+    assert message["context"] == %{"version" => 1, "records" => [context.readable_context]}
+    context
+  end
+
+  step "the migration goes on to the next thread", context do
+    assert %{"text" => "Next one"} = entity(context.next_thread, "message", "v1-n1")
+    context
+  end
+
+  step "a version 1 thread was migrated before pins, snoozes and pull request lists were carried over",
+       context do
+    at = iso(@start + 30_000)
+
+    # What the earlier install's first migration wrote: the thread without the details
+    # added since, except the branch pull request the user cleared afterwards.
+    migrated =
+      v1_created("v1-thread", "Legacy work")
+      |> Map.delete("threadId")
+      |> Map.merge(%{"id" => "v1-thread", "historyOrigin" => "v1_import"})
+
+    legacy_db(context, [
+      v1("thread.pinned", %{"pinnedAt" => at, "pinOrderKey" => "a1"}),
+      v1("thread.snoozed", %{"snoozedUntil" => iso(@start + 86_400_000), "snoozedAt" => at}),
+      v1("thread.unsettled", %{"reason" => "user"}),
+      v1("thread.meta-updated", %{
+        "linkedPullRequest" => @v1_pull_request,
+        "branchPullRequest" =>
+          Map.merge(@v1_pull_request, %{
+            "number" => 8,
+            "url" => "https://github.com/acme/shop/pull/8"
+          }),
+        "activeOrderKey" => "k5"
+      }),
+      {"thread", "v1-thread", "thread.created", migrated, 2},
+      {"thread", "v1-thread", "thread.meta-updated",
+       Map.merge(migrated, %{"branchPullRequest" => nil, "updatedAt" => at}), 2}
+    ])
+  end
+
+  step "the MC imports that database", context do
+    {log, [title]} = context.v2_log
+    assert {:ok, %{streams: 2}} = HalC2.Import.V2.run(log, HalC2.Store)
+
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+    |> Map.update(:threads, %{title => "v1-thread"}, &Map.put(&1, title, "v1-thread"))
+  end
+
+  step "the thread gains its pin, snooze, unsettle time, pull requests and place in the active order from the version 1 data",
+       context do
+    at = iso(@start + 30_000)
+    thread = World.thread(context, "Legacy work")
+
+    assert %{
+             "pinnedAt" => ^at,
+             "pinOrderKey" => "a1",
+             "snoozedAt" => ^at,
+             "activeOrderKey" => "k5"
+           } = thread
+
+    assert thread["snoozedUntil"] == iso(@start + 86_400_000)
+    assert is_binary(thread["unsettledAt"])
+    assert [%{"number" => 7}] = HalC2.Projection.PullRequests.of(thread)
+    context
+  end
+
+  step "a detail the user has changed since the migration is left as it is", context do
+    assert World.thread(context, "Legacy work")["branchPullRequest"] == nil
+    context
+  end
+
   # --- helpers -----------------------------------------------------------------------
 
   # A version 1 thread "Legacy work" in a project of its own, with `messages`
@@ -485,6 +650,162 @@ defmodule HalC2.Steps.Orchestration.Migration do
       :threads,
       %{"Legacy work" => "v1-thread"},
       &Map.put(&1, "Legacy work", "v1-thread")
+    )
+  end
+
+  # The events after `thread.created` for each unusable detail.
+  defp unusable("a blank title"), do: [v1("thread.meta-updated", %{"title" => "  "})]
+
+  defp unusable("no model selection or one that is damaged"),
+    do: [v1("thread.meta-updated", %{"modelSelection" => %{"instanceId" => 5}})]
+
+  defp unusable("a permission mode the MC does not know"),
+    do: [v1("thread.runtime-mode-set", %{"runtimeMode" => "yolo"})]
+
+  defp unusable("an interaction mode other than plan"),
+    do: [v1("thread.interaction-mode-set", %{"interactionMode" => "chat"})]
+
+  defp unusable("a blank branch or worktree"),
+    do: [v1("thread.meta-updated", %{"branch" => " ", "worktreePath" => ""})]
+
+  defp unusable("a damaged pull request link"),
+    do: [v1("thread.meta-updated", %{"linkedPullRequest" => %{"url" => "not a link"}})]
+
+  defp unusable("damaged attachments on a message"),
+    do: [
+      v1(
+        "thread.message-sent",
+        message("v1-m9", "user", "See attached", %{"attachments" => [%{"type" => "image"}]})
+      )
+    ]
+
+  defp unusable("a reply that was still streaming"),
+    do: [
+      v1(
+        "thread.message-sent",
+        message("v1-m9", "assistant", "Half a rep", %{"streaming" => true})
+      )
+    ]
+
+  defp unusable("system or tool messages"),
+    do: [
+      v1("thread.message-sent", message("v1-m8", "system", "You are helpful", %{})),
+      v1("thread.message-sent", message("v1-m9", "tool", "ran tests", %{}))
+    ]
+
+  defp defaults("the title \"Untitled thread\"", thread, _, _),
+    do: assert(thread["title"] == "Untitled thread")
+
+  defp defaults("Codex with its default model", thread, _, _) do
+    assert thread["modelSelection"] == %{"instanceId" => "codex", "model" => "gpt-6-astra"}
+    assert thread["providerInstanceId"] == "codex"
+  end
+
+  defp defaults("full access", thread, _, _), do: assert(thread["runtimeMode"] == "full-access")
+
+  defp defaults("the default interaction mode", thread, _, _),
+    do: assert(thread["interactionMode"] == "default")
+
+  defp defaults("no branch or worktree", thread, _, _),
+    do: assert({thread["branch"], thread["worktreePath"]} == {nil, nil})
+
+  defp defaults("no linked pull request", thread, _, _) do
+    assert thread["linkedPullRequest"] == nil
+    assert HalC2.Projection.PullRequests.of(thread) == []
+  end
+
+  defp defaults("that message without attachments", _, messages, _),
+    do: assert(%{"text" => "See attached", "attachments" => []} = List.last(messages))
+
+  defp defaults("that reply marked interrupted", _, messages, items) do
+    assert %{"text" => "Half a rep", "streaming" => false} = List.last(messages)
+    assert %{"status" => "interrupted"} = Enum.find(items, &(&1["messageId"] == "v1-m9"))
+  end
+
+  defp defaults("only its user and assistant messages", _, messages, items) do
+    assert Enum.map(messages, & &1["role"]) == ["user", "assistant"]
+    assert length(items) == 2
+  end
+
+  # A version 1 thread "Legacy work" with a user and an agent message, then `events`
+  # (`{aggregate, stream, type, payload, version}`), in a database the steps of
+  # `HalC2.Steps.Threads` migrate.
+  defp legacy_db(context, events) do
+    path = Path.join(Mc.tmp_dir(context.mc, "v1-db"), "state.sqlite")
+
+    base = [
+      {"project", "p-v1", "project.created",
+       %{
+         "projectId" => "p-v1",
+         "title" => "Legacy",
+         "workspaceRoot" => Mc.tmp_dir(context.mc, "legacy-work"),
+         "scripts" => []
+       }, nil},
+      {"thread", "v1-thread", "thread.created", v1_created("v1-thread", "Legacy work"), 1},
+      v1("thread.message-sent", message("v1-m1", "user", "Fix the cart", %{})),
+      v1("thread.message-sent", message("v1-m2", "assistant", "Fixed the cart total", %{}))
+    ]
+
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      CREATE TABLE orchestration_events (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, aggregate_kind TEXT, stream_id TEXT,
+        event_type TEXT, payload_json TEXT, occurred_at TEXT, application_event_version INTEGER)
+      """)
+
+    {:ok, stmt} =
+      Sqlite3.prepare(db, """
+      INSERT INTO orchestration_events (aggregate_kind, stream_id, event_type, payload_json,
+        occurred_at, application_event_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+      """)
+
+    for {{aggregate, stream, type, payload, version}, n} <- Enum.with_index(base ++ events) do
+      at = iso(@start + n * 1_000)
+      payload = Map.put_new(payload, "updatedAt", at)
+
+      payload =
+        if type == "thread.message-sent", do: Map.put_new(payload, "createdAt", at), else: payload
+
+      :ok = Sqlite3.bind(stmt, [aggregate, stream, type, JSON.encode!(payload), at, version])
+      :done = Sqlite3.step(db, stmt)
+    end
+
+    :ok = Sqlite3.release(db, stmt)
+    :ok = Sqlite3.close(db)
+
+    streams =
+      for {aggregate, stream, _, _, _} <- base ++ events, uniq: true, do: {aggregate, stream}
+
+    context
+    |> Map.merge(%{v2_log: {path, ["Legacy work"]}, v2_log_streams: length(streams)})
+    |> Map.put(:v1_thread, "v1-thread")
+  end
+
+  defp v1(type, payload),
+    do: {"thread", "v1-thread", type, Map.put(payload, "threadId", "v1-thread"), 1}
+
+  defp v1_created(id, title),
+    do: %{
+      "threadId" => id,
+      "projectId" => "p-v1",
+      "title" => title,
+      "createdAt" => iso(@start),
+      "updatedAt" => iso(@start)
+    }
+
+  defp message(id, role, text, extra) do
+    Map.merge(
+      %{
+        "messageId" => id,
+        "role" => role,
+        "text" => text,
+        "attachments" => [],
+        "turnId" => nil,
+        "streaming" => false
+      },
+      extra
     )
   end
 

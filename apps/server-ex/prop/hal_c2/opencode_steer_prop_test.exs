@@ -1,4 +1,6 @@
 defmodule HalC2.OpencodeSteerPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine over one OpenCode thread (`HalC2.Acp.ThreadRuntime`) driven through
   the orchestration commands a client sends: send a message whose turn runs until it is
@@ -373,7 +375,7 @@ defmodule HalC2.OpencodeSteerPropTest do
   defp install_fake(home) do
     bin = Path.join([home, "bin", "opencode"])
     File.mkdir_p!(Path.dirname(bin))
-    File.write!(bin, "#!/bin/sh\nexec python3 -u '#{@fake_acp}' \"$@\"\n")
+    File.write!(bin, "#!/bin/sh\nexec python3 -u #{sh(@fake_acp)} \"$@\"\n")
     File.chmod!(bin, 0o755)
     bin
   end
