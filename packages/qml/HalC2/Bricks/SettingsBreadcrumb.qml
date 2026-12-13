@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 
@@ -39,8 +39,8 @@ RowLayout {
     // Centred on the title, and no taller than it: a page with buttons up
     // here starts its title where every other page does.
     Item {
-        Layout.preferredWidth: actionRow.implicitWidth
-        Layout.preferredHeight: sectionLabel.implicitHeight
+        implicitWidth: actionRow.implicitWidth
+        implicitHeight: sectionLabel.implicitHeight
         visible: actionRow.children.length > 0
 
         RowLayout {

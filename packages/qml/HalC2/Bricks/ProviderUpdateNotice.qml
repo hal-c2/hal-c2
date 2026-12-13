@@ -60,28 +60,36 @@ Rectangle {
             color: notice.tone
         }
 
-        ColumnLayout {
+        Item {
             Layout.fillWidth: true
-            spacing: 2
+            implicitWidth: noticeText.implicitWidth
+            implicitHeight: noticeText.implicitHeight
 
-            Label {
-                objectName: "providerUpdateNoticeTitle"
-                Layout.fillWidth: true
-                text: notice.current?.title ?? ""
-                color: Theme.palette.color("text", "#e4e4e7")
-                font.pixelSize: Theme.type.meta.size
-                font.weight: Font.Medium
-                elide: Text.ElideRight
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: notice.current?.description ?? ""
-                color: Theme.palette.color("textMuted", "#8b8b93")
-                font.pixelSize: Theme.type.caption.size
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
+            ColumnLayout {
+                id: noticeText
+
+                width: parent.width
+                spacing: 2
+
+                Label {
+                    objectName: "providerUpdateNoticeTitle"
+                    Layout.fillWidth: true
+                    text: notice.current?.title ?? ""
+                    color: Theme.palette.color("text", "#e4e4e7")
+                    font.pixelSize: Theme.type.meta.size
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: notice.current?.description ?? ""
+                    color: Theme.palette.color("textMuted", "#8b8b93")
+                    font.pixelSize: Theme.type.caption.size
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
             }
         }
 
@@ -96,7 +104,7 @@ Rectangle {
             rightPadding: 0
             text: "✕"
             tint: Theme.palette.color("textMuted", "#8b8b93")
-            font.pixelSize: Theme.type.caption.size
+            fontPixelSize: Theme.type.caption.size
             Accessible.name: qsTr("Dismiss")
             onClicked: Shell.dispatch("providerUpdates.dismissNotice", {})
         }

@@ -66,7 +66,9 @@ SettingsPage {
             ColumnLayout {
                 id: confirmColumn
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: Theme.space.md
                 spacing: Theme.space.sm
 
@@ -121,7 +123,7 @@ SettingsPage {
         Repeater {
             model: page.machines
 
-            delegate: ColumnLayout {
+            delegate: Item {
                 id: machine
 
                 required property var modelData
@@ -131,164 +133,180 @@ SettingsPage {
                 objectName: "maintenanceMachine-" + environmentId
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.space.sm
-                spacing: Theme.space.sm
+                implicitWidth: machineCol.implicitWidth
+                implicitHeight: machineCol.implicitHeight
 
-                Label {
-                    Layout.fillWidth: true
-                    text: machine.modelData.label
-                    color: page.foreground
-                    font.pixelSize: Theme.type.body.size
-                    font.weight: Font.DemiBold
-                    wrapMode: Text.Wrap
-                }
+                ColumnLayout {
+                    id: machineCol
 
-                Label {
-                    objectName: "maintenanceVersion-" + machine.environmentId
-                    Layout.fillWidth: true
-                    text: !machine.modelData.online ? qsTr("Offline")
-                          : machine.modelData.version ? qsTr("Version %1").arg(machine.modelData.version)
-                          : qsTr("Unknown version")
-                    color: page.muted
-                    font.pixelSize: Theme.type.meta.size
-                }
-
-                Label {
-                    objectName: "maintenanceBlocked-" + machine.environmentId
-                    Layout.fillWidth: true
-                    visible: !machine.may
-                    text: machine.modelData.blocked
-                    color: page.muted
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.Wrap
-                }
-
-                Label {
-                    objectName: "maintenanceRelease-" + machine.environmentId
-                    Layout.fillWidth: true
-                    visible: machine.modelData.release !== null
-                    text: !visible ? "" : machine.modelData.release.checking ? qsTr("Checking for updates…") : machine.modelData.release.text
-                    color: page.muted
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.Wrap
-                }
-
-                Label {
-                    objectName: "maintenanceOutcome-" + machine.environmentId
-                    Layout.fillWidth: true
-                    visible: machine.modelData.outcome !== null
-                    text: visible ? machine.modelData.outcome.text : ""
-                    color: visible && machine.modelData.outcome.ok ? page.success : page.error
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.Wrap
-                }
-
-                // What updating this server takes, when it is behind.
-                Label {
-                    Layout.fillWidth: true
-                    visible: machine.may && machine.modelData.target.length > 0 && machine.modelData.path === "desktop-manual"
-                    text: qsTr("Update the desktop app on that machine to update this server.")
-                    color: page.muted
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.Wrap
-                }
-
-                Flow {
-                    Layout.fillWidth: true
+                    width: parent.width
                     spacing: Theme.space.sm
-                    visible: machine.may
 
-                    ShellButton {
-                        objectName: "maintenanceCheck-" + machine.environmentId
-                        text: qsTr("Check for updates")
-                        enabled: machine.modelData.release === null || !machine.modelData.release.checking
-                        onClicked: Shell.dispatch("maintenance.check", { environment: machine.environmentId })
-                    }
-
-                    ShellButton {
-                        objectName: "maintenanceUpdate-" + machine.environmentId
-                        visible: machine.modelData.target.length > 0 && (machine.modelData.path === "update" || machine.modelData.path === "desktop")
-                        enabled: !machine.modelData.updating
-                        primary: true
-                        text: machine.modelData.updating ? qsTr("Updating…")
-                              : machine.modelData.path === "desktop" ? qsTr("Update the desktop app to %1").arg(machine.modelData.target)
-                              : qsTr("Update to %1").arg(machine.modelData.target)
-                        onClicked: Shell.dispatch("maintenance.update", { environment: machine.environmentId })
-                    }
-
-                    ShellButton {
-                        objectName: "maintenanceCopyCommand-" + machine.environmentId
-                        visible: machine.modelData.target.length > 0 && machine.modelData.path === "command"
-                        text: qsTr("Copy update command")
-                        onClicked: Shell.dispatch("maintenance.copyCommand", { environment: machine.environmentId })
-                    }
-
-                    ShellButton {
-                        objectName: "maintenanceRefresh-" + machine.environmentId
-                        text: qsTr("Refresh providers")
-                        onClicked: Shell.dispatch("maintenance.refreshProviders", { environment: machine.environmentId })
-                    }
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    visible: machine.modelData.providersError.length > 0
-                    text: machine.modelData.providersError
-                    color: page.error
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.Wrap
-                }
-
-                Repeater {
-                    model: machine.modelData.providers
-
-                    delegate: ColumnLayout {
-                        id: provider
-
-                        required property var modelData
-                        readonly property string key: machine.environmentId + "-" + modelData.instanceId
-
-                        objectName: "maintenanceProvider-" + key
+                    Label {
                         Layout.fillWidth: true
-                        Layout.leftMargin: Theme.space.md
-                        spacing: Theme.space.xs
+                        text: machine.modelData.label
+                        color: page.foreground
+                        font.pixelSize: Theme.type.body.size
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: provider.modelData.name
-                            color: page.foreground
-                            font.pixelSize: Theme.type.body.size
-                        }
+                    Label {
+                        objectName: "maintenanceVersion-" + machine.environmentId
+                        Layout.fillWidth: true
+                        text: !machine.modelData.online ? qsTr("Offline")
+                              : machine.modelData.version ? qsTr("Version %1").arg(machine.modelData.version)
+                              : qsTr("Unknown version")
+                        color: page.muted
+                        font.pixelSize: Theme.type.meta.size
+                    }
 
-                        Label {
-                            Layout.fillWidth: true
-                            visible: text.length > 0
-                            text: [provider.modelData.version, provider.modelData.latest ? qsTr("Latest %1").arg(provider.modelData.latest) : ""]
-                                  .filter(part => part.length > 0).join(" · ")
-                            color: page.muted
-                            font.pixelSize: Theme.type.meta.size
-                        }
+                    Label {
+                        objectName: "maintenanceBlocked-" + machine.environmentId
+                        Layout.fillWidth: true
+                        visible: !machine.may
+                        text: machine.modelData.blocked
+                        color: page.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
 
-                        Label {
-                            objectName: "maintenanceProviderStatus-" + provider.key
-                            Layout.fillWidth: true
-                            visible: text.length > 0
-                            text: provider.modelData.outcome.length > 0 ? provider.modelData.outcome
-                                  : provider.modelData.updating ? (provider.modelData.status.length > 0 ? provider.modelData.status : qsTr("Updating…"))
-                                  : ""
-                            color: provider.modelData.failed ? page.error
-                                   : provider.modelData.outcome.length > 0 ? page.success : page.muted
-                            font.pixelSize: Theme.type.meta.size
-                            wrapMode: Text.Wrap
+                    Label {
+                        objectName: "maintenanceRelease-" + machine.environmentId
+                        Layout.fillWidth: true
+                        visible: machine.modelData.release !== null
+                        text: !visible ? "" : machine.modelData.release.checking ? qsTr("Checking for updates…") : machine.modelData.release.text
+                        color: page.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        objectName: "maintenanceOutcome-" + machine.environmentId
+                        Layout.fillWidth: true
+                        visible: machine.modelData.outcome !== null
+                        text: visible ? machine.modelData.outcome.text : ""
+                        color: visible && machine.modelData.outcome.ok ? page.success : page.error
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+
+                    // What updating this server takes, when it is behind.
+                    Label {
+                        Layout.fillWidth: true
+                        visible: machine.may && machine.modelData.target.length > 0 && machine.modelData.path === "desktop-manual"
+                        text: qsTr("Update the desktop app on that machine to update this server.")
+                        color: page.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.space.sm
+                        visible: machine.may
+
+                        ShellButton {
+                            objectName: "maintenanceCheck-" + machine.environmentId
+                            text: qsTr("Check for updates")
+                            enabled: machine.modelData.release === null || !machine.modelData.release.checking
+                            onClicked: Shell.dispatch("maintenance.check", { environment: machine.environmentId })
                         }
 
                         ShellButton {
-                            objectName: "maintenanceUpdateProvider-" + provider.key
-                            visible: provider.modelData.canUpdate
-                            text: qsTr("Update %1").arg(provider.modelData.name)
-                            onClicked: Shell.dispatch("maintenance.updateProvider", {
-                                environment: machine.environmentId,
-                                instanceId: provider.modelData.instanceId
-                            })
+                            objectName: "maintenanceUpdate-" + machine.environmentId
+                            visible: machine.modelData.target.length > 0 && (machine.modelData.path === "update" || machine.modelData.path === "desktop")
+                            enabled: !machine.modelData.updating
+                            primary: true
+                            text: machine.modelData.updating ? qsTr("Updating…")
+                                  : machine.modelData.path === "desktop" ? qsTr("Update the desktop app to %1").arg(machine.modelData.target)
+                                  : qsTr("Update to %1").arg(machine.modelData.target)
+                            onClicked: Shell.dispatch("maintenance.update", { environment: machine.environmentId })
+                        }
+
+                        ShellButton {
+                            objectName: "maintenanceCopyCommand-" + machine.environmentId
+                            visible: machine.modelData.target.length > 0 && machine.modelData.path === "command"
+                            text: qsTr("Copy update command")
+                            onClicked: Shell.dispatch("maintenance.copyCommand", { environment: machine.environmentId })
+                        }
+
+                        ShellButton {
+                            objectName: "maintenanceRefresh-" + machine.environmentId
+                            text: qsTr("Refresh providers")
+                            onClicked: Shell.dispatch("maintenance.refreshProviders", { environment: machine.environmentId })
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: machine.modelData.providersError.length > 0
+                        text: machine.modelData.providersError
+                        color: page.error
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+
+                    Repeater {
+                        model: machine.modelData.providers
+
+                        delegate: Item {
+                            id: provider
+
+                            required property var modelData
+                            readonly property string key: machine.environmentId + "-" + modelData.instanceId
+
+                            objectName: "maintenanceProvider-" + key
+                            Layout.fillWidth: true
+                            Layout.leftMargin: Theme.space.md
+                            implicitWidth: providerCol.implicitWidth
+                            implicitHeight: providerCol.implicitHeight
+
+                            ColumnLayout {
+                                id: providerCol
+
+                                width: parent.width
+                                spacing: Theme.space.xs
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: provider.modelData.name
+                                    color: page.foreground
+                                    font.pixelSize: Theme.type.body.size
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: text.length > 0
+                                    text: [provider.modelData.version, provider.modelData.latest ? qsTr("Latest %1").arg(provider.modelData.latest) : ""]
+                                          .filter(part => part.length > 0).join(" · ")
+                                    color: page.muted
+                                    font.pixelSize: Theme.type.meta.size
+                                }
+
+                                Label {
+                                    objectName: "maintenanceProviderStatus-" + provider.key
+                                    Layout.fillWidth: true
+                                    visible: text.length > 0
+                                    text: provider.modelData.outcome.length > 0 ? provider.modelData.outcome
+                                          : provider.modelData.updating ? (provider.modelData.status.length > 0 ? provider.modelData.status : qsTr("Updating…"))
+                                          : ""
+                                    color: provider.modelData.failed ? page.error
+                                           : provider.modelData.outcome.length > 0 ? page.success : page.muted
+                                    font.pixelSize: Theme.type.meta.size
+                                    wrapMode: Text.Wrap
+                                }
+
+                                ShellButton {
+                                    objectName: "maintenanceUpdateProvider-" + provider.key
+                                    visible: provider.modelData.canUpdate
+                                    text: qsTr("Update %1").arg(provider.modelData.name)
+                                    onClicked: Shell.dispatch("maintenance.updateProvider", {
+                                        environment: machine.environmentId,
+                                        instanceId: provider.modelData.instanceId
+                                    })
+                                }
+                            }
                         }
                     }
                 }

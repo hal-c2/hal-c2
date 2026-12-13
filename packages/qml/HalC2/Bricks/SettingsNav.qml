@@ -223,27 +223,36 @@ Rectangle {
                     border.width: row.cursor ? 1 : 0
                 }
 
-                contentItem: ColumnLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 16
-                    spacing: 1
+                contentItem: Item {
+                    implicitWidth: rowContent.implicitWidth + 32
+                    implicitHeight: rowContent.implicitHeight
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: row.isResult ? row.modelData.title : row.modelData.label
-                        color: nav.foreground
-                        font.pixelSize: Theme.type.body.size
-                        elide: Text.ElideRight
-                    }
+                    ColumnLayout {
+                        id: rowContent
 
-                    Text {
-                        Layout.fillWidth: true
-                        visible: row.isResult
-                        text: row.isResult ? row.modelData.sectionLabel : ""
-                        color: nav.muted
-                        font.pixelSize: Theme.type.caption.size
-                        elide: Text.ElideRight
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 1
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.isResult ? row.modelData.title : row.modelData.label
+                            color: nav.foreground
+                            font.pixelSize: Theme.type.body.size
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: row.isResult
+                            text: row.isResult ? row.modelData.sectionLabel : ""
+                            color: nav.muted
+                            font.pixelSize: Theme.type.caption.size
+                            elide: Text.ElideRight
+                        }
                     }
                 }
             }
@@ -283,36 +292,44 @@ Rectangle {
             font.weight: Font.DemiBold
             color: Theme.palette.color("text", "#e4e4e7")
         }
-        contentItem: ColumnLayout {
-            spacing: Theme.space.md
+        contentItem: Item {
+            implicitWidth: restoreContent.implicitWidth
+            implicitHeight: restoreContent.implicitHeight
 
-            Label {
-                objectName: "restoreList"
-                Layout.fillWidth: true
-                text: qsTr("This will reset: %1.").arg(nav.changedLabels.join(", "))
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Theme.type.body.size
-                wrapMode: Text.Wrap
-            }
+            ColumnLayout {
+                id: restoreContent
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+                width: parent.width
+                spacing: Theme.space.md
 
-                Item { Layout.fillWidth: true }
-
-                ShellButton {
-                    objectName: "cancel"
-                    subtle: true
-                    text: qsTr("Cancel")
-                    onClicked: restoreDialog.reject()
+                Label {
+                    objectName: "restoreList"
+                    Layout.fillWidth: true
+                    text: qsTr("This will reset: %1.").arg(nav.changedLabels.join(", "))
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.Wrap
                 }
 
-                ShellButton {
-                    objectName: "confirm"
-                    tint: Theme.palette.color("errorForeground", "#ef4444")
-                    text: qsTr("Restore defaults")
-                    onClicked: restoreDialog.accept()
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Item { Layout.fillWidth: true }
+
+                    ShellButton {
+                        objectName: "cancel"
+                        subtle: true
+                        text: qsTr("Cancel")
+                        onClicked: restoreDialog.reject()
+                    }
+
+                    ShellButton {
+                        objectName: "confirm"
+                        tint: Theme.palette.color("errorForeground", "#ef4444")
+                        text: qsTr("Restore defaults")
+                        onClicked: restoreDialog.accept()
+                    }
                 }
             }
         }
