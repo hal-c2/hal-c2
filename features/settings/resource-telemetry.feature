@@ -36,15 +36,8 @@ Feature: Resource monitor
     When the user watches the resource monitor
     Then a fresh snapshot of the process tree arrives every few seconds
 
+  # Upstream #19399 stopped idle sampling.
   @mc
-  Scenario: The MC samples less often while nobody watches
-    Given no client watches the resource monitor
-    Then the MC samples every 15 seconds
-    And it keeps at most one hour of samples
-
-  # Upstream #19399 stopped idle sampling. Replaces the scenario above once the MC samples
-  # only on request.
-  @backlog @mc
   Scenario: The MC samples only on request while nobody watches
     Given no client watches the resource monitor
     Then the MC takes no samples on its own
@@ -65,14 +58,13 @@ Feature: Resource monitor
     When the user watches the resource monitor
     Then host power state is shown as unavailable
 
-  # Likely already implemented: apps/server-ex/lib/hal_c2/diagnostics.ex (stale host power)
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Host power that stops being reported is shown as stale
     Given a client reported the host's power state to the MC
     When no newer report arrives for longer than the reporting interval plus a grace period
     Then the monitor shows the host power as stale rather than current
 
-  @backlog @mc
+  @mc
   Scenario: The monitor samples less often on battery and when the host is constrained
     Given the host is on battery or in low power mode or thermally throttled
     When the user watches the resource monitor
