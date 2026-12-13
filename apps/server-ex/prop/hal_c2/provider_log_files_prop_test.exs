@@ -5,7 +5,8 @@ defmodule HalC2.ProviderLogFilesPropTest do
   last write, and what they hold, read oldest first, is the tail of what was written in order;
   retention (`HalC2.ProviderLog.Retention.plan/5`) never removes a spared file, leaves nothing
   older than the age limit, removes for size only the oldest, and stops once the rest fit.
-  Thread IDs map to distinct log names that fit a file name.
+  Thread IDs map to distinct log names that fit a file name. The retention service itself is
+  `HalC2.ProviderLogRetentionPropTest`'s.
   """
   use ExUnit.Case, async: true
   use PropCheck
@@ -14,7 +15,8 @@ defmodule HalC2.ProviderLogFilesPropTest do
 
   property "rotation keeps at most its files, each about its size, in order" do
     forall {max_bytes, backups, writes} <-
-             {range(1, 64), range(1, 5), list(non_empty(list(range(?a, ?z))))} do
+             {range(1, 64), range(1, 5),
+              resize(30, list(resize(10, non_empty(list(range(?a, ?z))))))} do
       dir = Path.join(System.tmp_dir!(), "rotate-#{System.unique_integer([:positive])}")
       File.mkdir_p!(dir)
       path = Path.join(dir, "events.log")
@@ -91,13 +93,21 @@ defmodule HalC2.ProviderLogFilesPropTest do
     end
   end
 
-  # IDs that often share a long prefix, as delegated threads' do.
+  # IDs that often share a long prefix, as delegated threads' do, and (found by review on
+  # #2392) an ID spelled as the shortened name of a 201-character one once was.
   defp thread_id do
-    let {prefix, tail} <-
-          {elements(["", "parent-" <> String.duplicate("x", 300)]),
-           non_empty(list(elements(Enum.to_list(?a..?d) ++ [?-, ?/])))} do
-      prefix <> List.to_string(tail)
-    end
+    long = String.duplicate("x", 201)
+    hash = :crypto.hash(:sha256, long) |> Base.encode16(case: :lower)
+    lookalike = String.duplicate("x", 160) <> "-" <> binary_part(hash, 0, 16)
+
+    oneof([
+      let {prefix, tail} <-
+            {elements(["", "parent-" <> String.duplicate("x", 300)]),
+             non_empty(list(elements(Enum.to_list(?a..?d) ++ [?-, ?/])))} do
+        prefix <> List.to_string(tail)
+      end,
+      elements([long, lookalike])
+    ])
   end
 
   # Two IDs that differ only in characters a file name cannot hold share a log name.

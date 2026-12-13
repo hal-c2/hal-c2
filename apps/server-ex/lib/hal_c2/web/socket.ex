@@ -588,8 +588,9 @@ defmodule HalC2.Web.Socket do
   defp rpc(state, id, environment, "server.reportDesktopUpdateStatus", payload)
        when is_map(payload) do
     if desktop_host?(state) do
+      started = System.system_time(:millisecond)
       HalC2.DesktopUpdate.report(payload)
-      send(self(), {:rpc_reply, id, {:ok, %{}}})
+      reply_traced(id, "server.reportDesktopUpdateStatus", started, {:ok, %{}})
       state
     else
       scoped_rpc(state, id, environment, "server.reportDesktopUpdateStatus", payload)
@@ -661,6 +662,7 @@ defmodule HalC2.Web.Socket do
   defp local_scopes(method, payload), do: HalC2.Rpc.required_scopes(method, payload)
 
   defp check_scopes(state, id, environment, method, payload, scopes) do
+    started = System.system_time(:millisecond)
     scope = Enum.find(scopes, fn scope -> not allowed?(state, scope) end)
 
     if scope == nil do
@@ -672,9 +674,15 @@ defmodule HalC2.Web.Socket do
         "message" => "#{scope} is required"
       }
 
-      send(self(), {:rpc_reply, id, {:error, error}})
+      reply_traced(id, method, started, {:error, error})
       state
     end
+  end
+
+  # A reply this process makes itself, traced as `run_rpc/5` traces the rest.
+  defp reply_traced(id, method, started, reply) do
+    trace_rpc(method, started, reply)
+    send(self(), {:rpc_reply, id, reply})
   end
 
   @session_methods HalC2.Rpc.session_methods()

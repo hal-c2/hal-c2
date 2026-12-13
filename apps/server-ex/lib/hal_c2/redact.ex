@@ -21,27 +21,36 @@ defmodule HalC2.Redact do
 
   # `name=value` at the start of a query or after `?`, `&`, `#` or `;`. A value stops at `?`
   # and `=` too, so an address inside a value (`url=http://mc/ws?wsTicket=…`) is read as well.
-  @param ~r/(^|[?&#;])([A-Za-z0-9_.\-]+)=([^?=&#;\s"'<>]*)/
+  # A name may be percent-encoded (`ws%54icket`), as a server reading it decodes it.
+  @param ~r/(^|[?&#;])([A-Za-z0-9_.%\-]+)=([^?=&#;\s"'<>]*)/
   @userinfo ~r{(://)[^/\s@"'<>]+@}
   # A signed URL is its own credential, in its path.
   @signed_path ~r{(/api/assets/|/api/upgrade/|/api/attachments/upload/|/sites/[^/\s?#"']+/)[^/\s?#"'<>]+}
   # A bearer token written out, a JWT without padding included. (`Basic` is left to the
   # header redaction: in prose it is a word.)
   @scheme ~r{\b(Bearer)(\s+)[A-Za-z0-9._~+/=-]+}i
-  @schemes ["Bearer", "bearer", "BEARER"]
+  @scheme_word ~r/bearer/i
   @headers ~w(authorization proxy-authorization cookie set-cookie dpop)
 
   @doc "Whether a query or form parameter's name says it carries a credential."
   def credential_name?(name) when is_binary(name) do
-    name = name |> String.downcase() |> String.replace(["_", "-"], "")
+    name = name |> decode() |> String.downcase() |> String.replace(["_", "-"], "")
     name in Enum.map(@names, &String.replace(&1, "_", "")) or String.ends_with?(name, @suffixes)
   end
 
   def credential_name?(_name), do: false
 
+  # A name as the server reading it sees it; one that is not valid percent-encoding is as written.
+  defp decode(name) do
+    if String.contains?(name, "%"), do: URI.decode(name), else: name
+  rescue
+    ArgumentError -> name
+  end
+
   @doc "`text` with every credential in an address, and every bearer token, it holds replaced by `[REDACTED]`."
   def text(text) when is_binary(text) do
-    if String.contains?(text, ["=", "@", "/api/", "/sites/" | @schemes]) do
+    if String.contains?(text, ["=", "@", "/api/", "/sites/"]) or
+         Regex.match?(@scheme_word, text) do
       text
       |> then(&Regex.replace(@scheme, &1, "\\1\\2#{@marker}"))
       |> then(&Regex.replace(@userinfo, &1, "\\1#{@marker}@"))
@@ -76,7 +85,7 @@ defmodule HalC2.Redact do
     %{
       conn
       | request_path: text(conn.request_path),
-        path_info: Enum.map(conn.path_info, &text/1),
+        path_info: path_info(conn),
         query_string: text(conn.query_string),
         query_params: params(conn.query_params),
         params: params(conn.params),
@@ -87,6 +96,16 @@ defmodule HalC2.Redact do
         cookies: cookies(conn.cookies),
         resp_cookies: cookies(conn.resp_cookies)
     }
+  end
+
+  # The segments read in the whole path's context, where a signed path's token is seen; if
+  # redacting joined two segments, every segment is withheld.
+  defp path_info(%{path_info: segments, script_name: script}) do
+    redacted = ("/" <> Enum.join(script ++ segments, "/")) |> text() |> String.split("/")
+
+    if length(redacted) == length(script ++ segments) + 1,
+      do: Enum.take(redacted, -length(segments)),
+      else: Enum.map(segments, fn _ -> @marker end)
   end
 
   defp headers(headers) do

@@ -520,8 +520,11 @@ defmodule HalC2.Traces do
     }
   end
 
+  # A record written before records were redacted (`append/1`) may hold a credential: it is
+  # redacted as it is read too.
   defp parse(line) do
     with {:ok, %{} = record} <- JSON.decode(line),
+         record = HalC2.Redact.term(record),
          name when is_binary(name) and name != "" <- record["name"],
          trace_id when is_binary(trace_id) <- record["traceId"],
          span_id when is_binary(span_id) <- record["spanId"],

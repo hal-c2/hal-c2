@@ -43,9 +43,10 @@ defmodule HalC2.ProviderLog do
 
   @max_bytes 10 * 1024 * 1024
   @backups 9
-  # Room in a file name for the segment, leaving `events.` `.log` and a backup's `.10`.
+  # The longest segment kept as it is. A segment cut short keeps this much of the ID and
+  # the whole hash of it, 225 bytes: longer than any kept as it is, so the two never meet,
+  # and with `events.`, `.log` and a backup's `.10` still within a 255-byte file name.
   @max_segment 200
-  # A segment cut short keeps this much of the ID and a hash of all of it.
   @kept_prefix 160
 
   @doc "The folder the provider event logs are in."
@@ -64,7 +65,7 @@ defmodule HalC2.ProviderLog do
 
         segment when byte_size(segment) > @max_segment ->
           hash = :crypto.hash(:sha256, thread_id) |> Base.encode16(case: :lower)
-          binary_part(segment, 0, @kept_prefix) <> "-" <> binary_part(hash, 0, 16)
+          binary_part(segment, 0, @kept_prefix) <> "-" <> hash
 
         segment ->
           segment
@@ -98,21 +99,23 @@ defmodule HalC2.ProviderLog do
 
     at = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
     path = path(thread_id)
-    File.mkdir_p!(Path.dirname(path))
-    HalC2.Traces.rotate(path, @max_bytes, @backups)
-    HalC2.ProviderLog.Retention.written(path)
-
-    # Provider logs hold terminal content: a log this MC creates is its owner's alone.
-    HalC2.Paths.create_private!(path)
-
     line = ["[", at, "] NTIVE: ", payload, ?\n]
 
-    HalC2.Diagnostics.Attribution.write(
-      "provider-event-log",
-      "native.append",
-      IO.iodata_length(line),
-      fn -> File.write!(path, line, [:append]) end
-    )
+    # Retention runs the write, between its checks, so none removes the file under it.
+    HalC2.ProviderLog.Retention.append(path, fn ->
+      File.mkdir_p!(Path.dirname(path))
+      HalC2.Traces.rotate(path, @max_bytes, @backups)
+
+      # Provider logs hold terminal content: a log this MC creates is its owner's alone.
+      HalC2.Paths.create_private!(path)
+
+      HalC2.Diagnostics.Attribution.write(
+        "provider-event-log",
+        "native.append",
+        IO.iodata_length(line),
+        fn -> File.write!(path, line, [:append]) end
+      )
+    end)
   end
 
   @doc """

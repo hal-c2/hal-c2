@@ -6,25 +6,32 @@ defmodule HalC2.ProviderLog.Retention do
   the oldest until the rest fit. A file written since the previous check is a thread's
   current log and is spared; one that has not been written since falls under the limits like
   any other, so a finished thread's log is reclaimed without a restart.
+
+  The writes to the logs run in this process too (`append/2`), so a check and a write never
+  overlap: a check cannot remove a file from what it saw before a write to it.
   """
   use GenServer
 
   require Logger
 
-  @table __MODULE__
   @every :timer.hours(1)
   @max_age_s 14 * 24 * 3600
   @max_total 512 * 1024 * 1024
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  @doc "Notes that `path` was written, so the next check spares it."
-  def written(path) do
-    :ets.insert(@table, {path})
-    :ok
-  rescue
-    # Not running (the MC is starting or stopping): nothing to spare it from.
-    ArgumentError -> :ok
+  @doc """
+  Runs `write`, which rotates and appends to `path`, between checks, and spares `path` at the
+  next one. Returns what `write` returns, and raises what it raises. While retention is not
+  running (the MC is starting or stopping) nothing removes files, and `write` runs here.
+  """
+  def append(path, write) do
+    case GenServer.call(__MODULE__, {:append, path, write}, 60_000) do
+      {:ok, result} -> result
+      {:caught, kind, reason, stacktrace} -> :erlang.raise(kind, reason, stacktrace)
+    end
+  catch
+    :exit, {:noproc, _} -> write.()
   end
 
   @doc "Checks the logs now; returns the files removed."
@@ -53,29 +60,38 @@ defmodule HalC2.ProviderLog.Retention do
     Enum.map(old, &elem(&1, 0)) ++ Enum.reverse(excess)
   end
 
+  # The state is the files written since the last check.
   @impl true
   def init(nil) do
-    :ets.new(@table, [:named_table, :public, :set, write_concurrency: true])
-    # The first check is done before anything is written, so it cannot miss a write.
-    run()
+    # Writes wait for init, so this first check cannot remove a file under one.
+    run(MapSet.new())
     Process.send_after(self(), :check, @every)
-    {:ok, nil}
+    {:ok, MapSet.new()}
   end
 
   @impl true
-  def handle_call(:check, _from, state), do: {:reply, run(), state}
+  def handle_call({:append, path, write}, _from, written) do
+    reply =
+      try do
+        {:ok, write.()}
+      catch
+        kind, reason -> {:caught, kind, reason, __STACKTRACE__}
+      end
 
-  @impl true
-  def handle_info(:check, state) do
-    run()
-    Process.send_after(self(), :check, @every)
-    {:noreply, state}
+    {:reply, reply, MapSet.put(written, path)}
   end
 
-  defp run do
-    # What was written up to now is spared once; written again, it is spared again.
-    spared = @table |> :ets.tab2list() |> MapSet.new(&elem(&1, 0))
-    :ets.delete_all_objects(@table)
+  def handle_call(:check, _from, written), do: {:reply, run(written), MapSet.new()}
+
+  @impl true
+  def handle_info(:check, written) do
+    run(written)
+    Process.send_after(self(), :check, @every)
+    {:noreply, MapSet.new()}
+  end
+
+  # What was written since the last check is spared once; written again, it is spared again.
+  defp run(spared) do
     dir = HalC2.ProviderLog.dir()
 
     files =

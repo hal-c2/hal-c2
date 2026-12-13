@@ -34,6 +34,43 @@ defmodule HalC2.ProviderLogTest do
       assert first =~ "first"
       assert second =~ "second"
     end
+
+    # Found by review on #2392: a 201-character ID was cut to 160 characters and 16 hex digits
+    # of its hash, which is an ID short enough to keep as it is.
+    test "a shortened log name never meets an ID kept as it is" do
+      long = String.duplicate("x", 201)
+      hash = :crypto.hash(:sha256, long) |> Base.encode16(case: :lower)
+      short = String.duplicate("x", 160) <> "-" <> binary_part(hash, 0, 16)
+
+      assert ProviderLog.path(long) != ProviderLog.path(short)
+      assert byte_size(Path.basename(ProviderLog.path(long)) <> ".10") <= 255
+    end
+
+    # Found by review on #2392: a check planned from what it saw before a write, then removed
+    # the file the write had just appended to. A write now waits for the check under way.
+    test "a write that arrives during a check waits for it, and is kept" do
+      retention = start_supervised!(ProviderLog.Retention)
+      :ok = ProviderLog.native("thread-old", ~s({"type":"before"}))
+      path = ProviderLog.path("thread-old")
+      # Spared by the check after its write, then older than any limit allows.
+      assert path not in ProviderLog.Retention.check()
+      File.touch!(path, System.os_time(:second) - 15 * 86_400)
+
+      :erlang.trace(retention, true, [:receive])
+      :sys.suspend(retention)
+      check = Task.async(&ProviderLog.Retention.check/0)
+      assert_receive {:trace, ^retention, :receive, {:"$gen_call", _, :check}}, 5_000
+      write = Task.async(fn -> ProviderLog.native("thread-old", ~s({"type":"after"})) end)
+      # The write is queued behind the check, not written under it.
+      assert_receive {:trace, ^retention, :receive, {:"$gen_call", _, {:append, ^path, _}}},
+                     5_000
+
+      :sys.resume(retention)
+      assert path in Task.await(check)
+      assert :ok = Task.await(write)
+      assert [line] = String.split(File.read!(path), "\n", trim: true)
+      assert line =~ "after"
+    end
   end
 
   test "whatever sits under a credential key is redacted, whatever its shape" do

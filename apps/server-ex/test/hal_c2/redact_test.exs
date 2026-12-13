@@ -58,4 +58,34 @@ defmodule HalC2.RedactTest do
 
     assert Redact.text("Basic usage is fine") == "Basic usage is fine"
   end
+
+  # Found by review on #2392: the fast path matched three spellings of the scheme only.
+  test "a bearer token is redacted whatever the case of its scheme, in log lines too" do
+    assert Redact.text("Authorization: bEARER abc.def") == "Authorization: bEARER [REDACTED]"
+
+    event = %{level: :info, msg: {"sent ~s", ["Authorization: bEARER abc.def"]}, meta: %{}}
+    assert %{msg: {:string, line}} = Redact.log_filter(event, nil)
+    refute line =~ "abc.def"
+  end
+
+  # Found by review on #2392: a percent-encoded name was not read as the name it decodes to.
+  test "a credential under a percent-encoded name is redacted, the name kept as written" do
+    assert Redact.text("http://mc/ws?ws%54icket=s3cret&access%5Ftoken=s3cret&keep%5F=visible") ==
+             "http://mc/ws?ws%54icket=[REDACTED]&access%5Ftoken=[REDACTED]&keep%5F=visible"
+
+    # Not valid percent-encoding: read as written.
+    assert Redact.text("a?bad%zz=visible") == "a?bad%zz=visible"
+  end
+
+  # Found by review on #2392: `path_info` was redacted a segment at a time, where a signed
+  # path's token no longer follows its prefix.
+  test "a signed path's token is redacted from a logged conn's path segments" do
+    conn = Plug.Test.conn(:get, "/api/assets/s3cret-token")
+    event = %{level: :error, msg: {:string, "boom"}, meta: %{conn: conn}}
+    %{meta: %{conn: redacted}} = Redact.log_filter(event, nil)
+
+    assert redacted.path_info == ["api", "assets", "[REDACTED]"]
+    assert redacted.request_path == "/api/assets/[REDACTED]"
+    refute inspect(redacted, limit: :infinity) =~ "s3cret"
+  end
 end
