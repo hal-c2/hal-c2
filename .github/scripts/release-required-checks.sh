@@ -9,7 +9,9 @@
 #   proof-coverage check among them whenever the MC changed;
 # - every desktop-ljos.yml job, its scenario shards included. A shard added
 #   there must be added here, or a release never sees it; one removed there
-#   fails here as never run.
+#   fails here as never run. A job gated by `Desktop changes` (the macOS
+#   check) sits in `required_unless_skipped`: it must still have run on the
+#   commit, but a skip passes as well as a success.
 # A workflow that never ran on the commit (desktop-ljos runs only on its
 # paths, so dispatch it on the release commit first) counts as missing, not
 # as passed.
