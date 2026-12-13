@@ -298,6 +298,15 @@ Feature: Checkpoints, diffs and rewinding
     When a client asks for the diff of turn 2 of "t1"
     Then the patch shows only what run 3 changed
 
+  # Review of #2514: a run whose provider turn failed is no turn either, and what it
+  # wrote before failing is its own, not the next turn's.
+  @mc
+  Scenario: The turn after a failed run shows only its own changes
+    Given run 2 of "t1" failed after writing a file and run 3 of "t1" completed
+    When a client asks for the diff of turn 2 of "t1"
+    Then the patch shows only what run 3 changed
+    And the failed run keeps what it wrote in a checkpoint of its own
+
   # Upstream #18395: the 10 MB diff cap counts every batch of a turn together
   @mc
   Scenario: Very large diffs are capped

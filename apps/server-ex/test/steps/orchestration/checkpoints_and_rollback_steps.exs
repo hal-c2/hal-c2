@@ -1840,6 +1840,27 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     complete(context, thread, "write run-#{n}.txt")
   end
 
+  # A failed run is no turn either: what it wrote stays out of the next turn's diff.
+  step "run {int} of {string} failed after writing a file and run {int} of {string} completed",
+       %{args: [failed, thread, n, thread]} = context do
+    context = complete_through(context, thread, failed - 1)
+
+    assert %{"status" => "failed"} =
+             World.finish_turn(context, thread, "write partial.txt then fail", 10_000)
+
+    assert File.exists?(Path.join(cwd(context, thread), "partial.txt"))
+    context |> complete(thread, "write run-#{n}.txt") |> Map.put(:failed_ordinal, failed)
+  end
+
+  step "the failed run keeps what it wrote in a checkpoint of its own", context do
+    failed = Enum.at(World.runs(context, context.run_title), context.failed_ordinal - 1)
+    own = checkpoint(context, context.run_title, context.failed_ordinal)
+    assert own["runId"] == failed["id"]
+    assert own["status"] == "ready"
+    assert own["files"] |> Enum.map(& &1["path"]) == ["partial.txt"]
+    context
+  end
+
   step "the patch shows only what run {int} changed", %{args: [n]} = context do
     patch = patch(context)
     assert patch =~ "+++ b/run-#{n}.txt"

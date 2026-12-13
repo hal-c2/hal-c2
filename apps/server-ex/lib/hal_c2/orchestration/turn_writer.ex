@@ -970,11 +970,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp unrecorded(_state, _run), do: nil
 
   defp finish_active(state, status, failure, at) do
-    # A run the user stopped keeps what it changed, as one nothing drove does
-    # (`stopped_checkpoint/4`): its checkpoint and baselines are its own, captured
-    # before the run ends and so before the next run can start.
+    # A run the user stopped, or one whose provider turn failed, keeps what it changed,
+    # as a stopped one nothing drove does (`stopped_checkpoint/4`): its checkpoint and
+    # baselines are its own, captured before the run ends and so before the next run
+    # can start. It is no turn, but the next turn's own diff starts from it.
     checkpoint =
-      if status in ["completed", "interrupted"],
+      if status in ["completed", "interrupted", "failed"],
         do:
           HalC2.Traces.span("checkpoint.capture", trace_attributes(state), fn ->
             capture_checkpoint(state.turn, at)
@@ -1560,7 +1561,9 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   # A run the user stopped that nothing drove keeps what it changed: its checkpoint is
-  # captured from the folder it worked in, as a completed run's is.
+  # captured from the folder it worked in, as a completed run's is. A run abandoned as
+  # failed mostly never started (its provider off or refusing); whatever one that did
+  # left is in the next run's start baseline, so the next turn's diff leaves it out.
   defp stopped_checkpoint(thread_id, run_id, "interrupted", at) do
     stream = HalC2.Streams.state(thread_id)
     scope_id = HalC2.Checkpoint.scope_id(thread_id)
