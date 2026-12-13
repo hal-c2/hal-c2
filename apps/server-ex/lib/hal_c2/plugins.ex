@@ -74,6 +74,9 @@ defmodule HalC2.Plugins do
   # `{flowId, %{id, plugin_id, flow_id, name, revision, base}}` per flow a running plugin
   # ships, `flowId` being `plugin:<pluginId>:<flowId>`; see `shipped_flows/0`.
   @flows __MODULE__.Flows
+  # `{type, reason}` per pure node type a running plugin declares whose sandbox could not
+  # boot, so a flow says why it has no such type; see `why_missing/1`.
+  @down __MODULE__.SandboxDown
   # The pure node types' sandbox, which `feat/flows-sandbox` (#1911) brings.
   @compile {:no_warn_undefined, HalC2.Plugins.Sandbox}
   # `{{:list, pid}, ref}`, `{{:topic, id, topic, pid}, ref}` and `{{:last, id, topic}, value}`.
@@ -81,7 +84,7 @@ defmodule HalC2.Plugins do
   @heir __MODULE__.Heir
   @shapes __MODULE__.Shapes
   # The tables a scan fills (`sync/1`), held by the heir across a restart of the host.
-  @scanned [@stays, @node_types, @flows]
+  @scanned [@stays, @node_types, @flows, @down]
   @runs __MODULE__.Runs
 
   @kinds %{
@@ -525,6 +528,22 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  Why the pure node type `type` (`<pluginId>.<type>`), which a running plugin declares,
+  is not offered: its sandbox's last boot failed, and this is what it said (the machine
+  refuses user namespaces, say). Nil for any other type. Never waits on the host.
+  """
+  def why_missing(type) when is_binary(type) do
+    case :ets.whereis(@down) != :undefined and :ets.lookup(@down, type) do
+      [{_, reason}] -> reason
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  def why_missing(_type), do: nil
+
+  @doc """
   The flows the running plugins ship (`contributes.flows`), `%{id, plugin_id, flow_id,
   name, revision, base}` each: `id` is the flow's on this MC (`HalC2.Flows.Shipped`),
   `base` the shipped file as `HalC2.Flows.Overrides.base/1` reads it, and `revision`
@@ -585,7 +604,7 @@ defmodule HalC2.Plugins do
         end
 
       nil ->
-        {:error, "No running plugin offers the node type #{type}."}
+        {:error, why_missing(type) || "No running plugin offers the node type #{type}."}
     end
   end
 
@@ -1761,20 +1780,27 @@ defmodule HalC2.Plugins do
   # A running plugin's sandbox booted (`HalC2.Plugins.Sandbox`): its pure node types'
   # specs, until it boots again or the plugin stops. The listing is pushed, since a boot
   # after a refusal clears its `sandboxError`.
-  def handle_info({:sandbox_specs, id, specs}, state) do
-    case state.plugins[id] do
-      %{sup: sup, pure: pure} when sup != nil and pure != nil ->
-        {:noreply, state |> put_in([:plugins, id, :pure_specs], specs) |> sync() |> push()}
+  def handle_info({:sandbox_specs, id, specs}, state),
+    do: {:noreply, sandbox(state, id, %{pure_specs: specs, pure_down: nil}, &push/1)}
 
-      _ ->
-        {:noreply, state}
-    end
-  end
+  # Its boot failed: its pure types say why (`why_missing/1`) until one boots.
+  def handle_info({:sandbox_down, id, reason}, state),
+    do: {:noreply, sandbox(state, id, %{pure_specs: %{}, pure_down: reason}, & &1)}
 
   def handle_info(:release_instances, state),
     do: {:noreply, release_instances(%{state | release_retry: nil})}
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp sandbox(state, id, fields, then) do
+    case state.plugins[id] do
+      %{sup: sup, pure: pure} = plugin when sup != nil and pure != nil ->
+        put_in(state.plugins[id], Map.merge(plugin, fields)) |> sync() |> then.()
+
+      _ ->
+        state
+    end
+  end
 
   defp new_scanned(name),
     do:
@@ -1807,7 +1833,8 @@ defmodule HalC2.Plugins do
          |> Map.put_new(:replaces_bundled, nil)
          |> Map.put_new(:migration_held, false)
          |> Map.put_new(:pure, nil)
-         |> Map.put_new(:pure_specs, %{})}
+         |> Map.put_new(:pure_specs, %{})
+         |> Map.put_new(:pure_down, nil)}
       end)
 
     refs =
@@ -2423,6 +2450,8 @@ defmodule HalC2.Plugins do
       # and the specs of the node types there, as the sandbox last said when it booted.
       pure: nil,
       pure_specs: %{},
+      # What its sandbox said when its last boot failed, until one boots.
+      pure_down: nil,
       # The permissions host calls were refused for, since it was last enabled.
       denied: [],
       # What the last `plugins.compile` of this version found, as the listing shows it.
@@ -2548,9 +2577,12 @@ defmodule HalC2.Plugins do
   # it) and is rebuilt as the plugins load when the host starts again.
   # The node types plugin `id` offers: those its manifest declares that its module lists
   # (run in the MC) or, `pure: true`, whose `module` its sandbox answered a spec for.
-  # What the running plugins offer flows: the node types and each shipped flow's revision.
+  # What the running plugins offer flows: the node types, why the declared pure ones a
+  # sandbox could not boot are missing (a held flow says it), and each shipped flow's
+  # revision.
   defp offering do
     {@node_types |> :ets.tab2list() |> Enum.map(&elem(&1, 0)) |> Enum.sort(),
+     @down |> :ets.tab2list() |> Enum.sort(),
      @flows
      |> :ets.tab2list()
      |> Enum.map(fn {key, entry} -> {key, entry.revision} end)
@@ -2597,6 +2629,12 @@ defmodule HalC2.Plugins do
         spec = specs[module],
         is_map(spec),
         do: namespaced(id, local, nil, module, Map.put(spec, "permissions", []))
+  end
+
+  defp pure_declared(plugin) do
+    for %{"type" => type, "pure" => true} <-
+          get_in(plugin.manifest, [:package, "contributes", "nodeTypes"]) || [],
+        do: type
   end
 
   defp namespaced(id, local, module, pure, spec) do
@@ -2687,6 +2725,17 @@ defmodule HalC2.Plugins do
     keys = MapSet.new(types, &elem(&1, 0))
     for {key, _} <- :ets.tab2list(@node_types), key not in keys, do: :ets.delete(@node_types, key)
     :ets.insert(@node_types, types)
+
+    down =
+      for {id, %{sup: sup} = plugin} <- state.plugins,
+          sup != nil,
+          reason = Map.get(plugin, :pure_down),
+          type <- pure_declared(plugin),
+          do: {"#{id}.#{type}", reason}
+
+    keys = MapSet.new(down, &elem(&1, 0))
+    for {key, _} <- :ets.tab2list(@down), key not in keys, do: :ets.delete(@down, key)
+    :ets.insert(@down, down)
 
     flows =
       for {id, %{sup: sup} = plugin} <- state.plugins,
@@ -2858,7 +2907,7 @@ defmodule HalC2.Plugins do
         )
 
         DynamicSupervisor.terminate_child(state.supervisor, sup)
-        put_in(state.plugins[id], %{plugin | sup: nil, pure_specs: %{}})
+        put_in(state.plugins[id], Map.merge(plugin, %{sup: nil, pure_specs: %{}, pure_down: nil}))
 
       _ ->
         state
@@ -3035,12 +3084,13 @@ defmodule HalC2.Plugins do
     Enum.map(plugins, &entry(&1, sandbox))
   end
 
-  # Listing the plugins asks a running plugin's sandbox that never booted (this machine
-  # refused it, say) to boot again, so a machine the user fixed runs its nodes without
-  # turning it off and on; a boot sends `{:sandbox_specs, ...}`, which pushes the listing.
+  # Listing the plugins asks a running plugin's sandbox whose boot failed to boot again
+  # (`HalC2.Plugins.Sandbox.wake/1`, which does only where the boot could not start: this
+  # machine refused it, say), so a machine the user fixed runs its nodes without turning
+  # it off and on; a boot sends `{:sandbox_specs, ...}`, which pushes the listing.
   defp wake_sandboxes(state) do
     for {id, %{sup: sup, pure: pure} = plugin} <- state.plugins,
-        sup != nil and pure != nil and (Map.get(plugin, :pure_specs) || %{}) == %{},
+        sup != nil and pure != nil and Map.get(plugin, :pure_down) != nil,
         do: HalC2.Plugins.Sandbox.wake(id)
 
     state

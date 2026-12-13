@@ -7,10 +7,17 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Plugins.Sandbox
   alias HalC2.Steps.Plugins.Fixtures
 
-  defp sum(id), do: Sandbox.run_node(id, "PureProbe.Sum", %{"a" => 1}, %{"b" => 1}, %{})
+  # As a flow runs a plugin's node (`HalC2.Flows.NodeTypes.run/4`), once the host has the
+  # receipt of the sandbox's first boot: the sandbox sends it from the boot it runs before
+  # any message, so its answer to `:sys` comes after, and the host's after it handled it.
+  defp run(type) do
+    [id | _] = String.split(type, ".")
+    :sys.get_state({:via, Registry, {HalC2.Plugins.Sandbox.Registry, id}})
+    :sys.get_state(HalC2.Plugins)
+    HalC2.Plugins.run_node(type, %{"a" => 1}, %{"b" => 1}, %{})
+  end
 
   step "{string} is marked as unable to start its sandbox, saying the machine's AppArmor blocks user namespaces",
        %{args: [id]} = context do
@@ -22,11 +29,15 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   end
 
   step "the node {string} of {string} fails saying its sandbox needs unprivileged user namespaces",
-       %{args: [_type, id]} = context do
-    assert {:error, why} = sum(id)
+       %{args: [type, id]} = context do
+    assert {:error, why} = run("#{id}.#{type}")
     assert why =~ "#{id}'s sandbox cannot start: "
     assert why =~ "needs unprivileged user namespaces"
     context
+  end
+
+  step "a flow runs the node {string}", %{args: [type]} = context do
+    Map.put(context, :result, run(type))
   end
 
   step "the node fails saying its sandbox needs unprivileged user namespaces", context do
@@ -60,7 +71,7 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   end
 
   step "a flow's node {string} runs", %{args: [type]} = context do
-    assert HalC2.Plugins.run_node(type, %{"a" => 1}, %{"b" => 1}, %{}) == {:ok, %{"sum" => 2}}
+    assert run(type) == {:ok, %{"sum" => 2}}
     context
   end
 

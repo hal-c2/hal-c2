@@ -137,8 +137,8 @@ prlimit, and a machine that lets bubblewrap create user namespaces. Where it
 cannot, its entry says **Its nodes cannot run** and why. Ubuntu 24.04 and later
 refuse them through AppArmor: give `bwrap` an AppArmor profile that allows
 `userns`, or set the sysctl `kernel.apparmor_restrict_unprivileged_userns=0`,
-then open the plugin list: the plugin tries its sandbox again, and its nodes run
-once it starts.
+then open the plugin list: the plugin tries its sandbox again, at most once a
+minute, and its nodes run once it starts.
 
 To see whether a plugin's code compiles without turning it on, use **Check that
 it compiles** on its entry; the entry then says where the code fails, until the

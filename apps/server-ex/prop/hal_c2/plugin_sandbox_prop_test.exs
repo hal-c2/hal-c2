@@ -19,9 +19,11 @@ defmodule HalC2.PluginSandboxPropTest do
     a crash; it asks again on every start until it is let, and once let it is not
     asked again. `Sandbox.check/0`, which the plugin list reads, answers the last
     probe and probes only when there was none, across restarts of the plugin;
-  - `Sandbox.wake/1`, which listing the plugins sends a sandbox that never booted, boots
-    one with no VM as its next call would (asking a refused probe again), and leaves a
-    running or given-up one alone.
+  - `Sandbox.wake/1`, which listing the plugins sends a sandbox whose boot failed, boots
+    one with no VM whose last start was refused as its next call would (asking the probe
+    again), at most once a minute on the MC's monotonic clock, and leaves any other
+    alone: a running or given-up one, one that crashed, and one whose script stopped as
+    it started, which so boots at most once however often the plugins are listed.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -77,10 +79,21 @@ defmodule HalC2.PluginSandboxPropTest do
   # `vm`: a sandbox is running; `broken`: its script stops as it starts; `crashes`: how
   # often it crashed since the plugin started; `off`: it gave up; `refused`: bubblewrap
   # is refused user namespaces now; `probed`: what the MC kept of its last probe (nil
-  # before one), which outlives the plugin.
+  # before one), which outlives the plugin; `turned_away`: the sandbox's last start was
+  # refused, which is when `wake/0` boots it; `fresh`: no wake has booted it in the last
+  # minute (`tick/0` moves the clock a minute on).
 
   def initial_state,
-    do: %{vm: false, broken: false, crashes: 0, off: false, refused: false, probed: nil}
+    do: %{
+      vm: false,
+      broken: false,
+      crashes: 0,
+      off: false,
+      refused: false,
+      probed: nil,
+      turned_away: false,
+      fresh: true
+    }
 
   def command(_s) do
     frequency([
@@ -88,35 +101,42 @@ defmodule HalC2.PluginSandboxPropTest do
       {1, {:call, __MODULE__, :break, [boolean()]}},
       {2, {:call, __MODULE__, :refuse, [boolean()]}},
       {1, {:call, __MODULE__, :check, []}},
-      {1, {:call, __MODULE__, :wake, []}},
+      {2, {:call, __MODULE__, :wake, []}},
+      {1, {:call, __MODULE__, :tick, []}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
 
-  # A broken script fails its boot after the boot was asked for; a call waits for that,
-  # and `wake/0` only for a boot that gets ready.
-  def precondition(s, {:call, _, :wake, []}), do: not s.broken
   def precondition(_s, _call), do: true
 
   def next_state(s, _result, {:call, _, :call, [_]}) when s.off, do: s
 
   # A sandbox that has to start probes first, unless the last probe let it.
   def next_state(s, _result, {:call, _, :call, [function]}) when not s.vm do
-    if starts?(s), do: called(%{s | probed: :ok}, function), else: %{s | probed: :refused}
+    if starts?(s),
+      do: called(%{s | probed: :ok, turned_away: false}, function),
+      else: %{s | probed: :refused, turned_away: true}
   end
 
   def next_state(s, _result, {:call, _, :call, [function]}), do: called(s, function)
-  def next_state(s, _result, {:call, _, :wake, []}) when s.off or s.vm, do: s
 
-  def next_state(s, _result, {:call, _, :wake, []}),
-    do: if(starts?(s), do: %{s | probed: :ok, vm: true}, else: %{s | probed: :refused})
+  def next_state(s, _result, {:call, _, :wake, []}) do
+    case woken(s) do
+      :left -> s
+      :refused -> %{s | probed: :refused, fresh: false}
+      :failed -> %{s | probed: :ok, turned_away: false, fresh: false}
+      :booted -> %{s | probed: :ok, turned_away: false, vm: true, fresh: false}
+    end
+  end
 
   def next_state(s, _result, {:call, _, :break, [broken]}), do: %{s | broken: broken}
   def next_state(s, _result, {:call, _, :refuse, [refused]}), do: %{s | refused: refused}
   def next_state(s, _result, {:call, _, :check, []}), do: %{s | probed: kept(s)}
 
   def next_state(s, _result, {:call, _, :restart, []}),
-    do: %{s | vm: false, crashes: 0, off: false}
+    do: %{s | vm: false, crashes: 0, off: false, turned_away: false, fresh: true}
+
+  def next_state(s, _result, {:call, _, :tick, []}), do: %{s | fresh: true}
 
   defp called(s, _function) when not s.vm and s.broken, do: s
 
@@ -128,8 +148,18 @@ defmodule HalC2.PluginSandboxPropTest do
   defp called(s, _function), do: %{s | vm: true}
 
   defp starts?(s), do: s.probed == :ok or not s.refused
+
+  # What a wake does: only a sandbox with no VM whose last start was refused starts, and
+  # no more than once a minute.
+  defp woken(s) when s.off or s.vm or not s.turned_away or not s.fresh, do: :left
+
+  defp woken(s),
+    do: if(not starts?(s), do: :refused, else: if(s.broken, do: :failed, else: :booted))
+
   defp kept(%{probed: nil} = s), do: if(s.refused, do: :refused, else: :ok)
   defp kept(s), do: s.probed
+
+  def postcondition(s, {:call, _, :wake, []}, result), do: result == woken(s)
 
   def postcondition(s, {:call, _, :check, []}, result) do
     case kept(s) do
@@ -186,27 +216,39 @@ defmodule HalC2.PluginSandboxPropTest do
   # What the plugin list reads.
   def check, do: Sandbox.check()
 
-  # What listing the plugins does (`Sandbox.wake/1`), then, if a boot began, its
-  # receipt: the specs the sandbox sends once ready.
+  # What listing the plugins does (`Sandbox.wake/1`), and what came of it: `:booted`
+  # (its specs, once ready), `:failed` (its script stopped as it started), `:refused` (it
+  # tried and could not start, which a repeated reason does not tell again) or `:left`.
   def wake do
     pid = Process.get(:sandbox)
-    flush_specs()
+    flush_receipts()
+    before = :sys.get_state(pid).woken_at
     :ok = Sandbox.wake(pid)
 
-    if :sys.get_state(pid).status == :booting do
-      receive do
-        {:sandbox_specs, "plugin", _specs} -> :ok
-      after
-        5_000 -> :never_ready
-      end
-    else
-      :ok
+    case :sys.get_state(pid) do
+      %{status: :booting} ->
+        receive do
+          {:sandbox_specs, "plugin", _specs} -> :booted
+          {:sandbox_down, "plugin", _why} -> :failed
+        after
+          5_000 -> :never_ready
+        end
+
+      %{woken_at: ^before} ->
+        :left
+
+      _tried ->
+        :refused
     end
   end
 
-  defp flush_specs do
+  # A minute passes on the sandbox's clock.
+  def tick, do: :atomics.add(Process.get(:clock), 1, 60_000)
+
+  defp flush_receipts do
     receive do
-      {:sandbox_specs, _, _} -> flush_specs()
+      {:sandbox_specs, _, _} -> flush_receipts()
+      {:sandbox_down, _, _} -> flush_receipts()
     after
       0 -> :ok
     end
@@ -222,6 +264,7 @@ defmodule HalC2.PluginSandboxPropTest do
     script = Process.get(:script)
     broken = Process.get(:broken)
     bwrap = Process.get(:bwrap)
+    clock = Process.get(:clock)
     sh = System.find_executable("sh")
 
     {:ok, pid} =
@@ -234,7 +277,8 @@ defmodule HalC2.PluginSandboxPropTest do
            boot_timeout: 5_000,
            max_restarts: @max_restarts,
            max_seconds: 3_600,
-           notify: self()
+           notify: self(),
+           now: fn -> :atomics.get(clock, 1) end
          ]}
       )
 
@@ -267,6 +311,7 @@ defmodule HalC2.PluginSandboxPropTest do
     # `HalC2.Bwrap.executable/1` answers Linux only; the fake bwrap runs anywhere.
     Application.put_env(:hal_c2, :os_type, {:unix, :linux})
     Process.put(:refused, refused)
+    Process.put(:clock, :atomics.new(1, signed: true))
     Process.put(:bwrap, bwrap)
     Process.put(:script, script)
     Process.put(:broken, Path.join(dir, "broken"))

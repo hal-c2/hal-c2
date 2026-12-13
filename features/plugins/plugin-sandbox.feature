@@ -1,7 +1,7 @@
 # Sources:
 #   apps/server-ex/lib/hal_c2/bwrap.ex (the one probe of whether bubblewrap may create user namespaces, kept)
 #   apps/server-ex/lib/hal_c2/plugins/sandbox.ex (check/0, and the probe asked again as a sandbox starts)
-#   apps/server-ex/lib/hal_c2/plugins.ex (the listing's sandboxError)
+#   apps/server-ex/lib/hal_c2/plugins.ex (the listing's sandboxError, and why a flow has no such node type)
 #   packages/contracts/src/plugin.ts (the listing's sandboxError)
 #   packages/qml/HalC2/Bricks/PluginsSettings.qml (the card says why its nodes cannot run)
 #   docs/user/plugins.md
@@ -28,7 +28,7 @@ Feature: A plugin's sandbox that cannot start on this machine
   Scenario: A sandboxed plugin's node says its sandbox cannot start where user namespaces are blocked
     Given this machine blocks unprivileged user namespaces
     And the package "pure-probe" whose pure node "escape" tries to get out is enabled
-    When the node "sum" of "pure-probe" runs
+    When a flow runs the node "pure-probe.sum"
     Then the node fails saying its sandbox needs unprivileged user namespaces
 
   @mc
