@@ -8,6 +8,10 @@ import HalC2.Shell
 // platform expects (the caller picks the side). `trafficLights` swaps the
 // glyph buttons for macOS-style dots that reveal their glyph on hover and go
 // grey while the window is inactive.
+//
+// On macOS it draws nothing: a window there keeps AppKit's own buttons (a
+// shell asks for them with Qt.ExpandedClientAreaHint, as the examples do),
+// and drawn ones beside them would be a second, false set.
 Row {
     id: controls
 
@@ -32,7 +36,7 @@ Row {
     }
 
     Repeater {
-        model: controls.order
+        model: Qt.platform.os === "osx" ? [] : controls.order
 
         AbstractButton {
             id: button
