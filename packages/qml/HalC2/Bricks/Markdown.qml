@@ -200,8 +200,7 @@ Item {
             ShellMenuItem {
                 objectName: "openWebLink"
                 text: qsTr("Open link")
-                // As ShellBridge::webLink, which still decides: an http or https address with a host.
-                enabled: /^https?:\/\/[^\/?#\s]+/i.test(linkMenu.link)
+                enabled: root.webHost(linkMenu.link).length > 0
                 onTriggered: root.linkActivated(linkMenu.link, false)
             }
             ShellMenuItem {
@@ -210,6 +209,128 @@ Item {
                 onTriggered: Shell.setClipboardText(linkMenu.link)
             }
         }
+    }
+
+    // Asks before a tapped link in text someone else wrote opens
+    // (`webLinksOnly`): a finger has no hover to show where it goes, and the
+    // link's words can name another address. The host, without any
+    // `user@` before it, stands out above the whole address (#1815). A long
+    // address scrolls between them and the buttons, which stay on screen.
+    Component {
+        id: webLinkConfirm
+
+        Dialog {
+            id: confirm
+
+            property string link: ""
+            readonly property string host: root.webHost(link)
+            // What the window leaves the host and the address, with the buttons drawn.
+            readonly property real bodyRoom: (parent?.height ?? 800) / scale - 32 - topPadding - bottomPadding - actions.height - Theme.space.sm
+
+            objectName: "webLinkConfirm"
+            parent: Overlay.overlay
+            modal: true
+            anchors.centerIn: parent
+            scale: Shell.state.layout?.zoom ?? 1
+            transformOrigin: Item.TopLeft
+            width: Math.min(440, (parent?.width ?? 472) / scale - 32)
+            padding: Theme.space.lg
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            onClosed: confirm.destroy()
+
+            Overlay.modal: ShellScrim {}
+            background: ShellPopoverSurface {}
+            contentItem: Column {
+                spacing: Theme.space.sm
+                Flickable {
+                    objectName: "webLinkBodyView"
+                    width: parent.width
+                    height: Math.min(body.implicitHeight, Math.max(address.font.pixelSize * 4, confirm.bodyRoom))
+                    contentWidth: width
+                    contentHeight: body.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar {
+                        Accessible.name: qsTr("Scroll the link's host and address")
+                    }
+
+                    Column {
+                        id: body
+
+                        width: parent.width
+                        spacing: Theme.space.sm
+                        Label {
+                            id: hostLabel
+
+                            objectName: "webLinkHost"
+                            width: parent.width
+                            text: confirm.host.length > 0 ? confirm.host : qsTr("Not a web address")
+                            font.pixelSize: Theme.type.title.size
+                            font.weight: Font.DemiBold
+                            color: Theme.palette.color("text", "#e4e4e7")
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        Label {
+                            id: address
+
+                            objectName: "webLinkAddress"
+                            width: parent.width
+                            text: confirm.link
+                            textFormat: Text.PlainText
+                            color: Theme.palette.color("textMuted", "#a1a1aa")
+                            font.family: root.monoFamily
+                            font.pixelSize: Theme.type.body.size
+                            wrapMode: Text.WrapAnywhere
+                        }
+                    }
+                }
+                Row {
+                    id: actions
+
+                    anchors.right: parent.right
+                    topPadding: Theme.space.sm
+                    spacing: Theme.space.sm
+                    ShellButton {
+                        objectName: "webLinkCopy"
+                        text: qsTr("Copy")
+                        onClicked: {
+                            Shell.setClipboardText(confirm.link);
+                            confirm.close();
+                        }
+                    }
+                    ShellButton {
+                        objectName: "webLinkCancel"
+                        text: qsTr("Cancel")
+                        onClicked: confirm.close()
+                    }
+                    ShellButton {
+                        objectName: "webLinkOpen"
+                        text: qsTr("Open")
+                        primary: true
+                        enabled: confirm.host.length > 0
+                        onClicked: {
+                            const link = confirm.link;
+                            confirm.close();
+                            root.linkActivated(link, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The host a browser opens for `link`, or "" when it opens none. Read as
+    // ShellBridge::webLink does (WHATWG): a tab or newline anywhere is
+    // dropped, `\` ends the authority as `/` does, and a space does not, so
+    // `https://evil.test\@example.com/` and `https://example.com @evil.test/`
+    // go to evil.test. Whitespace may sit in the userinfo before the last `@`;
+    // the host after it, with its port, must be non-empty and hold none, or the
+    // address is refused (`https:// example.com/`). The menu's Open and the
+    // confirmation's Open both ask this.
+    function webHost(link: string): string {
+        const authority = (/^https?:\/\/([^\/\\?#]+)/i.exec(link.replace(/[\t\n\r]/g, "")) ?? ["", ""])[1];
+        const host = authority.replace(/^.*@/, "");
+        return /^[^\s:]\S*$/.test(host) ? host : "";
     }
 
     // The link at (x, y) in the brick, or "".
@@ -376,8 +497,15 @@ Item {
             if (link.length > 0 && !link.startsWith("task:"))
                 root.linkActivated(link, external === true);
         }
+        // Tells the panel which link a mouse or touchpad rests on, so it reads
+        // that pull request for its card. A finger resting on a link sets
+        // hoveredLink too, and has no hover to show a card for.
+        function previewLink() {
+            if (root.linkPreviews !== null)
+                root.linkPreviews.hover(linkPointer.hovered && !hoveredLink.startsWith("task:") ? hoveredLink : "");
+        }
         // The link under the pointer is a pull request the panel can read: its card shows instead.
-        readonly property bool previewed: root.linkPreviews !== null && hoveredLink.length > 0 && root.linkPreviews.address === hoveredLink
+        readonly property bool previewed: linkPointer.hovered && root.linkPreviews !== null && hoveredLink.length > 0 && root.linkPreviews.address === hoveredLink
 
         textFormat: TextEdit.RichText
         wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
@@ -393,10 +521,7 @@ Item {
             if (link.startsWith("task:"))
                 root.linkActivated(link, false);
         }
-        onHoveredLinkChanged: {
-            if (root.linkPreviews !== null)
-                root.linkPreviews.hover(hoveredLink.startsWith("task:") ? "" : hoveredLink);
-        }
+        onHoveredLinkChanged: previewLink()
         onSelectedTextChanged: root.track(this)
         // Qt's own copy would carry the word joiners inline code is drawn with.
         Keys.onPressed: event => {
@@ -409,9 +534,10 @@ Item {
             return [this];
         }
         // Shown off its own text: bound to the link instead, it could open
-        // with the previous link's text.
+        // with the previous link's text. Only a pointer that can Ctrl-click
+        // is told to: a finger resting on a link sets hoveredLink too.
         ToolTip.visible: ToolTip.text.length > 0
-        ToolTip.text: hoveredLink.length > 0 && !hoveredLink.startsWith("task:") && !previewed ? qsTr("%1\n%2-click to open").arg(hoveredLink).arg(Qt.platform.os === "osx" ? "⌘" : "Ctrl") : ""
+        ToolTip.text: linkPointer.hovered && hoveredLink.length > 0 && !hoveredLink.startsWith("task:") && !previewed ? qsTr("%1\n%2-click to open").arg(hoveredLink).arg(Qt.platform.os === "osx" ? "⌘" : "Ctrl") : ""
         ToolTip.delay: 600
         TapHandler {
             acceptedButtons: Qt.LeftButton
@@ -430,6 +556,8 @@ Item {
         }
         HoverHandler {
             id: linkPointer
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onHoveredChanged: richText.previewLink()
         }
         PullRequestLinkCard {
             previews: root.linkPreviews
@@ -453,12 +581,22 @@ Item {
                 });
             }
         }
-        // A finger follows a link with a tap, and holds it for its menu.
+        // A finger follows a link with a tap, and holds it for its menu. In
+        // text someone else wrote the tap asks first, showing the address; a
+        // mouse's Ctrl-click does not, as the pointer has shown it already.
         TapHandler {
             id: touchLink
             acceptedDevices: PointerDevice.TouchScreen
             // ljos-allow(focus-pointer-only): a read-only TextEdit has no keyboard path to its links yet, hal-c2#574
-            onTapped: eventPoint => richText.follow(eventPoint)
+            onTapped: eventPoint => {
+                const link = richText.linkAt(eventPoint.position.x, eventPoint.position.y);
+                if (link.length > 0 && root.webLinksOnly)
+                    webLinkConfirm.createObject(root, {
+                        link: link
+                    }).open();
+                else
+                    richText.follow(eventPoint);
+            }
             onLongPressed: richText.linkMenu(touchLink.point.position, touchLink.point.scenePosition)
         }
         // The secondary button on a link offers what can be done with it,

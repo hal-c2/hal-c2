@@ -164,8 +164,9 @@ fn open(world: &mut World) -> Outcome {
         fixture.written = true;
         write_manifest(world)?;
     }
-    if world.shell_subscriptions() == 0 {
-        // The shell starts once an MC has answered, even one since gone.
+    // The shell starts once an MC has answered, even one since gone. One started
+    // with no environment at all stays without one.
+    if world.shell_subscriptions() == 0 && !world.unpaired() {
         world.connect()?;
         world.sync()?;
     }

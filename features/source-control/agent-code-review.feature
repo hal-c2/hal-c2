@@ -1,5 +1,6 @@
 # Sources:
 #   plugins/code-review/plugin.json (settings, permissions, pages, thread kinds)
+#   apps/server-ex/lib/hal_c2/provider_usage_limits.ex (an instance's account changing ends a usage-limit pause)
 #   apps/server-ex/lib/hal_c2/open_shell/review.ex, broker.ex (review sandboxes, their lease and the report broker)
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex, codex/thread_runtime.ex (a sandboxed turn skips this machine's checks, skills, tasks and quota)
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
@@ -18,6 +19,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
 #   https://github.com/hal-c2/hal-c2/issues/1797 (an unsandboxed review fetches only the submodules its base branch already reaches)
 #   https://github.com/hal-c2/hal-c2/issues/1800 (the host-side git work around a review is bounded in time and in what it writes)
+#   https://github.com/hal-c2/hal-c2/issues/1855 (Stop ends a review's checkout still under way)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
@@ -25,6 +27,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/2103 (a late-bound login, a recycled login's warning, a refused checkout's approval)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   https://github.com/hal-c2/hal-c2/issues/1634 (checkouts no review owns are swept; a merged or closed pull request's checkout goes)
+#   https://github.com/hal-c2/hal-c2/issues/1687 (the reviews list leaves out findings; the page reads the open review's)
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
 #   The user's cluster of a Linux MC with Podman and a Mac with no container runtime: the Mac's reviews that need a sandbox go to the Linux MC
@@ -753,6 +756,17 @@ Feature: Agent code review
       When the user starts a review of #12
       Then the review of #12 is failed saying "wrote more than 0 bytes"
 
+    # Stop ends a review's checkout still under way, so a stopped review writes no
+    # more of its fetch, worktree or bundle here (#1855).
+    @mc
+    Scenario: Stopping a review whose checkout is still being fetched ends the fetch
+      Given the fetches of a review's checkout wait until they are let go
+      And the user starts a review of #12
+      And the checkout of #12 is being fetched
+      When the user stops the review of #12
+      Then the review of #12 is failed saying "Stopped."
+      And nothing fetches #12 any more
+
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
     The agent reviewing a pull request runs in an OpenShell sandbox: a checkout of the
@@ -1216,6 +1230,17 @@ Feature: Agent code review
       Then "code-review" no longer says reviews are paused
       And the review of #12 is running again
 
+    # The limit was the account's: another account of the same provider has its own. A
+    # sign-out, or an account change on another provider, leaves the pause.
+    @mc
+    Scenario: Signing in to another account ends a usage-limit pause
+      Given a review of #12 is running
+      And the agent's provider is signed in as "ada@example.com"
+      When the agent's turn ends because its usage limit is reached
+      And the agent's provider is signed in as "grace@example.com" instead
+      Then the review of #12 is running again
+      And "code-review" no longer says reviews are paused
+
     # Asking to look is the user's say-so, as a start is.
     @mc
     Scenario: Looking at the pull requests now ends a usage-limit pause
@@ -1583,6 +1608,15 @@ Feature: Agent code review
       When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
       Then the clients of its thread see a review of #12 waiting with the verdict "changes requested"
 
+    # #1687: the list goes whole to every client on each change, so it leaves out
+    # what only the review a user opens shows.
+    @mc
+    Scenario: The reviews list leaves out the findings, which opening a review reads
+      Given a review of #12 is running
+      When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
+      Then the reviews list shows #12 waiting without its summary or comments
+      And opening the review of #12 reads its verdict, summary and comments
+
     @desktop @mobile @tui @backlog-mobile @backlog-tui
     Scenario: The reviews page lists reviews by state
       Given reviews of #12 running, #13 waiting to be published and #14 failed
@@ -1608,6 +1642,16 @@ Feature: Agent code review
       Then "https://example.com/guide" opens in the browser
       When the user opens "hosts"
       Then nothing opens
+
+    # #1815: a finger has no hover, so on a phone a link tapped in a review's text shows its
+    # address, its host set apart, before it opens, as in a pull request's text. The phone
+    # has no plugin pages to show the "Reviews" page on yet: #2002.
+    @mobile @backlog @priority-high
+    Scenario: A link tapped in a review's text on the phone shows where it goes before it opens
+      Given the review of #13 is waiting with a summary that links "the guide" to "https://example.com/guide"
+      When the user taps "the guide" on the "Reviews" page on the phone
+      Then "https://example.com/guide" is shown
+      And nothing opens
 
     @desktop @mobile @tui @backlog-mobile @backlog-tui
     Scenario: The reviews page shows a check the machine blocked as a problem of the machine

@@ -1,4 +1,5 @@
 defmodule HalC2.OpenShell.ReviewTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # Review sandboxes (#1412) against the fake gateway, whose sandbox is a directory
   # here (`HalC2.Test.FakeSandbox`). The app env's `:home` names the MC.
   use ExUnit.Case, async: false
@@ -896,7 +897,7 @@ defmodule HalC2.OpenShell.ReviewTest do
       *"bundle create"*)
         #{script} ;;
     esac
-    exec '#{real}' "$@"
+    exec #{sh(real)} "$@"
     """)
 
     File.chmod!(git, 0o755)

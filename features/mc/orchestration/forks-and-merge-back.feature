@@ -49,7 +49,7 @@ Feature: Forking a thread and merging work back
     Then thread "f1" is titled "Try a different parser"
 
   # Upstream #24014: a fork made while its source's title was being generated stayed marked as regenerating forever.
-  @mc @backlog
+  @mc
   Scenario: A fork does not inherit its source's title regeneration
     Given the title of "t1" is still being generated
     When the user forks "t1" as "f1"
@@ -120,7 +120,7 @@ Feature: Forking a thread and merging work back
     Then "f1" still shows the copied history and its diffs
 
   # Upstream #16623: a fork keeps its pull request links but does not watch them.
-  @backlog @mc
+  @mc
   Scenario: A fork keeps the pull request links but not their watches
     Given a thread is linked to a pull request it watches
     When the user forks the thread
@@ -149,7 +149,7 @@ Feature: Forking a thread and merging work back
 
   # Upstream #26901: a native fork of a running Claude or OpenCode session failed, and a Codex one
   # forked the live session; whether the source runs is checked again when the fork first runs.
-  @backlog @mc @priority-high
+  @mc
   Scenario: A fork of a thread that is running starts from a transcript on every provider
     Given "f1" is a fork of "t1" at run 2 on "codex"
     And "t1" is running when "f1" first runs
@@ -198,8 +198,9 @@ Feature: Forking a thread and merging work back
     Then the run fails saying the fork point cannot be honoured on paginated history
 
   # Upstream #29902: the fork was cut at "the turn after run 1", which was an undone turn the
-  # provider no longer had, so the provider copied the whole conversation.
-  @backlog @mc @priority-high
+  # provider no longer had, so the provider copied the whole conversation. The MC made the
+  # same cut for Pi and OpenCode, whose fork's first run then failed to start (#2511).
+  @mc @priority-high
   Scenario Outline: A native fork after an undo gives the agent only the history the fork shows
     Given "t1" ran runs 1 and 2 on "<provider>", the user undid run 2 and then ran run 3
     And "f1" is a fork of "t1" at run 1 on "<provider>"
@@ -211,6 +212,7 @@ Feature: Forking a thread and merging work back
       | codex       |
       | opencode    |
       | claudeAgent |
+      | pi          |
 
   @mc
   Scenario: Merging a fork back queues its work for the parent's next run
@@ -247,7 +249,9 @@ Feature: Forking a thread and merging work back
     Then the earlier merge-back transfer is superseded by the new one
     And only the new merge reaches the parent's next run
 
-  @mc
+  # Replaced by "Merging back is refused while the parent holds another fork's unused work" below
+  # (upstream #26901).
+  @mc @dropped
   Scenario: Merges from different forks all reach the parent's next run
     Given "f1" and "f2" were each merged back into "t1"
     When the user sends "Continue" to "t1"
@@ -280,7 +284,7 @@ Feature: Forking a thread and merging work back
   # Upstream #23554: a merge into a busy parent left a transfer its queued message could not take,
   # and that message failed.
   # Upstream #26901: Bring back is refused while the parent runs.
-  @backlog @mc @priority-high
+  @mc
   Scenario Outline: Merging back into a parent that is busy is refused
     Given "f1" is a fork of "t1"
     And <busy>
@@ -298,15 +302,16 @@ Feature: Forking a thread and merging work back
 
   # Upstream #26901: Bring back is also refused while the parent still holds another fork's unused
   # work; this replaces "Merges from different forks all reach the parent's next run" above.
-  @backlog @mc
+  @mc
   Scenario: Merging back is refused while the parent holds another fork's unused work
     Given "f2" was merged back into "t1" and "t1" has not run since
+    And "f1" is a fork of "t1" at run 2 and has completed run 3
     When the user merges "f1" back into "t1"
     Then the command fails saying "t1" already has pending context from another fork
     And only the merge from "f2" reaches the parent's next run
 
   # Upstream #23554: the refusal does not block ordinary messages, and the merge works once idle.
-  @backlog @mc
+  @mc
   Scenario: A refused merge-back can be retried once the parent is idle
     Given merging "f1" back into the busy "t1" was refused
     When the user queues a message in "t1"

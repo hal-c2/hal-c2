@@ -37,16 +37,23 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.follow/4" => "subscribe",
       "HalC2.Streams.watch/2" => "subscribe",
       "HalC2.Streams.unsubscribe/3" => "unsubscribe",
+      # The commits run inside, one of which carries a command's receipt into its own
+      # transaction: a commit to the stream either way.
+      "HalC2.Streams.with_receipt/4" => ~w(commit transact transact-nothing transact-raises),
+      "HalC2.Streams.without_receipt/1" => ~w(commit transact transact-nothing transact-raises),
       "HalC2.Streams.Server.commit/3" => "commit",
+      # A commit carrying a command's receipt into the same transaction.
+      "HalC2.Streams.Server.commit/4" => "commit",
       "HalC2.Streams.Server.transact/3" => ~w(transact transact-nothing transact-raises),
+      "HalC2.Streams.Server.transact/4" => ~w(transact transact-nothing transact-raises),
       "HalC2.Streams.Server.subscribe/3" => "subscribe",
       "HalC2.Streams.Server.subscribe/4" => "subscribe",
       "HalC2.Streams.Server.follow/4" => "subscribe",
       "HalC2.Streams.Server.watch/2" => "subscribe",
       "HalC2.Streams.Server.unsubscribe/3" => "unsubscribe",
       "HalC2.Streams.Server handle_call {:subscribe, _, _, _}" => "subscribe",
-      "HalC2.Streams.Server handle_call {:commit, _, _}" => "commit",
-      "HalC2.Streams.Server handle_call {:transact, _, _}" =>
+      "HalC2.Streams.Server handle_call {:commit, _, _, _}" => "commit",
+      "HalC2.Streams.Server handle_call {:transact, _, _, _}" =>
         ~w(transact transact-nothing transact-raises),
       "HalC2.Streams.Server handle_cast {:unsubscribe, _}" => "cast-unsubscribe",
       # A stale tag changes nothing: stream_relay_proof_test.exs proves the tags.
@@ -102,7 +109,7 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.Server.handle/1" => "names what a client's copy is a copy of",
       "HalC2.Streams.Server.idle_stop/0" =>
         "the length of the idle timeout, which the model leaves to the timeout rule",
-      "HalC2.Streams.Server handle_call {:commit, _, []}" =>
+      "HalC2.Streams.Server handle_call {:commit, _, [], _}" =>
         "commits nothing, so nothing changes",
       "HalC2.Streams.Server handle_call {:more, _, _}" => @read,
       "HalC2.Streams.Server handle_call {:more, _, _, _}" => @read,

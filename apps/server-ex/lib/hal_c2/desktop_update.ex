@@ -9,7 +9,10 @@ defmodule HalC2.DesktopUpdate do
   `server.reportDesktopUpdateStatus` reports (`report/1`): one when it connects, and
   one on every change of its updater, carrying the `requestId` of the run it is in.
 
-  One run at a time. Its stages ("downloading", then "installing") go to the
+  One run at a time. The desktop app acknowledges a request with its first report
+  carrying the run's `requestId`; a run it does not acknowledge within
+  `:desktop_ack_timeout` (30 seconds), or whose socket goes before it does, fails at
+  once rather than waiting out the run's own deadline. Its stages ("downloading", then "installing") go to the
   requester's progress pid once each, as `HalC2.Upgrade` sends its own; the run ends
   when the desktop app has the update ready to install, is already current, fails,
   stops reporting, or takes longer than `:desktop_update_timeout`. A ready update is
@@ -32,6 +35,7 @@ defmodule HalC2.DesktopUpdate do
 
   @update_timeout :timer.minutes(20)
   @install_timeout :timer.minutes(2)
+  @ack_timeout :timer.seconds(30)
   @unavailable "This server was not started by the HAL-C2 desktop app, so it cannot drive a desktop update."
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -41,6 +45,9 @@ defmodule HalC2.DesktopUpdate do
 
   @doc "How long a run may take before it times out (`:desktop_update_timeout`)."
   def update_timeout, do: Application.get_env(:hal_c2, :desktop_update_timeout, @update_timeout)
+
+  @doc "How long the desktop app may take to acknowledge a request (`:desktop_ack_timeout`)."
+  def ack_timeout, do: Application.get_env(:hal_c2, :desktop_ack_timeout, @ack_timeout)
 
   @doc "How long a committed update may go without a result (`:desktop_install_timeout`)."
   def install_timeout,
@@ -99,7 +106,9 @@ defmodule HalC2.DesktopUpdate do
           owner_ref: Process.monitor(owner),
           progress: progress,
           stage: nil,
-          timer: deadline(update_timeout(), id, :update)
+          timer: deadline(update_timeout(), id, :update),
+          ack: deadline(ack_timeout(), id, :ack),
+          acked: false
         }
 
         control(state, "requestDesktopUpdate", id)
@@ -127,7 +136,7 @@ defmodule HalC2.DesktopUpdate do
     id = report["requestId"]
 
     cond do
-      state.run && id == state.run.id -> {:noreply, run_report(state, report)}
+      state.run && id == state.run.id -> {:noreply, state |> acknowledged() |> run_report(report)}
       state.install && id == state.install.id -> {:noreply, install_report(state, report)}
       state.install && state.install.restored && id == nil -> {:noreply, install_done(state)}
       # The connect report, or one of a run that already ended.
@@ -150,6 +159,11 @@ defmodule HalC2.DesktopUpdate do
   def handle_info({:deadline, id, :update}, %{run: %{id: id}} = state) do
     control(state, "cancelDesktopUpdate", id)
     {:noreply, finish(state, failure("The desktop app did not finish the update in time."))}
+  end
+
+  def handle_info({:deadline, id, :ack}, %{run: %{id: id, acked: false}} = state) do
+    control(state, "cancelDesktopUpdate", id)
+    {:noreply, finish(state, failure("The desktop app did not respond to the update request."))}
   end
 
   def handle_info({:deadline, id, :install}, %{install: %{id: id}} = state),
@@ -242,12 +256,27 @@ defmodule HalC2.DesktopUpdate do
     %{state | run: %{run | stage: stage}}
   end
 
+  defp acknowledged(%{run: %{acked: true}} = state), do: state
+
+  defp acknowledged(%{run: run} = state) do
+    cancel_deadline(run.ack)
+    %{state | run: %{run | ack: nil, acked: true}}
+  end
+
   defp host_gone(state) do
     state = %{state | host: nil}
 
-    if state.run,
-      do: finish(state, failure("The desktop app stopped reporting its update.")),
-      else: state
+    cond do
+      state.run == nil ->
+        state
+
+      state.run.acked ->
+        finish(state, failure("The desktop app stopped reporting its update."))
+
+      true ->
+        reason = "The desktop app disconnected before acknowledging the update request."
+        finish(state, failure(reason))
+    end
   end
 
   defp cancel(state) do
@@ -258,6 +287,7 @@ defmodule HalC2.DesktopUpdate do
   defp finish(%{run: run} = state, reply) do
     Process.demonitor(run.owner_ref, [:flush])
     cancel_deadline(run.timer)
+    cancel_deadline(run.ack)
     GenServer.reply(run.from, reply)
     %{state | run: nil}
   end

@@ -12,10 +12,17 @@ defmodule HalC2.ThreadOrganizationPropTest do
   stamp is set. After every command the test compares the thread entity with the
   model, checks that every time stamp the command does not set anew kept its value
   (re-settling keeps when it settled, a re-pin and a reorder keep when it was pinned;
-  every snooze is stamped afresh, even to the same wake time, and one retried with no
-  receipt, as after a stop between commit and receipt, is not), that a refused command
+  every snooze is stamped afresh, even to the same wake time), that a refused command
   and the other threads changed nothing, and that the sidebar row shows the same
   organization as the thread.
+
+  A snooze carries a command id, and the MC can stop while it is recorded: inside the
+  store's transaction, which leaves nothing, or after the commit and before its
+  outcome is recorded (the dispatcher is killed while the store holds the commit). Any
+  snooze sent can be retried with its id, at any later point: one that was decided,
+  refused or accepted, crashed after its commit or not, is answered as it was and
+  never decided again (hal-c2/hal-c2#1743); only one whose recording failed is decided
+  now.
 
   Turns run on the fake Codex app-server in `test/support/fake_codex.py`; every message
   says "wait", so its turn runs until it is interrupted or the thread is deleted.
@@ -40,6 +47,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
   @organization ~w(settledOverride settledAt unsettledAt snoozedUntil snoozedAt pinnedAt
                    pinOrderKey activeOrderKey archivedAt deletedAt autoSettleDisabledAt)
   @stamps ~w(settledAt unsettledAt snoozedAt pinnedAt archivedAt deletedAt autoSettleDisabledAt)
+
+  setup_all do
+    HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
+  end
 
   property "organizing threads keeps the fields and times the model expects",
     numtests: HalC2.Prop.numtests(100),
@@ -74,7 +85,6 @@ defmodule HalC2.ThreadOrganizationPropTest do
         subscribe()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :codex_command)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -87,12 +97,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   # threads: id -> %{status: :live | :archived | :deleted, running, override: nil |
   #   "settled" | "active", unsettled (whether unsettledAt is set), until: nil | :tomorrow
-  #   | :next_week, snooze (the command id of the last snooze), pinned, pin_key,
-  #   active_key, auto_off (auto-settle turned off)}
+  #   | :next_week, pinned, pin_key, active_key, auto_off (auto-settle turned off)}
   # next: numbers the messages and snoozes sent.
-  def initial_state, do: %{threads: %{}, next: 1}
+  # snoozes: every snooze sent, as `[tid, until, id]`, for a retry to repeat.
+  # decided: command id -> the reply its receipt holds.
+  def initial_state, do: %{threads: %{}, next: 1, snoozes: [], decided: %{}}
 
-  def command(%{threads: threads, next: next}) do
+  def command(%{threads: threads, next: next, snoozes: snoozes}) do
     tid = oneof(@threads)
     key = oneof(@keys)
 
@@ -100,7 +111,14 @@ defmodule HalC2.ThreadOrganizationPropTest do
       {3, {:call, __MODULE__, :create, [tid]}},
       {4, {:call, __MODULE__, :settle, [tid]}},
       {3, {:call, __MODULE__, :unsettle, [tid]}},
-      {4, {:call, __MODULE__, :snooze, [tid, oneof([:tomorrow, :next_week]), "s#{next}"]}},
+      {4,
+       {:call, __MODULE__, :snooze,
+        [
+          tid,
+          oneof([:tomorrow, :next_week]),
+          "s#{next}",
+          frequency([{2, :none}, {1, :after_commit}, {1, :in_commit}])
+        ]}},
       {3, {:call, __MODULE__, :unsnooze, [tid]}},
       {4, {:call, __MODULE__, :pin, [tid, oneof([nil, key])]}},
       {3, {:call, __MODULE__, :unpin, [tid]}},
@@ -116,13 +134,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
     idle = for {t, %{running: false}} <- threads, t in live, do: t
     running = for {t, %{running: true}} <- threads, do: t
     candidates = for t <- idle, threads[t].status == :live, not threads[t].pinned, do: t
-    snoozed = for t <- live, threads[t].until != nil, do: [t, threads[t].until, threads[t].snooze]
 
     frequency(
       always ++
-        if(snoozed == [],
+        if(snoozes == [],
           do: [],
-          else: [{16, {:call, __MODULE__, :retry_snooze, oneof(snoozed)}}]
+          else: [{8, {:call, __MODULE__, :retry_snooze, oneof(snoozes)}}]
         ) ++
         if(idle == [], do: [], else: [{3, {:call, __MODULE__, :send, [oneof(idle), "m#{next}"]}}]) ++
         if(running == [], do: [], else: [{3, {:call, __MODULE__, :interrupt, [oneof(running)]}}]) ++
@@ -149,8 +166,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   def precondition(%{threads: threads}, {:call, _, :auto_settle, [tid]}),
     do: match?(%{status: :live, running: false, pinned: false}, threads[tid])
 
-  def precondition(%{threads: threads}, {:call, _, :retry_snooze, [tid, until, id]}),
-    do: match?(%{until: ^until, snooze: ^id, status: s} when s != :deleted, threads[tid])
+  def precondition(%{snoozes: snoozes}, {:call, _, :retry_snooze, args}), do: args in snoozes
 
   def precondition(%{threads: threads}, {:call, _, :restart, []}),
     do: threads != %{} and not Enum.any?(threads, fn {_, t} -> t.running end)
@@ -167,7 +183,6 @@ defmodule HalC2.ThreadOrganizationPropTest do
           override: nil,
           unsettled: false,
           until: nil,
-          snooze: nil,
           pinned: false,
           pin_key: nil,
           active_key: nil,
@@ -175,8 +190,16 @@ defmodule HalC2.ThreadOrganizationPropTest do
         })
   end
 
-  def next_state(state, _result, {:call, _, fun, _} = call) when fun in [:send, :snooze],
+  def next_state(state, _result, {:call, _, :send, _} = call),
     do: %{apply_command(state, call) | next: state.next + 1}
+
+  def next_state(state, _result, {:call, _, :snooze, [tid, until, id, crash]}) do
+    state = %{state | next: state.next + 1, snoozes: [[tid, until, id] | state.snoozes]}
+    decide_snooze(state, [tid, until, id], crash)
+  end
+
+  def next_state(state, _result, {:call, _, :retry_snooze, [_, _, id] = args}),
+    do: if(Map.has_key?(state.decided, id), do: state, else: decide_snooze(state, args, :none))
 
   def next_state(state, _result, {:call, _, :restart, []}), do: state
   def next_state(state, _result, call), do: apply_command(state, call)
@@ -197,8 +220,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp organized(thread, :unsettle, _),
     do: %{thread | override: "active", unsettled: true}
 
-  defp organized(thread, :snooze, [_, until, id]), do: %{thread | until: until, snooze: id}
-  defp organized(thread, :retry_snooze, _), do: thread
+  defp organized(thread, :snooze, [_, until, _id]), do: %{thread | until: until}
   defp organized(thread, :unsnooze, _), do: %{thread | until: nil}
 
   defp organized(thread, :pin, [_, key]) do
@@ -236,6 +258,39 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   defp unplace(thread), do: %{thread | pin_key: nil, active_key: nil}
 
+  # A snooze decided now: a recording that failed decides nothing, and anything else
+  # leaves a receipt with its reply.
+  defp decide_snooze(state, [_, _, id] = args, crash) do
+    snooze = {:call, __MODULE__, :snooze, args}
+
+    case expected_reply(state, snooze) do
+      :ok when crash == :in_commit -> state
+      reply -> %{apply_command(state, snooze) | decided: Map.put(state.decided, id, reply)}
+    end
+  end
+
+  # The reply a snooze or its retry hears, and whether it changes the thread: a stop
+  # after the commit or inside it is all the caller hears.
+  defp outcome(state, {:call, _, :snooze, [tid, until, id, crash]}) do
+    case {expected_reply(state, {:call, __MODULE__, :snooze, [tid, until, id]}), crash} do
+      {:ok, :after_commit} -> {:crashed, true}
+      {:ok, :in_commit} -> {:lost, false}
+      {reply, _} -> {reply, reply == :ok}
+    end
+  end
+
+  defp outcome(state, {:call, _, :retry_snooze, [_, _, id] = args}) do
+    case state.decided do
+      %{^id => reply} -> {reply, false}
+      _ -> outcome(state, {:call, __MODULE__, :snooze, args ++ [:none]})
+    end
+  end
+
+  defp outcome(state, call) do
+    reply = expected_reply(state, call)
+    {reply, reply == :ok}
+  end
+
   # The command's reply, as the engine decides it from the model.
   defp expected_reply(_state, {:call, _, :restart, []}), do: :ok
 
@@ -271,7 +326,6 @@ defmodule HalC2.ThreadOrganizationPropTest do
               :settle,
               :unsettle,
               :snooze,
-              :retry_snooze,
               :unsnooze,
               :pin,
               :unpin,
@@ -302,7 +356,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp fresh(thread, :unsettle, _),
     do: if(thread.override == "active", do: [], else: ["unsettledAt"])
 
-  defp fresh(_thread, :snooze, _), do: ["snoozedAt"]
+  defp fresh(_thread, fun, _) when fun in [:snooze, :retry_snooze], do: ["snoozedAt"]
 
   defp fresh(thread, :pin, _), do: if(thread.pinned, do: [], else: ["pinnedAt"])
 
@@ -319,7 +373,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp fresh(_thread, _fun, _), do: []
 
   def postcondition(state, {:call, _, fun, args} = call, {reply, before, now, window}) do
-    expected = expected_reply(state, call)
+    {expected, applied?} = outcome(state, call)
     next = next_state(state, nil, call)
     tid = List.first(args)
 
@@ -331,10 +385,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
           thread == nil ->
             {t, now[t] == nil}
 
-          t == tid and expected == :ok and fun not in [:create, :restart] ->
+          t == tid and applied? and fun not in [:create, :restart] ->
             {t, matches?(thread, now[t], before[t], fresh(state.threads[t], fun, args), fun)}
 
-          fun == :create and t == tid and expected == :ok ->
+          fun == :create and t == tid and applied? ->
             {t, matches?(thread, now[t], %{}, [], fun)}
 
           true ->
@@ -346,14 +400,14 @@ defmodule HalC2.ThreadOrganizationPropTest do
     # Arranging the active list and turning auto-settle off and on are not activity:
     # the thread's last activity time, and so its auto-settle idle clock, stays put.
     checks =
-      if fun in [:active_reorder, :auto_settle_set] and expected == :ok,
+      if fun in [:active_reorder, :auto_settle_set] and applied?,
         do: [{tid, now[tid].updated_at == before[tid].updated_at} | checks],
         else: checks
 
     # A snooze is stamped when it is sent, replacing the stamp it finds even when it
     # snoozes to the same wake time.
     checks =
-      if fun == :snooze and expected == :ok,
+      if fun in [:snooze, :retry_snooze] and applied?,
         do: [{tid, now[tid] != nil and within?(now[tid].fields["snoozedAt"], window)} | checks],
         else: checks
 
@@ -439,20 +493,79 @@ defmodule HalC2.ThreadOrganizationPropTest do
   def unsettle(tid), do: organize(tid, "thread.unsettle")
 
   # A snooze found already stamped is backdated first, so a stamp set anew is told
-  # from one kept.
-  def snooze(tid, until, id) do
+  # from one kept. `crash` stops the MC while the snooze is recorded: `:in_commit`
+  # fails the store's transaction, `:after_commit` kills the dispatcher once the store
+  # is writing its commit, before it hears back.
+  def snooze(tid, until, id, crash) do
     backdate_snooze(tid)
-    send_snooze(tid, until, id)
+    command = snooze_command(tid, until, id)
+    observe(fn -> dispatch_crashing(tid, command, crash) end)
   end
 
-  # The same command decided again: `dispatch/1` reads no receipt, as after a lost one.
+  # The same command id sent again, as a client retrying after a reconnect does.
   def retry_snooze(tid, until, id) do
     backdate_snooze(tid)
-    send_snooze(tid, until, id)
+    observe(fn -> Orchestration.dispatch_once(snooze_command(tid, until, id)) end)
   end
 
-  defp send_snooze(tid, until, id),
-    do: organize(tid, "thread.snooze", %{"snoozedUntil" => wake_time(until), "commandId" => id})
+  defp snooze_command(tid, until, id),
+    do: %{
+      "type" => "thread.snooze",
+      "threadId" => tid,
+      "snoozedUntil" => wake_time(until),
+      "commandId" => id
+    }
+
+  defp dispatch_crashing(_tid, command, :none), do: Orchestration.dispatch_once(command)
+
+  defp dispatch_crashing(tid, command, :in_commit) do
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :fail_append, [tid]})
+
+    try do
+      Orchestration.dispatch_once(command)
+    rescue
+      HalC2.Streams.Unrecorded -> :lost
+    after
+      Application.delete_env(:hal_c2, :store_hook)
+    end
+  end
+
+  defp dispatch_crashing(tid, command, :after_commit) do
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :hold_append, [tid, self()]})
+    {pid, ref} = spawn_monitor(fn -> exit({:done, Orchestration.dispatch_once(command)}) end)
+
+    receive do
+      {:appending, store} ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^ref, _, _, _} -> :ok
+        end
+
+        Application.delete_env(:hal_c2, :store_hook)
+        Kernel.send(store, :go)
+        :crashed
+
+      {:DOWN, ^ref, _, _, {:done, reply}} ->
+        Application.delete_env(:hal_c2, :store_hook)
+        reply
+    end
+  end
+
+  @doc false
+  def fail_append(tid, :append_change, tid), do: raise("the MC stopped while recording")
+  def fail_append(_tid, _stage, _stream), do: :ok
+
+  @doc false
+  def hold_append(tid, test, :append_change, tid) do
+    Kernel.send(test, {:appending, self()})
+
+    receive do
+      :go -> :ok
+    end
+  end
+
+  def hold_append(_tid, _test, _stage, _stream), do: :ok
 
   defp backdate_snooze(tid) do
     if is_binary(JS.get(StreamState.get(current(tid), "thread")[tid] || %{}, "snoozedAt")) do
@@ -536,6 +649,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
       case dispatch.() do
         {:ok, %{}} -> :ok
         {:error, message} -> {:error, message}
+        stopped when stopped in [:crashed, :lost] -> stopped
         other -> {:unexpected, other}
       end
 

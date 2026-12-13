@@ -167,7 +167,9 @@ defmodule HalC2.Mcp do
 
     with {:error, reason} <- HalC2.Subprocess.Durable.revoked(thread_id, tokens),
          do:
-           Logger.error("#{thread_id}: an MCP revocation is in memory only (#{inspect(reason)})")
+           Logger.error(
+             "#{thread_id}: a program dir refused an MCP revocation (#{inspect(reason)})"
+           )
   end
 
   # Sessions outlive nothing: a revoked (or lapsed) credential's are dropped

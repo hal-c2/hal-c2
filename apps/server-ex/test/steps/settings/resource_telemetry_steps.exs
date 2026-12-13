@@ -1,7 +1,7 @@
 defmodule HalC2.Steps.Settings.ResourceTelemetry do
   @moduledoc """
   The resource monitor on an MC: the `resourceTelemetry` socket shape streams a
-  snapshot after every sample (every 2s while watched, 15s otherwise), and the
+  snapshot after every sample (every 2s while watched, only on request otherwise), and the
   sampler keeps an hour of samples (`HalC2.Diagnostics`).
   """
   use Cucumber.StepDefinition
@@ -10,10 +10,15 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.WsClient
 
   @hour 60 * 60_000
 
   step "the user watches the resource monitor", context do
+    watch(context)
+  end
+
+  defp watch(context) do
     Mc.ensure(HalC2.Diagnostics)
 
     client =
@@ -42,9 +47,39 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
     context
   end
 
-  step "the MC samples every 15 seconds", context do
-    {{:ok, history}, context} = history(context, @hour)
-    assert history["sampleIntervalMs"] == 15_000
+  step "the MC takes no samples on its own", context do
+    assert %{timer: nil} = :sys.get_state(HalC2.Diagnostics)
+    context
+  end
+
+  step "the monitor's interval reads \"On demand\"", context do
+    assert HalC2.Diagnostics.snapshot()["sampleIntervalMs"] == 0
+    context
+  end
+
+  step "a client starts watching the resource monitor", context do
+    watch(context)
+  end
+
+  step "the MC samples at the watched cadence", context do
+    assert context.snapshot["sampleIntervalMs"] == 2_000
+    assert %{timer: timer} = :sys.get_state(HalC2.Diagnostics)
+    assert is_reference(timer)
+    context
+  end
+
+  step "the last client stops watching", context do
+    client = context |> World.client("monitor") |> Mc.unsub(1)
+    # The socket handles frames in order, so the pong means the unsubscribe landed.
+    client = WsClient.send_json(client, %{"t" => "ping"})
+    {_pong, client} = Mc.await(client, &(&1["t"] == "pong"))
+    World.put_client(context, "monitor", client)
+  end
+
+  step "the MC stops sampling again", context do
+    assert %{watchers: watchers, timer: nil} = :sys.get_state(HalC2.Diagnostics)
+    assert watchers == %{}
+    assert HalC2.Diagnostics.snapshot()["sampleIntervalMs"] == 0
     context
   end
 
@@ -89,6 +124,90 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
     assert snapshot["health"]["desktop"]["status"] == "unavailable"
     assert snapshot["processes"] != []
     context
+  end
+
+  step "a client reported the host's power state to the MC", context do
+    report_power(%{})
+    context
+  end
+
+  # The MC's stamp of when the report arrived is the clock: it is moved back past the
+  # reporting interval plus the grace period, so no time is waited.
+  step "no newer report arrives for longer than the reporting interval plus a grace period",
+       context do
+    Mc.ensure(HalC2.BackgroundPolicy)
+
+    :sys.replace_state(HalC2.BackgroundPolicy, fn state ->
+      %{state | power_received: state.power_received - (120 + 30 + 1) * 1_000}
+    end)
+
+    context
+  end
+
+  step "the MC's resource snapshots give the host power as stale rather than current", context do
+    Mc.ensure(HalC2.Diagnostics)
+    {:ok, %{"snapshot" => %{"power" => power}}} = HalC2.Diagnostics.retry()
+    assert %{"source" => "electron-main", "stale" => true} = power
+    context
+  end
+
+  step "the host is on battery or in low power mode or thermally throttled", context do
+    report_power(%{"onBattery" => "true"})
+    context
+  end
+
+  step "samples arrive every five seconds on battery", context do
+    assert context.snapshot["sampleIntervalMs"] == 5_000
+    assert read_timer() in 2_001..5_000
+    context
+  end
+
+  step "every fifteen seconds when the host is in low power mode, locked, suspended or thermally throttled",
+       context do
+    for fields <- [
+          %{"lowPowerMode" => "true"},
+          %{"locked" => "true"},
+          %{"suspended" => true},
+          %{"thermalState" => "serious"}
+        ] do
+      report_power(fields)
+      {:ok, %{"snapshot" => snapshot}} = HalC2.Diagnostics.retry()
+      assert snapshot["sampleIntervalMs"] == 15_000, inspect(fields)
+      assert read_timer() in 5_001..15_000
+    end
+
+    context
+  end
+
+  defp report_power(fields) do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.BackgroundPolicy)
+
+    HalC2.BackgroundPolicy.report_host_power(
+      Map.merge(
+        %{
+          "source" => "electron-main",
+          "idle" => "false",
+          "idleSeconds" => 0,
+          "locked" => "false",
+          "suspended" => false,
+          "onBattery" => "false",
+          "lowPowerMode" => "false",
+          "thermalState" => "nominal",
+          "stale" => false,
+          "updatedAt" => World.iso_from_now(0)
+        },
+        fields
+      )
+    )
+
+    # A call after the cast: the report has landed.
+    HalC2.BackgroundPolicy.snapshot()
+  end
+
+  defp read_timer do
+    %{timer: timer} = :sys.get_state(HalC2.Diagnostics)
+    Process.read_timer(timer)
   end
 
   # Through the MC's own writers: a span while tracing is on, and a provider's

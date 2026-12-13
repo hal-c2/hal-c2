@@ -103,7 +103,7 @@ defmodule HalC2.Mcp.Tools.Projects do
          "worktreePath" => thread["worktreePath"],
          "branch" => thread["branch"],
          "projectWorkspaceRoot" => project["workspaceRoot"],
-         "defaultStartFromOrigin" => start_from_origin_default()
+         "defaultStartFromOrigin" => start_from_origin_default(me["projectId"])
        }}
     end
   end
@@ -128,7 +128,7 @@ defmodule HalC2.Mcp.Tools.Projects do
          from_origin =
            if(is_boolean(args["startFromOrigin"]),
              do: args["startFromOrigin"],
-             else: start_from_origin_default()
+             else: start_from_origin_default(me["projectId"])
            ),
          {:ok, start} <- start_point(root, base_ref, from_origin),
          {:ok, %{"worktree" => worktree}} <-
@@ -190,8 +190,9 @@ defmodule HalC2.Mcp.Tools.Projects do
       {:error, "project_not_found",
        "Project '#{me["projectId"]}' was not found for thread '#{me["id"]}'."}
 
-  defp start_from_origin_default,
-    do: Map.get(HalC2.Settings.settings(), "newWorktreesStartFromOrigin", true)
+  # The project's own "new worktrees start from origin", else the environment's.
+  defp start_from_origin_default(project_id),
+    do: Map.get(HalC2.Settings.for_project(project_id), "newWorktreesStartFromOrigin", true)
 
   defp unbound(thread) do
     cond do
@@ -270,7 +271,7 @@ defmodule HalC2.Mcp.Tools.Projects do
 
     if result != :ok do
       HalC2.Vcs.remove_worktree(%{"cwd" => root, "path" => worktree["path"], "force" => true})
-      HalC2.Git.run(root, ["branch", "-D", worktree["refName"]])
+      HalC2.Git.run(root, ["branch", "-D", "--", worktree["refName"]])
     end
 
     result

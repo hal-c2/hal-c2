@@ -86,6 +86,28 @@ defmodule HalC2.ClaudeSessionPropTest do
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
 
+  # Every Claude this run starts is the fake: the command is set for the whole module,
+  # not per case (the Shell's provider reads run in the gaps between cases, and fell
+  # back to `claude` on the PATH, #2347). A `claude` on the PATH that records its call
+  # and fails stands behind it, and a run that reaches it fails here.
+  setup_all do
+    dir = Path.join(HalC2.Prop.scratch_home("claude-path"), "bin")
+    called = Path.join(dir, "called")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "claude"), "#!/bin/sh\necho \"$@\" >> '#{called}'\nexit 1\n")
+    File.chmod!(Path.join(dir, "claude"), 0o755)
+
+    path = System.get_env("PATH")
+    System.put_env("PATH", dir <> ":" <> path)
+    Application.put_env(:hal_c2, :claude_command, ["python3", "-u", @fake_claude])
+
+    on_exit(fn ->
+      System.put_env("PATH", path)
+      Application.delete_env(:hal_c2, :claude_command)
+      if File.exists?(called), do: flunk("the real claude ran: #{File.read!(called)}")
+    end)
+  end
+
   property "a Claude thread keeps its background work across the turns it allows",
     numtests: HalC2.Prop.numtests(20),
     max_size: 20 do
@@ -201,7 +223,6 @@ defmodule HalC2.ClaudeSessionPropTest do
   # What a case leaves behind: its services and the fake's environment.
   defp stop_case do
     HalC2.Prop.stop_services()
-    Application.delete_env(:hal_c2, :claude_command)
     System.delete_env("FAKE_CLAUDE_ORPHANED")
     System.delete_env("FAKE_CLAUDE_MCP_REFUSE")
     System.delete_env("FAKE_CLAUDE_MCP_HOLD")
@@ -339,15 +360,17 @@ defmodule HalC2.ClaudeSessionPropTest do
   @full_access_modes %{allowed: "bypassPermissions", no_bypass: "auto", no_auto: "default"}
   @held_texts [:hello, :which_tools, :halfway, :never_start]
 
-  def command(%{held: nil, n: n}) do
+  # A change of trust shows only on a later turn that would otherwise reuse the
+  # process, so while one is up trust changes are drawn often, mostly to the other
+  # value, and turns mostly keep the selection the process runs.
+  def command(%{held: nil, n: n} = state) do
     frequency([
-      {6,
-       {:call, __MODULE__, :turn,
-        [n, oneof(@models), oneof([:unset, false, true]), oneof(@turn_texts)]}},
+      {6, {:call, __MODULE__, :turn, [n, model(state), fast(state), oneof(@turn_texts)]}},
       {1, {:call, __MODULE__, :stop, []}},
       {1, {:call, __MODULE__, :refuse_tools, [boolean()]}},
       {1, {:call, __MODULE__, :policy, [oneof([:allowed, :no_bypass, :no_auto])]}},
-      {1, {:call, __MODULE__, :trust, [boolean()]}},
+      {if(state.session, do: 4, else: 1),
+       {:call, __MODULE__, :trust, [frequency([{3, not state.trusted}, {1, state.trusted}])]}},
       {1, {:call, __MODULE__, :unreadable, [boolean()]}},
       {2,
        {:call, __MODULE__, :held_turn,
@@ -370,6 +393,13 @@ defmodule HalC2.ClaudeSessionPropTest do
         {2, {:call, __MODULE__, :release, [held.n]}},
         {1, {:call, __MODULE__, :adopt, [oneof([:current, :older])]}}
       ])
+
+  defp model(%{launch: {model, _fast}}), do: frequency([{2, model}, {1, oneof(@models)}])
+  defp model(_state), do: oneof(@models)
+
+  defp fast(%{launch: {_model, true}}), do: frequency([{2, true}, {1, oneof([:unset, false])}])
+  defp fast(%{launch: {_model, false}}), do: frequency([{2, oneof([:unset, false])}, {1, true}])
+  defp fast(_state), do: oneof([:unset, false, true])
 
   # A held turn starts a new process; one half-answered runs until it is stopped. The
   # fake answers a message by what it finds in it, so a refused "never start a turn"
@@ -417,37 +447,6 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
-  defp ran(state, model, fast, text),
-    do: %{
-      state
-      | launch: {model, fast == true},
-        launched_trusted:
-          if(reused?(state, model, fast), do: state.launched_trusted, else: launch_trust(state)),
-        session: true,
-        # A refused turn's message reaches Claude as history, context and not a request,
-        # so only the turn's own text starts work. A started turn that fails ends it, as
-        # does a new process for a change of trust.
-        background:
-          text != :start_failing and
-            ((state.background and not retrusted?(state)) or text == :background),
-        tools: if(reused?(state, model, fast), do: state.tools, else: takes_tools?(state)),
-        missed: missed(state, text),
-        lost: false,
-        marked: marks?(state, text)
-    }
-
-  # A turn handed history that Claude never started leaves the handoff unconfirmed: the
-  # next turn is handed it again, its own message too.
-  defp marks?(state, text), do: history?(state, text) and text in @unstarted
-
-  defp missed(state, text) do
-    cond do
-      text == :compact -> state.missed
-      marks?(state, text) -> state.missed ++ [text]
-      true -> []
-    end
-  end
-
   def next_state(state, _result, {:call, _, :refuse_tools, [refusing]}),
     do: %{state | refusing: refusing}
 
@@ -486,6 +485,37 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: %{state | session: false, background: false}
 
   def next_state(state, _result, {:call, _, :stop, []}), do: state
+
+  defp ran(state, model, fast, text),
+    do: %{
+      state
+      | launch: {model, fast == true},
+        launched_trusted:
+          if(reused?(state, model, fast), do: state.launched_trusted, else: launch_trust(state)),
+        session: true,
+        # A refused turn's message reaches Claude as history, context and not a request,
+        # so only the turn's own text starts work. A started turn that fails ends it, as
+        # does a new process for a change of trust.
+        background:
+          text != :start_failing and
+            ((state.background and not retrusted?(state)) or text == :background),
+        tools: if(reused?(state, model, fast), do: state.tools, else: takes_tools?(state)),
+        missed: missed(state, text),
+        lost: false,
+        marked: marks?(state, text)
+    }
+
+  # A turn handed history that Claude never started leaves the handoff unconfirmed: the
+  # next turn is handed it again, its own message too.
+  defp marks?(state, text), do: history?(state, text) and text in @unstarted
+
+  defp missed(state, text) do
+    cond do
+      text == :compact -> state.missed
+      marks?(state, text) -> state.missed ++ [text]
+      true -> []
+    end
+  end
 
   # A turn runs on the same process when its selection is, and no handoff went
   # unconfirmed, or background work keeps the conversation it went to.
@@ -572,29 +602,6 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
-  # What reached Claude for a turn that ran: its text, after those of the turns refused
-  # before it, oldest first, and the thread's history when handed it; a `/compact` alone.
-  defp sent?(state, text, [sent]) do
-    own = @texts[text]
-
-    if not history?(state, text),
-      do: sent == own,
-      else:
-        String.ends_with?(sent, "\n\n" <> own) and
-          ordered?(String.replace_suffix(sent, own, ""), Enum.map(state.missed, &@texts[&1]))
-  end
-
-  defp sent?(_state, _text, _sent), do: false
-
-  defp ordered?(_sent, []), do: true
-
-  defp ordered?(sent, [text | rest]) do
-    case String.split(sent, text, parts: 2) do
-      [_, after_text] -> ordered?(after_text, rest)
-      _ -> false
-    end
-  end
-
   def postcondition(state, {:call, _, :stop, []}, seen),
     do: seen == %{stopped: state.background, background: false}
 
@@ -604,32 +611,6 @@ defmodule HalC2.ClaudeSessionPropTest do
   def postcondition(_state, {:call, _, :unreadable, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :let_go, []}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
-
-  # A new process starts a new session when `fresh?/1`, else resumes the thread's own,
-  # loading the project's settings only when the project is trusted; and history goes
-  # before the text only as `history?/2` says.
-  defp started?(state, model, fast, text, seen) do
-    reused = reused?(state, model, fast)
-
-    seen.reused == reused and seen.handed == history?(state, text) and
-      if reused,
-        do: seen.starts == [],
-        else:
-          seen.starts != [] and
-            resumed(List.last(seen.starts)) ==
-              if(fresh?(state), do: nil, else: seen.native) and
-            deferred?(List.last(seen.starts)) == not launch_trust(state)
-  end
-
-  defp deferred?(argv),
-    do: ["--setting-sources", "user"] in Enum.chunk_every(argv, 2, 1, :discard)
-
-  defp resumed(argv) do
-    case Enum.drop_while(argv, &(&1 != "--resume")) do
-      ["--resume", id | _] -> id
-      _ -> nil
-    end
-  end
 
   # Nothing reaches Claude before it has answered about the server.
   def postcondition(_state, {:call, _, :held_turn, _}, seen),
@@ -658,6 +639,55 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def postcondition(_state, {:call, _, :adopt, [_]}, seen),
     do: seen == %{adopted: :ok, held: true}
+
+  # What reached Claude for a turn that ran: its text, after those of the turns refused
+  # before it, oldest first, and the thread's history when handed it; a `/compact` alone.
+  defp sent?(state, text, [sent]) do
+    own = @texts[text]
+
+    if not history?(state, text),
+      do: sent == own,
+      else:
+        String.ends_with?(sent, "\n\n" <> own) and
+          ordered?(String.replace_suffix(sent, own, ""), Enum.map(state.missed, &@texts[&1]))
+  end
+
+  defp sent?(_state, _text, _sent), do: false
+
+  defp ordered?(_sent, []), do: true
+
+  defp ordered?(sent, [text | rest]) do
+    case String.split(sent, text, parts: 2) do
+      [_, after_text] -> ordered?(after_text, rest)
+      _ -> false
+    end
+  end
+
+  # A new process starts a new session when `fresh?/1`, else resumes the thread's own,
+  # loading the project's settings only when the project is trusted; and history goes
+  # before the text only as `history?/2` says.
+  defp started?(state, model, fast, text, seen) do
+    reused = reused?(state, model, fast)
+
+    seen.reused == reused and seen.handed == history?(state, text) and
+      if reused,
+        do: seen.starts == [],
+        else:
+          seen.starts != [] and
+            resumed(List.last(seen.starts)) ==
+              if(fresh?(state), do: nil, else: seen.native) and
+            deferred?(List.last(seen.starts)) == not launch_trust(state)
+  end
+
+  defp deferred?(argv),
+    do: ["--setting-sources", "user"] in Enum.chunk_every(argv, 2, 1, :discard)
+
+  defp resumed(argv) do
+    case Enum.drop_while(argv, &(&1 != "--resume")) do
+      ["--resume", id | _] -> id
+      _ -> nil
+    end
+  end
 
   # --- commands -------------------------------------------------------------------
 

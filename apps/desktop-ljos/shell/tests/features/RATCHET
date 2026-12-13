@@ -451,6 +451,7 @@ connections/cluster.feature: A user removes a member from the desktop
 connections/cluster.feature: A user sends this machine's version to the other machines from the desktop
 connections/cluster.feature: Another settings section takes the cluster page's place
 connections/cluster.feature: Back leaves the desktop's cluster page
+connections/cluster.feature: Removing a saved environment keeps a cluster member the shell's own MC still lists
 connections/cluster.feature: The desktop says when only this machine can open an invite
 connections/cluster.feature: The desktop's settings show this machine's cluster
 connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
@@ -1327,7 +1328,14 @@ navigation/keybindings.feature: Opening a thread after going back leaves nothing
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+esc, Ctrl+Esc]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+shift+k, Ctrl+Shift+K]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Windows, ctrl+alt+shift+meta+space, Ctrl+Alt+Shift+Meta+Space]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, ctrl+`, ⌃`]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, ctrl+alt+up, ⌃⌥Up]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+,, ⌘,]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+., ⌘.]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+alt+i, ⌥⌘I]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+alt+shift+s, ⌥⇧⌘S]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+ctrl+alt+shift+x, ⌃⌥⇧⌘X]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+ctrl+s, ⌃⌘S]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+shift+k, ⇧⌘K]
 navigation/keybindings.feature: Steering the first queued message
 navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [mod+d, a second terminal opens side by side]
@@ -1348,6 +1356,24 @@ navigation/keybindings.feature: There is no thread past either end of the sideba
 navigation/keybindings.feature: Undo expires after 5 seconds
 navigation/keybindings.feature: Undo leaves text fields alone
 navigation/keybindings.feature: Undo reverses the last sidebar action
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [composer.branch, mod+shift+b, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [composer.stash, mod+alt+s, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [diff.toggle, mod+shift+d, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [editor.openFavorite, mod+alt+o, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [filePicker.toggle, mod+shift+o, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [rightPanel.toggle, mod+alt+i, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [settings.open, mod+,, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [sidebar.toggle, mod+ctrl+s, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [stage.moveTab, mod+ctrl+m, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [tabs.next, mod+shift+], outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [tabs.previous, mod+shift+[, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [terminal.toggle, ctrl+`, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.copyReference, mod+alt+c, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.next, mod+alt+arrowdown, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.pin, mod+ctrl+p, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.previous, mod+alt+arrowup, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.settle, mod+alt+shift+s, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.stop, mod+., outside a terminal]
 navigation/keybindings.feature: mod means the platform's primary modifier [Linux, Ctrl]
 navigation/keybindings.feature: mod means the platform's primary modifier [Windows, Ctrl]
 navigation/keybindings.feature: mod means the platform's primary modifier [macOS, Command]
@@ -1600,6 +1626,7 @@ plugins/plugin-contributions.feature: A failed plugin can be restarted from its 
 plugins/plugin-contributions.feature: A page that could not be fetched is asked for again once its environment is back
 plugins/plugin-contributions.feature: A page whose UI part fails to load shows the error in its tab
 plugins/plugin-contributions.feature: A plugin adds a section to the sidebar
+plugins/plugin-contributions.feature: A plugin card says when this machine cannot start the plugin's sandbox
 plugins/plugin-contributions.feature: A plugin page can be reached from the command palette
 plugins/plugin-contributions.feature: A plugin page is a tab beside the threads
 plugins/plugin-contributions.feature: A plugin page keeps its state while another tab is shown
@@ -1985,6 +2012,7 @@ providers/provider-instances.feature: Provider status headlines [not checked yet
 providers/provider-instances.feature: Provider status headlines [not installed, Not found]
 providers/provider-instances.feature: Provider status headlines [signed in, Authenticated]
 providers/provider-instances.feature: Provider status headlines [signed out, Not authenticated]
+providers/provider-instances.feature: Two clients adding the same instance: the second is told the name is taken
 providers/provider-setup.feature: Signing out asks for confirmation and keeps history
 providers/usage-limits.feature: A Grok account with no metered usage yet stays in Limits
 providers/usage-limits.feature: An account named by its email is hidden in the /usage-limits answer until asked for
@@ -2002,6 +2030,7 @@ providers/usage.feature: An offline environment is marked not saved and can be r
 providers/usage.feature: Environments still scanning are shown as they finish
 providers/usage.feature: Environments with different prices show the price as mixed
 providers/usage.feature: Usage can be filtered by environment
+settings/agent-sandbox.feature: A host the sandbox refused offers to allow it from the thread
 settings/agent-sandbox.feature: A project on another MC shows that MC's sandbox
 settings/agent-sandbox.feature: The composer says when the project's agents run in the sandbox
 settings/agent-sandbox.feature: The composer says why the project's MC cannot sandbox its agents
@@ -2251,6 +2280,7 @@ settings/providers-panel.feature: The registry step needs an agent or a manual s
 settings/providers-panel.feature: The signed-in account email stays hidden until asked
 settings/providers-panel.feature: This machine is listed first among environments
 settings/providers-panel.feature: Turning an instance off and on
+settings/providers-panel.feature: With nothing to show the panel says what is missing [no environment is connected, Connect an execution environment before configuring providers.]
 settings/resource-telemetry.feature: Processes are grouped by what they are for
 settings/saving-settings.feature: A change before the MC's settings are read is not saved
 settings/saving-settings.feature: A change is saved at the version the desktop read
@@ -2285,6 +2315,7 @@ settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses 
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [without a prompt, Scheduled task is incomplete]
 settings/scheduled-tasks.feature: An open editor says when its task was deleted elsewhere
 settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
+settings/scheduled-tasks.feature: Editing a one-time task keeps it one-time
 settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
 settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
 settings/scheduled-tasks.feature: Scheduled tasks that are closed are never shown again
@@ -2657,12 +2688,17 @@ settings/updates.feature: A release from the other track is not offered
 settings/updates.feature: A release with nothing to list is left out of the release notes
 settings/updates.feature: A request replaces a prepared update its MC never confirmed
 settings/updates.feature: A requested update gives up after three failed downloads
+settings/updates.feature: A requested update is acknowledged before any step finishes
 settings/updates.feature: A requested update looks again before saying the app is current
 settings/updates.feature: A requested update that cannot start says why [automatic updates are disabled on this machine, Automatic updates are disabled on this machine.]
 settings/updates.feature: A requested update that cannot start says why [the downloaded update is gone before it is ready, The desktop app lost the downloaded update.]
 settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [terminal:operate]
 settings/updates.feature: A server run by a desktop app this client cannot update points to that machine
 settings/updates.feature: A server run by another machine's desktop app asks before that app relaunches
+settings/updates.feature: A session without server-update access sees why it cannot update [access:write]
+settings/updates.feature: A session without server-update access sees why it cannot update [terminal:operate]
 settings/updates.feature: A stable update shows no release notes popover
 settings/updates.feature: A successful update names the version it reconnected on
 settings/updates.feature: A track the user never chose follows the installed build [nightly build, Nightly]
@@ -3135,6 +3171,8 @@ space/page-history.feature: Restoring a version makes the page look like it agai
 space/page-history.feature: The history lists a page's versions, newest first
 space/page-history.feature: The history of a page in the trash can be read but not restored
 space/page-history.feature: The user closes a version they were reading
+space/page-history.feature: The user opens the open page's history from the command palette
+space/page-history.feature: The user opens the open page's history with its keybinding
 space/page-history.feature: What a run writes is a version by the page's update
 space/pages.feature: A Space needs a name
 space/pages.feature: A Space with pages cannot be deleted
@@ -3261,7 +3299,13 @@ space/search-and-links.feature: A wikilink inside code is not drawn as a link
 space/search-and-links.feature: The links of the open page list its backlinks and the Space's dead links
 space/search-and-links.feature: The open links view refreshes when the Space changes elsewhere
 space/search-and-links.feature: The user opens a page from the Space's search
+space/search-and-links.feature: The user opens the open page's links from the command palette
+space/search-and-links.feature: The user opens the open page's links with its keybinding
 space/search-and-links.feature: The user opens the page a wikilink names
+space/search-and-links.feature: The user starts a search from a thread with its keybinding
+space/search-and-links.feature: The user starts a search from a thread with the command palette
+space/search-and-links.feature: The user starts a search from the command palette
+space/search-and-links.feature: The user starts a search with its keybinding
 space/self-updating-pages.feature: A failed run leaves the page as it was and says so
 space/self-updating-pages.feature: The generated part cannot be edited by hand
 space/self-updating-pages.feature: The user changes the instruction and the cadence
@@ -3360,8 +3404,8 @@ terminal/drawer.feature: Opening the drawer starts the thread's first terminal i
 terminal/drawer.feature: Output reaches the terminal
 terminal/drawer.feature: The drawer follows the user's own terminal chords
 terminal/drawer.feature: The drawer shows the terminals the thread already has
-terminal/drawer.feature: The drawer's buttons and its list of terminals are inside the window [in the built-in layout]
-terminal/drawer.feature: The drawer's buttons and its list of terminals are inside the window [under its thread in a column of its own]
+terminal/drawer.feature: The drawer's buttons and its tabs are inside the window [in the built-in layout]
+terminal/drawer.feature: The drawer's buttons and its tabs are inside the window [under its thread in a column of its own]
 terminal/drawer.feature: The drawer's height and open terminals survive a restart
 terminal/errors.feature: A failed terminal action is written into the terminal [clearing from the keyboard, , Failed to clear terminal]
 terminal/errors.feature: A failed terminal action is written into the terminal [copying a link from the terminal's menu, , Unable to copy link]
@@ -3484,7 +3528,7 @@ terminal/sessions.feature: The desktop terminal keeps a sensible height [900, 75
 terminal/sessions.feature: The terminal toggle is only offered where a terminal can run
 terminal/sessions.feature: The user shows and hides the terminal on desktop
 terminal/tabs.feature: A new terminal is not dropped while the MC's list catches up
-terminal/tabs.feature: A single terminal shows its actions without a terminal list
+terminal/tabs.feature: A single terminal shows its actions without tabs
 terminal/tabs.feature: A split group holds at most four terminals
 terminal/tabs.feature: A terminal tab runs its own terminal beside the drawer's
 terminal/tabs.feature: A terminal the user just closed does not come back from a late list
@@ -3496,7 +3540,8 @@ terminal/tabs.feature: Closing several terminals asks once for all of them
 terminal/tabs.feature: Closing the right-most active terminal activates the one before it
 terminal/tabs.feature: Declining the close confirmation keeps the terminal
 terminal/tabs.feature: Recently visited threads keep their terminals ready
-terminal/tabs.feature: The terminal list names each group and how many terminals it holds
+terminal/tabs.feature: Tabs that outgrow the drawer scroll sideways to the active one
+terminal/tabs.feature: The drawer's tabs run along its top, one per group
 terminal/tabs.feature: The user splits a terminal tab [horizontally, side by side]
 terminal/tabs.feature: The user splits a terminal tab [vertically, stacked]
 terminal/tabs.feature: The user splits the terminal [horizontally, side by side]
@@ -3862,6 +3907,7 @@ timeline/approvals-and-questions.feature: A failed answer is reported and can be
 timeline/approvals-and-questions.feature: A half-written answer survives leaving the thread
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
+timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [a permission for an app, App permission approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [access for an app, App access approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to change a file, File change approval]
@@ -3869,6 +3915,10 @@ timeline/approvals-and-questions.feature: A request says what kind of permission
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to run a command, Command approval]
 timeline/approvals-and-questions.feature: A request whose agent is gone cannot be answered
 timeline/approvals-and-questions.feature: An answer waiting on the MC is not sent twice
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [apply_patch_approval, change files]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [exec_command_approval, run a command]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]

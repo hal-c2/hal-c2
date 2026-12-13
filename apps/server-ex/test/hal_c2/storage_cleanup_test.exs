@@ -1,4 +1,5 @@
 defmodule HalC2.StorageCleanupTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   use ExUnit.Case, async: false
 
   @fake_gh Path.expand("../support/fake_gh.py", __DIR__)
@@ -117,6 +118,24 @@ defmodule HalC2.StorageCleanupTest do
 
     :ok = HalC2.StorageCleanup.sweep()
     assert File.exists?(path)
+  end
+
+  # hal-c2/hal-c2#2379: the worktrees root was compared resolved, the thread's path
+  # as stored, so every worktree under a linked home was "outside" it and stayed.
+  test "a home reached through a link still has its worktrees cleaned",
+       %{repo: repo, tmp_dir: dir} do
+    real = Path.join(dir, "real-home")
+    link = Path.join(dir, "linked-home")
+    File.mkdir_p!(real)
+    File.ln_s!(real, link)
+    Application.put_env(:hal_c2, :home, link)
+
+    settings(%{"worktreeOnDelete" => true})
+    path = thread(repo, "th-link", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+    assert String.starts_with?(path, link <> "/")
+
+    :ok = HalC2.StorageCleanup.sweep()
+    refute File.exists?(path)
   end
 
   test "a deleted thread's worktree goes when that is the rule", %{repo: repo} do
@@ -274,7 +293,7 @@ defmodule HalC2.StorageCleanupTest do
     File.write!(ssh, """
     #!/bin/sh
     for arg; do last="$arg"; done
-    cd "#{remotes}" && exec sh -c "$last"
+    cd #{sh(remotes)} && exec sh -c "$last"
     """)
 
     File.chmod!(ssh, 0o755)

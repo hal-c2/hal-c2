@@ -65,6 +65,8 @@ pub fn register(engine: &Engine) {
 pub const OPEN: &str = "space.open";
 pub const PAGE_FROM_THREAD: &str = "space.pageFromThread";
 pub const HISTORY_COMMAND: &str = "space.history.open";
+pub const LINKS_COMMAND: &str = "space.links.open";
+pub const SEARCH_COMMAND: &str = "space.search.focus";
 pub const ASK_AGENT: &str = "space.agent.focus";
 pub const DECK_FROM_PAGE: &str = "space.deck.fromOpenPage";
 pub const PRESENT_DECK: &str = "space.deck.presentOpen";
@@ -405,6 +407,12 @@ pub struct SpaceSearchObject {
     loading: bool,
     #[qml(notify, readonly)]
     failed: bool,
+    /// The "Search Space" command and its key ask for the search field's keyboard. A
+    /// property, not a signal: run from a thread, the command opens the Space view, whose
+    /// sidebar is not loaded yet to hear one. The field takes the keyboard when it is shown
+    /// and says so with `space.search.focused`, which clears this.
+    #[qml(notify, readonly)]
+    focus_pending: bool,
     #[qml(constant, readonly)]
     results: Value,
 }
@@ -4097,6 +4105,46 @@ impl Controller for Space {
             HISTORY_COMMAND,
             &["space", "page", "versions", "restore", "undo"],
         );
+        commands.add(engine, LINKS_COMMAND, "Show page links", {
+            let me = me.clone();
+            move |engine| {
+                controller::with::<Navigation, _>(engine, |n, engine| {
+                    n.open(engine, Route::Space);
+                });
+                me.run(engine, |c, engine| {
+                    if c.page_id.is_empty() || !c.deck_id.is_empty() {
+                        c.refuse(engine, "Open a page to see its links.");
+                    } else {
+                        let page = c.page_id.clone();
+                        c.open_links(engine, &page);
+                    }
+                });
+            }
+        });
+        commands.set_terms(
+            LINKS_COMMAND,
+            &["space", "page", "backlinks", "wikilinks", "dead links"],
+        );
+        commands.add(engine, SEARCH_COMMAND, "Search Space", {
+            let me = me.clone();
+            move |engine| {
+                controller::with::<Navigation, _>(engine, |n, engine| {
+                    n.open(engine, Route::Space);
+                });
+                me.run(engine, |c, engine| {
+                    if c.shown_space_id().is_empty() {
+                        c.refuse(engine, "Open a Space to search it.");
+                    } else {
+                        let _ = engine.set_internal(
+                            c.search_obj,
+                            SpaceSearchObject::FOCUS_PENDING,
+                            true,
+                        );
+                    }
+                });
+            }
+        });
+        commands.set_terms(SEARCH_COMMAND, &["space", "find", "pages", "full text"]);
         commands.add(engine, ASK_AGENT, "Ask an agent about this page", {
             let me = me.clone();
             move |engine| {
@@ -4642,6 +4690,10 @@ impl Controller for Space {
             "space.search.clear" => {
                 self.search.clear();
                 self.sync_search(engine);
+            }
+            "space.search.focused" => {
+                let _ =
+                    engine.set_internal(self.search_obj, SpaceSearchObject::FOCUS_PENDING, false);
             }
             "space.links.open" => {
                 self.open_links(engine, &page_id.clone());
