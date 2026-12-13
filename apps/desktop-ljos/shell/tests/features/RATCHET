@@ -1129,6 +1129,7 @@ navigation/environment-themes.feature: A published theme stays chosen across a r
 navigation/environment-themes.feature: A saved custom theme with the same id wins
 navigation/environment-themes.feature: A shell theme can override one appearance
 navigation/environment-themes.feature: A shell theme never changes saved preferences
+navigation/environment-themes.feature: A shell theme's font list stops at the system font
 navigation/environment-themes.feature: A theme that stops being published falls back to the standard theme
 navigation/environment-themes.feature: Deleting the shell theme file returns to the app's own theme
 navigation/environment-themes.feature: Duplicating a published theme makes an independent copy

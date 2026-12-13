@@ -525,6 +525,32 @@ pub fn register(steps: &mut Steps) {
         })
     });
     steps.step(
+        &format!(
+            "the shell theme names its interface font as {Q} and then a font this computer has"
+        ),
+        |world, c, _| {
+            shell_running(world)?;
+            let installed = ljos::font_families();
+            let Some(family) = installed.first() else {
+                fail!("this computer lists no fonts");
+            };
+            let list = format!("{}, \"{family}\"", c[0]);
+            write_theme_json(world, json!({"fonts": {"ui": list}}))?;
+            world.wait_for("the shell theme to load", |w| {
+                theme::file_loaded(w.engine())
+            })
+        },
+    );
+    steps.step(
+        "the interface is drawn in the system font",
+        |world, _, _| {
+            // "" is the desktop's own font, the application font the shell starts from.
+            let family = theme::application_font_family(world.engine());
+            expect!(family.is_empty(), "the interface font is {family}");
+            Ok(())
+        },
+    );
+    steps.step(
         "a theme manager writes a new canvas color into the shell theme file",
         |world, _, _| write_theme_json(world, json!({"colors": {"canvas": SHELL_CANVAS}})),
     );
