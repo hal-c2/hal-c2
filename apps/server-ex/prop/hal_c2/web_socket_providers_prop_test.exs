@@ -10,8 +10,10 @@ defmodule HalC2.WebSocketProvidersPropTest do
   A small pool of config subscription ids on one socket (id 0 always held, so the
   socket stays a settings watcher). Commands subscribe an id, unsubscribe it, and
   hold the socket busy (`:sys.suspend/1`) while `n` tellings of a provider change reach
-  it (`burst`). After every step the socket must answer a ping with nothing else pending,
-  and after a burst every held subscription must have received exactly one update.
+  it (`burst`), or with their subscriptions as an upgrade in place leaves them, holding no
+  ref, told without refs as `HalC2.Watchers.tell/3` tells those (`legacy_burst`). After
+  every step the socket must answer a ping with nothing else pending, and after a burst
+  every held subscription must have received exactly one update.
   """
 
   use ExUnit.Case, async: false
@@ -108,6 +110,7 @@ defmodule HalC2.WebSocketProvidersPropTest do
 
     Enum.concat([
       [{3, {:call, __MODULE__, :burst, [[0 | state.subs], range(1, 4)]}}],
+      [{1, {:call, __MODULE__, :legacy_burst, [[0 | state.subs], range(1, 4)]}}],
       if(free != [], do: [{3, {:call, __MODULE__, :sub, [oneof(free)]}}], else: []),
       if(state.subs != [], do: [{2, {:call, __MODULE__, :unsub, [oneof(state.subs)]}}], else: [])
     ])
@@ -116,14 +119,17 @@ defmodule HalC2.WebSocketProvidersPropTest do
 
   def precondition(state, {:call, _, :sub, [id]}), do: id not in state.subs
   def precondition(state, {:call, _, :unsub, [id]}), do: id in state.subs
-  def precondition(state, {:call, _, :burst, [ids, _]}), do: ids == [0 | state.subs]
+
+  def precondition(state, {:call, _, burst, [ids, _]}) when burst in [:burst, :legacy_burst],
+    do: ids == [0 | state.subs]
 
   def next_state(state, _result, {:call, _, :sub, [id]}), do: %{state | subs: [id | state.subs]}
 
   def next_state(state, _result, {:call, _, :unsub, [id]}),
     do: %{state | subs: List.delete(state.subs, id)}
 
-  def next_state(state, _result, {:call, _, :burst, _}), do: state
+  def next_state(state, _result, {:call, _, burst, _}) when burst in [:burst, :legacy_burst],
+    do: state
 
   def postcondition(_state, _call, result), do: result == :ok
 
@@ -151,7 +157,48 @@ defmodule HalC2.WebSocketProvidersPropTest do
         do: HalC2.Watchers.notify(watchers, {:hal_c2_providers_changed, node()})
 
     :ok = :sys.resume(get(:socket))
+    one_each(ids, n)
+  end
 
+  # `burst/2` to subscriptions holding no ref, as an upgrade in place leaves those made
+  # before it: their tellings come without refs, as `HalC2.Watchers.tell/3` sends them to
+  # a watcher holding only those. The refs are put back after, for the commands that follow.
+  def legacy_burst(ids, n) do
+    socket = get(:socket)
+    :ok = :sys.suspend(socket)
+    key = {:settings, node()}
+
+    refs =
+      update_socket(socket, fn by_terminal ->
+        {by_terminal[key],
+         Map.update!(by_terminal, key, &Map.new(&1, fn {id, _} -> {id, nil} end))}
+      end)
+
+    for _ <- 1..n, do: send(socket, {:hal_c2_providers_changed, node()})
+    :ok = :sys.resume(socket)
+    result = one_each(ids, n)
+    update_socket(socket, &{:ok, Map.put(&1, key, refs)})
+    result
+  end
+
+  # Updates the socket's `by_terminal` with `fun`, returning what `fun` returns with it.
+  defp update_socket(socket, fun) do
+    me = self()
+
+    :sys.replace_state(socket, fn {io, %{connection: connection} = handler} ->
+      websock = connection.websock_state
+      {result, by_terminal} = fun.(websock.by_terminal)
+      send(me, {__MODULE__, :replaced, result})
+      websock = %{websock | by_terminal: by_terminal}
+      {io, %{handler | connection: %{connection | websock_state: websock}}}
+    end)
+
+    receive do
+      {__MODULE__, :replaced, result} -> result
+    end
+  end
+
+  defp one_each(ids, n) do
     frames = until_pong()
     got = frames |> Enum.filter(&(&1["t"] == "config.providers")) |> Enum.map(& &1["id"])
 

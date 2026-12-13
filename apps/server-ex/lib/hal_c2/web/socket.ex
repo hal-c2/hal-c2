@@ -1721,11 +1721,15 @@ defmodule HalC2.Web.Socket do
   # Provider changes already waiting behind this one are answered by its one push, which
   # reads the list as it is now and so holds them all: `HalC2.Settings` gathers a burst
   # into one telling, but tellings of a slow socket still queue up behind each other.
-  # Returns the refs they were for, with `refs`.
+  # Returns the refs they were for, with `refs`; a telling without refs (to subscriptions
+  # made before an upgrade in place) is for `nil`.
   defp queued_provider_changes(mc, refs) do
     receive do
       {:hal_c2_watched, more, {:hal_c2_providers_changed, ^mc}} ->
         queued_provider_changes(mc, Enum.uniq(more ++ refs))
+
+      {:hal_c2_providers_changed, ^mc} ->
+        queued_provider_changes(mc, Enum.uniq([nil | refs]))
     after
       0 -> refs
     end
