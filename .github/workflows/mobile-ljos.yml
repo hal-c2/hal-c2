@@ -10,9 +10,9 @@ name: mobile-ljos
 # On a pull request a newer push cancels the older run, and the first failure stops the run:
 # each job ends with a step that, after a failed step, cancels the whole run (`gh run
 # cancel`), and the shards fail fast. So no runner keeps working on a run already lost while
-# the organisation's 20 runners have hundreds of jobs queued. A push to main and a dispatch
-# run every job to its end, one run at a time; a newer one waits and replaces any already
-# waiting.
+# the organisation's two free runners have hundreds of jobs queued. A push to main and a
+# dispatch run every job to its end, one run at a time; a newer one waits and replaces any
+# already waiting.
 
 on:
   push:
@@ -27,8 +27,14 @@ on:
       - "packages/qml/**"
       - "features/**"
       - ".github/workflows/mobile-ljos.yml"
+  # A pull request's scenarios alone do not start this build, as in desktop-ljos.yml: the
+  # Ledger check in ci.yml fails one that breaks the RATCHET, and main's push run the rest.
   pull_request:
-    paths: *paths
+    paths:
+      - "apps/mobile-ljos/**"
+      - "apps/desktop-ljos/**"
+      - "packages/qml/**"
+      - ".github/workflows/mobile-ljos.yml"
   workflow_dispatch:
 
 permissions:

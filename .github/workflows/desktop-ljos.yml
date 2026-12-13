@@ -7,9 +7,9 @@ name: desktop-ljos
 # On a pull request a newer push cancels the older run, and the first failure stops the run:
 # each job ends with a step that, after a failed step, cancels the whole run (`gh run
 # cancel`), and the shards fail fast. So no runner keeps working on a run already lost while
-# the organisation's 20 runners have hundreds of jobs queued. A push to main and a dispatch
-# run every job to its end, one run at a time; a newer one waits and replaces any already
-# waiting.
+# the organisation's two free runners have hundreds of jobs queued. A push to main and a
+# dispatch run every job to its end, one run at a time; a newer one waits and replaces any
+# already waiting.
 
 on:
   push:
@@ -27,8 +27,20 @@ on:
       - "native/syntax/**"
       - "mise-tasks/desktop-ljos/audit"
       - ".github/workflows/desktop-ljos.yml"
+  # A pull request's scenarios and its plugins' MC code (`mc/`) do not start this
+  # build: nearly every MC pull request edits features/, and the Ledger check in ci.yml
+  # already fails one that renames or retags a scenario this shell's RATCHET holds.
+  # Main's push run covers the rest, such as a reworded step.
   pull_request:
-    paths: *paths
+    paths:
+      - "apps/desktop-ljos/**"
+      - "packages/qml/**"
+      - "apps/server-ex/VERSION"
+      - "plugins/**"
+      - "!plugins/*/mc/**"
+      - "native/syntax/**"
+      - "mise-tasks/desktop-ljos/audit"
+      - ".github/workflows/desktop-ljos.yml"
   workflow_dispatch:
 
 permissions:

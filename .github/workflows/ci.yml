@@ -21,7 +21,7 @@ name: CI
 # failed step, cancels the whole run (`gh run cancel`), and a matrix fails fast. The failed job
 # keeps its conclusion, failure; the jobs it stops report cancelled, and `CI result` still
 # runs and fails on them. So no runner keeps working on a run already lost while the
-# organisation's 20 runners have hundreds of jobs queued. A push to main, the main check, the
+# organisation's two free runners have hundreds of jobs queued. A push to main, the main check, the
 # nightly run and a dispatch run every job to its end, so the `main-check` issue lists every
 # break.
 
