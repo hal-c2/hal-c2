@@ -57,25 +57,28 @@ Item {
         height: threadArea.height
         spacing: 0
 
-        // The route's view: a thread, draft, home, pull requests or usage.
-        RouteView {
-            id: centreHost
-            objectName: "routeView"
-
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            kind: threadArea.routeKind
-            radius: threadArea.radius
-            visible: threadArea.timelineShown
-        }
-
-        // Where the stage lies while the timeline is put away.
         Item {
-            id: stageRoom
-
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !threadArea.timelineShown
+
+            // The route's view: a thread, draft, home, pull requests or usage.
+            RouteView {
+                id: centreHost
+                objectName: "routeView"
+
+                anchors.fill: parent
+                kind: threadArea.routeKind
+                radius: threadArea.radius
+                visible: threadArea.timelineShown
+            }
+
+            // Where the stage lies while the timeline is put away.
+            Item {
+                id: stageRoom
+
+                anchors.fill: parent
+                visible: !threadArea.timelineShown
+            }
         }
 
         // What the agent did last while the timeline is put
@@ -152,7 +155,7 @@ Item {
             id: composerView
 
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? item.implicitHeight : 0
+            implicitHeight: visible ? item.implicitHeight : 0
             visible: (item as Composer)?.ready ?? false
             active: threadArea.composerShown
 

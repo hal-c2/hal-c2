@@ -56,17 +56,21 @@ Item {
         Accessible.name: diagram.kind.length > 0 ? qsTr("%1 diagram").arg(diagram.kind) : qsTr("Diagram")
     }
 
-    Row {
+    Item {
         id: status
         visible: !diagram.drawn && diagram.active && diagram.showNote
         x: diagram.padding
         y: Math.min(diagram.padding, 8)
         width: diagram.width - 2 * diagram.padding
-        spacing: 8
+        implicitHeight: Math.max(statusText.implicitHeight, retry.visible ? retry.implicitHeight : 0)
+        height: implicitHeight
 
         Text {
+            id: statusText
+
             objectName: "mermaidStatus"
-            width: status.width - (retry.visible ? retry.width + status.spacing : 0)
+            x: 0
+            width: status.width - (retry.visible ? retry.width + 8 : 0)
             anchors.verticalCenter: parent.verticalCenter
             // Why it could not be drawn can quote the source.
             textFormat: Text.PlainText
@@ -80,6 +84,8 @@ Item {
             id: retry
             objectName: "mermaidRetry"
             visible: diagram.answer.status === "failed"
+            x: status.width - width
+            anchors.verticalCenter: parent.verticalCenter
             subtle: true
             iconName: "refresh-cw"
             implicitHeight: 24

@@ -576,7 +576,7 @@ Item {
                 implicitHeight: 24
                 iconName: "quote"
                 iconSize: 12
-                font.pixelSize: Theme.type.meta.size
+                fontPixelSize: Theme.type.meta.size
                 focusPolicy: Qt.NoFocus
                 enabled: !tooLong
                 text: tooLong ? qsTr("Shorten selection") : qsTr("Cite")
@@ -716,14 +716,15 @@ Item {
                             onTriggered: block.copied = false
                         }
 
-                        Row {
+                        Item {
                             x: 12
                             y: 6
                             height: 24
                             width: actions.x - 12 - 8
-                            spacing: 5.6
                             ShellIcon {
+                                id: codeIcon
                                 visible: seg.title.length > 0
+                                x: 0
                                 anchors.verticalCenter: parent.verticalCenter
                                 name: "file"
                                 size: 14
@@ -734,6 +735,7 @@ Item {
                                 objectName: "codeLabel"
                                 // The fence's title and language are the text's own: never drawn as markup.
                                 textFormat: Text.PlainText
+                                x: seg.title.length > 0 ? codeIcon.width + 5.6 : 0
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - (seg.title.length > 0 ? 19.6 : 0)
                                 text: seg.title.length > 0 ? seg.title : seg.language.length > 0 ? seg.language : "text"
@@ -1099,20 +1101,25 @@ Item {
                             color: quoteBox.kindOf ? Qt.alpha(quoteBox.kindOf[2], 0.7) : root.borderColor
                         }
 
-                        Row {
+                        Item {
                             id: alertTitle
                             visible: quoteBox.kindOf !== null
                             x: 12
+                            implicitWidth: alertIcon.width + Theme.space.sm + alertTitleText.implicitWidth
+                            width: implicitWidth
                             height: visible ? 23 : 0
-                            spacing: Theme.space.sm
                             ShellIcon {
+                                id: alertIcon
+                                x: 0
                                 anchors.verticalCenter: parent.verticalCenter
                                 name: quoteBox.kindOf ? quoteBox.kindOf[1] : ""
                                 size: 14
                                 color: quoteBox.titleColor
                             }
                             Text {
+                                id: alertTitleText
                                 objectName: "alertTitle"
+                                x: alertIcon.width + Theme.space.sm
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: quoteBox.kindOf ? quoteBox.kindOf[0] : ""
                                 color: quoteBox.titleColor
