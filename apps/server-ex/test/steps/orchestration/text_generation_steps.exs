@@ -738,6 +738,46 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
   end
 
   # The fork's title, regenerated as a client asks for it.
+  # The source rolled its only turn back after the fork, so what the fork inherited is
+  # no longer part of the source's conversation.
+  step "a forked thread whose source rolled back everything the fork inherited", context do
+    context
+    |> fork_writer()
+    |> World.create_thread("Sidebar re-renders")
+    |> turn("Sidebar re-renders", "say Memoize the sidebar rows")
+    |> World.fork_thread("Sidebar re-renders", "the fork")
+    |> World.rollback("Sidebar re-renders", 0, %{"restoreFiles" => false})
+    |> rolled_back()
+    |> turn("the fork", "ok now do the same for mobile")
+  end
+
+  step "{string} was forked and the fork has no messages of its own",
+       %{args: [source]} = context do
+    context
+    |> fork_writer()
+    |> World.create_thread(source)
+    |> turn(source, "say Memoize the sidebar rows")
+    |> World.fork_thread(source, "the fork")
+  end
+
+  step "the writer is not told the thread is a fork", context do
+    refute prompt(context) =~ "fork of the thread"
+    refute prompt(context) =~ "Thread contents after the fork"
+    context
+  end
+
+  step "the writer is given the fork's messages", context do
+    assert prompt(context) =~ "USER:\nsay Memoize the sidebar rows"
+    assert prompt(context) =~ "USER:\nok now do the same for mobile"
+    context
+  end
+
+  step "the writer is given the history the fork holds", context do
+    assert prompt(context) =~ "USER:\nsay Memoize the sidebar rows"
+    assert prompt(context) =~ "ASSISTANT:\nMemoize the sidebar rows"
+    context
+  end
+
   step "a title is generated for the fork", context do
     id = World.thread_id(context, "the fork")
 
@@ -786,6 +826,11 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     refute prompt =~ "fork of the thread"
     refute prompt =~ "Memoize the sidebar rows"
     assert prompt =~ "Thread contents:\nUSER:\nok now do the same for mobile"
+    context
+  end
+
+  defp rolled_back(context) do
+    assert {:ok, _} = context.reply
     context
   end
 

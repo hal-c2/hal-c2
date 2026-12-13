@@ -589,6 +589,22 @@ Feature: Generated titles, branch names and source control text
     When a title is generated for the fork
     Then the writer is given only the fork's own messages
 
+  # Upstream #24857: a source that has nothing left to inherit adds no "fork of" framing.
+  @mc
+  Scenario: A fork whose source no longer holds what it inherited is titled from what it holds
+    Given a forked thread whose source rolled back everything the fork inherited
+    When a title is generated for the fork
+    Then the writer is not told the thread is a fork
+    And the writer is given the fork's messages
+
+  # Upstream #24857: a fork nobody has written to has no new direction to add.
+  @mc
+  Scenario: A fork with no messages of its own yet is titled from the history it holds
+    Given "Sidebar re-renders" was forked and the fork has no messages of its own
+    When a title is generated for the fork
+    Then the writer is not told the thread is a fork
+    And the writer is given the history the fork holds
+
   # Legacy: apps/server/src/textGeneration/ThreadTitleContext.ts (formatThreadTitleContext), ThreadTitleContext.test.ts
   @mc @priority-high
   Scenario: Long assistant output cannot push out what the user asked
