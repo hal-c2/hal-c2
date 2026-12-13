@@ -183,11 +183,13 @@ defmodule HalC2.PullRequestWakesPropTest do
   # else and by the signed-in account, and the newest removal from the merge queue:
   # at most one of them new, the rest as last time.
   defp sync_call(state, linked) do
-    let [n, s, checks, merge, stamped, posted] <- [
+    let [n, s, checks, merge, head, stamped, posted] <- [
           oneof(linked),
           frequency([{6, "open"}, {1, "merged"}, {1, "closed"}]),
           oneof([nil, "pending", "failing", "passing"]),
           oneof(["mergeable", "conflicting", "unknown"]),
+          # The head commit, which a push changes; a host may leave it out.
+          oneof([nil, "h1", "h2"]),
           # An upgrade lands at some sync: before it snapshots are unstamped,
           # from it on they carry the stamp.
           if(state.upgraded, do: oneof([true]), else: frequency([{1, true}, {3, false}])),
@@ -219,7 +221,7 @@ defmodule HalC2.PullRequestWakesPropTest do
       {:call, __MODULE__, :sync,
        [
          n,
-         %{state: s, checks: checks, merge: merge, stamped: stamped}
+         %{state: s, checks: checks, merge: merge, head: head, stamped: stamped}
          |> Map.merge(posts)
          |> Map.merge(edits)
        ]}
@@ -427,7 +429,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   # What `told` keeps of each kind of news.
   defp fields(news) when news in [:merged, :closed], do: [:state]
   defp fields(news) when news in [:checks_failing, :checks_passing], do: [:checks, :failed]
-  defp fields(:conflicting), do: [:merge]
+  defp fields(:conflicting), do: [:merge, :conflict_head]
   defp fields(:left_merge_queue), do: [:rem]
   defp fields({:activity, kind}), do: [kind]
 
@@ -472,10 +474,21 @@ defmodule HalC2.PullRequestWakesPropTest do
         true -> told.failed
       end
 
+    merge = if(snapshot.merge == "unknown", do: told[:merge], else: snapshot.merge)
+
+    # The head a heard conflict was on, while it is heard as conflicting.
+    conflict_head =
+      cond do
+        merge != "conflicting" -> nil
+        snapshot.merge == "conflicting" and snapshot.head != nil -> snapshot.head
+        true -> told[:conflict_head]
+      end
+
     %{
       state: snapshot.state,
       checks: checks,
-      merge: if(snapshot.merge == "unknown", do: told[:merge], else: snapshot.merge),
+      merge: merge,
+      conflict_head: conflict_head,
       failed: failed,
       review: Enum.max([told.review, snapshot.review, snapshot.own_review]),
       comment:
@@ -520,8 +533,8 @@ defmodule HalC2.PullRequestWakesPropTest do
         snapshot.state == "closed" and told.state != "closed" and :closed,
         open? and snapshot.checks == "failing" and told.checks != "failing" and :checks_failing,
         open? and snapshot.checks == "passing" and told.failed and :checks_passing,
-        open? and snapshot.merge == "conflicting" and told.merge != "conflicting" and
-          :conflicting,
+        open? and snapshot.merge == "conflicting" and
+          (told.merge != "conflicting" or new_head?(told, snapshot)) and :conflicting,
         open? and snapshot.rem > told.rem and :left_merge_queue
       ],
       & &1
@@ -529,6 +542,11 @@ defmodule HalC2.PullRequestWakesPropTest do
   end
 
   # The news of a kind the link is subscribed to.
+  # A conflict on a head pushed since the one heard conflicting.
+  defp new_head?(told, snapshot),
+    do:
+      snapshot.head != nil and told[:conflict_head] != nil and snapshot.head != told.conflict_head
+
   defp subscribed(%{notify: nil}, news), do: news
   defp subscribed(%{notify: notify}, news), do: Enum.filter(news, &(event(&1) in notify))
 
@@ -705,6 +723,7 @@ defmodule HalC2.PullRequestWakesPropTest do
             "closedAt" => if(snapshot.state in ["merged", "closed"], do: at(0)),
             "checksState" => snapshot.checks,
             "mergeability" => snapshot.merge,
+            "headSha" => snapshot.head,
             "activity" => List.last(activities),
             "ownActivity" => List.last(own),
             "activities" => activities,

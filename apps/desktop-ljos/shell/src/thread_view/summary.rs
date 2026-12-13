@@ -102,12 +102,7 @@ const HAL_C2_TOOLS: &[[&str; 4]] = &[
     ["delegate_task", "delegate", "Delegate", "a child task"],
     ["task_status", "task-status", "Get", "delegated task status"],
     ["task_cancel", "task-cancel", "Cancel", "delegated task"],
-    [
-        "schedule_task",
-        "schedule-create",
-        "Schedule",
-        "a recurring task",
-    ],
+    ["schedule_task", "schedule-create", "Schedule", "a task"],
     [
         "list_scheduled_tasks",
         "schedule-list",
