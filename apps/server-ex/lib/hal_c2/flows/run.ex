@@ -37,7 +37,7 @@ defmodule HalC2.Flows.Run do
   """
 
   alias HalC2.Flows
-  alias HalC2.Flows.{Graph, NodeType, NodeTypes, Nodes, State}
+  alias HalC2.Flows.{Graph, Meter, NodeType, NodeTypes, Nodes, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -46,12 +46,15 @@ defmodule HalC2.Flows.Run do
   @recheck :timer.seconds(5)
   @ended ~w(completed failed cancelled)
 
-  @doc "A new run's receipt, queued until the flow's run before it ends."
-  def queued(flow_id, run_id, node_id, key, summary) do
+  @doc """
+  A new run's receipt, queued until the flow's run before it ends. `by_hand` is whether
+  a person asked for it, which a node's floor (`HalC2.Flows.Meter`) reads.
+  """
+  def queued(flow_id, run_id, node_id, key, summary, by_hand) do
     %{
       "id" => run_id,
       "flowId" => flow_id,
-      "trigger" => %{"nodeId" => node_id, "key" => key, "summary" => summary},
+      "trigger" => %{"nodeId" => node_id, "key" => key, "summary" => summary, "byHand" => by_hand},
       "status" => "queued",
       "startedAt" => Entities.now(),
       "endedAt" => nil,
@@ -366,7 +369,8 @@ defmodule HalC2.Flows.Run do
       allowed?: fn permission, name, value ->
         Flows.allowed?(flow_id, id, permission, name, value)
       end,
-      counts: fn counts -> set_node(flow_id, run_id, id, %{"counts" => counts}) end
+      counts: fn counts -> set_node(flow_id, run_id, id, %{"counts" => counts}) end,
+      bill: biller(flow_id, run_id, id, spec["limits"])
     }
 
     case safely(fn -> NodeTypes.run(node["type"], inputs, node["config"] || %{}, ctx) end) do
@@ -399,6 +403,35 @@ defmodule HalC2.Flows.Run do
 
       {:error, message} ->
         fail(flow_id, run_id, node, message, acc)
+    end
+  end
+
+  # What the node asks before each request it makes (`HalC2.Flows.Meter`): `:ok` for
+  # what does not bill, else one billed request taken from its meter, or why not.
+  # Whether a person or an agent asked for the run is read from its receipt, once.
+  defp biller(_flow_id, _run_id, _id, nil), do: fn _what -> :ok end
+
+  defp biller(flow_id, run_id, id, limits) do
+    asked? = asked?(flow_id, run_id)
+
+    fn what ->
+      if Meter.billed?(limits, what),
+        do: Flows.bill(flow_id, id, run_id, limits, asked?),
+        else: :ok
+    end
+  end
+
+  defp asked?(flow_id, run_id) do
+    case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
+      %{"trigger" => %{"byHand" => true}} ->
+        true
+
+      %{"trigger" => %{"nodeId" => fired}} ->
+        graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
+        (graph.nodes[fired] || %{})["type"] == "trigger.mcpTool"
+
+      _ ->
+        false
     end
   end
 

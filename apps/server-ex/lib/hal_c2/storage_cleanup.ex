@@ -647,7 +647,7 @@ defmodule HalC2.StorageCleanup do
     if Map.has_key?(memo, key) do
       memo
     else
-      _ = Git.run(repo, ["fetch", remote, branch])
+      _ = Git.run(repo, ["fetch", "--", remote, branch])
       Map.put(memo, key, true)
     end
   end

@@ -6,9 +6,9 @@ import HalC2.Shell
 
 // The thread's terminal drawer: the shown group's terminals side by side or
 // stacked (TerminalSplits), fed by the `Terminals` controller's sessions on the
-// MC. Its actions sit above the terminals; with more than one terminal, a
-// list beside the terminals names each group under them. Open flag, height, groups and the active
-// one are the controller's; dragging the top edge hands the height back with
+// MC. Its actions sit above the terminals; with more than one terminal, a tab
+// per group runs along the top beside them. Open flag, height, groups and the
+// active one are the controller's; dragging the top edge hands the height back with
 // terminal.resize. The right panel's terminal tabs are not the drawer's. Not
 // animated: every frame of it would relayout the thread above (see RightPanel).
 Item {
@@ -114,37 +114,60 @@ Item {
         color: drawer.border
     }
 
-    readonly property bool listShown: Terminals.drawerCount > 1
+    readonly property bool tabsShown: Terminals.drawerCount > 1
 
-    // The terminals' list, under the actions.
+    // One tab per group along the top, left of the actions. It scrolls
+    // sideways when the groups outgrow it.
     Flickable {
-        id: terminalList
+        id: terminalTabs
 
-        objectName: "terminalList"
-        visible: drawer.listShown
-        anchors.top: actions.bottom
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.topMargin: 2
-        anchors.rightMargin: Math.max(Theme.space.sm, drawer.inset)
-        anchors.bottomMargin: drawer.inset
-        width: 180
+        objectName: "terminalTabs"
+        visible: drawer.tabsShown
+        anchors.top: edgeLine.bottom
+        anchors.left: parent.left
+        anchors.right: actions.left
+        anchors.topMargin: 4
+        anchors.leftMargin: Math.max(Theme.space.sm, drawer.inset)
+        anchors.rightMargin: Theme.space.sm
+        height: actions.height
         clip: true
-        contentHeight: listColumn.height
+        contentWidth: tabRow.width
+        contentHeight: height
+        flickableDirection: Flickable.HorizontalFlick
         boundsBehavior: Flickable.StopAtBounds
 
-        Column {
-            id: listColumn
+        // Scrolls the active group's tab into view: once the group changes,
+        // a tab is added or the strip is resized.
+        readonly property string activeGroup: Terminals.activeGroup
+        function revealActive() {
+            for (let i = 0; i < tabRow.children.length; ++i) {
+                const tab = tabRow.children[i];
+                if (!tab.visible || !tab.checked) continue;
+                const right = tab.x + tab.width;
+                if (tab.x < terminalTabs.contentX)
+                    terminalTabs.contentX = tab.x;
+                else if (right > terminalTabs.contentX + terminalTabs.width)
+                    terminalTabs.contentX = right - terminalTabs.width;
+                return;
+            }
+        }
+        onActiveGroupChanged: Qt.callLater(terminalTabs.revealActive)
+        onContentWidthChanged: Qt.callLater(terminalTabs.revealActive)
+        onWidthChanged: Qt.callLater(terminalTabs.revealActive)
 
-            width: terminalList.width
+        Row {
+            id: tabRow
+
+            height: terminalTabs.height
             spacing: 2
 
             Repeater {
                 model: Terminals.tabs
 
-                // One entry per group of the drawer's, on its first terminal.
-                delegate: Column {
-                    id: entry
+                // One tab per group of the drawer's, on its first terminal;
+                // its icon and tool tip say how the group is laid out.
+                delegate: ShellButton {
+                    id: tab
 
                     required property string terminalId
                     required property string label
@@ -155,38 +178,24 @@ Item {
                     required property int span
                     required property bool vertical
 
-                    visible: !entry.panel && entry.slot === 0
-                    width: listColumn.width
+                    readonly property string arrangement: tab.span <= 1 ? qsTr("Single") : tab.vertical ? qsTr("Stacked") : qsTr("Side by side")
 
-                    ShellButton {
-                        objectName: "terminalGroupLabel"
-                        subtle: true
-                        width: parent.width
-                        implicitHeight: 20
-                        text: qsTr("%1 (%2)").arg(entry.span <= 1 ? qsTr("Single") : entry.vertical ? qsTr("Stacked") : qsTr("Side by side")).arg(entry.span)
-                        font.pixelSize: Theme.type.caption.size
-                        tint: drawer.muted
-                        focusPolicy: Qt.NoFocus
-                        onClicked: Shell.dispatch("terminal.select", { terminalId: entry.terminalId })
-                    }
-
-                    ShellButton {
-                        id: tab
-
-                        objectName: "terminalTab"
-                        subtle: true
-                        width: parent.width
-                        checked: entry.group === Terminals.activeGroup
-                        implicitHeight: 24
-                        iconName: "terminal"
-                        iconSize: 13
-                        text: entry.span > 1 ? qsTr("%1 +%2").arg(entry.label).arg(entry.span - 1) : entry.label
-                        font.pixelSize: Theme.type.meta.size
-                        tint: tab.checked ? drawer.foreground : drawer.muted
-                        focusPolicy: Qt.NoFocus
-                        Accessible.name: entry.busy ? qsTr("%1, running").arg(entry.label) : entry.label
-                        onClicked: Shell.dispatch("terminal.select", { terminalId: entry.terminalId })
-                    }
+                    objectName: "terminalTab"
+                    visible: !tab.panel && tab.slot === 0
+                    subtle: true
+                    checked: tab.group === Terminals.activeGroup
+                    implicitHeight: 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: tab.span <= 1 ? "terminal" : tab.vertical ? "square-split-vertical" : "square-split-horizontal"
+                    iconSize: 13
+                    text: tab.span > 1 ? qsTr("%1 +%2").arg(tab.label).arg(tab.span - 1) : tab.label
+                    font.pixelSize: Theme.type.meta.size
+                    tint: tab.checked ? drawer.foreground : drawer.muted
+                    toolTip: tab.span > 1 ? qsTr("%1 (%2)").arg(tab.arrangement).arg(tab.span) : ""
+                    focusPolicy: Qt.NoFocus
+                    Accessible.name: tab.busy ? qsTr("%1, running").arg(tab.label) : tab.label
+                    Accessible.description: tab.arrangement
+                    onClicked: Shell.dispatch("terminal.select", { terminalId: tab.terminalId })
                 }
             }
         }
@@ -196,15 +205,15 @@ Item {
         id: stack
 
         objectName: "terminalDrawerSplits"
-        // Under the actions, so they never cover the first line; beside the
-        // list, the actions sit over the list instead.
-        anchors.top: drawer.listShown ? edgeLine.bottom : actions.bottom
-        anchors.topMargin: drawer.listShown ? 0 : 2
+        // Under the bar of tabs and actions, so it never covers the first
+        // line, and the drawer's full width.
+        anchors.top: actions.bottom
+        anchors.topMargin: 2
         anchors.left: parent.left
-        anchors.right: drawer.listShown ? terminalList.left : parent.right
+        anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.leftMargin: drawer.inset
-        anchors.rightMargin: drawer.listShown ? Theme.space.sm : drawer.inset
+        anchors.rightMargin: drawer.inset
         anchors.bottomMargin: drawer.inset
         panel: false
         group: Terminals.activeGroup

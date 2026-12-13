@@ -41,6 +41,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
                    pinOrderKey activeOrderKey archivedAt deletedAt autoSettleDisabledAt)
   @stamps ~w(settledAt unsettledAt snoozedAt pinnedAt archivedAt deletedAt autoSettleDisabledAt)
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
+  end
+
   property "organizing threads keeps the fields and times the model expects",
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
@@ -74,7 +78,6 @@ defmodule HalC2.ThreadOrganizationPropTest do
         subscribe()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :codex_command)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))

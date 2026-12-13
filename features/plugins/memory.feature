@@ -4,7 +4,7 @@
 #   plugins/memory/mc/graph.ex (entities, relations, observations and their provenance; proposals; search, open, read)
 #   plugins/memory/mc/guard.ex (secrets redacted, tools that bring outside content in, project keys)
 #   plugins/memory/ui/MemoryPage.qml (scopes, provenance, the review queue, edit and delete)
-#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, history/3, projects/1 for plugins)
+#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, delegated_by/2, history/3, projects/1 for plugins)
 #   apps/server-ex/lib/hal_c2/plugins/feed.ex (turn events reach a plugin in order, one at a time)
 #   docs/user/memory.md
 #
@@ -95,6 +95,20 @@ Feature: Memory
         | "mcp__hal-c2__preview_navigate" |
 
     @mc
+    Scenario: A provider's own web search, which names no tool, brings outside content in
+      Given a Codex thread "Auth" in "api"
+      When the agent in "Auth" searches the web with its provider's own search
+      And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent is told its change waits for the user because it called "web_search"
+
+    @mc
+    Scenario: A conversation the plugin joins late is judged by its provider's own web searches too
+      Given a Codex thread "Auth" in "api" whose earlier turn searched the web with its provider's own search while the memory plugin was off
+      When the agent in "Auth" continues its conversation
+      And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent is told its change waits for the user because it called "web_search"
+
+    @mc
     Scenario: HAL-C2's own tools and the agent's own work bring nothing in from outside
       Given a Codex thread "Auth" in "api"
       When the agent in "Auth" calls "Bash"
@@ -152,6 +166,58 @@ Feature: Memory
       When the agent in "Auth" continues its conversation
       And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
       Then the agent is told its change waits for the user because it ran more turns than the memory plugin reads back
+
+    @mc
+    Scenario: A thread delegated by a conversation that took in outside content proposes what it writes
+      Given a Codex thread "Lead" in "api" whose agent called "WebFetch"
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      When the agent in "Lead" starts a new conversation
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+
+    @mc
+    Scenario: A delegated thread still running proposes once the thread that delegated it takes in outside content
+      Given a Codex thread "Lead" in "api"
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      When the agent in "Lead" calls "WebFetch"
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+
+    @mc
+    Scenario: After a restart, a delegated thread proposes until the thread that delegated it is judged again
+      Given a Codex thread "Lead" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
+      And the agent in "Lead" continues its conversation
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      When the memory plugin restarts
+      And the agent in "Helper" continues its conversation
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user
+      When the agent in "Lead" continues its conversation
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+
+
+    @mc
+    Scenario: A delegated thread keeps what reached it through a new conversation of its own
+      Given a Codex thread "Lead" in "api" whose agent called "WebFetch"
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      When the agent in "Lead" starts a new conversation
+      And the agent in "Helper" starts a new conversation
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+
+    @mc
+    Scenario: After a restart, a new conversation of the thread that delegated it judges the one before for a delegated thread
+      Given a Codex thread "Lead" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
+      And the agent in "Lead" continues its conversation
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      When the memory plugin restarts
+      And the agent in "Helper" continues its conversation
+      And the agent in "Lead" starts a new conversation
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+      When the agent in "Lead" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Lead" finds "auth-service" in memory
 
   Rule: Memory never keeps a secret
 

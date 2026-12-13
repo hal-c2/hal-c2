@@ -110,6 +110,10 @@ defmodule HalC2.OrchestrationPropTest do
   @wait_ms 10_000
   @restarts [:restart, :restart_stuck, :restart_capturing, :end_stream_leaving]
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
+  end
+
   property "orchestration keeps the queue, runs and messages the model expects",
     numtests: HalC2.Prop.numtests(100),
     max_size: 60 do
@@ -193,7 +197,6 @@ defmodule HalC2.OrchestrationPropTest do
         {history, state, result} = run_commands(__MODULE__, cmds)
         File.rm(Process.get(:hold_interrupt))
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :codex_command)
         Application.delete_env(:hal_c2, :bundled_plugins)
 
         (result == :ok)

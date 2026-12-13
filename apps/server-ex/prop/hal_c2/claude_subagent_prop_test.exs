@@ -37,6 +37,10 @@ defmodule HalC2.ClaudeSubagentPropTest do
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 10_000
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
+  end
+
   property "a Claude turn keeps its subagents' messages in their own threads",
     numtests: HalC2.Prop.numtests(30),
     max_size: 40 do
@@ -45,7 +49,6 @@ defmodule HalC2.ClaudeSubagentPropTest do
         start()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :claude_command)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))

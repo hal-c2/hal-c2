@@ -30,6 +30,10 @@ defmodule HalC2.CodexGivenUpStartPropTest do
   @wait_ms 10_000
   @env ~w(CODEX_HOME FAKE_SESSIONS FAKE_CODEX_LOG)
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
+  end
+
   property "a Codex turn never goes into a conversation a given-up start left behind",
     numtests: HalC2.Prop.numtests(20),
     max_size: 8 do
@@ -39,7 +43,6 @@ defmodule HalC2.CodexGivenUpStartPropTest do
         start()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :codex_command)
 
         for {name, value} <- saved,
             do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
