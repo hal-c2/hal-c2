@@ -520,15 +520,76 @@ static DEFAULTS: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     rules
 });
 
-static DEFAULT_BINDINGS: LazyLock<Vec<Binding>> = LazyLock::new(|| compile_all(&DEFAULTS));
+/// Mac-standard defaults over [`DEFAULTS`]: remaps bindings that collide with
+/// the Apple HIG's reserved shortcuts, frees ⇧⌘O for Open Quickly, leaves rare
+/// theme actions to the View menu, and adds ⌘. for `thread.stop`.
+static MAC_DEFAULTS: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    let mut rules: Vec<Rule> = DEFAULTS
+        .iter()
+        .filter_map(|rule| {
+            if (rule.command == "chat.new" && rule.key == "mod+shift+o")
+                || matches!(
+                    rule.command.as_str(),
+                    "theme.select" | "appearance.cycle" | "themeEditor.toggle"
+                )
+            {
+                return None;
+            }
+            let key = match (rule.command.as_str(), rule.key.as_str()) {
+                ("sidebar.toggle", "mod+b") => "mod+ctrl+s",
+                ("rightPanel.toggle", "mod+alt+b") => "mod+alt+i",
+                ("terminal.toggle", "mod+j") => "ctrl+`",
+                ("diff.toggle", "mod+d") => "mod+shift+d",
+                ("composer.stash", "mod+s") => "mod+alt+s",
+                // Moved off mod+alt+s so it does not collide with composer.stash.
+                ("stage.moveTab", "mod+alt+s") => "mod+ctrl+m",
+                ("thread.settle", "mod+shift+s") => "mod+alt+shift+s",
+                ("thread.pin", "mod+shift+p") => "mod+ctrl+p",
+                ("thread.copyReference", "mod+shift+c") => "mod+alt+c",
+                ("editor.openFavorite", "mod+o") => "mod+alt+o",
+                ("filePicker.toggle", "mod+p") => "mod+shift+o",
+                ("thread.previous", "mod+shift+[") => "mod+alt+arrowup",
+                ("thread.next", "mod+shift+]") => "mod+alt+arrowdown",
+                ("tabs.previous", "mod+alt+[") => "mod+shift+[",
+                ("tabs.next", "mod+alt+]") => "mod+shift+]",
+                ("composer.branch", "mod+shift+g") => "mod+shift+b",
+                _ => rule.key.as_str(),
+            };
+            Some(Rule {
+                key: key.to_owned(),
+                command: rule.command.clone(),
+                when: rule.when.clone(),
+            })
+        })
+        .collect();
+    rules.push(Rule::new("mod+.", "thread.stop", "!terminalFocus"));
+    rules
+});
 
-/// The default keymap, in its order.
+static DEFAULT_BINDINGS: LazyLock<Vec<Binding>> = LazyLock::new(|| compile_all(&DEFAULTS));
+static MAC_DEFAULT_BINDINGS: LazyLock<Vec<Binding>> = LazyLock::new(|| compile_all(&MAC_DEFAULTS));
+
+/// The default keymap for the platform (`mac`: macOS HIG defaults; `!mac`:
+/// Linux and Windows defaults), in its order.
+pub fn defaults_for(mac: bool) -> &'static [Rule] {
+    if mac { &MAC_DEFAULTS } else { &DEFAULTS }
+}
+
+/// The default keymap for the current build target, in its order.
 pub fn defaults() -> &'static [Rule] {
-    &DEFAULTS
+    defaults_for(cfg!(target_os = "macos"))
+}
+
+pub fn default_bindings_for(mac: bool) -> &'static [Binding] {
+    if mac {
+        &MAC_DEFAULT_BINDINGS
+    } else {
+        &DEFAULT_BINDINGS
+    }
 }
 
 pub fn default_bindings() -> &'static [Binding] {
-    &DEFAULT_BINDINGS
+    default_bindings_for(cfg!(target_os = "macos"))
 }
 
 fn compile_all(rules: &[Rule]) -> Vec<Binding> {
@@ -539,21 +600,22 @@ fn compile_all(rules: &[Rule]) -> Vec<Binding> {
     bindings
 }
 
-/// The user's rules over the defaults: a command the user binds loses all
-/// its default bindings; rules that do not parse or name no command are
-/// dropped.
-pub fn merge(user_rules: &[Json]) -> Vec<Binding> {
+/// The user's rules over the platform's defaults: a command the user binds
+/// loses all its default bindings; rules that do not parse or name no command
+/// are dropped.
+pub fn merge_for(user_rules: &[Json], mac: bool) -> Vec<Binding> {
     let rules: Vec<Rule> = user_rules
         .iter()
         .filter_map(Rule::from_json)
         .filter(|r| is_command(&r.command))
         .collect();
+    let defaults = default_bindings_for(mac);
     let custom = compile_all(&rules);
     if custom.is_empty() {
-        return default_bindings().to_vec();
+        return defaults.to_vec();
     }
     let overridden: HashSet<&str> = custom.iter().map(|b| b.command.as_str()).collect();
-    let mut merged: Vec<Binding> = default_bindings()
+    let mut merged: Vec<Binding> = defaults
         .iter()
         .filter(|b| !overridden.contains(b.command.as_str()))
         .cloned()
@@ -563,6 +625,11 @@ pub fn merge(user_rules: &[Json]) -> Vec<Binding> {
         merged.drain(..merged.len() - MAX_BINDINGS);
     }
     merged
+}
+
+/// The user's rules over the current build target's defaults.
+pub fn merge(user_rules: &[Json]) -> Vec<Binding> {
+    merge_for(user_rules, cfg!(target_os = "macos"))
 }
 
 /// The command the last binding for `sequence` whose condition holds runs,
@@ -1089,7 +1156,7 @@ mod tests {
 
     #[test]
     fn the_last_binding_that_holds_wins() {
-        let bindings = default_bindings();
+        let bindings = default_bindings_for(false);
         let mut context = Context::new();
         assert_eq!(resolve(bindings, "Ctrl+D", &context, false), "diff.toggle");
         context.insert("terminalFocus".into(), true);
@@ -1120,5 +1187,199 @@ mod tests {
         assert_eq!(recorded_key('A' as i32, 0, false), "");
         assert_eq!(recorded_key(qt::KEY_F1 + 11, qt::META, true), "ctrl+f12");
         assert_eq!(recorded_key(qt::KEY_SHIFT, qt::SHIFT, false), "");
+    }
+
+    #[test]
+    fn macos_defaults_do_not_collide_with_hig_reserved_shortcuts() {
+        let bindings = default_bindings_for(true);
+        assert_eq!(bindings.len(), defaults_for(true).len());
+
+        // Apple HIG reserved shortcuts that must never be taken by a default
+        // binding on macOS (⌘, lives in MENU_KEYS for settings.open; ⌘Q/⌘H/⌘M
+        // belong to the application/window menus).
+        let reserved = [
+            "mod+q",
+            "mod+h",
+            "mod+alt+h",
+            "mod+m",
+            "mod+alt+m",
+            "mod+ctrl+f",
+            "mod+alt+d",
+            "mod+alt+t",
+            "mod+shift+w",
+            "mod+alt+w",
+            "mod+space",
+            "mod+ctrl+space",
+            "mod+ctrl+q",
+            "mod+,",
+            "mod+o",
+            "mod+s",
+            "mod+shift+s",
+            "mod+p",
+            "mod+shift+p",
+            "mod+x",
+            "mod+c",
+            "mod+v",
+            "mod+alt+shift+v",
+            "mod+a",
+            "mod+shift+z",
+            "mod+f",
+            "mod+g",
+            "mod+shift+g",
+            "mod+e",
+            "mod+j",
+            "mod+b",
+            "mod+i",
+            "mod+u",
+            "mod+t",
+            "mod+shift+c",
+        ];
+        for binding in bindings {
+            let key = key_text(&binding.shortcut);
+            assert!(
+                !reserved.contains(&key.as_str()),
+                "macOS default `{}` on `{key}` collides with HIG reserved shortcut",
+                binding.command
+            );
+            // ⌘D is reserved outside the terminal; only terminal.split may use
+            // it, scoped to terminalFocus.
+            if key == "mod+d" {
+                assert_eq!(binding.command, "terminal.split");
+                assert_eq!(when_text(binding.when.as_ref()), "terminalFocus");
+            }
+            // ⌘Z must leave editable fields and terminals to native Undo.
+            if key == "mod+z" {
+                assert_eq!(binding.command, "thread.undo");
+                assert_eq!(
+                    when_text(binding.when.as_ref()),
+                    "!terminalFocus && !editableFocus"
+                );
+            }
+            assert!(
+                !sequence(&binding.shortcut, true).is_empty(),
+                "macOS default `{}` ({key}) has no Qt sequence",
+                binding.command
+            );
+            assert!(
+                !label(&binding.shortcut, true).is_empty(),
+                "macOS default `{}` ({key}) has no label",
+                binding.command
+            );
+        }
+
+        // No two macOS defaults collide on the same key with overlapping when.
+        for (i, a) in bindings.iter().enumerate() {
+            let key_a = key_text(&a.shortcut);
+            let when_a = when_text(a.when.as_ref());
+            for b in &bindings[i + 1..] {
+                if key_text(&b.shortcut) != key_a {
+                    continue;
+                }
+                let when_b = when_text(b.when.as_ref());
+                assert!(
+                    !when_a.is_empty() && !when_b.is_empty() && when_a != when_b,
+                    "macOS default collision on `{key_a}` between `{}` ({when_a}) and `{}` ({when_b})",
+                    a.command,
+                    b.command
+                );
+            }
+        }
+
+        // Every §4.2 remapped or added macOS default and its Mac glyph label.
+        let expected = [
+            ("sidebar.toggle", "mod+ctrl+s", "", "⌃⌘S"),
+            ("rightPanel.toggle", "mod+alt+i", "", "⌥⌘I"),
+            ("terminal.toggle", "ctrl+`", "", "⌃`"),
+            ("diff.toggle", "mod+shift+d", "!terminalFocus", "⇧⌘D"),
+            ("composer.stash", "mod+alt+s", "!terminalFocus", "⌥⌘S"),
+            ("stage.moveTab", "mod+ctrl+m", "!terminalFocus", "⌃⌘M"),
+            ("thread.settle", "mod+alt+shift+s", "!terminalFocus", "⌥⇧⌘S"),
+            ("thread.pin", "mod+ctrl+p", "!terminalFocus", "⌃⌘P"),
+            ("thread.copyReference", "mod+alt+c", "!terminalFocus", "⌥⌘C"),
+            ("editor.openFavorite", "mod+alt+o", "", "⌥⌘O"),
+            ("filePicker.toggle", "mod+shift+o", "!terminalFocus", "⇧⌘O"),
+            ("thread.previous", "mod+alt+arrowup", "", "⌥⌘Up"),
+            ("thread.next", "mod+alt+arrowdown", "", "⌥⌘Down"),
+            ("tabs.previous", "mod+shift+[", "!terminalFocus", "⇧⌘["),
+            ("tabs.next", "mod+shift+]", "!terminalFocus", "⇧⌘]"),
+            ("composer.branch", "mod+shift+b", "!terminalFocus", "⇧⌘B"),
+            ("thread.stop", "mod+.", "!terminalFocus", "⌘."),
+        ];
+        for (command, key, when, glyph) in expected {
+            let found = bindings
+                .iter()
+                .find(|b| b.command == command && key_text(&b.shortcut) == key)
+                .unwrap_or_else(|| panic!("missing macOS default {command} -> {key}"));
+            assert_eq!(when_text(found.when.as_ref()), when, "{command}");
+            assert_eq!(label(&found.shortcut, true), glyph, "{command}");
+        }
+
+        // Removed macOS defaults.
+        assert!(!bindings.iter().any(|b| b.command == "theme.select"));
+        assert!(!bindings.iter().any(|b| b.command == "appearance.cycle"));
+        assert!(!bindings.iter().any(|b| b.command == "themeEditor.toggle"));
+        let chat_new: Vec<String> = bindings
+            .iter()
+            .filter(|b| b.command == "chat.new")
+            .map(|b| key_text(&b.shortcut))
+            .collect();
+        assert_eq!(chat_new, ["mod+n"]);
+    }
+
+    #[test]
+    fn linux_defaults_are_unchanged() {
+        let bindings = default_bindings_for(false);
+        let expected = [
+            ("sidebar.toggle", "mod+b"),
+            ("rightPanel.toggle", "mod+alt+b"),
+            ("terminal.toggle", "mod+j"),
+            ("diff.toggle", "mod+d"),
+            ("composer.stash", "mod+s"),
+            ("stage.moveTab", "mod+alt+s"),
+            ("thread.settle", "mod+shift+s"),
+            ("thread.pin", "mod+shift+p"),
+            ("thread.copyReference", "mod+shift+c"),
+            ("editor.openFavorite", "mod+o"),
+            ("filePicker.toggle", "mod+p"),
+            ("thread.previous", "mod+shift+["),
+            ("thread.next", "mod+shift+]"),
+            ("tabs.previous", "mod+alt+["),
+            ("tabs.next", "mod+alt+]"),
+            ("composer.branch", "mod+shift+g"),
+            ("theme.select", "mod+alt+a"),
+            ("themeEditor.toggle", "mod+alt+shift+t"),
+            ("appearance.cycle", "mod+alt+shift+a"),
+        ];
+        for (command, key) in expected {
+            assert!(
+                bindings
+                    .iter()
+                    .any(|b| b.command == command && key_text(&b.shortcut) == key),
+                "missing Linux default {command} -> {key}"
+            );
+        }
+        let chat_new: Vec<String> = bindings
+            .iter()
+            .filter(|b| b.command == "chat.new")
+            .map(|b| key_text(&b.shortcut))
+            .collect();
+        assert_eq!(chat_new, ["mod+n", "mod+shift+o"]);
+        assert!(!bindings.iter().any(|b| b.command == "thread.stop"));
+    }
+
+    #[test]
+    fn mac_glyph_labels_follow_hig_order() {
+        // Control (⌃), Option (⌥), Shift (⇧), Command (⌘).
+        let all = parse_shortcut("mod+shift+alt+ctrl+x").unwrap();
+        assert_eq!(label(&all, true), "⌃⌥⇧⌘X");
+        assert_eq!(label(&parse_shortcut("mod+ctrl+s").unwrap(), true), "⌃⌘S");
+        assert_eq!(label(&parse_shortcut("mod+alt+i").unwrap(), true), "⌥⌘I");
+        assert_eq!(
+            label(&parse_shortcut("mod+alt+shift+s").unwrap(), true),
+            "⌥⇧⌘S"
+        );
+        assert_eq!(label(&parse_shortcut("ctrl+`").unwrap(), true), "⌃`");
+        assert_eq!(label(&parse_shortcut("mod+.").unwrap(), true), "⌘.");
+        assert_eq!(label(&parse_shortcut("mod+,").unwrap(), true), "⌘,");
     }
 }
