@@ -174,6 +174,9 @@ defmodule HalC2.Projection.PullRequests do
     %{"host" => host, "repository" => repository, "number" => key.number}
   end
 
+  # GitCafe has no self-hosted installs: these are all its hosts.
+  @gitcafe_hosts ~w(git.cafe staging.git.cafe)
+
   @doc "The host, repository and number behind a change request URL, or `nil`."
   @spec parse_change_request_url(String.t()) :: map | nil
   def parse_change_request_url(url) do
@@ -188,9 +191,17 @@ defmodule HalC2.Projection.PullRequests do
         host_of?(host, "github.com", "github") &&
           Regex.run(~r{^/([^/]+/[^/]+)/pull/([0-9]+)(?:/|\z)}u, path)
 
+      # GitCafe's own address is /pull/<n>; /pulls/<n> redirects to it (upstream #23899).
+      gitcafe =
+        host in @gitcafe_hosts &&
+          Regex.run(~r{^/([^/]+/[^/]+)/pulls?/([0-9]+)(?:/|\z)}u, path)
+
       cond do
         github ->
           claim(host, github)
+
+        gitcafe ->
+          claim(host, gitcafe)
 
         match = Regex.run(~r{^/([^/]+(?:/[^/]+)+)/pulls/([0-9]+)(?:/|\z)}u, path) ->
           with %{} = link <- claim(host, match), do: Map.put(link, :authority, authority(uri))
