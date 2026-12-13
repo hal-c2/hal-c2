@@ -19,7 +19,8 @@ defmodule HalC2.AgentSandbox do
   @typedoc """
   What a contained launch needs: the `driver`, the checkout (`workspace`), the folders
   the provider may write (`writable`) and read (`readable`) beyond the system, those
-  inside them that stay read-only (`protected`), the egress proxy's `endpoint`, and a
+  inside them that stay read-only (`protected`), the egress proxy's `endpoint` (the
+  `thread_id`'s own listener, when the launch is a thread's), and a
   `key` that changes whenever any of it does.
   """
   @type spec :: %{
@@ -33,6 +34,7 @@ defmodule HalC2.AgentSandbox do
           no_delete: [String.t()],
           hosts: [String.t()],
           endpoint: Proxy.endpoint(),
+          thread_id: String.t() | nil,
           mc_port: pos_integer,
           key: String.t()
         }
@@ -143,7 +145,7 @@ defmodule HalC2.AgentSandbox do
          :ok <- workspace_allowed(workspace),
          :ok <- driver.check(),
          hosts = hosts(provider, Map.get(args, :extra_hosts, [])),
-         {:ok, endpoint} <- Proxy.listen(hosts) do
+         {:ok, endpoint} <- Proxy.listen(hosts, args[:thread_id]) do
       git = HalC2.AgentSandbox.Paths.git(workspace)
 
       spec = %{
@@ -157,6 +159,7 @@ defmodule HalC2.AgentSandbox do
         no_delete: [],
         hosts: hosts,
         endpoint: endpoint,
+        thread_id: args[:thread_id],
         mc_port: HalC2.Web.port()
       }
 
@@ -412,6 +415,8 @@ defmodule HalC2.AgentSandbox do
   defp thread_dir(nil), do: nil
   defp thread_dir(thread_id), do: HalC2.Scratch.thread_dir(thread_id)
 
+  # Not the endpoint: a listener stays open while a session uses it, but one closed
+  # between turns may open again on another port (macOS), which changes no sandbox.
   defp key(spec) do
     spec
     |> Map.take([
@@ -423,8 +428,7 @@ defmodule HalC2.AgentSandbox do
       :readable,
       :protected,
       :no_delete,
-      :hosts,
-      :endpoint
+      :hosts
     ])
     |> :erlang.term_to_binary()
     |> then(&:crypto.hash(:sha256, &1))

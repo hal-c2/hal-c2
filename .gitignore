@@ -5,7 +5,6 @@ node_modules
 *.log
 *.tsbuildinfo
 apps/*/dist
-.astro
 packages/*/dist
 .env
 .env.local
@@ -20,11 +19,12 @@ release-mock/
 .idea/
 .vitest-*
 __screenshots__/
-.vercel
 .gstack/
 .plans/
 /audits/
 apps/desktop-ljos/licenses/
+apps/mobile-ljos/licenses/*
+!apps/mobile-ljos/licenses/.gitkeep
 /.generated/
 .github/pr-assets/
 native/**/target/

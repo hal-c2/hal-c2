@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::shell;
 use hal_c2_shell::bridge::Bridge;
-use hal_c2_shell::controllers::licenses::{SECTION, set_manifest_path};
+use hal_c2_shell::controllers::licenses::{SECTION, set_manifest_path, set_manifest_text};
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::{Disconnected, Mc};
 use ljos::prelude::Engine;
@@ -133,6 +133,27 @@ fn nothing_is_read_until_the_page_opens() {
 }
 
 #[test]
+fn a_manifest_the_binary_carries_is_read_as_a_file_is() {
+    let mc: Rc<dyn Mc> = Rc::new(Disconnected::default());
+    let (engine, _) = shell(EMPTY, mc);
+    // The phone's: the last of the two setters is the source.
+    set_manifest_path(&engine, std::path::Path::new("/nonexistent/licenses.json"));
+    set_manifest_text(&engine, Box::leak(good().into_boxed_str()));
+    open_page(&engine);
+    assert_eq!(licenses(&engine)["status"], "ready");
+    assert_eq!(licenses(&engine)["total"], 7);
+
+    // A build that never made the manifest embeds nothing.
+    set_manifest_text(&engine, "");
+    dispatch(&engine, "licenses.retry", json!({}));
+    assert_eq!(licenses(&engine)["status"], "error");
+    assert_eq!(
+        licenses(&engine)["message"],
+        "The license manifest could not load."
+    );
+}
+
+#[test]
 fn each_entry_names_its_version_license_and_where_it_is_used() {
     let path = manifest("fields", &good());
     let engine = shell_over(&path);
@@ -154,6 +175,20 @@ fn each_entry_names_its_version_license_and_where_it_is_used() {
     assert_eq!(find("MesloLGS NF")["where"], "Android, Assets, Mobile");
     assert_eq!(find("agent-device")["where"], "Device tools");
     assert_eq!(find("effect")["where"], "Web, Server");
+}
+
+#[test]
+fn the_ljos_apps_manifests_name_their_bundles() {
+    // The manifests the Ljós apps write tag each crate with the app's
+    // directory name (scripts/third-party-licenses.ts).
+    let manifest = json!({ "schemaVersion": 1, "entries": [
+        { "kind": "package", "name": "serde", "license": "MIT",
+          "bundles": ["desktop-ljos", "mobile-ljos"], "noticeText": "n" },
+    ]});
+    let path = manifest_file("ljos-labels", &manifest);
+    let engine = shell_over(&path);
+    open_page(&engine);
+    assert_eq!(licenses(&engine)["entries"][0]["where"], "Desktop, Mobile");
 }
 
 #[test]

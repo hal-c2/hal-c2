@@ -37,8 +37,10 @@ defmodule HalC2.Muse do
 
   @doc """
   The command line and environment of a Muse host for `instance`. Options:
-  `:read_only` (no shell, no writes, no session log) and `:runtime_mode` (a
-  full-access thread's host runs without Muse's sandbox).
+  `:read_only` (no shell, no writes, no session log), `:runtime_mode` (a
+  full-access thread's host runs without Muse's sandbox) and `:trusted` (false
+  leaves out `--trust-workspace`, so Muse loads none of the workspace's own
+  instructions, skills and hooks: `HalC2.Projects.trusted?/1`).
 
   The host keeps the user's `muse login` but never an inherited `META_API_KEY`,
   which would override it, and never updates itself under the MC.
@@ -50,7 +52,8 @@ defmodule HalC2.Muse do
       if opts[:read_only] do
         ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
       else
-        ["serve", "--trust-workspace"] ++
+        ["serve"] ++
+          if(opts[:trusted] == false, do: [], else: ["--trust-workspace"]) ++
           if(opts[:runtime_mode] == "full-access", do: ["--disable-sandbox"], else: [])
       end
 

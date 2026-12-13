@@ -114,7 +114,7 @@ Feature: Providers settings panel
       Then the panel stays on the provider
       And the text the user typed is kept
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: With nothing to show the panel says what is missing
       Given <state>
       When the user opens the Providers settings
@@ -123,6 +123,10 @@ Feature: Providers settings panel
       Examples:
         | state                                    | message                                                             |
         | no environment is connected              | Connect an execution environment before configuring providers.      |
+
+      @backlog @desktop
+      Examples:
+        | state                                    | message                                                             |
         | the environments are still being read    | Reading connected execution environments.                           |
 
     # Legacy: apps/web/src/components/settings/ProviderSettingsPanel.logic.ts (resolveSelectedProviderEnvironmentId)

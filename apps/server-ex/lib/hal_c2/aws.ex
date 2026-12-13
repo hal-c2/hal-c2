@@ -144,12 +144,12 @@ defmodule HalC2.Aws do
 
   @doc """
   The `aws.billing` node's requests, answered with the connections' credentials
-  (`HalC2.Aws.Billing.answer/5`); `allowed?.(connection, op)` is the node's grant. Who
-  each connection signed in as is kept with it.
+  (`HalC2.Aws.Billing.answer/6`); `allowed?.(connection, op)` is the node's grant and
+  `bill.(op)` its floor. Who each connection signed in as is kept with it.
   """
-  def billing(requests, allowed?, run \\ cli()) when is_list(requests) do
+  def billing(requests, allowed?, bill \\ fn _op -> :ok end) when is_list(requests) do
     {connections, keys} = resolve()
-    result = Billing.answer(requests, connections, keys, run, allowed?)
+    result = Billing.answer(requests, connections, keys, cli(), allowed?, bill)
 
     for {id, identity} <- result["identities"] do
       verified = if identity["error"], do: {:error, identity["error"]}, else: {:ok, identity}
@@ -163,7 +163,7 @@ defmodule HalC2.Aws do
   defp cli, do: Application.get_env(:hal_c2, :aws_cli, &Cli.cli/2)
 
   # The connections, and the access keys of those that sign in with keys. A request that
-  # names no connection here is answered so by `Billing.answer/5`.
+  # names no connection here is answered so by `Billing.answer/6`.
   defp resolve do
     connections = GenServer.call(__MODULE__, :connections)
 
