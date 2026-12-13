@@ -196,7 +196,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #27141: Antigravity ignored the cancel of a restarted turn; Stop then looked only for
   # the new attempt's turn, found none, and the old turn blocked every later message.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Stopping during a restart also stops the turn the provider did not give up
     Given "t1" has a running turn on a provider that ignores a request to end its turn
     And the user sent "Instead" to "t1" to restart the active turn
@@ -536,7 +536,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #27221: messages from agents, MCP tools and scheduled tasks that arrived while the
   # thread was busy joined the hold, and nobody ever resumed it (165 issue dispatches sat held).
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A held message no person wrote starts once the thread completes a run
     Given "t1" has a held queued message "A" the user wrote
     And <source> queued "B" on "t1" while a turn was running
@@ -551,7 +551,7 @@ Feature: Queueing, steering and restarting
       | a scheduled task |
 
   # Upstream #27221
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A run that did not complete releases nothing held
     Given another agent's message "B" is held on "t1"
     When <ending>
@@ -565,7 +565,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #17885: a Claude wake queued while a run was settling took on an older held user
   # message, so it never started and its subagents stayed Running after they finished.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: A provider's wake queued while a run settles starts past an older held message
     Given "t1" on Claude has a held queued message "A"
     And a run of "t1" is settling
@@ -574,7 +574,7 @@ Feature: Queueing, steering and restarting
     And "A" is still queued
 
   # Upstream #17885: a wake does not pass the hold once the user has stopped the run.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A provider's wake does not pass a held message once the user stopped the run
     Given "t1" on Claude has a held queued message "A"
     And the user stopped the running turn of "t1"
@@ -619,7 +619,8 @@ Feature: Queueing, steering and restarting
       | /compact | Context compaction must run as a separate turn. Queue it or wait for the active turn to finish. |
       | /logout  | Signing out must run as a separate turn. Queue it or wait for the active turn to finish.        |
 
-  @mc
+  # Replaced by the scenario below (upstream #20184).
+  @mc @dropped
   Scenario Outline: A turn that is compacting or signing out cannot be steered
     Given "t1" has a running turn started by "<command>" sent by itself
     When the user sends "Also check the docs" to "t1" as a steer
@@ -631,8 +632,8 @@ Feature: Queueing, steering and restarting
       | /logout  | Wait for sign-out to finish before steering the thread.           |
 
   # Upstream #20184 queues these steers instead of refusing them, so the message is no
-  # longer stuck in the composer. Replaces the scenario above once the MC carries it.
-  @mc @backlog
+  # longer stuck in the composer.
+  @mc
   Scenario Outline: A steer sent while a thread compacts or signs out is queued
     Given "t1" has a running turn started by "<command>" sent by itself
     When the user sends "Also check the docs" to "t1" as a steer
@@ -653,7 +654,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #25837: Send now on a queued message during a compaction did nothing; it now stops
   # the compaction and runs the message next, leaving the context uncompacted.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: Sending a queued message now during a compaction skips the compaction
     Given "t1" is running "/compact" and "<message>" is queued
     When the user sends "<message>" now

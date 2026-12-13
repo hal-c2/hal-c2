@@ -1297,6 +1297,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     // Who asked for the stop, so its outcome can say so; absent on older items.
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
+    // Whether the stop holds the queue; absent on older items.
+    holdQueue: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2065,6 +2067,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("run_interrupt_request"),
     message: Schema.String,
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
+    holdQueue: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,

@@ -83,7 +83,9 @@ defmodule HalC2.OrchestrationPropTest do
   queue behind it; a message the user sends (not a restart, nor the MC's own) resumes a
   held queue, and starts ahead of it when nothing runs (upstream #21473). While a turn
   is being stopped (its provider slow to answer the stop), a steer or restart into it
-  and a promote are refused, and any other message waits in the queue (#16926). The
+  and a promote are refused, and any other message waits in the queue (#16926), the
+  MC's own held with the rest (upstream #17885). Once the newest run has completed, the
+  MC's own messages held in the queue go on, and the user's stay held (upstream #27221). The
   queue of an archived thread cannot be resumed. A provider thread's unconfirmed mark,
   which a switch between the instances sets as it hands the thread's history over,
   names a run of that provider thread that has not completed, and an earlier run
@@ -328,7 +330,7 @@ defmodule HalC2.OrchestrationPropTest do
            )},
           {3,
            let(
-             [{t, m} <- oneof(sent), how <- oneof([:taken, :taken, :refused])],
+             [{t, m} <- oneof(sent), how <- oneof([:taken, :taken, :refused, :compacting])],
              do: {:call, __MODULE__, :promote, [t, m, how]}
            )},
           {2, let({t, m} <- oneof(sent), do: {:call, __MODULE__, :interrupt_run, [t, m]})}
@@ -399,7 +401,7 @@ defmodule HalC2.OrchestrationPropTest do
         else: [
           {3,
            let(
-             [{t, m} <- oneof(queued), how <- oneof([:taken, :refused])],
+             [{t, m} <- oneof(queued), how <- oneof([:taken, :refused, :compacting])],
              do: {:call, __MODULE__, :promote, [t, m, how]}
            )},
           {4, let({t, m} <- oneof(queued), do: {:call, __MODULE__, :start_queued, [t, m]})}
@@ -422,7 +424,9 @@ defmodule HalC2.OrchestrationPropTest do
       for {t, thread} <- threads, Enum.any?(thread.runs, &(&1.status == :running)), do: t
 
     stopping =
-      for {t, thread} <- threads, run = running(thread), how <- [:steer, :restart, :auto] do
+      for {t, thread} <- threads,
+          run = running(thread),
+          how <- [:steer, :restart, :auto, :notice] do
         {t, "m#{next}", how, run.instance}
       end ++
         for {t, thread} <- threads, running(thread), m <- thread.queue do
@@ -439,6 +443,11 @@ defmodule HalC2.OrchestrationPropTest do
              do: {:call, __MODULE__, :send_stopping, [t, m, how, i]}
            )},
           {2, {:call, __MODULE__, :crash, [oneof(running)]}},
+          {3,
+           let(
+             [t <- oneof(running), i <- oneof(@instances)],
+             do: {:call, __MODULE__, :steer_compacting, [t, "m#{next}", i]}
+           )},
           {4, {:call, __MODULE__, :end_stream, [oneof(running)]}},
           {4, {:call, __MODULE__, :end_stream_leaving, [oneof(running)]}},
           {4, {:call, __MODULE__, :stop_undriven, [oneof(running)]}},
@@ -544,6 +553,11 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{threads: threads}, {:call, _, fun, [tid]})
       when fun in [:end_stream, :end_stream_leaving, :stop_undriven],
       do: threads[tid] != nil and running(threads[tid]) != nil
+
+  def precondition(%{threads: threads}, {:call, _, :steer_compacting, [tid, msg, _]}),
+    do:
+      match?(%{status: :live}, threads[tid]) and running(threads[tid]) != nil and
+        not Map.has_key?(threads[tid].messages, msg)
 
   def precondition(%{threads: threads}, {:call, _, :send_stopping, [tid, msg, how, _]}),
     do:
@@ -691,6 +705,17 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, _result, {:call, _, :dismiss, [tid, rid]}) do
     case state.threads[tid].requests[rid] do
       %{status: "pending"} -> update(state, tid, &put_in(&1.requests[rid].status, "cancelled"))
+      _ -> state
+    end
+  end
+
+  # A steer into a turn that compacts (`/compact` or `/logout`) waits in the queue
+  # instead, as a message the user queues (upstream #20184).
+  defp step(state, _result, {:call, _, :steer_compacting, [tid, msg, instance]}) do
+    state = %{state | next: state.next + 1}
+
+    case send_refusal(state, tid, :queue, instance) do
+      nil -> update(state, tid, &sent(&1, msg, :queue, instance))
       _ -> state
     end
   end
@@ -875,7 +900,9 @@ defmodule HalC2.OrchestrationPropTest do
 
   # Sent while the stop is under way: a steer, restart or promote is refused; any other
   # message queues and resumes the held queue, which starts once the turn has stopped.
-  # A message naming an instance the project turned off is refused as any send is.
+  # A message naming an instance the project turned off is refused as any send is. The
+  # MC's own message joins the hold instead (upstream #17885), and the run the stop
+  # ended, not having completed, releases nothing (upstream #27221).
   defp step(state, _result, {:call, _, :send_stopping, [tid, msg, how, instance]}) do
     state = if how == :promote, do: state, else: %{state | next: state.next + 1}
     queues = how == :auto and off_refusal(state.threads[tid], instance) == nil
@@ -883,9 +910,20 @@ defmodule HalC2.OrchestrationPropTest do
     update(state, tid, fn thread ->
       thread = hold_queue(thread)
 
-      if queues,
-        do: thread |> sent(msg, :queue, instance) |> end_running(:interrupted) |> start_next(),
-        else: end_running(thread, :interrupted)
+      cond do
+        how == :notice ->
+          thread
+          |> sent(msg, :notice, instance)
+          |> hold_queue()
+          |> end_running(:interrupted)
+          |> start_next()
+
+        queues ->
+          thread |> sent(msg, :queue, instance) |> end_running(:interrupted) |> start_next()
+
+        true ->
+          end_running(thread, :interrupted)
+      end
     end)
   end
 
@@ -1288,6 +1326,9 @@ defmodule HalC2.OrchestrationPropTest do
   defp expected_reply(state, :create, [tid]),
     do: if(state.threads[tid], do: {:error, "Thread #{tid} already exists."}, else: :ok)
 
+  defp expected_reply(state, :steer_compacting, [tid, _msg, instance]),
+    do: send_refusal(state, tid, :queue, instance) || :ok
+
   defp expected_reply(state, :send, [tid, _msg, mode, instance]),
     do: send_refusal(state, tid, mode, instance) || :ok
 
@@ -1376,11 +1417,11 @@ defmodule HalC2.OrchestrationPropTest do
   defp expected_reply(_state, :interrupt_unknown, _args), do: {:error, "no running turn"}
 
   defp expected_reply(state, :send_stopping, [tid, msg, how, instance]) do
-    off = how != :promote && off_refusal(state.threads[tid], instance)
+    off = how not in [:promote, :notice] && off_refusal(state.threads[tid], instance)
 
     cond do
       off -> off
-      how == :auto -> :ok
+      how in [:auto, :notice] -> :ok
       how == :promote and agents_own(state, tid, msg) -> {:error, :agents_own}
       true -> {:error, :stopping}
     end
@@ -1626,6 +1667,7 @@ defmodule HalC2.OrchestrationPropTest do
   # The thread's first queued message that is not held starts, when nothing runs. An
   # archived thread starts nothing from its queue until it is unarchived.
   defp start_next(thread) do
+    thread = if running(thread) == nil, do: release_unattended(thread), else: thread
     held = for run <- thread.runs, run.held, into: MapSet.new(), do: run.msg
 
     with :live <- thread.status,
@@ -1646,6 +1688,23 @@ defmodule HalC2.OrchestrationPropTest do
     else
       _ -> thread
     end
+  end
+
+  # Once the thread's newest run has completed, the MC's own messages held in the queue
+  # go on; the user's stay held (upstream #27221).
+  defp release_unattended(thread) do
+    newest = thread.runs |> Enum.reverse() |> Enum.find(&(&1.status not in [:queued, :cancelled]))
+
+    if match?(%{status: :completed}, newest),
+      do:
+        set_runs(
+          thread,
+          &if(&1.msg in thread.queue and thread.messages[&1.msg].notice,
+            do: %{&1 | held: false},
+            else: &1
+          )
+        ),
+      else: thread
   end
 
   # A message's run starts and runs, or, for a "usage limit" message, fails at once and
@@ -1834,7 +1893,8 @@ defmodule HalC2.OrchestrationPropTest do
       nil ->
         %{thread | queue: first(thread, msg)}
 
-      %{instance: other} when other != instance or how == :refused ->
+      # A turn that compacts cannot take it: Send now stops the compaction (upstream #25837).
+      %{instance: other} when other != instance or how in [:refused, :compacting] ->
         %{thread | queue: first(thread, msg)}
         |> steered_by(msg)
         |> end_running(:interrupted)
@@ -2092,6 +2152,38 @@ defmodule HalC2.OrchestrationPropTest do
       end
 
     reply(result, if(match?({:ok, _}, result), do: steers, else: []))
+  end
+
+  # The user steers the running turn while it compacts.
+  def steer_compacting(tid, msg, instance) do
+    ending = active_runs(tid)
+
+    steer =
+      Map.merge(message(tid, msg, :auto, instance), %{
+        "deliveryIntent" => "steer",
+        "dispatchMode" => %{"type" => "steer_active"}
+      })
+
+    tid |> compacting(ending, fn -> Orchestration.dispatch(steer) end) |> reply([])
+  end
+
+  # Runs `fun` while the message of the running turn in `ending` reads "/compact", as a
+  # compaction's does (the fake Codex compacts nothing), and puts its text back after.
+  defp compacting(_tid, [], fun), do: fun.()
+
+  defp compacting(tid, [run_id | _], fun) do
+    id = StreamState.get(current(tid), "run")[run_id]["userMessageId"]
+    text = StreamState.get(current(tid), "message")[id]["text"]
+
+    {:ok, _} =
+      HalC2.Streams.commit(tid, :thread, [{"message", id, %{"s" => %{"text" => "/compact"}}}])
+
+    try do
+      fun.()
+    after
+      {:ok, _} =
+        HalC2.Streams.commit(tid, :thread, [{"message", id, %{"s" => %{"text" => text}}}])
+    end
   end
 
   # The same message again, as first sent; a message the thread has ends no run.
@@ -2721,20 +2813,24 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   # A refused promote has Codex refuse every `turn/steer` it is sent meanwhile; their
-  # texts are taken back off the ones Codex took (`provider_steers/1`).
+  # texts are taken back off the ones Codex took (`provider_steers/1`). A `:compacting`
+  # one is sent while the running turn reads as a compaction (`compacting/3`).
   def promote(tid, msg, how) do
     ending = active_runs(tid)
     reject = Process.get(:reject_steer)
     asked = steer_requests()
     if how == :refused, do: File.touch!(reject)
 
-    result =
+    promote = fn ->
       Orchestration.dispatch(%{
         "type" => "queued-message.promote-to-steer",
         "threadId" => tid,
         "queuedRunId" => run_of(tid, msg),
         "targetRunId" => List.first(ending)
       })
+    end
+
+    result = if how == :compacting, do: compacting(tid, ending, promote), else: promote.()
 
     if how == :refused do
       File.rm!(reject)

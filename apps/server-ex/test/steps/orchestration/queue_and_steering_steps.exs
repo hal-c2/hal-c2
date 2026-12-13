@@ -786,7 +786,11 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
 
   step "{string} is still queued", %{args: [text]} = context do
     assert %{"status" => "queued", "queueHeld" => true} = run_for(context, text)
-    assert [_] = World.codex_requests(context, "turn/start")
+
+    # On Codex, the woken turn is the only one started since the hold.
+    if context[:provider] != "claudeAgent",
+      do: assert([_] = World.codex_requests(context, "turn/start"))
+
     context
   end
 
@@ -1597,6 +1601,291 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     World.put_entity(context, thread, "message", message_id, %{"s" => %{"text" => text}})
   end
 
+  step "{string} is queued to run after the active turn", %{args: [text]} = context do
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    assert %{"status" => "queued"} = run_for(context, text)
+    assert run(context, context.running)["status"] == "running"
+    refute "turn/steer" in World.codex_methods(context)
+    context
+  end
+
+  step "it runs once the {string} turn finishes", %{args: [_command]} = context do
+    id = run_for(context, context.sent)["id"]
+    assert run(context, id)["status"] == "queued"
+    step_complete(context)
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] in @started))
+    context
+  end
+
+  step "{string} is running {string} and {string} is queued",
+       %{args: [thread, command, text]} = context do
+    context = World.running_turn(context, thread)
+    message_id = run(context, context.running)["userMessageId"]
+
+    context =
+      World.put_entity(context, thread, "message", message_id, %{"s" => %{"text" => command}})
+
+    World.queue_message(context, thread, text)
+  end
+
+  # The fake Codex compacts nothing unless asked; the compaction turn is interrupted
+  # rather than steered, so it never finishes compacting.
+  step "the compaction stops and the context is left as it was", context do
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["run"][context.running]["status"] == "interrupted")
+    )
+
+    assert [_] = World.codex_requests(context, "turn/interrupt")
+    refute "turn/steer" in World.codex_methods(context)
+    refute Enum.any?(World.codex_methods(context), &(&1 =~ "compact"))
+    context
+  end
+
+  step "a turn starts with {string} next", %{args: [text]} = context do
+    id = run_for(context, text)["id"]
+    ordinal = run(context, context.running)["ordinal"] + 1
+
+    state =
+      World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] in @started))
+
+    assert %{"ordinal" => ^ordinal} = state.entities["run"][id]
+    context
+  end
+
+  # --- holds and what no person wrote --------------------------------------------------
+
+  step "{string} has a held queued message {string} the user wrote",
+       %{args: [thread, text]} = context do
+    held_queue(context, thread, [text])
+  end
+
+  # Queued behind a turn no person started, and held when the MC restarted under it.
+  step ~r/^(?<source>another agent|an MCP tool|a scheduled task) queued "(?<text>[^"]+)" on "(?<thread>[^"]+)" while a turn was running$/,
+       %{args: [source, text, thread]} = context do
+    fields =
+      case source do
+        "another agent" ->
+          %{"createdBy" => "agent", "creationSource" => "mcp", "senderThreadId" => "th-other"}
+
+        "an MCP tool" ->
+          %{"createdBy" => "agent", "creationSource" => "mcp"}
+
+        "a scheduled task" ->
+          %{"scheduledTaskId" => "task-1"}
+      end
+
+    context
+    |> unattended_turn(thread)
+    |> queue_unattended(thread, text, fields)
+    |> restart_mc(thread)
+  end
+
+  step "another agent's message {string} is held on {string}",
+       %{args: [text, thread]} = context do
+    context
+    |> World.providers()
+    |> Map.put(:thread, thread)
+    |> World.numbered_run(thread, 2, "running")
+    |> queue_unattended(thread, text, %{"createdBy" => "agent", "creationSource" => "mcp"})
+    |> restart_mc(thread)
+  end
+
+  step "the newest run of {string} completes", %{args: [thread]} = context do
+    context = unattended_turn(context, thread)
+    step_complete(context)
+    await_ended(context)
+  end
+
+  step "the newest run of {string} fails", %{args: [thread]} = context do
+    context = unattended_turn(context, thread)
+    {_pid, state} = World.codex_runtime(context, context.thread)
+
+    World.codex_notify(context, context.thread, "turn/completed", %{
+      "turn" => %{
+        "id" => state.turn.native_turn_id,
+        "status" => "failed",
+        "error" => %{"message" => "The provider failed."}
+      }
+    })
+
+    await_ended(context)
+  end
+
+  # The fake acknowledges the stop and finishes the turn as if it had not been asked.
+  step "the user stops a run that then completes anyway", context do
+    File.touch!(Path.join(context.mc.home, "ignore-interrupt"))
+    World.put_app_env(:codex_interrupt_deadline_ms, 600_000)
+    context = unattended_turn(context, context.thread)
+    context = queue_command(context, "run.interrupt", %{"runId" => context.running})
+    assert run(context, context.running)["status"] == "running"
+    step_complete(context)
+    context = await_ended(context)
+    # The user stopped it, so the MC records it stopped, whatever the provider says.
+    assert run(context, context.running)["status"] == "interrupted"
+    context
+  end
+
+  # The newest run was interrupted by the restart; an older one is written again.
+  step ~r/^an older run of "(?<thread>[^"]+)" is completed again for bookkeeping$/,
+       %{args: [thread]} = context do
+    assert run(context, "run-2")["status"] == "interrupted"
+
+    context =
+      World.put_entity(context, thread, "run", "run-1", %{
+        "s" => %{"status" => "completed", "completedAt" => World.iso_from_now(0)}
+      })
+
+    :ok = HalC2.Orchestration.start_next(World.thread_id(context, thread))
+    context
+  end
+
+  step "{string} starts in queue order", %{args: [text]} = context do
+    id = run_for(context, text)["id"]
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] in @started))
+    context
+  end
+
+  step "{string} is still held for the user", %{args: [text]} = context do
+    assert %{"status" => "queued", "queueHeld" => true} = run_for(context, text)
+    assert message(context, text)["createdBy"] in [nil, "user"]
+    context
+  end
+
+  # --- Claude's wakes and a held queue --------------------------------------------------
+
+  step "{string} on Claude has a held queued message {string}",
+       %{args: [thread, text]} = context do
+    context = World.providers(context)
+
+    # The Background has made the thread already.
+    if((context[:threads] || %{})[thread], do: context, else: World.named_thread(context, thread))
+    |> World.patch_thread(thread, %{
+      "modelSelection" => selection("claudeAgent"),
+      "providerInstanceId" => "claudeAgent"
+    })
+    |> Map.put(:provider, "claudeAgent")
+    |> held_queue(thread, [text])
+  end
+
+  # A turn the agent was woken for, so it releases nothing held when it ends.
+  step "a run of {string} is settling", %{args: [thread]} = context do
+    unattended_turn(context, thread)
+  end
+
+  # Claude never answers the stop (`FAKE_CLAUDE_HOLD_INTERRUPT`) and the MC does not
+  # settle it itself, so the turn stays stopping until Claude ends it.
+  step "the user stopped the running turn of {string}", %{args: [thread]} = context do
+    System.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
+    ExUnit.Callbacks.on_exit(fn -> System.delete_env("FAKE_CLAUDE_HOLD_INTERRUPT") end)
+    World.put_app_env(:claude_interrupt_timeout_ms, 600_000)
+    context = unattended_turn(context, thread)
+    context = queue_command(context, "run.interrupt", %{"runId" => context.running})
+    assert run(context, context.running)["status"] == "running"
+    context
+  end
+
+  # As `HalC2.Claude.ThreadRuntime` queues a finished background task's wake.
+  step "a Claude background task of {string} finishes and its wake is queued",
+       %{args: [thread]} = context do
+    message_id = "message:wake-#{System.unique_integer([:positive])}"
+
+    context =
+      World.dispatch_message(context, thread, "Woken", %{
+        "messageId" => message_id,
+        "dispatchMode" => %{"type" => "queue_after_active"},
+        "createdBy" => "agent",
+        "creationSource" => "provider",
+        "providerWake" => true,
+        "modelSelection" => selection("claudeAgent"),
+        "notification" => %{"kind" => "background_task", "summary" => "Background activity"}
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    run_id = World.state(context, thread).entities["message"][message_id]["runId"]
+    assert run(context, run_id)["status"] == "queued"
+    Map.put(context, :woken_run, run_id)
+  end
+
+  step "a turn for the wake starts once the run has settled", context do
+    claude_ends_turn(context)
+    id = context.woken_run
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] in @started))
+    context
+  end
+
+  step "neither the wake nor {string} starts until the user resumes the queue",
+       %{args: [text]} = context do
+    context = claude_ends_turn(context)
+    :ok = HalC2.Orchestration.start_next(World.thread_id(context, context.thread))
+    held = run_for(context, text)
+
+    for id <- [context.woken_run, held["id"]],
+        do: assert(%{"status" => "queued", "queueHeld" => true} = run(context, id))
+
+    context = queue_command(context, "queue.resume", %{})
+    id = held["id"]
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] in @started))
+    context
+  end
+
+  # --- stopping during a restart -----------------------------------------------------
+
+  step "{string} has a running turn on a provider that ignores a request to end its turn",
+       %{args: [thread]} = context do
+    context = provider_turn(context, thread, "codex")
+    File.touch!(Path.join(context.mc.home, "ignore-interrupt"))
+    World.put_app_env(:codex_interrupt_deadline_ms, 600_000)
+    World.put_app_env(:restart_end_ms, 600_000)
+    context
+  end
+
+  step "the user sent {string} to {string} to restart the active turn",
+       %{args: [text, thread]} = context do
+    context =
+      World.dispatch_message(context, thread, text, %{
+        "dispatchMode" => %{"type" => "restart_active", "targetRunId" => context.running}
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    assert [_] = World.codex_requests(context, "turn/interrupt")
+    Map.put(context, :sent, text)
+  end
+
+  # The provider gives up the turn when Stop asks again.
+  step "the user stops {string} before the run for {string} reaches the provider",
+       %{args: [thread, text]} = context do
+    assert run_for(context, text)["status"] == "queued"
+    File.rm!(Path.join(context.mc.home, "ignore-interrupt"))
+    queue_command(Map.put(context, :thread, thread), "run.interrupt", %{})
+  end
+
+  step "the old turn is stopped as by a normal Stop", context do
+    id = context.running
+
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["run"][id]["status"] == "interrupted")
+    )
+
+    assert World.state(context, context.thread).entities["turn-item"][
+             "turn-item:run:#{id}:signal:interrupt-request"
+           ]
+
+    context
+  end
+
+  step "the next message the user sends to {string} starts a turn",
+       %{args: [thread]} = context do
+    context = World.dispatch_message(context, thread, "Back again")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    id = message(context, "Back again")["runId"]
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] in @started))
+    context
+  end
+
   # --- editing and archived queues ------------------------------------------------------
 
   step "{string} has a queued message {string} with no attachments",
@@ -1678,6 +1967,69 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
     assert run(context, "run-1")["status"] == "interrupted"
     context
+  end
+
+  # A turn the MC starts to continue the thread (as `HalC2.Orchestration.Recovery`
+  # sends it), which no person wrote and which runs until it is ended.
+  defp unattended_turn(context, thread) do
+    message_id = "msg-unattended-#{System.unique_integer([:positive])}"
+
+    context =
+      World.dispatch_message(context, thread, "wait for it", %{
+        "messageId" => message_id,
+        "createdBy" => "agent",
+        "creationSource" => "server"
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    id = World.state(context, thread).entities["message"][message_id]["runId"]
+    World.await_state(context, thread, &(&1.entities["run"][id]["status"] == "running"))
+    context |> Map.delete(:reply) |> Map.merge(%{thread: thread, running: id})
+  end
+
+  defp queue_unattended(context, thread, text, fields) do
+    context =
+      World.dispatch_message(
+        context,
+        thread,
+        text,
+        Map.put(fields, "dispatchMode", %{"type" => "queue_after_active"})
+      )
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    assert %{"status" => "queued"} = run_for(context, text)
+    Map.delete(context, :reply)
+  end
+
+  # The MC restarts under the running turn, which holds everything queued.
+  defp restart_mc(context, thread) do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}} |> Map.put(:thread, thread)
+    assert Enum.all?(queued(context), &(&1["queueHeld"] == true))
+    context
+  end
+
+  defp await_ended(context) do
+    id = context.running
+
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["run"][id]["status"] in ~w(completed failed interrupted))
+    )
+
+    context
+  end
+
+  defp claude_ends_turn(context) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, context.thread))
+
+    send(
+      pid,
+      {:claude, :sys.get_state(pid).session,
+       {:message, %{"type" => "result", "subtype" => "success"}}}
+    )
+
+    await_ended(context)
   end
 
   defp steered_with_screenshot?(message, text) do
