@@ -500,8 +500,7 @@ Feature: Generated titles, branch names and source control text
 
   # Upstream #29819: OpenCode 2 text generation attached every image, so on an external server, or
   # with a missing or SVG image, the title failed while the turn worked.
-  # Blocked on hal-c2#1299: this assumes OpenCode's HTTP/SDK server; the MC drives OpenCode over ACP, one process per thread.
-  @backlog @mc @plugin-opencode @priority-low
+  @mc @plugin-opencode @priority-low
   Scenario Outline: OpenCode writes a title sending only the images it can open
     Given OpenCode 2 runs on <server>
     And a message with a stored PNG, a PNG no longer stored and an SVG image attached
@@ -512,6 +511,11 @@ Feature: Generated titles, branch names and source control text
     Examples:
       | server                     | files                                         |
       | a server HAL-C2 manages    | only the stored PNG is attached as a file     |
+
+    # Blocked on hal-c2#1299: this assumes OpenCode's HTTP/SDK server; the MC drives OpenCode over ACP, one process per thread.
+    @backlog
+    Examples:
+      | server                     | files                                         |
       | an external server         | no image is attached as a file                |
 
   # Upstream #29653: shortening long context for commit, pull request, branch and title writers
@@ -571,7 +575,7 @@ Feature: Generated titles, branch names and source control text
     And each message is cut to 2,000 characters
 
   # Upstream #24857: a fork's first title came from its one follow-up, with no context.
-  @backlog @mc
+  @mc
   Scenario: A forked thread's title is written from the history it inherits
     Given "Sidebar re-renders" was forked, and the fork's first message is "ok now do the same for mobile"
     When a title is generated for the fork
@@ -579,11 +583,27 @@ Feature: Generated titles, branch names and source control text
     And it is asked for the inherited subject together with the fork's new direction
 
   # Upstream #24857: forked threads get titles from the history they inherit.
-  @backlog @mc
+  @mc
   Scenario: A fork whose source is gone is titled from its own messages
     Given a forked thread whose source thread was deleted
     When a title is generated for the fork
     Then the writer is given only the fork's own messages
+
+  # Upstream #24857: a source that has nothing left to inherit adds no "fork of" framing.
+  @mc
+  Scenario: A fork whose source no longer holds what it inherited is titled from what it holds
+    Given a forked thread whose source rolled back everything the fork inherited
+    When a title is generated for the fork
+    Then the writer is not told the thread is a fork
+    And the writer is given the fork's messages
+
+  # Upstream #24857: a fork nobody has written to has no new direction to add.
+  @mc
+  Scenario: A fork with no messages of its own yet is titled from the history it holds
+    Given "Sidebar re-renders" was forked and the fork has no messages of its own
+    When a title is generated for the fork
+    Then the writer is not told the thread is a fork
+    And the writer is given the history the fork holds
 
   # Legacy: apps/server/src/textGeneration/ThreadTitleContext.ts (formatThreadTitleContext), ThreadTitleContext.test.ts
   @mc @priority-high

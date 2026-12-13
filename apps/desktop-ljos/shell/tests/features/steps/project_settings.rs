@@ -833,13 +833,18 @@ pub fn register(steps: &mut Steps) {
             |w| format!("{} on both; the panel is {}", c[0], show(&panel(w))),
         )
     });
+    // The shell knows no environment, as before the first pairing: not a
+    // dropped connection, which leaves the environment there, offline.
     steps.step("no environment is connected", |world, _, _| {
-        open_projects(world)?;
-        world.mc.stop_accepting();
-        world.mc.drop_connection();
-        world.wait_for("the shell to see the drop", |w| !w.client_ready())
+        world.start_unpaired()
     });
-    steps.step("the user looks at the project defaults", |_, _, _| Ok(()));
+    steps.step("the user looks at the project defaults", |world, _, _| {
+        world.dispatch("settings.navigate", json!({"to": "/settings/projects"}))?;
+        world.wait_for_with(
+            |w| panel(w)["open"] == json!(true),
+            |w| format!("project settings to show; they are {}", show(&panel(w))),
+        )
+    });
     steps.step("the defaults show as unavailable", |world, _, _| {
         world.wait_for_with(
             |w| {

@@ -786,7 +786,7 @@ Feature: Runs and turns
     Then the run fails with "Run preparation failed."
     And the internal error text is not shown on the run
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Output of another thread on a shared provider process stays off this run
     Given "t1" and thread "t2" share one provider process and both have a running turn
     When the provider reports output for the turn of "t2"
@@ -804,7 +804,7 @@ Feature: Runs and turns
 
   # Upstream #28520: a run whose provider turn had already completed stayed running through Stop and
   # Force stop, and every later message stayed queued until the server restarted.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario Outline: Stopping a run whose provider turn already finished ends it
     Given "t1" has a run still running whose provider turn already completed
     When the user chooses "<stop>"
@@ -814,6 +814,11 @@ Feature: Runs and turns
     Examples:
       | stop       |
       | Stop       |
+
+    # The MC has no Force stop yet ("Force stop ends the turn and kills the thread's own agent").
+    @backlog
+    Examples:
+      | stop       |
       | Force stop |
 
   # Upstream #27252: under kernel memory throttling every provider froze for hours; Stop waited on

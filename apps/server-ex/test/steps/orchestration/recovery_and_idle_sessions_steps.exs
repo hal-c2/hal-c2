@@ -192,7 +192,70 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
     :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, thread))
     message = "message:restart-continuation:#{context.cut_off}"
-    assert %{"text" => @continuation} = World.state(context, thread).entities["message"][message]
+
+    assert %{"text" => @continuation <> _} =
+             World.state(context, thread).entities["message"][message]
+
+    context
+  end
+
+  # A deploy the cut turn started: the provider process dies with the MC mid-command.
+  step "thread {string} was running a deploy when the MC restarted",
+       %{args: [thread]} = context do
+    context =
+      context
+      |> World.running_turn(thread)
+      |> World.codex_notify(
+        thread,
+        "item/started",
+        item("commandExecution", "cmd-deploy", %{"command" => "./deploy production"})
+      )
+
+    World.await_state(
+      context,
+      thread,
+      &(&1.entities["turn-item"]["turn-item:codex:cmd-deploy"]["status"] == "running")
+    )
+
+    World.await_state(context, thread, fn state ->
+      Enum.any?(
+        Map.values(state.entities["provider-thread"] || %{}),
+        &is_map(&1["nativeThreadRef"])
+      )
+    end)
+
+    context |> kill_provider(thread) |> Map.put(:cut_off, context.running)
+  end
+
+  step "{string} is continued after the restart", %{args: [thread]} = context do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, thread))
+    message = "message:restart-continuation:#{context.cut_off}"
+
+    assert %{"text" => text, "createdBy" => "agent"} =
+             World.state(context, thread).entities["message"][message]
+
+    Map.put(context, :continuation_text, text)
+  end
+
+  step "the message starts with {string}", %{args: [start]} = context do
+    assert String.starts_with?(context.continuation_text, start)
+    context
+  end
+
+  step "it tells the agent its last turn was cut short and a command it started may have finished or still be running",
+       context do
+    text = context.continuation_text
+    assert text =~ "Your last turn was cut short"
+    assert text =~ "may have finished or may still be running"
+    context
+  end
+
+  step "it tells the agent to confirm an action did not take effect before repeating it, and to say so when it cannot tell",
+       context do
+    text = context.continuation_text
+    assert text =~ "Before you repeat one that changes state, confirm it did not take effect"
+    assert text =~ "if you cannot tell, say so instead of repeating it"
     context
   end
 
@@ -200,7 +263,8 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, thread))
     message = "message:restart-continuation:#{context.cut_off}"
 
-    assert %{"text" => ^text, "createdBy" => "agent"} =
+    # The text is how the message starts: the MC adds what the agent should check.
+    assert %{"text" => ^text <> _, "createdBy" => "agent"} =
              World.state(context, thread).entities["message"][message]
 
     context
@@ -287,7 +351,10 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
     message =
-      Enum.find(World.entities(context, thread, "message"), &(&1["text"] == @continuation)) ||
+      Enum.find(
+        World.entities(context, thread, "message"),
+        &String.starts_with?(&1["text"] || "", @continuation)
+      ) ||
         flunk("the first restart did not continue #{thread}")
 
     run =
@@ -327,7 +394,7 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     assert [_] =
              Enum.filter(
                World.entities(context, thread, "message"),
-               &(&1["text"] == @continuation)
+               &String.starts_with?(&1["text"] || "", @continuation)
              )
 
     context
@@ -421,6 +488,248 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context
   end
 
+  # --- questions a restart cut off ----------------------------------------------------
+
+  # The program asking is the fake Codex, killed as it dies with the MC.
+  step "its program was not reattached when the MC restarted", context do
+    context = kill_provider(context, context.asking)
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the agent of {string} asked {string} and its program was ended by a restart",
+       %{args: [thread, question]} = context do
+    context = idle_turn(context, thread)
+    context = World.send_turn(context, thread, "ask: #{question}")
+
+    World.await_state(
+      context,
+      thread,
+      &Enum.any?(HalC2.StreamState.list(&1, "runtime-request"), fn r ->
+        r["status"] == "pending"
+      end)
+    )
+
+    asking = World.latest_run(context, thread)
+    context = kill_provider(context, thread)
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    Map.merge(context, %{asking: thread, asked_run: asking})
+  end
+
+  step "the question of {string} is still waiting for the user", %{args: [thread]} = context do
+    state = World.state(context, thread)
+
+    assert [request] =
+             for(
+               %{"kind" => "user_input", "status" => "pending"} = r <-
+                 HalC2.StreamState.list(state, "runtime-request"),
+               do: r
+             )
+
+    assert request["responseCapability"] == %{"type" => "message"}
+
+    assert [%{"status" => "waiting"}] =
+             for(
+               item <- HalC2.StreamState.list(state, "turn-item"),
+               item["requestId"] == request["id"],
+               do: item
+             )
+
+    context
+  end
+
+  step "{string} is still shown as waiting for input", %{args: [thread]} = context do
+    row = World.row(context, thread)
+    assert %{"kind" => "user_input"} = row["pendingRuntimeRequest"]
+    assert row["activeRunId"] == nil
+    context
+  end
+
+  step "a new run of {string} starts in the same provider conversation",
+       %{args: [thread]} = context do
+    assert {:ok, _} = context.reply, "the answer was refused: #{inspect(context.reply)}"
+    asked = context.asked_run
+
+    state =
+      World.await_state(context, thread, fn state ->
+        Enum.any?(
+          HalC2.StreamState.list(state, "run"),
+          &(&1["ordinal"] == asked["ordinal"] + 1 and
+              &1["status"] in ~w(running waiting completed))
+        )
+      end)
+
+    run =
+      Enum.find(HalC2.StreamState.list(state, "run"), &(&1["ordinal"] == asked["ordinal"] + 1))
+
+    attempt = HalC2.StreamState.get(state, "run-attempt")[run["activeAttemptId"]]
+    asked_attempt = HalC2.StreamState.get(state, "run-attempt")[asked["activeAttemptId"]]
+    assert attempt["providerThreadId"] == asked_attempt["providerThreadId"]
+
+    # The new program resumed the conversation the ended one had.
+    [provider_thread] = World.entities(context, thread, "provider-thread")
+    native = provider_thread["nativeThreadRef"]["nativeId"]
+
+    assert Enum.any?(World.codex_requests(context, "thread/resume"), &(&1["threadId"] == native)),
+           "no thread/resume of #{inspect(provider_thread["nativeThreadRef"])}"
+
+    Map.put(context, :answer_run, run)
+  end
+
+  step "the agent receives a message giving {string} with the answer {string}",
+       %{args: [question, answer]} = context do
+    message =
+      World.state(context, context.asking).entities["message"]["async-answer:#{context.request}"]
+
+    assert %{"text" => text, "runId" => run_id} = message
+    assert run_id == context.answer_run["id"]
+    assert text == question <> "\n" <> answer
+
+    assert Enum.any?(
+             World.codex_requests(context, "turn/start"),
+             &match?(%{"input" => [%{"text" => ^text} | _]}, &1)
+           )
+
+    context
+  end
+
+  # --- a message whose run never started -----------------------------------------------
+
+  # The fake Codex holds turn/start (FAKE_CODEX_HOLD_TURN_START) and the provider
+  # process dies with the MC before it starts the turn. The dispatch blocks until Codex
+  # starts it, so it is sent apart, as a second client would. A live MC records the run
+  # failed when only its provider dies; the MC stopping records nothing, so what the
+  # stream held before the provider died is put back.
+  step "the user sent {string} in {string} and the MC stopped before its provider started the run",
+       %{args: [text, thread]} = context do
+    context = idle_turn(context, thread)
+    Process.exit(context.runtime, :kill)
+    assert_receive {:DOWN, _, :process, _, :killed}
+    World.put_os_env("FAKE_CODEX_GATE", HalC2.Test.Mc.tmp_dir(context.mc, "gate"))
+    World.put_os_env("FAKE_CODEX_HOLD_TURN_START", "1")
+    starts = Enum.count(World.codex_methods(context), &(&1 == "turn/start"))
+    command = World.message_command(context, thread, text)
+    Task.start(fn -> HalC2.Orchestration.dispatch(command) end)
+
+    # Its provider is asked to start it: Codex holds the turn unstarted.
+    await_turn_start(context, starts + 1, System.monotonic_time(:millisecond) + 5_000)
+
+    assert %{"status" => "starting", "startedAt" => nil} = run = run_for(context, thread, text)
+    before = World.state(context, thread).entities
+    context = kill_provider(context, thread)
+    World.put_os_env("FAKE_CODEX_HOLD_TURN_START", nil)
+    World.await_run(context, thread, &(&1["id"] == run["id"] and &1["status"] == "failed"))
+    World.await_row(World.thread_id(context, thread), &(&1["activeRunId"] == nil))
+    after_kill = World.state(context, thread).entities
+
+    for {kind, id} <- [
+          {"run", run["id"]},
+          {"run-attempt", run["activeAttemptId"]},
+          {"turn-item", "turn-item:user:#{run["userMessageId"]}"},
+          {"thread", World.thread_id(context, thread)}
+        ],
+        was = before[kind][id],
+        was != after_kill[kind][id] do
+      cleared = Map.new(Map.keys(after_kill[kind][id] || %{}), &{&1, nil})
+      World.put_entity(context, thread, kind, id, %{"s" => Map.merge(cleared, was)})
+    end
+
+    Map.put(context, :unsent, text)
+  end
+
+  step "{string} waits in the held queue as not yet sent, in the order it was sent",
+       %{args: [text]} = context do
+    run = run_for(context, context.thread, text)
+    assert %{"status" => "queued", "queueHeld" => true, "queuePosition" => 0} = run
+    state = World.state(context, context.thread)
+    refute state.entities["turn-item"]["turn-item:user:#{run["userMessageId"]}"]
+    assert World.row(context, context.thread)["activeRunId"] == nil
+
+    # Held, so nothing starts it until the user resumes the queue.
+    :ok = HalC2.Orchestration.start_next(World.thread_id(context, context.thread))
+    assert %{"status" => "queued", "queueHeld" => true} = run_for(context, context.thread, text)
+    context
+  end
+
+  step "the run for {string} starts and the agent answers it", %{args: [text]} = context do
+    run = run_for(context, context.thread, text)
+
+    World.await_run(
+      context,
+      context.thread,
+      &(&1["id"] == run["id"] and &1["status"] == "completed")
+    )
+
+    state = World.state(context, context.thread)
+
+    assert %{"status" => "completed"} =
+             state.entities["turn-item"]["turn-item:user:#{run["userMessageId"]}"]
+
+    assert Enum.any?(
+             HalC2.StreamState.list(state, "message"),
+             &(&1["role"] == "assistant" and &1["runId"] == run["id"])
+           )
+
+    context
+  end
+
+  # --- a stopped caller's delegated child ------------------------------------------------
+
+  # Both turns wait on the fake Codex; the child's conversation can resume.
+  step "thread {string} was mid-turn on a task that thread {string} delegated",
+       %{args: [child, parent]} = context do
+    context = World.running_turn(context, parent)
+
+    assert {:ok, %{"taskId" => task_id}} =
+             World.mcp_tool(context, parent, "delegate_task", %{"task" => "wait for it"}, "codex")
+
+    state = World.await_state(context, parent, &HalC2.StreamState.get(&1, "subagent")[task_id])
+    child_id = HalC2.StreamState.get(state, "subagent")[task_id]["childThreadId"]
+    World.await_row(child_id, & &1)
+    context = put_in(context, [:threads, child], child_id)
+    run = World.await_latest_run(context, child, "running")
+
+    World.await_state(context, child, fn state ->
+      Enum.any?(
+        Map.values(state.entities["provider-thread"] || %{}),
+        &is_map(&1["nativeThreadRef"])
+      )
+    end)
+
+    Map.merge(context, %{task_id: task_id, task_parent: parent, child: child, child_run: run})
+  end
+
+  # The Stop marks the task and its cancel never runs: the MC stops first, and the
+  # child's provider process dies with it.
+  step "the user stopped {string} just before the MC stopped", %{args: [parent]} = context do
+    World.put_app_env(:delegation_hook, {__MODULE__, :die_before_cancel, [self()]})
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "run.interrupt",
+               "commandId" => "cmd-stop-#{System.unique_integer([:positive])}",
+               "threadId" => World.thread_id(context, parent),
+               "stopDelegated" => true
+             })
+
+    task_id = context.task_id
+    assert_receive {:stopping, ^task_id}, 5_000
+    Application.delete_env(:hal_c2, :delegation_hook)
+
+    context
+    |> kill_provider(context.child)
+    |> Map.merge(%{thread: context.child, cut_off: context.child_run["id"]})
+  end
+
+  step "the task is settled as cancelled", context do
+    task =
+      HalC2.StreamState.get(World.state(context, context.task_parent), "subagent")[
+        context.task_id
+      ]
+
+    assert %{"status" => "cancelled"} = task
+    context
+  end
+
   # --- continuing after a restart ------------------------------------------------------
 
   step "project {string} continues threads after a server update", %{args: [project]} = context do
@@ -452,7 +761,10 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   step "{string} receives {string} from the server on the same model",
        %{args: [thread, text]} = context do
     message =
-      Enum.find(World.entities(context, thread, "message"), &(&1["text"] == text)) ||
+      Enum.find(
+        World.entities(context, thread, "message"),
+        &String.starts_with?(&1["text"] || "", text)
+      ) ||
         flunk("no #{inspect(text)} in #{thread}")
 
     assert %{"role" => "user", "createdBy" => "agent", "creationSource" => "server"} = message
@@ -480,14 +792,17 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
     assert Enum.any?(
              World.codex_requests(context, "turn/start"),
-             &match?(%{"input" => [%{"text" => @continuation} | _]}, &1)
+             &match?(%{"input" => [%{"text" => @continuation <> _} | _]}, &1)
            )
 
     context
   end
 
   step "no continuation message is sent to {string}", %{args: [thread]} = context do
-    refute Enum.any?(World.entities(context, thread, "message"), &(&1["text"] == @continuation))
+    refute Enum.any?(
+             World.entities(context, thread, "message"),
+             &String.starts_with?(&1["text"] || "", @continuation)
+           )
 
     # A turn that had ended was cut off by nothing; what went on in the background
     # was not ended either, so nothing asks the agent to start it again.
@@ -1648,6 +1963,89 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     Map.put(context, :settled_run, run)
   end
 
+  # The label is cut at the last character before an emoji made of several code points
+  # and bytes, so a cut by bytes or UTF-16 units would split it.
+  step "thread {string} left running a background command whose long label has an emoji where it is shortened",
+       %{args: [thread]} = context do
+    command = String.duplicate("a", 158) <> "🚀🚀 and the rest of the command"
+    context = idle_turn(context, thread)
+
+    context =
+      World.dispatch_message(context, thread, "Start this in the background: #{command}")
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_run(context, thread, &(&1["ordinal"] == 2 and &1["status"] == "completed"))
+    context = await_background(context)
+    Process.exit(context.runtime, :kill)
+    assert_receive {:DOWN, _, :process, _, :killed}
+    Map.put(context, :long_command, command)
+  end
+
+  step "thread {string} left running a short background command over several lines",
+       %{args: [thread]} = context do
+    command = "cat <<'EOF' > notes.txt\n  two  spaces\nEOF\nnpm run dev"
+    context = idle_turn(context, thread)
+
+    context =
+      World.dispatch_message(context, thread, "Start this in the background: #{command}")
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_run(context, thread, &(&1["ordinal"] == 2 and &1["status"] == "completed"))
+    context = await_background(context)
+    Process.exit(context.runtime, :kill)
+    assert_receive {:DOWN, _, :process, _, :killed}
+    Map.put(context, :short_command, command)
+  end
+
+  step "the continuation names the command exactly as it was run", context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.thread))
+
+    assert [%{"text" => text}] =
+             for(
+               %{"creationSource" => "server", "role" => "user"} = message <-
+                 World.entities(context, context.thread, "message"),
+               do: message
+             )
+
+    assert text =~ "the background command `#{context.short_command}`."
+    context
+  end
+
+  step "the continuation names the command by a shortened label that ends on a whole character",
+       context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.thread))
+
+    assert [%{"text" => text}] =
+             for(
+               %{"creationSource" => "server", "role" => "user"} = message <-
+                 World.entities(context, context.thread, "message"),
+               do: message
+             )
+
+    label = String.duplicate("a", 158) <> "🚀…"
+    assert text =~ "the background command `#{label}`"
+    refute text =~ context.long_command
+    Map.put(context, :continuation_text, text)
+  end
+
+  step "Codex receives the continuation", context do
+    text = context.continuation_text
+
+    World.await_state(context, context.thread, fn state ->
+      Enum.any?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["ordinal"] == 3 and &1["status"] in ~w(running waiting completed))
+      )
+    end)
+
+    assert Enum.any?(
+             World.codex_requests(context, "turn/start"),
+             &match?(%{"input" => [%{"text" => ^text} | _]}, &1)
+           )
+
+    context
+  end
+
   step "{string} receives one continuation turn", %{args: [thread]} = context do
     continuations =
       for %{"creationSource" => "server", "role" => "user"} = message <-
@@ -2333,7 +2731,7 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
       end)
 
     # The continuation is the server's, not a message the user typed.
-    assert [_first, %{"text" => @continuation}] =
+    assert [_first, %{"text" => @continuation <> _}] =
              state
              |> HalC2.StreamState.list("message")
              |> Enum.filter(&(&1["role"] == "user"))
@@ -2431,8 +2829,47 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context |> kill_provider(thread) |> Map.put(:cut_off, context.running)
   end
 
+  @doc false
+  # The delegation hook of "the user stopped ... just before the MC stopped": the cancel
+  # of a Stop never runs, as when the MC stops first.
+  def die_before_cancel(test, :stopping, task_id) do
+    send(test, {:stopping, task_id})
+    exit(:shutdown)
+  end
+
+  def die_before_cancel(_test, _stage, _id), do: :ok
+
+  # The run `text` was sent in.
+  defp run_for(context, thread, text) do
+    message =
+      Enum.find(World.entities(context, thread, "message"), &(&1["text"] == text)) ||
+        flunk("no #{inspect(text)} in #{thread}")
+
+    World.state(context, thread).entities["run"][message["runId"]]
+  end
+
+  # The fake Codex logs each request from its own OS process; there is no message to
+  # wait on, so this reads its log until the `count`th turn/start is in.
+  defp await_turn_start(context, count, deadline) do
+    cond do
+      Enum.count(World.codex_methods(context), &(&1 == "turn/start")) >= count ->
+        :ok
+
+      System.monotonic_time(:millisecond) > deadline ->
+        flunk("Codex was never asked to start the turn: #{inspect(World.codex_methods(context))}")
+
+      true ->
+        receive do
+        after
+          20 -> await_turn_start(context, count, deadline)
+        end
+    end
+  end
+
+  # By the registry, not `World.codex_runtime/2`: a runtime waiting on a turn/start
+  # Codex holds does not answer `:sys.get_state/1`.
   defp kill_provider(context, thread) do
-    {pid, _} = World.codex_runtime(context, thread)
+    [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, thread))
     ref = Process.monitor(pid)
     :ok = DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
     assert_receive {:DOWN, ^ref, :process, _, _}
@@ -2497,7 +2934,7 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     do:
       Enum.filter(
         World.codex_requests(context, "turn/start"),
-        &match?(%{"input" => [%{"text" => @continuation} | _]}, &1)
+        &match?(%{"input" => [%{"text" => @continuation <> _} | _]}, &1)
       )
 
   # Claude's subagent and command end, and Claude answers by itself between turns.

@@ -1106,8 +1106,14 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   defp tool(context, caller, name, arguments \\ %{}),
     do: Map.put(context, :mcp_result, World.mcp_tool(context, caller, name, arguments))
 
-  # Lets the running turn and the queue finish, then starts a turn that asks.
+  # Lets the running turn and the queue finish, then starts a turn that asks, in a new
+  # thread when the scenario has none by that title.
   defp ask(context, thread, text, count) do
+    context =
+      if (context[:threads] || %{})[thread],
+        do: context,
+        else: context |> World.providers() |> World.named_thread(thread)
+
     context = World.send_turn(context, thread, "say done")
 
     World.await_state(

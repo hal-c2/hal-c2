@@ -877,6 +877,42 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     context
   end
 
+  # Killed, the server is started again by the scenario's supervisor, with no watchers.
+  step "the scheduled tasks service restarts alone", context do
+    pid = Process.whereis(HalC2.ScheduledTasks)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+    context
+  end
+
+  # The socket watches the new server once it is up: its list is the next frame.
+  step "the client is sent the scheduled tasks again", context do
+    {frame, client} =
+      Mc.await(World.client(context), &(&1["t"] == "scheduledTasks" and &1["id"] == 1))
+
+    assert frame["tasks"] == []
+    refute Process.whereis(HalC2.ScheduledTasks) == nil
+    World.put_client(context, client)
+  end
+
+  step "a task added afterwards reaches the client", context do
+    task = %{
+      "title" => "After the restart",
+      "prompt" => "summarize the day",
+      "projectId" => "project-1",
+      "enabled" => false,
+      "schedule" => %{"type" => "interval", "everyMs" => 3_600_000}
+    }
+
+    pushed? =
+      &(&1["t"] == "scheduledTasks" and &1["id"] == 1 and
+          match?([%{"title" => "After the restart"}], &1["tasks"]))
+
+    {[_reply, _pushed], context} = push(context, "scheduledTasks.upsert", task, pushed?)
+    context
+  end
+
   # --- errors -----------------------------------------------------------------------------
 
   step "the client calls several methods the MC does not serve", context do

@@ -4,31 +4,37 @@ name: desktop-ljos
 # QML bricks (packages/qml) unchanged. It builds and tests from its own
 # Cargo workspace.
 #
-# On a pull request a newer push cancels the older run, and the first failure stops the run:
-# each job ends with a step that, after a failed step, cancels the whole run (`gh run
-# cancel`), and the shards fail fast. So no runner keeps working on a run already lost while
-# the organisation's 20 runners have hundreds of jobs queued. A push to main and a dispatch
-# run every job to its end, one run at a time; a newer one waits and replaces any already
-# waiting.
+# A pull request runs the quick tier, cheapest first: Format, then Clippy, the QML compile
+# check and the unit and hub tests, and the macOS check when the Rust or its toolchain
+# changed. The first failure stops the run: each job ends with a
+# step that, after a failed step, cancels the whole run (`gh run cancel`), and a newer push
+# cancels the older run. So no runner keeps working on a run already lost while the
+# organisation's two free runners have hundreds of jobs queued.
+#
+# The scenarios (`features`, five shards) run only in ci.yml's main check, which calls this
+# workflow whole on what changed since `verified` every few hours and on everything nightly,
+# and files the `main-check` issue when a job fails. That run is also the one on main, so it
+# saves the caches pull requests restore. A dispatch runs every job.
 
 on:
-  push:
-    branches:
-      - main
-    paths: &paths
+  # What the shell builds from: the shell, the bricks and themes it loads (packages/qml),
+  # the MC's version, the plugins' files and the code colouring crate (native/syntax).
+  # Scenarios (features/) and the plugins' MC code (`mc/`) do not start it: nearly every MC
+  # pull request edits features/, the Ledger check in ci.yml fails one that renames or
+  # retags a scenario this shell's RATCHET holds, and the main check runs the rest.
+  pull_request:
+    paths:
       - "apps/desktop-ljos/**"
-      # What the shell loads or embeds at build and test time: the bricks and
-      # themes (packages/qml), the MC's version, the plugins' files, and the
-      # code colouring crate (native/syntax).
       - "packages/qml/**"
       - "apps/server-ex/VERSION"
-      - "features/**"
       - "plugins/**"
+      - "!plugins/*/mc/**"
       - "native/syntax/**"
       - "mise-tasks/desktop-ljos/audit"
       - ".github/workflows/desktop-ljos.yml"
-  pull_request:
-    paths: *paths
+      - ".github/scripts/desktop-ljos-changes.sh"
+  # ci.yml's main check.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -54,6 +60,41 @@ defaults:
     working-directory: apps/desktop-ljos
 
 jobs:
+  changes:
+    name: Desktop changes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - id: changes
+        working-directory: ${{ github.workspace }}
+        # Naming the shell turns on pipefail. Without it a failed script is tee's success:
+        # no outputs, conditional jobs skipped, and a run that skipped them looks clean.
+        shell: bash
+        run: .github/scripts/desktop-ljos-changes.sh ${{ github.event_name == 'pull_request' && 'diff' || 'all' }} | tee -a "$GITHUB_OUTPUT"
+
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   fmt:
     name: Format
     runs-on: ubuntu-24.04
@@ -92,6 +133,7 @@ jobs:
 
   clippy:
     name: Clippy
+    needs: [fmt]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -146,7 +188,7 @@ jobs:
         name: CEF version
         id: cef-version
         run: |
-          echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+          echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" >> "$GITHUB_OUTPUT"
           echo "CEF_PATH=$HOME/cef" >> "$GITHUB_ENV"
 
       - &cef
@@ -208,8 +250,97 @@ jobs:
           RUN: ${{ github.run_id }}
           REPO: ${{ github.repository }}
 
+  # Compiles the #[cfg(target_os = "macos")] Rust (macos_window, snap_shot::mac,
+  # webengine_helper, objc2-app-kit, ljos_secrets) that Linux CI never checks.
+  # Runs on macos-15 because cef-dll-sys's build script compiles libcef_dll_wrapper
+  # with CMake/Ninja against the macOS SDK; gated by `changes` so QML-only PRs
+  # never spend macOS runner minutes.
+  macos_check:
+    name: macOS check
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-15
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *rust
+
+      # The Terminal's hof_vt builds libghostty-vt from Ghostty's source with
+      # Zig, at the version mise.toml pins. ZIG_GLOBAL_CACHE_DIR shares the
+      # Linux jobs' source-only package cache at ~/.cache/zig/p.
+      - name: Setup Zig
+        id: zig
+        run: |
+          version="$(sed -n 's/^zig = "\([0-9.]*\)"/\1/p' mise.toml)"
+          mkdir -p "$RUNNER_TOOL_CACHE/zig"
+          curl -fsSL "https://ziglang.org/download/$version/zig-aarch64-macos-$version.tar.xz" \
+            | tar -xJ -C "$RUNNER_TOOL_CACHE/zig"
+          echo "$RUNNER_TOOL_CACHE/zig/zig-aarch64-macos-$version" >> "$GITHUB_PATH"
+          echo "ZIG_GLOBAL_CACHE_DIR=$HOME/.cache/zig" >> "$GITHUB_ENV"
+          echo "ghostty=$(grep -o 'libghostty-rs?rev=[0-9a-f]*' Cargo.lock | head -1 | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - *zig-packages
+      - *cef-version
+
+      # cef-dll-sys's build script runs during `cargo check` and fetches the
+      # macOS CEF distribution into CEF_PATH to build libcef_dll_wrapper.
+      # Keyed separately from Linux's cef-<version> cache.
+      - name: Restore CEF
+        id: cef
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/cef
+          key: cef-macos-arm64-${{ steps.cef-version.outputs.version }}
+
+      # A cache here is 1 to 2 GB and a new Cargo.lock makes a new set of them,
+      # against the repo's 10 GB: only main saves, and the rest restore from it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop-ljos
+          shared-key: macos-check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Checks every default workspace target (libs, bins, and unit/hub tests).
+      # The opt-in `features` runner (`test = false`) is skipped by --all-targets
+      # because its step modules import Linux-only D-Bus/portal code.
+      - name: Check workspace targets
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Prepare CEF for the cache
+        id: cef-prepare
+        if: always() && steps.cef.outputs.cache-hit != 'true'
+        run: |
+          for json in "$CEF_PATH"/*/*/archive.json; do
+            [[ -f $json ]] || continue
+            echo "fetched=true" >> "$GITHUB_OUTPUT"
+            break
+          done
+          rm -f "$CEF_PATH"/*/*.tar.bz2
+
+      - name: Save CEF
+        if: always() && steps.cef-prepare.outputs.fetched == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/cef
+          key: ${{ steps.cef.outputs.cache-primary-key }}
+
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   check:
     name: QML compile check
+    needs: [fmt]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -276,6 +407,7 @@ jobs:
 
   test:
     name: Unit and hub tests
+    needs: [fmt]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -326,19 +458,20 @@ jobs:
 
   features:
     name: Features (${{ matrix.shard.name }})
-    # Two shards at a time, after the bricks compile: the shards are the
-    # workflow's longest jobs and would otherwise hold every runner the
-    # repository has. On main one shard failing does not cancel the rest, so
-    # a stalled apt mirror in one costs a rerun of that shard, not of all
-    # five; on a pull request it stops the run (the header).
+    # Only in the main check (the header). Two shards at a time, after the
+    # bricks compile: the shards are the workflow's longest jobs and would
+    # otherwise hold every runner the repository has. One shard failing does
+    # not cancel the rest, so a stalled apt mirror in one costs a rerun of
+    # that shard, not of all five, and the `main-check` issue names every
+    # shard that fails.
     needs: [check]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     strategy:
-      fail-fast: ${{ github.event_name == 'pull_request' }}
+      fail-fast: false
       max-parallel: 2
       matrix:
         # The desktop scenarios, by domain (features/), about 400 to 550
@@ -386,14 +519,3 @@ jobs:
 
       - *cef-strip
       - *cef-save
-
-      # Fail fast (the header): on a pull request the run's other jobs stop and their
-      # runners go back to the queue. From the workspace, so it runs when checkout failed.
-      - name: Fail fast
-        if: failure() && github.event_name == 'pull_request'
-        working-directory: ${{ github.workspace }}
-        run: gh run cancel "$RUN" -R "$REPO"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ github.run_id }}
-          REPO: ${{ github.repository }}

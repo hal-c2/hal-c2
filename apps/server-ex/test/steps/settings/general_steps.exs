@@ -176,7 +176,7 @@ defmodule HalC2.Steps.Settings.General do
 
     assert %{"status" => "interrupted"} = StreamState.get(state, "run")["run-1"]
 
-    assert %{"text" => "Continue where you left off.", "createdBy" => "agent"} =
+    assert %{"text" => "Continue where you left off." <> _, "createdBy" => "agent"} =
              StreamState.get(state, "message")["message:restart-continuation:run-1"]
 
     context

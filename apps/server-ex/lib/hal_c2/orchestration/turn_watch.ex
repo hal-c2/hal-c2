@@ -55,7 +55,8 @@ defmodule HalC2.Orchestration.TurnWatch do
 
   @doc """
   The supervisor `sup` stops with the plugin it runs (turned off, restarted,
-  replaced) while the MC runs: a run a process under it drives fails as it goes,
+  replaced, or given up after crashing repeatedly: `HalC2.Plugins.Run.Stopping`)
+  while the MC runs: a run a process under it drives fails as it goes,
   saying `failure`, as at a crash. Nothing would end it otherwise, and the turn
   queued behind it would wait for good. Returns once those processes are marked.
   """

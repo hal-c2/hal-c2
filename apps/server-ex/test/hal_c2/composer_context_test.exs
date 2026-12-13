@@ -163,4 +163,35 @@ defmodule HalC2.ComposerContextTest do
              )
     end
   end
+
+  test "a character that would end past 200 UTF-16 units is cut whole" do
+    label = String.duplicate("x", 198) <> "👍🏽"
+
+    text =
+      ComposerContext.for_provider("Use [#{label}](hal-c2-context://v1/mention/m1)", %{
+        "records" => [%{"contextId" => "m1", "kind" => "mention", "path" => "a"}]
+      })
+
+    assert String.starts_with?(text, "Use [Mention: #{String.duplicate("x", 198)}; ref=m1]")
+  end
+
+  test "a label is cut at 200 UTF-16 units without splitting a character" do
+    label = String.duplicate("x", 199) <> "👍🏽" <> "z"
+
+    text =
+      ComposerContext.for_provider("Use [#{label}](hal-c2-context://v1/mention/m1)", %{
+        "records" => [%{"contextId" => "m1", "kind" => "mention", "path" => "a"}]
+      })
+
+    assert String.starts_with?(text, "Use [Mention: #{String.duplicate("x", 199)}; ref=m1]")
+  end
+
+  test "an attached thread names the call that reads it with its own id" do
+    text =
+      ComposerContext.for_provider("[t](hal-c2-context://v1/thread/ref1)", %{
+        "records" => [%{"contextId" => "ref1", "kind" => "thread", "threadId" => "th-9"}]
+      })
+
+    assert text =~ ~s|hal_c2_thread_read({"threadId": "th-9"})|
+  end
 end
