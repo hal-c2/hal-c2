@@ -45,8 +45,17 @@ defmodule HalC2.Projection.PullRequests do
   links stay unbounded: they are the ones a thread acts on, and stack syncing reads their
   tombstones from the row. Returns the links in their order and how many were left out.
   """
-  @spec for_row([map]) :: {[map], non_neg_integer}
+  @spec for_row(term) :: {[map], non_neg_integer}
+  # A stored record can hold a malformed `pullRequests` value, or a list with a
+  # link that is not an object. The row carries no links but reports one left out,
+  # so readers that must see every link (`HalC2.PullRequests.linked_threads/1`)
+  # read the thread instead of trusting an empty row, and the stream server never
+  # crashes building it.
   def for_row(links) do
+    if is_list(links) and Enum.all?(links, &is_map/1), do: bound(links), else: {[], 1}
+  end
+
+  defp bound(links) do
     indexed = Enum.with_index(links)
 
     kept =
@@ -174,6 +183,9 @@ defmodule HalC2.Projection.PullRequests do
     %{"host" => host, "repository" => repository, "number" => key.number}
   end
 
+  # GitCafe has no self-hosted installs: these are all its hosts.
+  @gitcafe_hosts ~w(git.cafe staging.git.cafe)
+
   @doc "The host, repository and number behind a change request URL, or `nil`."
   @spec parse_change_request_url(String.t()) :: map | nil
   def parse_change_request_url(url) do
@@ -188,9 +200,17 @@ defmodule HalC2.Projection.PullRequests do
         host_of?(host, "github.com", "github") &&
           Regex.run(~r{^/([^/]+/[^/]+)/pull/([0-9]+)(?:/|\z)}u, path)
 
+      # GitCafe's own address is /pull/<n>; /pulls/<n> redirects to it (upstream #23899).
+      gitcafe =
+        host in @gitcafe_hosts &&
+          Regex.run(~r{^/([^/]+/[^/]+)/pulls?/([0-9]+)(?:/|\z)}u, path)
+
       cond do
         github ->
           claim(host, github)
+
+        gitcafe ->
+          claim(host, gitcafe)
 
         match = Regex.run(~r{^/([^/]+(?:/[^/]+)+)/pulls/([0-9]+)(?:/|\z)}u, path) ->
           with %{} = link <- claim(host, match), do: Map.put(link, :authority, authority(uri))

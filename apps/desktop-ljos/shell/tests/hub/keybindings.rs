@@ -1106,3 +1106,129 @@ fn a_key_pressed_in_a_window_runs_in_that_window_not_the_one_in_front() {
     assert_eq!(press(two), Value::Bool(true));
     assert_eq!(*log.borrow(), [MAIN, "two"]);
 }
+
+#[test]
+fn macos_defaults_apply_hig_bindings_and_glyphs_without_conflicts() {
+    let (hub, keymap) = hub();
+    keymap.set_mac(&hub.engine, true);
+
+    // Every default row on macOS is conflict-free.
+    for entry in keymap.rows() {
+        assert_eq!(
+            entry["conflicts"],
+            json!([]),
+            "unexpected macOS default conflict on {} ({})",
+            entry["command"],
+            entry["key"]
+        );
+    }
+
+    // Remapped bindings resolve on their Mac sequences and display HIG glyphs.
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Meta+S", CHROME),
+        "sidebar.toggle"
+    );
+    assert_eq!(keymap.resolve(&hub.engine, "Ctrl+B", CHROME), "");
+    assert_eq!(keymap.shortcut_label(&hub.engine, "sidebar.toggle"), "⌃⌘S");
+    assert_eq!(
+        row(&keymap, "sidebar.toggle", "mod+ctrl+s")["keyLabel"],
+        "⌃⌘S"
+    );
+
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Alt+I", CHROME),
+        "rightPanel.toggle"
+    );
+    assert_eq!(
+        keymap.shortcut_label(&hub.engine, "rightPanel.toggle"),
+        "⌥⌘I"
+    );
+
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Meta+`", CHROME),
+        "terminal.toggle"
+    );
+    assert_eq!(keymap.resolve(&hub.engine, "Ctrl+J", CHROME), "");
+    assert_eq!(keymap.shortcut_label(&hub.engine, "terminal.toggle"), "⌃`");
+
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Shift+D", CHROME),
+        "diff.toggle"
+    );
+    assert_eq!(keymap.resolve(&hub.engine, "Ctrl+D", CHROME), "");
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+D", TERMINAL),
+        "terminal.split"
+    );
+
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Alt+S", CHROME),
+        "composer.stash"
+    );
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Meta+M", CHROME),
+        "stage.moveTab"
+    );
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Shift+O", CHROME),
+        "filePicker.toggle"
+    );
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Alt+Up", CHROME),
+        "thread.previous"
+    );
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Alt+Down", CHROME),
+        "thread.next"
+    );
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Shift+[", CHROME),
+        "tabs.previous"
+    );
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Shift+]", CHROME),
+        "tabs.next"
+    );
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+Shift+B", CHROME),
+        "composer.branch"
+    );
+
+    // ⌘. stops the active thread outside a terminal; ⌘, opens Settings.
+    assert_eq!(keymap.resolve(&hub.engine, "Ctrl+.", CHROME), "thread.stop");
+    assert_eq!(keymap.resolve(&hub.engine, "Ctrl+.", TERMINAL), "");
+    assert_eq!(keymap.shortcut_label(&hub.engine, "thread.stop"), "⌘.");
+    let log = actions(&hub);
+    assert!(keymap.press(&hub.engine, "Ctrl+.", CHROME));
+    assert!(
+        log.borrow().iter().any(|a| a == "composer.interrupt null"),
+        "⌘. should interrupt the running turn: {:?}",
+        *log.borrow()
+    );
+
+    assert_eq!(
+        keymap.resolve(&hub.engine, "Ctrl+,", CHROME),
+        "settings.open"
+    );
+    assert_eq!(keymap.shortcut_label(&hub.engine, "settings.open"), "⌘,");
+
+    // Resetting an overridden command on macOS restores its Mac default.
+    push(
+        &hub,
+        json!([{"key": "mod+shift+y", "command": "sidebar.toggle"}]),
+    );
+    let custom = row(&keymap, "sidebar.toggle", "mod+shift+y");
+    assert_eq!(custom["defaultKey"], "mod+ctrl+s");
+    keymap.reset(&hub.engine, &custom);
+    assert_eq!(
+        calls(&hub, UPSERT),
+        [(
+            "env-1".to_owned(),
+            json!({
+                "command": "sidebar.toggle",
+                "key": "mod+ctrl+s",
+                "replace": {"key": "mod+shift+y", "command": "sidebar.toggle"}
+            })
+        )]
+    );
+}

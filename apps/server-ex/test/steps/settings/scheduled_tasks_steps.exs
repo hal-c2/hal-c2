@@ -34,6 +34,28 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     save_task(context, %{"schedule" => Map.put(at(time), "weekdays", [1, 2, 3, 4, 5])})
   end
 
+  # One-time tasks are on the Friday of the scenario's week, `context.day`.
+  step ~r/^a task "(?<title>[^"]+)" that runs once on Friday at (?<time>\d\d:\d\d)$/,
+       %{args: [title, time]} = context do
+    save_once(context, %{"title" => title}, time)
+  end
+
+  step ~r/^a task that runs once on Friday at (?<time>\d\d:\d\d)$/, %{args: [time]} = context do
+    save_once(context, %{}, time)
+  end
+
+  step ~r/^a task that ran once on Friday at (?<time>\d\d:\d\d)$/, %{args: [time]} = context do
+    context = save_once(context, %{}, time)
+    context = pass_until(context, local(friday(), time), 1)
+    assert %{"runCount" => 1, "nextRunAt" => nil} = task = task(context)
+    Map.put(context, :task, task)
+  end
+
+  step "a task that runs once is running", context do
+    context = start(context)
+    start_running(context, once(DateTime.add(now(), 60, :minute)))
+  end
+
   step "a task that runs daily", context do
     save_task(context, %{"schedule" => at("09:00")})
   end
@@ -190,10 +212,10 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     start_running(context)
   end
 
-  defp start_running(context) do
+  defp start_running(context, schedule \\ every(60)) do
     context = World.create_thread(context, "Triage", "api")
     thread = World.thread_id(context, "Triage")
-    context = save_task(context, %{"threadId" => thread, "schedule" => every(60)})
+    context = save_task(context, %{"threadId" => thread, "schedule" => schedule})
     :ok = :sys.suspend(HalC2.Streams.ensure(thread))
     set_clock(DateTime.add(now(), 60, :minute))
     send(HalC2.ScheduledTasks, :tick)
@@ -269,18 +291,41 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     pass_until(context, local(Date.add(@monday, 5), time), 1)
   end
 
-  # The MC is down meanwhile: no timer fires until it starts again.
+  # The MC is down meanwhile: no timer fires until it starts again. The times
+  # are on the task's day: Monday, or Friday for a one-time task.
   step ~r/^the machine was off from (?<from>\d\d:\d\d) until (?<until>\d\d:\d\d)$/,
        %{args: [from, until]} = context do
-    context = pass_until(context, local(@monday, from))
+    day = context[:day] || @monday
+    context = pass_until(context, local(day, from))
     context = %{context | mc: Mc.stop(context.mc), clients: %{}}
-    set_clock(local(@monday, until))
+    set_clock(local(day, until))
     context
   end
 
+  step "it is Friday {word}", %{args: [time]} = context do
+    context = start(context)
+    set_clock(local(friday(), time))
+    context
+  end
+
+  # A run already due (one missed while the MC was down) fires on the timer's
+  # next wake; a later one when time reaches it.
   step "the task runs", context do
     {:ok, next, _} = DateTime.from_iso8601(context.task["nextRunAt"])
-    pass_until(context, next)
+
+    context =
+      if DateTime.compare(next, now()) == :gt do
+        pass_until(context, next)
+      else
+        context = start(context)
+        send(HalC2.ScheduledTasks, :tick)
+        settle()
+        context
+      end
+
+    assert %{"runCount" => runs, "lastRunStatus" => "succeeded"} = task(context)
+    assert runs == (context.task["runCount"] || 0) + 1
+    context
   end
 
   # --- outcomes of runs ------------------------------------------------------------------
@@ -297,6 +342,22 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     assert task["runCount"] == 1
     assert task["lastRunAt"] == iso(local(@monday, "09:00"))
     assert task["nextRunAt"] == iso(local(Date.add(@monday, 1), "09:00"))
+    context
+  end
+
+  step "the task has run once", context do
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task(context)
+    context
+  end
+
+  step "it has no next run", context do
+    assert %{"enabled" => true, "nextRunAt" => nil} = task(context)
+    context
+  end
+
+  step "it does not run again", context do
+    context = pass(context, 2)
+    assert %{"runCount" => 1, "nextRunAt" => nil} = task(context)
     context
   end
 
@@ -445,6 +506,71 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     assert %{"enabled" => true} = task = task(context)
     assert task["nextRunAt"] == iso(DateTime.add(now(), 60, :minute))
     context
+  end
+
+  step ~r/^Friday (?<time>\d\d:\d\d) passes$/, %{args: [time]} = context do
+    pass_until(context, local(friday(), time), 1)
+  end
+
+  step ~r/^the user (?<action>saves an enabled|resumes a paused) task that runs once on Friday at (?<time>\d\d:\d\d)$/,
+       %{args: [action, time]} = context do
+    schedule = once(local(friday(), time))
+
+    case action do
+      "saves an enabled" ->
+        payload = input(context, %{"enabled" => true, "schedule" => schedule})
+        {reply, context} = World.call(context, "scheduledTasks.upsert", payload)
+        Map.put(context, :reply, reply)
+
+      "resumes a paused" ->
+        context = save_task(context, %{"enabled" => false, "schedule" => schedule})
+        payload = %{"id" => context.task["id"], "enabled" => true}
+        {reply, context} = World.call(context, "scheduledTasks.setEnabled", payload)
+        Map.put(context, :reply, reply)
+    end
+  end
+
+  step "the user changes its prompt on Saturday", context do
+    context = start(context)
+    set_clock(local(Date.add(friday(), 1), "10:00"))
+    edit(context, %{"prompt" => "Write the release notes again."})
+  end
+
+  step "the task is saved", context do
+    assert {:ok, %{"task" => %{"prompt" => "Write the release notes again."}}} = context.reply
+    context
+  end
+
+  # The run's thread is let go once the save is in, so the save lands mid-run.
+  step "the user saves a new prompt for it before the run finishes", context do
+    context = edit(context, %{"prompt" => "Look at new Sentry errors and group them."})
+    assert {:ok, _} = context.reply
+    :ok = :sys.resume(HalC2.Streams.ensure(World.thread_id(context, "Triage")))
+    settle()
+    context
+  end
+
+  # Each a millisecond after the last, so their creation order is plain.
+  step "the user created {string} and then {string}", %{args: [first, second]} = context do
+    context = save_task(context, %{"title" => first})
+    created = context.task["createdAt"]
+    wait_past(created)
+    context = save_task(context, %{"title" => second})
+    Map.put(context, :titled, %{first => created, second => context.task["id"]})
+  end
+
+  step ~r/^the task list (?:still )?shows "(?<above>[^"]+)" above "(?<below>[^"]+)"$/,
+       %{args: [above, below]} = context do
+    {{:ok, %{"tasks" => tasks}}, context} = World.call(context, "scheduledTasks.list")
+    titles = Enum.map(tasks, & &1["title"])
+    assert Enum.find_index(titles, &(&1 == above)) < Enum.find_index(titles, &(&1 == below))
+    context
+  end
+
+  step "the user pauses {string}", %{args: [title]} = context do
+    {{:ok, %{"tasks" => tasks}}, context} = World.call(context, "scheduledTasks.list")
+    %{"id" => id} = Enum.find(tasks, &(&1["title"] == title))
+    set_enabled(Map.put(context, :task, %{"id" => id}), false)
   end
 
   step "the user changes the task's prompt", context do
@@ -784,7 +910,21 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
            "the task's prompt is not in #{thread_id}"
   end
 
+  defp save_once(context, fields, time) do
+    context
+    |> save_task(Map.put(fields, "schedule", once(local(friday(), time))))
+    |> Map.put(:day, friday())
+  end
+
+  defp friday, do: Date.add(@monday, 4)
+
+  # Waits out the millisecond `iso` names on the clock flows are made by.
+  defp wait_past(iso) do
+    if HalC2.Orchestration.Entities.now() <= iso, do: wait_past(iso)
+  end
+
   defp at(time), do: %{"type" => "fixed_time", "timeOfDay" => time}
+  defp once(at), do: %{"type" => "once", "runAt" => iso(at)}
   defp every(minutes), do: %{"type" => "interval", "everyMs" => minutes * 60_000}
 
   defp now, do: :persistent_term.get(@clock)

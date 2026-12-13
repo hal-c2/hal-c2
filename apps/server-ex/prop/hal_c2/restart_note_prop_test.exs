@@ -17,7 +17,11 @@ defmodule HalC2.RestartNotePropTest do
     never named, and a restart leaves the task running;
   - a wake (`HalC2.Orchestration.Wake`) whose run had not reached its provider when the
     MC stopped is cancelled, and does not hide the turn before it: that turn's ended
-    work is still named and woken for.
+    work is still named and woken for;
+  - a message the user sent whose run had not reached its provider when the MC stopped
+    waits in the held queue, as not yet sent (no user turn in the transcript), over
+    every later restart too (upstream #30560), and does not hide the turn before it
+    either.
 
   The runs are written to the stream as the turn writer leaves them, with no provider
   behind them, and the MC takes no automatic actions, so the wake is read from what
@@ -70,19 +74,33 @@ defmodule HalC2.RestartNotePropTest do
   # runs: the ordinal of the thread's last run; last: that of its last turn; open: the
   # last turn's work still running, as the agent would hear it named (nil for a
   # session-long monitor); released: the session was stopped since; note: the work the
-  # next turn hears the restart ended; wake: a wake run still starting.
-  def initial_state, do: %{runs: 0, last: 0, open: [], released: false, note: nil, wake: nil}
+  # next turn hears the restart ended; wake: a wake run still starting; sent: a run of
+  # the user's message still starting; held: the runs of such messages a restart held.
+  def initial_state,
+    do: %{
+      runs: 0,
+      last: 0,
+      open: [],
+      released: false,
+      note: nil,
+      wake: nil,
+      sent: nil,
+      held: []
+    }
 
   def command(state) do
     frequency(
       [
         {3, {:call, __MODULE__, :restart, []}}
       ] ++
-        if(state.wake,
+        if(starting?(state),
           do: [],
-          else: [{4, {:call, __MODULE__, :turn, [state.runs + 1, work(), started_by(state)]}}]
+          else: [
+            {4, {:call, __MODULE__, :turn, [state.runs + 1, work(), started_by(state)]}},
+            {2, {:call, __MODULE__, :send, [state.runs + 1]}}
+          ]
         ) ++
-        if(state.wake != nil or state.runs == 0,
+        if(starting?(state) or state.runs == 0,
           do: [],
           else: [{2, {:call, __MODULE__, :wake, [state.runs + 1]}}]
         ) ++
@@ -99,10 +117,13 @@ defmodule HalC2.RestartNotePropTest do
   defp started_by(_state), do: frequency([{2, :user}, {1, :continuation}])
 
   def precondition(state, {:call, _, :turn, [n, _, _]}),
-    do: state.wake == nil and n == state.runs + 1
+    do: not starting?(state) and n == state.runs + 1
+
+  def precondition(state, {:call, _, :send, [n]}),
+    do: not starting?(state) and n == state.runs + 1
 
   def precondition(state, {:call, _, :wake, [n]}),
-    do: state.wake == nil and state.runs > 0 and n == state.runs + 1
+    do: not starting?(state) and state.runs > 0 and n == state.runs + 1
 
   def precondition(state, {:call, _, :release, _}), do: state.runs > 0
   def precondition(state, {:call, _, :end_work, [n]}), do: state.open != [] and n == state.last
@@ -112,16 +133,22 @@ defmodule HalC2.RestartNotePropTest do
     do: %{state | runs: n, last: n, open: Enum.map(kinds, &named/1), released: false, note: nil}
 
   def next_state(state, _result, {:call, _, :wake, [n]}), do: %{state | runs: n, wake: n}
+  def next_state(state, _result, {:call, _, :send, [n]}), do: %{state | runs: n, sent: n}
 
   def next_state(state, _result, {:call, _, :release, _}), do: %{state | released: true}
   def next_state(state, _result, {:call, _, :end_work, _}), do: %{state | open: []}
 
   def next_state(state, _result, {:call, _, :restart, _}) do
+    held = if state.sent, do: [state.sent | state.held], else: state.held
+
     case ended(state) do
-      [] -> %{state | open: [], wake: nil}
-      work -> %{state | open: [], note: work, wake: nil}
+      [] -> %{state | open: [], wake: nil, sent: nil, held: held}
+      work -> %{state | open: [], note: work, wake: nil, sent: nil, held: held}
     end
   end
+
+  # A run is still starting, so the thread starts no other.
+  defp starting?(state), do: state.wake != nil or state.sent != nil
 
   # The work a restart ends that the agent hears named.
   defp ended(state), do: Enum.reject(state.open, &is_nil/1)
@@ -141,13 +168,16 @@ defmodule HalC2.RestartNotePropTest do
         woken: woken,
         note: note,
         running: running,
-        wakes: wakes
+        wakes: wakes,
+        sent: sent
       }) do
     work = ended(state)
     expected_note = if work == [], do: state.note, else: work
+    held = if state.sent, do: [state.sent | state.held], else: state.held
 
     running == [] and woken == (work != [] and not state.released) and
       Enum.all?(wakes, &(&1 == "cancelled")) and
+      sent == Map.new(held, &{&1, {"queued", true, false}}) and
       case expected_note do
         nil -> note == nil
         work -> is_binary(note) and Enum.all?(work, &String.contains?(note, &1))
@@ -246,6 +276,38 @@ defmodule HalC2.RestartNotePropTest do
     ])
   end
 
+  # The user sent a message whose run, `n`, is still starting: it has not reached the
+  # provider. Its user turn is in the transcript, as the send wrote it.
+  def send(n) do
+    run = "run-#{n}"
+    message = "message:user-sent-#{n}"
+
+    commit([
+      {"message", message,
+       %{"id" => message, "role" => "user", "text" => "Deploy it", "runId" => run}},
+      {"run", run,
+       %{
+         "id" => run,
+         "ordinal" => n,
+         "status" => "starting",
+         "userMessageId" => message,
+         "activeAttemptId" => "attempt-#{n}",
+         "providerThreadId" => @provider_thread,
+         "startedAt" => nil
+       }},
+      {"run-attempt", "attempt-#{n}",
+       %{"id" => "attempt-#{n}", "runId" => run, "status" => "pending"}},
+      {"turn-item", "turn-item:user:#{message}",
+       %{
+         "id" => "turn-item:user:#{message}",
+         "runId" => run,
+         "type" => "user_message",
+         "status" => "completed",
+         "ordinal" => n * 10
+       }}
+    ])
+  end
+
   # The background work of turn `n` ends, as its provider reports.
   def end_work(n) do
     state = stream()
@@ -284,8 +346,21 @@ defmodule HalC2.RestartNotePropTest do
           not String.starts_with?(item["nodeId"] || "", "task:"),
           do: item["id"]
 
+    items = StreamState.get(state, "turn-item")
+
     %{
       woken: woken,
+      sent:
+        Map.new(
+          for(
+            %{"userMessageId" => "message:user-sent-" <> n = message} = run <-
+              StreamState.list(state, "run"),
+            do:
+              {String.to_integer(n),
+               {run["status"], run["queueHeld"] == true,
+                Map.has_key?(items, "turn-item:user:#{message}")}}
+          )
+        ),
       note: StreamState.get(state, "thread")[@thread]["restartNote"],
       running: running,
       wakes:

@@ -1267,3 +1267,156 @@ fn the_shell_theme_file_is_followed_as_it_changes() {
     delivered(&hub, &woken, |hub| theme_store(hub, "loaded") == "false");
     assert_eq!(theme_store(&hub, "lastError"), "");
 }
+
+// -- The system's accent -------------------------------------------------------
+
+/// The user picks an accent for the system (`light/dark`), or none.
+fn system_accent(hub: &Hub, accent: Option<&str>) {
+    let accent = accent.map(|a| ljos_quick::Accent::parse(a).expect("an accent"));
+    ljos::testing::update_system_prefs(&hub.engine, |p| p.accent = accent);
+}
+
+/// What the bricks draw `role` in (`Theme.palette.color(role)`).
+fn drawn(hub: &Hub, role: &str) -> String {
+    let color = hal_c2_shell::theme::drawn_color(&hub.engine, role).expect(role);
+    hub.engine.to_js_string(&Value::Color(color)).to_string()
+}
+
+// The standard look takes the accent the user picked for the system, in
+// light and dark (macOS: features/desktop/system-accent.feature).
+#[test]
+fn the_standard_look_takes_the_system_accent() {
+    let (hub, _dir) = hub();
+    let own = color(&hub, "accent");
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    // Nothing named, nothing taken.
+    assert_eq!(color(&hub, "accent"), own);
+    system_accent(&hub, Some("#ff9500/#ff9f0a"));
+    for role in ["accent", "focus", "messageAction", "accentText"] {
+        assert_eq!(color(&hub, role), "#ff9500", "{role}");
+    }
+    assert_eq!(drawn(&hub, "accent"), "#ff9500");
+    // Text on orange reads in black, not the standard look's white.
+    assert_eq!(color(&hub, "accentForeground"), "#111111");
+    system_dark(&hub, true);
+    for role in ["accent", "focus", "messageAction", "accentText"] {
+        assert_eq!(color(&hub, role), "#ff9f0a", "{role}");
+    }
+    assert_eq!(drawn(&hub, "focus"), "#ff9f0a");
+    // The user picks another while it runs.
+    system_accent(&hub, Some("#af52de"));
+    assert_eq!(drawn(&hub, "accent"), "#af52de");
+    // And none again: the standard look's own.
+    system_accent(&hub, None);
+    assert_eq!(color(&hub, "accent"), "#3b6fe0");
+    assert_eq!(color(&hub, "focus"), "#5b8cff");
+}
+
+// The message action follows the accent whole: its text reads on it and its
+// hover is a step of the accent, not the standard look's blue (light accents
+// such as orange and yellow, in light and dark).
+#[test]
+fn the_message_action_follows_the_accent_whole() {
+    use hal_c2_shell::controllers::theme::color::{Rgb, contrast, luminance};
+    let rgb = |hex: String| Rgb::parse(&hex).expect("a colour");
+    let (hub, _dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    let own_hovers = ["#3160db", "#4a7be6"];
+    for accent in ["#ff9500/#ff9f0a", "#ffcc00/#ffd60a"] {
+        system_accent(&hub, Some(accent));
+        for (dark, named) in [(false, &accent[..7]), (true, &accent[8..])] {
+            system_dark(&hub, dark);
+            assert_eq!(color(&hub, "messageAction"), named, "{named}");
+            let text = color(&hub, "messageActionForeground");
+            assert_eq!(text, "#111111", "text on {named}");
+            assert_eq!(color(&hub, "accentForeground"), text, "{named}");
+            let hover = color(&hub, "messageActionHover");
+            assert!(!own_hovers.contains(&hover.as_str()), "{named}: {hover}");
+            let [r, _, b] = rgb(hover.clone()).f();
+            assert!(r > b, "{named}: {hover} is not warm");
+            assert!(
+                contrast(rgb(text.clone()), rgb(hover.clone())) >= 4.5,
+                "{hover}"
+            );
+            // Away from the canvas, as derived palettes hover.
+            let (lit, base) = (luminance(rgb(hover.clone())), luminance(rgb(named.into())));
+            assert!(
+                if dark { lit >= base } else { lit < base },
+                "{named}: {hover}"
+            );
+        }
+    }
+}
+
+// The model picker's NEW badge is accent text on the accent faded to 15%
+// (ModelPicker.qml), not text on a solid fill: it follows the accent's hue
+// and reads on the badge over the canvas and over the popover it sits in.
+#[test]
+fn the_new_badge_reads_in_the_system_accent() {
+    use hal_c2_shell::controllers::theme::color::{Rgb, contrast};
+    let rgb = |hex: String| Rgb::parse(&hex).expect("a colour");
+    let faded = |under: Rgb, over: Rgb| {
+        let (u, o) = (under.f(), over.f());
+        let at = |i: usize| u[i] + (o[i] - u[i]) * 0.15;
+        Rgb::from_f(at(0), at(1), at(2))
+    };
+    let (hub, _dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    for accent in ["#ff9500/#ff9f0a", "#ffcc00/#ffd60a"] {
+        system_accent(&hub, Some(accent));
+        for (dark, named) in [(false, &accent[..7]), (true, &accent[8..])] {
+            system_dark(&hub, dark);
+            assert_eq!(color(&hub, "update"), named, "{named}");
+            let text = color(&hub, "updateForeground");
+            if dark {
+                assert_ne!(text, "#111111", "{named}");
+            }
+            for under in ["canvas", "surfaceOverlay"] {
+                let badge = faded(rgb(color(&hub, under)), rgb(named.into()));
+                let ratio = contrast(rgb(text.clone()), badge);
+                assert!(ratio >= 4.5, "{named}: {text} on {under} at {ratio:.2}");
+            }
+            // The accent's hue: warm, not the standard look's blue or grey.
+            let [r, g, b] = rgb(text.clone()).f();
+            assert!(
+                r > b + 0.15 && g >= b,
+                "{named}: {text} is not the accent's hue"
+            );
+        }
+    }
+}
+
+// A theme the user chose, or a theme.json naming an accent, pins its own.
+#[test]
+fn a_theme_pins_its_own_accent() {
+    let (hub, dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    system_accent(&hub, Some("#ff9500"));
+    assert_eq!(drawn(&hub, "accent"), "#ff9500");
+    themes(&hub, |t, e| assert!(t.choose(e, "grove")));
+    assert_eq!(resolved(&hub), "grove");
+    assert_ne!(color(&hub, "accent"), "#ff9500");
+    themes(&hub, |t, e| assert!(t.choose(e, "")));
+    assert_eq!(drawn(&hub, "accent"), "#ff9500");
+
+    let (wake, woken) = mpsc::channel();
+    hal_c2_shell::theme::set_wake(&hub.engine, move || {
+        let _ = wake.send(());
+    });
+    std::fs::write(
+        dir.path().join("theme.json"),
+        r##"{"colors": {"accent": "#00aa55"}}"##,
+    )
+    .unwrap();
+    delivered(&hub, &woken, |hub| theme_store(hub, "loaded") == "true");
+    assert_eq!(drawn(&hub, "accent"), "#00aa55");
+}
+
+// Off macOS the standard look keeps its own accent.
+#[test]
+fn elsewhere_the_standard_look_keeps_its_accent() {
+    let (hub, _dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, false));
+    system_accent(&hub, Some("#ff9500"));
+    assert_eq!(color(&hub, "accent"), "#1d4ed8");
+}
