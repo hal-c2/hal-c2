@@ -1,7 +1,7 @@
 # Linux window capture
 
 Wayland only. The shells capture through the Screenshot portal
-(desktop's `snap_shot/portal.rs`), or on Niri outside a sandbox over its socket
+(`apps/desktop/shell/src/snap_shot/portal.rs`), or on Niri outside a sandbox over its socket
 (`NiriSnapShot`), GNOME adding its extension for the active window when the portal cannot take it,
 and never falls back to another backend on failure, cancellation, or denial. Session detection comes
 from `XDG_CURRENT_DESKTOP`: a stale `NIRI_SOCKET` or a reachable GNOME extension must not select
@@ -63,7 +63,7 @@ version before adding it to `metadata.json`.
 
 ## Desktop shell
 
-The desktop (desktop's `snap_shot/`) captures through the portal (`portal.rs`) on any Wayland desktop
+The desktop (`apps/desktop/shell/src/snap_shot/`) captures through the portal (`portal.rs`) on any Wayland desktop
 without a backend of its own, with the window picker unless the portal offers the active-window target.
 Outside a sandbox, Niri captures through its socket, and KDE and Hyprland through their helpers
 (`helper.rs`) with the shortcut still in the portal. The helpers' capture effects

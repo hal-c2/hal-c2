@@ -6,7 +6,7 @@ is.
 
 ## The desktop's shell with a phone root
 
-It is not a second client. The phone runs desktop's Rust shell, its controllers and its MC
+It is not a second client. The phone runs the desktop's Rust shell, its controllers and its MC
 client as they are, over the same bricks, and adds one QML module,
 [`HalC2.Mobile`](../../packages/qml/HalC2/Mobile), with a root of its own and the few controllers
 only a phone has (pairing, the scanner, push). That is what `@shared` in `features/` means: a

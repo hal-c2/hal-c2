@@ -65,7 +65,7 @@ The most common defect in this repo is a change that works on the path you teste
 
 - `mise run install` installs the JS workspace and the MC's Elixir deps. Worktrees get the JS half (`vp i`) from the `hal-c2.json` setup script (a legacy `t3.json` is still read); if module resolution looks broken, it probably did not run.
 - The MC runs with `mise run mc` (from `apps/server-ex`, `mise exec -- mix hal_c2.server`). From any checkout or worktree it keeps dev state in the `elixir` level of the XDG `hal-c2-dev` directories, which are the developer's (rule 2). To run your own MC, point `HAL_C2_MC_HOME` at a scratch directory and `HAL_C2_MC_PORT` at a free port (`mise run mc --home <dir> --port <port>` does both).
-- The desktop runs with `mise run desktop` (or `mise run desktop`), paired with the running MC (`apps/desktop/README.md`). The terminal client runs with `mise run tui`.
+- The desktop runs with `mise run desktop`, paired with the running MC (`apps/desktop/README.md`). The terminal client runs with `mise run tui`.
 - The phone client runs on this machine with `mise run mobile` and on Android with `mise run mobile:android` (`apps/mobile/README.md`). It pairs with an MC by a pairing link (`mise run mc:pair`); its files go to the worktree's gitignored `.hal-c2/mobile`.
 - Stop what you started, by the PID you tracked. See rule 1.
 
@@ -137,7 +137,7 @@ Full glossary with file links: `docs/internals/glossary.md`
 ## Where code lives
 
 - `apps/server-ex` - the MC (Elixir/OTP): run and test with `mise exec -- mix ...`; read its README first.
-- `apps/desktop` - the desktop: a Ljós Rust shell with its QML bricks in `packages/qml`. `apps/mobile` - the phone: desktop's shell with the phone's own controllers and its root, `HalC2.Mobile` in `packages/qml`; read `docs/internals/mobile.md` first. `apps/tui` - the QML TUI on opentui-qml; its scenarios run with `TUI_FEATURES="<globs>.feature" bun test ./features/runner.ts`.
+- `apps/desktop` - the desktop: a Ljós Rust shell with its QML bricks in `packages/qml`. `apps/mobile` - the phone: the desktop's shell with the phone's own controllers and its root, `HalC2.Mobile` in `packages/qml`; read `docs/internals/mobile.md` first. `apps/tui` - the QML TUI on opentui-qml; its scenarios run with `TUI_FEATURES="<globs>.feature" bun test ./features/runner.ts`.
 - `apps/marketing` is the site. `plugins/` holds the plugins. `native/` holds native helpers such as the SnapShot capture helpers and libghostty-vt.
 - `features/` - the Gherkin behaviour ledger; see `features/README.md`.
 - `packages/contracts` - Effect/Schema contracts plus small derived helpers. No heavy runtime logic.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run Ljós's own command line (ljos), built at the rev desktop pins: mise run desktop:cli observe DIR"
+#MISE description="Run Ljós's own command line (ljos), built at the rev the desktop pins: mise run desktop:cli observe DIR"
 #MISE dir="{{config_root}}/apps/desktop"
 set -euo pipefail
 root="$(cd ../.. && pwd)"

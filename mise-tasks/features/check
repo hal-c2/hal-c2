@@ -238,7 +238,7 @@ def already_backlogged(row: Row, surface: str) -> bool:
 
 
 def header_names(path: Path, runner: str) -> bool:
-    """Whether the file's leading '#' lines name `runner`, as the
+    """Whether the file's leading '#' lines name `runner`, as
     the desktop harness's default_globs reads them."""
     with path.open(encoding="utf-8") as f:
         for line in f:

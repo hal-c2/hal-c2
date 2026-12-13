@@ -3,7 +3,7 @@
 #   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
 #   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for each of the six packages
-#   apps/desktop/shell/tests/hub/provider_settings.rs (the phone, mobile, shares that crate)
+#   apps/desktop/shell/tests/hub/provider_settings.rs (the phone shares that crate)
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features plugins/acp-provider-packages.feature
