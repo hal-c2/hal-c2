@@ -960,7 +960,12 @@ defmodule HalC2.Codex.Provider do
     end
   end
 
+  # Exile's process is linked to the task, and one whose spawn failed after it started
+  # (#1682) would end the task and, through its link, the caller: trapped, its end is
+  # only an exit of the stream's next call, read as an unknown version.
   defp run_version(path) do
+    Process.flag(:trap_exit, true)
+
     [path, "--version"]
     |> Exile.stream(stderr: :redirect_to_stdout, ignore_epipe: true)
     |> Enum.reduce({[], nil}, fn
@@ -977,5 +982,7 @@ defmodule HalC2.Codex.Provider do
     end
   rescue
     _ -> "unknown"
+  catch
+    :exit, _ -> "unknown"
   end
 end

@@ -182,6 +182,62 @@ defmodule HalC2.Prop do
   end
 
   @doc """
+  Runs `body`, a case's checks, and answers the property it answers; a case that
+  raises, exits or throws, or that a process linked to it left abnormally, fails
+  instead, printing what happened and `context.()`, taken at once, while the case's
+  services still run.
+
+  PropEr says why a case failed (an exception, a linked process going) only outside
+  quiet mode, which ExUnit runs in, and `when_fail` acts only for a property that
+  answered. Without this such a case fails printing nothing but its input, and a
+  shrunk case that passes on PropEr's last rerun prints nothing at all.
+  """
+  def explain(body, context) do
+    trapping = Process.flag(:trap_exit, true)
+
+    try do
+      result = body.()
+
+      case linked_exits() do
+        [] -> result
+        exits -> explained({:linked_exits, exits}, context)
+      end
+    catch
+      kind, reason ->
+        explained({kind, Exception.format(kind, reason, __STACKTRACE__)}, context)
+    after
+      Process.flag(:trap_exit, trapping)
+    end
+  end
+
+  defp explained({how, what}, context) do
+    message = """
+    The case stopped (#{how}):
+    #{if is_binary(what), do: what, else: inspect(what, pretty: true, limit: :infinity)}
+
+    #{context_report(context)}
+    """
+
+    :proper.whenfail(fn -> IO.puts(message) end, fn -> false end)
+  end
+
+  defp context_report(context) do
+    inspect(context.(), pretty: true, limit: :infinity)
+  catch
+    kind, reason -> "(its context failed too: #{Exception.format(kind, reason)})"
+  end
+
+  # The abnormal exits of linked processes that reached the case while it trapped them.
+  defp linked_exits do
+    receive do
+      {:EXIT, pid, reason} when reason != :normal ->
+        [{pid, reason} | linked_exits()]
+    after
+      0 -> []
+    end
+  end
+
+  @doc """
   The message a failed run prints: the commands, the model and the result of each step,
   and why it failed. For `run_parallel_commands/2`, pass the commands, the sequential
   history and the parallel histories it returned in place of the history and state.
