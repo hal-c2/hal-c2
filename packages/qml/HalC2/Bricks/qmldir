@@ -16,6 +16,7 @@ ProjectFolderDrop 1.0 ProjectFolderDrop.qml
 ContextMenuHost 1.0 ContextMenuHost.qml
 DefaultLayout 1.0 DefaultLayout.qml
 DefaultShell 1.0 DefaultShell.qml
+GlassShell 1.0 GlassShell.qml
 GitActions 1.0 GitActions.qml
 Notifications 1.0 Notifications.qml
 RightPanel 1.0 RightPanel.qml

@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use ljos::dev::Compiled;
 
 /// The key of the entry, `qml/Main.qml`: the ShellLoader that shows the
-/// user's shell, else the built-in `HalC2/Bricks/DefaultShell.qml`.
+/// user's shell, else the built-in `HalC2/Bricks/GlassShell.qml` on
+/// macOS and `HalC2/Bricks/DefaultShell.qml` elsewhere.
 pub const DEFAULT_SHELL: &str = "Main";
 
 /// The key of `<config>/shell.qml` among the directories' files.
