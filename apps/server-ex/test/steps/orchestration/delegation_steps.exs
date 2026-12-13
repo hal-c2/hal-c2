@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Orchestration.Delegation do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/mc/orchestration/delegation.feature`.
 
@@ -702,7 +704,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     File.write!(hook, """
     #!/bin/sh
     i=0
-    while [ ! -f '#{gate}' ] && [ -d '#{dir}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
+    while [ ! -f #{sh(gate)} ] && [ -d #{sh(dir)} ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
     """)
 
     File.chmod!(hook, 0o755)
