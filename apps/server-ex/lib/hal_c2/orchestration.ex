@@ -4691,10 +4691,10 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # A workspace change decided while the thread was empty does not land once a message
-  # has reached it.
+  # A workspace change decided while the thread was empty does not land once a message or
+  # a run has reached it (an agent-started run has no user message).
   defp refusal("thread.metadata.update", %{"expectedEmpty" => true} = command, _thread, state) do
-    if StreamState.list(state, "message") != [],
+    if StreamState.list(state, "message") != [] or StreamState.list(state, "run") != [],
       do: {:error, "Thread #{command["threadId"]} is no longer empty."}
   end
 

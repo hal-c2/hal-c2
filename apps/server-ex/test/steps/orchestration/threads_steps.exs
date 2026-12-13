@@ -1184,6 +1184,13 @@ defmodule HalC2.Steps.Orchestration.Threads do
     thread_command(context, "thread.metadata.update", thread, context.prepared)
   end
 
+  step "a run the agent started reaches {string} before the change is applied",
+       %{args: [thread]} = context do
+    context = World.add_run(context, thread, "running")
+    assert World.entities(context, thread, "message") == []
+    thread_command(context, "thread.metadata.update", thread, context.prepared)
+  end
+
   step "the change fails with {string}", %{args: [message]} = context do
     assert error(context) == message
     context

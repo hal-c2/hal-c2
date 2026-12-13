@@ -354,6 +354,14 @@ Feature: Thread lifecycle in the orchestration engine
     Then the change fails with "Thread t1 is no longer empty."
     And the branch and worktree of "t1" are unchanged
 
+  @mc @priority-low
+  Scenario: A metadata update meant for an empty thread fails once the thread has a run
+    Given thread "t1" exists in "demo"
+    And a client prepared a workspace change for "t1" while it was empty
+    When a run the agent started reaches "t1" before the change is applied
+    Then the change fails with "Thread t1 is no longer empty."
+    And the branch and worktree of "t1" are unchanged
+
   @mc
   Scenario Outline: Recording a created thread checks where it came from
     Given a running turn in thread "parent" created thread "child"
