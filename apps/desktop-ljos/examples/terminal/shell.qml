@@ -112,6 +112,10 @@ ShellWindow {
             Layout.fillWidth: true
             Layout.preferredHeight: root.underTitleBar ? frame.SafeArea.margins.top : 34
             color: root.chrome
+            // The window's title bar: it moves and maximizes the window, and
+            // holds the segments a screen reader reads.
+            Accessible.role: Accessible.TitleBar
+            Accessible.name: qsTr("Status line")
 
             DragHandler {
                 target: null
