@@ -219,3 +219,38 @@ fn the_inspector_header_shares_the_toolbar_band() {
     assert_eq!(scene(&hub, header).1, 0.0, "from the window's top");
     assert_eq!(number(&hub, header, "height"), band);
 }
+
+// The connection's chip is a status in the toolbar, apart from the
+// actions: beside the trailing group, centred in the band, with the
+// header's buttons ending before it and the window's own chip not shown.
+#[test]
+fn the_connection_chip_sits_apart_in_the_toolbar() {
+    let (hub, _dir, root, _window) = glass_shell();
+    let requests: Vec<_> = (0..20)
+        .map(|i| json!({"id": i.to_string(), "method": "thread.read", "environment": "here", "started": "now"}))
+        .collect();
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "slowRequests",
+        json!({"title": "Some requests are slow", "description": "", "requests": requests}),
+    );
+    hub.advance(0);
+    assert_eq!(text(&hub, root, "connectionNotice"), "false");
+
+    let chip = named(&hub, root, "glassConnection");
+    assert_eq!(text(&hub, chip, "visible"), "true");
+    let (chip_x, chip_y) = scene(&hub, chip);
+    let chip_right = chip_x + number(&hub, chip, "width");
+    let band = number(&hub, root, "chromeHeight");
+    let middle = chip_y + number(&hub, chip, "chipHeight") / 2.0;
+    assert!((middle - band / 2.0).abs() <= 1.0, "centred in the band");
+
+    let trailing = named(&hub, root, "glassTrailing");
+    assert!(
+        chip_right <= scene(&hub, trailing).0,
+        "before the trailing group"
+    );
+    let header = named(&hub, root, "glassWorkspace");
+    let header_right = scene(&hub, header).0 + number(&hub, header, "width");
+    assert!(header_right <= chip_x, "the header's buttons end before it");
+}

@@ -31,6 +31,13 @@ Item {
     readonly property bool shown: source.length > 0
     // Whether the panel is open: the user clicked the icon.
     property bool open: false
+    // The chip at the notice's trailing edge, the panel opening under it
+    // from there: a layout that puts it in a toolbar, beside its buttons.
+    // Else it is centred.
+    property bool atEnd: false
+    // The closed chip's size, for a layout that makes room for it.
+    readonly property real chipWidth: chip.implicitWidth
+    readonly property real chipHeight: chip.implicitHeight
     default property alias actions: extra.data
 
     // The chip's word.
@@ -147,7 +154,7 @@ Item {
     visible: shown
     onVisibleChanged: if (!visible)
         open = false
-    anchors.horizontalCenter: parent.horizontalCenter
+    anchors.horizontalCenter: atEnd ? undefined : parent.horizontalCenter
     y: 12
     width: open ? Math.min(parent.width - 32, 520) : chip.implicitWidth
     height: open ? chip.height + 8 + panel.height : chip.height
@@ -157,7 +164,8 @@ Item {
         id: chip
 
         objectName: "connectionNoticeButton"
-        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenter: notice.atEnd ? undefined : parent.horizontalCenter
+        anchors.right: notice.atEnd ? parent.right : undefined
         implicitWidth: chipRow.implicitWidth + 20
         implicitHeight: chipRow.implicitHeight + 10
         hoverEnabled: true

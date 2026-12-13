@@ -77,6 +77,8 @@ ShellWindow {
     // The shell hides AppKit's title there, so the window keeps its name for
     // the Window menu and Mission Control.
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+    // The connection's chip is in the toolbar, beside the trailing group.
+    connectionNotice: false
     unifiedToolbar: true
     height: 860
     width: 1360
@@ -248,21 +250,36 @@ ShellWindow {
 
                 TitleBand {
                     Layout.fillWidth: true
+                    // Over the rows below, which the chip's panel opens onto.
+                    z: 1
 
                     Workspace {
                         anchors.fill: parent
                         // Clear of the leading group whenever it is over
                         // this column rather than the sidebar's.
                         anchors.leftMargin: Math.max(0, leading.x + leading.width + 8 - content.x)
-                        anchors.rightMargin: trailing.width + 8
+                        anchors.rightMargin: trailing.width + 8 + (bandNotice.visible ? bandNotice.chipWidth + 12 : 0)
                         color: "transparent"
+                        objectName: "glassWorkspace"
                         visible: ready && !root.pluginTab
+                    }
+                    // What the connection is up to, apart from the actions:
+                    // a status, not a button of theirs.
+                    ConnectionNotice {
+                        id: bandNotice
+
+                        objectName: "glassConnection"
+                        anchors.right: trailing.left
+                        anchors.rightMargin: 12
+                        atEnd: true
+                        y: Math.round((root.chromeHeight - chipHeight) / 2)
                     }
                     // The trailing group: the inspector and the primary
                     // action, one glass.
                     GlassGroup {
                         id: trailing
 
+                        objectName: "glassTrailing"
                         anchors.right: parent.right
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter

@@ -34,6 +34,12 @@ Feature: The Liquid Glass shell
     Given the glass shell with the inspector open
     Then the inspector's tabs sit in the toolbar band, level with the sidebar toggle and the content's buttons
 
+  Scenario: The connection's status sits apart from the toolbar's actions
+    Given the glass shell
+    When calls to the MC are slow
+    Then the status chip sits in the toolbar band, beside the trailing group
+    And the header's buttons end before it, none of them under it
+
   Scenario: Reduce Transparency draws the shell solid
     Given the glass shell
     When the user turns on Reduce Transparency
