@@ -47,13 +47,27 @@ defmodule HalC2.Editors do
     now = System.monotonic_time(:millisecond)
 
     case ttl > 0 && :persistent_term.get({__MODULE__, :available}, nil) do
-      {scanned, editors} when now - scanned < ttl ->
+      {expires, editors} when now < expires ->
         editors
 
       _ ->
         editors = scan()
-        if ttl > 0, do: :persistent_term.put({__MODULE__, :available}, {now, editors})
+
+        # The result is no fresher than the Windows association it may hold (or lack),
+        # which is itself kept for a while: expire with whichever ends first.
+        if ttl > 0 do
+          expires = min(now + ttl, windows_editor_expiry())
+          :persistent_term.put({__MODULE__, :available}, {expires, editors})
+        end
+
         editors
+    end
+  end
+
+  defp windows_editor_expiry do
+    case :persistent_term.get({__MODULE__, :windows_editor}, nil) do
+      {expires, _} -> expires
+      nil -> :infinity
     end
   end
 
@@ -103,9 +117,49 @@ defmodule HalC2.Editors do
     path = Path.join(dir, name)
 
     case File.stat(path) do
-      {:ok, %{type: :regular, mode: mode}} when Bitwise.band(mode, 0o111) != 0 -> path
+      {:ok, %{type: :regular} = stat} -> if executable?(stat), do: path
       _ -> nil
     end
+  end
+
+  # Whether the MC's own user may run the file: an execute bit that belongs to another
+  # owner or group (mode 0641) does not make it runnable, and a launch of it would fail
+  # silently after the editor was offered.
+  defp executable?(%{mode: mode, uid: uid, gid: gid}) do
+    import Bitwise
+    {me, groups} = identity()
+
+    cond do
+      me == nil -> (mode &&& 0o111) != 0
+      me == 0 -> (mode &&& 0o111) != 0
+      uid == me -> (mode &&& 0o100) != 0
+      gid in groups -> (mode &&& 0o010) != 0
+      true -> (mode &&& 0o001) != 0
+    end
+  end
+
+  # The MC's user and groups, asked of `id` once per node (nil when it cannot say).
+  defp identity do
+    case :persistent_term.get({__MODULE__, :identity}, :unset) do
+      :unset ->
+        found =
+          with id when id != nil <- System.find_executable("id"),
+               {uid, 0} <- System.cmd(id, ["-u"]),
+               {gids, 0} <- System.cmd(id, ["-G"]) do
+            {String.to_integer(String.trim(uid)),
+             gids |> String.split() |> Enum.map(&String.to_integer/1)}
+          else
+            _ -> {nil, []}
+          end
+
+        :persistent_term.put({__MODULE__, :identity}, found)
+        found
+
+      found ->
+        found
+    end
+  rescue
+    _ -> {nil, []}
   end
 
   @doc "Opens `cwd` (optionally `path:line[:column]`) in an editor, without waiting for it."

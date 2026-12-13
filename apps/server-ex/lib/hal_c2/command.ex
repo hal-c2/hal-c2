@@ -79,7 +79,14 @@ defmodule HalC2.Command do
     mode = opts[:output] || :error
 
     exile =
-      [stderr: :consume, ignore_epipe: true, env: HalC2.Subprocess.Env.overlay(opts[:env] || [])] ++
+      [
+        stderr: :consume,
+        ignore_epipe: true,
+        # Exile's own 5 s wait for the exit after both streams close would stop a
+        # command that outlives them; the task's deadline below is the only limit.
+        exit_timeout: :infinity,
+        env: HalC2.Subprocess.Env.overlay(opts[:env] || [])
+      ] ++
         if(opts[:cd], do: [cd: opts[:cd]], else: []) ++
         if(opts[:input], do: [input: [opts[:input]]], else: [])
 
@@ -129,8 +136,8 @@ defmodule HalC2.Command do
 
           # Past the limit only the count grows: the program runs on to its exit.
           true ->
-            head = binary_part(data, 0, max(max - before, 0))
-            {:cont, {%{streams | stream => {[kept, head], size}}, code}}
+            kept = if before < max, do: [kept, binary_part(data, 0, max - before)], else: kept
+            {:cont, {%{streams | stream => {kept, size}}, code}}
         end
     end)
     |> case do

@@ -80,6 +80,23 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     context
   end
 
+  # A PATH of this scenario's fake programs and the few real tools they and the MC need,
+  # so an editor the host has installed cannot show up in a scan that must not find it.
+  defp isolated(context) do
+    # Its own $HOME too: the scan also looks in `~/.local/bin`.
+    Mc.Host.home(context)
+    context = bin(context)
+    tools = Mc.tmp_dir(context.mc, "tools")
+
+    for tool <- ~w(env bash ps tr perl setsid id wc cat sed grep sleep dirname mkdir),
+        path = System.find_executable(tool) do
+      File.ln_s(path, Path.join(tools, tool))
+    end
+
+    World.put_os_env("PATH", context.bin <> ":" <> tools)
+    context
+  end
+
   # The ports the MC has open to the shell or the program it starts for a client; other
   # ports to external programs (the MC's own helpers) come and go on their own.
   defp program_ports do
@@ -1339,6 +1356,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     home = Mc.Host.home(context)
     World.put_app_env(:os_type, {:unix, :linux})
     cursor = Path.join(home, ".local/bin/cursor")
+    context = isolated(context)
     refute System.find_executable("cursor")
     context |> install_at(cursor) |> Map.put(:installed, cursor)
   end
@@ -1398,7 +1416,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
 
   step "a client read the server config a moment ago", context do
     keep_scans(60_000)
-    context |> with_display() |> server_config()
+    context |> isolated() |> with_display() |> server_config()
   end
 
   step "an editor is installed on the host", context do
@@ -1422,7 +1440,10 @@ defmodule HalC2.Steps.Platform.HostIntegration do
   end
 
   step "a client disconnects while the MC is scanning for editors", context do
-    context = context |> install("cursor") |> with_display()
+    # The cache is on, so a scan the departed client interrupted would be kept and the
+    # next request would not ask again.
+    keep_scans(60_000)
+    context = context |> isolated() |> install("cursor") |> with_display()
     asked = Path.join(Mc.tmp_dir(context.mc, "xdg-mime"), "asked")
 
     # The first folder handler query reports to this test and waits for it; later ones
@@ -1447,9 +1468,32 @@ defmodule HalC2.Steps.Platform.HostIntegration do
       # The scan is under way: the folder handler query is waiting on this test.
       {conn, ["xdg-mime"]} = launched(context)
       context = World.disconnect(context)
+      # The client is gone before the query answers: the process serving it is stopped
+      # mid-scan (the scan would otherwise end at the lookup's own 2 s deadline, and a
+      # finished scan is rightly kept).
+      scanning = scanners()
+      assert scanning != []
+      for pid <- scanning, do: Process.exit(pid, :kill)
+      wait_gone(scanning)
       :gen_tcp.close(conn)
       Map.put(context, :asked, asked)
     end)
+  end
+
+  # The processes that are in the middle of a scan for editors.
+  defp scanners do
+    for pid <- Process.list(),
+        {:current_stacktrace, trace} <- [Process.info(pid, :current_stacktrace)],
+        Enum.any?(trace, fn {mod, _, _, _} -> mod == HalC2.Editors end),
+        do: pid
+  end
+
+  defp wait_gone(pids, tries \\ 250) do
+    cond do
+      Enum.all?(pids, &(not Process.alive?(&1))) -> :ok
+      tries == 0 -> flunk("the scan outlived the client that asked for it")
+      true -> Process.sleep(20) && wait_gone(pids, tries - 1)
+    end
   end
 
   step "another client reads the server config", context do
