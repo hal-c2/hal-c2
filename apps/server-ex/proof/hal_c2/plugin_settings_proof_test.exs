@@ -44,6 +44,7 @@ defmodule HalC2.PluginSettingsProofTest do
       "HalC2.Plugins handle_call {:compile_target, _}" => @reads,
       "HalC2.Plugins handle_call {:checked, _, _, _}" => @lifecycle,
       "HalC2.Plugins handle_info {:sandbox_specs, _, _}" => @lifecycle,
+      "HalC2.Plugins handle_info {:sandbox_down, _, _}" => @lifecycle,
       "HalC2.Plugins handle_call :list" => @reads,
       "HalC2.Plugins handle_call :installed" => @reads,
       "HalC2.Plugins handle_call {:running, _}" => @reads,

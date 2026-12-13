@@ -60,6 +60,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.threads_stay?/1" => @reads,
       "HalC2.Plugins.node_types/0" => @reads,
       "HalC2.Plugins.node_type/1" => @reads,
+      "HalC2.Plugins.why_missing/1" => @reads,
       "HalC2.Plugins.shipped_flows/0" => @reads,
       "HalC2.Plugins.shipped_flow/1" => @reads,
       "HalC2.Plugins.setting/2" => @reads,
@@ -76,6 +77,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins handle_call {:checked, _, _, _}" => @checked,
       "HalC2.Plugins handle_info {:sandbox_specs, _, _}" =>
         "records the node specs a running plugin's sandbox (HalC2.Plugins.Sandbox) answered as it booted; starts and stops nothing",
+      "HalC2.Plugins handle_info {:sandbox_down, _, _}" =>
+        "records why a running plugin's sandbox (HalC2.Plugins.Sandbox) failed to boot, for its pure node types; starts and stops nothing",
       "HalC2.Plugins.call_tool/3" => "runs a plugin's tool in the caller's process",
       "HalC2.Plugins.call_tool_of/4" =>
         "runs one plugin's tool in the caller's process, refusing any other",
