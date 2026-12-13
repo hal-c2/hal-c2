@@ -1168,6 +1168,10 @@ defmodule HalC2.Terminal do
   def saved_scrollback(thread_id),
     do: for(id <- saved_ids(thread_id), do: {id, read_history(thread_id, id)})
 
+  # Reads at most the newest `max` bytes; tests cut the window small.
+  @doc false
+  def read_scrollback(thread_id, terminal_id, max), do: read_history(thread_id, terminal_id, max)
+
   @doc "Saves scrollback for a thread's terminal, as a thread file brings it."
   def put_scrollback(thread_id, terminal_id, text),
     do: write_history(thread_id, terminal_id, text)

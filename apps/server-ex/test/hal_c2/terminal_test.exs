@@ -92,6 +92,34 @@ defmodule HalC2.TerminalTest do
       assert Terminal.saved_scrollback(long) == [{"term-1", "long thread\n"}]
     end
 
+    test "a replay window cut inside a character starts on a character boundary" do
+      # 2-, 3- and 4-byte characters; each cut offset lands inside one of them.
+      text = "aé€🦀b" |> String.duplicate(3)
+      Terminal.put_scrollback("thread-1", "term-1", text)
+      size = byte_size(text)
+
+      for max <- 1..(size - 1) do
+        start = size - max
+        # What the cut leaves, minus the leading continuation bytes.
+        tail = binary_part(text, start, max)
+        expected = drop_leading_continuation(tail)
+        replayed = Terminal.read_scrollback("thread-1", "term-1", max)
+
+        assert String.valid?(replayed), "max #{max}: #{inspect(replayed)}"
+        assert replayed == expected, "max #{max}"
+        # Only continuation bytes went, and the rest is kept byte for byte.
+        assert byte_size(tail) - byte_size(replayed) <= 3
+        assert String.ends_with?(text, replayed)
+      end
+
+      assert Terminal.read_scrollback("thread-1", "term-1", size) == text
+    end
+
+    defp drop_leading_continuation(<<byte, rest::binary>>) when byte in 0x80..0xBF,
+      do: drop_leading_continuation(rest)
+
+    defp drop_leading_continuation(data), do: data
+
     test "deleting the history of a terminal whose id is * leaves its siblings alone" do
       Terminal.put_scrollback("thread-1", "*", "star\n")
       Terminal.put_scrollback("thread-1", "term-1", "sibling\n")
