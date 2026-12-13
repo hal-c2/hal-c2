@@ -62,6 +62,9 @@ defmodule HalC2.Streams do
 
   @tries 3
 
+  # The receipt waiting for this process's commit (`with_receipt/4`).
+  @receipt :hal_c2_command_receipt
+
   @doc """
   Calls `fun` with the stream's server, started if needed.
 
@@ -120,7 +123,9 @@ defmodule HalC2.Streams do
     if unrecorded?(stream_id) do
       dry_transact(stream_id, fun)
     else
-      with_server(stream_id, &Server.transact(&1, stream_kind, fun))
+      with_server(stream_id, fn server ->
+        carry(stream_id, &Server.transact(server, stream_kind, fun, &1))
+      end)
     end
   rescue
     error in HalC2.Streams.Unrecorded ->
@@ -302,7 +307,9 @@ defmodule HalC2.Streams do
       drop(stream_id, state(stream_id), changes)
       {:ok, sequence(stream_id)}
     else
-      with_server(stream_id, &Server.commit(&1, stream_kind, changes))
+      with_server(stream_id, fn server ->
+        carry(stream_id, &Server.commit(server, stream_kind, changes, &1))
+      end)
     end
   rescue
     error in HalC2.Streams.Unrecorded ->
@@ -313,5 +320,52 @@ defmodule HalC2.Streams do
             {:ok, sequence(stream_id)}
           end),
         else: reraise(error, __STACKTRACE__)
+  end
+
+  @doc """
+  Runs `fun` with a command's receipt waiting for this process's first commit to
+  `stream_id` (any stream, given `nil`) that writes something, which records it in
+  the same transaction (`HalC2.Store.append/4`). Returns `fun`'s result and whether
+  a commit carried the receipt. A commit that finds a receipt under `key` already
+  throws `{:hal_c2_receipt_taken, receipt}` out of `fun`, its changes unwritten.
+  """
+  @spec with_receipt(String.t() | nil, String.t(), String.t(), (-> result)) :: {result, boolean}
+        when result: term
+  def with_receipt(stream_id, key, value, fun) do
+    outer = Process.put(@receipt, {stream_id, key, value})
+
+    try do
+      result = fun.()
+      {result, Process.get(@receipt) == :carried}
+    after
+      restore(@receipt, outer)
+    end
+  end
+
+  @doc "Runs `fun` with this process's waiting receipt (`with_receipt/4`) kept from its commits."
+  def without_receipt(fun) do
+    outer = Process.delete(@receipt)
+
+    try do
+      fun.()
+    after
+      restore(@receipt, outer)
+    end
+  end
+
+  defp restore(key, nil), do: Process.delete(key)
+  defp restore(key, value), do: Process.put(key, value)
+
+  # The commit `call` makes carries the receipt waiting for this stream, if any.
+  defp carry(stream_id, call) do
+    case Process.get(@receipt) do
+      {target, key, value} when target in [nil, stream_id] ->
+        {result, carried?} = call.({key, value})
+        if carried?, do: Process.put(@receipt, :carried)
+        result
+
+      _ ->
+        call.(nil) |> elem(0)
+    end
   end
 end

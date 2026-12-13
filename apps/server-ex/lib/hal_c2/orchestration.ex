@@ -202,6 +202,16 @@ defmodule HalC2.Orchestration do
   # A receipt only answers for the thread the command acted on (its `threadId`, or the
   # `parentThreadId` a delegated task or created-thread record belongs to), so the same
   # id aimed at another thread is refused rather than answered with work done elsewhere.
+  #
+  # The receipt is recorded in the same transaction as the command's first commit to
+  # that thread (`HalC2.Streams.with_receipt/4`), so an MC that stops after the change
+  # still answers a retry; the outcome replaces it once the dispatch returns. That
+  # commit, not an earlier one to another stream, because the thread's change is the
+  # decision a retry must not repeat. A message carries none: its id decides its
+  # retries (`decide_message/3`), and some of its answers hold only for now ("still
+  # being sent"), so its receipt waits for its outcome. A second dispatch of the id,
+  # to any thread, that reaches a commit after the first's finds the receipt there
+  # and commits nothing.
   @doc """
   `dispatch/1` answered once per command id: a repeat returns the first
   outcome without deciding again. The RPC entry and the MCP tools whose
@@ -213,40 +223,62 @@ defmodule HalC2.Orchestration do
 
     case HalC2.Store.meta(HalC2.Store.path(), key) do
       nil ->
-        outcome = dispatch(command)
+        # Unique to this dispatch, so its outcome replaces only its own receipt.
+        decided =
+          JSON.encode!(%{"decided" => System.unique_integer(), "threadId" => thread_id})
 
-        case outcome do
-          {:ok, %{} = result} ->
-            HalC2.Store.put_meta(key, JSON.encode!(%{"ok" => result, "threadId" => thread_id}))
+        try do
+          run =
+            if command["type"] == "message.dispatch",
+              do: fn -> HalC2.Streams.without_receipt(fn -> dispatch(command) end) end,
+              else: fn -> dispatch(command) end
 
-          {:error, message} when is_binary(message) ->
-            HalC2.Store.put_meta(
-              key,
-              JSON.encode!(%{"error" => message, "threadId" => thread_id})
-            )
+          {outcome, _} = HalC2.Streams.with_receipt(thread_id, key, decided, run)
 
-          _ ->
-            :ok
+          case outcome do
+            {:ok, %{} = result} ->
+              put_receipt(key, %{"ok" => result, "threadId" => thread_id}, decided)
+
+            {:error, message} when is_binary(message) ->
+              put_receipt(key, %{"error" => message, "threadId" => thread_id}, decided)
+
+            _ ->
+              :ok
+          end
+
+          outcome
+        catch
+          :throw, {:hal_c2_receipt_taken, receipt} -> answer(id, thread_id, receipt)
         end
-
-        outcome
 
       receipt ->
-        case JSON.decode!(receipt) do
-          %{"threadId" => handled} when handled != thread_id ->
-            {:error,
-             "Command #{id} was already handled for thread #{handled} and cannot be replayed for #{thread_id}."}
-
-          %{"error" => message} ->
-            {:error, message}
-
-          %{"ok" => result} ->
-            {:ok, result}
-        end
+        answer(id, thread_id, receipt)
     end
   end
 
   def dispatch_once(command), do: dispatch(command)
+
+  defp put_receipt(key, outcome, decided),
+    do: HalC2.Store.put_receipt(key, JSON.encode!(outcome), decided)
+
+  defp answer(id, thread_id, receipt) do
+    case JSON.decode!(receipt) do
+      %{"threadId" => handled} when handled != thread_id ->
+        {:error,
+         "Command #{id} was already handled for thread #{handled} and cannot be replayed for #{thread_id}."}
+
+      %{"error" => message} ->
+        {:error, message}
+
+      %{"ok" => result} ->
+        {:ok, result}
+
+      # Decided, and the MC stopped before its outcome was recorded (or it is still
+      # being dispatched): the change is in the thread, so the answer is where it stands.
+      %{"decided" => _} ->
+        {:ok, if(thread_id, do: %{"sequence" => sequence(thread_id)}, else: %{})}
+    end
+  end
 
   @spec dispatch(map) :: {:ok, map} | {:error, String.t()}
   # Only a launch defers a message's start, for the worktree it makes (`in_worktree`):
@@ -4331,20 +4363,11 @@ defmodule HalC2.Orchestration do
     %{"settledOverride" => "active", "settledAt" => nil, "unsettledAt" => unsettled_at}
   end
 
-  # Every snooze is stamped afresh, even to the wake time the thread already has. The
-  # thread records the command that snoozed it, so that command retried keeps the stamp
-  # when the MC stopped before saving its receipt (`dispatch_once/1`). A snooze the user
+  # Every snooze is stamped afresh, even to the wake time the thread already has; a
+  # retried one is answered from its receipt (`dispatch_once/1`). A snooze the user
   # chose replaces the one a usage limit asked for.
   defp thread_fields("thread.snooze", command, thread, at) do
-    id = command["commandId"]
-    until = command["snoozedUntil"]
-    retried? = id != nil and thread["snoozeCommandId"] == id and thread["snoozedUntil"] == until
-
-    fields = %{
-      "snoozedUntil" => until,
-      "snoozedAt" => (retried? && thread["snoozedAt"]) || at,
-      "snoozeCommandId" => id
-    }
+    fields = %{"snoozedUntil" => command["snoozedUntil"], "snoozedAt" => at}
 
     case thread["limitRecovery"] do
       %{} = recovery -> Map.put(fields, "limitRecovery", Map.put(recovery, "snooze", false))
