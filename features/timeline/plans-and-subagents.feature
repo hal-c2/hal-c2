@@ -1147,6 +1147,13 @@ Feature: Plans and subagents
     Then the Agents tab lists "Tax tests" as "Working" and "Docs" as "Completed"
     And "Docs" is shown to have taken "1m 15s"
 
+  # A working subagent has no summary yet: its row keeps no empty line for one.
+  @desktop
+  Scenario: A subagent without a summary shows its status right under its title
+    Given the agent started the subagent "Tax tests" 12 seconds ago
+    When the user opens the Agents tab
+    Then "Tax tests"'s row has its status right under its title
+
   # Upstream #13572: the banner that says agents are working links to the Agents tab.
   @desktop
   Scenario: The agents-working banner opens the Agents tab while a subagent is live
