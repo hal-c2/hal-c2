@@ -1168,7 +1168,7 @@ defmodule HalC2.Vcs do
         message = if(said == [], do: Enum.take(lines, -3), else: said) |> Enum.join(" ")
 
         {:error,
-         git_error(cwd, operation, if(message == "", do: detail, else: message))
+         git_error(cwd, operation, if(message == "", do: detail, else: message), said)
          |> Map.merge(%{
            "command" => "git #{hd(args)}",
            "exitCode" => exit_code({:ok, %{status: status}})
@@ -1182,8 +1182,11 @@ defmodule HalC2.Vcs do
   defp exit_code({:ok, %{status: status}}) when is_integer(status), do: status
   defp exit_code(_), do: nil
 
-  defp git_error(cwd, operation, detail),
-    do: %{
+  # `said` is git's own `error:`/`fatal:` lines. Only those are read for a cause: a hook's
+  # or the remote's output (`remote:` lines, unprefixed text) can say anything. The cause
+  # is a tag from a closed set, appended to the message; no matched text is carried.
+  defp git_error(cwd, operation, detail, said \\ []) do
+    base = %{
       "_tag" => "GitCommandError",
       "operation" => operation,
       "command" => "git",
@@ -1191,4 +1194,28 @@ defmodule HalC2.Vcs do
       "detail" => to_string(detail),
       "message" => "Git command failed in #{operation} (#{cwd}): #{detail}"
     }
+
+    case failure_reason(said) do
+      nil ->
+        base
+
+      reason ->
+        %{base | "message" => base["message"] <> " (#{reason})"} |> Map.put("reason", reason)
+    end
+  end
+
+  # SSH's refusal (`git@host: Permission denied (publickey).`) is unprefixed, so it is
+  # not read: an SSH key failure goes untagged, with only git's generic `fatal:` line.
+  @failure_reasons [
+    {~r/not a git repository/i, "not_a_repository"},
+    {~r/is already (checked out|used by worktree)/i, "branch_checked_out_in_worktree"},
+    {~r/authentication failed|could not read (username|password)/i, "authentication_failed"},
+    {~r/could not resolve host|connection (refused|timed out)/i, "remote_unreachable"}
+  ]
+
+  defp failure_reason(said),
+    do:
+      Enum.find_value(@failure_reasons, fn {pattern, tag} ->
+        Enum.any?(said, &(&1 =~ pattern)) && tag
+      end)
 end
