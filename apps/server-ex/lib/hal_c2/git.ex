@@ -192,23 +192,30 @@ defmodule HalC2.Git do
   @doc false
   # `HalC2.Pump`'s step for `stopping_children/3`'s guard: it watches the caller and,
   # when the caller ends before the run does, stops what git started.
-  # It makes the run's file itself once it watches, and tells the caller how that went:
-  # a caller that dies while the file is made cannot leave it behind, because the
-  # guard's stop comes after the file exists.
+  # It makes the run's file itself once it watches, and tells the caller how that went
+  # (to `reply`, an alias the caller drops when it stops waiting): a caller that dies
+  # while the file is made cannot leave it behind, because the guard's stop comes after
+  # the file exists. A caller that gave up waiting sends `:abort`, which the guard reads
+  # only once the file is made, so the guard removes it whenever that is.
   # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
   # sobelow_skip ["Traversal.FileModule"]
-  def step(%{guard: file, caller: caller} = guard, :start) do
+  def step(%{guard: file, caller: caller, reply: reply} = guard, :start) do
     ref = Process.monitor(caller)
     made = with :ok <- File.mkdir_p(Path.dirname(file)), do: File.touch(file)
-    send(caller, {__MODULE__, :guarding, self(), made})
+    send(reply, {__MODULE__, :guarding, self(), made})
 
     case made do
-      :ok -> {:receive, %{DOWN: true}, :infinity, %{guard | ref: ref}}
+      :ok -> {:receive, %{DOWN: true, abort: true}, :infinity, %{guard | ref: ref}}
       {:error, _reason} -> {:done, :ok}
     end
   end
 
   def step(%{guard: file, ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}) do
+    stop_run(file)
+    {:done, :ok}
+  end
+
+  def step(%{guard: file}, {:message, :abort}) do
     stop_run(file)
     {:done, :ok}
   end
@@ -275,7 +282,8 @@ defmodule HalC2.Git do
   # sobelow_skip ["Traversal.FileModule"]
   defp stopping_children(key, argv, run) do
     file = run_file(key)
-    guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), ref: nil})
+    reply = Process.alias([:reply])
+    guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), reply: reply, ref: nil})
 
     receive do
       {__MODULE__, :guarding, ^guard, :ok} ->
@@ -284,9 +292,18 @@ defmodule HalC2.Git do
       {__MODULE__, :guarding, ^guard, {:error, reason}} ->
         raise File.Error, reason: reason, action: "create run file", path: file
     after
+      # A guard still making the file (a slow disk) removes it once it has: killing it
+      # could land after the file is made, leaving it behind.
       @helper_wait ->
-        Process.exit(guard, :kill)
-        File.rm(file)
+        Process.unalias(reply)
+
+        receive do
+          {__MODULE__, :guarding, ^guard, _made} -> :ok
+        after
+          0 -> :ok
+        end
+
+        send(guard, :abort)
         raise File.Error, reason: :etimedout, action: "create run file", path: file
     end
 

@@ -291,6 +291,24 @@ defmodule HalC2.GitTest do
     assert File.ls(Path.join(HalC2.Paths.state_dir(), "git")) == {:ok, []}
   end
 
+  # A caller that stops waiting on a guard still making the run file (a slow disk) tells
+  # it to abort; the guard reads that only once the file exists, so it never outlives
+  # the guard. The abort is in the guard's mailbox before it makes the file.
+  test "a guard told to abort while it makes the run file removes it", %{tmp_dir: dir} do
+    file = Path.join([dir, "git", "run"])
+    reply = Process.alias([:reply])
+
+    guard =
+      HalC2.Pump.spawn(HalC2.Git, %{guard: file, caller: self(), reply: reply, ref: nil})
+
+    ref = Process.monitor(guard)
+    send(guard, :abort)
+
+    assert_receive {:DOWN, ^ref, :process, ^guard, :normal}, 5_000
+    assert_received {HalC2.Git, :guarding, ^guard, :ok}
+    refute File.exists?(file)
+  end
+
   # A caller killed outright runs none of its own cleanup: what git started must not
   # outlive it all the same (hal-c2/hal-c2#1714).
   test "a caller killed while git runs takes what git started with it", %{tmp_dir: dir} do
