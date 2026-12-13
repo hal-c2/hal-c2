@@ -2403,6 +2403,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
 
+  # The app-server can carry conversations besides the thread's own (a reviewer's, or
+  # another subagent's than this thread's): nothing one of them reports, its output
+  # least of all, is this thread's.
+  defp notification(_method, %{"threadId" => thread}, %{native_thread_id: own} = state)
+       when is_binary(thread) and is_binary(own) and thread != own,
+       do: state
+
   defp notification(
          "item/" <> event,
          %{"item" => %{"type" => "collabAgentToolCall"} = item} = params,
