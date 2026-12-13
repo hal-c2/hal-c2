@@ -5,6 +5,7 @@
 import type {
   Flow,
   FlowEdge,
+  FlowGrant,
   FlowNode,
   FlowNodeTypeSpec,
   FlowPortRef,
@@ -19,6 +20,8 @@ export interface FlowGraph {
   readonly nodes: ReadonlyArray<FlowNode>;
   readonly edges: ReadonlyArray<FlowEdge>;
   readonly runs: ReadonlyArray<FlowRun>;
+  /** What the user let each node do (`flow.grant`), by id. */
+  readonly grants: ReadonlyArray<FlowGrant>;
 }
 
 const read = <T>(state: StreamEntities, kind: string): ReadonlyArray<T> =>
@@ -42,6 +45,7 @@ export function readFlowGraph(state: StreamEntities): FlowGraph {
     runs: read<FlowRun>(state, "flowRun").toSorted((a, b) =>
       b.startedAt.localeCompare(a.startedAt),
     ),
+    grants: read<FlowGrant>(state, "flowGrant").toSorted((a, b) => (a.id < b.id ? -1 : 1)),
   };
 }
 
