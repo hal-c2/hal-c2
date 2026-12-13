@@ -3978,10 +3978,12 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
+  # A peer's error is told apart first: it names the machine, and a name such as
+  # `laptop429` reads as a rate limit, which would retry it at every look, unbounded.
   defp republishable?(state, review, error) do
-    rate_limited?(error) or
-      (peer_unsure?(error) and publish_retries(review) < @peer_publish_retries and
-         retry_due?(state, review))
+    if peer_unsure?(error),
+      do: publish_retries(review) < @peer_publish_retries and retry_due?(state, review),
+      else: rate_limited?(error)
   end
 
   # Whether a poll interval has passed since the last retry of `review`'s post; the

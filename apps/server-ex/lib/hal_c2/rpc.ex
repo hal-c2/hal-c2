@@ -301,7 +301,15 @@ defmodule HalC2.Rpc do
     do: HalC2.PullRequests.Checkout.prepare(input)
 
   def handle("vcs.refreshStatus", input), do: HalC2.Vcs.refresh_status(input)
-  def handle("vcs.listRefs", input), do: HalC2.Vcs.list_refs(input)
+  # Opening the branch list (no search yet) reads the checkout's status again too: a
+  # branch switched in a terminal shows on the thread, not only in the list.
+  def handle("vcs.listRefs", input) do
+    if input["query"] in [nil, ""] and is_binary(input["cwd"]),
+      do: HalC2.Vcs.Watch.refresh(input["cwd"])
+
+    HalC2.Vcs.list_refs(input)
+  end
+
   def handle("vcs.switchRef", input), do: HalC2.Vcs.switch_ref(input)
   def handle("vcs.createRef", input), do: HalC2.Vcs.create_ref(input)
   def handle("vcs.init", input), do: HalC2.Vcs.init(input)

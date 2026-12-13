@@ -8,7 +8,9 @@ use serde_json::json;
 
 use super::attachments::shown_attachments;
 use super::kept::{self, Attachment};
-use super::text::{self, approval_title, default_approval_options, items_of, review_label};
+use super::text::{
+    self, approval_title, default_approval_options, items_of, question_answerable, review_label,
+};
 use super::{Composer, FolderAsk, PathSearch, back, later, setting, thread_of};
 use crate::composer_model::{self as model, Instance, Suggestion, Trigger};
 use crate::controllers::drafts;
@@ -17,7 +19,7 @@ use crate::controllers::settings::Settings;
 use crate::controllers::workspace;
 use crate::json::Json;
 use crate::store;
-use crate::thread_view::summary::{Obj, as_object, text as field};
+use crate::thread_view::summary::{Obj, approval_kind, as_object, text as field};
 use crate::thread_view::timeline::plan_title;
 use ljos::prelude::Engine;
 
@@ -156,7 +158,7 @@ impl Composer {
                 let Some(mut approval) = pending(item, true) else {
                     continue;
                 };
-                let title = approval_title(field(item, "requestKind"));
+                let title = approval_title(approval_kind(item));
                 let options: Vec<Json> = item
                     .get("options")
                     .and_then(Json::as_array)
@@ -193,15 +195,21 @@ impl Composer {
                 let Some(mut question) = pending(item, false) else {
                     continue;
                 };
-                // Each question with the files attached to its answer.
+                // Each question with the files attached to its answer; a question
+                // with nothing the user could answer is dropped, and a request
+                // with none left is not shown.
                 let files = answer_files.get(field(&question, "requestId"));
                 let asked: Vec<Json> = item
                     .get("questions")
                     .and_then(Json::as_array)
                     .into_iter()
                     .flatten()
-                    .map(|value| {
-                        let mut one = as_object(value).clone();
+                    .filter_map(|value| {
+                        let raw = value.as_object()?;
+                        if !question_answerable(raw) {
+                            return None;
+                        }
+                        let mut one = raw.clone();
                         let attached: &[Attachment] = files
                             .and_then(|f| f.get(field(&one, "id")))
                             .map_or(&[], Vec::as_slice);
@@ -209,9 +217,12 @@ impl Composer {
                             "attachments".into(),
                             Json::Array(shown_attachments(attached, None)),
                         );
-                        Json::Object(one)
+                        Some(Json::Object(one))
                     })
                     .collect();
+                if asked.is_empty() {
+                    continue;
+                }
                 question.insert("questions".into(), Json::Array(asked));
                 questions.push(Json::Object(question));
             }
