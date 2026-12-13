@@ -1,0 +1,163 @@
+defmodule HalC2.ProjectRepositoryPropTest do
+  @moduledoc """
+  The repository a checkout is grouped under (`HalC2.Projects.repository_identity/1`),
+  whatever remotes it has: the `upstream` remote, else `origin`, else the first by
+  name, never one that is a folder; the grouping key ignores the capitals the remote
+  writes while the repository's name and owner keep them. Pure over a scratch repo, so
+  a plain `forall`. A project stored with another identity than its checkout has takes
+  the checkout's on `HalC2.Projects.identify_repositories/0`, whichever field differed,
+  and a second pass writes nothing.
+  """
+
+  use ExUnit.Case, async: false
+  use PropCheck
+
+  @moduletag timeout: :infinity
+
+  @names ~w(origin upstream alpha zeta fork)
+  @folders [
+    "/srv/git/shop",
+    "../shared",
+    ".",
+    "~/git/shop",
+    "file:///srv/git/shop",
+    "C:\\git\\shop"
+  ]
+
+  property "the chosen remote is upstream, else origin, else the first by name, never a folder",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 12 do
+    forall remotes <- remotes() do
+      home = HalC2.Prop.scratch_home("project_repository")
+      root = Path.join(home, "checkout")
+      File.mkdir_p!(root)
+      git!(root, ~w(init -q))
+
+      for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
+
+      hosted = for {name, "https://" <> _ = url} <- remotes, do: {name, url}
+      expected = Enum.find(["upstream", "origin"], &List.keymember?(hosted, &1, 0))
+      expected = expected || hosted |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> List.first()
+
+      identity = HalC2.Projects.repository_identity(root)
+
+      if expected do
+        {_, url} = List.keyfind(hosted, expected, 0)
+
+        [owner, name] =
+          url |> String.split("/") |> Enum.take(-2) |> Enum.map(&String.replace(&1, ".git", ""))
+
+        identity["locator"]["remoteName"] == expected and
+          identity["canonicalKey"] == String.downcase("github.com/#{owner}/#{name}") and
+          {identity["owner"], identity["name"]} == {owner, name}
+      else
+        identity == nil
+      end
+    end
+  end
+
+  property "a stored identity converges to the checkout's and a second pass writes nothing",
+    numtests: HalC2.Prop.numtests(30),
+    max_size: 12 do
+    forall {remotes, stale} <- {hosted_remotes(), stale()} do
+      trap_exit do
+        home = HalC2.Prop.scratch_home("project_repository_identify")
+        root = Path.join(home, "checkout")
+        File.mkdir_p!(root)
+        git!(root, ~w(init -q))
+        for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
+
+        HalC2.Prop.start_services([
+          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+          HalC2.Settings,
+          HalC2.Streams,
+          HalC2.Shell
+        ])
+
+        {:ok, _} =
+          HalC2.Projects.mutate(%{
+            "type" => "project.create",
+            "projectId" => "p1",
+            "workspaceRoot" => root
+          })
+
+        computed = HalC2.Projects.repository_identity(root)
+        :ok = store("p1", stale.(computed))
+        HalC2.Streams.flush_shell("p1")
+        :ok = HalC2.Projects.identify_repositories()
+        HalC2.Streams.flush_shell("p1")
+        converged = stored("p1")["repositoryIdentity"]
+        seq = seq("p1")
+
+        :ok = HalC2.Projects.identify_repositories()
+        HalC2.Streams.flush_shell("p1")
+        again = seq("p1")
+        HalC2.Prop.stop_services()
+
+        (converged == computed and again == seq)
+        |> when_fail(IO.inspect({computed, converged, seq, again}, label: "identity"))
+      end
+    end
+  end
+
+  # Ways a stored identity differs from the computed one, or does not.
+  defp stale do
+    oneof([
+      fn identity -> identity end,
+      fn identity -> put_in(identity, ["locator", "remoteName"], "elsewhere") end,
+      fn identity ->
+        Map.merge(identity, %{
+          "displayName" => String.downcase(identity["displayName"]),
+          "owner" => String.downcase(identity["owner"]),
+          "name" => String.downcase(identity["name"])
+        })
+      end,
+      fn identity -> Map.put(identity, "rootPath", "/gone") end,
+      fn _identity -> %{"canonicalKey" => "github.com/old/key"} end
+    ])
+  end
+
+  defp hosted_remotes do
+    let remotes <- remotes() do
+      hosted = for {_, "https://" <> _} = remote <- remotes, do: remote
+      if hosted == [], do: [{"origin", "https://github.com/Acme/Shop.git"}], else: hosted
+    end
+  end
+
+  defp store(id, identity) do
+    HalC2.Streams.transact(id, :project, fn state ->
+      current = HalC2.StreamState.get(state, "project")[id]
+      next = Map.put(current, "repositoryIdentity", identity)
+      {[{"project", id, HalC2.Patch.diff(current, next)}], :ok}
+    end)
+  end
+
+  defp stored(id) do
+    HalC2.StreamState.get(HalC2.StreamState.load(HalC2.Store.path(), id), "project")[id]
+  end
+
+  defp seq(id) do
+    Enum.find_value(HalC2.Store.list_streams(HalC2.Store.path()), &(&1.id == id && &1.seq))
+  end
+
+  defp git!(cwd, args) do
+    {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+  end
+
+  defp remotes do
+    let names <- resize(5, list(oneof(@names))) do
+      let urls <- vector(length(Enum.uniq(names)), url()) do
+        Enum.zip(Enum.uniq(names), urls)
+      end
+    end
+  end
+
+  defp url do
+    oneof([
+      let({owner, repo} <- {part(), part()}, do: "https://github.com/#{owner}/#{repo}.git"),
+      oneof(@folders)
+    ])
+  end
+
+  defp part, do: oneof(~w(acme Acme shop Shop Zed))
+end

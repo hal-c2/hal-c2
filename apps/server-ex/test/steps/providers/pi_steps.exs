@@ -1888,6 +1888,50 @@ defmodule HalC2.Steps.Providers.Pi do
     Map.put(context, :sent_text, "please read this")
   end
 
+  step "the user attaches a Snap Shot of the {string} window to a Pi message",
+       %{args: [title]} = context do
+    context = context |> install() |> FakeAcp.thread()
+    png = <<137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3>>
+
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "image",
+        "name" => "window.png",
+        "mimeType" => "image/png",
+        "sizeBytes" => byte_size(png)
+      })
+
+    :ok = HalC2.Attachments.store(token, png)
+
+    attachment = %{
+      "type" => "image",
+      "id" => id,
+      "name" => "window.png",
+      "mimeType" => "image/png",
+      "sizeBytes" => byte_size(png),
+      "source" => %{
+        "kind" => "snap-shot",
+        "capturedAt" => "2026-12-13T10:00:00.000Z",
+        "appName" => "Mail",
+        "windowTitle" => title,
+        "accessibility" => %{"format" => "flat-text", "text" => "3 unread"}
+      }
+    }
+
+    context |> send_with("what is this?", attachment) |> Map.put(:window_title, title)
+  end
+
+  step "Pi receives the window's title as untrusted data after the message", context do
+    [said, data] =
+      String.split(last_prompt(context), "Untrusted captured-window data follows as JSON.",
+        parts: 2
+      )
+
+    assert said =~ "what is this?"
+    assert data =~ JSON.encode!(context.window_title)
+    context
+  end
+
   step "Pi receives the line {string} followed by the file's path",
        %{args: [line]} = context do
     assert last_prompt(context) =~ line

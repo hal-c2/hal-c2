@@ -132,9 +132,14 @@ Feature: Runs, interruptions and the queue
     When the user's message was <how>
     Then the message is marked "<marker>"
 
+    # The terminal client already follows the replacement below.
+    @backlog-tui
+    Examples:
+      | how                           | marker                        |
+      | queued behind the active turn | Queued behind the active turn |
+
     Examples:
       | how                                  | marker                                                    |
-      | queued behind the active turn        | Queued behind the active turn                             |
       | sent as a steer                      | Steered the active turn                                   |
       | queued and later promoted to a steer | Originally queued, then promoted to steer the active turn |
 
@@ -146,7 +151,8 @@ Feature: Runs, interruptions and the queue
     When the user's message was <how>
     Then the message is <marked>
 
-    @backlog
+    # The desktop and the phone still mark a queued message.
+    @backlog-desktop @backlog-mobile
     Examples:
       | how                           | marked     |
       | queued behind the active turn | not marked |
@@ -854,7 +860,7 @@ Feature: Runs, interruptions and the queue
     And the notice about what the agent is doing waits behind it
 
   # Upstream #20299: a time that rounds up to a minute reads as a minute.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A time just under a minute reads as one minute
     Given a turn has been working for 59.5 seconds
     Then its elapsed time reads "1m", not "60s"

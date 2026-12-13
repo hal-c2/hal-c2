@@ -98,6 +98,7 @@ pub mod pull_request_list;
 pub mod qt_scenarios;
 pub mod review_diff;
 pub mod run_notice;
+pub mod sandbox_refusal;
 pub mod sandbox_settings;
 pub mod scheduled_tasks;
 pub mod screenshot;
@@ -270,6 +271,7 @@ pub fn register(steps: &mut Steps) {
     planner::register(steps);
     plugin::register(steps);
     plugin_notice::register(steps);
+    sandbox_refusal::register(steps);
     preview::register(steps);
     project::register(steps);
     project_settings::register(steps);

@@ -325,6 +325,14 @@ for line in sys.stdin:
     if method in ("session/new", "session/resume", "session/load", "session/prompt") and os.environ.get("FAKE_ACP_LOG"):
         with open(os.environ["FAKE_ACP_LOG"], "a") as f:
             f.write(json.dumps({"method": method, "params": params}) + "\n")
+    # FAKE_ACP_HOLD_OPEN names a file: while it exists, a session opening is not answered
+    # (the fake notes it waits in `<file>.waiting`), as an agent slow to open one.
+    hold = os.environ.get("FAKE_ACP_HOLD_OPEN")
+    if hold and method in ("session/new", "session/resume", "session/load") and os.path.exists(hold):
+        open(hold + ".waiting", "w").close()
+        while os.path.exists(hold):
+            time.sleep(0.02)
+        os.remove(hold + ".waiting")
     if method == "initialize":
         if os.environ.get("FAKE_ACP_LOG"):
             with open(os.environ["FAKE_ACP_LOG"], "a") as f:

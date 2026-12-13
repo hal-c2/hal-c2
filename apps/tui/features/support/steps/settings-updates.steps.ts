@@ -304,3 +304,101 @@ step(
     ).toEqual({ text: "Already up to date", ok: true });
   },
 );
+
+step("{string} is behind the app", (ctx: SettingsWorld, label: string) => {
+  serverBehind(ctx, label, "boot-service");
+  // A behind second machine too so the Updates page would offer "Update all machines"
+  // if the session held server-update scopes.
+  const other = linkMachine(ctx, "workstation");
+  other.serverVersion = OLD_VERSION;
+  other.capabilities = { serverSelfUpdate: "boot-service" };
+  serversUpdate(ctx);
+});
+
+step(
+  /^the user's session is missing (access:write|terminal:operate)$/,
+  (ctx: SettingsWorld, missing: string) => {
+    const base = [
+      "orchestration:read",
+      "orchestration:operate",
+      "access:write",
+      "terminal:operate",
+    ];
+    mc(ctx).sessionScopes = base.filter((scope) => scope !== missing);
+  },
+);
+
+step(
+  /^another machine "workstation" is behind the app and its link's session is missing (access:write|terminal:operate)$/,
+  (ctx: SettingsWorld, missing: string) => {
+    const base = [
+      "orchestration:read",
+      "orchestration:operate",
+      "access:write",
+      "terminal:operate",
+    ];
+    const other = linkMachine(ctx, "workstation");
+    other.serverVersion = OLD_VERSION;
+    other.capabilities = { serverSelfUpdate: "boot-service" };
+    other.scopes = base.filter((scope) => scope !== missing);
+    serversUpdate(ctx);
+  },
+);
+
+step(
+  "the user looks at the update offer for {string}",
+  async (ctx: SettingsWorld, _label: string) => {
+    await connected(ctx);
+    await settle(ctx);
+  },
+);
+
+step(
+  /^the server update cannot be started and the user is told it needs (access:write|terminal:operate)$/,
+  async (ctx: SettingsWorld, missing: string) => {
+    // 1. Conversation update notice: shows the one-line reason, hides [Update], omits palette action.
+    const offer = notice(ctx);
+    expect(offer).not.toBeNull();
+    expect(offer?.blockedReason).toContain(missing);
+    expect(offer?.text).toContain(missing);
+    const frame = words(await snapshot(ctx));
+    expect(frame).toContain(missing);
+    expect(frame).not.toContain("[Update]");
+    ctx.host!.dispatch("palette.open");
+    const palette = ctx.host!.state.get("palette") as { commands: ReadonlyArray<{ id: string }> };
+    const paletteIds = palette.commands.map((command) => command.id);
+    expect(paletteIds).not.toContain("update.notice.open");
+    expect(paletteIds).toContain("update.notice.dismiss");
+    ctx.host!.dispatch("palette.close");
+
+    // 2. Updates settings page: server row is inert, shows the one-line reason,
+    // and "Update all machines" is not offered.
+    await openUpdates(ctx);
+    const pane = await paneWords(ctx);
+    expect(pane).toContain("Update unavailable");
+    expect(pane).toContain(missing);
+    expect(pane).not.toContain("Update all machines");
+    ctx.host!.dispatch("section.activate", { id: "server-local" });
+    await settle(ctx);
+    expect(updates(ctx)).toEqual([]);
+  },
+);
+
+step(
+  /^updating "workstation" is refused and the user is told it needs (access:write|terminal:operate)$/,
+  async (ctx: SettingsWorld, missing: string) => {
+    await openUpdates(ctx);
+    // Its row is inert and says why; the link's session decides, not this one's.
+    const pane = await paneWords(ctx);
+    expect(pane).toContain("workstation 1.3.0 → 1.4.0 · Update unavailable");
+    expect(pane).toContain(missing);
+    ctx.host!.dispatch("section.activate", { id: "server-env-workstation" });
+    await settle(ctx);
+    expect(updates(ctx)).toEqual([]);
+  },
+);
+
+step('"server" can still be updated', async (ctx: SettingsWorld) => {
+  await openUpdates(ctx);
+  expect(await paneWords(ctx)).toContain("server 1.3.0 → 1.4.0 · Update server");
+});
