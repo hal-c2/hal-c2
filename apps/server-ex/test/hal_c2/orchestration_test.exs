@@ -441,6 +441,39 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["failed", "failed", "completed"])
   end
 
+  # #2268: a provider plugin's run that crashes more than it may gives up, stopping the
+  # runtime driving its turn as turning the plugin off does. The run fails naming the
+  # plugin, the message queued behind it comes up and fails naming the missing
+  # provider, and once the user restarts the plugin the thread runs again.
+  test "a turn whose provider plugin gives up after crashing fails, and its queue drains" do
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+    on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    start_supervised!(HalC2.Orchestration.TurnWatch)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.Plugins)
+    %{plugins: %{"codex" => %{sup: run}}} = :sys.get_state(HalC2.Plugins)
+
+    thread_id = launch("wait for me")
+    await_provider_turn(thread_id)
+    {:ok, _} = send_message(thread_id, "m2", "hello")
+    _ = await_statuses(thread_id, ["running", "queued"])
+
+    # A process of the plugin's that crashes as soon as it starts: the run restarts it
+    # until it gives up.
+    ref = Process.monitor(run)
+    crash = %{id: :crash, start: {Task, :start_link, [fn -> exit(:crash) end]}}
+    _ = Supervisor.start_child(run, Map.put(crash, :restart, :permanent))
+    assert_receive {:DOWN, ^ref, :process, ^run, :shutdown}, 5_000
+
+    [running, queued] = thread_id |> await_statuses(["failed", "failed"]) |> runs()
+    assert running["failure"] =~ ~s(provider plugin "Codex" stopped)
+    assert queued["failure"] =~ ~s(provider "codex" is not available)
+
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => "codex"})
+    {:ok, _} = send_message(thread_id, "m3", "hello")
+    _ = await_statuses(thread_id, ["failed", "failed", "completed"])
+  end
+
   # #1233: a run that starts a new conversation lets go of the runtime holding the old
   # one, which would otherwise go on in it, also when that runtime is a bundled plugin's.
   test "a bundled Codex plugin's run in a new conversation starts a new native thread",

@@ -17,8 +17,10 @@ defmodule HalC2.OrchestrationPropTest do
   crash a provider runtime mid-turn, or end only its provider stream (the app-server
   exiting), which fails the run, unless the MC is shutting down, when the run is left
   for the next boot's recovery to settle; turn the bundled Codex plugin off, under a
-  queue or a running turn (#2240), which fails the running run naming the plugin and
-  each queued message that comes up naming its provider, and on again; stop a run
+  queue or a running turn (#2240), or have its supervisor give up after crashing
+  repeatedly (#2268), which fails the running run naming the plugin and each queued
+  message that comes up naming its provider, and on again (restarted, after giving
+  up); stop a run
   nothing drives any more, which
   settles it as interrupted with its checkpoint; release a thread's provider session as
   IdleSessions does; stop a thread as the plugin that started it does, after which no
@@ -135,6 +137,7 @@ defmodule HalC2.OrchestrationPropTest do
         Process.put(:steer_log, {0, []})
         # The plugin starts enabled each run; a run that ended with it gone must not leak.
         Process.put(:gone, false)
+        Process.put(:gave_up, false)
 
         Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
 
@@ -520,10 +523,16 @@ defmodule HalC2.OrchestrationPropTest do
     on_gone =
       cond do
         Enum.any?(threads, fn {_, th} -> running(th) != nil and live_queue?.(th) end) ->
-          [{20, {:call, __MODULE__, :plugin, [:gone]}}]
+          [
+            {20, {:call, __MODULE__, :plugin, [:gone]}},
+            {10, {:call, __MODULE__, :plugin, [:gave_up]}}
+          ]
 
         running != [] ->
-          [{3, {:call, __MODULE__, :plugin, [:gone]}}]
+          [
+            {3, {:call, __MODULE__, :plugin, [:gone]}},
+            {2, {:call, __MODULE__, :plugin, [:gave_up]}}
+          ]
 
         Enum.any?(threads, fn {_, th} -> live_queue?.(th) end) ->
           [{40, {:call, __MODULE__, :plugin, [:gone]}}]
@@ -608,7 +617,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   def precondition(%{gone: true}, _), do: false
 
-  def precondition(_state, {:call, _, :plugin, [how]}), do: how == :gone
+  def precondition(_state, {:call, _, :plugin, [how]}), do: how in [:gone, :gave_up]
 
   def precondition(%{threads: threads}, {:call, _, :dismiss, [tid, rid]}),
     do: match?(%{status: :live, requests: %{^rid => _}}, threads[tid])
@@ -715,11 +724,12 @@ defmodule HalC2.OrchestrationPropTest do
     %{state | off: off, threads: Map.new(state.threads, fn {t, th} -> {t, %{th | off: off}} end)}
   end
 
-  # The plugin goes or comes back, for every thread. Going, it stops the runtimes: a
+  # The plugin goes (turned off, or its supervisor gave up) or comes back, for every
+  # thread. Going, it stops the runtimes: a
   # running turn fails as at a crash, and the queue behind it comes up, each message
   # failing as it finds no provider (`started/2`), but for those held.
   defp step(state, _result, {:call, _, :plugin, [how]}) do
-    gone = how == :gone
+    gone = how != :back
 
     threads =
       Map.new(state.threads, fn {t, th} ->
@@ -2645,15 +2655,27 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   # The bundled Codex plugin, the only provider plugin, is turned off or on again
-  # (what removing and reinstalling it comes to for the turns that come up). A turn
-  # running as it goes fails naming the plugin, its runtime gone with it.
+  # (what removing and reinstalling it comes to for the turns that come up), or its
+  # supervisor gives up after a process of its crashes repeatedly (#2268), and the
+  # user restarts it. A turn running as it goes fails naming the plugin, its runtime
+  # gone with it.
   def plugin(how) do
-    ending = if how == :gone, do: Enum.flat_map(@threads, &active_runs/1), else: []
+    ending = if how != :back, do: Enum.flat_map(@threads, &active_runs/1), else: []
 
-    {:ok, _} =
-      HalC2.Plugins.handle(if(how == :gone, do: "disable", else: "enable"), %{"id" => "codex"})
+    case how do
+      :gone ->
+        {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "codex"})
 
-    Process.put(:gone, how == :gone)
+      :gave_up ->
+        give_up()
+
+      :back ->
+        action = if Process.get(:gave_up) == true, do: "restart", else: "enable"
+        {:ok, _} = HalC2.Plugins.handle(action, %{"id" => "codex"})
+    end
+
+    Process.put(:gone, how != :back)
+    Process.put(:gave_up, how == :gave_up)
     result = reply({:ok, %{}}, ending)
 
     for tid <- @threads, run <- runs(current(tid)), run["id"] in ending do
@@ -2667,6 +2689,21 @@ defmodule HalC2.OrchestrationPropTest do
     end
 
     result
+  end
+
+  # A process of the plugin's that crashes as soon as it starts: its supervisor restarts
+  # it until it gives up, and the host hears of it once its processes are gone.
+  defp give_up do
+    %{plugins: %{"codex" => %{sup: run}}} = :sys.get_state(HalC2.Plugins)
+    ref = Process.monitor(run)
+    crash = %{id: :crash, start: {Task, :start_link, [fn -> exit(:crash) end]}}
+    _ = Supervisor.start_child(run, Map.put(crash, :restart, :permanent))
+
+    receive do
+      {:DOWN, ^ref, :process, ^run, _} -> :ok
+    after
+      @wait_ms -> raise("the Codex plugin's supervisor did not give up")
+    end
   end
 
   def cancel(tid, msg),
@@ -2871,6 +2908,10 @@ defmodule HalC2.OrchestrationPropTest do
   # ending their turns, the streams come back from the store, and boot recovery
   # settles what was running.
   def restart do
+    # The MC stops (`Recovery.stopping?/0`; its boot's recovery says it no longer is):
+    # a plugin's run stopping with it leaves its turns to that recovery, as `:init`
+    # stopping does, instead of failing them as a run stopping alone does.
+    HalC2.Orchestration.Recovery.leaving(true)
     HalC2.Prop.restart_service(HalC2.Codex.Supervisor)
     # The bundled Codex plugin's sessions live under the plugin host.
     HalC2.Prop.restart_service(HalC2.Plugins)
