@@ -50,11 +50,6 @@ ShellWindow {
     readonly property int inspectorDuration: LiquidGlass.reducedMotion ? 0 : rightPanel.model?.transitionMs ?? 0
     // Where the window is, less what changes while it stays there.
     readonly property string place: [root.route?.kind, root.route?.threadKey, root.route?.draftId, root.route?.section].join("|")
-    // The window's content reaches under its title bar (macOS: AppKit's
-    // toolbar strip, the traffic lights in it, reported as the safe area).
-    // Where the platform keeps its title bar above the content instead, the
-    // band is the shell's own toolbar.
-    readonly property bool underTitleBar: body.SafeArea.margins.top > 0
     // macOS 26's toolbar is 52 tall, 38 as View ▸ Use Small Toolbar.
     property bool smallToolbar: false
     readonly property real chromeHeight: root.smallToolbar ? 38 : Math.max(52, body.SafeArea.margins.top)

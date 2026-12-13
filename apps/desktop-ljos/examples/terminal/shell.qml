@@ -53,8 +53,6 @@ ShellWindow {
     width: 1360
     height: 860
     flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Theme.frameless ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
-    // AppKit would draw the title over the status line (hal-c2/ljos-ui#1285).
-    title: underTitleBar ? "" : route !== null && route.title ? qsTr("%1 — %2").arg(route.title).arg(appName) : appName
 
     // The clock ticks only while it is shown and the window can be seen,
     // and catches up as it starts.
