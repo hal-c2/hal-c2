@@ -249,6 +249,97 @@ defmodule HalC2.Steps.Flows.Capabilities do
     context
   end
 
+  # --- a paid node's floor --------------------------------------------------------------
+
+  step "the flow ran on its own at {word} with a Cost Explorer request",
+       %{args: [at]} = context do
+    context = context |> turn_on() |> on_its_own(at)
+    assert billing_run_node(context)["status"] == "completed"
+    context
+  end
+
+  step "the flow runs on its own at {word} with a Cost Explorer request",
+       %{args: [at]} = context do
+    on_its_own(context, at)
+  end
+
+  step "the run fails saying the node may not bill before {string}", %{args: [at]} = context do
+    node = billing_run_node(context)
+    assert node["status"] == "failed"
+    assert node["error"] =~ "not before #{at}"
+    context
+  end
+
+  step "no Cost Explorer request reached AWS", context do
+    assert for({_, ["ce" | _]} = call <- context.aws_calls, do: call) == []
+    context
+  end
+
+  step "the flow running on its own at {word} is answered", %{args: [at]} = context do
+    context = on_its_own(context, at)
+    assert billing_run_node(context)["status"] == "completed"
+    context
+  end
+
+  step "the flow run by hand at {word} is answered", %{args: [at]} = context do
+    clock(at)
+    context = run_billing(context, [usage("only", context, "Prod keys")])
+    assert billing_run_node(context)["status"] == "completed"
+    context
+  end
+
+  step "a flow whose agent tool feeds an aws.billing node that may read billing data with {string}",
+       %{args: [name]} = context do
+    context = context |> create_flow("AWS costs") |> add_billing([name], nil)
+    tool = %{"name" => "aws_costs", "arguments" => ["requests"]}
+    {trigger, context} = add_node(context, "trigger.mcpTool", tool, -300)
+    {step, context} = add_node(context, "test.toolRequests", %{}, -150)
+
+    {_, context} =
+      World.call!(context, "flow.edge.connect", %{
+        "flowId" => context.flow,
+        "from" => %{"nodeId" => trigger, "port" => "arguments"},
+        "to" => %{"nodeId" => step, "port" => "arguments"}
+      })
+
+    {_, context} =
+      World.call!(context, "flow.edge.connect", %{
+        "flowId" => context.flow,
+        "from" => %{"nodeId" => step, "port" => "requests"},
+        "to" => %{"nodeId" => context.billing, "port" => "requests"}
+      })
+
+    context |> grant_node() |> turn_on()
+  end
+
+  # Each request comes back in two pages: two calls of `n / 4` requests make `n`.
+  step "an agent's tool calls at {word} make {int} Cost Explorer requests",
+       %{args: [at, n]} = context do
+    replies = for _ <- 1..2, do: context |> tool_call(at, div(n, 4)) |> elem(0)
+    Map.put(context, :replies, replies)
+  end
+
+  step "each of those calls is answered", context do
+    assert Enum.all?(context.replies, &match?({:ok, _}, &1))
+    context
+  end
+
+  step "the agent calls the tool again at {word}", %{args: [at]} = context do
+    {reply, calls} = tool_call(context, at, 1)
+    Map.merge(context, %{replies: [reply], aws_calls: calls})
+  end
+
+  step "the call fails saying the next request may go at {string}", %{args: [at]} = context do
+    assert [{:error, "flow_failed", why}] = context.replies
+    assert why =~ "the next may go at #{at}"
+    context
+  end
+
+  step "the agent's call at {word} is answered", %{args: [at]} = context do
+    assert {{:ok, _}, _} = tool_call(context, at, 1)
+    context
+  end
+
   # --- grants ---------------------------------------------------------------------------
 
   # "the flow {string}" is `HalC2.Steps.Flows`'s.
@@ -264,6 +355,11 @@ defmodule HalC2.Steps.Flows.Capabilities do
 
   step "the grant asked for says {string}", %{args: [consent]} = context do
     assert [%{"consent" => ^consent}] = Flows.get(context.flow)["held"]["missing"]
+    context
+  end
+
+  step "the grant asked for limits it to {string}", %{args: [limit]} = context do
+    assert [%{"limit" => ^limit}] = Flows.get(context.flow)["held"]["missing"]
     context
   end
 
@@ -601,6 +697,46 @@ defmodule HalC2.Steps.Flows.Capabilities do
     after
       0 -> []
     end
+  end
+
+  # The meter's clock at `hh:mm` UTC on a fixed day.
+  defp clock(at) do
+    [h, m] = at |> String.split(":") |> Enum.map(&String.to_integer/1)
+    ms = DateTime.to_unix(~U[2026-12-01 00:00:00Z], :millisecond) + (h * 60 + m) * 60_000
+    World.put_app_env(:flow_meter_clock, fn -> ms end)
+  end
+
+  defp turn_on(context) do
+    payload = %{"flowId" => context.flow, "enabled" => true}
+    {_, context} = World.call!(context, "flow.setEnabled", payload)
+    context
+  end
+
+  # A run of the flow nobody asked for, as a schedule's is, at `at`.
+  defp on_its_own(context, at) do
+    clock(at)
+    flush_aws()
+
+    {:ok, %{"id" => run}, _} =
+      HalC2.Flows.Live.call(context.flow, %{
+        node_id: context.source,
+        payload: %{"requests" => [usage("only", context, "Prod keys")]},
+        key: "schedule:" <> HalC2.Environment.uuid4(),
+        summary: "On schedule",
+        coalesce: true
+      })
+
+    Map.merge(context, %{run: run, aws_calls: aws_calls()})
+  end
+
+  # An agent's call of the flow's tool at `at` with `n` Cost Explorer requests, as the
+  # hal-c2 MCP server makes it, and what reached AWS meanwhile.
+  defp tool_call(context, at, n) do
+    clock(at)
+    flush_aws()
+    requests = for i <- 1..n, do: usage("r#{i}", context, "Prod keys")
+    reply = Flows.call_tool("aws_costs", %{"requests" => requests})
+    {reply, aws_calls()}
   end
 
   defp named(status, name), do: Enum.find(status["connections"], &(&1["name"] == name))

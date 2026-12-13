@@ -21,7 +21,9 @@ defmodule HalC2.Flows.NodeType do
   `allowed?.(permission,
   name, value)` reads the node's grant as it stands now, so a revoke stops the node at
   its next check, and `counts.(%{what => n})` puts on the run what the node asked of a
-  service that bills by the request.
+  service that bills by the request. `bill.(what)` takes one such request from the
+  node's floor before it is made, `:ok` or `{:error, why}` (`HalC2.Flows.Meter`): a
+  type whose spec declares `limits` asks it before each request.
   """
 
   @callback spec() :: map
@@ -74,7 +76,8 @@ defmodule HalC2.Flows.NodeType do
         "inputs" => [],
         "outputs" => [],
         "config" => [],
-        "permissions" => []
+        "permissions" => [],
+        "limits" => nil
       },
       fields
     )

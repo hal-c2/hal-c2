@@ -18,9 +18,12 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
 
   defp durable(context) do
     Application.put_env(:hal_c2, :durable_programs, true)
+    # The shim looks for its MC every second rather than every thirty.
+    Application.put_env(:hal_c2, :durable_look_seconds, 1)
 
     ExUnit.Callbacks.on_exit(fn ->
       Application.put_env(:hal_c2, :durable_programs, false)
+      Application.delete_env(:hal_c2, :durable_look_seconds)
       Recovery.leaving(false)
     end)
 
@@ -69,6 +72,23 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
                   }
                 },
                 %{"text" => "Ran it."}
+              ]
+            },
+            # A dev server: its command is still running when the turn ends.
+            %{
+              "match" => "in the background",
+              "steps" => [
+                %{
+                  "update" => %{
+                    "sessionUpdate" => "tool_call",
+                    "toolCallId" => "cmd-dev",
+                    "title" => "npm run dev",
+                    "kind" => "execute",
+                    "status" => "in_progress",
+                    "rawInput" => %{"command" => "npm run dev"}
+                  }
+                },
+                %{"text" => "Started the dev server."}
               ]
             }
             | FakeAcp.turns()
@@ -120,9 +140,14 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
       |> Map.put(:running, run["id"])
       |> Map.put(:cut_off, run["id"])
 
-    await_checkpoint(context, thread, text == @wait)
-    if text == @wait and provider == "claudeAgent", do: await_session(context, thread)
-    Map.put(context, :program, program(context, thread))
+    # Where no program is durable (Windows) there is nothing to save or reattach.
+    if Durable.enabled?() do
+      await_checkpoint(context, thread, text == @wait)
+      if text == @wait and provider == "claudeAgent", do: await_session(context, thread)
+      Map.put(context, :program, program(context, thread))
+    else
+      context
+    end
   end
 
   # Claude names its session as the turn begins, which is what a cut-off turn resumes on.
@@ -173,11 +198,12 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   defp status(context, thread),
     do: World.state(context, thread).entities["run"][context.running]["status"]
 
-  defp await_dead(pid, tries \\ 200) do
+  # `each` runs before every look after the first.
+  defp await_dead(pid, tries \\ 200, each \\ fn -> :ok end) do
     cond do
       not alive?(pid) -> :ok
       tries == 0 -> flunk("program #{pid} is still running")
-      true -> Process.sleep(10) && await_dead(pid, tries - 1)
+      true -> each.() && Process.sleep(10) && await_dead(pid, tries - 1, each)
     end
   end
 
@@ -552,11 +578,29 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     context
   end
 
+  # Ten minutes pass as the shim reads them: its `alive` file ages past them. The
+  # shim then needs two looks (a second each) to end it.
+  step "the MC dies and does not start again within ten minutes", context do
+    context = stop_mc(context)
+    %{dir: dir} = Durable.survivors_peek()[World.thread_id(context, context.thread)]
+    alive = Path.join(dir, "alive")
+    age_alive(alive)
+    Map.put(context, :mc_gone, alive)
+  end
+
+  # With no MC to clear the program's dir, only the program itself can be gone. The
+  # stopped helper's heartbeat may still land one touch of `alive` (its shutdown does
+  # not wait on it), so the file is aged again at every look.
   step "no program of {string} is left running", %{args: [thread]} = context do
-    await_no_programs(context, thread)
+    if alive = context[:mc_gone],
+      do: await_dead(context.program, 1_000, fn -> age_alive(alive) end),
+      else: await_no_programs(context, thread)
+
     if context[:program], do: await_dead(context.program)
     context
   end
+
+  defp age_alive(path), do: File.touch!(path, System.os_time(:second) - 11 * 60)
 
   defp await_no_programs(context, thread, tries \\ 500) do
     cond do
