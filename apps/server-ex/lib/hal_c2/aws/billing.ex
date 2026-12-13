@@ -214,11 +214,20 @@ defmodule HalC2.Aws.Billing do
      "counts" => %{op => requests}}`.
   Each connection signs in once and says who it is (`sts get-caller-identity`, free) before
   anything is asked in its name; a connection that cannot answers every request of its own
-  with why, and costs nothing.
+  with why, and costs nothing. `bill.(op)` is asked before each request, every page
+  included, and answers `:ok` or why the node's floor refuses it
+  (`HalC2.Flows.Meter`); a refused request answers with why, and reaches no one.
   """
-  def answer(requests, connections, keys, run, allowed? \\ fn _, _ -> true end)
+  def answer(
+        requests,
+        connections,
+        keys,
+        run,
+        allowed? \\ fn _, _ -> true end,
+        bill \\ fn _ -> :ok end
+      )
 
-  def answer(requests, _connections, _keys, _run, _allowed?)
+  def answer(requests, _connections, _keys, _run, _allowed?, _bill)
       when not is_list(requests) or length(requests) > @max_requests,
       do: %{
         "answers" => %{},
@@ -227,7 +236,7 @@ defmodule HalC2.Aws.Billing do
         "error" => "Give a list of at most #{@max_requests} requests."
       }
 
-  def answer(requests, connections, keys, run, allowed?) do
+  def answer(requests, connections, keys, run, allowed?, bill) do
     {counter, counted} = counter(run)
 
     {checked, refused} =
@@ -277,7 +286,7 @@ defmodule HalC2.Aws.Billing do
               {:ok, env, identity} ->
                 request
                 |> own_account(identity)
-                |> ask(env, counter, connection, allowed?)
+                |> ask(env, counter, connection, allowed?, bill)
 
               {:error, why} ->
                 %{"error" => why}
@@ -319,18 +328,24 @@ defmodule HalC2.Aws.Billing do
 
   defp own_account(request, _identity), do: request
 
-  # One request's answer. The grant is asked again before each call, every page included,
-  # so a grant revoked while the node runs stops it at its next call.
-  defp ask(%{"op" => op, "connection" => id} = request, env, run, connection, allowed?) do
+  # One request's answer. The grant and the floor are asked again before each call, every
+  # page included, so a grant revoked while the node runs stops it at its next call, and
+  # a page past the floor is never asked.
+  defp ask(%{"op" => op, "connection" => id} = request, env, run, connection, allowed?, bill) do
     run = fn env, args ->
-      if allowed?.(id, op),
-        do: run.({op, env}, args),
-        else: {:error, :revoked}
+      with {:allowed, true} <- {:allowed, allowed?.(id, op)},
+           :ok <- bill.(op) do
+        run.({op, env}, args)
+      else
+        {:allowed, false} -> {:error, :revoked}
+        {:error, why} -> {:error, {:floor, why}}
+      end
     end
 
     case ask(request, env, run) do
       {:ok, answer} -> %{"ok" => answer}
       {:error, :revoked} -> %{"error" => "This node may no longer #{op} with #{id}."}
+      {:error, {:floor, why}} -> %{"error" => why}
       {:error, message} -> %{"error" => Cli.explain(message, connection)}
     end
   end

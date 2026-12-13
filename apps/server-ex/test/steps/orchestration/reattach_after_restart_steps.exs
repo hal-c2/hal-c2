@@ -18,9 +18,12 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
 
   defp durable(context) do
     Application.put_env(:hal_c2, :durable_programs, true)
+    # The shim looks for its MC every second rather than every thirty.
+    Application.put_env(:hal_c2, :durable_look_seconds, 1)
 
     ExUnit.Callbacks.on_exit(fn ->
       Application.put_env(:hal_c2, :durable_programs, false)
+      Application.delete_env(:hal_c2, :durable_look_seconds)
       Recovery.leaving(false)
     end)
 
@@ -69,6 +72,23 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
                   }
                 },
                 %{"text" => "Ran it."}
+              ]
+            },
+            # A dev server: its command is still running when the turn ends.
+            %{
+              "match" => "in the background",
+              "steps" => [
+                %{
+                  "update" => %{
+                    "sessionUpdate" => "tool_call",
+                    "toolCallId" => "cmd-dev",
+                    "title" => "npm run dev",
+                    "kind" => "execute",
+                    "status" => "in_progress",
+                    "rawInput" => %{"command" => "npm run dev"}
+                  }
+                },
+                %{"text" => "Started the dev server."}
               ]
             }
             | FakeAcp.turns()
@@ -120,9 +140,14 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
       |> Map.put(:running, run["id"])
       |> Map.put(:cut_off, run["id"])
 
-    await_checkpoint(context, thread, text == @wait)
-    if text == @wait and provider == "claudeAgent", do: await_session(context, thread)
-    Map.put(context, :program, program(context, thread))
+    # Where no program is durable (Windows) there is nothing to save or reattach.
+    if Durable.enabled?() do
+      await_checkpoint(context, thread, text == @wait)
+      if text == @wait and provider == "claudeAgent", do: await_session(context, thread)
+      Map.put(context, :program, program(context, thread))
+    else
+      context
+    end
   end
 
   # Claude names its session as the turn begins, which is what a cut-off turn resumes on.
@@ -173,11 +198,12 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   defp status(context, thread),
     do: World.state(context, thread).entities["run"][context.running]["status"]
 
-  defp await_dead(pid, tries \\ 200) do
+  # `each` runs before every look after the first.
+  defp await_dead(pid, tries \\ 200, each \\ fn -> :ok end) do
     cond do
       not alive?(pid) -> :ok
       tries == 0 -> flunk("program #{pid} is still running")
-      true -> Process.sleep(10) && await_dead(pid, tries - 1)
+      true -> each.() && Process.sleep(10) && await_dead(pid, tries - 1, each)
     end
   end
 
@@ -291,6 +317,54 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     id = World.thread_id(context, thread)
     %{dir: dir} = Durable.survivors_peek()[id]
     File.write!(Path.join(dir, "snapshot"), "not a snapshot")
+    context
+  end
+
+  # With what remembers a revocation its program's dir refused (`HalC2.Subprocess.Durable`,
+  # which a scenario's MC does not otherwise run), started before it as the app does.
+  step "the MC offers its agents the HAL-C2 MCP server", context do
+    HalC2.Test.Mc.ensure(Durable)
+    HalC2.Test.Mc.ensure(HalC2.Mcp)
+    context
+  end
+
+  # The credential the agent was launched with, as the program's snapshot keeps it.
+  step "the program of {string} has saved the credential of its agent",
+       %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+    "Bearer " <> token = auth = HalC2.Mcp.server(id, "codex").authorization
+    %{dir: dir} = Durable.survivors_peek()[id]
+    snapshot = :erlang.binary_to_term(File.read!(Path.join(dir, "snapshot")))
+    assert Enum.any?(snapshot.mcp, &match?({^token, _, _}, &1))
+    Map.put(context, :credential, auth)
+  end
+
+  # As a full or read-only disk would: the tombstone file and the dir refuse writes.
+  step "the files of the program of {string} cannot be written", %{args: [thread]} = context do
+    %{dir: dir} = Durable.survivors_peek()[World.thread_id(context, thread)]
+    revoked = Path.join(dir, "revoked")
+    unless File.exists?(revoked), do: File.write!(revoked, "")
+
+    ExUnit.Callbacks.on_exit(fn ->
+      File.chmod(dir, 0o755)
+      File.chmod(revoked, 0o644)
+    end)
+
+    File.chmod!(revoked, 0o444)
+    File.chmod!(dir, 0o555)
+    Map.put(context, :read_only, {dir, revoked})
+  end
+
+  step "the files of the program of {string} can be written again",
+       %{args: [_thread]} = context do
+    {dir, revoked} = context.read_only
+    File.chmod!(dir, 0o755)
+    File.chmod!(revoked, 0o644)
+    context
+  end
+
+  step "the credential of {string} is revoked", %{args: [thread]} = context do
+    :ok = HalC2.Mcp.revoke(World.thread_id(context, thread))
     context
   end
 
@@ -552,11 +626,29 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     context
   end
 
+  # Ten minutes pass as the shim reads them: its `alive` file ages past them. The
+  # shim then needs two looks (a second each) to end it.
+  step "the MC dies and does not start again within ten minutes", context do
+    context = stop_mc(context)
+    %{dir: dir} = Durable.survivors_peek()[World.thread_id(context, context.thread)]
+    alive = Path.join(dir, "alive")
+    age_alive(alive)
+    Map.put(context, :mc_gone, alive)
+  end
+
+  # With no MC to clear the program's dir, only the program itself can be gone. The
+  # stopped helper's heartbeat may still land one touch of `alive` (its shutdown does
+  # not wait on it), so the file is aged again at every look.
   step "no program of {string} is left running", %{args: [thread]} = context do
-    await_no_programs(context, thread)
+    if alive = context[:mc_gone],
+      do: await_dead(context.program, 1_000, fn -> age_alive(alive) end),
+      else: await_no_programs(context, thread)
+
     if context[:program], do: await_dead(context.program)
     context
   end
+
+  defp age_alive(path), do: File.touch!(path, System.os_time(:second) - 11 * 60)
 
   defp await_no_programs(context, thread, tries \\ 500) do
     cond do

@@ -380,13 +380,16 @@ defmodule HalC2.StorageCleanup do
   end
 
   # Why the worktree is in use: a running terminal, or a provider session of a
-  # thread, working in it. Nil when nothing is.
+  # thread, working in it, under either spelling of its path. Nil when nothing is.
   defp busy(path) do
+    paths = Enum.uniq([path, real_or_self(path)])
+    inside? = fn other -> Enum.any?(paths, &within?(Path.expand(other), &1)) end
+
     terminal? =
       Enum.any?(HalC2.Terminal.Hub.summaries(), fn t ->
         t["status"] in ["starting", "running"] and
-          ((is_binary(t["worktreePath"]) and Path.expand(t["worktreePath"]) == path) or
-             within?(Path.expand(t["cwd"] || "/"), path))
+          ((is_binary(t["worktreePath"]) and Path.expand(t["worktreePath"]) in paths) or
+             inside?.(t["cwd"] || "/"))
       end)
 
     session? =
@@ -394,7 +397,7 @@ defmodule HalC2.StorageCleanup do
         HalC2.Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
         fn
           {{_mc, id}, {"thread", %{"worktreePath" => wt}}} when is_binary(wt) ->
-            within?(Path.expand(wt), path) and session?(id)
+            inside?.(wt) and session?(id)
 
           _ ->
             false
@@ -422,18 +425,20 @@ defmodule HalC2.StorageCleanup do
   end
 
   # Why `path` is not a linked checkout of `branch` of its own under the worktrees
-  # root, holding no project. Nil when it is.
+  # root, holding no project. Nil when it is. `root` is a real path, so `path` is
+  # placed by its real one: a home reached through a link still holds its worktrees.
   defp checkout(path, root, branch, projects) do
     {:ok, parent} = real(Path.dirname(path))
+    real_path = Path.join(parent, Path.basename(path))
 
     cond do
-      real(path) != {:ok, Path.join(parent, Path.basename(path))} ->
+      real(path) != {:ok, real_path} ->
         "Worktree is a symbolic link"
 
-      not within?(path, root) or path == root ->
+      not within?(real_path, root) or real_path == root ->
         "Outside the managed worktree folder"
 
-      holds_project?(path, projects) ->
+      holds_project?([path, real_path], projects) ->
         "Contains a project checkout"
 
       not match?({:ok, %File.Stat{type: :regular}}, File.stat(Path.join(path, ".git"))) ->
@@ -447,10 +452,11 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  defp holds_project?(path, projects) do
+  # A project root within the worktree, under either spelling of each.
+  defp holds_project?(paths, projects) do
     Enum.any?(projects, fn %{"workspaceRoot" => root} ->
       root = Path.expand(root)
-      within?(root, path) or within?(real_or_self(root), path)
+      Enum.any?(paths, &(within?(root, &1) or within?(real_or_self(root), &1)))
     end)
   end
 
@@ -647,7 +653,7 @@ defmodule HalC2.StorageCleanup do
     if Map.has_key?(memo, key) do
       memo
     else
-      _ = Git.run(repo, ["fetch", remote, branch])
+      _ = Git.run(repo, ["fetch", "--", remote, branch])
       Map.put(memo, key, true)
     end
   end
@@ -760,7 +766,7 @@ defmodule HalC2.StorageCleanup do
     previous = Map.new(group, &{&1["id"], &1})
 
     cond do
-      holds_project?(path, Map.values(projects)) ->
+      holds_project?([path, real_or_self(path)], Map.values(projects)) ->
         "Contains a project checkout"
 
       reason = busy(path) ->

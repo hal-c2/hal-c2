@@ -220,8 +220,14 @@ defmodule HalC2.Steps.Orchestration.ThreadOrganization do
     assert {:ok, _} = HalC2.Orchestration.dispatch_once(context.snooze_command)
     assert World.thread(context, thread)["snoozedAt"] == old
 
-    # Also when the MC stopped after committing the snooze and before saving its receipt.
-    :ok = HalC2.Store.delete_meta("command-receipt:" <> context.snooze_command["commandId"])
+    # Also when the MC stopped after committing the snooze and before recording its
+    # outcome: the receipt the commit carried is all there is.
+    :ok =
+      HalC2.Store.put_meta(
+        "command-receipt:" <> context.snooze_command["commandId"],
+        JSON.encode!(%{"decided" => 1, "threadId" => World.thread_id(context, thread)})
+      )
+
     assert {:ok, _} = HalC2.Orchestration.dispatch_once(context.snooze_command)
     assert World.thread(context, thread)["snoozedAt"] == old
     context

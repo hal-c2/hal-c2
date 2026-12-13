@@ -11,6 +11,9 @@ import HalC2.Shell
 // marked secret is sent once and kept by the MC; the page reads it back only
 // as "set". While a project is being edited, the page instead turns each
 // connector on or off for that project (`disabledMcpConnectors`).
+// Below them, read-only, the servers projects bring in their own .mcp.json
+// (`projectMcpConfigs`): what each trusted project's agents also get, and why
+// an untrusted or malformed one gives them nothing.
 SettingsPage {
     id: page
 
@@ -25,6 +28,7 @@ SettingsPage {
     readonly property bool editable: ready && blocked === ""
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
     readonly property color danger: Theme.palette.color("errorForeground", "#ef4444")
+    readonly property var projectConfigs: Shell.state.projectMcpConfigs ?? null
 
     // The stored list, following the MC document.
     readonly property var stored: {
@@ -543,5 +547,104 @@ SettingsPage {
             text: qsTr("Discard changes")
             onClicked: page.reload()
         }
+    }
+
+    // --- From projects: each trusted project's .mcp.json, read-only ---------
+
+    Label {
+        objectName: "projectConfigsHeading"
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.space.lg
+        text: qsTr("From projects")
+        color: page.foreground
+        font.pixelSize: Theme.type.title.size
+        font.weight: Font.DemiBold
+    }
+
+    Caption {
+        text: qsTr("A trusted project's .mcp.json adds its servers to that project's agents. They are edited in the file, not here. Your own connector wins when the names match.")
+    }
+
+    Caption {
+        objectName: "projectConfigsEmpty"
+        visible: (page.projectConfigs?.projects ?? []).length === 0
+            && !(page.projectConfigs?.loading ?? true)
+        text: qsTr("No project has a .mcp.json.")
+    }
+
+    Repeater {
+        model: page.projectConfigs?.errors ?? []
+
+        delegate: Caption {
+            required property string modelData
+            color: page.danger
+            text: qsTr("Could not read project servers: %1").arg(modelData)
+        }
+    }
+
+    Repeater {
+        model: page.projectConfigs?.projects ?? []
+
+        delegate: ColumnLayout {
+            id: projectConfig
+
+            required property var modelData
+            readonly property string state: modelData.state ?? ""
+
+            objectName: "projectConfig:" + (modelData.projectId ?? "")
+            Layout.fillWidth: true
+            spacing: Theme.space.xs
+
+            Label {
+                objectName: "projectTitle"
+                Layout.fillWidth: true
+                text: qsTr("%1 · %2").arg(projectConfig.modelData.projectTitle).arg(projectConfig.modelData.source)
+                color: page.foreground
+                font.pixelSize: Theme.type.body.size
+                font.weight: Font.Medium
+                elide: Text.ElideRight
+            }
+
+            Caption {
+                objectName: "untrusted"
+                visible: projectConfig.state === "untrusted"
+                text: qsTr("Not loaded: this project is not trusted, so its agents get none of these servers. Trust the project in its settings to load them.")
+            }
+
+            Repeater {
+                model: projectConfig.modelData.errors ?? []
+
+                delegate: Caption {
+                    required property string modelData
+                    color: page.danger
+                    text: modelData
+                }
+            }
+
+            Repeater {
+                model: projectConfig.modelData.servers ?? []
+
+                delegate: Caption {
+                    required property var modelData
+                    readonly property string target: modelData.transport === "http"
+                        ? (modelData.url ?? "")
+                        : [modelData.command ?? ""].concat(modelData.args ?? []).join(" ")
+
+                    objectName: "projectServer:" + (modelData.name ?? "")
+                    color: page.foreground
+                    text: modelData.overriddenBy === "connector"
+                        ? qsTr("%1 — %2 (your connector %1 is used instead)").arg(modelData.name).arg(target)
+                        : qsTr("%1 — %2").arg(modelData.name).arg(target)
+                }
+            }
+        }
+    }
+
+    ShellButton {
+        objectName: "refreshProjectConfigs"
+        subtle: true
+        enabled: !(page.projectConfigs?.loading ?? false)
+        text: qsTr("Read project files again")
+        onClicked: Shell.dispatch("projectMcpConfigs.refresh")
     }
 }

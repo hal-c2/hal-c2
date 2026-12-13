@@ -252,6 +252,18 @@ SettingsPage {
                 font.pixelSize: Theme.type.meta.size
             }
 
+            // A plugin with pure nodes whose sandbox this machine cannot start: its
+            // flows' pure nodes would fail, so the card says why before one runs.
+            Label {
+                objectName: "mcPluginSandboxError"
+                Layout.fillWidth: true
+                visible: !!card.plugin.sandboxError
+                text: qsTr("Its nodes cannot run: %1").arg(card.plugin.sandboxError ?? "")
+                color: page.errorColor
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.meta.size
+            }
+
             Label {
                 objectName: "mcPluginCompileResult"
                 Layout.fillWidth: true
