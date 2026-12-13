@@ -59,3 +59,19 @@ Feature: The example shells behave as the built-in one does
       When the window is hidden or minimized
       Then the clock stops
       And when the window shows again the clock has caught up
+
+  Rule: On macOS an example shell keeps the system's window buttons
+
+    # The window's own traffic lights sit in the shell's top band; WindowControls draws none there.
+    @desktop @backlog-desktop
+    Scenario Outline: An example shell on macOS shows the system's traffic lights in its band
+      Given the desktop runs on macOS
+      When the window is drawn by the <shell> example shell
+      Then the system's traffic lights sit in the shell's top band, clear of its text
+      And no drawn window buttons are shown
+
+      Examples:
+        | shell     |
+        | terminal  |
+        | dashboard |
+        | minimal   |
