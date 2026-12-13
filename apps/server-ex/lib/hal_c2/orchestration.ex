@@ -6134,6 +6134,8 @@ defmodule HalC2.Orchestration do
       end
     end
 
+    untouched? = handoff.refusal != nil or provider_gone?(instance)
+
     taken_over =
       if foreign,
         do:
@@ -6149,8 +6151,9 @@ defmodule HalC2.Orchestration do
     provider_changes =
       cond do
         # A refused run leaves the provider thread as it was, or still to be made:
-        # nothing reached it.
-        handoff.refusal ->
+        # nothing reached it. So does one whose provider's plugin is gone, which fails
+        # as it starts (`begin_turn_now/2`).
+        untouched? ->
           [session_change]
 
         provider_thread || foreign ->
@@ -6377,8 +6380,9 @@ defmodule HalC2.Orchestration do
 
     turn = HalC2.Orchestration.Handoff.ahead(turn, handoff.context)
 
-    # A refused run consumes nothing it would have handed over.
-    {changes ++ if(handoff.refusal, do: [], else: handoff.changes), {:ok, turn}}
+    # A refused run, or one with its provider gone, consumes nothing it would have
+    # handed over.
+    {changes ++ if(untouched?, do: [], else: handoff.changes), {:ok, turn}}
   end
 
   # Runs are numbered in the order they leave the queue, which is what checkpoints (ref

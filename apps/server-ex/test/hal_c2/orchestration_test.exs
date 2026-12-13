@@ -441,6 +441,40 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["failed", "failed", "completed"])
   end
 
+  # A queued run that comes up while its provider's plugin is gone fails before it
+  # reaches the provider, so it leaves the provider thread as it was: one for another
+  # instance takes nothing over, and the earlier runs keep their conversation.
+  test "a run that fails for its gone provider plugin leaves the provider thread alone" do
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+    on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    start_supervised!(HalC2.Orchestration.TurnWatch)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.Plugins)
+    _ = :sys.get_state(HalC2.Plugins)
+    {_, version} = HalC2.Settings.get()
+    work = %{"codex-work" => %{"driver" => "codex", "enabled" => true}}
+    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => work}, version)
+
+    thread_id = launch("hello")
+    _ = await_statuses(thread_id, ["completed"])
+    keys = ~w(id providerInstanceId nativeThreadRef lastRunOrdinal unconfirmedRunId)
+    held = &for(t <- StreamState.list(&1, "provider-thread"), do: Map.take(t, keys))
+
+    {:ok, _} = send_message(thread_id, "m2", "wait for me")
+    await_provider_turn(thread_id)
+    elsewhere = %{"modelSelection" => %{"instanceId" => "codex-work", "model" => "gpt-5.4"}}
+    {:ok, _} = send_message(thread_id, "m3", "hello", elsewhere)
+    before = thread_id |> await_statuses(["completed", "running", "queued"]) |> held.()
+    assert [%{"providerInstanceId" => "codex", "nativeThreadRef" => %{"nativeId" => _}}] = before
+
+    {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "codex"})
+    state = await_statuses(thread_id, ["completed", "failed", "failed"])
+    assert [%{"failure" => failure}] = state |> runs() |> Enum.take(-1)
+    assert failure =~ ~s(provider "codex-work" is not available)
+
+    assert held.(state) == before
+  end
+
   # #1233: a run that starts a new conversation lets go of the runtime holding the old
   # one, which would otherwise go on in it, also when that runtime is a bundled plugin's.
   test "a bundled Codex plugin's run in a new conversation starts a new native thread",
