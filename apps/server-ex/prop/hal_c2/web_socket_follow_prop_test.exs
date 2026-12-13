@@ -13,7 +13,9 @@ defmodule HalC2.WebSocketFollowPropTest do
   1,000 unsent changes the socket drops the subscription with a `resync`, whose offset
   must leave none of the stream's changes after what the client saw, and the client
   subscribes again from it. Each stream also has a running tool call whose progress
-  the socket holds a moment to send its latest (`progress`). After
+  the socket holds a moment to send its latest (`progress`), also while the socket is
+  busy and the call reports more than the 8 MiB a subscription may leave unsent
+  (`burst`): merged as it arrives, that never resyncs. After
   every step the socket must answer a ping, and every subscription to a free stream
   must have reached its head with nothing sent twice, holding the tool call's latest
   progress; a subscription to a busy stream, or an id with none, is sent nothing.
@@ -112,7 +114,18 @@ defmodule HalC2.WebSocketFollowPropTest do
     for stream <- get(:busy) || [], do: :sys.resume(Streams.ensure(stream))
     for {_, tasks} <- get(:waiting) || %{}, task <- tasks, do: Task.await(task, 10_000)
 
-    for key <- [:client, :heads, :log, :progress, :shown, :subs, :seen, :busy, :waiting],
+    for key <- [
+          :client,
+          :heads,
+          :log,
+          :progress,
+          :shown,
+          :subs,
+          :seen,
+          :busy,
+          :waiting,
+          :bursting
+        ],
         do: Process.delete({__MODULE__, key})
 
     HalC2.Prop.stop_services()
@@ -135,7 +148,10 @@ defmodule HalC2.WebSocketFollowPropTest do
         {2, {:call, __MODULE__, :busy, [oneof(@streams)]}}
       ] ++
         if(lagging(state) != [],
-          do: [{1, {:call, __MODULE__, :lag, [oneof(lagging(state)), range(1, 3)]}}],
+          do: [
+            {1, {:call, __MODULE__, :lag, [oneof(lagging(state)), range(1, 3)]}},
+            {1, {:call, __MODULE__, :burst, [oneof(lagging(state)), range(17, 18)]}}
+          ],
           else: []
         ) ++
         if(state.busy != [],
@@ -163,6 +179,7 @@ defmodule HalC2.WebSocketFollowPropTest do
   def precondition(_state, {:call, _, :commit, _}), do: true
   def precondition(_state, {:call, _, :progress, _}), do: true
   def precondition(state, {:call, _, :lag, [stream, _]}), do: stream in lagging(state)
+  def precondition(state, {:call, _, :burst, [stream, _]}), do: stream in lagging(state)
 
   # A followed stream that is free: the socket is found by its subscription.
   defp lagging(state), do: Map.values(state.subs) -- state.busy
@@ -182,6 +199,7 @@ defmodule HalC2.WebSocketFollowPropTest do
   def next_state(state, _result, {:call, _, :commit, _}), do: state
   def next_state(state, _result, {:call, _, :progress, _}), do: state
   def next_state(state, _result, {:call, _, :lag, _}), do: state
+  def next_state(state, _result, {:call, _, :burst, _}), do: state
 
   def postcondition(_state, _call, result), do: result == :ok
 
@@ -236,6 +254,29 @@ defmodule HalC2.WebSocketFollowPropTest do
 
     :ok = :sys.resume(socket)
     settle()
+  end
+
+  # The socket takes nothing while the tool call reports `n` updates of 512 KiB each,
+  # more than a subscription may leave unsent: only the latest counts, so the
+  # subscription stays (`check/1` refuses a resync meanwhile).
+  def burst(stream, n) do
+    [socket] = Map.keys(:sys.get_state(Streams.ensure(stream)).subscribers)
+    :ok = :sys.suspend(socket)
+
+    for i <- 1..n do
+      detail = String.duplicate("x", 512 * 1024) <> "#{i}-#{System.unique_integer([:positive])}"
+      {:ok, seq} = Streams.commit(stream, :thread, [tool(detail, "running")])
+      committed(stream, [seq], detail)
+    end
+
+    :ok = :sys.resume(socket)
+    put(:bursting, true)
+
+    try do
+      settle()
+    after
+      put(:bursting, false)
+    end
   end
 
   def busy(stream) do
@@ -344,6 +385,9 @@ defmodule HalC2.WebSocketFollowPropTest do
 
       frame["t"] == "events" and seen != nil and frame["offset"] > seen ->
         advance(id, frame["offset"])
+
+      frame["t"] == "resync" and get(:bursting) ->
+        {:halt, {:resync_on_burst, frame}}
 
       # The client holds everything up to the offset, and subscribes again from it.
       frame["t"] == "resync" and seen != nil and frame["offset"] >= seen and

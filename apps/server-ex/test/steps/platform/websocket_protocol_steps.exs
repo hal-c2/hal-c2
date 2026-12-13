@@ -555,6 +555,74 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     World.put_client(context, client)
   end
 
+  # The hold is a minute, so all 150 wait in it; the step then ends the hold itself, as
+  # its 50 ms timer would.
+  step "the command reports 150 updates of 64 KiB of output each within 50 milliseconds",
+       context do
+    hold_progress(60_000)
+
+    seqs =
+      for i <- 1..150 do
+        output = String.pad_leading("#{i}", 64 * 1024, "x")
+
+        {:ok, seq} =
+          HalC2.Streams.commit(context.stream, :thread, [
+            {"turn-item", "t1", %{"s" => %{"detail" => output}}}
+          ])
+
+        seq
+      end
+
+    Map.merge(context, %{seq: List.last(seqs), output: String.pad_leading("150", 64 * 1024, "x")})
+  end
+
+  step "the subscription stays live within its 8 MiB budget", context do
+    {_pong, frames, client} =
+      World.client(context)
+      |> WsClient.send_json(%{"t" => "ping"})
+      |> WsClient.recv_until(&(&1["t"] == "pong"))
+
+    assert Enum.filter(frames, &(&1["t"] in ~w(resync events))) == []
+
+    {_io, %{connection: %{websock_state: %{buffers: %{1 => buffer}}}}} =
+      :sys.get_state(context.socket)
+
+    assert buffer.count == 1
+    assert buffer.bytes < 2 * 64 * 1024
+    context |> Map.put(:hold, buffer.hold) |> World.put_client(client)
+  end
+
+  step "the client receives the command's latest output", context do
+    send(context.socket, {:release_progress, 1, context.hold})
+    {frame, client} = Mc.await(World.client(context), &(&1["t"] == "events"))
+    seq = context.seq
+    output = context.output
+    assert [[^seq, "turn-item", "t1", %{"s" => %{"detail" => ^output}}, _]] = frame["events"]
+    World.put_client(context, client)
+  end
+
+  step "several providers change status within a moment", context do
+    :ok = :sys.suspend(context.socket)
+    for _ <- 1..3, do: HalC2.Settings.notify_providers()
+    # The casts are handled in order, so all three were sent on to the socket by now.
+    _ = :sys.get_state(HalC2.Settings)
+    :ok = :sys.resume(context.socket)
+    context
+  end
+
+  step "the client receives one update that holds the latest statuses", context do
+    {_pong, frames, client} =
+      World.client(context)
+      |> WsClient.send_json(%{"t" => "ping"})
+      |> WsClient.recv_until(&(&1["t"] == "pong"))
+
+    statuses = &for(p <- &1, do: {p["instanceId"], p["status"]})
+    latest = HalC2.Environment.providers() |> JSON.encode!() |> JSON.decode!()
+    assert [%{"providers" => sent}] = Enum.filter(frames, &(&1["t"] == "config.providers"))
+    assert statuses.(sent) == statuses.(latest)
+    World.put_client(context, client)
+  end
+
   step "clients hold several subscriptions open", context do
     # Two threads of 2 MB each: what a socket kept of them would show in its memory.
     big = String.duplicate("x", 100_000)
@@ -732,9 +800,18 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     context
   end
 
+  # Also keeps the socket behind it, found as the one new settings watcher.
   step "the client follows the MC's config", context do
     Mc.ensure(HalC2.Settings)
-    World.put_client(context, Mc.config(World.client(context)))
+
+    watchers = fn ->
+      for [pid] <- :ets.match(HalC2.Settings.Watchers, {{:sub, :"$1", :_}, :_}), do: pid
+    end
+
+    before = watchers.()
+    client = Mc.config(World.client(context))
+    [socket] = Enum.uniq(watchers.() -- before)
+    context |> Map.put(:socket, socket) |> World.put_client(client)
   end
 
   step "it adds a keybinding and then removes it", context do

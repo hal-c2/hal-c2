@@ -13,8 +13,9 @@ defmodule HalC2.Web.Socket do
   be told to resync forever.
 
   Progress of a running tool call (`HalC2.Streams.View.events/4` marks it) is held
-  for 50 ms, or until `@max_held_progress` updates wait, so a tool that reports many
-  times reaches the client as its latest state. Anything else for the subscription
+  for 50 ms, or until `@max_held_progress` tool calls wait, so a tool that reports many
+  times reaches the client as its latest state. Held progress is merged as it arrives,
+  so only each call's latest state counts against the budget. Anything else for the subscription
   sends what is held first, at once.
 
   Sidebar rows are buffered the same way, per MC, and flushed as one `shell.rows` frame
@@ -1553,6 +1554,18 @@ defmodule HalC2.Web.Socket do
     end
   end
 
+  # A burst of provider changes already waiting behind this one is answered by its one
+  # push, which reads the list as it is now and so holds them all (upstream debounced
+  # provider statuses the same way). Returns the refs they were for, with `refs`.
+  defp queued_provider_changes(mc, refs) do
+    receive do
+      {:hal_c2_watched, more, {:hal_c2_providers_changed, ^mc}} ->
+        queued_provider_changes(mc, Enum.uniq(more ++ refs))
+    after
+      0 -> refs
+    end
+  end
+
   # The subscriptions of clients that answer `/usage-limits` themselves.
   defp command?(state, id), do: id in Map.get(state.by_terminal, :usage_limits_command, [])
 
@@ -2148,7 +2161,7 @@ defmodule HalC2.Web.Socket do
       config_push(state, mc, refs, &%{"t" => "config.keybindings", "id" => &1, "rules" => rules})
 
   defp watched(state, {:hal_c2_providers_changed, mc}, refs),
-    do: push_providers(state, mc, config_ids(state, mc, refs))
+    do: push_providers(state, mc, config_ids(state, mc, queued_provider_changes(mc, refs)))
 
   # The hubs now cover other drivers: only `/usage-limits` clients see a change.
   defp watched(state, {:hal_c2_usage_limits_command, mc}, refs),
@@ -2424,10 +2437,13 @@ defmodule HalC2.Web.Socket do
         {:push, events_frame(id, events, seq), state}
 
       bytes > @max_buffered or count > @max_buffered_events ->
-        # The client has everything before the oldest event it has not been sent.
-        oldest = List.last(buffer.events) || hd(events)
+        # The client has everything before the oldest event it has not been sent;
+        # merged progress keeps where it started (`merge_held/3`).
+        oldest =
+          Map.get_lazy(buffer, :since, fn -> (List.last(buffer.events) || hd(events)).seq end)
+
         state = unsubscribe(state, id)
-        resync = %{"t" => "resync", "id" => id, "offset" => oldest.seq - 1}
+        resync = %{"t" => "resync", "id" => id, "offset" => oldest - 1}
         {:push, Protocol.encode(resync), state}
 
       true ->
@@ -2447,12 +2463,20 @@ defmodule HalC2.Web.Socket do
     hold? = progress? and (held? or buffer.events == [])
 
     buffer =
-      Map.merge(buffer, %{
-        events: Enum.reverse(events, buffer.events),
-        bytes: buffer.bytes + size,
-        count: Map.get_lazy(buffer, :count, fn -> length(buffer.events) end) + length(events),
-        seq: seq
-      })
+      if hold? do
+        {held, bytes} = merge_held(events, buffer.events, buffer.bytes)
+
+        buffer
+        |> Map.put_new(:since, hd(events).seq)
+        |> Map.merge(%{events: held, bytes: bytes, count: length(held), seq: seq})
+      else
+        Map.merge(buffer, %{
+          events: Enum.reverse(events, buffer.events),
+          bytes: buffer.bytes + size,
+          count: Map.get_lazy(buffer, :count, fn -> length(buffer.events) end) + length(events),
+          seq: seq
+        })
+      end
 
     cond do
       hold? and buffer.count >= @max_held_progress ->
@@ -2469,6 +2493,24 @@ defmodule HalC2.Web.Socket do
     end
   end
 
+  # Held progress, newest first, is merged per entity as it arrives, as `events_frame/3`
+  # would merge it: an update a later one supersedes stops counting against the
+  # subscription's budget at once, not when the hold ends (upstream #16317).
+  defp merge_held(events, held, bytes) do
+    Enum.reduce(events, {held, bytes}, fn %{kind: kind, entity: entity} = event, {held, bytes} ->
+      case Enum.split_with(held, &(&1.kind == kind and &1.entity == entity)) do
+        {[prev], rest} ->
+          merged = %{event | patch: HalC2.Patch.compose(prev.patch, event.patch)}
+          {[merged | rest], bytes - patch_size(prev) + patch_size(merged)}
+
+        {[], _} ->
+          {[event | held], bytes + patch_size(event)}
+      end
+    end)
+  end
+
+  defp patch_size(event), do: :erlang.external_size(event.patch)
+
   defp hold(id) do
     hold = make_ref()
     Process.send_after(self(), {:release_progress, id, hold}, progress_hold_ms())
@@ -2482,7 +2524,7 @@ defmodule HalC2.Web.Socket do
     do: {[events_frame(id, Enum.reverse(buffer.events), buffer.seq)], sent(buffer)}
 
   defp sent(buffer),
-    do: buffer |> Map.merge(%{events: [], bytes: 0, count: 0}) |> Map.delete(:hold)
+    do: buffer |> Map.merge(%{events: [], bytes: 0, count: 0}) |> Map.drop([:hold, :since])
 
   # The offset is the one the stream gave with the last of the events: a replay in
   # several parts only moves the client's offset with its last.
