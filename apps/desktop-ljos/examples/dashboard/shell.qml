@@ -32,6 +32,9 @@ ShellWindow {
     readonly property int threadMinimum: 360
     property real sidebarSlot: sidebarCollapsed || crowded ? 0 : 272
     property bool drawerOpen: false
+    // The cards rise into place the first time the drawer opens, and are in
+    // place from then on: opening it again moves nothing.
+    property bool cardsLanded: false
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
     property date now: new Date()
@@ -93,7 +96,7 @@ ShellWindow {
     }
 
     onDrawerOpenChanged: if (drawerOpen)
-        now = new Date()
+        cardsLanded = true
 
     Behavior on sidebarSlot {
         enabled: !root.reduceMotion
@@ -105,10 +108,15 @@ ShellWindow {
         }
     }
 
+    // The drawer shows hours and minutes, so the clock wakes at each
+    // minute's turn, and only while the drawer is open and the window can be
+    // seen; it catches up as it starts.
     Timer {
-        interval: 1000
-        running: root.drawerOpen
+        objectName: "drawerClock"
+        running: root.drawerOpen && root.visible && root.visibility !== Window.Minimized
+        interval: 60000 - root.now.getTime() % 60000
         repeat: true
+        triggeredOnStart: true
         onTriggered: root.now = new Date()
     }
 
@@ -178,8 +186,8 @@ ShellWindow {
         ToolTip.text: text
     }
 
-    // A drawer widget. Cards arrive a beat apart when the drawer opens and
-    // leave together with it.
+    // A drawer widget. Cards arrive a beat apart the first time the drawer
+    // opens, and stay in place after.
     component DashCard: ShellCard {
         id: dash
 
@@ -189,18 +197,18 @@ ShellWindow {
         radius: 18
 
         transform: Translate {
-            y: root.drawerOpen ? 0 : 18
+            y: root.cardsLanded ? 0 : 18
 
             Behavior on y {
                 enabled: !root.reduceMotion
 
                 SequentialAnimation {
                     PauseAnimation {
-                        duration: root.drawerOpen ? dash.order * 35 : 0
+                        duration: dash.order * 35
                     }
 
                     NumberAnimation {
-                        duration: root.drawerOpen ? 300 : 160
+                        duration: 300
                         easing.type: Easing.OutQuint
                     }
                 }
@@ -266,9 +274,9 @@ ShellWindow {
         property color tint: root.accent
         property string label
 
-        // Bars rise once their card has landed, one after another, and drop
-        // back with the drawer so the next opening rises again.
-        readonly property real fill: root.drawerOpen ? value / Math.max(1, peak) : 0
+        // Bars stand at their value, and move only when it changes: opening
+        // the drawer again does not raise them anew.
+        readonly property real fill: value / Math.max(1, peak)
 
         spacing: 6
 
@@ -294,15 +302,9 @@ ShellWindow {
                 Behavior on height {
                     enabled: !root.reduceMotion
 
-                    SequentialAnimation {
-                        PauseAnimation {
-                            duration: root.drawerOpen ? 160 + meter.order * 50 : 0
-                        }
-
-                        NumberAnimation {
-                            duration: root.drawerOpen ? 460 : 160
-                            easing.type: Easing.OutQuint
-                        }
+                    NumberAnimation {
+                        duration: 460
+                        easing.type: Easing.OutQuint
                     }
                 }
 
@@ -1040,8 +1042,9 @@ ShellWindow {
                                         anchors.fill: parent
                                         spacing: 6
 
-                                        // The cat at play while the drawer is up; the agent's
-                                        // initial when Qt Lottie is not installed.
+                                        // The cat plays once as the drawer opens and again on a
+                                        // click; the agent's initial when Qt Lottie is not
+                                        // installed.
                                         Item {
                                             id: mascot
 
@@ -1055,6 +1058,11 @@ ShellWindow {
                                                 anchors.fill: parent
                                                 active: drawer.visible
                                                 source: "CatPlaying.qml"
+                                            }
+
+                                            TapHandler {
+                                                enabled: cat.status === Loader.Ready
+                                                onTapped: cat.item.replay()
                                             }
 
                                             Item {

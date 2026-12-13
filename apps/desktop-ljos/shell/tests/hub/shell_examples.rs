@@ -500,3 +500,103 @@ fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
     assert_eq!(slot(&example), open, "the sidebar snaps open");
     assert!(!example.shown(drawer), "the drawer is gone");
 }
+
+/// The dashboard's cat, from its loader.
+fn cat(example: &Example) -> ObjectId {
+    let Value::Object(cat) = example.engine.read_by_name(example.item("mascotCat"), "item") else {
+        panic!("the cat's loader has an item");
+    };
+    cat
+}
+
+/// What the dashboard's cat painted last.
+macro_rules! cat_painting {
+    ($example:expr) => {
+        $example.window.painted(cat(&$example)).expect("the cat paints")
+    };
+}
+
+/// The drawer's clock Timer is running.
+fn clock_runs(example: &Example) -> bool {
+    let clock = example.item("drawerClock");
+    example
+        .engine
+        .running_timers()
+        .iter()
+        .any(|t| t.object == clock)
+}
+
+#[test]
+fn the_dashboard_drawer_paints_nothing_once_it_has_settled() {
+    let mut example = Example::install("dashboard", 1400.0);
+    let engine = example.engine.clone();
+    let root = example.root;
+    // How many animations run a frame after the drawer opens or shuts.
+    let open = |example: &mut Example, open: bool| {
+        engine
+            .write_by_name(example.root, "drawerOpen", Value::Bool(open))
+            .unwrap();
+        example.advance(16);
+        ljos_quick::running_animation_count(&engine)
+    };
+    assert!(!clock_runs(&example), "no clock while the drawer is shut");
+
+    // Open, the cards rise and the cat plays once; then nothing moves.
+    let first = open(&mut example, true);
+    assert!(clock_runs(&example));
+    example.advance(5_000);
+    assert_eq!(ljos_quick::running_animation_count(&engine), 0);
+    let resting = cat_painting!(example);
+    let clock = example.texts(example.item("clockCard"));
+    for _ in 0..10 {
+        example.advance(1_000);
+        assert_eq!(ljos_quick::running_animation_count(&engine), 0);
+        assert!(
+            std::sync::Arc::ptr_eq(&resting, &cat_painting!(example)),
+            "the cat rests on its last frame"
+        );
+    }
+    assert_eq!(example.texts(example.item("clockCard")), clock);
+    // The clock wakes at the minute's turn, not each second.
+    assert!(number(&engine, example.item("drawerClock"), "interval") > 10_000.0);
+
+    // Opened again, the cards are already in place: only the drawer's own
+    // fade and fall run, not the cards' rise.
+    open(&mut example, false);
+    example.advance(1_000);
+    let again = open(&mut example, true);
+    assert!(again < first, "{again} animations on reopening, {first} on the first");
+    example.advance(5_000);
+
+    // A hidden window keeps no clock, and catches up when shown.
+    engine
+        .write_by_name(root, "visible", Value::Bool(false))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(!clock_runs(&example), "no clock while the window is hidden");
+    example.advance(120_000);
+    engine
+        .write_by_name(root, "visible", Value::Bool(true))
+        .unwrap();
+    example.advance(16);
+    assert!(clock_runs(&example));
+    assert_ne!(example.texts(example.item("clockCard")), clock, "the clock caught up");
+}
+
+#[test]
+fn the_dashboard_cat_shows_its_still_frame_under_reduce_motion() {
+    let mut example = Example::install("dashboard", 1400.0);
+    example.reduce_motion(true);
+    example
+        .engine
+        .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    let resting = cat_painting!(example);
+    example.advance(5_000);
+    assert!(
+        std::sync::Arc::ptr_eq(&resting, &cat_painting!(example)),
+        "the cat does not play"
+    );
+    assert_eq!(ljos_quick::running_animation_count(&example.engine), 0);
+}
