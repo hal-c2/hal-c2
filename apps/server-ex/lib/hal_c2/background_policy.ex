@@ -79,6 +79,17 @@ defmodule HalC2.BackgroundPolicy do
 
   def report_host_power(snapshot), do: GenServer.cast(__MODULE__, {:power, snapshot})
 
+  @doc """
+  The host power held and how many milliseconds ago, by the MC's clock, the MC received it:
+  `nil` for the MC's own reading. The report's `updatedAt` is the client's clock, which may be
+  minutes off, so staleness is judged from this age.
+  """
+  def host_power do
+    GenServer.call(__MODULE__, :host_power)
+  catch
+    :exit, {:noproc, _} -> {unknown_power(), nil}
+  end
+
   @doc "Sends `pid` the policy whenever it changes; returns the current one."
   def subscribe(pid, ref \\ nil), do: GenServer.call(__MODULE__, {:subscribe, pid, ref})
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
@@ -120,12 +131,26 @@ defmodule HalC2.BackgroundPolicy do
   @impl true
   def init(nil) do
     send(self(), :probe_power)
-    {:ok, %{leases: %{}, power: unknown_power(), monitors: %{}, watchers: %{}, power_timer: nil}}
+
+    {:ok,
+     %{
+       leases: %{},
+       power: unknown_power(),
+       power_received: nil,
+       monitors: %{},
+       watchers: %{},
+       power_timer: nil
+     }}
   end
 
   @impl true
   def handle_call(:snapshot, _from, state),
     do: {:reply, compute(state.leases, state.power, settings(), now_ms()), state}
+
+  def handle_call(:host_power, _from, state) do
+    age = if state.power_received, do: System.monotonic_time(:millisecond) - state.power_received
+    {:reply, {state.power, age}, state}
+  end
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)
@@ -210,7 +235,14 @@ defmodule HalC2.BackgroundPolicy do
         _ -> true
       end
 
-    {:noreply, if(newer, do: notify(state, %{state | power: snapshot}), else: state)}
+    # Kept beside the report, stamped by the MC's clock when it arrives.
+    received = System.monotonic_time(:millisecond)
+
+    {:noreply,
+     if(newer,
+       do: notify(state, %{state | power: snapshot, power_received: received}),
+       else: state
+     )}
   end
 
   # A lease not renewed by the time it expires goes.
@@ -244,7 +276,8 @@ defmodule HalC2.BackgroundPolicy do
     state = %{state | power_timer: Process.send_after(self(), :probe_power, @power_every)}
 
     case state.power["source"] in ["unknown", "node-linux"] && os_power() do
-      %{} = power -> {:noreply, notify(state, %{state | power: power})}
+      # The MC's own reading has no receive age (`host_power/0`).
+      %{} = power -> {:noreply, notify(state, %{state | power: power, power_received: nil})}
       _ -> {:noreply, state}
     end
   end

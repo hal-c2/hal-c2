@@ -57,6 +57,7 @@ defmodule HalC2.Test.Features do
     select = fn scenarios, inherited ->
       scenarios
       |> Enum.filter(&mc?(&1, inherited))
+      |> Enum.flat_map(&without_dropped_examples/1)
       |> Enum.flat_map(&without_backlog(&1, inherited, backlog?))
       |> Enum.map(&name_examples/1)
     end
@@ -83,6 +84,20 @@ defmodule HalC2.Test.Features do
         end
 
       true ->
+        [scenario]
+    end
+  end
+
+  # A `@dropped` Examples table leaves its outline's other tables running.
+  defp without_dropped_examples(scenario) do
+    case Map.get(scenario, :examples) do
+      [_ | _] = examples ->
+        case Enum.reject(examples, &("dropped" in &1.tags)) do
+          [] -> []
+          kept -> [%{scenario | examples: kept}]
+        end
+
+      _ ->
         [scenario]
     end
   end
@@ -173,13 +188,14 @@ defmodule HalC2.Test.Features do
   defp sandbox_check(_file), do: :ok
 
   # Example tables carry tags too; an outline runs when any of its tables is a
-  # MC table. (No feature uses per-table surface tags today.)
+  # MC table. (No feature uses per-table surface tags today.) A dropped table is
+  # left out by `without_dropped_examples/1`, not with its outline.
   defp mc?(scenario, inherited) do
     tags =
       inherited ++
         scenario.tags ++
         Enum.flat_map(Map.get(scenario, :examples) || [], & &1.tags)
 
-    "mc" in tags and "dropped" not in tags
+    "mc" in tags and "dropped" not in (inherited ++ scenario.tags)
   end
 end

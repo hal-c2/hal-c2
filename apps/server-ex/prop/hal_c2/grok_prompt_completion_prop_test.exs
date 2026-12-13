@@ -1,4 +1,6 @@
 defmodule HalC2.GrokPromptCompletionPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine over Grok turns (`HalC2.Acp.ThreadRuntime`) whose prompts
   Grok may never answer: a turn ends by whichever settles it first, Grok's
@@ -387,8 +389,8 @@ defmodule HalC2.GrokPromptCompletionPropTest do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{fake}' FAKE_BIN="$0"
-    exec python3 -u '#{@script}' "$@"
+    export FAKE_DIR=#{sh(fake)} FAKE_BIN="$0"
+    exec python3 -u #{sh(@script)} "$@"
     """)
 
     File.chmod!(bin, 0o755)

@@ -134,14 +134,28 @@ Feature: MC plugins
     Then the save is refused with the plugin's message
     And the previous settings are kept
 
-  # hal-c2/hal-c2#1674: a plugin that is off has no module to check its settings with.
-  @mc @backlog
+  # A plugin file compiles when the MC finds it, and a package keeps its code once it has
+  # run, so either checks a save while it is off. A package that never ran has no code to
+  # check it with (hal-c2/hal-c2#1674): see the next scenario.
+  @mc
   Scenario: Settings a plugin refuses are refused while it is off too
     Given the git host "gitea" asks for a base URL and a token
-    And "gitea" is off
+    And the plugin "gitea" is off
     When the user saves a base URL that is not a URL
     Then the save is refused with the plugin's message
     And the previous settings are kept
+
+  # A package compiles only once the user lets it run (hal-c2/hal-c2#1674): checking a save
+  # by compiling it would run code the user has not turned on. The check comes when it is
+  # turned on instead, and a plugin never runs on settings its code refuses.
+  @mc
+  Scenario: A package is not turned on with settings it refuses, saved while it was off
+    Given a plugin package that is off and has never run
+    And its settings hold a value its code refuses
+    When the user turns the package on
+    Then it stays off, and the refusal names the setting and how to fix it
+    And a save its code refuses is now refused while it is off
+    And once the setting is fixed it turns on with it
 
   # As hal-c2.writeSettings asks the shell's scope for a provider's binary.
   @mc

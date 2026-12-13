@@ -28,6 +28,9 @@ ShellWindow {
     readonly property color ink: Theme.palette.color("text", "#c0caf5")
     readonly property color dim: Theme.palette.color("secondaryLabel", "#a9b1d6")
     readonly property color line: Theme.palette.color("border", "#3d4461")
+    // Under Increase Contrast the rules between the bands are drawn in full.
+    readonly property bool moreContrast: Qt.styleHints.accessibility.contrastPreference === Qt.HighContrast
+    readonly property color rule: moreContrast ? Qt.alpha(dim, 1) : line
     // The ANSI slots land in the theme when it came from a terminal; a hand-
     // written theme falls back to its semantic colours.
     readonly property color blue: Theme.palette.color("ansiBlue", Theme.palette.color("accent", "#7aa2f7"))
@@ -38,25 +41,42 @@ ShellWindow {
     readonly property var swatches: [Theme.palette.color("ansiBlack", Theme.palette.color("surfaceRaised", "#2e3247")), Theme.palette.color("ansiRed", Theme.palette.color("error", "#f7768e")), Theme.palette.color("ansiGreen", Theme.palette.color("update", "#9ece6a")), Theme.palette.color("ansiYellow", Theme.palette.color("warning", "#e0af68")), Theme.palette.color("ansiBlue", Theme.palette.color("accent", "#7aa2f7")), Theme.palette.color("ansiMagenta", Theme.palette.color("accentSurface", "#374465")), Theme.palette.color("ansiCyan", Theme.palette.color("info", "#7dcfff")), Theme.palette.color("ansiWhite", Theme.palette.color("textMuted", "#757b98")), Theme.palette.color("ansiBrightBlack", Theme.palette.color("border", "#31364e")), Theme.palette.color("ansiBrightRed", Theme.palette.color("errorForeground", "#f7768e")), Theme.palette.color("ansiBrightGreen", Theme.palette.color("updateForeground", "#9ece6a")), Theme.palette.color("ansiBrightYellow", Theme.palette.color("warningForeground", "#e0af68")), Theme.palette.color("ansiBrightBlue", Theme.palette.color("focus", "#7aa2f7")), Theme.palette.color("ansiBrightMagenta", Theme.palette.color("accent", "#bb9af7")), Theme.palette.color("ansiBrightCyan", Theme.palette.color("info", "#7dcfff")), Theme.palette.color("ansiBrightWhite", Theme.palette.color("text", "#c0caf5"))]
 
     property date now: new Date()
+    // On macOS the content reaches under the title bar and AppKit keeps the
+    // traffic lights, centred in its strip at the window's top left: the
+    // status line is that strip, as tall as it, so the lights and its text
+    // share a centre, and starts clear of them.
+    readonly property bool underTitleBar: frame.SafeArea.margins.top > 0
+    readonly property real lightsInset: underTitleBar ? 80 : 14
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
 
     width: 1360
     height: 860
+    flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Theme.frameless ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
+    // AppKit would draw the title over the status line (hal-c2/ljos-ui#1285).
+    title: underTitleBar ? "" : route !== null && route.title ? qsTr("%1 — %2").arg(route.title).arg(appName) : appName
 
+    // The clock ticks only while it is shown and the window can be seen,
+    // and catches up as it starts.
     Timer {
+        objectName: "statusClock"
         interval: 1000
-        running: root.visible && root.showClock
+        running: root.showClock && root.visible && root.visibility !== Window.Minimized
         repeat: true
+        triggeredOnStart: true
         onTriggered: root.now = new Date()
     }
 
+    // A piece of the status line. It is read as its text unless it says
+    // otherwise; the pieces that only decorate are left out.
     component Segment: Text {
         color: root.dim
         font.family: Theme.fontMono
-        font.pixelSize: 12
+        font.pixelSize: Theme.type.meta.size
         verticalAlignment: Text.AlignVCenter
         Layout.fillHeight: true
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
     }
 
     // A solid powerline block: palette colour behind bold chrome-coloured text.
@@ -66,6 +86,9 @@ ShellWindow {
         Layout.fillHeight: true
         Layout.preferredWidth: label.implicitWidth + 24
         color: root.yellow
+        // Read as the block, once: its label is not read again.
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
 
         Segment {
             id: label
@@ -74,18 +97,25 @@ ShellWindow {
             horizontalAlignment: Text.AlignHCenter
             color: root.chrome
             font.bold: true
+            Accessible.ignored: true
         }
     }
 
     ColumnLayout {
+        id: frame
+
         anchors.fill: parent
         spacing: 0
 
         // Status line: the wordmark as the app draws it, then a prompt.
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 34
+            Layout.preferredHeight: root.underTitleBar ? frame.SafeArea.margins.top : 34
             color: root.chrome
+            // The window's title bar: it moves and maximizes the window, and
+            // holds the segments a screen reader reads.
+            Accessible.role: Accessible.TitleBar
+            Accessible.name: qsTr("Status line")
 
             DragHandler {
                 target: null
@@ -94,6 +124,8 @@ ShellWindow {
             }
 
             TapHandler {
+                // TODO(hal-c2/ljos-ui#1288): on macOS, what the user set for a
+                // title bar's double-click.
                 onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
             }
 
@@ -103,8 +135,10 @@ ShellWindow {
 
                 HalC2Wordmark {
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.leftMargin: 14
-                    size: 10
+                    Layout.leftMargin: root.lightsInset
+                    // Sized as the sidebar's brand is: an outline has no
+                    // weight, and its size is its capitals' height.
+                    size: Theme.type.caption.size
                     // "DEV" after C2 in a development shell (StageController).
                     dev: Shell.state.stage?.artwork === "dev"
                 }
@@ -121,6 +155,7 @@ ShellWindow {
                     text: "❯"
                     color: root.green
                     font.bold: true
+                    Accessible.ignored: true
                 }
 
                 // The prompt, as a shell's would read in the thread's
@@ -133,12 +168,14 @@ ShellWindow {
                     font.bold: true
                     elide: Text.ElideRight
                     text: root.workspace?.projectTitle ?? ""
+                    Accessible.name: qsTr("Project %1").arg(text)
                 }
 
                 Segment {
                     Layout.leftMargin: 6
                     visible: branchName.visible
                     text: qsTr("on")
+                    Accessible.ignored: true
                 }
 
                 ShellIcon {
@@ -150,8 +187,14 @@ ShellWindow {
                     color: root.magenta
                 }
 
+                // The branch is read with what it carries, as one: "Branch
+                // main, 3 changes, 2 ahead".
                 Segment {
                     id: branchName
+
+                    readonly property int changes: root.git?.hasWorkingTreeChanges === true ? Math.max(1, root.git.changedFiles ?? 0) : 0
+                    readonly property int ahead: root.git?.hasUpstream === true ? root.git.aheadCount : 0
+                    readonly property int behind: root.git?.hasUpstream === true ? root.git.behindCount : 0
 
                     Layout.leftMargin: 4
                     Layout.maximumWidth: 260
@@ -159,22 +202,25 @@ ShellWindow {
                     color: root.magenta
                     elide: Text.ElideMiddle
                     text: root.workspace?.branch ?? ""
+                    Accessible.name: [qsTr("Branch %1").arg(text), changes === 1 ? qsTr("1 change") : changes > 1 ? qsTr("%1 changes").arg(changes) : "", ahead > 0 ? qsTr("%1 ahead").arg(ahead) : "", behind > 0 ? qsTr("%1 behind").arg(behind) : ""].filter(part => part.length > 0).join(", ")
                 }
 
                 // Uncommitted changes, then how far the branch is from its
-                // upstream, starship's way.
+                // upstream, starship's way, each with its count.
                 Segment {
                     Layout.leftMargin: 6
-                    visible: root.git?.hasWorkingTreeChanges === true
+                    visible: branchName.changes > 0
                     color: root.yellow
-                    text: "*"
+                    text: "*" + branchName.changes
+                    Accessible.ignored: true
                 }
 
                 Segment {
                     Layout.leftMargin: 6
-                    visible: root.git !== null && root.git.hasUpstream && (root.git.aheadCount > 0 || root.git.behindCount > 0)
+                    visible: branchName.ahead > 0 || branchName.behind > 0
                     color: root.cyan
-                    text: root.git ? [root.git.aheadCount > 0 ? "↑" + root.git.aheadCount : "", root.git.behindCount > 0 ? "↓" + root.git.behindCount : ""].filter(part => part.length > 0).join(" ") : ""
+                    text: [branchName.ahead > 0 ? "↑" + branchName.ahead : "", branchName.behind > 0 ? "↓" + branchName.behind : ""].filter(part => part.length > 0).join(" ")
+                    Accessible.ignored: true
                 }
 
                 Item {
@@ -199,6 +245,7 @@ ShellWindow {
                     color: root.magenta
                     font.bold: true
                     text: root.composerState && root.composerState.selectedModel ? root.composerState.selectedModel : ""
+                    Accessible.name: qsTr("Model %1").arg(text)
                 }
 
                 // The sixteen slots as a chip: normal row over bright row.
@@ -206,6 +253,7 @@ ShellWindow {
                     Layout.alignment: Qt.AlignVCenter
                     Layout.rightMargin: 14
                     visible: root.showSwatches
+                    Accessible.ignored: true
                     columns: 8
                     spacing: 2
 
@@ -226,11 +274,13 @@ ShellWindow {
                     Layout.rightMargin: 14
                     visible: root.showClock
                     text: Qt.formatDateTime(root.now, "ddd dd MMM")
+                    Accessible.name: Qt.formatDate(root.now, "dddd d MMMM")
                 }
 
                 Block {
                     visible: root.showClock
                     text: Qt.formatDateTime(root.now, "HH:mm:ss")
+                    Accessible.name: Qt.formatTime(root.now, "HH:mm")
                 }
 
                 WindowControls {
@@ -247,7 +297,7 @@ ShellWindow {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
-            color: root.line
+            color: root.rule
         }
 
         // Threads, then a tab per page an MC plugin adds; hidden while there are
@@ -279,7 +329,10 @@ ShellWindow {
                     Layout.fillHeight: true
                     visible: !root.settingsActive && (!root.sidebarCollapsed || width > 0)
 
+                    // Snaps when the system or the "Reduce motion" setting asks for less motion.
                     Behavior on Layout.preferredWidth {
+                        enabled: !Terminals.reduceMotion
+
                         NumberAnimation {
                             duration: 220
                             easing.type: Easing.OutCubic
@@ -296,7 +349,7 @@ ShellWindow {
                 Rectangle {
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
-                    color: root.line
+                    color: root.rule
                 }
 
                 ColumnLayout {

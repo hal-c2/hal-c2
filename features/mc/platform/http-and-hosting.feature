@@ -70,21 +70,21 @@ Feature: The MC's HTTP surface and what it hosts
       | the pull request provider is unavailable  | service unavailable     |
       | fetching the diff fails                   | bad gateway             |
 
-  @mc @backlog
+  @mc
   Scenario: A client loads the shell snapshot over HTTP and then follows the socket
     Given a client with orchestration:read
     When it asks for "/api/orchestration/shell"
     Then it receives every project and active thread row with the sequence they are at
     And subscribing to the shell after that sequence sends only what changed since
 
-  @mc @backlog
+  @mc
   Scenario: The HTTP shell snapshot does not wait for repository lookups
     Given a project whose repository identity is still being looked up
     When a client asks for the shell snapshot over HTTP
     Then the answer comes at once with that project's repository left empty
     And the repository arrives later over the socket
 
-  @mc @backlog
+  @mc
   Scenario Outline: A client loads a thread over HTTP
     Given a client with orchestration:read
     When it asks for "<route>" of an existing thread
@@ -108,17 +108,22 @@ Feature: The MC's HTTP surface and what it hosts
       | /api/orchestration/threads/:threadId/bounded | its newest turns, a history cursor and whether more exists |
       | /api/orchestration/threads/:threadId/history | the page of turns before the cursor it sent                |
 
-  @mc @backlog
+  @mc
   Scenario Outline: Orchestration snapshots that cannot be served over HTTP
     When a client asks for a thread over HTTP and <problem>
     Then the MC answers <status> with reason "<reason>"
 
     Examples:
+      | problem                   | status    | reason           |
+      | the thread does not exist | not found | thread_not_found |
+
+    # A history cursor came with the paging routes, dropped above.
+    @dropped
+    Examples:
       | problem                                   | status          | reason                 |
-      | the thread does not exist                 | not found       | thread_not_found       |
       | its history cursor is not one the MC gave | invalid request | invalid_history_cursor |
 
-  @mc @backlog
+  @mc
   Scenario: Orchestration snapshots over HTTP need the read scope
     Given a client without orchestration:read
     When it asks for the shell snapshot or a thread over HTTP
