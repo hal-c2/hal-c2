@@ -276,9 +276,17 @@ defmodule HalC2.Orchestration.Delegation do
   (`Orchestration.stop_plugin_thread/3`) asks for one cascade, not two.
   """
   def cancel(thread_id, task_id, opts \\ []) do
+    task = subagent(thread_id, task_id)
+    result = cancel(thread_id, task_id, task, opts)
+    # The Stop's mark (`stop_delegated/1`) is done with once the cancel has gone
+    # through, or found the task ended; a crash before this leaves it for the boot.
+    if is_binary(task["stopRequestedAt"]), do: unmark_stop(thread_id, task_id)
+    result
+  end
+
+  defp cancel(thread_id, task_id, task, opts) do
     with %{} = task <-
-           subagent(thread_id, task_id) ||
-             {:error, "task_not_found", "The task was not found for this thread."},
+           task || {:error, "task_not_found", "The task was not found for this thread."},
          # Settled before the child is interrupted, so the report of the interrupted run
          # finds the task ended and wakes nobody; a task that ended meanwhile is not
          # cancelled.
@@ -1136,6 +1144,22 @@ defmodule HalC2.Orchestration.Delegation do
     end
 
     :ok
+  end
+
+  @doc """
+  Clears the Stop's mark (`stopRequestedAt`) from `thread_id`'s task `task_id` once
+  the Stop is finished, by `cancel/3` or by the boot (`HalC2.Orchestration.Recovery`),
+  so no later boot finishes it again.
+  """
+  def unmark_stop(thread_id, task_id) do
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      unmark = fn
+        %{"stopRequestedAt" => _} = task -> Map.delete(task, "stopRequestedAt")
+        _ -> nil
+      end
+
+      {Enum.reject([Orchestration.upsert(state, "subagent", task_id, unmark)], &is_nil/1), :ok}
+    end)
   end
 
   @doc """

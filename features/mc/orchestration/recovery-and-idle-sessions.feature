@@ -177,6 +177,15 @@ Feature: Recovering from restarts and releasing idle sessions
     Then the continuation names the command by a shortened label that ends on a whole character
     And Codex receives the continuation
 
+  # Review of hal-c2#2412: a command that fits is named as it was run, lines and all, so
+  # the agent can start a multi-line script again as it was.
+  @mc
+  Scenario: A background command that fits is named as it was run
+    Given project "demo" continues threads after a server update
+    And thread "t1" left running a short background command over several lines
+    When the MC restarts
+    Then the continuation names the command exactly as it was run
+
   # Upstream #19291: a run that ended to wait on a monitor or subagent never woke after an update,
   # and its delegating parent took the interim message as the result.
   @mc @priority-high

@@ -40,6 +40,8 @@ defmodule HalC2.Orchestration.Recovery do
   @active ~w(pending preparing queued starting running waiting active)
   # Turn items of work a provider can leave running after its turn (`BackgroundWork`).
   @background ~w(command_execution dynamic_tool subagent)
+  # The longest label a continuation names background work by (`label/1`).
+  @label_length 160
   @cut_off "Cancelled because the server "
   # Background work whose provider process went away without ending it (`end_orphaned_work/1`).
   @orphaned "Cancelled because the provider's process stopped before the work completed."
@@ -477,8 +479,9 @@ defmodule HalC2.Orchestration.Recovery do
     end)
   end
 
+  # A command is named as it was run, lines and all, unless it is too long to name.
   defp work(%{"type" => "command_execution", "input" => input}) when is_binary(input),
-    do: label(input)
+    do: if(String.length(input) > @label_length, do: label(input), else: input)
 
   defp work(item) do
     kind =
@@ -642,9 +645,15 @@ defmodule HalC2.Orchestration.Recovery do
     false
   end
 
+  # Finishes the Stop, then clears its mark, so no later boot does it again.
+  defp finish_stop(parent, task) do
+    stop(parent, task)
+    HalC2.Orchestration.Delegation.unmark_stop(parent, task["id"])
+  end
+
   # A task the boot already settled cancelled, its child having no run to report, still
   # loses what its child had queued when the Stop came, as the cancel would have done.
-  defp finish_stop(_parent, %{"status" => "cancelled", "childThreadId" => child} = task) do
+  defp stop(_parent, %{"status" => "cancelled", "childThreadId" => child} = task) do
     for run <- StreamState.list(HalC2.Streams.state(child), "run"),
         run["status"] == "queued",
         (run["createdAt"] || run["updatedAt"] || "") <= task["stopRequestedAt"],
@@ -656,7 +665,7 @@ defmodule HalC2.Orchestration.Recovery do
           })
   end
 
-  defp finish_stop(parent, task) do
+  defp stop(parent, task) do
     if task["status"] not in ~w(completed failed interrupted cancelled),
       do: HalC2.Orchestration.Delegation.cancel(parent, task["id"])
   end
@@ -825,7 +834,6 @@ defmodule HalC2.Orchestration.Recovery do
   # A label in a continuation: one line, at most @label_length characters, cut on a
   # whole character. A label cut inside an emoji left half of it, and Codex dropped
   # the whole continuation it could not read (upstream #29647).
-  @label_length 160
   defp label(text) do
     text = text |> String.replace(~r/\s+/u, " ") |> String.trim()
 

@@ -1976,6 +1976,36 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     Map.put(context, :long_command, command)
   end
 
+  step "thread {string} left running a short background command over several lines",
+       %{args: [thread]} = context do
+    command = "cat <<'EOF' > notes.txt\n  two  spaces\nEOF\nnpm run dev"
+    context = idle_turn(context, thread)
+
+    context =
+      World.dispatch_message(context, thread, "Start this in the background: #{command}")
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_run(context, thread, &(&1["ordinal"] == 2 and &1["status"] == "completed"))
+    context = await_background(context)
+    Process.exit(context.runtime, :kill)
+    assert_receive {:DOWN, _, :process, _, :killed}
+    Map.put(context, :short_command, command)
+  end
+
+  step "the continuation names the command exactly as it was run", context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.thread))
+
+    assert [%{"text" => text}] =
+             for(
+               %{"creationSource" => "server", "role" => "user"} = message <-
+                 World.entities(context, context.thread, "message"),
+               do: message
+             )
+
+    assert text =~ "the background command `#{context.short_command}`."
+    context
+  end
+
   step "the continuation names the command by a shortened label that ends on a whole character",
        context do
     :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.thread))

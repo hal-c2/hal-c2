@@ -31,6 +31,8 @@ defmodule HalC2.DelegationProofTest do
       # It marks the task stopped first, which a boot after a crash finishes.
       "HalC2.Orchestration.Delegation.stop_delegated/1" => ~w(stop-mark cancel cancel-refused),
       "HalC2.Orchestration.Delegation.child_stopped/1" => "cancel",
+      # The Stop's cancel and the boot that finishes it clear its mark.
+      "HalC2.Orchestration.Delegation.unmark_stop/2" => ~w(cancel cancel-refused finish-stop),
       "HalC2.Orchestration.Delegation.reconcile/2" => ~w(reconcile-boot reconcile-after),
       "HalC2.Orchestration.Recovery.run/0" => ~w(reconcile-boot recover-settle),
       "HalC2.Orchestration.Recovery.settle/2" => "recover-settle",
@@ -175,6 +177,10 @@ defmodule HalC2.DelegationProofTest do
 
     test "a result acknowledged to a wait was there to read, from #{init}", %{proof: proof} do
       refute_reachable(proof, unquote(init), "unread", [])
+    end
+
+    test "the Stop's mark is gone once its task ended, from #{init}", %{proof: proof} do
+      refute_reachable(proof, unquote(init), "stale-stop", [])
     end
 
     test "a task never ends while a command of its child runs, from #{init}", %{proof: proof} do

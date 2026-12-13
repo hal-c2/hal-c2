@@ -167,12 +167,14 @@ mod DELEGATION is
   --- cancel/2 -------------------------------------------------------------------------
 
   --- The task is cancelled before run.interrupt; the interrupted run then reports.
+  --- Either way the Stop's mark, if any, is done with.
   rl [cancel] :
     { cancel-call mc(up) child(true, N, K) task(running, D, W) settles(S) C }
     => { mc(up) child(true, N, N) task(cancelled, disposed, W) settles(s S)
-         (if K < N then rep(N, attempts) else empty fi) unbg(C) } .
+         (if K < N then rep(N, attempts) else empty fi) unstop(unbg(C)) } .
   crl [cancel-refused] :
-    cancel-call mc(up) child(true, N, K) task(T, D, W) => mc(up) child(true, N, K) task(T, D, W)
+    { cancel-call mc(up) child(true, N, K) task(T, D, W) C }
+    => { mc(up) child(true, N, K) task(T, D, W) unstop(C) }
     if T =/= running .
 
   --- stop_delegated/1 ------------------------------------------------------------------
@@ -214,6 +216,9 @@ mod DELEGATION is
   op idle-parent : Conf -> Conf .
   eq idle-parent(parent(B) C) = parent(idle) C .
   eq idle-parent(C) = C [owise] .
+  op unstop : Conf -> Conf .
+  eq unstop(stop-req C) = C .
+  eq unstop(C) = C [owise] .
   op uncut : Conf -> Conf .
   eq uncut(cut C) = C .
   eq uncut(C) = C [owise] .
@@ -223,16 +228,19 @@ mod DELEGATION is
   crl [continue] : { mc(b3) cut child(true, N, N) C } => { mc(b4) child(true, s N, N) C }
     if N < 3 /\ not stop-asked(C) .
   rl [skip-continue] : { mc(b3) C } => { mc(b4) uncut(C) } .
-  --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/2 does.
+  --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/2 does,
+  --- or left as it ended, and the mark cleared, so no later boot finishes it again.
   rl [finish-stop] : { mc(b4) stop-req task(running, D, W) settles(S) C }
-    => { mc(b4) stop-req task(cancelled, disposed, W) settles(s S) C } .
+    => { mc(b4) task(cancelled, disposed, W) settles(s S) C } .
+  crl [finish-stop] : { mc(b4) stop-req task(T, D, W) C } => { mc(b4) task(T, D, W) C }
+    if T =/= running .
   crl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(C) } if not stop-due(C) .
 
   op stop-asked : Conf -> Bool .
   eq stop-asked(stop-req C) = true .
   eq stop-asked(C) = false [owise] .
   op stop-due : Conf -> Bool .
-  eq stop-due(stop-req task(running, D, W) C) = true .
+  eq stop-due(stop-req C) = true .
   eq stop-due(C) = false [owise] .
 
   --- environment ----------------------------------------------------------------------
@@ -297,6 +305,16 @@ mod DELEGATION is
   ceq owing-settled({ task(ended, D, W) child(true, N, K) C }) = true if K < N .
   eq owing-settled({ task(ended, D, W) bg C }) = true .
   eq owing-settled({ C }) = false [owise] .
+
+  --- The Stop's mark outlives the Stop: the task ended, nothing is left to cancel it,
+  --- and the MC is up, so only a later boot would see the mark, and finish it again.
+  op stale-stop : Sys -> Bool .
+  ceq stale-stop({ mc(up) stop-req task(T, D, W) C }) = true
+    if T =/= running /\ not cancelling(C) .
+  eq stale-stop({ C }) = false [owise] .
+  op cancelling : Conf -> Bool .
+  eq cancelling(cancel-call C) = true .
+  eq cancelling(C) = false [owise] .
 
   --- Ended (not cancelled) while a command of the child runs.
   eq bg-settled({ task(ended, D, W) bg C }) = true .
