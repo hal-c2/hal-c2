@@ -8,6 +8,7 @@ mod common;
 mod alerts;
 mod alerts_parity_prop;
 mod archived_threads;
+mod attachment_viewer_brick;
 mod attachment_viewer_parity_prop;
 mod aws;
 mod background_activity;

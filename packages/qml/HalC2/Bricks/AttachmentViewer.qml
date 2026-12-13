@@ -48,81 +48,77 @@ Dialog {
 
     Overlay.modal: ShellScrim {}
     background: ShellPopoverSurface {}
-    contentItem: Item {
-        implicitWidth: viewerCol.implicitWidth
-        implicitHeight: viewerCol.implicitHeight
+    contentItem: ColumnLayout {
+        spacing: Theme.space.sm
 
-        ColumnLayout {
-            id: viewerCol
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
 
-            width: parent.width
-            spacing: Theme.space.sm
-
-            RowLayout {
+            Label {
+                objectName: "attachmentViewerName"
                 Layout.fillWidth: true
-                spacing: 8
-
-                Label {
-                    objectName: "attachmentViewerName"
-                    Layout.fillWidth: true
-                    text: dialog.attachment?.name ?? ""
-                    color: dialog.foreground
-                    font.pixelSize: Theme.type.title.size
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideMiddle
-                }
-                Label {
-                    text: dialog.attachment?.origin ?? ""
-                    color: dialog.muted
-                    font.pixelSize: Theme.type.meta.size
-                }
-                ShellButton {
-                    objectName: "attachmentViewerSource"
-                    visible: dialog.hasSource
-                    subtle: true
-                    text: dialog.source ? qsTr("Rendered") : qsTr("Source")
-                    onClicked: {
-                        dialog.source = !dialog.source;
-                        // A sent page's source is read fresh; it may not be text at all.
-                        if (dialog.source && dialog.kind === "page")
-                            Shell.dispatch("attachment.viewer.source");
-                    }
-                }
-                ShellButton {
-                    objectName: "attachmentViewerCopy"
-                    visible: (dialog.attachment?.text ?? null) !== null
-                    subtle: true
-                    text: dialog.attachment?.truncated ? qsTr("Copy part shown") : qsTr("Copy")
-                    onClicked: Shell.dispatch("attachment.viewer.copy")
-                }
-                ShellButton {
-                    objectName: "attachmentViewerSave"
-                    visible: dialog.attachment?.origin === qsTr("Sent") && dialog.kind !== "loading" && dialog.kind !== "failed"
-                    subtle: true
-                    text: qsTr("Save")
-                    onClicked: Shell.dispatch("attachment.viewer.save")
-                }
-                ShellButton {
-                    objectName: "attachmentViewerRemove"
-                    visible: dialog.attachment?.removable === true
-                    text: qsTr("Remove")
-                    tint: Theme.palette.color("errorForeground", "#ef4444")
-                    onClicked: Shell.dispatch("attachment.viewer.remove")
-                }
-                ShellButton {
-                    objectName: "attachmentViewerClose"
-                    subtle: true
-                    iconName: "x"
-                    Accessible.name: qsTr("Close")
-                    onClicked: dialog.reject()
+                text: dialog.attachment?.name ?? ""
+                color: dialog.foreground
+                font.pixelSize: Theme.type.title.size
+                font.weight: Font.DemiBold
+                elide: Text.ElideMiddle
+            }
+            Label {
+                text: dialog.attachment?.origin ?? ""
+                color: dialog.muted
+                font.pixelSize: Theme.type.meta.size
+            }
+            ShellButton {
+                objectName: "attachmentViewerSource"
+                visible: dialog.hasSource
+                subtle: true
+                text: dialog.source ? qsTr("Rendered") : qsTr("Source")
+                onClicked: {
+                    dialog.source = !dialog.source;
+                    // A sent page's source is read fresh; it may not be text at all.
+                    if (dialog.source && dialog.kind === "page")
+                        Shell.dispatch("attachment.viewer.source");
                 }
             }
+            ShellButton {
+                objectName: "attachmentViewerCopy"
+                visible: (dialog.attachment?.text ?? null) !== null
+                subtle: true
+                text: dialog.attachment?.truncated ? qsTr("Copy part shown") : qsTr("Copy")
+                onClicked: Shell.dispatch("attachment.viewer.copy")
+            }
+            ShellButton {
+                objectName: "attachmentViewerSave"
+                visible: dialog.attachment?.origin === qsTr("Sent") && dialog.kind !== "loading" && dialog.kind !== "failed"
+                subtle: true
+                text: qsTr("Save")
+                onClicked: Shell.dispatch("attachment.viewer.save")
+            }
+            ShellButton {
+                objectName: "attachmentViewerRemove"
+                visible: dialog.attachment?.removable === true
+                text: qsTr("Remove")
+                tint: Theme.palette.color("errorForeground", "#ef4444")
+                onClicked: Shell.dispatch("attachment.viewer.remove")
+            }
+            ShellButton {
+                objectName: "attachmentViewerClose"
+                subtle: true
+                iconName: "x"
+                Accessible.name: qsTr("Close")
+                onClicked: dialog.reject()
+            }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
 
             Image {
                 objectName: "attachmentViewerImage"
                 Accessible.name: dialog.attachment?.name ?? ""
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
                 visible: dialog.kind === "image"
                 source: dialog.kind === "image" ? dialog.attachment.url : ""
                 sourceSize: Qt.size(1440, 1120)
@@ -136,8 +132,7 @@ Dialog {
 
                 readonly property bool wanted: dialog.kind === "video" || dialog.kind === "audio" || dialog.kind === "document"
 
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
                 visible: wanted && status !== Loader.Error
                 onWantedChanged: load()
                 Component.onCompleted: load()
@@ -160,8 +155,7 @@ Dialog {
             Flickable {
                 id: page
 
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
                 visible: dialog.kind === "text" || dialog.hasSource
                 clip: true
                 contentHeight: (body.item as Item)?.implicitHeight ?? 0
@@ -231,8 +225,7 @@ Dialog {
             }
             Label {
                 objectName: "attachmentViewerLoading"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
                 visible: dialog.kind === "loading"
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
@@ -240,8 +233,7 @@ Dialog {
                 color: dialog.muted
             }
             ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
                 visible: dialog.kind === "failed"
                 spacing: Theme.space.sm
 
@@ -264,8 +256,7 @@ Dialog {
             }
             Label {
                 objectName: "attachmentViewerUnsupported"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
                 visible: dialog.kind === "unsupported" || (media.wanted && media.status === Loader.Error)
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
