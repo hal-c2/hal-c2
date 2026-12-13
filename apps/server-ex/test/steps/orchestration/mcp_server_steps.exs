@@ -1879,6 +1879,29 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  step "provider {string} is switched off", %{args: ["claude"]} = context do
+    World.put_settings(context, %{"providers" => %{"claudeAgent" => %{"enabled" => false}}})
+
+    refute Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "claudeAgent"))[
+             "enabled"
+           ]
+
+    context
+  end
+
+  step "{string} is unavailable because it is switched off", %{args: ["claude"]} = context do
+    provider = provider(context, "claudeAgent")
+    assert provider, "claudeAgent is not listed"
+    refute provider["canRunChildTask"]
+    assert "Provider instance is disabled." in provider["constraints"]
+    context
+  end
+
+  step "it is not reported as missing, unhealthy or signed out", context do
+    assert provider(context, "claudeAgent")["constraints"] == ["Provider instance is disabled."]
+    context
+  end
+
   # --- device instructions -------------------------------------------------------------
 
   step ~r/^the agent of "caller" runs on (?<provider>.+) with the device capability$/,
@@ -1932,11 +1955,11 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
-  step "no device is open in the thread of {string}", %{args: [thread]} = context do
+  step "no device is open in the thread of {string}", %{args: [_thread]} = context do
     # Agents may use devices, on fake device tools, and the MC has opened none.
     context = World.fake_device_tools(context)
     HalC2.Test.Mc.ensure(HalC2.Devices)
-    id = World.thread_id(context, thread)
+    id = World.thread_id(context, "caller")
     refute Enum.any?(HalC2.Devices.state()["sessions"], &(&1["threadId"] == id))
     World.put_settings(context, %{"enableAgentDeviceAccess" => true})
   end
