@@ -61,8 +61,12 @@ Item {
             made.thread = Qt.binding(() => part.thread);
         if (made.slotData !== undefined)
             made.slotData = Qt.binding(() => part.slotData);
+        // Filling, the part is the holder's size; else as wide as the part,
+        // which its place sizes (a column's width), at its own height.
         if (part.fill)
             made.anchors.fill = holder;
+        else
+            made.width = Qt.binding(() => holder.width);
         part.context = context;
         part.item = made;
     }

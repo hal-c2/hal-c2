@@ -6,7 +6,8 @@ import HalC2.Shell
 // contributes, and then by `mode`: "replace" puts the contributions in its
 // place, "append" after it, "single_winner" only the first by plugin order.
 // A slot that `fill`s hands each contribution the slot's whole area instead
-// of a cell in a row (the window's overlays: a part over everything).
+// of a cell in a row (the window's overlays: a part over everything). A
+// `vertical` slot stacks them, each as wide as the slot.
 //
 //   PluginSlot { name: "statusbar"; Text { text: qsTr("Ready") } }
 Item {
@@ -39,6 +40,8 @@ Item {
             const item = contribution.delegate.createObject(holder, given);
             if (slot.fill && item !== null && item instanceof Item)
                 item.anchors.fill = holder;
+            else if (slot.vertical && item !== null && item instanceof Item)
+                item.width = Qt.binding(() => slot.width);
             if (contribution.mc === true && item !== null) {
                 // An MC plugin's part is a PluginPart, which loads its file itself.
                 if (item.slotData !== undefined)
@@ -68,9 +71,12 @@ Item {
         slot.shown = shown;
     }
 
-    implicitWidth: slot.fill ? 0 : content.implicitWidth
+    // A vertical slot's items take its width, so its own is the widest
+    // item's wish, not the column's.
+    implicitWidth: slot.fill ? 0 : slot.vertical ? slot.items.reduce((widest, item) => Math.max(widest, item.implicitWidth), fallback.visible ? fallback.implicitWidth : 0) : content.implicitWidth
     implicitHeight: slot.fill ? 0 : content.implicitHeight
     onModeChanged: rebuild()
+    onVerticalChanged: rebuild()
     onFillChanged: rebuild()
     Component.onCompleted: {
         PluginRegistry.mount(slot.name, 1);
