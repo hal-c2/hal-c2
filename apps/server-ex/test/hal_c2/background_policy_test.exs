@@ -38,7 +38,7 @@ defmodule HalC2.BackgroundPolicyTest do
     BackgroundPolicy.report_host_power(
       Map.merge(
         %{
-          "source" => "desktop",
+          "source" => "electron-main",
           "stale" => false,
           "suspended" => false,
           "locked" => "false",
@@ -90,7 +90,7 @@ defmodule HalC2.BackgroundPolicyTest do
 
     assert %{"hostPower" => %{"source" => "unknown"}} = BackgroundPolicy.snapshot()
     power(%{"locked" => "true", "updatedAt" => ago.(60)})
-    assert %{"hostPower" => %{"source" => "desktop"}} = BackgroundPolicy.snapshot()
+    assert %{"hostPower" => %{"source" => "electron-main"}} = BackgroundPolicy.snapshot()
 
     supply = Path.join(dir, "power_supply/AC")
     File.mkdir_p!(supply)
@@ -110,12 +110,32 @@ defmodule HalC2.BackgroundPolicyTest do
 
     power(%{"locked" => "true", "updatedAt" => ago.(60)})
 
-    assert %{"hostPower" => %{"source" => "desktop", "locked" => "true"}} =
+    assert %{"hostPower" => %{"source" => "electron-main", "locked" => "true"}} =
              BackgroundPolicy.snapshot()
 
     # Two reports share the desktop's clock, so an older one is still dropped.
     power(%{"locked" => "false", "updatedAt" => ago.(120)})
     assert %{"hostPower" => %{"locked" => "true"}} = BackgroundPolicy.snapshot()
+  end
+
+  # The report's stamp is the desktop's clock; staleness is judged from when the MC received
+  # it, so a desktop whose clock is ten minutes off either way reads fresh, not stale forever.
+  test "a report stamped ten minutes off the MC's clock, received now, reads fresh" do
+    # The MC's own reading has no receive age.
+    assert {%{"source" => source}, nil} = BackgroundPolicy.host_power()
+    assert source in ["unknown", "node-linux"]
+
+    for minutes <- [-10, 10] do
+      stop_supervised!(BackgroundPolicy)
+      start_supervised!(BackgroundPolicy)
+      at = DateTime.utc_now() |> DateTime.add(minutes, :minute) |> DateTime.to_iso8601()
+      power(%{"updatedAt" => at})
+
+      assert {%{"source" => "electron-main"} = held, age} = BackgroundPolicy.host_power()
+      assert age in 0..1_000
+      assert %{"stale" => false} = HalC2.Diagnostics.power_view(held, age), "#{minutes} min"
+      assert %{"stale" => true} = HalC2.Diagnostics.power_view(held, 151_000)
+    end
   end
 
   test "the battery saver profile turns automatic fetches off" do

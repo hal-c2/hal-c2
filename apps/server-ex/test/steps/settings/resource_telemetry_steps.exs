@@ -131,16 +131,14 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
     context
   end
 
-  # The report's own stamp is the clock: the held report is aged past the reporting interval
-  # plus the grace period, so no time is waited.
+  # The MC's stamp of when the report arrived is the clock: it is moved back past the
+  # reporting interval plus the grace period, so no time is waited.
   step "no newer report arrives for longer than the reporting interval plus a grace period",
        context do
     Mc.ensure(HalC2.BackgroundPolicy)
 
     :sys.replace_state(HalC2.BackgroundPolicy, fn state ->
-      {:ok, at, _} = DateTime.from_iso8601(state.power["updatedAt"])
-      aged = at |> DateTime.add(-(120 + 30 + 1), :second) |> DateTime.to_iso8601()
-      %{state | power: %{state.power | "updatedAt" => aged}}
+      %{state | power_received: state.power_received - (120 + 30 + 1) * 1_000}
     end)
 
     context
@@ -149,7 +147,7 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
   step "the monitor shows the host power as stale rather than current", context do
     Mc.ensure(HalC2.Diagnostics)
     {:ok, %{"snapshot" => %{"power" => power}}} = HalC2.Diagnostics.retry()
-    assert %{"source" => "desktop", "stale" => true} = power
+    assert %{"source" => "electron-main", "stale" => true} = power
     context
   end
 
@@ -188,7 +186,7 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
     HalC2.BackgroundPolicy.report_host_power(
       Map.merge(
         %{
-          "source" => "desktop",
+          "source" => "electron-main",
           "idle" => "false",
           "idleSeconds" => 0,
           "locked" => "false",

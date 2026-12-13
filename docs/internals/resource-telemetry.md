@@ -6,8 +6,9 @@ request while nobody watches (a client starting to watch, or a retry; its interv
 demand"), and every 2 seconds while one does (5 on battery, 15 in low power mode, locked, suspended
 or throttled), keeping an hour of samples. There is no telemetry database, no native collector and
 no recurring shell-probe fallback, and a failed read leaves the MC running. Host power state is what
-a desktop reported to `HalC2.BackgroundPolicy`, shown as stale once it is older than its reporting
-interval plus a grace period; without a report it is unknown.
+a desktop reported to `HalC2.BackgroundPolicy`, shown as stale once the MC has received no report
+for longer than its reporting interval plus a grace period, by the MC's clock (the report's own stamp
+is the desktop's clock, which may be off); without a report it is unknown.
 
 ## Collection cost
 

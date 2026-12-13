@@ -15,7 +15,7 @@ defmodule HalC2.Diagnostics do
   reported as unavailable elsewhere; the MC's own writes by operation are
   `HalC2.Diagnostics.Attribution`. Traces are recorded only while `HalC2.Traces`
   is on. Host power is what a desktop reported to `HalC2.BackgroundPolicy`; it reads as stale
-  once no newer report came within the reporting interval plus a grace period.
+  once the MC received no newer report within the reporting interval plus a grace period.
 
   Watchers get `{:hal_c2_resource_telemetry, mc, snapshot}` after every sample.
   """
@@ -210,16 +210,18 @@ defmodule HalC2.Diagnostics do
 
   @impl true
   def handle_call(:sample_now, _from, state) do
-    state = sample(state)
-    {:reply, snapshot(state), state}
+    power = reported_power()
+    state = sample(state, power)
+    {:reply, snapshot(state, power), state}
   end
 
-  def handle_call(:snapshot, _from, state), do: {:reply, snapshot(state), state}
+  def handle_call(:snapshot, _from, state), do: {:reply, snapshot(state, reported_power()), state}
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)
-    state = sample(%{state | watchers: watchers})
-    {:reply, {:ok, snapshot(state)}, state}
+    power = reported_power()
+    state = sample(%{state | watchers: watchers}, power)
+    {:reply, {:ok, snapshot(state, power)}, state}
   end
 
   def handle_call({:history, kind, window, bucket}, _from, state) do
@@ -237,8 +239,9 @@ defmodule HalC2.Diagnostics do
 
   @impl true
   def handle_info(:sample, state) do
-    state = sample(%{state | timer: nil})
-    snapshot = if state.watchers != %{}, do: snapshot(state)
+    power = reported_power()
+    state = sample(%{state | timer: nil}, power)
+    snapshot = if state.watchers != %{}, do: snapshot(state, power)
     HalC2.Watchers.notify(state.watchers, {:hal_c2_resource_telemetry, node(), snapshot})
     {:noreply, state}
   end
@@ -246,7 +249,8 @@ defmodule HalC2.Diagnostics do
   def handle_info({:DOWN, _ref, :process, pid, _}, state),
     do: {:noreply, unwatched(%{state | watchers: Map.delete(state.watchers, pid)})}
 
-  defp sample(state) do
+  # `power` is the host power as shown, resolved once per sample (`reported_power/0`).
+  defp sample(state, power) do
     if state.timer, do: Process.cancel_timer(state.timer)
     at = System.system_time(:millisecond)
 
@@ -259,7 +263,10 @@ defmodule HalC2.Diagnostics do
     %{
       state
       | samples: Enum.take_while(samples, fn {t, _} -> at - t <= @keep end),
-        timer: if(state.watchers != %{}, do: Process.send_after(self(), :sample, interval(state)))
+        timer:
+          if(state.watchers != %{},
+            do: Process.send_after(self(), :sample, interval(state, power))
+          )
     }
   end
 
@@ -272,8 +279,8 @@ defmodule HalC2.Diagnostics do
   defp unwatched(state), do: state
 
   # 0 is "On demand": nobody watches, so nothing samples on its own.
-  defp interval(state) do
-    if state.watchers == %{}, do: 0, else: watched_interval(reported_power())
+  defp interval(state, power) do
+    if state.watchers == %{}, do: 0, else: watched_interval(power)
   end
 
   @doc """
@@ -299,36 +306,34 @@ defmodule HalC2.Diagnostics do
   end
 
   @doc """
-  The reported host power as shown: stale once it is older than the reporting interval plus
-  a grace period at `now_ms`, or when it carries no readable time.
+  The reported host power as shown, `age_ms` after the MC received it: stale once that is
+  longer than the reporting interval plus a grace period, when the MC never received it
+  (`nil`), or when the report says so. The report's own `updatedAt` is the client's clock and
+  is not compared with the MC's.
   """
-  def power_view(power, now_ms) do
+  def power_view(power, age_ms) do
     fresh? =
-      with false <- power["stale"] == true,
-           {:ok, at, _} <- DateTime.from_iso8601(power["updatedAt"] || "") do
-        now_ms - DateTime.to_unix(at, :millisecond) <= @power_every + @power_grace
-      else
-        _ -> false
-      end
+      power["stale"] != true and is_integer(age_ms) and age_ms <= @power_every + @power_grace
 
     Map.put(power, "stale", not fresh?)
   end
 
-  # What a desktop reported; the MC's own probe (`node-linux`) is not a report.
+  # The host power as shown: what a desktop reported, or unknown. The MC's own probe
+  # (`node-linux`) is not a report. One call to `HalC2.BackgroundPolicy`.
   defp reported_power do
-    with pid when is_pid(pid) <- Process.whereis(HalC2.BackgroundPolicy),
-         %{"source" => source} = power when source not in ["unknown", "node-linux", nil] <-
-           HalC2.BackgroundPolicy.snapshot()["hostPower"] do
-      power_view(power, System.system_time(:millisecond))
-    else
-      _ -> %{"source" => "unknown", "stale" => true}
+    case HalC2.BackgroundPolicy.host_power() do
+      {%{"source" => source} = power, age} when source not in ["unknown", "node-linux", nil] ->
+        power_view(power, age)
+
+      _ ->
+        unknown_power()
     end
   end
 
   # --- telemetry ---------------------------------------------------------------
 
-  # `ResourceTelemetrySnapshot` from the latest sample.
-  defp snapshot(state) do
+  # `ResourceTelemetrySnapshot` from the latest sample, with the host power as shown.
+  defp snapshot(state, power) do
     {at, rows} = List.first(state.samples, {System.system_time(:millisecond), []})
     first_seen = first_seen(state.samples)
 
@@ -369,7 +374,7 @@ defmodule HalC2.Diagnostics do
 
     %{
       "readAt" => iso(at),
-      "sampleIntervalMs" => interval(state),
+      "sampleIntervalMs" => interval(state, power),
       "processes" => processes,
       "groups" => %{
         "backend" => backend,
@@ -377,7 +382,7 @@ defmodule HalC2.Diagnostics do
         "monitor" => empty,
         "allHalC2" => backend
       },
-      "power" => power(),
+      "power" => power,
       "speedLimitPercent" => none(),
       "attribution" => %{
         "readAt" => iso(at),
@@ -426,13 +431,6 @@ defmodule HalC2.Diagnostics do
       "retainedProcessCount" => count,
       "inaccessibleProcessCount" => 0
     }
-  end
-
-  defp power do
-    case reported_power() do
-      %{"source" => "unknown"} -> unknown_power()
-      power -> power
-    end
   end
 
   defp unknown_power do
@@ -506,7 +504,7 @@ defmodule HalC2.Diagnostics do
       "readAt" => now(),
       "windowMs" => window,
       "bucketMs" => bucket,
-      "sampleIntervalMs" => interval(state),
+      "sampleIntervalMs" => interval(state, if(state.watchers != %{}, do: reported_power())),
       "retainedSampleCount" => length(state.samples),
       "buckets" => buckets,
       "topProcesses" => top
