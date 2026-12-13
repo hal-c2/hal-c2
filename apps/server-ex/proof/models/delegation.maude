@@ -37,6 +37,8 @@ mod DELEGATION is
   --- The delegate call to come, with the wake it asks for, and a cancel call to come.
   op call : Wake -> Item [ctor] .
   op cancel-call : -> Item [ctor] .
+  --- The user's Stop on the parent to come, and the stop it marks on the task in the store.
+  ops stop-call stop-req : -> Item [ctor] .
   --- The caller's wait for the task.
   op wait : Wait -> Item [ctor] .
   --- The report of the end of a child's run: its number and the retries left.
@@ -173,6 +175,14 @@ mod DELEGATION is
     cancel-call mc(up) child(true, N, K) task(T, D, W) => mc(up) child(true, N, K) task(T, D, W)
     if T =/= running .
 
+  --- stop_delegated/1 ------------------------------------------------------------------
+
+  --- The Stop marks the task, then cancels it with cancel/3 in a process of its own: a
+  --- crash between leaves the mark for the boot to finish.
+  rl [stop-mark] :
+    stop-call mc(up) task(running, D, W) => mc(up) task(running, D, W) stop-req cancel-call .
+  crl [stop-mark] : stop-call mc(up) task(T, D, W) => mc(up) task(T, D, W) if T =/= running .
+
   --- recovery -------------------------------------------------------------------------
 
   --- Recovery.run/0, thread by thread: reconcile/1 first, then settle/1.
@@ -209,9 +219,21 @@ mod DELEGATION is
   eq uncut(C) = C [owise] .
 
   --- Recovery.continue/0: a run the restart cut off continues as a new run, or does not.
-  crl [continue] : mc(b3) cut child(true, N, N) => mc(b4) child(true, s N, N) if N < 3 .
+  --- A child whose caller the user stopped is not continued.
+  crl [continue] : { mc(b3) cut child(true, N, N) C } => { mc(b4) child(true, s N, N) C }
+    if N < 3 /\ not stop-asked(C) .
   rl [skip-continue] : { mc(b3) C } => { mc(b4) uncut(C) } .
-  rl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(C) } .
+  --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/2 does.
+  rl [finish-stop] : { mc(b4) stop-req task(running, D, W) settles(S) C }
+    => { mc(b4) stop-req task(cancelled, disposed, W) settles(s S) C } .
+  crl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(C) } if not stop-due(C) .
+
+  op stop-asked : Conf -> Bool .
+  eq stop-asked(stop-req C) = true .
+  eq stop-asked(C) = false [owise] .
+  op stop-due : Conf -> Bool .
+  eq stop-due(stop-req task(running, D, W) C) = true .
+  eq stop-due(C) = false [owise] .
 
   --- environment ----------------------------------------------------------------------
 
@@ -225,6 +247,7 @@ mod DELEGATION is
   eq kill(starting C) = kill(C) .
   eq kill(call(W) C) = kill(C) .
   eq kill(cancel-call C) = kill(C) .
+  eq kill(stop-call C) = kill(C) .
   eq kill(wake-due C) = kill(C) .
   eq kill(chk C) = kill(C) .
   eq kill(wait(waiting) C) = wait(dead) kill(C) .
@@ -241,6 +264,12 @@ mod DELEGATION is
   eq async-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
                            wakes(0) child(false, 0, 0) wait(nowait) call(always)
                            cancel-call faults(F) prov(P) bgs(1) } .
+
+  --- As async-start, with the user's Stop on the parent to come in place of a cancel.
+  op stopped-start : Nat Prov -> Sys .
+  eq stopped-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                             wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                             stop-call faults(F) prov(P) bgs(1) } .
 
   --- No task is left running.
   op resting : Sys -> Bool .
@@ -283,7 +312,8 @@ mod DELEGATION-PROPS is
   --- stopped after a run with no command running and no wake to come, or was never
   --- launched.
   --- The task settled.
-  ops stopped over : -> Prop [ctor] .
+  --- The user stopped the parent while the task ran.
+  ops stopped over asked : -> Prop [ctor] .
   var D : Delivery .
   var W : Wake .
   var T : Status .
@@ -302,4 +332,6 @@ mod DELEGATION-PROPS is
   eq { C } |= stopped = false [owise] .
   ceq { task(T, D, W) C } |= over = true if T =/= running /\ T =/= unrecorded .
   eq { C } |= over = false [owise] .
+  eq { stop-req C } |= asked = true .
+  eq { C } |= asked = false [owise] .
 endm

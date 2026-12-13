@@ -1598,7 +1598,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
   defp continuations(state) do
     state
     |> HalC2.StreamState.list("message")
-    |> Enum.filter(&(&1["text"] == "Continue where you left off."))
+    |> Enum.filter(&String.starts_with?(&1["text"] || "", "Continue where you left off."))
   end
 
   defp restart_pending, do: Path.join(HalC2.Paths.state_dir(), ".restart-pending")

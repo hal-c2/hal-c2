@@ -111,7 +111,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #19229: a question the agent asked was gone after a restart, and the thread only
   # said how long it had worked. Here it covers a program the MC could not reattach.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A question whose program a restart ended is still asked
     Given the agent of "t1" asked the user a question
     And its program was not reattached when the MC restarted
@@ -120,7 +120,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #19229: the answer goes back as a user message, each question followed by its
   # answer, in a new run that resumes the same conversation.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Answering a question whose program a restart ended starts a run with the answer
     Given the agent of "t1" asked "Which colour?" and its program was ended by a restart
     When the user answers "Blue"
@@ -169,7 +169,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #29647: a long label cut inside an emoji left half of it, and Codex dropped the whole
   # continuation it could not read.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A long background command label is shortened without splitting an emoji
     Given project "demo" continues threads after a server update
     And thread "t1" left running a background command whose long label has an emoji where it is shortened
@@ -247,7 +247,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #27836: a command the cut turn started could still be running after the restart,
   # and the agent, told only to continue, ran a deploy or push a second time.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: A thread continued after a restart is told to check before repeating what it did
     Given project "demo" continues threads after a server update
     And thread "t1" was running a deploy when the MC restarted
@@ -384,7 +384,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #27222: a parent's Stop just before an update was cut off before reaching its
   # delegated children, and recovery continued them anyway.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A delegated child is not continued after its parent was stopped
     Given project "demo" continues threads after a server update
     And thread "child" was mid-turn on a task that thread "parent" delegated
@@ -794,7 +794,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #30560: a restart between saving a message and starting its run left the message
   # sent and its run held, and resuming the queue marked the thread done.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A message whose run never started before a restart waits in the queue
     Given the user sent "Next" in "t1" and the MC stopped before its provider started the run
     When the MC restarts

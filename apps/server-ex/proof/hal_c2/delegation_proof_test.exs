@@ -28,17 +28,20 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.cancel/3" => ~w(cancel cancel-refused),
       # Stop on the caller cancels each task it has not ended; Stop on a child that
       # never ran cancels its task. Both are cancel/3, whatever the child is doing.
-      "HalC2.Orchestration.Delegation.stop_delegated/1" => ~w(cancel cancel-refused),
+      # It marks the task stopped first, which a boot after a crash finishes.
+      "HalC2.Orchestration.Delegation.stop_delegated/1" => ~w(stop-mark cancel cancel-refused),
       "HalC2.Orchestration.Delegation.child_stopped/1" => "cancel",
       "HalC2.Orchestration.Delegation.reconcile/2" => ~w(reconcile-boot reconcile-after),
       "HalC2.Orchestration.Recovery.run/0" => ~w(reconcile-boot recover-settle),
       "HalC2.Orchestration.Recovery.settle/2" => "recover-settle",
       "HalC2.Orchestration.Recovery.shut_down/0" => "recover-settle",
-      "HalC2.Orchestration.Recovery.continue/0" => ~w(continue skip-continue reconcile-after),
+      "HalC2.Orchestration.Recovery.continue/0" =>
+        ~w(continue skip-continue finish-stop reconcile-after),
       "HalC2.Orchestration.Delegation hook(:reporting)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:settling)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:expiring)" => "time-out",
       "HalC2.Orchestration.Delegation hook(:cancelling)" => "cancel",
+      "HalC2.Orchestration.Delegation hook(:stopping)" => "stop-mark",
       "HalC2.Orchestration.Delegation hook(:starting)" => "record"
     },
     abstracts: %{
@@ -133,22 +136,26 @@ defmodule HalC2.DelegationProofTest do
         "A Grok subagent's background work ending settles its task with its last answer",
         "A task whose end report was lost settles without a restart",
         "Cancelling a task that waits on background work stops that work"
+      ],
+      "mc/orchestration/recovery-and-idle-sessions.feature" => [
+        "A delegated child is not continued after its parent was stopped"
       ]
     }
 
   # The faults the environment may or may not take, and what the user does, which the
   # code does not wait for.
-  @besides ~w(crash parent-idle child-start report-fail launch-failed time-out cancel)
+  @besides ~w(crash parent-idle child-start report-fail launch-failed time-out cancel stop-mark)
 
   # The code's own rules, which a rule that stays enabled takes in the end.
   @fair ~w(record launch wait-done child-end finished bg-end wake-run check sweep reconcile-boot
-           recover-settle continue skip-continue reconcile-after restart)
+           recover-settle continue skip-continue finish-stop reconcile-after restart)
 
   for init <- [
         "waiting-start(2, wakes-itself)",
         "async-start(2, wakes-itself)",
         "waiting-start(2, grok)",
-        "async-start(2, grok)"
+        "async-start(2, grok)",
+        "stopped-start(2, wakes-itself)"
       ] do
     test "a task settles once, from #{init}", %{proof: proof} do
       refute_reachable(proof, unquote(init), "settled-twice", [])

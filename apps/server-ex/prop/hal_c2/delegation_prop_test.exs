@@ -42,6 +42,10 @@ defmodule HalC2.DelegationPropTest do
     all); cancelling one that ended is refused and changes nothing;
   - the user stopping a child that never started a run cancels its task, which wakes
     no one;
+  - the user stopping the caller marks its task as being stopped before it is cancelled;
+    a restart that comes between the two finishes the cancel and does not continue the
+    child (upstream #27222), unless the child had finished already, when the boot
+    settles the task as the child ended, as any restart does;
   - the caller's agent reading the task (`task_status`) changes nothing of it but,
     once it ended, acknowledges its delivery, so it wakes no one after
     (hal-c2#514); its work state says `interrupted` for a task that ended so, whose
@@ -138,7 +142,8 @@ defmodule HalC2.DelegationPropTest do
         {2, {:call, __MODULE__, :hand_over, []}},
         {1, {:call, __MODULE__, :cancel, []}},
         {1, {:call, __MODULE__, :interrupt_caller, []}},
-        {1, {:call, __MODULE__, :read_status, []}}
+        {1, {:call, __MODULE__, :read_status, []}},
+        {1, {:call, __MODULE__, :restart_stopped, []}}
       ] ++
         if(state.runs == [], do: [{1, {:call, __MODULE__, :stop_child, []}}], else: []) ++
         case held do
@@ -278,6 +283,13 @@ defmodule HalC2.DelegationPropTest do
 
   defp held_runs(state), do: for(%{status: "held", id: id} <- state.runs, do: id)
 
+  # The child had finished when the MC stopped: a run of it ended and nothing of it
+  # works on, so the boot settles its task before the stop is finished.
+  defp finished?(state),
+    do:
+      not working?(state) and not Enum.any?(state.commands, & &1.open) and
+        Enum.any?(state.runs, &(&1.status in @ended))
+
   defp working?(state),
     do:
       state.continuing != nil or
@@ -325,6 +337,10 @@ defmodule HalC2.DelegationPropTest do
   end
 
   def precondition(state, {:call, _, :stop_child, []}), do: state.runs == []
+
+  # What boot does to a worktree still being prepared is not modelled.
+  def precondition(state, {:call, _, :restart_stopped, []}),
+    do: not Enum.any?(state.runs, &(&1.status == "preparing"))
 
   def precondition(_state, _call), do: true
 
@@ -418,6 +434,15 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :stop_child, []}), do: state
 
+  def next_state(state, _result, {:call, _, :restart_stopped, []}) do
+    if finished?(state),
+      do: next_state(state, nil, {:call, __MODULE__, :restart_unresumed, []}),
+      else:
+        state
+        |> next_state(nil, {:call, __MODULE__, :cancel, []})
+        |> next_state(nil, {:call, __MODULE__, :restart_unresumed, []})
+  end
+
   def next_state(state, _result, {:call, _, :interrupt_caller, []}), do: state
 
   def next_state(state, _result, {:call, _, :read_status, []}), do: state
@@ -472,6 +497,12 @@ defmodule HalC2.DelegationPropTest do
           task["subagent"]["status"] == "cancelled" and
             task["subagent"]["completionDelivery"]["state"] == "disposed" and
             not Enum.any?(runs(child), &(&1["status"] in ~w(queued starting running waiting)))
+  end
+
+  def postcondition(state, {:call, module, :restart_stopped, []}, result) do
+    if finished?(state),
+      do: postcondition(state, {:call, module, :restart_unresumed, []}, result),
+      else: postcondition(state, {:call, module, :cancel, []}, result)
   end
 
   # Nothing of the task changes but its delivery, which the interrupted run no longer
@@ -1121,6 +1152,24 @@ defmodule HalC2.DelegationPropTest do
   def restart_unresumed do
     observe(fn ->
       commit(@parent, [{"run", "parent-run", %{"status" => "completed"}}])
+      HalC2.Prop.restart_service(HalC2.Streams)
+      for id <- [@parent, @child], do: HalC2.Streams.flush_shell(id)
+      HalC2.Orchestration.Recovery.run()
+      HalC2.Orchestration.Recovery.continue()
+    end)
+  end
+
+  # The user stopped the caller, which marked its task as being stopped
+  # (`Delegation.stop_delegated/1`), and the MC stopped before the task was cancelled.
+  # Boot finishes the cancel. A task that had ended is not marked.
+  def restart_stopped do
+    observe(fn ->
+      unless settled?(task()) do
+        at = HalC2.Orchestration.Entities.now()
+        commit(@parent, [{"subagent", @task, %{"stopRequestedAt" => at}}])
+      end
+
+      commit(@parent, [{"run", "parent-run", %{"status" => "interrupted"}}])
       HalC2.Prop.restart_service(HalC2.Streams)
       for id <- [@parent, @child], do: HalC2.Streams.flush_shell(id)
       HalC2.Orchestration.Recovery.run()

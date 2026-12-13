@@ -1107,13 +1107,32 @@ defmodule HalC2.Orchestration.Delegation do
   Stops what `thread_id` delegated, from whichever turn, as the user's Stop on the thread
   does: each task that has not ended is cancelled (`cancel/3`), which stops its child and,
   in turn, what the child delegated. Each is cancelled in a process of its own, so a
-  child slow to stop holds up neither the Stop nor the others.
+  child slow to stop holds up neither the Stop nor the others. Each is marked
+  (`stopRequestedAt`) first, so a restart before its cancel cancels it rather than
+  continuing its child (`HalC2.Orchestration.Recovery`, upstream #27222).
   """
   def stop_delegated(thread_id) do
-    for task <- StreamState.list(stream(thread_id), "subagent"),
-        task["origin"] == "app_owned" and is_binary(task["childThreadId"]) and
-          task["status"] not in @terminal do
-      Task.start(fn -> cancel(thread_id, task["id"]) end)
+    at = Entities.now()
+
+    tasks =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        tasks =
+          for task <- StreamState.list(state, "subagent"),
+              task["origin"] == "app_owned" and is_binary(task["childThreadId"]) and
+                task["status"] not in @terminal,
+              do: task
+
+        {for(
+           task <- tasks,
+           do: {"subagent", task["id"], %{"s" => %{"stopRequestedAt" => at}}}
+         ), tasks}
+      end)
+
+    for task <- tasks do
+      Task.start(fn ->
+        hook(:stopping, task["id"])
+        cancel(thread_id, task["id"])
+      end)
     end
 
     :ok

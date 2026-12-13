@@ -47,6 +47,14 @@ defmodule HalC2.Orchestration.Recovery do
   # What a clean stop settled and would continue, for the next boot.
   @shut_down_key "recovery:shutdown"
 
+  # What a turn a restart cut short is continued with. A command it started may have
+  # finished or still be running, and an agent told only to continue ran a deploy
+  # or push a second time (upstream #27836).
+  @continue_text "Continue where you left off. Your last turn was cut short, so a command or " <>
+                   "other action it started may have finished or may still be running. Before " <>
+                   "you repeat one that changes state, confirm it did not take effect and is not " <>
+                   "still running; if you cannot tell, say so instead of repeating it."
+
   @doc false
   # Settles before the MC takes requests, so no client sees a stale "running".
   def start_link do
@@ -314,12 +322,14 @@ defmodule HalC2.Orchestration.Recovery do
 
     {count, what, children} =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
-        changes = changes(state, Entities.now(), trigger, capturing) ++ note(state, thread_id)
+        changes =
+          changes(state, Entities.now(), trigger, capturing) ++
+            unsent(state) ++ note(state, thread_id)
 
         requeued? =
           Enum.any?(
             StreamState.list(state, "run"),
-            &(unstarted?(state, &1) and not lost_wake?(state, &1))
+            &(unstarted?(state, &1) and not lost_wake?(state, &1) and not unsent?(state, &1))
           )
 
         what =
@@ -345,6 +355,15 @@ defmodule HalC2.Orchestration.Recovery do
       end
 
     {count + Enum.sum(settled), what}
+  end
+
+  # The transcript entries of the messages `changes/4` holds: they were never sent.
+  defp unsent(state) do
+    for run <- StreamState.list(state, "run"),
+        unsent?(state, run),
+        id = "turn-item:user:#{run["userMessageId"]}",
+        StreamState.fetch(state, "turn-item", id),
+        do: {"turn-item", id, Patch.delete()}
   end
 
   # The background work of the thread's finished latest run that is still marked active
@@ -458,7 +477,8 @@ defmodule HalC2.Orchestration.Recovery do
     end)
   end
 
-  defp work(%{"type" => "command_execution", "input" => input}) when is_binary(input), do: input
+  defp work(%{"type" => "command_execution", "input" => input}) when is_binary(input),
+    do: label(input)
 
   defp work(item) do
     kind =
@@ -473,7 +493,7 @@ defmodule HalC2.Orchestration.Recovery do
 
     label =
       Enum.find_value([item["title"], described, item["prompt"], item["toolName"]], kind, fn
-        text when is_binary(text) -> if String.trim(text) != "", do: String.trim(text)
+        text when is_binary(text) -> if String.trim(text) != "", do: label(text)
         _ -> nil
       end)
 
@@ -546,15 +566,19 @@ defmodule HalC2.Orchestration.Recovery do
         end
 
         interrupted =
-          for {thread_id, run} <- runs, continue?(thread_id, run) do
-            continuation(thread_id, run, "Continue where you left off.")
+          for {thread_id, run} <- runs,
+              not caller_stopped?(thread_id),
+              continue?(thread_id, run) do
+            continuation(thread_id, run, @continue_text)
             thread_id
           end
 
         # A thread whose turn had finished hears what background work the restart
         # ended, so its agent can start it again rather than wait on it.
         waiting =
-          for {thread_id, run, commands} <- background, continue?(thread_id, run) do
+          for {thread_id, run, commands} <- background,
+              not caller_stopped?(thread_id),
+              continue?(thread_id, run) do
             continuation(thread_id, run, background_text(commands))
             thread_id
           end
@@ -574,6 +598,9 @@ defmodule HalC2.Orchestration.Recovery do
       )
 
     :persistent_term.erase({__MODULE__, :delegating})
+    # A task whose caller the user stopped ends cancelled, continued or not, its child
+    # working or idle.
+    for thread_id <- delegating, do: caller_stopped?(thread_id) or finish_stops(thread_id)
     for thread_id <- delegating, do: HalC2.Orchestration.Delegation.reconcile(thread_id, false)
 
     # A child whose queue this boot held and whose turn nothing continued tells its
@@ -587,6 +614,55 @@ defmodule HalC2.Orchestration.Recovery do
 
     :ok
   end
+
+  # Whether the user stopped the thread that delegated `thread_id`'s task, and the
+  # restart came before the Stop cancelled the task (`Delegation.stop_delegated/1`):
+  # the task is cancelled now, and its child not continued (upstream #27222).
+  defp caller_stopped?(thread_id) do
+    with [parent] <- delegator(thread_id),
+         %{} = task <-
+           Enum.find(
+             StreamState.list(HalC2.Streams.state(parent), "subagent"),
+             &(stop_requested?(&1) and &1["childThreadId"] == thread_id)
+           ) do
+      finish_stop(parent, task)
+      true
+    else
+      _ -> false
+    end
+  end
+
+  # The same from the caller's side, for its tasks whose children this boot did not
+  # open, being idle.
+  defp finish_stops(thread_id) do
+    for task <- StreamState.list(HalC2.Streams.state(thread_id), "subagent"),
+        stop_requested?(task),
+        do: finish_stop(thread_id, task)
+
+    false
+  end
+
+  # A task the boot already settled cancelled, its child having no run to report, still
+  # loses what its child had queued when the Stop came, as the cancel would have done.
+  defp finish_stop(_parent, %{"status" => "cancelled", "childThreadId" => child} = task) do
+    for run <- StreamState.list(HalC2.Streams.state(child), "run"),
+        run["status"] == "queued",
+        (run["createdAt"] || run["updatedAt"] || "") <= task["stopRequestedAt"],
+        do:
+          HalC2.Orchestration.dispatch(%{
+            "type" => "queued-run.cancel",
+            "threadId" => child,
+            "runId" => run["id"]
+          })
+  end
+
+  defp finish_stop(parent, task) do
+    if task["status"] not in ~w(completed failed interrupted cancelled),
+      do: HalC2.Orchestration.Delegation.cancel(parent, task["id"])
+  end
+
+  defp stop_requested?(task),
+    do: task["origin"] == "app_owned" and is_binary(task["stopRequestedAt"])
 
   # The thread that delegated `thread_id`'s task, when it is a subagent's.
   defp delegator(thread_id) do
@@ -746,6 +822,18 @@ defmodule HalC2.Orchestration.Recovery do
     )
   end
 
+  # A label in a continuation: one line, at most @label_length characters, cut on a
+  # whole character. A label cut inside an emoji left half of it, and Codex dropped
+  # the whole continuation it could not read (upstream #29647).
+  @label_length 160
+  defp label(text) do
+    text = text |> String.replace(~r/\s+/u, " ") |> String.trim()
+
+    if String.length(text) > @label_length,
+      do: String.slice(text, 0, @label_length - 1) <> "…",
+      else: text
+  end
+
   defp background_text([command]) when is_binary(command),
     do:
       "The server stopped, which ended the background command `#{command}`. " <>
@@ -788,13 +876,14 @@ defmodule HalC2.Orchestration.Recovery do
   # The thread's latest run, passing over held queued runs: a run that passed a held
   # queue is numbered below the held run it passed (`Orchestration.start_ordinal/3`). A
   # queue that is not held was sent after the latest run that began, and is latest.
-  # A wake that never started (`lost_wake?/2`) is passed over too: the run before it
-  # is the one whose work the restart ended.
+  # A wake that never started (`lost_wake?/2`) and a message of the user's that never
+  # reached its provider (`unsent?/2`, held from now on) are passed over too: the run
+  # before them is the one whose work the restart ended.
   defp latest_run(state),
     do:
       state
       |> StreamState.list("run")
-      |> Enum.reject(&lost_wake?(state, &1))
+      |> Enum.reject(&(lost_wake?(state, &1) or unsent?(state, &1)))
       |> HalC2.Projection.Shell.latest_run()
 
   # A wake (`HalC2.Orchestration.Wake`) whose run had not reached its provider when
@@ -828,6 +917,19 @@ defmodule HalC2.Orchestration.Recovery do
     do:
       StreamState.get(state, "turn-item")["turn-item:run:#{run["id"]}:signal:interrupt-request"] !=
         nil
+
+  # Whether the user wrote the message `run` was started for (`HalC2.Search.typed?/2`).
+  # A message the user sent whose run never reached its provider, which the restart
+  # holds in the queue as not yet sent (upstream #30560).
+  defp unsent?(state, run), do: unstarted?(state, run) and user_sent?(state, run)
+
+  defp user_sent?(state, run) do
+    message = StreamState.get(state, "message")[run["userMessageId"]]
+    thread = StreamState.get(state, "thread")[run["threadId"]] || %{}
+
+    is_map(message) and message["createdBy"] in [nil, :null, "user"] and
+      message["creationSource"] != "server" and HalC2.Search.typed?(message, thread)
+  end
 
   defp requeue(run),
     do:
@@ -878,6 +980,13 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
+  # A question its provider was waiting on live: the provider is gone, but the user can
+  # still answer it.
+  defp question?(request) do
+    request["status"] == "pending" and request["kind"] == "user_input" and
+      not HalC2.Orchestration.TurnWriter.message_request?(request)
+  end
+
   defp changes(state, at, trigger, capturing) do
     done = %{"status" => "interrupted", "completedAt" => at}
 
@@ -906,24 +1015,47 @@ defmodule HalC2.Orchestration.Recovery do
           into: MapSet.new(),
           do: id
 
-    # Questions answered with a message need no provider: they stay open.
+    # Questions answered with a message need no provider: they stay open. So do the
+    # questions the ended program was waiting on, which are answered with a message
+    # from now on, in a new run on the same conversation (upstream #19229).
     asked =
       for {id, request} <- StreamState.get(state, "runtime-request"),
-          HalC2.Orchestration.TurnWriter.message_request?(request),
+          HalC2.Orchestration.TurnWriter.message_request?(request) or
+            question?(request),
           into: MapSet.new(),
           do: id
+
+    question_nodes =
+      for {_, request} <- StreamState.get(state, "runtime-request"),
+          question?(request),
+          into: MapSet.new(),
+          do: request["nodeId"]
 
     for {kind, fun} <- [
           {"run",
            fn run ->
              cond do
                # Queued messages wait for the user to resume the queue.
-               run["id"] in wakes -> Map.merge(run, Map.put(cancelled, "queuePosition", nil))
-               run["status"] == "queued" -> Map.put(run, "queueHeld", true)
-               # Never reached its provider: it goes first and starts again.
-               unstarted?(state, run) -> requeue(run)
-               run["status"] in @active_runs -> Map.merge(run, worked(state, run, done))
-               true -> nil
+               run["id"] in wakes ->
+                 Map.merge(run, Map.put(cancelled, "queuePosition", nil))
+
+               run["status"] == "queued" ->
+                 Map.put(run, "queueHeld", true)
+
+               # A message the user sent that never reached its provider waits first in
+               # the held queue, as not yet sent, for the user to send on (upstream
+               # #30560); what the MC sent goes first and starts again.
+               unsent?(state, run) ->
+                 Map.put(requeue(run), "queueHeld", true)
+
+               unstarted?(state, run) ->
+                 requeue(run)
+
+               run["status"] in @active_runs ->
+                 Map.merge(run, worked(state, run, done))
+
+               true ->
+                 nil
              end
            end},
           {"run-attempt",
@@ -936,7 +1068,19 @@ defmodule HalC2.Orchestration.Recovery do
            end},
           {"provider-turn", &if(&1["status"] in @active, do: Map.merge(&1, done))},
           {"node",
-           &if(&1["status"] in @active and &1["id"] not in delegated, do: Map.merge(&1, done))},
+           fn node ->
+             cond do
+               node["status"] not in @active or node["id"] in delegated ->
+                 nil
+
+               # As a question asked without stopping the turn: nothing waits on it.
+               node["id"] in question_nodes ->
+                 Map.merge(node, %{"status" => "completed", "completedAt" => at})
+
+               true ->
+                 Map.merge(node, done)
+             end
+           end},
           {"subagent",
            &if(&1["origin"] == "provider_native" and &1["status"] in @active,
              do: Map.merge(&1, Map.put(done, "updatedAt", at))
@@ -959,11 +1103,15 @@ defmodule HalC2.Orchestration.Recovery do
              do:
                &1 |> Map.delete("steer") |> Map.merge(%{"streaming" => false, "updatedAt" => at})
            )},
-          # The provider that asked is gone, so nobody can answer the request now. A
-          # clean shutdown cancelled it; a restart finds it expired.
+          # The provider that asked is gone, so nobody can answer an approval now. A
+          # clean shutdown cancelled it; a restart finds it expired. A question goes on
+          # as one answered with a message.
           {"runtime-request",
-           &if(&1["status"] == "pending" and &1["id"] not in asked,
-             do:
+           &cond do
+             question?(&1) ->
+               Map.put(&1, "responseCapability", %{"type" => "message"})
+
+             &1["status"] == "pending" and &1["id"] not in asked ->
                Map.merge(&1, %{
                  "status" => if(trigger == :shutdown, do: "cancelled", else: "expired"),
                  "responseCapability" => %{
@@ -972,7 +1120,10 @@ defmodule HalC2.Orchestration.Recovery do
                  },
                  "resolvedAt" => at
                })
-           )},
+
+             true ->
+               nil
+           end},
           {"provider-thread",
            &if(&1["status"] == "active",
              do: Map.merge(&1, %{"status" => "idle", "updatedAt" => at})
