@@ -22,6 +22,8 @@ Loader {
     // band of its own above it.
     readonly property bool titleBar: status === Loader.Ready && item?.titleBar === true
 
+    // Keep this switch in sync with `views[].brick` in js/centreViews.js
+    // (checked by shell_tree::route_view_matches_centre_views_js).
     active: brick.length > 0
     sourceComponent: {
         switch (brick) {
