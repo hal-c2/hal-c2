@@ -5,7 +5,7 @@ import {
   FlowNodeId,
   type FlowNodeTypeSpec,
 } from "@hal-c2/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 import { connectionChoices, orderNodes } from "./flows.ts";
 

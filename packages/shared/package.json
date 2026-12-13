@@ -114,11 +114,15 @@
     "./orchestrationV2PendingBackgroundWork": {
       "types": "./src/orchestrationV2PendingBackgroundWork.ts",
       "import": "./src/orchestrationV2PendingBackgroundWork.ts"
+    },
+    "./testing": {
+      "types": "./src/testing/effect.ts",
+      "import": "./src/testing/effect.ts"
     }
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vp test run"
+    "test": "bun test"
   },
   "dependencies": {
     "@hal-c2/contracts": "workspace:*",

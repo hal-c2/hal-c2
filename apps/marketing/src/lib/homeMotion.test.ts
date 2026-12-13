@@ -1,13 +1,33 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 
 import { startHomeMotion } from "./homeMotion";
+
+const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
+
+function stubGlobal(name: string, value: unknown): void {
+  if (!savedGlobals.has(name)) {
+    savedGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+  }
+  Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+}
+
+function unstubAllGlobals(): void {
+  for (const [name, descriptor] of savedGlobals) {
+    if (descriptor === undefined) {
+      Reflect.deleteProperty(globalThis, name);
+    } else {
+      Object.defineProperty(globalThis, name, descriptor);
+    }
+  }
+  savedGlobals.clear();
+}
 
 class ElementStub extends EventTarget {
   properties = new Map<string, string>();
   style = { setProperty: (name: string, value: string) => this.properties.set(name, value) };
   children: ElementStub[] = [];
   querySelectorAll = () => this.children;
-  getBoundingClientRect = vi.fn(() => ({ left: 0, top: 0, width: 400, height: 600 }));
+  getBoundingClientRect = mock(() => ({ left: 0, top: 0, width: 400, height: 600 }));
 }
 
 let observers: ObserverStub[] = [];
@@ -15,8 +35,8 @@ class ObserverStub {
   constructor(private readonly callback: IntersectionObserverCallback) {
     observers.push(this);
   }
-  observe = vi.fn();
-  disconnect = vi.fn();
+  observe = mock();
+  disconnect = mock();
   report(target: ElementStub, isIntersecting: boolean) {
     this.callback(
       [{ target, isIntersecting } as unknown as IntersectionObserverEntry],
@@ -37,26 +57,26 @@ beforeEach(() => {
   page = Object.assign(new EventTarget(), { visibilityState: "visible" });
   reduced = Object.assign(new EventTarget(), { matches: false });
   fine = Object.assign(new EventTarget(), { matches: true });
-  vi.stubGlobal("document", page);
-  vi.stubGlobal(
+  stubGlobal("document", page);
+  stubGlobal(
     "window",
     Object.assign(new EventTarget(), {
       matchMedia: (query: string) => (query.includes("reduced-motion") ? reduced : fine),
     }),
   );
-  vi.stubGlobal("IntersectionObserver", ObserverStub);
+  stubGlobal("IntersectionObserver", ObserverStub);
   let frameId = 0;
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+  stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     frames.set(++frameId, callback);
     return frameId;
   });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
 });
 
 afterEach(() => {
   dispose?.();
   dispose = undefined;
-  vi.unstubAllGlobals();
+  unstubAllGlobals();
 });
 
 function fixture() {

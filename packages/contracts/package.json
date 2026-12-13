@@ -1,6 +1,6 @@
 {
   "name": "@hal-c2/contracts",
-  "version": "0.0.42",
+  "version": "0.0.0",
   "private": true,
   "files": [
     "dist"
@@ -18,13 +18,13 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vp test run"
+    "test": "bun test"
   },
   "dependencies": {
     "effect": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
-    "vite-plus": "catalog:"
+    "typescript": "catalog:"
   }
 }

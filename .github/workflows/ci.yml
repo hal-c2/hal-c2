@@ -727,6 +727,20 @@ jobs:
         working-directory: apps/tui
         run: bun test
 
+      - name: JS unit
+        run: >-
+          bun test
+          packages/contracts
+          packages/shared
+          packages/client-runtime
+          packages/cursor-acp
+          packages/opentui-image
+          scripts
+          oxlint-plugin-hal-c2
+          native/gnome-snap-shot
+          native/kde-snap-shot
+          apps/marketing
+
       # Some scenarios run against a real MC (apps/tui/features/support/realMc.ts).
       - name: Setup the MC
         uses: ./.github/actions/setup-mc
@@ -761,18 +775,7 @@ jobs:
   result:
     name: CI result
     needs:
-      [
-        changes,
-        pr_assets,
-        ledger,
-        mc_check,
-        mc_audit,
-        mc,
-        mc_props,
-        mc_proofs,
-        mc_scenarios,
-        tui,
-      ]
+      [changes, pr_assets, ledger, mc_check, mc_audit, mc, mc_props, mc_proofs, mc_scenarios, tui]
     if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -1,6 +1,6 @@
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { beforeEach, expect, it, mock } from "bun:test";
 
-const shell = vi.hoisted(() => ({
+const shell = {
   windows: [],
   actors: [],
   timers: new Map(),
@@ -9,9 +9,10 @@ const shell = vi.hoisted(() => ({
   next: 1,
   animations: true,
   locked: false,
-  activate: vi.fn(),
-}));
-vi.mock("gi://Clutter", () => ({
+  activate: mock(),
+};
+
+mock.module("gi://Clutter", () => ({
   default: {
     Actor: class {
       constructor(props) {
@@ -29,7 +30,7 @@ vi.mock("gi://Clutter", () => ({
     AnimationMode: { EASE_OUT_QUAD: 1, EASE_OUT_CUBIC: 2 },
   },
 }));
-vi.mock("gi://Gio", () => ({
+mock.module("gi://Gio", () => ({
   default: {
     DBus: { session: {} },
     BusNameWatcherFlags: { NONE: 0 },
@@ -41,7 +42,7 @@ vi.mock("gi://Gio", () => ({
     bus_unwatch_name: (id) => shell.watchers.delete(id),
   },
 }));
-vi.mock("gi://GLib", () => ({
+mock.module("gi://GLib", () => ({
   default: {
     PRIORITY_DEFAULT: 0,
     SOURCE_REMOVE: false,
@@ -53,11 +54,11 @@ vi.mock("gi://GLib", () => ({
     source_remove: (id) => shell.timers.delete(id),
   },
 }));
-vi.mock("gi://Meta", () => ({ default: { WindowType: { NORMAL: 0 } } }));
-vi.mock("gi://St", () => ({
+mock.module("gi://Meta", () => ({ default: { WindowType: { NORMAL: 0 } } }));
+mock.module("gi://St", () => ({
   default: { Settings: { get: () => ({ enable_animations: shell.animations }) } },
 }));
-vi.mock("resource:///org/gnome/shell/ui/main.js", () => ({
+mock.module("resource:///org/gnome/shell/ui/main.js", () => ({
   sessionMode: {
     get isLocked() {
       return shell.locked;
@@ -68,7 +69,7 @@ vi.mock("resource:///org/gnome/shell/ui/main.js", () => ({
   activateWindow: shell.activate,
 }));
 
-import { CaptureFeedback } from "./captureFeedback.js";
+const { CaptureFeedback } = await import("./captureFeedback.js");
 
 beforeEach(() => {
   shell.windows = [];
