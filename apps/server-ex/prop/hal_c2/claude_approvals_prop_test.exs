@@ -53,6 +53,10 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
+  end
+
   property "the first close of an approval wins, and a compact boundary is a resume head",
     numtests: HalC2.Prop.numtests(100),
     max_size: 16 do
@@ -62,7 +66,6 @@ defmodule HalC2.ClaudeApprovalsPropTest do
         start()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :claude_command)
         restore_env("CLAUDE_CONFIG_DIR", config_dir)
 
         (result == :ok)

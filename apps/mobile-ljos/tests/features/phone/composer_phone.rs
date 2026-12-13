@@ -942,4 +942,123 @@ pub fn register(steps: &mut Steps) {
         }
         Ok(())
     });
+
+    // ---- More attachments or referenced context than one message can carry:
+    // refused before leaving the phone, leaving the draft as it was.
+    steps.step("the draft has more than 100 attachments", |world, _, _| {
+        let photo = photo_base64()?;
+        let files: Vec<Json> = (0..101)
+            .map(|i| {
+                json!({
+                    "name": format!("p{i}.png"),
+                    "mimeType": "image/png",
+                    "base64": photo,
+                })
+            })
+            .collect();
+        world.dispatch("composer.attach", json!({"files": files}))?;
+        world.wait_until(
+            |w| attachments(w).len() == 101,
+            |w| format!("101 attachments; the composer has {}", attachments(w).len()),
+        )
+    });
+    steps.step(
+        "the user is told to remove attachments until there are at most 100",
+        |world, _, _| {
+            toast_says(world, "Remove attachments until there are at most 100")?;
+            expect!(
+                attachments(world).len() == 101,
+                "the draft kept {} attachments",
+                attachments(world).len()
+            );
+            expect!(
+                turn(world)["waiting"].as_array().is_none_or(Vec::is_empty),
+                "the message waited in the outbox: {}",
+                show(&turn(world))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the draft carries more referenced context than a message can hold",
+        |world, _, _| {
+            // One excerpt past the 16M characters a message carries: a
+            // hundred chips would each republish the whole strip.
+            let engine = world.engine().clone();
+            hal_c2_shell::bridge::Bridge::of(&engine).dispatch(
+                &engine,
+                "composer.terminalContext.add",
+                json!({
+                    "terminalId": "term-1",
+                    "terminalLabel": "Shell",
+                    "lineStart": 1,
+                    "lineEnd": 1,
+                    "text": "x".repeat(16_000_001),
+                }),
+            );
+            world.sync()?;
+            world.wait_until(
+                |w| composer(w)["terminalContexts"].as_array().map(Vec::len) == Some(1),
+                |w| format!("1 context; the composer is {}", show(&composer(w))),
+            )
+        },
+    );
+    steps.step(
+        "the user is told the context is too much and why",
+        |world, _, _| {
+            toast_says(world, "This draft has too much context to send")?;
+            let count = composer(world)["terminalContexts"]
+                .as_array()
+                .map_or(0, Vec::len);
+            expect!(count == 1, "the draft kept {count} contexts");
+            expect!(
+                turn(world)["waiting"].as_array().is_none_or(Vec::is_empty),
+                "the message waited in the outbox: {}",
+                show(&turn(world))
+            );
+            Ok(())
+        },
+    );
+
+    // ---- An Antigravity model that has not been set up cannot be sent to.
+    steps.step(
+        &format!("the thread uses an Antigravity model that {Q} has not set up"),
+        |world, _, _| {
+            crate::steps::settings::publish_providers(
+                &mut world.mc,
+                vec![json!({
+                    "instanceId": "antigravity",
+                    "driver": "antigravity",
+                    "displayName": "Antigravity",
+                    "enabled": true,
+                    "installed": false,
+                    "status": "error",
+                    "models": [{"slug": "gemini-3", "name": "Gemini 3"}],
+                })],
+            );
+            update_row(
+                world,
+                json!({"modelSelection": {"instanceId": "antigravity", "model": "gemini-3"}}),
+            )?;
+            world.sync()?;
+            world.wait_until(
+                |w| text(&composer(w)["selectedModel"]) == "gemini-3",
+                |w| {
+                    format!(
+                        "the Antigravity model; the composer is {}",
+                        show(&composer(w))
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        "the user is told to set Antigravity up on the desktop or choose another model",
+        |world, _, _| {
+            toast_says(
+                world,
+                "Set up Antigravity on the desktop, or choose another model",
+            )
+        },
+    );
 }

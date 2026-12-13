@@ -163,6 +163,9 @@ defmodule HalC2.Test.Features do
 
   defp sandbox_check("features/flows/sandbox.feature"), do: HalC2.Plugins.Sandbox.check()
 
+  defp sandbox_check("features/plugins/plugin-sandbox.feature"),
+    do: HalC2.Plugins.Sandbox.check()
+
   defp sandbox_check("features/settings/agent-microvm.feature"),
     do: HalC2.AgentSandbox.MicroVM.check()
 
