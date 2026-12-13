@@ -41,6 +41,67 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
+  # Each run writes a file of its own and ends completed, stopped or failed; only the
+  # completed ones are turns. A turn's own diff (the one before it to it) shows its
+  # run's file and no other, whatever runs that are no turn came between.
+  property "a turn's own diff shows only what its run changed",
+    numtests: HalC2.Prop.numtests(25) do
+    forall outcomes <- non_empty(list(oneof(["completed", "interrupted", "failed"]))) do
+      own_turn_diffs(outcomes)
+    end
+  end
+
+  defp own_turn_diffs(outcomes) do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "hal-c2-checkpoint-prop-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, %{"README.md" => "readme\n"})
+      git!(dir, ~w(add README.md))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      scope = Checkpoint.scope_id("t")
+      :ok = Checkpoint.baseline(dir, scope, 0)
+
+      runs =
+        for {status, n} <- Enum.with_index(outcomes, 1) do
+          File.write!(Path.join(dir, "run-#{n}.txt"), "#{n}\n")
+          {n, status, Checkpoint.capture_run(dir, scope, n, "run-#{n}", "n", "t", nil)}
+        end
+
+      state = %HalC2.StreamState{
+        entities: %{
+          "run" =>
+            Map.new(runs, fn {n, status, _} ->
+              {"run-#{n}", %{"id" => "run-#{n}", "status" => status}}
+            end),
+          "checkpoint" =>
+            Map.new(runs, fn {_, _, checkpoint} -> {checkpoint["id"], checkpoint} end),
+          "checkpoint-scope" => %{
+            scope => Checkpoint.scope("t", "run-1", "n", "pt", dir, "2026-01-01T00:00:00Z")
+          }
+        }
+      }
+
+      turns = for {n, "completed", _} <- runs, do: n
+
+      turns
+      |> Enum.with_index(1)
+      |> Enum.all?(fn {n, turn} ->
+        {:ok, %{"diff" => diff}} = Checkpoint.turn_diff(state, "t", turn - 1, turn)
+        files = Regex.scan(~r"^\+\+\+ b/(\S+)$"m, diff, capture: :all_but_first)
+        files == [["run-#{n}.txt"]]
+      end)
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
   defp nested_round_trip(first, second) do
     dir =
       Path.join(

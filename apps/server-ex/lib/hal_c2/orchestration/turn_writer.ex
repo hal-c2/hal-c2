@@ -227,14 +227,16 @@ defmodule HalC2.Orchestration.TurnWriter do
     # finished, not forever active.
     done = Enum.all?(steps, &(&1["status"] == "completed"))
 
-    fields =
-      %{"steps" => steps}
-      |> then(&if(explanation, do: Map.put(&1, "explanation", explanation), else: &1))
-
     # The item is a snapshot of the list; the plan's status tracks its progress.
     item_status = "completed"
 
     commit(state, fn stream ->
+      before = (stream.entities["plan"][plan_id] || %{})["steps"] || []
+
+      fields =
+        %{"steps" => timed_steps(before, steps, at)}
+        |> then(&if(explanation, do: Map.put(&1, "explanation", explanation), else: &1))
+
       if stream.entities["plan"][plan_id] do
         [
           Orchestration.upsert(
@@ -299,6 +301,35 @@ defmodule HalC2.Orchestration.TurnWriter do
     end)
 
     state
+  end
+
+  # A step is timed from when it started running (`durationAnchorAt`) until it is done
+  # (`durationMs`). A step is the same one while its id and wording are: one reworded
+  # since starts its time again.
+  defp timed_steps(before, steps, at) do
+    for step <- steps do
+      was = Enum.find(before, &(&1["id"] == step["id"] and &1["text"] == step["text"]))
+      anchor = was && was["status"] in ~w(running completed) && was["durationAnchorAt"]
+
+      case step["status"] do
+        "running" ->
+          Map.put(step, "durationAnchorAt", (was["status"] == "running" && anchor) || at)
+
+        "completed" when is_binary(anchor) ->
+          step
+          |> Map.put("durationAnchorAt", anchor)
+          |> Map.put("durationMs", was["durationMs"] || elapsed_ms(anchor, at))
+
+        _ ->
+          step
+      end
+    end
+  end
+
+  defp elapsed_ms(from, to) do
+    {:ok, from, _} = DateTime.from_iso8601(from)
+    {:ok, to, _} = DateTime.from_iso8601(to)
+    max(DateTime.diff(to, from, :millisecond), 0)
   end
 
   @doc """
@@ -939,8 +970,11 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp unrecorded(_state, _run), do: nil
 
   defp finish_active(state, status, failure, at) do
+    # A run the user stopped keeps what it changed, as one nothing drove does
+    # (`stopped_checkpoint/4`): its checkpoint and baselines are its own, captured
+    # before the run ends and so before the next run can start.
     checkpoint =
-      if status == "completed",
+      if status in ["completed", "interrupted"],
         do:
           HalC2.Traces.span("checkpoint.capture", trace_attributes(state), fn ->
             capture_checkpoint(state.turn, at)
@@ -1494,7 +1528,11 @@ defmodule HalC2.Orchestration.TurnWriter do
           %{"status" => active} = run when active in @active_runs ->
             state = abandoned_turn(stream, thread_id, run)
             turn = Map.put(state.turn, :scope_id, args["scopeId"])
-            baselines = if checkpoint, do: baselines(%{turn | cwd: args["cwd"]}, at), else: []
+            # Recorded as of when the capture was asked for, as its checkpoint is.
+            baselines =
+              if checkpoint,
+                do: baselines(%{turn | cwd: args["cwd"]}, args["at"] || at),
+                else: []
 
             open = left_open(stream, run, "completed", at)
 

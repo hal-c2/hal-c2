@@ -563,4 +563,25 @@ defmodule HalC2.GitTest do
     assert IO.iodata_length(before) <= max
     assert byte_size(last) <= 65_535
   end
+
+  # Its failures are read in English (a held lock is retried by its words), whatever
+  # language the system speaks; the caller's own `LANGUAGE` wins.
+  test "git prints its messages in English unless the caller names a language",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+    File.write!(git, "#!/bin/sh\nprintf '%s' \"$LANGUAGE\"\n")
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    assert {:ok, %{out: "C"}} = HalC2.Git.run(dir, ["status"])
+    assert {:ok, %{out: "de"}} = HalC2.Git.run(dir, ["status"], env: [{"LANGUAGE", "de"}])
+  end
 end

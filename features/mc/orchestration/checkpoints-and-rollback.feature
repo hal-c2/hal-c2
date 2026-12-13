@@ -65,7 +65,7 @@ Feature: Checkpoints, diffs and rewinding
     Then the run's checkpoint has status error
 
   # Upstream #20195: a saved checkpoint is not captured again when the status refresh after it fails.
-  @backlog @mc
+  @mc
   Scenario: A status refresh that fails after a saved checkpoint does not hold the next turn
     Given a run's checkpoint has been saved
     When reading the project's status afterwards times out
@@ -103,18 +103,19 @@ Feature: Checkpoints, diffs and rewinding
     And a capture that fails for another reason is still marked as an error
 
   # Upstream #32252: Git following the system language printed its lock failures in that
-  # language, so a held lock was neither retried nor explained.
-  @backlog @mc
+  # language, so a held lock was neither retried nor explained. A capture stages into an
+  # index of its own, so the lock it can meet is on the checkpoint's ref.
+  @mc
   Scenario: A held git lock is retried whatever language the system speaks
     Given the MC runs without a language set and Git would answer in Chinese
-    And another git process briefly holds the index lock of the worktree of "t1"
+    And another git process briefly holds a lock the checkpoint capture of "t1" needs
     When a run of "t1" completes
     Then the checkpoint capture is retried once the lock is free and is captured
     And git hooks the capture runs still see the user's own locale
 
   # Upstream #30830: a message sent after Stop started the next run before the stopped
   # run's late capture, which then recorded its baselines under the next run.
-  @backlog @mc
+  @mc
   Scenario: A stopped run's late capture is recorded under the stopped run
     Given the user stopped a run of "t1"
     And the user sent "Next" before the stopped run's checkpoint was captured
@@ -288,12 +289,14 @@ Feature: Checkpoints, diffs and rewinding
     Then it fails with "turn 3 has no checkpoint"
 
   # Upstream #17150: the turn after a stopped turn could not be diffed because the stopped turn's
-  # checkpoint was not taken as its start; the previous turn's ready checkpoint is used.
-  @mc @backlog
+  # checkpoint was not taken as its start; the ready checkpoint just before the turn's
+  # run is used. A stopped run is no turn of its own (turn counts name the completed
+  # runs), so run 3 is turn 2.
+  @mc
   Scenario: The turn after a stopped turn can be diffed
     Given run 2 of "t1" was stopped and run 3 of "t1" completed
-    When a client asks for the diff from turn 2 to turn 3 of "t1"
-    Then the patch shows only what turn 3 changed
+    When a client asks for the diff of turn 2 of "t1"
+    Then the patch shows only what run 3 changed
 
   # Upstream #18395: the 10 MB diff cap counts every batch of a turn together
   @mc
