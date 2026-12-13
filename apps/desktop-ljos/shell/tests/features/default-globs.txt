@@ -771,6 +771,7 @@ navigation/layout.feature:Resizing the window does not hide or show the sidebar
 navigation/layout.feature:Showing the sidebar again from the header
 navigation/layout.feature:The sidebar shortcut hides and shows the sidebar
 navigation/layout.feature:A hidden sidebar stays hidden after a restart
+navigation/layout.feature:The sidebar's More menu holds*
 navigation/layout.feature:Settings replace the thread list*
 navigation/layout.feature:The sidebar snaps*
 navigation/layout.feature:Resizing the sidebar is remembered

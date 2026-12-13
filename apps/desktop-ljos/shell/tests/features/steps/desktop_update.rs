@@ -317,6 +317,13 @@ fn given(world: &mut World, change: impl FnOnce(&mut Environment)) -> Outcome {
     ready(world)
 }
 
+/// The app started again on `platform` (the desktop update is shown on
+/// Linux and macOS only), its updater running.
+pub fn restart_on(world: &mut World, platform: &str) -> Outcome {
+    let platform = platform.to_owned();
+    given(world, move |environment| environment.platform = platform)
+}
+
 fn dispatch(world: &mut World, action: &str, payload: Value) -> Outcome {
     ready(world)?;
     world.dispatch(action, payload)?;
