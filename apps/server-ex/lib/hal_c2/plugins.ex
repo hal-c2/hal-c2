@@ -2730,6 +2730,7 @@ defmodule HalC2.Plugins do
       for {id, %{sup: sup} = plugin} <- state.plugins,
           sup != nil,
           reason = Map.get(plugin, :pure_down),
+          reason != nil,
           type <- pure_declared(plugin),
           do: {"#{id}.#{type}", reason}
 
