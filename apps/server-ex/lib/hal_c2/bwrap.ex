@@ -2,12 +2,14 @@ defmodule HalC2.Bwrap do
   @moduledoc """
   What every bubblewrap sandbox of the MC needs to know about this machine: where
   `bwrap` is, and whether it may create the namespaces a sandbox asks for. The agent
-  sandbox (`HalC2.AgentSandbox.Bubblewrap`) uses it, and so can the plugin sandbox of
-  #1911, whose checks these are.
+  sandbox (`HalC2.AgentSandbox.Bubblewrap`) and the plugin sandbox
+  (`HalC2.Plugins.Sandbox`) share it.
 
   `purpose` names the sandbox in what the errors say ("Sandboxed plugin code", "The
-  agent sandbox"). Nothing is cached: a check takes milliseconds, and a machine the
-  user fixes works at once.
+  agent sandbox"). Whether bubblewrap may create namespaces is probed once and kept for
+  the MC's life, so the plugin list can say it without starting a program each time; a
+  sandbox that is about to start asks again when the last answer was a refusal, so a
+  machine the user fixes works on the next try.
   """
 
   @doc """
@@ -44,25 +46,51 @@ defmodule HalC2.Bwrap do
   @doc """
   Whether `bwrap` may create the namespaces `namespaces` (bubblewrap's `--unshare-*`
   arguments) here, by running `true` in them: `:ok`, or `{:error, reason}` saying how
-  to allow them.
+  to allow them. The answer is kept per `bwrap` and `namespaces`; `retry: true` probes
+  again when the kept answer is a refusal, as a sandbox about to start does.
   """
-  # bubblewrap as found on PATH, with fixed arguments and no shell.
-  # sobelow_skip ["CI.System"]
-  @spec namespaces(String.t(), [String.t()], String.t()) :: :ok | {:error, String.t()}
-  def namespaces(bwrap, namespaces, purpose) do
-    case System.cmd(bwrap, namespaces ++ ~w(--ro-bind / / true), stderr_to_stdout: true) do
-      {_, 0} ->
+  @spec namespaces(String.t(), [String.t()], String.t(), keyword) :: :ok | {:error, String.t()}
+  def namespaces(bwrap, namespaces, purpose, opts \\ []) do
+    key = {__MODULE__, bwrap, namespaces}
+
+    answer =
+      case :persistent_term.get(key, nil) do
+        nil -> probe(key, bwrap, namespaces)
+        :ok -> :ok
+        refused -> if opts[:retry], do: probe(key, bwrap, namespaces), else: refused
+      end
+
+    case answer do
+      :ok ->
         :ok
 
-      {output, status} ->
+      {:refused, status, output} ->
         {:error,
          "#{purpose} needs unprivileged user namespaces, and bubblewrap could not create " <>
-           "them here (status #{status}: #{String.trim(output)}). Ubuntu 24.04 and later " <>
-           "block them with AppArmor: give bwrap an AppArmor profile, or set the sysctl " <>
-           "kernel.apparmor_restrict_unprivileged_userns=0."}
+           "them here (status #{status}: #{output}). This machine's AppArmor likely blocks " <>
+           "them, as Ubuntu 24.04 and later do: give bwrap an AppArmor profile, or set the " <>
+           "sysctl kernel.apparmor_restrict_unprivileged_userns=0."}
+
+      {:unrunnable, message} ->
+        {:error, "#{purpose} could not run bubblewrap: #{message}"}
     end
-  rescue
-    error in ErlangError ->
-      {:error, "#{purpose} could not run bubblewrap: #{Exception.message(error)}"}
+  end
+
+  # bubblewrap as found on PATH, with fixed arguments and no shell. A changed answer
+  # only is stored: a `:persistent_term` write is costly, and the answer rarely changes.
+  # sobelow_skip ["CI.System"]
+  defp probe(key, bwrap, namespaces) do
+    answer =
+      try do
+        case System.cmd(bwrap, namespaces ++ ~w(--ro-bind / / true), stderr_to_stdout: true) do
+          {_, 0} -> :ok
+          {output, status} -> {:refused, status, String.trim(output)}
+        end
+      rescue
+        error in ErlangError -> {:unrunnable, Exception.message(error)}
+      end
+
+    if :persistent_term.get(key, nil) != answer, do: :persistent_term.put(key, answer)
+    answer
   end
 end
