@@ -2577,11 +2577,10 @@ defmodule HalC2.Web.Socket do
       Map.get(buffer, :replay, false) ->
         {:push, events_frame(id, events, seq), state}
 
-      bytes > @max_buffered or count > @max_buffered_events ->
+      bytes > max_buffered() or count > @max_buffered_events ->
         # The client has everything before the oldest event it has not been sent.
-        oldest = List.last(buffer.events) || hd(events)
         state = unsubscribe(state, id)
-        resync = %{"t" => "resync", "id" => id, "offset" => oldest.seq - 1}
+        resync = %{"t" => "resync", "id" => id, "offset" => oldest_unsent(buffer, events) - 1}
         {:push, Protocol.encode(resync), state}
 
       true ->
@@ -2600,12 +2599,18 @@ defmodule HalC2.Web.Socket do
     # With nothing else waiting, the progress waits for more of itself.
     hold? = progress? and (held? or buffer.events == [])
 
+    {held, bytes} =
+      if hold?,
+        do: merge_held(events, buffer.events, buffer.bytes),
+        else: {Enum.reverse(events, buffer.events), buffer.bytes + size}
+
     buffer =
       Map.merge(buffer, %{
-        events: Enum.reverse(events, buffer.events),
-        bytes: buffer.bytes + size,
+        events: held,
+        bytes: bytes,
         count: Map.get_lazy(buffer, :count, fn -> length(buffer.events) end) + length(events),
-        seq: seq
+        seq: seq,
+        oldest: oldest_unsent(buffer, events)
       })
 
     cond do
@@ -2623,6 +2628,34 @@ defmodule HalC2.Web.Socket do
     end
   end
 
+  # The seq of the oldest change the client has not been sent. Composing held progress
+  # moves an entity's earlier update to its latest seq and reorders the buffer, so the
+  # buffer keeps it as `oldest` rather than reading it off its last event. A buffer from
+  # before `oldest` was kept has never composed, and its last event is its oldest.
+  defp oldest_unsent(%{oldest: oldest}, _events) when is_integer(oldest), do: oldest
+  defp oldest_unsent(%{events: [_ | _] = held}, _events), do: List.last(held).seq
+  defp oldest_unsent(_buffer, []), do: nil
+  defp oldest_unsent(_buffer, events), do: Enum.min_by(events, & &1.seq).seq
+
+  # Held progress keeps one event per entity, the updates composed into it, and is
+  # charged only for that: superseded updates would otherwise fill the subscription's
+  # budget within one hold (upstream #16317). `held` is newest first, all progress.
+  defp merge_held(events, held, bytes) do
+    Enum.reduce(events, {held, bytes}, fn %{kind: kind, entity: entity} = event, {held, bytes} ->
+      case Enum.split_while(held, &(&1.kind != kind or &1.entity != entity)) do
+        {newer, [prev | older]} ->
+          merged = %{event | patch: HalC2.Patch.compose(prev.patch, event.patch)}
+          bytes = bytes - patch_size(prev) + patch_size(merged)
+          {[merged | newer ++ older], bytes}
+
+        {_, []} ->
+          {[event | held], bytes + patch_size(event)}
+      end
+    end)
+  end
+
+  defp patch_size(event), do: :erlang.external_size(event.patch)
+
   defp hold(id) do
     hold = make_ref()
     Process.send_after(self(), {:release_progress, id, hold}, progress_hold_ms())
@@ -2631,12 +2664,14 @@ defmodule HalC2.Web.Socket do
 
   # Features hold progress longer, so what they send in a row lands in one hold.
   defp progress_hold_ms, do: Application.get_env(:hal_c2, :progress_hold_ms, 50)
+  # `:socket_max_buffered` lets the property tests cross the budget with less.
+  defp max_buffered, do: Application.get_env(:hal_c2, :socket_max_buffered, @max_buffered)
 
   defp release(id, buffer),
     do: {[events_frame(id, Enum.reverse(buffer.events), buffer.seq)], sent(buffer)}
 
   defp sent(buffer),
-    do: buffer |> Map.merge(%{events: [], bytes: 0, count: 0}) |> Map.delete(:hold)
+    do: buffer |> Map.merge(%{events: [], bytes: 0, count: 0}) |> Map.drop([:hold, :oldest])
 
   # The offset is the one the stream gave with the last of the events: a replay in
   # several parts only moves the client's offset with its last.
