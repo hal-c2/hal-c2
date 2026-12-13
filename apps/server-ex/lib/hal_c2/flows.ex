@@ -885,15 +885,17 @@ defmodule HalC2.Flows do
 
   Flows that are down (not started yet, or restarting) answer `{:error, :not_started}`,
   whether the run finds them down as it starts or they go down before its flow's
-  `Live` takes it: the run never began, and the timer holds the record until they are
-  back rather than count a failed run.
+  `Live` takes it (`Live.take/2`), as does a run whose `Live` alone stopped before
+  taking it: the run never began, and the timer holds the record until it can fire
+  it again rather than count a failed run. A `Live` that stops after taking the run
+  still fails it, so no run goes twice.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
     with :ok <- started(),
          {:ok, flow} <- fetch(flow_id),
          :ok <- not_held(flow),
          {:ok, %{"status" => "completed"}, _answer} <-
-           Live.call(flow_id, %{
+           Live.take(flow_id, %{
              node_id: node_id,
              payload: %{"firedAt" => Entities.now()},
              key: "schedule:" <> fire_key,

@@ -153,10 +153,14 @@ defmodule HalC2.Flows.Live do
   defp not_armed(_reason),
     do: "The flow could not start: it stopped before its triggers were armed. HAL-C2 tries again."
 
-  @doc "Arms the flow's triggers again after its nodes changed."
+  @doc """
+  Arms the flow's triggers again after its nodes changed. A flow that is on with no
+  Live (Lives are temporary: one crashed, or stopped before taking a run) gets one,
+  as `sync/1` starts it, or its edit would arm nothing.
+  """
   def rearm(flow_id) do
     case whereis(flow_id) do
-      nil -> :ok
+      nil -> if Flows.get(flow_id)["enabled"] == true, do: sync(flow_id), else: :ok
       pid -> GenServer.call(pid, :rearm)
     end
   catch
@@ -177,6 +181,46 @@ defmodule HalC2.Flows.Live do
 
   @doc "`fire/2`, answered once the run ends: `{:ok, run, tool_answer}`."
   def call(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, true}, :infinity)
+
+  @doc """
+  `call/2` for a run that must not be lost: `{:error, :not_started}` when the flow's
+  Live stopped before it took the run (`ensure/1` handed out a Live that was already
+  gone or stopped with the call still unread), so the caller can fire it again. A
+  Live that stops after taking it exits the caller as `call/2` does: the run may have
+  begun, and firing it again could run it twice.
+
+  The Live tells the caller `{:taken, ref}` as it queues the run, before the run
+  starts; it reaches the caller before the Live's `:DOWN` does, so an exit without
+  it means the run never began.
+  """
+  def take(flow_id, trigger, tries \\ 3) do
+    ref = make_ref()
+    pid = ensure(flow_id)
+    # Tests stop the Live here, between handing it out and its taking the call.
+    if hook = Application.get_env(:hal_c2, :flow_live_before_take), do: hook.(pid)
+
+    try do
+      answer = GenServer.call(pid, {:fire, Map.put(trigger, :taken, ref), true}, :infinity)
+      taken(ref)
+      answer
+    catch
+      :exit, {reason, {GenServer, :call, _}} = stopped ->
+        cond do
+          taken(ref) -> exit(stopped)
+          # One stopping as it went idle, as in `live_call/4`: a new one takes it.
+          reason in [:noproc, :normal] and tries > 1 -> take(flow_id, trigger, tries - 1)
+          true -> {:error, :not_started}
+        end
+    end
+  end
+
+  defp taken(ref) do
+    receive do
+      {:taken, ^ref} -> true
+    after
+      0 -> false
+    end
+  end
 
   # A Live of a flow that is off stops once it is idle; one asked as it stopped is
   # started again.
@@ -431,6 +475,8 @@ defmodule HalC2.Flows.Live do
 
           {run_id, state} ->
             put_receipt(receipt, run_id)
+            # `take/2`'s caller learns the run is taken before it can start.
+            if ref = trigger[:taken], do: send(elem(from, 0), {:taken, ref})
             state = next(state)
             if wait?, do: {:noreply, state}, else: {:reply, {:ok, run_id}, state}
         end

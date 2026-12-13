@@ -1377,6 +1377,118 @@ defmodule HalC2.ScheduledTasksFlowsTest do
              )
   end
 
+  # The flow's Live alone stops (its supervisor's `:shutdown`) after `Live.ensure/1`
+  # handed it out and with the run's call still unread in its mailbox. The call's exit
+  # named the Live's pid, not the Lives supervisor, so the run was recorded as failed
+  # and a one-time task's only run was gone.
+  test "a due one-time run whose Live stops before taking it is held, and fires again",
+       %{dir: dir} do
+    clock = {__MODULE__, :live_stop_clock}
+    :persistent_term.put(clock, ~U[2026-06-01 00:00:00.000Z])
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> :persistent_term.get(clock) end)
+    on_exit(fn -> :persistent_term.erase(clock) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :flow_live_before_take) end)
+
+    start_mc(dir)
+    test = self()
+
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn record, key ->
+      send(test, {:attempt, self()})
+
+      receive do
+        :real -> Flows.scheduled(record, key)
+        :ok -> {:ok, %{}}
+      end
+    end)
+
+    Application.put_env(:hal_c2, :flow_live_before_take, fn pid ->
+      send(test, {:taking, pid, self()})
+      receive(do: (:go -> :ok))
+    end)
+
+    {:ok, %{"task" => %{"nextRunAt" => run_at}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Release notes",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "once", "runAt" => "2026-06-01T00:02:00Z"},
+        "projectId" => "p1"
+      })
+
+    [_timer] = await_flow_tasks("t1", 1)
+    :ok = await_boot()
+
+    :persistent_term.put(clock, ~U[2026-06-01 00:03:00.000Z])
+    send(ScheduledTasks, :tick)
+    assert_receive {:attempt, run}, @wait
+    send(run, :real)
+
+    # The run's call lands in the Live's mailbox while it is suspended; the Live then
+    # stops before reading it.
+    assert_receive {:taking, live, ^run}, @wait
+    Application.delete_env(:hal_c2, :flow_live_before_take)
+    :ok = :sys.suspend(live)
+    :erlang.trace(live, true, [:receive])
+    send(run, :go)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+    :erlang.trace(live, false, [:receive])
+    :ok = DynamicSupervisor.terminate_child(Flows.Lives, live)
+
+    # Held, not failed: the record is as it was, and still due, so the timer fires it
+    # again at once into a new Live.
+    assert_receive {:attempt, again}, @wait
+    held = await_task("t1")
+    assert %{"runCount" => 0, "nextRunAt" => ^run_at} = held
+    assert held["lastRunStatus"] in ["never", "running"]
+    send(again, :ok)
+
+    assert %{"runCount" => 1, "nextRunAt" => nil} =
+             await_task("t1", &(&1["lastRunStatus"] == "succeeded"))
+  end
+
+  # Lives are temporary: one that crashed, or stopped alone before taking a run, leaves
+  # its flow on with no Live. An edit armed only a Live that was there, so a one-time
+  # task that had run, changed to a daily one, had no next run. Found by the scheduled
+  # tasks property.
+  test "a task edited while its flow has no Live arms its new schedule", %{dir: dir} do
+    clock = {__MODULE__, :no_live_clock}
+    :persistent_term.put(clock, ~U[2026-06-01 12:00:00.000Z])
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> :persistent_term.get(clock) end)
+    on_exit(fn -> :persistent_term.erase(clock) end)
+    start_mc(dir)
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _record, _key -> exit(:crashed) end)
+
+    input = %{
+      "id" => "t1",
+      "title" => "Digest",
+      "prompt" => "go",
+      "enabled" => true,
+      "schedule" => %{"type" => "once", "runAt" => "2026-06-01T12:01:01Z"},
+      "projectId" => "p1"
+    }
+
+    {:ok, _} = ScheduledTasks.upsert(input)
+    [_timer] = await_flow_tasks("t1", 1)
+    :ok = await_boot()
+    :persistent_term.put(clock, ~U[2026-06-01 12:01:30.000Z])
+    send(ScheduledTasks, :tick)
+    await_task("t1", &(&1["runCount"] == 1 and &1["lastRunStatus"] == "failed"))
+    [{live, _}] = Registry.lookup(Flows.Registry, "t1")
+    :ok = DynamicSupervisor.terminate_child(Flows.Lives, live)
+
+    {:ok, %{"task" => saved}} =
+      ScheduledTasks.upsert(
+        Map.put(input, "schedule", %{
+          "type" => "fixed_time",
+          "timeOfDay" => "09:05",
+          "weekdays" => []
+        })
+      )
+
+    assert saved["nextRunAt"] != nil
+  end
+
   # Every list the watchers were told, oldest first, without waiting.
   defp told_tasks do
     receive do
