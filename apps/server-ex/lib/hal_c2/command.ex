@@ -148,6 +148,8 @@ defmodule HalC2.Command do
     error -> {:error, Exception.message(error)}
   end
 
+  # The atoms are made from the two streams named here, never from input.
+  # sobelow_skip ["DOS.BinToAtom"]
   defp result(streams, code, max, marker) do
     for stream <- [:stdout, :stderr], reduce: %{code: code} do
       result ->

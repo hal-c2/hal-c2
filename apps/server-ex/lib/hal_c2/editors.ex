@@ -139,6 +139,8 @@ defmodule HalC2.Editors do
   end
 
   # The MC's user and groups, asked of `id` once per node (nil when it cannot say).
+  # `id` is found on the PATH and given fixed arguments.
+  # sobelow_skip ["CI.System"]
   defp identity do
     case :persistent_term.get({__MODULE__, :identity}, :unset) do
       :unset ->
