@@ -19,6 +19,7 @@ sha="${1:?usage: release-required-checks.sh <sha>}"
 repo="${GITHUB_REPOSITORY:?release-required-checks: GITHUB_REPOSITORY is unset}"
 
 required=(
+  "Desktop changes"
   "Format"
   "Clippy"
   "QML compile check"
@@ -28,6 +29,12 @@ required=(
   "Features (threads)"
   "Features (composer)"
   "Features (timeline)"
+)
+
+# Conditional desktop-ljos.yml jobs gated by `Desktop changes`: must have
+# completed on $sha and either succeeded or skipped (never failed/cancelled).
+required_unless_skipped=(
+  "macOS check"
 )
 
 # The newest run of each name on the commit (a re-run supersedes the old one).
@@ -60,6 +67,21 @@ for name in "${required[@]}"; do
   conclusion="$(printf '%s' "$row" | cut -f4)"
   if [[ "$run_status" != completed || "$conclusion" != success ]]; then
     echo "release-required-checks: '$name' on $sha is $run_status/${conclusion:-none}, not completed/success" >&2
+    status=1
+  fi
+done
+
+for name in "${required_unless_skipped[@]}"; do
+  row="$(printf '%s\n' "$runs" | awk -F '\t' -v name="$name" '$2 == name')"
+  if [[ -z "$row" ]]; then
+    echo "release-required-checks: '$name' never ran on $sha" >&2
+    status=1
+    continue
+  fi
+  run_status="$(printf '%s' "$row" | cut -f3)"
+  conclusion="$(printf '%s' "$row" | cut -f4)"
+  if [[ "$run_status" != completed || ( "$conclusion" != success && "$conclusion" != skipped ) ]]; then
+    echo "release-required-checks: '$name' on $sha is $run_status/${conclusion:-none}, not completed/success|skipped" >&2
     status=1
   fi
 done
