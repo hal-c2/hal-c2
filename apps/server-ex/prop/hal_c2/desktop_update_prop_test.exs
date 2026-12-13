@@ -14,10 +14,11 @@ defmodule HalC2.DesktopUpdatePropTest do
     * one run at a time: a request while one is in flight, or with no desktop app
       listening, is refused;
     * each run's stages ("downloading", then "installing") are told once each, and only
-      reports carrying its requestId move it;
+      reports carrying its requestId move it; the first of those acknowledges the run;
     * a run ends with the update ready (its result carries the run's token, and the
       update is committed), already current, failed, cancelled when its requester goes
-      away or abandons it, timed out, or failed when the desktop app stops listening;
+      away or abandons it, timed out, unanswered (no acknowledgement in time), or failed
+      when the desktop app stops listening, saying whether it had acknowledged the run;
     * after the commit, a failed install or none within the deadline is recorded as the
       update's outcome; reports of other runs change nothing;
     * the latest report is kept.
@@ -34,6 +35,8 @@ defmodule HalC2.DesktopUpdatePropTest do
   @busy "A desktop app update is already in progress."
   @unreachable "Could not reach the HAL-C2 desktop app on this machine."
   @gone "The desktop app stopped reporting its update."
+  @unacked "The desktop app disconnected before acknowledging the update request."
+  @unanswered "The desktop app did not respond to the update request."
   @cancelled "The desktop app update was cancelled."
   @late "The desktop app did not finish the update in time."
   @install_late "The desktop app did not report an install result in time."
@@ -50,6 +53,7 @@ defmodule HalC2.DesktopUpdatePropTest do
         System.put_env("HAL_C2_DESKTOP_HOST", "1")
         Application.put_env(:hal_c2, :desktop_update_timeout, :infinity)
         Application.put_env(:hal_c2, :desktop_install_timeout, :infinity)
+        Application.put_env(:hal_c2, :desktop_ack_timeout, :infinity)
         :persistent_term.erase({HalC2.Upgrade, :outcome})
         Process.put(:ids, %{})
         Process.put(:owners, %{})
@@ -72,6 +76,7 @@ defmodule HalC2.DesktopUpdatePropTest do
 
             Application.delete_env(:hal_c2, :desktop_update_timeout)
             Application.delete_env(:hal_c2, :desktop_install_timeout)
+            Application.delete_env(:hal_c2, :desktop_ack_timeout)
             :persistent_term.erase({HalC2.Upgrade, :outcome})
             File.rm_rf!(home)
             drain()
@@ -87,7 +92,7 @@ defmodule HalC2.DesktopUpdatePropTest do
   # --- model ----------------------------------------------------------------------
 
   # next: the number of the next request; started: the runs the desktop app was asked
-  # for; host: whether its socket is attached; run: the run in flight `%{n, stage}`;
+  # for; host: whether its socket is attached; run: the run in flight `%{n, stage, acked}`;
   # install: the committed run awaiting its result; outcome: the last recorded
   # `{run, reason}`; restored: the install came back from disk after a restart.
   def initial_state,
@@ -114,7 +119,8 @@ defmodule HalC2.DesktopUpdatePropTest do
           do: [],
           else: [
             {1,
-             {:call, __MODULE__, :deadline, [oneof(state.started), oneof([:update, :install])]}}
+             {:call, __MODULE__, :deadline,
+              [oneof(state.started), oneof([:update, :install, :ack])]}}
           ]
         )
     )
@@ -169,7 +175,7 @@ defmodule HalC2.DesktopUpdatePropTest do
         seen(state, replies: [{n, {:error, @unreachable}}])
 
       true ->
-        seen(%{state | run: %{n: n, stage: nil}, started: [n | state.started]},
+        seen(%{state | run: %{n: n, stage: nil, acked: false}, started: [n | state.started]},
           controls: [{"requestDesktopUpdate", n}]
         )
     end
@@ -182,8 +188,8 @@ defmodule HalC2.DesktopUpdatePropTest do
   defp step(%{restored: true, install: n} = state, {:call, _, :report, [:none, _]}) when n != nil,
     do: seen(%{state | install: nil})
 
-  defp step(%{run: %{n: n}} = state, {:call, _, :report, [n, report]}),
-    do: run_report(state, report)
+  defp step(%{run: %{n: n} = run} = state, {:call, _, :report, [n, report]}),
+    do: run_report(%{state | run: %{run | acked: true}}, report)
 
   defp step(%{install: n} = state, {:call, _, :report, [n, {_, "failed", reason?}]}),
     do: seen(%{state | install: nil, outcome: {n, reason(reason?)}})
@@ -216,13 +222,23 @@ defmodule HalC2.DesktopUpdatePropTest do
         replies: [{n, {:error, @late}}]
       )
 
+  defp step(%{run: %{n: n, acked: false}} = state, {:call, _, :deadline, [n, :ack]}),
+    do:
+      seen(finish(state, nil),
+        controls: control(state, "cancelDesktopUpdate", n),
+        replies: [{n, {:error, @unanswered}}]
+      )
+
   defp step(%{install: n} = state, {:call, _, :deadline, [n, :install]}),
     do: seen(%{state | install: nil, outcome: {n, @install_late}})
 
   defp step(state, {:call, _, :deadline, _}), do: seen(state)
 
-  defp step(%{run: %{n: n}} = state, {:call, _, :detach, []}),
-    do: seen(%{finish(state, nil) | host: false}, replies: [{n, {:error, @gone}}])
+  defp step(%{run: %{n: n, acked: acked}} = state, {:call, _, :detach, []}),
+    do:
+      seen(%{finish(state, nil) | host: false},
+        replies: [{n, {:error, if(acked, do: @gone, else: @unacked)}}]
+      )
 
   defp step(state, {:call, _, :detach, []}), do: seen(%{state | host: false})
   defp step(state, {:call, _, :attach, []}), do: seen(%{state | host: true})

@@ -29,6 +29,8 @@ defmodule HalC2.Service do
   (`main/1`), a checkout as `mix hal_c2.service`.
   """
 
+  require Logger
+
   @unit "hal-c2.service"
   @label "io.github.halc2.service"
   # Units written before the rename (T3 Code's, and HAL-C2's first launchd label).
@@ -210,6 +212,66 @@ defmodule HalC2.Service do
       end
     end
   end
+
+  @doc """
+  Runs `fun` with this home's service stopped, when it is running, and starts it
+  again afterwards, whether `fun` returns or raises. It is only started: a unit that
+  was disabled stays disabled. A unit that runs another home is left alone.
+  `{:error, message}` without running `fun` when the service would not stop, or
+  instead of `fun`'s result when it would not start again.
+  """
+  def paused(fun) do
+    case running_here() do
+      nil ->
+        fun.()
+
+      {manager, name, path} ->
+        with :ok <- run_all(pause(manager, name)) do
+          result =
+            try do
+              fun.()
+            rescue
+              error ->
+                # The raise is what the caller sees, so a failed restart is only logged.
+                with {:error, message} <- run_all(resume(manager, name, path)) do
+                  Logger.warning("The service did not start again: #{message}")
+                end
+
+                reraise error, __STACKTRACE__
+            end
+
+          with :ok <- run_all(resume(manager, name, path)), do: result
+        end
+    end
+  end
+
+  # This home's unit, `{manager, name, path}`, when it is running.
+  defp running_here do
+    state = Path.expand(HalC2.Paths.state_dir())
+
+    with manager when manager != nil <- manager(),
+         {name, path} <-
+           Enum.find(installed(manager), fn {_, path} ->
+             (unit_state(manager, path) || "") |> Path.expand() == state
+           end),
+         true <- running?(manager, name) do
+      {manager, name, path}
+    else
+      _ -> nil
+    end
+  end
+
+  defp running?(:systemd, unit),
+    do: probe("systemctl", ["--user", "is-active", unit]) == {:ok, "active"}
+
+  defp running?(:launchd, label),
+    do: probe("launchctl", ["print", "gui/#{uid()}/#{label}"]) != :error
+
+  defp pause(:systemd, unit), do: [{"systemctl", ["--user", "stop", unit]}]
+  defp pause(:launchd, label), do: [{"launchctl", ["bootout", "gui/#{uid()}/#{label}"]}]
+
+  defp resume(:systemd, unit, _path), do: [{"systemctl", ["--user", "start", unit]}]
+  defp resume(:launchd, _label, path), do: [{"launchctl", ["bootstrap", "gui/#{uid()}", path]}]
 
   @doc """
   Marks the running service as behind `version`, which was installed without

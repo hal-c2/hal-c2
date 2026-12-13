@@ -17,8 +17,10 @@ defmodule HalC2.OrchestrationPropTest do
   crash a provider runtime mid-turn, or end only its provider stream (the app-server
   exiting), which fails the run, unless the MC is shutting down, when the run is left
   for the next boot's recovery to settle; turn the bundled Codex plugin off, under a
-  queue or a running turn (#2240), which fails the running run naming the plugin and
-  each queued message that comes up naming its provider, and on again; stop a run
+  queue or a running turn (#2240), or have its supervisor give up after crashing
+  repeatedly (#2268), which fails the running run naming the plugin and each queued
+  message that comes up naming its provider, and on again (restarted, after giving
+  up); stop a run
   nothing drives any more, which
   settles it as interrupted with its checkpoint; release a thread's provider session as
   IdleSessions does; stop a thread as the plugin that started it does, after which no
@@ -33,10 +35,11 @@ defmodule HalC2.OrchestrationPropTest do
   Codex can ask the user a question in its running turn, one it waits on or one
   answered by message, which the user answers, answers with a number where text
   belongs, or dismisses. A question Codex waits on is cancelled when the turn it was
-  asked in ends however it ends, and expires at a restart, after which an answer hears
-  the reason; one answered by message outlives both, and its answer reaches the agent
-  as the user's message, steering the running turn or starting the next. A closed
-  question refuses an answer and a dismissal. A message the user writes, an answer by
+  asked in ends however it ends, and at a restart, which ends the program that waited
+  on it, is answered by message from then on (#19229); one answered by message
+  outlives both, and its answer reaches the agent as the user's message, steering the
+  running turn or starting the next. A closed question refuses an answer and a
+  dismissal. A message the user writes, an answer by
   message too, closes the questions asked before it and still open for a message once
   the agent gets it (its run starts, or the running turn takes it): the agent reads it
   instead. A message still queued, the MC's own and a steer Codex refuses close none.
@@ -112,6 +115,10 @@ defmodule HalC2.OrchestrationPropTest do
   @wait_ms 10_000
   @restarts [:restart, :restart_stuck, :restart_capturing, :end_stream_leaving]
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
+  end
+
   property "orchestration keeps the queue, runs and messages the model expects",
     numtests: HalC2.Prop.numtests(100),
     max_size: 60 do
@@ -132,6 +139,7 @@ defmodule HalC2.OrchestrationPropTest do
         Process.put(:steer_log, {0, []})
         # The plugin starts enabled each run; a run that ended with it gone must not leak.
         Process.put(:gone, false)
+        Process.put(:gave_up, false)
 
         Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
 
@@ -195,7 +203,6 @@ defmodule HalC2.OrchestrationPropTest do
         {history, state, result} = run_commands(__MODULE__, cmds)
         File.rm(Process.get(:hold_interrupt))
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :codex_command)
         Application.delete_env(:hal_c2, :bundled_plugins)
 
         (result == :ok)
@@ -525,10 +532,16 @@ defmodule HalC2.OrchestrationPropTest do
     on_gone =
       cond do
         Enum.any?(threads, fn {_, th} -> running(th) != nil and live_queue?.(th) end) ->
-          [{20, {:call, __MODULE__, :plugin, [:gone]}}]
+          [
+            {20, {:call, __MODULE__, :plugin, [:gone]}},
+            {10, {:call, __MODULE__, :plugin, [:gave_up]}}
+          ]
 
         running != [] ->
-          [{3, {:call, __MODULE__, :plugin, [:gone]}}]
+          [
+            {3, {:call, __MODULE__, :plugin, [:gone]}},
+            {2, {:call, __MODULE__, :plugin, [:gave_up]}}
+          ]
 
         Enum.any?(threads, fn {_, th} -> live_queue?.(th) end) ->
           [{40, {:call, __MODULE__, :plugin, [:gone]}}]
@@ -577,7 +590,7 @@ defmodule HalC2.OrchestrationPropTest do
     do: threads[tid] != nil and running(threads[tid]) != nil
 
   # A queue behind the turn would wait on the user at boot, as after any restart. A
-  # question the ended turn waited on was cancelled at its end, not expired at boot.
+  # question the ended turn waited on was cancelled at its end, not kept for a message.
   def precondition(%{threads: threads}, {:call, _, :restart_capturing, [tid]}),
     do:
       threads[tid] != nil and running(threads[tid]) != nil and threads[tid].queue == [] and
@@ -618,7 +631,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   def precondition(%{gone: true}, _), do: false
 
-  def precondition(_state, {:call, _, :plugin, [how]}), do: how == :gone
+  def precondition(_state, {:call, _, :plugin, [how]}), do: how in [:gone, :gave_up]
 
   def precondition(%{threads: threads}, {:call, _, :dismiss, [tid, rid]}),
     do: match?(%{status: :live, requests: %{^rid => _}}, threads[tid])
@@ -656,8 +669,9 @@ defmodule HalC2.OrchestrationPropTest do
   defp planned?(threads, pt, plan),
     do: match?(%{status: status, plans: %{^plan => _}} when status != :deleted, threads[pt])
 
-  # A restart finds every question the provider waited on expired; whatever else
-  # ended a turn cancelled the ones it waited on. One answered by message outlives both.
+  # A restart ended the program that waited on a question, so the question is answered
+  # by message from then on (#19229); whatever else ended a turn cancelled the ones it
+  # waited on. One answered by message outlives both.
   def next_state(state, result, {:call, _, fun, _} = call) do
     state
     |> then(&if(fun in @restarts, do: expire_requests(&1), else: &1))
@@ -737,11 +751,12 @@ defmodule HalC2.OrchestrationPropTest do
     %{state | off: off, threads: Map.new(state.threads, fn {t, th} -> {t, %{th | off: off}} end)}
   end
 
-  # The plugin goes or comes back, for every thread. Going, it stops the runtimes: a
+  # The plugin goes (turned off, or its supervisor gave up) or comes back, for every
+  # thread. Going, it stops the runtimes: a
   # running turn fails as at a crash, and the queue behind it comes up, each message
   # failing as it finds no provider (`started/2`), but for those held.
   defp step(state, _result, {:call, _, :plugin, [how]}) do
-    gone = how == :gone
+    gone = how != :back
 
     threads =
       Map.new(state.threads, fn {t, th} ->
@@ -1515,7 +1530,7 @@ defmodule HalC2.OrchestrationPropTest do
       thread = put_in(thread.requests[rid].status, "resolved")
 
       if kind == :message do
-        id = answer_id(rid)
+        id = answer_id(thread.requests[rid], rid)
         mode = if running(thread), do: :auto, else: :queue
 
         thread
@@ -1545,8 +1560,11 @@ defmodule HalC2.OrchestrationPropTest do
       Map.new(state.threads, fn {tid, thread} ->
         requests =
           Map.new(thread.requests, fn
-            {rid, %{kind: :live, status: "pending"} = r} -> {rid, %{r | status: "expired"}}
-            other -> other
+            {rid, %{kind: :live, status: "pending"} = r} ->
+              {rid, Map.merge(r, %{kind: :message, restarted: true})}
+
+            other ->
+              other
           end)
 
         {tid, %{thread | requests: requests}}
@@ -1610,7 +1628,8 @@ defmodule HalC2.OrchestrationPropTest do
 
   # The message an answer by message is sent as, and its text: the question, then the
   # answer. The question says "wait", so a turn the answer starts runs on.
-  defp answer_id(rid), do: "async-answer:runtime-request:codex:async:" <> rid
+  defp answer_id(%{restarted: true}, rid), do: "async-answer:runtime-request:codex:" <> rid
+  defp answer_id(_request, rid), do: "async-answer:runtime-request:codex:async:" <> rid
   defp answer_text(rid), do: "wait #{rid}\nRed"
 
   defp set_runs(thread, fun), do: %{thread | runs: Enum.map(thread.runs, fun)}
@@ -2310,7 +2329,10 @@ defmodule HalC2.OrchestrationPropTest do
   # Answers in text (`:full`), or a number where text belongs (`:number`).
   def answer(tid, rid, how) do
     request = request_of(current(tid), rid)
-    question = if request["responseCapability"]["type"] == "message", do: "0", else: "q1"
+    # A question asked to be answered by message is "0"; one Codex waited on keeps its
+    # own, also once a restart has it answered by message.
+    question = if request["id"] =~ ":async:", do: "0", else: "q1"
+    by_message? = request["responseCapability"]["type"] == "message"
     ending = active_runs(tid)
 
     result =
@@ -2323,7 +2345,7 @@ defmodule HalC2.OrchestrationPropTest do
 
     # Only an answer by message steers the running turn, and so ends it.
     steers? =
-      match?({:ok, _}, result) and how == :full and question == "0" and
+      match?({:ok, _}, result) and how == :full and by_message? and
         request["status"] == "pending"
 
     reply(result, if(steers?, do: ending, else: []))
@@ -2728,15 +2750,27 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   # The bundled Codex plugin, the only provider plugin, is turned off or on again
-  # (what removing and reinstalling it comes to for the turns that come up). A turn
-  # running as it goes fails naming the plugin, its runtime gone with it.
+  # (what removing and reinstalling it comes to for the turns that come up), or its
+  # supervisor gives up after a process of its crashes repeatedly (#2268), and the
+  # user restarts it. A turn running as it goes fails naming the plugin, its runtime
+  # gone with it.
   def plugin(how) do
-    ending = if how == :gone, do: Enum.flat_map(@threads, &active_runs/1), else: []
+    ending = if how != :back, do: Enum.flat_map(@threads, &active_runs/1), else: []
 
-    {:ok, _} =
-      HalC2.Plugins.handle(if(how == :gone, do: "disable", else: "enable"), %{"id" => "codex"})
+    case how do
+      :gone ->
+        {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "codex"})
 
-    Process.put(:gone, how == :gone)
+      :gave_up ->
+        give_up()
+
+      :back ->
+        action = if Process.get(:gave_up) == true, do: "restart", else: "enable"
+        {:ok, _} = HalC2.Plugins.handle(action, %{"id" => "codex"})
+    end
+
+    Process.put(:gone, how != :back)
+    Process.put(:gave_up, how == :gave_up)
     result = reply({:ok, %{}}, ending)
 
     for tid <- @threads, run <- runs(current(tid)), run["id"] in ending do
@@ -2750,6 +2784,21 @@ defmodule HalC2.OrchestrationPropTest do
     end
 
     result
+  end
+
+  # A process of the plugin's that crashes as soon as it starts: its supervisor restarts
+  # it until it gives up, and the host hears of it once its processes are gone.
+  defp give_up do
+    %{plugins: %{"codex" => %{sup: run}}} = :sys.get_state(HalC2.Plugins)
+    ref = Process.monitor(run)
+    crash = %{id: :crash, start: {Task, :start_link, [fn -> exit(:crash) end]}}
+    _ = Supervisor.start_child(run, Map.put(crash, :restart, :permanent))
+
+    receive do
+      {:DOWN, ^ref, :process, ^run, _} -> :ok
+    after
+      @wait_ms -> raise("the Codex plugin's supervisor did not give up")
+    end
   end
 
   def cancel(tid, msg),
@@ -2958,6 +3007,10 @@ defmodule HalC2.OrchestrationPropTest do
   # ending their turns, the streams come back from the store, and boot recovery
   # settles what was running.
   def restart do
+    # The MC stops (`Recovery.stopping?/0`; its boot's recovery says it no longer is):
+    # a plugin's run stopping with it leaves its turns to that recovery, as `:init`
+    # stopping does, instead of failing them as a run stopping alone does.
+    HalC2.Orchestration.Recovery.leaving(true)
     HalC2.Prop.restart_service(HalC2.Codex.Supervisor)
     # The bundled Codex plugin's sessions live under the plugin host.
     HalC2.Prop.restart_service(HalC2.Plugins)

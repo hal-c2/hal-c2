@@ -1,7 +1,6 @@
-//! The agent's requests on the phone that the desktop has not taken up yet
-//! (`@backlog-desktop` in timeline/approvals-and-questions.feature),
-//! mobile-qt's ApprovalSteps: news that arrives out of order, a question
-//! nothing could answer, and approvals an older version recorded.
+//! The agent's requests on the phone, from timeline/approvals-and-questions.feature
+//! (mobile-qt's ApprovalSteps): news that arrives out of order, a question
+//! nothing could answer, and an older approval's title on the phone's card.
 
 use serde_json::{Value, json};
 
@@ -42,15 +41,6 @@ fn request(world: &mut World, kind: &str, status: &str, fields: Value) -> Outcom
     world.sync()
 }
 
-fn shown_as(kind: &str) -> &'static str {
-    match kind {
-        "run a command" => "Command approval",
-        "change files" => "File change approval",
-        "read a file" => "File read approval",
-        _ => "App access approval",
-    }
-}
-
 pub fn register(steps: &mut Steps) {
     steps.step(
         "the client hears that an approval was resolved before it hears that it was asked",
@@ -76,20 +66,7 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
-    steps.step(
-        "the agent asked a question that has no options and allows no custom answer",
-        |world, _, _| {
-            request(
-                world,
-                "user_input_request",
-                "pending",
-                json!({"questions": [{"id": "database", "header": "Database",
-                    "question": "Which database?", "options": [], "multiSelect": false,
-                    "allowCustomAnswer": false}]}),
-            )
-        },
-    );
-    steps.step("the user is not asked it", |world, _, _| {
+    steps.surface_step("the user is not asked it", |world, _, _| {
         expect!(
             listed(world, "questions").is_empty(),
             "the turn is {}",
@@ -103,7 +80,10 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
-    steps.step(
+    // The phone draws its own approval card (ThreadScreen), not the
+    // desktop's TurnRequests the shared steps look at: the card is
+    // checked on the phone's screen.
+    steps.surface_step(
         &format!("a thread recorded an approval of the native type {Q}"),
         |world, c, _| {
             request(
@@ -111,13 +91,21 @@ pub fn register(steps: &mut Steps) {
                 "approval_request",
                 "pending",
                 json!({"requestType": c[0], "prompt": "npm test"}),
-            )
+            )?;
+            // The Background connected the phone without its screen, which
+            // opens on the Background's thread.
+            world.open()
         },
     );
-    steps.step(
+    steps.surface_step(
         "the approval is shown as a request to (run a command|change files|read a file|answer an MCP request)",
         |world, c, _| {
-            let wanted = shown_as(&c[0]);
+            let wanted = match c[0].as_str() {
+                "run a command" => "Command approval",
+                "change files" => "File change approval",
+                "read a file" => "File read approval",
+                _ => "App access approval",
+            };
             let title = listed(world, "approvals")
                 .first()
                 .map(|a| text(&a["title"]))

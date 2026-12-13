@@ -58,4 +58,14 @@ defmodule HalC2.CodexProviderEntryTest do
     Provider.record_models("codex", list("gpt-builtin"))
     assert slugs("codex-work") == ["gpt-builtin"]
   end
+
+  test "a model Codex offers an upgrade from is listed as legacy" do
+    Provider.record_models("codex", [
+      %{"slug" => "gpt-new", "name" => "new", "isDefault" => true},
+      %{"slug" => "gpt-old", "name" => "old", "isLegacy" => true}
+    ])
+
+    legacy = for m <- Provider.entry("codex")["models"], do: {m["slug"], m["isLegacy"]}
+    assert legacy == [{"gpt-new", false}, {"gpt-old", true}]
+  end
 end

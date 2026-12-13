@@ -290,6 +290,36 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     context
   end
 
+  step "the provider reported a to-do list whose first step is in progress", context do
+    context = todo(context, ["inProgress", "pending"])
+    Map.put(context, :started, hd(todo_steps(context)))
+  end
+
+  step "the provider reports that step done", context do
+    todo(context, ["completed", "inProgress"])
+  end
+
+  step "the step records the time from when it started until it was done", context do
+    {:ok, from, _} = DateTime.from_iso8601(context.started["durationAnchorAt"])
+
+    # The next step started as this one was done.
+    [done, next] = todo_steps(context)
+    {:ok, to, _} = DateTime.from_iso8601(next["durationAnchorAt"])
+    assert done["durationAnchorAt"] == context.started["durationAnchorAt"]
+    assert done["durationMs"] == DateTime.diff(to, from, :millisecond)
+    Map.put(context, :next, next)
+  end
+
+  step "a step whose wording changed since does not take over that time", context do
+    context =
+      todo(context, ["completed", "inProgress"], ["Read all of the code", "Write the fix"])
+
+    [reworded, next] = todo_steps(context)
+    refute Map.has_key?(reworded, "durationMs")
+    assert next["durationAnchorAt"] == context.next["durationAnchorAt"]
+    context
+  end
+
   step "{string} has an active proposed plan {string}", %{args: [thread, plan]} = context do
     proposed_plan(context, thread, plan)
   end
@@ -1148,24 +1178,25 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     end)
   end
 
-  defp todo(context, statuses) do
+  defp todo(context, statuses, texts \\ ["Read the code", "Write the fix"]) do
     plan =
-      for {status, step} <- Enum.zip(statuses, ["Read the code", "Write the fix"]),
+      for {status, step} <- Enum.zip(statuses, texts),
           do: %{"step" => step, "status" => status}
 
     notify(context, "turn/plan/updated", %{"turnId" => "todo", "plan" => plan})
 
     World.await_state(context, "t1", fn state ->
-      match?(
-        %{"steps" => steps} when length(steps) == 2,
-        state.entities["plan"]["plan:codex:turn-plan:todo"]
-      ) and
-        Enum.map(state.entities["plan"]["plan:codex:turn-plan:todo"]["steps"], & &1["status"]) ==
-          Enum.map(statuses, &if(&1 == "inProgress", do: "running", else: &1))
+      steps = (state.entities["plan"]["plan:codex:turn-plan:todo"] || %{})["steps"] || []
+
+      Enum.map(steps, &{&1["text"], &1["status"]}) ==
+        Enum.zip(texts, Enum.map(statuses, &if(&1 == "inProgress", do: "running", else: &1)))
     end)
 
     context
   end
+
+  defp todo_steps(context),
+    do: World.state(context, "t1").entities["plan"]["plan:codex:turn-plan:todo"]["steps"]
 
   defp proposed_plan(context, thread, plan_id) do
     plan = %{

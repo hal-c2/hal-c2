@@ -3143,7 +3143,7 @@ defmodule HalC2.Steps.Providers.Claude do
         "threadId" => World.thread_id(context, @thread)
       })
 
-    # An interrupted turn leaves no checkpoint, so the next turn is the one to revert to.
+    # Once the stopped turn has ended, the turn after it can be reverted to.
     World.await_runs(context, @thread, ["interrupted"])
     context = World.post_message(context, @thread, "hello")
     World.await_runs(context, @thread, ["interrupted", "completed"])

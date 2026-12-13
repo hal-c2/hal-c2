@@ -210,6 +210,78 @@ defmodule HalC2.CheckpointTest do
     refute diff =~ "b.txt"
   end
 
+  # A stopped run is no turn, but its changes are in the next run's checkpoint: the
+  # next turn's own diff starts from the stopped run's checkpoint, not the last turn's.
+  test "a turn after a stopped run shows only its own changes", %{dir: dir} do
+    scope = Checkpoint.scope_id("t")
+    :ok = Checkpoint.baseline(dir, scope, 0)
+    File.write!(Path.join(dir, "a.txt"), "one\ntwo\n")
+    first = Checkpoint.capture_run(dir, scope, 1, "run-1", "n", "t", nil)
+    File.write!(Path.join(dir, "partial.txt"), "p\n")
+    stopped = Checkpoint.capture_run(dir, scope, 2, "run-2", "n", "t", nil)
+    File.write!(Path.join(dir, "c.txt"), "c\n")
+    third = Checkpoint.capture_run(dir, scope, 3, "run-3", "n", "t", nil)
+
+    state = %HalC2.StreamState{
+      entities: %{
+        "run" => %{
+          "run-1" => %{"id" => "run-1", "status" => "completed"},
+          "run-2" => %{"id" => "run-2", "status" => "interrupted"},
+          "run-3" => %{"id" => "run-3", "status" => "completed"}
+        },
+        "checkpoint" => %{first["id"] => first, stopped["id"] => stopped, third["id"] => third},
+        "checkpoint-scope" => %{
+          scope => Checkpoint.scope("t", "run-3", "n", "pt", dir, "2026-01-01T00:00:00Z")
+        }
+      }
+    }
+
+    assert {:ok, %{"diff" => diff}} = Checkpoint.turn_diff(state, "t", 1, 2)
+    assert diff =~ "+++ b/c.txt"
+    refute diff =~ "partial.txt"
+    refute diff =~ "a.txt"
+
+    # A range of turns still spans everything between them.
+    assert {:ok, %{"diff" => whole}} = Checkpoint.turn_diff(state, "t", 0, 2)
+    assert whole =~ "+++ b/partial.txt"
+  end
+
+  # A run abandoned as failed captures nothing; the next run's start baseline holds what
+  # it wrote, as an ownerless checkpoint at its ordinal, so the next turn's own diff
+  # starts after it.
+  test "a turn after a failed run that captured nothing shows only its own changes",
+       %{dir: dir} do
+    scope = Checkpoint.scope_id("t")
+    :ok = Checkpoint.baseline(dir, scope, 0)
+    File.write!(Path.join(dir, "a.txt"), "one\ntwo\n")
+    first = Checkpoint.capture_run(dir, scope, 1, "run-1", "n", "t", nil)
+    :ok = Checkpoint.baseline(dir, scope, 1)
+    File.write!(Path.join(dir, "partial.txt"), "p\n")
+    :ok = Checkpoint.baseline(dir, scope, 2)
+    File.write!(Path.join(dir, "c.txt"), "c\n")
+    third = Checkpoint.capture_run(dir, scope, 3, "run-3", "n", "t", nil)
+    [_, failed] = Checkpoint.baselines(dir, scope, 3, "n", "t", nil)
+    assert failed["status"] == "ready" and failed["runId"] == nil
+
+    state = %HalC2.StreamState{
+      entities: %{
+        "run" => %{
+          "run-1" => %{"id" => "run-1", "status" => "completed"},
+          "run-2" => %{"id" => "run-2", "status" => "failed"},
+          "run-3" => %{"id" => "run-3", "status" => "completed"}
+        },
+        "checkpoint" => %{first["id"] => first, failed["id"] => failed, third["id"] => third},
+        "checkpoint-scope" => %{
+          scope => Checkpoint.scope("t", "run-3", "n", "pt", dir, "2026-01-01T00:00:00Z")
+        }
+      }
+    }
+
+    assert {:ok, %{"diff" => diff}} = Checkpoint.turn_diff(state, "t", 1, 2)
+    assert diff =~ "+++ b/c.txt"
+    refute diff =~ "partial.txt"
+  end
+
   test "a capture is taken when git refuses line-ending changes (core.safecrlf)", %{dir: dir} do
     git!(dir, ~w(config core.safecrlf true))
     git!(dir, ~w(config core.autocrlf true))

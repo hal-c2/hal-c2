@@ -76,6 +76,7 @@ struct Shared {
     timeline: Cell<Option<ObjectId>>,
     clock: RefCell<Clock>,
     timestamp_format: RefCell<String>,
+    phone: Cell<bool>,
     active_changed: RefCell<Vec<Listener>>,
     times_changed: RefCell<Vec<Listener>>,
     /// (key, model, copy): `load_thread` answers, in order.
@@ -141,6 +142,17 @@ fn value_time(engine: &Engine, at: &Value) -> Option<DateTime<Utc>> {
     ms.is_finite()
         .then(|| DateTime::from_timestamp_millis(ms as i64))
         .flatten()
+}
+
+/// Marks timelines on this engine as phone timelines (hold-to-copy,
+/// Thinking live row, phone tool-call filtering).
+pub fn set_phone(engine: &Engine, phone: bool) {
+    shared(engine).phone.set(phone);
+    controller::with::<ThreadStore, _>(engine, |store, engine| {
+        for followed in store.threads.values() {
+            TimelineModel::update(engine, followed.model, |t| t.set_phone(phone));
+        }
+    });
 }
 
 /// Runs `f` when another thread is shown (or none), after the store is done.
@@ -406,6 +418,7 @@ impl ThreadStore {
     /// A model for `key`, its copy loading or its stream followed.
     fn start(&mut self, engine: &Engine, key: &str) {
         let mut timeline = Timeline::new(key);
+        timeline.set_phone(shared(engine).phone.get());
         timeline.set_clock(shared(engine).clock.borrow().clone());
         let kept = store::cache(engine);
         timeline.set_cache(kept.clone().map(|c| c as Rc<dyn ThreadCache>));

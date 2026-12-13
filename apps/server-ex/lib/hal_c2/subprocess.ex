@@ -23,7 +23,8 @@ defmodule HalC2.Subprocess do
   `HalC2.Subprocess.Orphans` records each program so the next boot kills those. On Linux
   under a systemd user manager, agent programs also run in transient scopes of their own
   (`HalC2.Subprocess.Scopes`) unless `scope: false` is passed (for non-agent programs
-  such as the device hub or the plugin sandbox).
+  such as the device hub or the plugin sandbox). The same agent programs start at nice 10
+  everywhere (`HalC2.Subprocess.Priority`).
 
   With `:durable` (a thread id), the program runs detached instead and outlives the MC
   (`HalC2.Subprocess.Durable`); `adopt/3` connects a later MC to it. What crosses
@@ -42,6 +43,7 @@ defmodule HalC2.Subprocess do
 
   alias Exile.Process, as: Proc
   alias HalC2.Subprocess.Durable
+  alias HalC2.Subprocess.Priority
   alias HalC2.Subprocess.Sandboxed
   alias HalC2.Subprocess.Scopes
 
@@ -97,13 +99,23 @@ defmodule HalC2.Subprocess do
 
   defp contained(cmd, opts, nil), do: {cmd, opts}
 
-  # A durable program records the proxy listener it goes out through, so the next MC
-  # listens there again for it and lets go of the ones no program uses.
+  # The proxy listener the program goes out through stays open while the process that
+  # starts it lives (`HalC2.AgentSandbox.Proxy.listen/2`), opened again if it had closed
+  # since the turn asked for it. A durable program records it, so the next MC listens
+  # there again for it and lets go of the ones no program uses.
   defp contained(cmd, opts, spec) do
+    spec =
+      case HalC2.AgentSandbox.Proxy.listen(spec.hosts, Map.get(spec, :thread_id)) do
+        {:ok, endpoint} -> %{spec | endpoint: endpoint}
+        {:error, _} -> spec
+      end
+
     env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
 
     cmd = fn dir ->
-      if dir, do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts)
+      if dir,
+        do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts, Map.get(spec, :thread_id))
+
       spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
     end
 
@@ -111,10 +123,12 @@ defmodule HalC2.Subprocess do
   end
 
   defp start_durable(thread_id, cmd, opts) do
+    agent? = Keyword.get(opts, :scope, true)
+
     cmd =
       if is_function(cmd, 1),
-        do: fn dir -> cmd.(dir) |> spawn_command() end,
-        else: spawn_command(cmd)
+        do: fn dir -> cmd.(dir) |> spawn_command() |> agent_priority(agent?) end,
+        else: cmd |> spawn_command() |> agent_priority(agent?)
 
     # Refused before launch: a durable program runs detached from the start.
     with :ok <- trackable(),
@@ -135,9 +149,13 @@ defmodule HalC2.Subprocess do
   """
   @spec adopt(String.t(), non_neg_integer, String.t() | nil) :: {:ok, t} | {:error, term}
   def adopt(dir, offset, prefix \\ nil) do
-    if Durable.attachable?(dir),
-      do: attach(dir, offset, prefix),
-      else: {:error, :program_gone}
+    if Durable.attachable?(dir) do
+      # The agent sandbox's listener it goes out through, if any, stays while we hold it.
+      :ok = HalC2.AgentSandbox.Proxy.adopted(dir)
+      attach(dir, offset, prefix)
+    else
+      {:error, :program_gone}
+    end
   end
 
   defp attach(dir, offset, prefix) do
@@ -202,6 +220,7 @@ defmodule HalC2.Subprocess do
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
+    cmd = agent_priority(cmd, scope?)
     scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
     cmd = if scope, do: Scopes.wrap_argv(without_port_fds(cmd), scope), else: cmd
 
@@ -227,6 +246,11 @@ defmodule HalC2.Subprocess do
       {:ok, %__MODULE__{proc: proc, reader: reader, errors: errors, scope: scope}}
     end
   end
+
+  # Agent programs (all but those started with `scope: false`) start below the user's own
+  # work, whatever the MC's priority (`HalC2.Subprocess.Priority`).
+  defp agent_priority(cmd, true), do: Priority.wrap(cmd)
+  defp agent_priority(cmd, false), do: cmd
 
   # Windows cannot exec a command script (`.cmd`/`.bat`, which is how npm installs
   # its shims there) directly: `cmd.exe` runs it, as every Windows launcher does.
@@ -267,6 +291,11 @@ defmodule HalC2.Subprocess do
         if scope, do: Scopes.stop(scope)
         :ok
 
+      # Exile's spawner never handed the program over: nothing ran to track or stop.
+      {:spawn_failed, message} ->
+        if scope, do: Scopes.stop(scope)
+        {:error, {:spawn_failed, message}}
+
       # Not provably gone, and no pid to record it under: stop it, as a
       # failed record stops it, rather than let it run untracked.
       {:error, reason} ->
@@ -278,8 +307,10 @@ defmodule HalC2.Subprocess do
   # Only the documented gone signals read as gone: Exile answering a bare
   # `:undefined` (not an error tuple) once the port is closed, which a
   # program that exits at once can reach before this call, and a `:noproc`
-  # exit once its Exile process has ended. Anything else — another return, a
-  # timeout exit — leaves the program possibly alive with no pid read.
+  # exit once its Exile process has ended, unless that process ended on a failed
+  # spawner handshake, which reads as a failed spawn (see `ended/2`). Anything
+  # else — another return, a timeout exit — leaves the program possibly alive
+  # with no pid read.
   defp os_pid_of(proc) do
     case Proc.os_pid(proc) do
       {:ok, os_pid} -> {:ok, os_pid}
@@ -287,8 +318,30 @@ defmodule HalC2.Subprocess do
       other -> {:error, {:os_pid, other}}
     end
   catch
-    :exit, {:noproc, _} -> :gone
-    :exit, reason -> {:error, {:os_pid, {:exit, reason}}}
+    :exit, reason -> ended(proc, reason)
+  end
+
+  # Exile's process ended before it answered. One whose spawner handshake failed
+  # (`startup failed during accept`, #1682) ended before it ran anything: the exit
+  # says so when it ended during the call, its `:DOWN` when it had already ended,
+  # since that was sent before the `:noproc` the call saw.
+  defp ended(proc, reason) do
+    case reason do
+      {{%Exile.Process.Error{} = error, _}, _call} ->
+        {:spawn_failed, Exception.message(error)}
+
+      {:noproc, _} ->
+        receive do
+          {:DOWN, ref, :process, _, {%Exile.Process.Error{} = error, _}}
+          when ref == proc.monitor_ref ->
+            {:spawn_failed, Exception.message(error)}
+        after
+          0 -> :gone
+        end
+
+      reason ->
+        {:error, {:os_pid, {:exit, reason}}}
+    end
   end
 
   defp track_pid(proc, os_pid, mark, scope) do

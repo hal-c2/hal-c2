@@ -279,6 +279,11 @@ defmodule HalC2.Rpc do
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
 
+  # Settings → MCP connectors: each project's own `.mcp.json`, read only for a
+  # trusted project (`HalC2.Mcp.ProjectConfig.status/2`), never with a value.
+  def handle("mcpConnectors.projectConfigs", _input),
+    do: {:ok, %{"projects" => HalC2.Mcp.ProjectConfig.status()}}
+
   # A speech backend is a plugin kind (`HalC2.Plugins.SpeechBackend`): the
   # composer lists this environment's running backends and sends a finished
   # recording to the one the user chose on that device. With none running the
@@ -301,7 +306,15 @@ defmodule HalC2.Rpc do
     do: HalC2.PullRequests.Checkout.prepare(input)
 
   def handle("vcs.refreshStatus", input), do: HalC2.Vcs.refresh_status(input)
-  def handle("vcs.listRefs", input), do: HalC2.Vcs.list_refs(input)
+  # Opening the branch list (no search yet) reads the checkout's status again too: a
+  # branch switched in a terminal shows on the thread, not only in the list.
+  def handle("vcs.listRefs", input) do
+    if input["query"] in [nil, ""] and is_binary(input["cwd"]),
+      do: HalC2.Vcs.Watch.refresh(input["cwd"])
+
+    HalC2.Vcs.list_refs(input)
+  end
+
   def handle("vcs.switchRef", input), do: HalC2.Vcs.switch_ref(input)
   def handle("vcs.createRef", input), do: HalC2.Vcs.create_ref(input)
   def handle("vcs.init", input), do: HalC2.Vcs.init(input)
@@ -500,7 +513,7 @@ defmodule HalC2.Rpc do
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
     space.page.version space.image.providers mermaid.render
-    flow.nodeTypes flow.run.value flow.mermaid speech.backends
+    flow.nodeTypes flow.run.value flow.mermaid speech.backends mcpConnectors.projectConfigs
   )
   @pull_request_writes ~w(
     runAction update comment updateComment submitReview replyToThread setThreadResolution

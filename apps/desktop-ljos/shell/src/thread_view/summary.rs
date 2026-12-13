@@ -871,6 +871,27 @@ fn orchestration_label(action: &str, calls: &[Call]) -> String {
     phrase(past, infinitive, &format!("{noun} {times}"))
 }
 
+/// The kind of approval a request asks for. A request recorded by an older
+/// version names a native request type instead of a kind (the removed
+/// client-runtime's `requestKindFromRequestType`); read as the kind it was.
+pub fn approval_kind(item: &Obj) -> &str {
+    let kind = text(item, "requestKind");
+    if matches!(
+        kind,
+        "command" | "file-read" | "file-change" | "mcp-elicitation" | "permission"
+    ) {
+        return kind;
+    }
+    match text(item, "requestType") {
+        "command_execution_approval" | "exec_command_approval" | "dynamic_tool_call" => "command",
+        "file_read_approval" => "file-read",
+        "file_change_approval" | "apply_patch_approval" => "file-change",
+        "mcp_elicitation_approval" => "mcp-elicitation",
+        "permission_approval" => "permission",
+        _ => kind,
+    }
+}
+
 /// toolGroupAction: what kind of work a call was.
 fn action_of(item: &Obj) -> &'static str {
     static READ: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^read(?:\s+file)?$"));
@@ -878,7 +899,7 @@ fn action_of(item: &Obj) -> &'static str {
     if kind == "thread_created" {
         return "thread-create";
     }
-    if kind == "approval_request" && text(item, "requestKind") == "file-read" {
+    if kind == "approval_request" && approval_kind(item) == "file-read" {
         return "read";
     }
     if kind == "dynamic_tool" {
@@ -979,6 +1000,24 @@ pub fn call_failed(item: &Obj) -> bool {
     kind == "dynamic_tool"
         && !orchestration_action(text(item, "toolName")).is_empty()
         && read_result(item.get("output"), 0).failed
+}
+
+/// The subagent task id a `delegate_task` call started, if it succeeded
+/// or is still running; empty for any other call or one whose result failed.
+pub fn delegated_task(item: &Obj) -> String {
+    let status = text(item, "status");
+    if text(item, "type") != "dynamic_tool"
+        || !matches!(status, "running" | "completed")
+        || orchestration_action(text(item, "toolName")) != "delegate"
+    {
+        return String::new();
+    }
+    let result = read_result(item.get("output"), 0);
+    if result.failed {
+        String::new()
+    } else {
+        text(&result.data, "taskId").to_owned()
+    }
 }
 
 /// `items` are the group's turn items, oldest first.
@@ -1666,5 +1705,35 @@ mod tests {
             ),
             ("w", "Tax tests", "12 tests added")
         );
+    }
+
+    #[test]
+    fn approval_kind_maps_legacy_request_types() {
+        for (request_type, expected) in [
+            ("exec_command_approval", "command"),
+            ("command_execution_approval", "command"),
+            ("dynamic_tool_call", "command"),
+            ("file_read_approval", "file-read"),
+            ("file_change_approval", "file-change"),
+            ("apply_patch_approval", "file-change"),
+            ("mcp_elicitation_approval", "mcp-elicitation"),
+            ("permission_approval", "permission"),
+        ] {
+            let item = obj(json!({"type": "approval_request", "requestType": request_type}));
+            assert_eq!(approval_kind(&item), expected, "{request_type}");
+        }
+        // A canonical requestKind wins over a legacy requestType.
+        let canonical = obj(json!({
+            "type": "approval_request",
+            "requestKind": "file-read",
+            "requestType": "exec_command_approval"
+        }));
+        assert_eq!(approval_kind(&canonical), "file-read");
+        // Legacy file-read approvals still summarize as reads.
+        let s = summary_of(vec![json!({
+            "type": "approval_request",
+            "requestType": "file_read_approval"
+        })]);
+        assert_eq!(s.text, "Read 1 file");
     }
 }
