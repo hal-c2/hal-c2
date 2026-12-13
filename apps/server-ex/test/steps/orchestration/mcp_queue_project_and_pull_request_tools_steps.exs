@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/mc/orchestration/mcp-queue-project-and-pull-request-tools.feature`:
   the MCP tools for queued messages, pending questions, projects, worktree handoffs
@@ -554,6 +556,51 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
+  step ~r/^the agent of "(?<caller>[^"]+)" updates project "(?<project>[^"]+)" with (?<change>a new script with the id "Run Tests"|the monogram "ABC")$/,
+       %{args: [caller, project, change]} = context do
+    change =
+      case change do
+        "a new script" <> _ ->
+          %{
+            "scripts" => [
+              %{
+                "id" => "Run Tests",
+                "name" => "Run tests",
+                "command" => "echo tests",
+                "icon" => "test",
+                "runOnWorktreeCreate" => false
+              }
+            ]
+          }
+
+        "the monogram" <> _ ->
+          %{"projectIcon" => %{"kind" => "monogram", "text" => "ABC", "color" => "blue"}}
+      end
+
+    tool(
+      context,
+      caller,
+      "hal_c2_project_update",
+      Map.put(change, "projectId", World.project(context, project).id)
+    )
+  end
+
+  step ~r/^it fails with code "(?<code>[^"]+)" and a reason naming (?<rule>script ids being lowercase letters, digits or hyphens|monograms holding at most two characters)$/,
+       %{args: [code, rule]} = context do
+    reason =
+      case rule do
+        "script ids" <> _ ->
+          ~r/^Script ID 'Run Tests' must be 1-24 lowercase letters, digits or hyphens/
+
+        "monograms" <> _ ->
+          ~r/^Project monograms must contain at most two characters\.$/
+      end
+
+    assert {:error, ^code, message} = context.mcp_result
+    assert message =~ reason
+    context
+  end
+
   step "the agent of {string} deletes project {string} without force",
        %{args: [caller, project]} = context do
     tool(context, caller, "hal_c2_project_delete", %{
@@ -765,6 +812,46 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
+  step "new worktrees do not start from origin on the environment", context do
+    context
+    |> with_origin()
+    |> World.update_settings(%{"newWorktreesStartFromOrigin" => false})
+  end
+
+  step "project {string} sets new worktrees to start from origin",
+       %{args: [project]} = context do
+    World.update_settings(context, %{
+      "projectSettingsOverrides" => %{
+        World.project(context, project).id => %{"newWorktreesStartFromOrigin" => true}
+      }
+    })
+  end
+
+  step "the agent of {string} hands off on new branch {string} and says not to start from origin",
+       %{args: [caller, branch]} = context do
+    handoff(context, caller, %{"branch" => branch, "startFromOrigin" => false})
+  end
+
+  step "the worktree is created from origin's copy of the current branch", context do
+    assert {:ok, %{"startedFromOrigin" => true, "worktreePath" => path}} = context.mcp_result
+    assert World.git!(path, ~w(rev-parse HEAD)) == context.origin_head
+    context
+  end
+
+  step "the worktree is created from the local copy of the current branch", context do
+    assert {:ok, %{"startedFromOrigin" => false, "worktreePath" => path}} = context.mcp_result
+
+    assert World.git!(path, ~w(rev-parse HEAD)) ==
+             World.git!(World.project(context, "demo").root, ~w(rev-parse main))
+
+    context
+  end
+
+  step "it is told new worktrees start from origin", context do
+    assert {:ok, %{"defaultStartFromOrigin" => true}} = context.mcp_result
+    context
+  end
+
   step "the agent of {string} hands off to a worktree on new branch {string}",
        %{args: [caller, branch]} = context do
     arguments =
@@ -819,7 +906,12 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     [started, release] = for name <- ["started", "release"], do: Path.join(dir, name)
     for fifo <- [started, release], do: {_, 0} = System.cmd("mkfifo", [fifo])
     hook = Path.join([root, ".git", "hooks", "post-checkout"])
-    File.write!(hook, "#!/bin/sh\necho started > '#{started}'\ncat '#{release}' > /dev/null\n")
+
+    File.write!(
+      hook,
+      "#!/bin/sh\necho started > #{sh(started)}\ncat #{sh(release)} > /dev/null\n"
+    )
+
     File.chmod!(hook, 0o755)
 
     task =
@@ -835,7 +927,7 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   end
 
   step "the handoff tries to point {string} at the new worktree", %{args: [thread]} = context do
-    {_, 0} = System.cmd("sh", ["-c", "echo go > '#{context.release}'"])
+    {_, 0} = System.cmd("sh", ["-c", "echo go > #{sh(context.release)}"])
     result = Task.await(context.handoff, 30_000)
     assert World.row(context, thread)["branch"] == "elsewhere"
     Map.put(context, :mcp_result, result)
@@ -945,13 +1037,67 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
 
   step "the agent of {string} unlinks pull request {int} that is not linked",
        %{args: [caller, number]} = context do
-    tool(context, caller, "unlink_pull_request", %{"url" => pull_request(number)["url"]})
+    unlink(context, caller, number)
+  end
+
+  step "the agent of {string} unlinks pull request {int}", %{args: [caller, number]} = context do
+    context
+    |> Map.put(:seq_before, World.state(context, caller).seq)
+    |> unlink(caller, number)
   end
 
   step "the answer says it was not linked", context do
-    assert {:ok, %{"wasLinked" => false, "number" => 99, "repository" => "acme/demo"}} =
+    number = context.unlinked
+
+    assert {:ok, %{"wasLinked" => false, "number" => ^number, "repository" => "acme/demo"}} =
              context.mcp_result
 
+    context
+  end
+
+  step "the thread is not changed", context do
+    assert World.state(context, "caller").seq == context.seq_before
+    assert [%{"number" => 12, "source" => "stack-dismissed"}] = links(context, "caller")
+    context
+  end
+
+  step "the agent of {string} links the pull request {string}",
+       %{args: [caller, url]} = context do
+    context
+    |> tool(caller, "link_pull_request", %{"url" => url})
+    |> Map.put(:linked_url, url)
+  end
+
+  step "pull request {int} of {string} on {string} is linked to {string}",
+       %{args: [number, repository, host, thread]} = context do
+    assert {:ok,
+            %{
+              "host" => ^host,
+              "repository" => ^repository,
+              "number" => ^number,
+              "alreadyLinked" => false
+            }} = context.mcp_result
+
+    assert [%{"host" => ^host, "repository" => ^repository, "number" => ^number}] =
+             links(context, thread)
+
+    context
+  end
+
+  # Watching is `subscribe_pull_request`; both name the link by the address it was made with.
+  step "the same address can be unlinked and watched", context do
+    url = context.linked_url
+
+    assert {:ok, %{"alreadyLinked" => true, "number" => 42}} =
+             World.mcp_tool(context, "caller", "subscribe_pull_request", %{
+               "url" => url,
+               "events" => ["merged"]
+             })
+
+    assert {:ok, %{"wasLinked" => true, "number" => 42}} =
+             World.mcp_tool(context, "caller", "unlink_pull_request", %{"url" => url})
+
+    assert links(context, "caller") == []
     context
   end
 
@@ -1106,8 +1252,14 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   defp tool(context, caller, name, arguments \\ %{}),
     do: Map.put(context, :mcp_result, World.mcp_tool(context, caller, name, arguments))
 
-  # Lets the running turn and the queue finish, then starts a turn that asks.
+  # Lets the running turn and the queue finish, then starts a turn that asks, in a new
+  # thread when the scenario has none by that title.
   defp ask(context, thread, text, count) do
+    context =
+      if (context[:threads] || %{})[thread],
+        do: context,
+        else: context |> World.providers() |> World.named_thread(thread)
+
     context = World.send_turn(context, thread, "say done")
 
     World.await_state(
@@ -1159,6 +1311,12 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     |> World.state(context.asking)
     |> StreamState.list("runtime-request")
     |> Enum.filter(&(&1["status"] == "pending" and &1["kind"] == kind))
+  end
+
+  defp unlink(context, caller, number) do
+    context
+    |> tool(caller, "unlink_pull_request", %{"url" => pull_request(number)["url"]})
+    |> Map.put(:unlinked, number)
   end
 
   defp handoff(context, caller, arguments),

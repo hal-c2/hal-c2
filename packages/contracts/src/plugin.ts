@@ -512,6 +512,11 @@ export const PluginEntry = Schema.Struct({
   runsCode: Schema.Boolean,
   /** Whether the plugin has pure code, which runs in a sandbox rather than in the MC. */
   sandboxed: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Why a sandboxed plugin's sandbox cannot start on this machine (no bubblewrap, or
+   * user namespaces refused), else null. Absent from an MC older than it.
+   */
+  sandboxError: Schema.optionalKey(Schema.NullOr(Schema.String)),
   settingsSchema: Schema.Array(Schema.Unknown),
   settings: Schema.Record(Schema.String, Schema.Unknown),
   /**

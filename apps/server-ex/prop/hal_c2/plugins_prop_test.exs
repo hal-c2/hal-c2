@@ -14,7 +14,9 @@ defmodule HalC2.PluginsPropTest do
   directory or only in an entry's local header), a link, two folders, no manifest or a
   size it does not inflate to is refused with the plugins directory and the host unchanged), enable with whatever a client sends as accepted permissions, disable, restart, save
   settings, or fill them (`fillMissing`: only the keys nothing is saved for; every
-  accepted save moves the plugin's `settingsRevision` on) (version 2 of a package takes them live, so its process stays; version 1
+  accepted save moves the plugin's `settingsRevision` on; a package that never ran has no
+  code to check them with, so it is not turned on with settings its code refuses, and no
+  plugin runs on them) (version 2 of a package takes them live, so its process stays; version 1
   is restarted with them), call the running plugin (whose process must run with the
   settings saved last, after a crash too), read its files, follow, publish and drop topics,
   kill a client (what a plugin published is forgotten once it does not run, held or
@@ -146,12 +148,14 @@ defmodule HalC2.PluginsPropTest do
   # held entry's `run` its own. queue: the Slack events handed to each id and not yet
   # heard to the end, `{run, n}` in order; next: the number of the next event. broken:
   # settings.json cannot be read; gone: it was removed since, so the document lives only
-  # in Settings until the host's next save writes it; unrevoked: the ids whose dropped
+  # in Settings until the host's next save writes it; refused: the id this step turned on
+  # and back off because its code, compiled to start it, refused its settings; unrevoked: the ids whose dropped
   # permissions a scan could not take back while it was (hal-c2/hal-c2#1225).
   def initial_state,
     do: %{
       broken: false,
       gone: false,
+      refused: nil,
       unrevoked: MapSet.new(),
       runs: 0,
       queue: %{},
@@ -440,7 +444,7 @@ defmodule HalC2.PluginsPropTest do
   # A step, then the events of runs it stopped or replaced dropped, and what a plugin it
   # left not running (held and stopped, or not held at all) last published forgotten.
   defp step(s, call) do
-    {next, expect} = act(s, call)
+    {next, expect} = act(%{s | refused: nil}, call)
 
     next = %{
       next
@@ -687,9 +691,23 @@ defmodule HalC2.PluginsPropTest do
           |> put_in([:held, id], %{e | failed: false, check: nil})
           |> reconcile()
 
-        if s.held[id].st == :error_code,
-          do: {s, {:tag, "PluginUnavailable"}},
-          else: {s, :ok}
+        cond do
+          s.held[id].st == :error_code ->
+            {s, {:tag, "PluginUnavailable"}}
+
+          # It compiled only now, and refuses the settings saved while it had no code to
+          # check them with: it stays off (hal-c2/hal-c2#1674).
+          refuses?(s, id, s.held[id]) and not s.held[id].running ->
+            s =
+              s
+              |> put_conf(id, &%{&1 | enabled: false})
+              |> put_in([:held, id, :failed], false)
+
+            {%{s | refused: id}, {:tag, "PluginSettingsInvalid"}}
+
+          true ->
+            {s, :ok}
+        end
     end
   end
 
@@ -994,7 +1012,14 @@ defmodule HalC2.PluginsPropTest do
       else: put_in(s.held[id], %{e | st: :error_code})
   end
 
+  # A plugin never runs on settings its code refuses.
   defp start(s, id, e) do
+    if refuses?(s, id, e),
+      do: put_in(s.held[id], %{e | running: false, failed: true, crashes: 0}),
+      else: run(s, id, e)
+  end
+
+  defp run(s, id, e) do
     s = %{s | runs: s.runs + 1}
     put_in(s.held[id], %{e | running: true, failed: false, crashes: 0, run: s.runs})
   end
@@ -1052,6 +1077,10 @@ defmodule HalC2.PluginsPropTest do
         {%{s | gone: false}, :ok}
     end
   end
+
+  # The packages' `validate_settings/1`, of a version whose code is loaded.
+  defp refuses?(s, id, e),
+    do: e.st == :compiled and code?(e.desc) and effective(conf(s, id))["count"] > 100
 
   defp typed?("count", value), do: is_number(value)
   defp typed?("mode", value), do: value in ["a", "b"]
@@ -1143,6 +1172,17 @@ defmodule HalC2.PluginsPropTest do
       )
     )
     |> check(
+      :runs_only_on_settings_it_takes,
+      [],
+      for(
+        %{"id" => id, "status" => "running"} <- observed.list,
+        e = s.held[id],
+        e != nil and code?(e.desc),
+        (count = observed.config[id].stored["count"]) != nil and count > 100,
+        do: {id, count}
+      )
+    )
+    |> check(
       :settings_fit_the_manifest,
       [],
       for(
@@ -1156,7 +1196,11 @@ defmodule HalC2.PluginsPropTest do
     |> check(
       :compiled_only_when_enabled,
       [],
-      for({id, _version} <- observed.marks, conf(s, id).enabled != true, do: id)
+      for(
+        {id, _version} <- observed.marks,
+        conf(s, id).enabled != true and s.refused != id,
+        do: id
+      )
     )
   end
 

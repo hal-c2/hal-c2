@@ -405,8 +405,6 @@ export const OrchestrationV2AppThread = Schema.Struct({
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  /** The command behind the last snooze, which keeps `snoozedAt` when retried. */
-  snoozeCommandId: Schema.optional(Schema.NullOr(CommandId)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   // Fractional-index slot in the user-arranged pinned order. Optional so
@@ -1309,8 +1307,15 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     /** The plugin that showed the notice (`Host.notice`), absent on the MC's own. */
     pluginId: Schema.optional(Schema.String),
-    /** What the notice offers while its run works: `interrupt` stops the run. */
-    actions: Schema.optional(Schema.Array(Schema.Literal("interrupt"))),
+    /**
+     * What the notice offers: `interrupt` stops its run while it works; `allowHost`
+     * adds `sandboxHost` to the project's allowed hosts (`sandbox-host.allow`).
+     */
+    actions: Schema.optional(Schema.Array(Schema.Literals(["interrupt", "allowHost"]))),
+    /** A host the agent sandbox refused, as the project's allowed hosts hold it (`HalC2.AgentSandbox.Refusals`). */
+    sandboxHost: Schema.optional(Schema.String),
+    /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
+    allowed: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2077,8 +2082,15 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     /** The plugin that showed the notice (`Host.notice`), absent on the MC's own. */
     pluginId: Schema.optional(Schema.String),
-    /** What the notice offers while its run works: `interrupt` stops the run. */
-    actions: Schema.optional(Schema.Array(Schema.Literal("interrupt"))),
+    /**
+     * What the notice offers: `interrupt` stops its run while it works; `allowHost`
+     * adds `sandboxHost` to the project's allowed hosts (`sandbox-host.allow`).
+     */
+    actions: Schema.optional(Schema.Array(Schema.Literals(["interrupt", "allowHost"]))),
+    /** A host the agent sandbox refused, as the project's allowed hosts hold it (`HalC2.AgentSandbox.Refusals`). */
+    sandboxHost: Schema.optional(Schema.String),
+    /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
+    allowed: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2722,6 +2734,13 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     failure: OrchestrationV2ProviderFailure,
+  }),
+  /** Allow the host a refusal notice names (`system_notice.sandboxHost`) for the thread's project. */
+  Schema.Struct({
+    type: Schema.Literal("sandbox-host.allow"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    itemId: TurnItemId,
   }),
   Schema.Struct({
     type: Schema.Literal("run.interrupt"),

@@ -16,7 +16,8 @@ defmodule HalC2.PullRequestLinksPropTest do
   the thread created leaves a tombstone, which only the user or an agent bring back;
   the MC never links one the thread carries, tombstones included, and a link handed
   over always leaves a tombstone. A link says whether it wrote one; a rollback drops a
-  shown link outright, but never a tombstone or a link written since. After every command
+  shown link outright, but never a tombstone or a link written since, and an unlink says
+  it was linked only when it unlinked a shown one. After every command
   the test compares the thread's links with the model and checks that a command the
   model says changes nothing appended no event.
   """
@@ -140,6 +141,10 @@ defmodule HalC2.PullRequestLinksPropTest do
   defp linked_reply?({:call, _, fun, _}, {:ok, reply}, changed?)
        when fun in [:link, :found_late, :handed_in],
        do: reply["linked"] == changed? and (not changed? or is_binary(reply["linkedAt"]))
+
+  # An unlink says it unlinked only what was shown: never a tombstone or an absent link.
+  defp linked_reply?({:call, _, :unlink, _}, {:ok, reply}, changed?),
+    do: reply["wasLinked"] == changed?
 
   defp linked_reply?(_call, _reply, _changed?), do: true
 

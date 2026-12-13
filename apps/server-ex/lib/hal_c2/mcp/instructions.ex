@@ -5,6 +5,8 @@ defmodule HalC2.Mcp.Instructions do
   - `orchestration/0` — the `hal-c2` tools (`priv/mcp_instructions.md`).
   - `browser/0` — the collaborative browser, only for a credential with the
     preview capability: an agent is never promised tools every call would refuse.
+  - `device/0` — the simulators and emulators of the Device panel, only for a
+    credential with the device capability.
   - `runtime/1` — which harness and model the agent runs as, that it may embed
     images and videos by absolute path, and that it must link the pull
     requests it opens (`runtime` in the Node server's `RuntimeInstructions`).
@@ -22,6 +24,13 @@ defmodule HalC2.Mcp.Instructions do
   For browser work, first call `preview_status`. If no automation-capable preview is attached, call `preview_open` before concluding that the browser is unavailable. Then use `preview_navigate`, `preview_snapshot`, and the focused interaction tools. Prefer snapshot-provided locators over coordinates.
 
   Do not switch to global browser skills, Chrome, Node REPL browser automation, standalone Playwright, or agent-browser merely because the preview is initially closed or a first call fails: while the preview works it stays the default, and a failed HAL-C2 preview tool call should be inspected and retried with corrected arguments when the error is actionable. Use another browser only when the preview cannot do the job: when the user invokes a skill or written workflow that names another browser (report any missing prerequisite instead of silently falling back), when the HAL-C2 preview tools are absent or `preview_open` returns an explicit unsupported/unavailable error, or when the preview fails twice on the same step of an open tab, in which case quote the error and switch without asking.
+  """
+
+  @device """
+
+  ## HAL-C2 devices
+
+  The user watches simulators and emulators in HAL-C2's Device panel, and other threads may be using some of them. Open a device with the `hal-c2` device tools: `device_list` lists them and `device_open` opens one for this thread and returns the command that drives it. Run every launch, tap, screenshot and recording through those tools and that command (or `device_screenshot`), so the user sees them and no other thread's device is touched. ssh, simctl and adb stay for builds, installs and logs; use them for device actions only when the user asks. Call `device_close` when you are done.
   """
 
   @pull_request_linking """
@@ -63,6 +72,9 @@ defmodule HalC2.Mcp.Instructions do
   @doc "The collaborative-browser instructions, for preview-capable agents."
   def browser, do: @browser
 
+  @doc "The device instructions, for device-capable agents."
+  def device, do: @device
+
   @doc "The pull-request linking instructions, part of `runtime/1`."
   def pull_request_linking, do: String.trim(@pull_request_linking)
 
@@ -97,8 +109,9 @@ defmodule HalC2.Mcp.Instructions do
 
   @doc """
   The instructions for one agent session: orchestration, the browser section
-  only with the preview capability, the ACP terminal fallback only for ACP
-  agents, and runtime context when the harness is known.
+  only with the preview capability, the device section only with the device
+  capability, the ACP terminal fallback only for ACP agents, and runtime
+  context when the harness is known.
   """
   def for_session(opts \\ []) do
     capabilities = Keyword.get(opts, :capabilities, MapSet.new(["preview"]))
@@ -106,6 +119,7 @@ defmodule HalC2.Mcp.Instructions do
     parts =
       [orchestration()] ++
         if(MapSet.member?(capabilities, "preview"), do: [browser()], else: []) ++
+        if(MapSet.member?(capabilities, "device"), do: [device()], else: []) ++
         if(Keyword.get(opts, :acp, false), do: [@acp_fallback], else: []) ++
         case Keyword.get(opts, :runtime) do
           nil -> []
@@ -128,7 +142,8 @@ defmodule HalC2.Mcp.Instructions do
   The orchestration instructions go one `### ` section per entry
   (`hal_c2_orchestration_01`, ...), so none crosses Codex's cap on one entry
   (`codex_entry_bytes/0`); the runtime context is `hal_c2_runtime`, and the
-  browser section and `extra` (the workers-only note) are `hal_c2_tools`.
+  browser and device sections and `extra` (the workers-only note) are
+  `hal_c2_tools`.
   Options are `for_session/1`'s, plus `:extra`.
   """
   def codex_context(opts \\ []) do
@@ -145,6 +160,7 @@ defmodule HalC2.Mcp.Instructions do
     tools =
       String.trim(
         if(MapSet.member?(capabilities, "preview"), do: browser(), else: "") <>
+          if(MapSet.member?(capabilities, "device"), do: device(), else: "") <>
           Keyword.get(opts, :extra, "")
       )
 

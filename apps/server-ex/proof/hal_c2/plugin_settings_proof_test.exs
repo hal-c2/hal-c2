@@ -45,6 +45,7 @@ defmodule HalC2.PluginSettingsProofTest do
       "HalC2.Plugins handle_call {:compile_target, _}" => @reads,
       "HalC2.Plugins handle_call {:checked, _, _, _}" => @lifecycle,
       "HalC2.Plugins handle_info {:sandbox_specs, _, _}" => @lifecycle,
+      "HalC2.Plugins handle_info {:sandbox_down, _, _}" => @lifecycle,
       "HalC2.Plugins handle_call :list" => @reads,
       "HalC2.Plugins handle_call :installed" => @reads,
       "HalC2.Plugins handle_call {:running, _}" => @reads,
@@ -57,6 +58,7 @@ defmodule HalC2.PluginSettingsProofTest do
       "HalC2.Plugins handle_cast {:publish, _, _, _}" => @lifecycle,
       "HalC2.Plugins handle_cast {:forget_flow, _}" => @lifecycle,
       "HalC2.Plugins handle_cast {:denied, _, _}" => @lifecycle,
+      "HalC2.Plugins handle_cast {:provider_account, _}" => @lifecycle,
       "HalC2.Plugins handle_info _" => "ignores what it does not know",
       "HalC2.Plugins handle_info :release_instances" =>
         "saves a plugin's provider instances out of its settings; leaves settingsRevision and the listed settings as they are"

@@ -86,6 +86,28 @@ defmodule HalC2.ClaudeSessionPropTest do
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
 
+  # Every Claude this run starts is the fake: the command is set for the whole module,
+  # not per case (the Shell's provider reads run in the gaps between cases, and fell
+  # back to `claude` on the PATH, #2347). A `claude` on the PATH that records its call
+  # and fails stands behind it, and a run that reaches it fails here.
+  setup_all do
+    dir = Path.join(HalC2.Prop.scratch_home("claude-path"), "bin")
+    called = Path.join(dir, "called")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "claude"), "#!/bin/sh\necho \"$@\" >> '#{called}'\nexit 1\n")
+    File.chmod!(Path.join(dir, "claude"), 0o755)
+
+    path = System.get_env("PATH")
+    System.put_env("PATH", dir <> ":" <> path)
+    Application.put_env(:hal_c2, :claude_command, ["python3", "-u", @fake_claude])
+
+    on_exit(fn ->
+      System.put_env("PATH", path)
+      Application.delete_env(:hal_c2, :claude_command)
+      if File.exists?(called), do: flunk("the real claude ran: #{File.read!(called)}")
+    end)
+  end
+
   property "a Claude thread keeps its background work across the turns it allows",
     numtests: HalC2.Prop.numtests(20),
     max_size: 20 do
@@ -201,7 +223,6 @@ defmodule HalC2.ClaudeSessionPropTest do
   # What a case leaves behind: its services and the fake's environment.
   defp stop_case do
     HalC2.Prop.stop_services()
-    Application.delete_env(:hal_c2, :claude_command)
     System.delete_env("FAKE_CLAUDE_ORPHANED")
     System.delete_env("FAKE_CLAUDE_MCP_REFUSE")
     System.delete_env("FAKE_CLAUDE_MCP_HOLD")
