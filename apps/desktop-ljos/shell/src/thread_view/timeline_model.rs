@@ -145,6 +145,8 @@ pub struct TimelineModel {
     has_earlier: bool,
     #[qml(readonly, notify)]
     loading_earlier: bool,
+    #[qml(readonly, notify)]
+    phone: bool,
     #[qml(skip)]
     rows: RowsCell,
 }
@@ -182,6 +184,7 @@ impl TimelineModel {
             context_window: Value::Undefined,
             has_earlier: false,
             loading_earlier: false,
+            phone: false,
             rows: RowsCell(rows.clone()),
         };
         let obj = engine.create_native(model, owner)?;
@@ -193,6 +196,7 @@ impl TimelineModel {
             Out::WorkingChanged,
             Out::EarlierChanged,
             Out::ContextChanged,
+            Out::PhoneChanged,
         ] {
             sync(engine, obj, &rows, &out);
         }
@@ -351,7 +355,8 @@ fn tell(engine: &Engine, obj: ObjectId, rows: &Rows, out: &Out) {
         | Out::StatusChanged
         | Out::WorkingChanged
         | Out::EarlierChanged
-        | Out::ContextChanged => sync(engine, obj, rows, out),
+        | Out::ContextChanged
+        | Out::PhoneChanged => sync(engine, obj, rows, out),
     }
     let observers: Vec<Observer> = rows.observers.borrow().clone();
     for observe in observers {
@@ -407,6 +412,11 @@ fn sync(engine: &Engine, obj: ObjectId, rows: &Rows, out: &Out) {
                 .set_internal(obj, TimelineModel::HAS_EARLIER, has)
                 .and_then(|()| engine.set_internal(obj, TimelineModel::LOADING_EARLIER, loading))
                 .and_then(|()| TimelineModel::emit_earlier_changed(&Cx::new(engine, obj)))
+        }
+        Out::PhoneChanged => {
+            let phone = core.phone();
+            drop(core);
+            engine.set_internal(obj, TimelineModel::PHONE, phone)
         }
         _ => Ok(()),
     };

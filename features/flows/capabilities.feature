@@ -5,6 +5,8 @@
 #   apps/server-ex/lib/hal_c2/aws.ex (the MC's AWS connections; keys in the secret store)
 #   apps/server-ex/lib/hal_c2/aws/cli.ex (signing in: profiles, SSO device codes, keys, roles)
 #   apps/server-ex/lib/hal_c2/aws/billing.ex (the five read-only billing operations)
+#   hal-c2/aws-budget-plugin mc/aws_budget.ex (polls no closer than 30 minutes apart; hal-c2/hal-c2#1928)
+#   apps/server-ex/lib/hal_c2/flows/meter.ex (a paid node's floor: its interval and budget)
 #   apps/server-ex/lib/hal_c2/slack.ex (the integration AWS connections sit beside)
 #   packages/contracts/src/aws.ts (integrations.aws.*, the aws shape)
 #   packages/contracts/src/flow.ts (flow.grant, flow.revoke, the awaitingGrant hold, run counts)
@@ -103,6 +105,24 @@ Feature: What a flow's nodes may do
       When the flow runs with a Cost Explorer request that comes back in two pages
       Then the run shows the node made 2 "ce:GetCostAndUsage" requests
 
+    Scenario: A paid node refuses a request sooner than its minimum interval
+      Given a flow whose aws.billing node may read billing data with "Prod keys"
+      And the flow ran on its own at 09:00 with a Cost Explorer request
+      When the flow runs on its own at 09:10 with a Cost Explorer request
+      Then the run fails saying the node may not bill before "09:30 UTC"
+      And no Cost Explorer request reached AWS
+      And the flow running on its own at 09:30 is answered
+      And the flow run by hand at 09:40 is answered
+
+    Scenario: An agent's tool calls to a paid node stop at its budget
+      Given a flow whose agent tool feeds an aws.billing node that may read billing data with "Prod keys"
+      When an agent's tool calls at 09:00 make 60 Cost Explorer requests
+      Then each of those calls is answered
+      When the agent calls the tool again at 09:20
+      Then the call fails saying the next request may go at "10:00 UTC"
+      And no Cost Explorer request reached AWS
+      And the agent's call at 10:00 is answered
+
   @mc
   Rule: A node that needs more than it was granted holds its flow until the user grants it
 
@@ -111,6 +131,7 @@ Feature: What a flow's nodes may do
       When the user adds an aws.billing node reading with "Prod keys"
       Then the flow "AWS costs" is held awaiting a grant
       And the grant asked for says "AWS Cost Explorer may read billing data with Prod keys"
+      And the grant asked for limits it to "At most 60 Cost Explorer requests an hour, and on its own at most once every 30 minutes."
       And the flow "AWS costs" does not run
 
     Scenario: Granting the node lets the flow run
@@ -155,3 +176,10 @@ Feature: What a flow's nodes may do
       Then the aws.billing node says "AWS Cost Explorer may read billing data with Prod keys"
       When the user grants it
       Then the flow "AWS costs" is no longer held
+
+    # The MC sends it as the need's `limit`; the clients are hal-c2/hal-c2#2298.
+    @backlog-desktop
+    Scenario: The editor shows a paid node's limit beside its consent
+      Given the flow "AWS costs" held for its aws.billing node reading with "Prod keys"
+      When the user opens the flow "AWS costs"
+      Then the aws.billing node says "At most 60 Cost Explorer requests an hour, and on its own at most once every 30 minutes."

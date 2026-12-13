@@ -637,9 +637,11 @@ export function fileLabel(file: FileAttachment): string {
   return `${FILE_GLYPH} ${file.name} · ${fileKind(file)} · ${fileSize(file.sizeBytes)}`;
 }
 
-/** What a message's input intent reads as; a plain turn start says nothing. */
+/**
+ * What a message's input intent reads as; a plain turn start says nothing, and so does a
+ * message that waited in the queue (upstream #21474): once sent it is just the next turn's.
+ */
 function intentMarker(intent: TuiMessageIntent | undefined): string | null {
-  if (intent === "queued_turn") return "Queued behind the active turn";
   if (intent === "steer") return "Steered the active turn";
   if (intent === "promoted_queued_to_steer") {
     return "Originally queued, then promoted to steer the active turn";

@@ -23,6 +23,10 @@ defmodule HalC2.LaunchPropTest do
   @threads ~w(l1 l2)
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
+  end
+
   property "a launch into a new worktree, however retried, has one waiting run",
     numtests: HalC2.Prop.numtests(100),
     max_size: 20 do
@@ -60,7 +64,6 @@ defmodule HalC2.LaunchPropTest do
 
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :codex_command)
         Application.delete_env(:hal_c2, :streams_hook)
 
         (result == :ok)

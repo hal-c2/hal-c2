@@ -458,7 +458,7 @@ defmodule HalC2.Test.Storage do
     esac
     case "$2" in
       enable) touch "$state/enabled" ;;
-      restart) [ -f "$state/start-fails" ] && exit 1; touch "$state/active" ;;
+      restart|start) [ -f "$state/start-fails" ] && exit 1; touch "$state/active" ;;
       stop)
         [ -f "$state/stop-fails" ] && [ -f "$state/active" ] && exit 1
         [ -f "$state/not-loaded" ] && [ ! -f "$state/active" ] && { echo "Unit $3 not loaded."; exit 5; }

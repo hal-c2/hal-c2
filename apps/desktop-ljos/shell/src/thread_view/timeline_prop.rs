@@ -15,6 +15,7 @@
 //! roles changed was redrawn for them, and no row that stayed the same was
 //! redrawn.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -282,8 +283,14 @@ struct Item {
     text: String,
     streaming: bool,
     status: String,
-    /// A subagent's agent.
+    /// A subagent's agent, or a delegation's taskId.
     agent: String,
+    /// A command that prepared the workspace (`input == "Preparing workspace"`).
+    preparing: bool,
+    /// A `dynamic_tool` call delegating `agent` (`mcp__hal-c2__delegate_task`).
+    delegate: bool,
+    /// A subagent's origin (`app_owned` makes a card that hides its delegation on the phone).
+    origin: String,
     /// The message that started its run: the user's, or one the MC sent
     /// the agent for itself, a notification.
     opener: bool,
@@ -339,6 +346,10 @@ struct Model {
     /// What the user opened, by run and by work group row.
     folds_open: BTreeSet<String>,
     groups_toggled: BTreeSet<String>,
+    /// Phone timeline mode (Thinking live row, phone tool-call filtering).
+    phone: bool,
+    /// `pendingBackgroundTasks` task ids on this thread's row.
+    background_work: BTreeSet<String>,
 }
 
 impl Default for Model {
@@ -357,6 +368,8 @@ impl Default for Model {
             last_events: None,
             folds_open: BTreeSet::new(),
             groups_toggled: BTreeSet::new(),
+            phone: false,
+            background_work: BTreeSet::new(),
         }
     }
 }
@@ -404,8 +417,17 @@ fn item_json(item: &Item) -> Json {
     } else {
         entity[field(&item.kind)] = json!(item.text);
     }
-    if !item.agent.is_empty() {
+    if item.preparing {
+        entity["input"] = json!("Preparing workspace");
+    }
+    if item.delegate {
+        entity["toolName"] = json!("mcp__hal-c2__delegate_task");
+        entity["output"] = json!({"structuredContent": {"taskId": item.agent}});
+    } else if !item.agent.is_empty() {
         entity["subagentId"] = json!(item.agent);
+    }
+    if !item.origin.is_empty() {
+        entity["origin"] = json!(item.origin);
     }
     entity
 }
@@ -520,10 +542,44 @@ fn kind_of(item: &Item) -> &'static str {
 /// call until opened.
 fn project(model: &Model) -> Vec<Row> {
     let thread = &model.held;
+    let carded: BTreeSet<(String, String)> = if model.phone {
+        thread
+            .items
+            .values()
+            .filter(|item| item.kind == "subagent" && item.origin == "app_owned")
+            .map(|item| (item.run.clone(), item.agent.clone()))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut shown: Vec<&Item> = thread
         .items
         .values()
-        .filter(|item| thread.run(&item.run).status != "rolled_back")
+        .filter(|item| {
+            let status = &thread.run(&item.run).status;
+            if status == "rolled_back" {
+                return false;
+            }
+            if model.phone {
+                if settled_status(status)
+                    && kind_of(item) == "work"
+                    && item.status == "running"
+                    && !model.background_work.contains(&item.id)
+                {
+                    return false;
+                }
+                if item.kind == "command_execution" && item.preparing {
+                    return false;
+                }
+                if item.delegate
+                    && matches!(item.status.as_str(), "running" | "completed")
+                    && carded.contains(&(item.run.clone(), item.agent.clone()))
+                {
+                    return false;
+                }
+            }
+            true
+        })
         .collect();
     shown.sort_by(|a, b| (a.ordinal, &a.id).cmp(&(b.ordinal, &b.id)));
     let mut latest: Option<&Run> = None;
@@ -666,15 +722,20 @@ fn project(model: &Model) -> Vec<Row> {
             }
             row.summarized = calls.len() > 1 && settled_status(&thread.run(&item.run).status);
             if row.summarized {
-                let work: Vec<Call> = calls
-                    .iter()
-                    .map(|c| Call {
-                        kind: c.kind.clone(),
-                        status: c.status.clone(),
-                        ..Call::default()
-                    })
-                    .collect();
-                let summary = expected_summary(&work);
+                let summary = if calls.iter().any(|c| c.delegate) {
+                    let objs: Vec<Obj> = calls.iter().map(|c| obj(item_json(c))).collect();
+                    summary::summarize(&objs)
+                } else {
+                    let work: Vec<Call> = calls
+                        .iter()
+                        .map(|c| Call {
+                            kind: c.kind.clone(),
+                            status: c.status.clone(),
+                            ..Call::default()
+                        })
+                        .collect();
+                    expected_summary(&work)
+                };
                 row.summary = summary.text;
                 row.summary_failed = summary.failed;
             }
@@ -729,6 +790,53 @@ fn project(model: &Model) -> Vec<Row> {
         rows.push(row);
         i += 1;
     }
+    if model.phone && thread.run(&latest).status == "running" {
+        let last_item = |r: &Row| -> Option<&Item> {
+            if r.kind == "work" {
+                // Find the last item belonging to this work group in `shown`.
+                let first_id = r.id.strip_prefix("work:")?;
+                let start = shown.iter().position(|it| it.id == first_id)?;
+                let run_id = &shown[start].run;
+                let mut end = start;
+                while end + 1 < shown.len() {
+                    let next = shown[end + 1];
+                    if fold_before.contains_key(next.id.as_str())
+                        || kind_of(next) != "work"
+                        || folded.contains(next.id.as_str())
+                        || &next.run != run_id
+                    {
+                        break;
+                    }
+                    end += 1;
+                }
+                Some(shown[end])
+            } else {
+                thread.items.get(&r.id)
+            }
+        };
+        let told = rows
+            .last()
+            .and_then(|last_row| {
+                let item = last_item(last_row)?;
+                if item.run != latest {
+                    return Some(false);
+                }
+                Some(if last_row.kind == "work" {
+                    item.status == "running" || item.status == "completed"
+                } else {
+                    item.kind == "assistant_message" && item.streaming
+                })
+            })
+            .unwrap_or(false);
+        if !told {
+            rows.push(Row {
+                id: format!("thinking:{latest}"),
+                kind: "thinking".into(),
+                title: "Thinking".into(),
+                ..Row::default()
+            });
+        }
+    }
     rows
 }
 
@@ -736,6 +844,8 @@ fn project(model: &Model) -> Vec<Row> {
 
 struct Sut {
     cache: Rc<MemoryCache>,
+    phone: bool,
+    background_work: Rc<RefCell<BTreeSet<String>>>,
     tl: Timeline,
     view: Mirror,
     /// Each row's roles when the step began, by id.
@@ -745,10 +855,17 @@ struct Sut {
 
 impl Sut {
     fn new() -> Sut {
+        Sut::new_phone(false)
+    }
+
+    fn new_phone(phone: bool) -> Sut {
         let cache = Rc::new(MemoryCache::default());
-        let tl = Sut::timeline(&cache);
+        let background_work = Rc::new(RefCell::new(BTreeSet::new()));
+        let tl = Sut::timeline(&cache, phone, &background_work);
         Sut {
             cache,
+            phone,
+            background_work,
             tl,
             view: Mirror::default(),
             before: HashMap::new(),
@@ -756,16 +873,33 @@ impl Sut {
         }
     }
 
-    fn timeline(cache: &Rc<MemoryCache>) -> Timeline {
+    fn timeline(
+        cache: &Rc<MemoryCache>,
+        phone: bool,
+        background_work: &Rc<RefCell<BTreeSet<String>>>,
+    ) -> Timeline {
         let mut tl = Timeline::new(KEY);
         tl.set_clock(Clock::fixed(at(STAMP)));
         tl.set_cache(Some(cache.clone()));
+        if phone {
+            tl.set_phone(true);
+            let tasks = background_work.clone();
+            tl.set_thread_rows(Some(Rc::new(move |_| {
+                let pending: Vec<Json> = tasks
+                    .borrow()
+                    .iter()
+                    .map(|id| json!({"taskId": id}))
+                    .collect();
+                obj(json!({"pendingBackgroundTasks": pending}))
+            })));
+            let _ = tl.take_out();
+        }
         tl
     }
 
     /// A new model on the same cache, as the app makes after a restart.
     fn make(&mut self) {
-        self.tl = Sut::timeline(&self.cache);
+        self.tl = Sut::timeline(&self.cache, self.phone, &self.background_work);
         self.view = Mirror::default();
     }
 
@@ -1099,6 +1233,8 @@ enum Action {
     /// A subagent's model is learned or changes (or is set again to the
     /// same).
     AgentModel { agent: usize, opus: bool },
+    /// The thread's `pendingBackgroundTasks` adds or drops a command's id.
+    BackgroundWork(usize),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -1119,6 +1255,8 @@ fn action() -> impl Strategy<Value = Action> {
             prop_oneof![
                 4 => Just("assistant_message"),
                 4 => Just("command_execution"),
+                1 => Just("preparing"),
+                1 => Just("delegate"),
                 2 => Just("reasoning"),
                 1 => Just("proposed_plan"),
                 1 => Just("subagent"),
@@ -1154,6 +1292,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => any::<usize>().prop_map(Action::Toggle),
         1 => Just(Action::Restart),
         1 => (any::<usize>(), any::<bool>()).prop_map(|(agent, opus)| Action::AgentModel { agent, opus }),
+        1 => any::<usize>().prop_map(Action::BackgroundWork),
     ]
 }
 
@@ -1294,27 +1433,43 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
             }
             model.ordinal += 1;
             let limit = *kind == "error" && *limit;
+            let preparing = *kind == "preparing";
+            let delegate = *kind == "delegate";
+            let actual_kind = if preparing {
+                "command_execution"
+            } else if delegate {
+                "dynamic_tool"
+            } else {
+                *kind
+            };
             let item = Item {
                 id: format!("{}-{}", &kind[..4], model.ordinal),
-                kind: (*kind).into(),
+                kind: actual_kind.into(),
                 run: run.clone(),
                 ordinal: model.ordinal,
-                text: if *kind == "command_execution" {
+                text: if actual_kind == "command_execution" || delegate {
                     String::new()
                 } else if limit {
                     "limit".into()
                 } else {
                     "t".into()
                 },
-                streaming: *kind == "assistant_message",
-                status: if *kind == "command_execution" {
+                streaming: actual_kind == "assistant_message",
+                status: if actual_kind == "command_execution" && !preparing {
                     "running"
                 } else {
                     "completed"
                 }
                 .into(),
-                agent: if *kind == "subagent" {
+                agent: if actual_kind == "subagent" || delegate {
                     pick(&AGENTS, *agent).unwrap().into()
+                } else {
+                    String::new()
+                },
+                preparing,
+                delegate,
+                origin: if actual_kind == "subagent" {
+                    "app_owned".into()
                 } else {
                     String::new()
                 },
@@ -1652,6 +1807,23 @@ fn step(model: &mut Model, sut: &mut Sut, action: &Action) -> Result<bool, TestC
             prop_assert_eq!(sut.tl.cursor().offset, model.offset);
             sut.check(model)?;
         }
+        Action::BackgroundWork(at) => {
+            let candidates: Vec<String> = model
+                .mc
+                .items
+                .values()
+                .filter(|item| item.kind == "command_execution" && !item.preparing)
+                .map(|item| item.id.clone())
+                .collect();
+            let Some(id) = pick(&candidates, *at) else {
+                return Ok(false);
+            };
+            toggle_in(&mut model.background_work, &id);
+            toggle_in(&mut sut.background_work.borrow_mut(), &id);
+            sut.begin();
+            sut.tl.thread_rows_changed();
+            sut.check(model)?;
+        }
     }
     Ok(true)
 }
@@ -1671,6 +1843,21 @@ proptest! {
     fn the_rows_follow_the_stream(actions in prop::collection::vec(action(), 1..60)) {
         let mut model = Model::default();
         let mut sut = Sut::new();
+        for action in &actions {
+            step(&mut model, &mut sut, action)?;
+        }
+    }
+
+    /// On the phone, the rows follow the stream with phone tool filtering,
+    /// pending background work, and the Thinking live row, redrawn only
+    /// where they changed.
+    #[test]
+    fn phone_rows_follow_the_stream(actions in prop::collection::vec(action(), 1..60)) {
+        let mut model = Model {
+            phone: true,
+            ..Model::default()
+        };
+        let mut sut = Sut::new_phone(true);
         for action in &actions {
             step(&mut model, &mut sut, action)?;
         }
