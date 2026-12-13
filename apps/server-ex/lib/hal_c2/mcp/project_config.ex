@@ -67,6 +67,9 @@ defmodule HalC2.Mcp.ProjectConfig do
   `errors` names what was left out and why; `:none` without a file; `{:error,
   message}` when it cannot be read or is no JSON object of servers.
   """
+  # `dir` is a project's root or a session's working directory, and only the
+  # fixed `.mcp.json` under it is read.
+  # sobelow_skip ["Traversal.FileModule"]
   def read(dir) when is_binary(dir) do
     case File.read(Path.join(dir, @file_name)) do
       {:ok, text} ->
