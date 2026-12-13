@@ -9,6 +9,7 @@
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::controllers::settings::Settings;
+use hal_c2_shell::controllers::theme::color::{Rgb, contrast};
 use hal_c2_shell::controllers::theme::{Mode, Themes};
 use hal_c2_shell::json::Json;
 use ljos::prelude::{ColorScheme, Engine};
@@ -31,7 +32,11 @@ const CHOICES: [&str; 9] = [
 const MODES: [Mode; 3] = [Mode::System, Mode::Light, Mode::Dark];
 /// Accents the user may pick for the system, light and dark (macOS's
 /// orange and purple), which no theme here draws in.
-const ACCENTS: [(&str, &str); 2] = [("#ff9500", "#ff9f0a"), ("#af52de", "#bf5af2")];
+const ACCENTS: [(&str, &str); 3] = [
+    ("#ff9500", "#ff9f0a"),
+    ("#ffcc00", "#ffd60a"),
+    ("#af52de", "#bf5af2"),
+];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -521,6 +526,16 @@ impl World {
                     &self.own_hover.0
                 };
                 assert_ne!(role("messageActionHover"), own_hover, "hover on {accent}");
+                // The NEW badge is no fill: its text is the accent made
+                // to read on the accent faded to 15% over the canvas.
+                assert_eq!(role("update"), accent);
+                let rgb = |hex: &str| Rgb::parse(hex).expect("a colour");
+                let (canvas, tint) = (rgb(role("canvas")).f(), rgb(accent).f());
+                let at = |i: usize| canvas[i] + (tint[i] - canvas[i]) * 0.15;
+                let badge = Rgb::from_f(at(0), at(1), at(2));
+                let text = role("updateForeground");
+                assert!(contrast(rgb(text), badge) >= 4.5, "{text} on {accent}");
+                assert_ne!(text, role("accentForeground"), "{text} on {accent}");
             }
         } else {
             assert!(
