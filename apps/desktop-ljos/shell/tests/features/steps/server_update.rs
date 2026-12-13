@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use hal_c2_shell::commands::Commands;
 use hal_c2_shell::controllers::connection_health::ConnectionHealth;
 use hal_c2_shell::controllers::server_updates::ServerUpdates;
 use serde_json::{Value, json};
@@ -660,4 +661,165 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+
+    // Scope-gated server updates (#2080): access:write + terminal:operate.
+    steps.step(
+        "the user's session is missing (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = c[0].clone();
+            let scopes: Vec<String> = [
+                "orchestration:read",
+                "orchestration:operate",
+                "access:write",
+                "terminal:operate",
+            ]
+            .into_iter()
+            .filter(|scope| *scope != missing)
+            .map(str::to_owned)
+            .collect();
+            crate::steps::files_identity::set_scopes(&mut world.mc, scopes);
+            Ok(())
+        },
+    );
+    // A machine another client serves is called over its own link, whose
+    // session (that MC's /api/auth/session) decides, not this window's.
+    steps.step(
+        &format!("another machine {Q} is behind the app and its link's session is missing (access:write|terminal:operate)"),
+        |world, c, _| {
+            let (name, missing) = (c[0].clone(), c[1].clone());
+            let scopes: Vec<String> = [
+                "orchestration:read",
+                "orchestration:operate",
+                "access:write",
+                "terminal:operate",
+            ]
+            .into_iter()
+            .filter(|scope| *scope != missing)
+            .map(str::to_owned)
+            .collect();
+            let other = world.other_mc(&format!("mc-{name}"), |mc| {
+                mc.environment_id = name.clone();
+                mc.label = name.clone();
+            });
+            crate::steps::files_identity::set_scopes(other, scopes);
+            other.descriptor_fields.insert(
+                name.clone(),
+                json!({
+                    "serverVersion": BEHIND,
+                    "capabilities": {"serverSelfUpdate": "boot-service", "desktopAppUpdate": true},
+                }),
+            );
+            let origin = other.origin();
+            crate::steps::connection_catalog::save_link(
+                world,
+                &name,
+                &name,
+                origin,
+                &format!("{name}-session"),
+            )?;
+            updates(world).machine = name.clone();
+            world.wait_for_with(
+                |w| machine(w, &name).is_some_and(|machine| machine["version"] == BEHIND),
+                |w| format!("{name} on {BEHIND}; {}", describe(w)),
+            )
+        },
+    );
+    steps.step(
+        &format!(
+            "updating {Q} is refused and the user is told it needs (access:write|terminal:operate)"
+        ),
+        |world, c, _| {
+            let (name, missing) = (c[0].clone(), c[1].clone());
+            let id = id_of(world, &name);
+            world.wait_for_with(
+                |w| {
+                    machine(w, &name).is_some_and(|machine| {
+                        machine["blockedReason"]
+                            .as_str()
+                            .is_some_and(|reason| reason.contains(missing.as_str()))
+                    })
+                },
+                describe,
+            )?;
+            world.dispatch("serverUpdates.update", json!({"environmentId": id}))?;
+            world.sync()?;
+            expect!(
+                update_calls(world).is_empty()
+                    && world
+                        .others
+                        .iter()
+                        .all(|mc| mc.calls.iter().all(|rpc| rpc.method != METHOD)),
+                "{}",
+                describe(world)
+            );
+            Ok(())
+        },
+    );
+    steps.step(&format!("{Q} can still be updated"), |world, c, _| {
+        let name = c[0].clone();
+        world.wait_for_with(
+            |w| {
+                machine(w, &name).is_some_and(|machine| {
+                    machine["blockedReason"].as_str().unwrap_or("").is_empty()
+                })
+            },
+            describe,
+        )?;
+        let blocked = machine(world, &name).map(|machine| machine["blockedReason"].clone());
+        expect!(
+            blocked == Some(json!("")),
+            "{name}'s blockedReason is {blocked:?}; {}",
+            describe(world)
+        );
+        Ok(())
+    });
+    steps.step(
+        "the server update cannot be started and the user is told it needs (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = &c[0];
+            let brick = shown(world);
+            // 1. ServerUpdateAction brick (shared by ConnectionNotice and ServerUpdatesList):
+            // button is visible and disabled, one-line reason names the missing scope.
+            world.wait_for_with(|w| visible(w, brick, "serverUpdateReason"), describe)?;
+            let button = brick.item(world, "serverUpdateButton")?;
+            let reason = brick.item(world, "serverUpdateReason")?;
+            let reason_text = brick.text_of(world, reason, "text");
+            expect!(
+                visible(world, brick, "serverUpdateButton")
+                    && !brick.flag(world, button, "enabled")
+                    && reason_text.contains(missing),
+                "button enabled={}, reason={:?}; {}",
+                brick.flag(world, button, "enabled"),
+                reason_text,
+                describe(world)
+            );
+            // 2. Settings list Update all is hidden (updatable == 0) and palette entries are gated.
+            let state = world.state("serverUpdates");
+            expect!(state["updatable"] == 0, "{}", describe(world));
+            let commands = Commands::of(world.engine());
+            let update_all = commands
+                .rows()
+                .into_iter()
+                .find(|row| row.command == "serverUpdates.updateAll");
+            expect!(
+                update_all.as_ref().is_some_and(|row| !row.enabled && !row.listed),
+                "updateAll palette row is {:?}",
+                update_all
+            );
+            let choices = commands.choices(world.engine(), "serverUpdates.update");
+            let server_choice = choices.iter().find(|choice| choice.title == OWN);
+            expect!(
+                server_choice.is_some_and(|choice| !choice.enabled && choice.description.contains(missing)),
+                "update-one palette choices are {:?}",
+                choices
+            );
+            // 3. Dispatching the update actions directly never calls server.updateServer.
+            let id = id_of(world, OWN);
+            world.dispatch("serverUpdates.update", json!({"environmentId": id}))?;
+            world.dispatch("serverUpdates.updateAll", json!({}))?;
+            world.sync()?;
+            expect!(update_calls(world).is_empty(), "{}", describe(world));
+            Ok(())
+        },
+    );
 }

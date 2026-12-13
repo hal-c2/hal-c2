@@ -71,6 +71,36 @@ const CLAUDE = [
   },
 ] as unknown as ReadonlyArray<ServerProvider>;
 
+/**
+ * Grok as the MC delivers it. Grok advertises its strongest level first; the MC sorts the
+ * levels lowest to highest before they reach any client (`sort_efforts`, proven by this
+ * scenario's @mc run), so the TUI is handed the sorted list and must keep that order.
+ */
+const GROK = [
+  {
+    instanceId: "grok",
+    driver: "grok",
+    displayName: "Grok",
+    enabled: true,
+    models: [
+      {
+        slug: "grok-4",
+        name: "Grok 4",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              ...effortSelect("medium", ["medium", "high", "xhigh"]),
+              id: "reasoningEffort",
+              label: "Reasoning",
+            },
+          ],
+        },
+      },
+    ],
+  },
+] as unknown as ReadonlyArray<ServerProvider>;
+
 /** The prompt's text and caret, as the TextArea holds them. */
 function prompt(ctx: World): { text: string; caret: number } {
   const { renderable } = findObject(ctx, "composerInput") as unknown as {
@@ -305,4 +335,30 @@ step("the effort still reads {string}", async (ctx: EffortWorld, label: string) 
 
 step("the effort is unchanged", (ctx: EffortWorld) => {
   expect(composer(ctx).effort).toBe(ctx.effortBefore!);
+});
+
+step(
+  "Grok advertises a model's efforts from the strongest to the weakest",
+  async (ctx: EffortWorld) => {
+    await restartClient(ctx, {
+      providers: GROK,
+      detail: { ...thread(), modelSelection: { instanceId: "grok", model: "grok-4" } } as never,
+    });
+  },
+);
+
+step("the user opens the model control on a Grok model", async (ctx: EffortWorld) => {
+  expect(composer(ctx).selectedModel).toBe("grok-4");
+  await pressKey(ctx, "Ctrl+Shift+E");
+  await settle(ctx);
+  const picker = ctx.host!.state.get("select") as {
+    open: boolean;
+    options: ReadonlyArray<{ label: string }>;
+  };
+  expect(picker.open).toBe(true);
+  ctx.effortsOffered = picker.options.map((option) => option.label);
+});
+
+step("its efforts run from the lowest to the highest", (ctx: EffortWorld) => {
+  expect(ctx.effortsOffered).toEqual(["Medium", "High", "Xhigh"]);
 });

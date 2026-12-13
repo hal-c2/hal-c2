@@ -424,6 +424,72 @@ fn removing_a_link_forgets_its_mcs_only_when_told() {
     assert!(store.links().is_empty());
 }
 
+/// The shell's own MC lists member `mc-c`, which is saved as an environment
+/// too; the own MC's snapshot of it, with t1 and t2.
+fn cluster_with_c() -> Frame {
+    frame(json!({
+        "t": "shell",
+        "mcs": [{"mc": "mc-c", "environment": env("env-c"), "online": true, "epoch": "e", "rev": 1}],
+        "rows": [
+            ["mc-c", "t1", "thread", thread("t1")],
+            ["mc-c", "t2", "thread", thread("t2")],
+        ],
+    }))
+}
+
+/// #1756: whichever client spoke last for a member, removing the saved
+/// environment keeps what the shell's own MC still lists, rows and version.
+#[test]
+fn removing_a_saved_environment_keeps_a_member_the_shell_still_lists() {
+    for link_last in [false, true] {
+        let mut store = ShellStore::default();
+        let link = Client::Link("env-c".into());
+        store.add_link("env-c");
+        if link_last {
+            store.apply(&cluster_with_c());
+            store.apply_from(&cluster_with_c(), &link);
+        } else {
+            store.apply_from(&cluster_with_c(), &link);
+            store.apply(&cluster_with_c());
+        }
+        // Handed to the shell's own MC, nothing was removed: no rebuild.
+        assert!(!store.remove_link("env-c", true), "link last: {link_last}");
+        assert_eq!(
+            keys(&store),
+            ["env-c:t1", "env-c:t2"],
+            "link last: {link_last}"
+        );
+        assert_eq!(store.have(), json!({"mc-c": ["e", 1]}));
+        assert_eq!(store.link_of("mc-c"), None);
+        // A live row from the shell's own MC lands beside them.
+        store.apply(&frame(json!({
+            "t": "shell.rows", "mc": "mc-c", "epoch": "e", "rev": 2,
+            "rows": [["t1", "thread", thread("t1")]],
+        })));
+        assert_eq!(
+            keys(&store),
+            ["env-c:t1", "env-c:t2"],
+            "link last: {link_last}"
+        );
+        assert_eq!(store.have(), json!({"mc-c": ["e", 2]}));
+    }
+}
+
+/// A link's snapshot that stops listing a member the shell's own MC lists
+/// leaves it to the shell's.
+#[test]
+fn a_link_that_stops_listing_a_member_leaves_it_to_the_shell() {
+    let mut store = ShellStore::default();
+    let link = Client::Link("env-c".into());
+    store.add_link("env-c");
+    store.apply(&cluster_with_c());
+    store.apply_from(&cluster_with_c(), &link);
+    store.apply_from(&frame(json!({"t": "shell", "mcs": [], "rows": []})), &link);
+    assert_eq!(keys(&store), ["env-c:t1", "env-c:t2"]);
+    assert_eq!(store.have(), json!({"mc-c": ["e", 1]}));
+    assert_eq!(store.have_for(&link), json!({}));
+}
+
 /// A saved environment's cached MC outlives the shell's first snapshot when
 /// the environment is linked (or, blocked, reserved) before it, as the shell
 /// does at start: that snapshot does not speak for it.

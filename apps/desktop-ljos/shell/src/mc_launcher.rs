@@ -1091,6 +1091,9 @@ pub struct Live {
     /// Whether a runtime record's pid is a live process: the
     /// [`Resolution::is_alive`] every lookup here is decided with.
     pub is_alive: Arc<dyn Fn(i64) -> bool + Send + Sync>,
+    /// Whether a port is free for the MC to take: the
+    /// [`Resolution::is_free`] its port is chosen with.
+    pub is_free: Arc<dyn Fn(u16) -> bool + Send + Sync>,
     /// The process group of an MC this launch started, from its
     /// spawn until it exits or is handed over: how a quit during
     /// the start stops it (see [`stop_tracked_mc`]).
@@ -1116,6 +1119,7 @@ impl Live {
             node,
             timeout: START_TIMEOUT,
             is_alive: Arc::new(process_is_alive),
+            is_free: Arc::new(port_is_free),
             started_pgid: Arc::new(AtomicI32::new(0)),
             spawn_permit: SpawnPermit::unconditional(),
         }
@@ -1127,7 +1131,7 @@ impl Live {
             source: &self.source,
             exists: &|p: &Path| p.exists(),
             is_alive: self.is_alive.as_ref(),
-            is_free: &port_is_free,
+            is_free: self.is_free.as_ref(),
         }
     }
 }
@@ -1570,6 +1574,7 @@ mod tests {
             node: "node".into(),
             timeout: Duration::from_secs(5),
             is_alive: Arc::new(process_is_alive),
+            is_free: Arc::new(port_is_free),
             started_pgid: Arc::new(AtomicI32::new(0)),
             spawn_permit: SpawnPermit::unconditional(),
         };
@@ -1750,11 +1755,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let port = TcpListener::bind((MC_HOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = 38_035;
         let vars: Vec<(String, String)> = vec![
             (
                 "HAL_C2_MC_RELEASE".into(),
@@ -1771,6 +1772,9 @@ mod tests {
             node: "node".into(),
             timeout,
             is_alive,
+            // The fake MC never listens, so its port need not be free;
+            // a real check races every other socket on the machine.
+            is_free: Arc::new(|_| true),
             started_pgid: Arc::new(AtomicI32::new(0)),
             spawn_permit: SpawnPermit::unconditional(),
         };

@@ -5,7 +5,13 @@
 #   apps/server-ex/lib/hal_c2/acp.ex, packages/cursor-acp/src/agent.ts (Cursor setting sources)
 #   apps/server-ex/lib/hal_c2/pi.ex (discovered extensions, MCP and project files; `--no-approve`
 #     per `pi --help` 1.7.0: "Ignore project-local files for this run")
-#   apps/server-ex/lib/hal_c2/{acp,claude,codex,pi}/thread_runtime.ex (a live session's trust)
+#   apps/server-ex/lib/hal_c2/muse.ex (`--trust-workspace`, per `muse serve --help` 1.4.14:
+#     "Load each session workspace's skills and rules")
+#   apps/server-ex/lib/hal_c2/{acp,claude,codex,pi,muse}/thread_runtime.ex (a live session's trust)
+#   apps/server-ex/lib/hal_c2/project_environment.ex (the notice for providers with no switch)
+#   ~/.grok/docs/user-guide/22-permissions-and-safety.md, Grok 1.0.100 (folder trust: project
+#     hooks, MCP and rules need `--trust` or a prior grant; no flag forces a folder untrusted)
+#   `agy acp --help` 1.5.30 (no trust or project-configuration option); ACP has no trust field
 #   apps/server-ex/lib/hal_c2/projects.ex (a lookup of trust that fails, #1965)
 #   apps/server-ex/lib/hal_c2/claude/session.ex (HAL-C2's servers sent with mcp_set_servers,
 #     which `--strict-mcp-config` keeps: checked against Claude Code 2.1.333)
@@ -15,7 +21,8 @@
 @mc
 Feature: Provider workspace trust
   HAL-C2 passes an untrusted project's state to providers that expose a per-session
-  project-configuration control. The MC's setup and environment gates apply to every provider.
+  project-configuration control, and says so on the run for those that do not. The MC's
+  setup and environment gates apply to every provider.
 
   Background:
     Given a connected environment with the project "shop"
@@ -70,11 +77,12 @@ Feature: Provider workspace trust
     Then <provider> starts again with repository configuration deferred
 
     Examples:
-      | provider |
-      | Claude   |
-      | Codex    |
-      | OpenCode |
-      | Pi       |
+      | provider  |
+      | Claude    |
+      | Codex     |
+      | OpenCode  |
+      | Pi        |
+      | Muse Code |
 
   Scenario Outline: Trusting a project takes effect on a live <provider> session
     Given a <provider> thread in "shop" runs a turn
@@ -83,11 +91,19 @@ Feature: Provider workspace trust
     Then <provider> starts again with repository configuration loaded
 
     Examples:
-      | provider |
-      | Claude   |
-      | Codex    |
-      | OpenCode |
-      | Pi       |
+      | provider  |
+      | Claude    |
+      | Codex     |
+      | OpenCode  |
+      | Pi        |
+      | Muse Code |
+
+  # Muse Code loads a workspace's instructions, skills and hooks only when its host is
+  # started with `--trust-workspace`; an untrusted project's host starts without it.
+  @plugin-muse
+  Scenario: Muse Code leaves the workspace untrusted
+    When a Muse Code thread in "shop" runs a turn
+    Then Muse Code starts with repository configuration deferred
 
   # A lookup of trust that fails says nothing about it: a live session keeps the trust
   # it launched with, rather than start again without the repository's configuration
@@ -100,11 +116,12 @@ Feature: Provider workspace trust
     Then <provider> is not started again
 
     Examples:
-      | provider |
-      | Claude   |
-      | Codex    |
-      | OpenCode |
-      | Pi       |
+      | provider  |
+      | Claude    |
+      | Codex     |
+      | OpenCode  |
+      | Pi        |
+      | Muse Code |
 
   # A session that starts while trust cannot be read fails closed.
   Scenario Outline: A new <provider> session starts untrusted while the project cannot be read
@@ -114,22 +131,30 @@ Feature: Provider workspace trust
     Then <provider> starts once with repository configuration deferred
 
     Examples:
-      | provider |
-      | Claude   |
-      | Codex    |
-      | OpenCode |
-      | Pi       |
+      | provider  |
+      | Claude    |
+      | Codex     |
+      | OpenCode  |
+      | Pi        |
+      | Muse Code |
 
-  # Not supported here: these adapters expose no verified per-session switch that defers
-  # all repository-local hooks and MCP configuration. The MC's own gates still apply.
-  @backlog @priority-low
-  Scenario Outline: Repository configuration deferral is not supported by <provider>
-    When a <provider> session starts in an untrusted project
-    Then its repository-local hooks and MCP configuration are deferred
+  # Not supported here: these providers have no per-session switch HAL-C2 can set to
+  # skip a checkout's own hooks, MCP servers and rules, so the run says so. The MC's
+  # own setup and environment gates still apply. Grok gates them behind its own folder
+  # trust, which HAL-C2 never grants (`--trust`), but cannot be told to forget a folder
+  # the user trusted in Grok.
+  @plugin-grok
+  Scenario: Grok says deferring repository configuration is not supported here
+    When a Grok thread in "shop" runs a turn
+    Then the turn says Grok cannot defer repository configuration here
 
-    Examples:
-      | provider             |
-      | Grok                 |
-      | Antigravity          |
-      | other ACP registry   |
-      | Muse Code            |
+  @plugin-antigravity
+  Scenario: Antigravity says deferring repository configuration is not supported here
+    Given Antigravity is enabled on that environment
+    When an Antigravity thread in "shop" runs a turn
+    Then the turn says Antigravity cannot defer repository configuration here
+
+  @plugin-acp-registry
+  Scenario: An ACP registry agent says deferring repository configuration is not supported here
+    When a "Gemini CLI" thread from the ACP registry in "shop" runs a turn
+    Then the turn says Gemini CLI cannot defer repository configuration here

@@ -85,12 +85,6 @@ Feature: Reattaching to provider programs after a restart
         | codex       |
         | claudeAgent |
         | grok        |
-
-      # The MC does not list Antigravity's background commands yet
-      # (features/providers/antigravity.feature, "Stop ends a command Antigravity left running").
-      @backlog @priority-high
-      Examples:
-        | provider    |
         | antigravity |
 
     Scenario: A Claude background subagent goes on through a restart
@@ -254,6 +248,21 @@ Feature: Reattaching to provider programs after a restart
       Then the other program is still running
       And the run of "t1" is interrupted
 
+    # Windows has no named pipe that outlives its owner this way, and tracks no programs.
+    @priority-low
+    Scenario: On Windows a restart still interrupts the turn
+      Given the MC runs on Windows
+      And thread "t1" has a running turn on "codex"
+      When the MC restarts
+      Then the run of "t1" is interrupted
+
+    # The shim gives an MC ten minutes (HalC2.Subprocess.Durable), read from when its
+    # helper last touched the program's dir.
+    Scenario: A program whose MC never came back ends itself
+      Given thread "t1" has a running turn on "codex"
+      When the MC dies and does not start again within ten minutes
+      Then no program of "t1" is left running
+
   Rule: What a restart must not repeat or forget
 
     Scenario: Text streamed before a pause is not written again after a restart
@@ -388,19 +397,3 @@ Feature: Reattaching to provider programs after a restart
         | pi          |
         | muse        |
         | acpRegistry |
-
-    # Windows has no named pipe that outlives its owner this way, and tracks no programs.
-    @backlog @priority-low
-    Scenario: On Windows a restart still interrupts the turn
-      Given the MC runs on Windows
-      And thread "t1" has a running turn on "codex"
-      When the MC restarts
-      Then the run of "t1" is interrupted
-
-    # The shim gives an MC ten minutes (HalC2.Subprocess.Durable). What runs here is the
-    # program going on in the meantime; waiting that out is not a test worth its time.
-    @backlog
-    Scenario: A program whose MC never came back ends itself
-      Given thread "t1" has a running turn on "codex"
-      When the MC dies and does not start again within ten minutes
-      Then no program of "t1" is left running
