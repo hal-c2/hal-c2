@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Providers.Muse do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/providers/muse.feature`. The MC runs Muse Code over the Muse
   Session Protocol (`HalC2.Muse`, `HalC2.Muse.ThreadRuntime`); the scripted fake
@@ -1327,8 +1329,8 @@ defmodule HalC2.Steps.Providers.Muse do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}'
-    exec python3 -u '#{Path.expand("../../support/fake_muse_msp.py", __DIR__)}' "$@"
+    export FAKE_DIR=#{sh(dir)}
+    exec python3 -u #{sh(Path.expand("../../support/fake_muse_msp.py", __DIR__))} "$@"
     """)
 
     File.chmod!(bin, 0o755)
