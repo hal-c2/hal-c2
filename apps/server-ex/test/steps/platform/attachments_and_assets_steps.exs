@@ -254,6 +254,26 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     defp answer(conn, :insecure_redirect),
       do: conn |> put_resp_header("location", "http://github.com/elsewhere") |> send_resp(302, "")
 
+    # GitHub's answer for an asset: a signed address on a storage host, which then
+    # serves the bytes.
+    defp answer(%{request_path: "/signed/" <> _} = conn, :object_redirect),
+      do: conn |> put_resp_content_type("image/png", nil) |> send_resp(200, "png bytes")
+
+    defp answer(conn, :object_redirect) do
+      conn
+      |> put_resp_header("location", "https://objects.storage.example/signed/shot.png?sig=1")
+      |> send_resp(302, "")
+    end
+
+    defp answer(conn, :svg) do
+      conn
+      |> put_resp_content_type("image/svg+xml", nil)
+      |> send_resp(
+        200,
+        ~s{<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>}
+      )
+    end
+
     defp answer(conn, :html),
       do: conn |> put_resp_content_type("text/html") |> send_resp(200, "<html>sign in</html>")
 
@@ -1552,9 +1572,10 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
         "a redirect to an address that is not https" -> {:insecure_redirect, "shot.png"}
         "an HTML page with status 200" -> {:html, "shot.png"}
         ~s("application/octet-stream" for a file named "clip.mp4") -> {:octet_stream, "clip.mp4"}
+        "a redirect to a signed object address" -> {:object_redirect, "shot.png"}
       end
 
-    fake_gh(context, [])
+    fake_gh(context, if(mode == :object_redirect, do: gh_signed_in("gho_redirect"), else: []))
     github_origin(%{test: self(), mode: mode}, FakeUpstream)
 
     create_url(context, %{
@@ -2188,6 +2209,636 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
       assert {"content-disposition", ~s(attachment; filename="#{name}")} in h
     end
 
+    context
+  end
+
+  # --- signing key --------------------------------------------------------------------
+
+  defp signing_key_path,
+    do: Path.join([HalC2.Paths.data_dir(), "secrets", "asset-signing-key"])
+
+  step "the MC's signing key cannot be read or created", context do
+    # The key is cached per VM: drop it, so this MC's own key file is read and made.
+    :persistent_term.erase({HalC2.Attachments, :secret})
+    {resource, _bytes} = resource(context, "a media file an agent wrote on the host")
+    context = create_url(context, resource)
+    earlier = asset_url!(context)
+    assert {200, _, _} = Mc.request(context.mc, :get, earlier)
+
+    # The key exists but cannot be read: the MC may neither use nor replace it.
+    path = signing_key_path()
+    key = File.read!(path)
+    File.chmod!(path, 0o000)
+    :persistent_term.erase({HalC2.Attachments, :secret})
+
+    ExUnit.Callbacks.on_exit(fn ->
+      File.chmod(path, 0o600)
+      :persistent_term.erase({HalC2.Attachments, :secret})
+    end)
+
+    Map.merge(context, %{earlier_url: earlier, signing_key: key, resource: resource})
+  end
+
+  step "a client asks for an upload URL or an asset URL", context do
+    {upload, context} =
+      rpc(context, "attachments.createUploadUrl", %{
+        "type" => "image",
+        "name" => "shot.png",
+        "mimeType" => "image/png",
+        "sizeBytes" => 100
+      })
+
+    context = create_url(context, context.resource)
+    Map.put(context, :upload_reply, upload)
+  end
+
+  step "the request fails with AttachmentUploadSigningKeyError or AssetSigningKeyLoadError",
+       context do
+    assert {:error, _, %{"_tag" => "AttachmentUploadSigningKeyError"}} = context.upload_reply
+    assert {:error, _, %{"_tag" => "AssetSigningKeyLoadError"}} = context.asset
+    context
+  end
+
+  step "a URL signed earlier is not served until the key can be read", context do
+    assert {403, _, _} = Mc.request(context.mc, :get, context.earlier_url)
+    path = signing_key_path()
+    File.chmod!(path, 0o600)
+    # The unreadable key was kept, not replaced by a new one.
+    assert File.read!(path) == context.signing_key
+    assert {200, _, _} = Mc.request(context.mc, :get, context.earlier_url)
+    context
+  end
+
+  # --- what a media URL may name ------------------------------------------------------------
+
+  step ~r/^the host has "(?<name>[^"]+)", (?<what>a link to the text file "secret\.txt"|a text file)$/,
+       %{args: [name, what]} = context do
+    dir = host_dir(context)
+    path = Path.join(dir, name)
+
+    if what == "a text file" do
+      File.write!(path, "private text")
+    else
+      File.write!(Path.join(dir, "secret.txt"), "private text")
+      File.ln_s!(Path.join(dir, "secret.txt"), path)
+    end
+
+    Map.put(context, :media_path, path)
+  end
+
+  step "the client asks for a media URL for it", context do
+    create_url(context, %{
+      "_tag" => "media-file",
+      "threadId" => thread(context),
+      "path" => context.media_path
+    })
+  end
+
+  step ~s(a signed URL for "icon.png" in a folder that also holds "other.png"), context do
+    dir = host_dir(context)
+    File.write!(Path.join(dir, "icon.png"), png(300))
+    File.write!(Path.join(dir, "other.png"), png(300))
+
+    create_url(context, %{
+      "_tag" => "media-file",
+      "threadId" => thread(context),
+      "path" => Path.join(dir, "icon.png")
+    })
+  end
+
+  # A `/` in step text is a cucumber alternation, so the names are parameters.
+  step "the client asks the same URL for {string} or for {string}",
+       %{args: [other, up]} = context do
+    tok = token(asset_url!(context))
+    # The URL as signed serves the file.
+    assert {200, _, _} = Mc.request(context.mc, :get, "/api/assets/#{tok}/icon.png")
+
+    answers =
+      for name <- [other, up, "%2E%2E/icon.png", "sub/icon.png"],
+          do: Mc.request(context.mc, :get, "/api/assets/#{tok}/#{name}")
+
+    Map.put(context, :answers, answers)
+  end
+
+  step "the MC serves neither", context do
+    for {status, _, _} <- context.answers, do: assert(status in [400, 403, 404])
+    context
+  end
+
+  # --- GitHub media hosts --------------------------------------------------------------
+
+  step "a pull request comment with an SVG image in a repository", context do
+    fake_gh(context, [])
+    github_origin(%{test: self(), mode: :svg}, FakeUpstream)
+
+    create_url(context, %{
+      "_tag" => "github-media",
+      "cwd" => root(context),
+      "url" => "https://github.com/owner/repo/blob/main/logo.svg"
+    })
+  end
+
+  step "the response is an SVG that runs no scripts and loads nothing from outside", context do
+    assert {200, headers, _} = context.response
+    assert {"content-type", "image/svg+xml"} in headers
+    {"content-security-policy", csp} = List.keyfind(headers, "content-security-policy", 0)
+    assert String.contains?(csp, "default-src 'none'")
+    assert String.contains?(csp, "sandbox")
+    refute String.contains?(csp, "allow-scripts")
+    assert {"x-content-type-options", "nosniff"} in headers
+    context
+  end
+
+  step "the MC follows the redirect", context do
+    read(context, asset_url!(context))
+  end
+
+  step "the GitHub credential is not sent to the redirected address", context do
+    assert {200, _, "png bytes"} = context.response
+    assert_received {:upstream_request, "/owner/repo/" <> _, first}
+    assert {"authorization", "Bearer gho_redirect"} in first
+    assert_received {:upstream_request, "/signed/shot.png", redirected}
+    refute List.keymember?(redirected, "authorization", 0)
+    context
+  end
+
+  # --- byte ranges nothing can satisfy ----------------------------------------------------
+
+  step "a signed URL for a video that is ten bytes long", context do
+    bytes = "0123456789"
+    path = host_file(context, "short.mp4", bytes)
+
+    context
+    |> create_url(%{"_tag" => "media-file", "threadId" => thread(context), "path" => path})
+    |> Map.put(:bytes, bytes)
+  end
+
+  step ~r/^a player asks for (?<range>bytes starting at the end of the file|the last zero bytes of the file|bytes starting beyond any real file size)$/,
+       %{args: [range]} = context do
+    header =
+      case range do
+        "bytes starting at the end of the file" -> "bytes=10-"
+        "the last zero bytes of the file" -> "bytes=-0"
+        "bytes starting beyond any real file size" -> "bytes=99999999999999999999999-"
+      end
+
+    read(context, asset_url!(context), [{"range", header}])
+  end
+
+  step "the MC answers that the range cannot be satisfied", context do
+    assert {416, _, ""} = context.response
+    context
+  end
+
+  step "it says the file's real length", context do
+    {416, headers, _} = context.response
+    assert {"content-range", "bytes */10"} in headers
+    context
+  end
+
+  # --- thread attachments as downloads ---------------------------------------------------
+
+  # A file uploaded and claimed by a message: the claimed attachment.
+  defp claimed_file(context, name, mime, bytes) do
+    upload = upload!(context, "file", name, mime, bytes)
+    context = send_message(context, [upload])
+    assert {:ok, _} = context.reply
+    [claimed] = message(context)["attachments"]
+    claimed
+  end
+
+  defp header(headers, name) do
+    {^name, value} = List.keyfind(headers, name, 0)
+    value
+  end
+
+  step "a signed URL for an audio attachment of a thread", context do
+    bytes = "RIFF" <> :crypto.strong_rand_bytes(4000)
+    claimed = claimed_file(context, "voice.wav", "audio/wav", bytes)
+
+    context
+    |> create_url(%{
+      "_tag" => "attachment",
+      "attachmentId" => claimed["id"],
+      "disposition" => "inline"
+    })
+    |> Map.put(:bytes, bytes)
+  end
+
+  step "a player reads it", context do
+    read(context, asset_url!(context))
+  end
+
+  step "the response may not be stored by caches", context do
+    assert {200, headers, _} = context.response
+    assert {"cache-control", "private, no-store"} in headers
+    context
+  end
+
+  step "it still accepts byte ranges", context do
+    {200, headers, _} = context.response
+    assert {"accept-ranges", "bytes"} in headers
+
+    assert {206, _, body} =
+             Mc.request(context.mc, :get, asset_url!(context), headers: [{"range", "bytes=0-9"}])
+
+    assert body == binary_part(context.bytes, 0, 10)
+    context
+  end
+
+  step "a signed download URL for an uploaded document", context do
+    claimed = claimed_file(context, "Quarterly report.pdf", "application/pdf", "%PDF-1.7 bytes")
+
+    create_url(context, %{
+      "_tag" => "attachment",
+      "attachmentId" => claimed["id"],
+      "fileName" => "Quarterly report.pdf",
+      "disposition" => "attachment"
+    })
+  end
+
+  step "the MC serves it as an attachment that cannot run scripts", context do
+    assert {200, headers, "%PDF-1.7 bytes"} = context.response
+    assert String.starts_with?(header(headers, "content-disposition"), "attachment;")
+    assert header(headers, "content-security-policy") == "default-src 'none'; sandbox"
+    assert {"x-content-type-options", "nosniff"} in headers
+    context
+  end
+
+  step "the file keeps its real name and type when those were claimed at upload", context do
+    {200, headers, _} = context.response
+    assert {"content-type", "application/pdf"} in headers
+    assert {"content-disposition", ~s(attachment; filename="Quarterly report.pdf")} in headers
+    context
+  end
+
+  step ~r/^a signed download URL for an uploaded file claimed as (?<type>.+)$/,
+       %{args: [type]} = context do
+    {name, mime, bytes} =
+      case type do
+        "HTML" -> {"page.html", "text/html", "<script>alert(1)</script>"}
+        "XML" -> {"data.xml", "application/xml", "<?xml version=\"1.0\"?><a/>"}
+        "SVG" -> {"logo.svg", "image/svg+xml", "<svg><script>alert(1)</script></svg>"}
+        "XHTML" -> {"page.xhtml", "application/xhtml+xml", "<html><script/></html>"}
+        "a malformed type" -> {"blob.weird", "text/html; x", "<script>alert(1)</script>"}
+      end
+
+    claimed = claimed_file(context, name, mime, bytes)
+
+    context
+    |> create_url(%{
+      "_tag" => "attachment",
+      "attachmentId" => claimed["id"],
+      "fileName" => name,
+      "mimeType" => mime,
+      "disposition" => "attachment"
+    })
+    |> Map.put(:bytes, bytes)
+  end
+
+  step "the MC serves it as an opaque download", context do
+    bytes = context.bytes
+    assert {200, headers, ^bytes} = context.response
+    assert {"content-type", "application/octet-stream"} in headers
+    assert String.starts_with?(header(headers, "content-disposition"), "attachment;")
+    assert header(headers, "content-security-policy") == "default-src 'none'; sandbox"
+    assert {"x-content-type-options", "nosniff"} in headers
+    context
+  end
+
+  step ~r/^a thread attachment stored as "?(?<ext>\.\w+)"?$/, %{args: [ext]} = context do
+    bytes = "stored bytes #{ext}"
+    claimed = claimed_file(context, "stored" <> ext, "application/octet-stream", bytes)
+    Map.merge(context, %{stored: claimed, bytes: bytes})
+  end
+
+  step ~r/^the client asks for its URL with the name "(?<name>[^"]+)", the claimed type "(?<claimed>.+)" and (?<disposition>"inline"|"attachment"|no disposition)$/,
+       %{args: [name, claimed, disposition]} = context do
+    resource =
+      %{
+        "_tag" => "attachment",
+        "attachmentId" => context.stored["id"],
+        "fileName" => name,
+        "mimeType" => claimed
+      }
+
+    resource =
+      if disposition == "no disposition",
+        do: resource,
+        else: Map.put(resource, "disposition", String.trim(disposition, "\""))
+
+    context |> create_url(resource) |> then(&read(&1, asset_url!(&1)))
+  end
+
+  step ~r/^the MC serves it as (?:"(?<type>[^"]+)", shown inline|(?<download>a download of its own type))$/,
+       %{args: args} = context do
+    bytes = context.bytes
+    assert {200, headers, ^bytes} = context.response
+    disposition = header(headers, "content-disposition")
+
+    case args do
+      [type | _] when is_binary(type) and type != "" ->
+        assert String.starts_with?(disposition, "inline;")
+        assert header(headers, "content-type") |> String.split(";") |> hd() == type
+
+      _ ->
+        assert String.starts_with?(disposition, "attachment;")
+        assert header(headers, "content-type") == MIME.from_path(context.stored["id"] <> ".wav")
+    end
+
+    context
+  end
+
+  step "the client asks for its URL claiming {string} and asks for it inline",
+       %{args: [mime]} = context do
+    context
+    |> create_url(%{
+      "_tag" => "attachment",
+      "attachmentId" => context.stored["id"],
+      "fileName" => "archive.zip",
+      "mimeType" => mime,
+      "disposition" => "inline"
+    })
+    |> then(&read(&1, asset_url!(&1)))
+  end
+
+  step "the MC serves it as a download", context do
+    bytes = context.bytes
+    assert {200, headers, ^bytes} = context.response
+    assert String.starts_with?(header(headers, "content-disposition"), "attachment;")
+    context
+  end
+
+  step "the type comes from the stored file, not from the claim", context do
+    {200, headers, _} = context.response
+    assert {"content-type", "application/zip"} in headers
+    context
+  end
+
+  # --- active files from a project ---------------------------------------------------------
+
+  step "a signed URL for an HTML file and one for an SVG file in the project", context do
+    File.write!(Path.join(root(context), "page.html"), "<p>hé</p><script>alert(1)</script>")
+    File.write!(Path.join(root(context), "logo.svg"), "<svg><script>alert(1)</script></svg>")
+
+    urls =
+      for file <- ["page.html", "logo.svg"] do
+        context
+        |> create_url(%{
+          "_tag" => "workspace-file",
+          "threadId" => thread(context),
+          "path" => file
+        })
+        |> asset_url!()
+      end
+
+    Map.put(context, :active_urls, urls)
+  end
+
+  step "the client reads them", context do
+    Map.put(context, :active, Enum.map(context.active_urls, &Mc.request(context.mc, :get, &1)))
+  end
+
+  step "the HTML is served as UTF-8 in a sandbox", context do
+    [{200, headers, _}, _] = context.active
+    assert {"content-type", "text/html; charset=utf-8"} in headers
+    assert header(headers, "content-security-policy") =~ "sandbox"
+    refute header(headers, "content-security-policy") =~ "allow-scripts"
+    context
+  end
+
+  step "the SVG is served in a sandbox with no network or scripts", context do
+    [_, {200, headers, _}] = context.active
+    assert {"content-type", "image/svg+xml"} in headers
+
+    assert header(headers, "content-security-policy") ==
+             "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+
+    context
+  end
+
+  # --- download names -------------------------------------------------------------------------
+
+  @odd_name ~s(Ár "plan"\r\nX-Injected: yes\\.pdf)
+
+  step "an uploaded document whose name has quotes, line breaks or non-ASCII letters", context do
+    claimed = claimed_file(context, "plan.pdf", "application/pdf", "%PDF plan")
+
+    create_url(context, %{
+      "_tag" => "attachment",
+      "attachmentId" => claimed["id"],
+      "fileName" => @odd_name,
+      "disposition" => "attachment"
+    })
+  end
+
+  step "the client reads its download URL", context do
+    read(context, asset_url!(context))
+  end
+
+  step "the name is cleaned for the plain header", context do
+    assert {200, headers, "%PDF plan"} = context.response
+    refute List.keymember?(headers, "x-injected", 0)
+    disposition = header(headers, "content-disposition")
+    assert disposition =~ ~s(attachment; filename="_r _plan___X-Injected: yes_.pdf";)
+    refute disposition =~ ~r/[\r\n]/
+    context
+  end
+
+  step "the full name is carried in the encoded one", context do
+    {200, headers, _} = context.response
+    [_, encoded] = String.split(header(headers, "content-disposition"), "filename*=UTF-8''")
+    refute encoded =~ ~r/[\s"]/
+    assert URI.decode(encoded) == @odd_name
+    context
+  end
+
+  # --- claims refused -----------------------------------------------------------------------
+
+  step "the client sends a message naming that upload twice", context do
+    send_message(context, [context.attachment, context.attachment])
+  end
+
+  step "the message fails with {string}", %{args: [message]} = context do
+    assert {:error, ^message, _} = context.reply
+    refute message(context)
+    assert attachment_dir_count(context) == 0
+    context
+  end
+
+  step "a client launches a thread attaching that upload without giving the thread an id",
+       context do
+    {reply, context} =
+      World.launch_thread(context, "widgets", "look", %{
+        "threadId" => nil,
+        "initialMessage" => %{
+          "messageId" => "msg-launch-#{System.unique_integer([:positive])}",
+          "text" => "look",
+          "attachments" => [context.attachment]
+        }
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the launch fails with {string}", %{args: [message]} = context do
+    assert {:error, ^message, _} = context.reply
+    context
+  end
+
+  step "an image that belongs to one thread", context do
+    {claimed, context} = claimed_image(context)
+    Map.put(context, :claimed, claimed)
+  end
+
+  step "a client sends a message to another thread naming that image as an upload", context do
+    context = World.create_thread(context, "other")
+
+    command = %{
+      "type" => "message.dispatch",
+      "threadId" => World.thread_id(context, "other"),
+      "messageId" => "msg-#{System.unique_integer([:positive])}",
+      "text" => "look at this",
+      "attachments" => [context.claimed],
+      "dispatchMode" => %{"type" => "queue_after_active"}
+    }
+
+    {reply, context} = World.dispatch(context, command, "paired")
+    Map.put(context, :reply, reply)
+  end
+
+  step "the message fails saying the attachment must be a pending upload", context do
+    assert {:error, "Attachment 'shot.png' must be a pending upload.", _} = context.reply
+    context
+  end
+
+  step "the image still belongs to its first thread", context do
+    assert File.regular?(HalC2.Attachments.path(context.claimed))
+    assert [%{"id" => id}] = message(context)["attachments"]
+    assert id == context.claimed["id"]
+    context
+  end
+
+  # --- unfinished uploads ---------------------------------------------------------------------
+
+  step "an upload that began arriving more than an hour ago and never finished", context do
+    dir = HalC2.Attachments.dir()
+    File.mkdir_p!(dir)
+    two_hours_ago = System.os_time(:second) - 2 * 60 * 60
+    part = Path.join(dir, "pending-#{HalC2.Environment.uuid4()}.png.part")
+    File.write!(part, "half")
+    File.touch!(part, two_hours_ago)
+    completed = upload!(context, "image", "done.png", "image/png", png(256))
+    done = HalC2.Attachments.path(completed)
+    File.touch!(done, two_hours_ago)
+    sweep()
+    Map.merge(context, %{part: part, done: done})
+  end
+
+  # The sweep runs when an upload URL is made, at most every 15 minutes; each call here
+  # starts a fresh window.
+  defp sweep do
+    :persistent_term.erase({HalC2.Attachments, :swept})
+
+    {:ok, _} =
+      HalC2.Attachments.create_upload_url(%{
+        "name" => "x.png",
+        "mimeType" => "image/png",
+        "sizeBytes" => 1
+      })
+  end
+
+  step "the MC has removed the unfinished bytes", context do
+    refute File.exists?(context.part)
+    context
+  end
+
+  step "a completed upload from the same hour is kept until it is a day old", context do
+    assert File.regular?(context.done)
+    File.touch!(context.done, System.os_time(:second) - 25 * 60 * 60)
+    sweep()
+    refute File.exists?(context.done)
+    context
+  end
+
+  # --- uploads that stop part-way ---------------------------------------------------------------
+
+  step "an upload URL for a 6 byte image", context do
+    {attachment, url} = upload_url(context, "image", "tiny.png", "image/png", 6)
+    Map.merge(context, %{attachment: attachment, upload_url: url})
+  end
+
+  step ~r/^(?<arrival>the client sends 7 bytes in a streamed body|the client sends 3 bytes in a streamed body and stops|the client sends 3 bytes and the connection drops)$/,
+       %{args: [arrival]} = context do
+    sent = if arrival =~ "7 bytes", do: "7", else: "3"
+    drops? = arrival =~ "drops"
+    {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", context.mc.port, mode: :passive)
+    bytes = :binary.copy("x", String.to_integer(sent))
+    headers = if drops?, do: [{"content-length", "6"}], else: []
+    {:ok, conn, request} = Mint.HTTP.request(conn, "POST", context.upload_url, headers, :stream)
+    {:ok, conn} = Mint.HTTP.stream_request_body(conn, request, bytes)
+
+    status =
+      if drops? do
+        {:ok, _conn} = Mint.HTTP.close(conn)
+        :dropped
+      else
+        {:ok, conn} = Mint.HTTP.stream_request_body(conn, request, :eof)
+        result = mint_response(conn, request, %{status: nil, headers: [], chunks: []})
+        Mint.HTTP.close(conn)
+        result.status
+      end
+
+    Map.put(context, :upload_status, status)
+  end
+
+  step "the upload is refused or abandoned", context do
+    assert context.upload_status in [:dropped, 400, 413]
+    context
+  end
+
+  step "no file for it, finished or partial, is in the attachment store", context do
+    # A dropped connection ends its request process; the store holds nothing either way.
+    assert Path.wildcard(Path.join(HalC2.Attachments.dir(), context.attachment["id"] <> "*")) ==
+             []
+
+    context
+  end
+
+  # --- pasted images sent again -----------------------------------------------------------------
+
+  step "the client sent a message with a pasted image", context do
+    input = %{
+      "threadId" => thread(context),
+      "messageId" => "msg-paste-#{System.unique_integer([:positive])}",
+      "attachments" => [
+        %{
+          "name" => "paste.png",
+          "mimeType" => "image/png",
+          "dataUrl" => "data:image/png;base64," <> Base.encode64(png(300))
+        }
+      ]
+    }
+
+    {reply, context} = rpc(context, "assets.persistChatAttachments", input)
+    assert {:ok, %{"attachments" => [first]}} = reply
+    Map.merge(context, %{paste_input: input, first_paste: first})
+  end
+
+  step "the client sends the same message again after a lost reply", context do
+    {reply, context} = rpc(context, "assets.persistChatAttachments", context.paste_input)
+    assert {:ok, %{"attachments" => [second]}} = reply
+    Map.put(context, :second_paste, second)
+  end
+
+  step "the thread has the image once", context do
+    assert attachment_dir_count(context) == 1
+    context
+  end
+
+  step "the second send finds the stored image under the same attachment id", context do
+    assert context.second_paste["id"] == context.first_paste["id"]
+    assert File.regular?(HalC2.Attachments.path(context.second_paste))
     context
   end
 end

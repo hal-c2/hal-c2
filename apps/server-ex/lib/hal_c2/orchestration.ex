@@ -2350,10 +2350,24 @@ defmodule HalC2.Orchestration do
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
-    if input["reuseExistingThread"] == true and input["threadId"] in [nil, ""],
-      do: {:error, "Reusing an existing thread requires a thread id."},
-      else: do_launch_thread(input, opts)
+    cond do
+      input["reuseExistingThread"] == true and input["threadId"] in [nil, ""] ->
+        {:error, "Reusing an existing thread requires a thread id."}
+
+      # An upload is claimed into the thread a retry names; a thread id made here
+      # would claim it again into a second thread on a retry.
+      input["threadId"] in [nil, ""] and pending_upload?(input["initialMessage"]) ->
+        {:error, "Uploaded attachments need a thread id at launch."}
+
+      true ->
+        do_launch_thread(input, opts)
+    end
   end
+
+  defp pending_upload?(%{"attachments" => attachments}) when is_list(attachments),
+    do: Enum.any?(attachments, &match?(%{"id" => "pending-" <> _}, &1))
+
+  defp pending_upload?(_message), do: false
 
   defp do_launch_thread(input, opts) do
     thread_id = input["threadId"] || HalC2.Environment.uuid4()
