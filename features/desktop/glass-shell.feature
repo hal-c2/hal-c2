@@ -25,6 +25,11 @@ Feature: The Liquid Glass shell
     And the inspector toggle sits at the trailing end, with Stop beside it while a turn runs
     And the toolbar has no settings button and no bar behind it
 
+  Scenario: The traffic lights share the toolbar's line
+    Given the glass shell on macOS
+    Then the window's title bar is a toolbar's height, its traffic lights centred in the band
+    And the sidebar toggle starts past the traffic lights by the width AppKit gives them
+
   Scenario: Reduce Transparency draws the shell solid
     Given the glass shell
     When the user turns on Reduce Transparency

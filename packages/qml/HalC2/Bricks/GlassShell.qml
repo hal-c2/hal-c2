@@ -54,8 +54,9 @@ ShellWindow {
     property bool smallToolbar: false
     readonly property real chromeHeight: root.smallToolbar ? 38 : Math.max(52, body.SafeArea.margins.top)
     // Where the leading group starts: past the traffic lights when they
-    // share its band (the safe area's left inset), else a margin.
-    readonly property real leadingInset: Math.max(10, body.SafeArea.margins.left)
+    // share its band (their width from AppKit, or the safe area's left
+    // inset), else a margin.
+    readonly property real leadingInset: Math.max(10, body.SafeArea.margins.left, root.windowControlsWidth + 10)
     // A turn is running in the thread: the band's primary action stops it.
     readonly property bool turnRunning: !!Shell.state.composer && Shell.state.composer.isRunning === true
     property Item previousFocus: null
@@ -76,6 +77,7 @@ ShellWindow {
     // The shell hides AppKit's title there, so the window keeps its name for
     // the Window menu and Mission Control.
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+    unifiedToolbar: true
     height: 860
     width: 1360
 
@@ -604,6 +606,7 @@ ShellWindow {
         GlassGroup {
             id: leading
 
+            objectName: "glassLeading"
             implicitHeight: leadingRow.implicitHeight
             implicitWidth: leadingRow.implicitWidth
             x: root.leadingInset

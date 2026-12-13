@@ -65,6 +65,13 @@ fn text(hub: &Hub, obj: ObjectId, prop: &str) -> String {
         .to_string()
 }
 
+/// `prop` as a number.
+fn number(hub: &Hub, obj: ObjectId, prop: &str) -> f64 {
+    text(hub, obj, prop)
+        .parse()
+        .unwrap_or_else(|_| panic!("{prop} is a number"))
+}
+
 fn drawn(hub: &Hub, role: &str) -> String {
     let c = hal_c2_shell::theme::drawn_color(&hub.engine, role).expect(role);
     hub.engine.to_js_string(&Value::Color(c)).to_string()
@@ -147,4 +154,27 @@ fn the_glass_shell_is_still_while_idle() {
         };
         assert!(same, "{name} painted again while idle");
     }
+}
+
+// The traffic lights share the toolbar band: the shell asks AppKit for a
+// toolbar-height bar, and its leading group starts past the buttons' width
+// as AppKit reports it, centred in the band as the lights are.
+#[test]
+fn the_leading_group_clears_the_window_controls() {
+    let (hub, _dir, root, _window) = glass_shell();
+    assert_eq!(text(&hub, root, "unifiedToolbar"), "true");
+    let leading = named(&hub, root, "glassLeading");
+    assert_eq!(number(&hub, leading, "x"), 10.0, "no buttons, a margin");
+
+    hub.engine
+        .write_by_name(root, "windowControlsWidth", Value::Real(78.0))
+        .unwrap();
+    hub.advance(0);
+    assert!(
+        number(&hub, leading, "x") >= 78.0 + 8.0,
+        "clear of the lights"
+    );
+    let band = number(&hub, root, "chromeHeight");
+    let middle = number(&hub, leading, "y") + number(&hub, leading, "height") / 2.0;
+    assert!((middle - band / 2.0).abs() <= 1.0, "centred in the band");
 }

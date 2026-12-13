@@ -11,17 +11,25 @@
 //! (`startSystemMove`), which AppKit allows an unmovable window.
 //!
 //! A framed window whose content reaches under its bar keeps its buttons
-//! but not its title, which would lie under the shell's own chrome.
+//! but not its title, which would lie under the shell's own chrome. A root
+//! that asks (`unifiedToolbar`) gets an empty unified toolbar, so AppKit
+//! centres the buttons in its toolbar band, and the root is told how wide
+//! they are (`windowControlsWidth`), which Ljós does not report
+//! (TODO(ljos-ui#1287)).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use ljos::prelude::{Engine, ObjectId, Platform};
+use ljos::prelude::{Engine, ObjectId, Platform, Value};
 use ljos::window::NativeWindow;
 use ljos::window::raw_window_handle::RawWindowHandle;
+use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
-use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
+use objc2_app_kit::{
+    NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowToolbarStyle,
+};
 
 /// The shell's window as AppKit has it, and the window whose flags are
 /// followed.
@@ -29,6 +37,8 @@ use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindo
 struct Shown {
     window: RefCell<Weak<NSWindow>>,
     followed: Cell<Option<ObjectId>>,
+    /// The width the window's buttons take, as last fitted.
+    controls_width: Cell<f64>,
     /// The refit waiting for the pass that applies new flags.
     refit: crate::schedule::Held,
 }
@@ -52,8 +62,11 @@ pub fn install(engine: &Engine) {
         let Some(ns_window) = ns_window(native) else {
             return;
         };
-        fit_title_bar(&ns_window);
+        shown
+            .controls_width
+            .set(fit_title_bar(&ns_window, wants_toolbar(engine, window)));
         *shown.window.borrow_mut() = Weak::from_retained(&ns_window);
+        tell_controls_width(engine, window);
         follow_flags(engine, window, refit);
     });
 }
@@ -64,13 +77,34 @@ pub fn install(engine: &Engine) {
 pub fn root_replaced(engine: &Engine, old: ObjectId, new: ObjectId) {
     if engine.extension::<Shown>().followed.get() == Some(old) {
         follow_flags(engine, new, refit);
+        tell_controls_width(engine, new);
     }
 }
 
 fn refit(engine: &Engine) {
-    if let Some(window) = engine.extension::<Shown>().window.borrow().load() {
-        fit_title_bar(&window);
+    let shown = engine.extension::<Shown>();
+    let Some(window) = shown.window.borrow().load() else {
+        return;
+    };
+    let followed = shown.followed.get();
+    let toolbar = followed.is_some_and(|root| wants_toolbar(engine, root));
+    shown.controls_width.set(fit_title_bar(&window, toolbar));
+    if let Some(followed) = followed {
+        tell_controls_width(engine, followed);
     }
+}
+
+/// Whether the root asks for a toolbar-height bar
+/// (`ShellWindow.unifiedToolbar`).
+fn wants_toolbar(engine: &Engine, window: ObjectId) -> bool {
+    engine.read_by_name(window, "unifiedToolbar").to_boolean()
+}
+
+/// Tells the shell's window (`ShellWindow.windowControlsWidth`) how wide
+/// the system's buttons are; a root without the property ignores it.
+fn tell_controls_width(engine: &Engine, window: ObjectId) {
+    let width = engine.extension::<Shown>().controls_width.get();
+    let _ = engine.write_by_name(window, "windowControlsWidth", Value::Real(width));
 }
 
 /// Calls `refit` once the host has told the platform of the window's new
@@ -109,12 +143,13 @@ fn ns_window(native: &dyn NativeWindow) -> Option<Retained<NSWindow>> {
 /// Fits the window's title bar to its flags (`crate::title_bar::fit`). A
 /// window whose content reaches under its bar keeps its buttons but loses
 /// its title, which Ljós leaves showing and the shell's own chrome would
-/// cover (TODO(ljos#1285)).
-fn fit_title_bar(window: &NSWindow) {
+/// cover (TODO(ljos#1285)). Returns the width the window's buttons take.
+fn fit_title_bar(window: &NSWindow, toolbar: bool) -> f64 {
     let mask = window.styleMask();
     let fit = crate::title_bar::fit(
         mask.contains(NSWindowStyleMask::Titled),
         mask.contains(NSWindowStyleMask::FullSizeContentView),
+        toolbar,
     );
     if fit.titled_under {
         window.setStyleMask(
@@ -138,19 +173,52 @@ fn fit_title_bar(window: &NSWindow) {
             button.setHidden(fit.buttons_hidden);
         }
     }
+    fit_toolbar(window, fit.unified_toolbar);
     window.setMovable(fit.movable);
     // A new style mask takes the keyboard from the content (as winit's own
     // style changes say).
     if let Some(content) = window.contentView() {
         window.makeFirstResponder(Some(&content));
     }
+    crate::title_bar::controls_width(fit, zoom_trailing_edge(window))
+}
+
+/// Gives the window an empty unified toolbar, or takes it away: the
+/// toolbar holds no items, it only makes the bar a toolbar's height with
+/// the buttons centred in it.
+fn fit_toolbar(window: &NSWindow, unified: bool) {
+    if !unified {
+        if window.toolbar().is_some() {
+            window.setToolbar(None);
+        }
+        return;
+    }
+    if window.toolbar().is_none() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        window.setToolbar(Some(&NSToolbar::new(mtm)));
+    }
+    window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+}
+
+/// The zoom button's trailing edge in window points, after the bar has
+/// laid its buttons out for the current toolbar.
+fn zoom_trailing_edge(window: &NSWindow) -> Option<f64> {
+    let zoom = window.standardWindowButton(NSWindowButton::ZoomButton)?;
+    // SAFETY: the button's superview is AppKit's title bar view, alive
+    // with the window, on the main thread.
+    if let Some(bar) = unsafe { zoom.superview() } {
+        bar.layoutSubtreeIfNeeded();
+    }
+    let frame = zoom.convertRect_toView(zoom.bounds(), None);
+    Some(frame.origin.x + frame.size.width)
 }
 
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
 
-    use ljos::prelude::Value;
     use ljos::testing::TestWindow;
 
     use super::*;
