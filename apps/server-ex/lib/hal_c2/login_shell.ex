@@ -217,10 +217,33 @@ defmodule HalC2.LoginShell do
 
   defp account_home, do: account_field(5)
 
+  @doc false
   # A field of this account's passwd entry (5 the home folder, 6 the shell), or nil.
-  defp account_field(index) do
-    with {uid, 0} <- System.cmd("id", ["-u"], stderr_to_stdout: true),
-         {line, 0} <- System.cmd("getent", ["passwd", String.trim(uid)], stderr_to_stdout: true),
+  # macOS has no `getent`: its directory service answers `dscl` instead. `os` and `cmd`
+  # are what a test substitutes.
+  def account_field(index, os \\ :os.type(), cmd \\ &System.cmd/3)
+
+  def account_field(index, {:unix, :darwin}, cmd) do
+    key = if index == 5, do: "NFSHomeDirectory", else: "UserShell"
+
+    with user when is_binary(user) <- account_user(cmd),
+         {out, 0} <-
+           cmd.("dscl", [".", "-read", "/Users/" <> user, "NFSHomeDirectory", "UserShell"],
+             stderr_to_stdout: true
+           ),
+         value when is_binary(value) <- Map.get(parse_dscl(out), key),
+         false <- blank?(value) do
+      value
+    else
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  def account_field(index, _os, cmd) do
+    with {uid, 0} <- cmd.("id", ["-u"], stderr_to_stdout: true),
+         {line, 0} <- cmd.("getent", ["passwd", String.trim(uid)], stderr_to_stdout: true),
          value when is_binary(value) <-
            line |> String.trim() |> String.split(":") |> Enum.at(index),
          false <- blank?(value) do
@@ -230,6 +253,42 @@ defmodule HalC2.LoginShell do
     end
   rescue
     _ -> nil
+  end
+
+  # The account's name: USER or LOGNAME when set, else `id -un`.
+  defp account_user(cmd) do
+    case Enum.find([System.get_env("USER"), System.get_env("LOGNAME")], &(not blank?(&1))) do
+      nil ->
+        case cmd.("id", ["-un"], stderr_to_stdout: true) do
+          {name, 0} -> if blank?(name), do: nil, else: String.trim(name)
+          _ -> nil
+        end
+
+      name ->
+        name
+    end
+  end
+
+  @doc false
+  # `dscl . -read` output as `%{key => value}`. A value too long or spaced for the
+  # key's line sits on the next line, indented.
+  def parse_dscl(text) do
+    text
+    |> String.split("\n")
+    |> Enum.reduce({%{}, nil}, fn line, {acc, last} ->
+      cond do
+        match = Regex.run(~r/^([A-Za-z0-9_]+):[ ]?(.*)$/, line) ->
+          [_, key, value] = match
+          {Map.put(acc, key, String.trim(value)), key}
+
+        last != nil and String.starts_with?(line, " ") and Map.get(acc, last) == "" ->
+          {Map.put(acc, last, String.trim(line)), last}
+
+        true ->
+          {acc, last}
+      end
+    end)
+    |> elem(0)
   end
 
   # A launcher outside the login session sets no bus address; the session's bus is

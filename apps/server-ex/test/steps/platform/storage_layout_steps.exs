@@ -186,11 +186,7 @@ defmodule HalC2.Steps.Platform.StorageLayout do
       })
     )
 
-    World.put_app_env(:tailscale_command, [
-      "env",
-      "FAKE_TAILSCALE_STATE=#{state}",
-      Path.expand("test/support/fake_tailscale.py")
-    ])
+    World.put_app_env(:tailscale_command, HalC2.Test.FakeTailscale.command(state))
 
     context
   end

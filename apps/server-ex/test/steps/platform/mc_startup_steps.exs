@@ -602,14 +602,40 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "a user asks to install the background service", context do
-    Mc.release(context.mc, service: false)
-    user_home = Mc.tmp_dir(context.mc, "user-home")
-    World.put_app_env(:service_user_home, user_home)
-    World.put_app_env(:service_platform, {:unix, :linux})
-    for name <- ~w(HAL_C2_MC_HOME HAL_C2_HOME), do: World.put_os_env(name, nil)
-    tools = Storage.service_manager(context)
+    {context, tools} = service_user(context)
     assert {:ok, status} = HalC2.Service.install()
     Map.merge(context, %{service: status, service_tools: tools})
+  end
+
+  step "installing the background service wrote the new version but the service manager could not start it",
+       context do
+    {context, tools} = service_user(context)
+    Storage.service_state(tools, "start-fails", true)
+    assert {:error, _} = HalC2.Service.install()
+    assert File.exists?(HalC2.Service.status()["unitPath"])
+    Map.put(context, :service_tools, tools)
+  end
+
+  # The second ask: what status said going in, then an install the service manager can run.
+  step "a user asks to install the background service again", context do
+    Storage.service_state(context.service_tools, "start-fails", false)
+    before = HalC2.Service.status()
+    assert {:ok, status} = HalC2.Service.install()
+    Map.merge(context, %{service: status, service_before: before})
+  end
+
+  step "the service status says it needs repair", context do
+    assert %{"installed" => true, "current" => false, "problems" => ["service-stopped"]} =
+             context.service_before
+
+    context
+  end
+
+  step "the install starts it again", context do
+    assert %{"current" => true, "problems" => []} = context.service
+    restarts = Enum.count(calls(context), &(&1 == "systemctl --user restart hal-c2.service"))
+    assert restarts == 2
+    context
   end
 
   step "the MC is registered with the system's service manager", context do
@@ -2072,6 +2098,16 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     do: Path.join(context.checkout, String.trim_trailing(rest, "\""))
 
   defp where(context, "\"" <> rest), do: Storage.path(context, String.trim_trailing(rest, "\""))
+
+  # A Linux user with the service manager stand-ins, no service installed yet.
+  defp service_user(context) do
+    Mc.release(context.mc, service: false)
+    user_home = Mc.tmp_dir(context.mc, "user-home")
+    World.put_app_env(:service_user_home, user_home)
+    World.put_app_env(:service_platform, {:unix, :linux})
+    for name <- ~w(HAL_C2_MC_HOME HAL_C2_HOME), do: World.put_os_env(name, nil)
+    {context, Storage.service_manager(context)}
+  end
 
   defp calls(context),
     do: context.service_tools |> File.read!() |> String.split("\n", trim: true)

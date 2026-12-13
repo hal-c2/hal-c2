@@ -494,7 +494,7 @@ Feature: Starting the MC
 
   # Upstream #12199: a service install whose start failed looked current to the next install; it
   # now stays marked as needing repair until a start succeeds.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A service install that failed to start is not taken as current
     Given installing the background service wrote the new version but the service manager could not start it
     When a user asks to install the background service again
