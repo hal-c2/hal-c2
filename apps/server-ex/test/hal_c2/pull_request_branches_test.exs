@@ -174,12 +174,59 @@ defmodule HalC2.PullRequestBranchesTest do
 
     answer.({:ok, pr})
     answer.({:error, {:failed, "offline"}})
-    :ok = Branches.forget("/a")
+    :ok = Branches.forget("/b")
     assert Branches.last_known("/a", "x", "h1") == pr
     assert Branches.last_known("/a", "x", "h2") == nil
     assert Branches.last_known("/b", "x", "h1") == nil
 
+    # A read that finds none forgets what an earlier read found.
+    :ok = Branches.forget("/a")
+    answer.({:ok, pr})
     answer.({:ok, nil})
     assert Branches.last_known("/a", "x", "h1") == nil
+  end
+
+  test "forgetting a checkout or a pull request forgets the last one found for it" do
+    pr = %{"number" => 7, "state" => "open", "url" => "https://github.com/o/r/pull/7"}
+
+    start_supervised!(
+      {Branches, fetch: fn _cwd, _branch -> {:ok, Map.put(pr, "headIdentity", "h1")} end}
+    )
+
+    {_, _} = Branches.lookup("/a", "x")
+    :ok = Branches.forget("/a")
+    assert Branches.last_known("/a", "x", "h1") == nil
+
+    {_, _} = Branches.lookup("/a", "x", fresh: true)
+    :ok = Branches.forget_pull_request("O/R", 7)
+    assert Branches.last_known("/a", "x", "h1") == nil
+  end
+
+  # The background status poll matches a branch's open pull request from the
+  # repository's list and never reads the branch alone: the match is what is shown
+  # while the host cannot be reached.
+  test "a pooled match naming the branch's head is kept as the last one found" do
+    pull = %{
+      "number" => 7,
+      "state" => "open",
+      "url" => "https://github.com/o/r/pull/7",
+      "headRef" => "x",
+      "crossRepository" => false
+    }
+
+    start_supervised!(
+      {Branches,
+       fetch: fn _cwd, _branch -> flunk("the branch alone is not asked") end,
+       fetch_open: fn _cwd, _host, _repository -> {:ok, %{pulls: [pull], complete: true}} end}
+    )
+
+    assert {{:ok, ^pull}, true} = Branches.lookup_pooled("/a", "github.com", "o/r", "x")
+    assert Branches.last_known("/a", "x", nil) == nil
+
+    assert {{:ok, ^pull}, false} =
+             Branches.lookup_pooled("/a", "github.com", "o/r", "x", identity: "h1")
+
+    assert Branches.last_known("/a", "x", "h1") == Map.put(pull, "headIdentity", "h1")
+    assert Branches.last_known("/a", "x", "h2") == nil
   end
 end

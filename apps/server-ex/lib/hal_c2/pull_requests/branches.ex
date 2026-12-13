@@ -18,9 +18,11 @@ defmodule HalC2.PullRequests.Branches do
   believed for 30 seconds, under the minute discovery sweeps at, so each sweep reads
   it once. A change made through the MC forgets them too.
 
-  The last pull request a branch's own read found is kept apart (`last_known/3`), past
-  every wait and change, for a reader to show while the host cannot be reached; a read
-  that finds none forgets it.
+  The last pull request found for a branch, by its own read or matched from the open list
+  for a reader that names the branch's head (`identity:`), is kept apart (`last_known/3`)
+  past every wait, for a reader to show while the host cannot be reached; a read that
+  finds none forgets it, and so does forgetting the branch's checkout or that pull
+  request.
 
   A change made through the MC forgets what is held (`forget/0,1`, or of one pull
   request with `forget_pull_request/2`), and a read that was under way then answers its
@@ -99,6 +101,9 @@ defmodule HalC2.PullRequests.Branches do
   read it, so a reader that acts on every pull request a read lists (rather than on the
   branch's alone) does so once per read however many branches are polling. The match
   then answers `read?` false: the caller's work on it is done.
+
+  Option `identity:` (the branch's `"headIdentity"`, as `HalC2.PullRequests.Head` gives
+  it) keeps a match from the open list for `last_known/3`, as the branch's own read is.
   """
   def lookup_pooled(cwd, host, repository, branch, opts \\ []) do
     if opts[:fresh] in [nil, false] do
@@ -110,8 +115,12 @@ defmodule HalC2.PullRequests.Branches do
           if read? and on_read, do: on_read.(pulls)
 
           case open_pull(pulls, branch) do
-            %{} = pr -> {{:ok, pr}, read? and on_read == nil}
-            nil -> lookup(cwd, branch, opts)
+            %{} = pr ->
+              if Keyword.has_key?(opts, :identity), do: remember(cwd, branch, pr, opts[:identity])
+              {{:ok, pr}, read? and on_read == nil}
+
+            nil ->
+              lookup(cwd, branch, opts)
           end
 
         {error, read?} ->
@@ -133,6 +142,13 @@ defmodule HalC2.PullRequests.Branches do
       pr
     else
       _ -> nil
+    end
+  end
+
+  defp remember(cwd, branch, pr, identity) do
+    if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
+      pr = Map.put(pr, "headIdentity", identity)
+      GenServer.call(__MODULE__, {:remember, {cwd, branch}, pr})
     end
   end
 
@@ -206,6 +222,9 @@ defmodule HalC2.PullRequests.Branches do
 
   def handle_call({:known, key}, _from, state), do: {:reply, state.known[key], state}
 
+  def handle_call({:remember, key, pr}, _from, state),
+    do: {:reply, :ok, %{state | known: Map.put(state.known, key, pr)}}
+
   def handle_call({:forget, cwd}, _from, state) do
     # A change to any checkout can change its repository's open pull requests.
     keep = fn
@@ -217,7 +236,8 @@ defmodule HalC2.PullRequests.Branches do
      %{
        state
        | entries: state.entries |> Enum.filter(keep) |> Map.new(),
-         reading: state.reading |> Enum.filter(keep) |> Map.new()
+         reading: state.reading |> Enum.filter(keep) |> Map.new(),
+         known: state.known |> Enum.filter(keep) |> Map.new()
      }}
   end
 
@@ -227,18 +247,21 @@ defmodule HalC2.PullRequests.Branches do
   def handle_call({:forget_pull_request, repository, number}, _from, state) do
     path = String.downcase("/#{repository}/pull/#{number}")
 
+    names? = fn url -> is_binary(url) and String.downcase(URI.parse(url).path || "") == path end
+
     held? = fn
-      {{:open, _, _}, _} ->
-        true
-
-      {_, %{answer: {:ok, %{"url" => url}}}} when is_binary(url) ->
-        String.downcase(URI.parse(url).path || "") == path
-
-      _ ->
-        false
+      {{:open, _, _}, _} -> true
+      {_, %{answer: {:ok, %{"url" => url}}}} -> names?.(url)
+      _ -> false
     end
 
-    {:reply, :ok, %{state | entries: Map.reject(state.entries, held?), reading: %{}}}
+    {:reply, :ok,
+     %{
+       state
+       | entries: Map.reject(state.entries, held?),
+         reading: %{},
+         known: Map.reject(state.known, fn {_, pr} -> names?.(pr["url"]) end)
+     }}
   end
 
   @impl true

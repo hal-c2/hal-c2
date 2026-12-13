@@ -1549,12 +1549,41 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step ~r/^the host now (refuses or )?cannot be reached$/, context do
     branch = git(context, ~w(branch --show-current))
+    offline = %{"stderr" => "error connecting to api.github.com\n", "exit" => 1}
 
-    World.cli_rules(context, %{
-      "args" => ["pr list", "--head #{branch}"],
-      "stderr" => "error connecting to api.github.com\n",
-      "exit" => 1
-    })
+    World.cli_rules(context, [
+      Map.put(offline, "args", ["pr list", "--head #{branch}"]),
+      Map.merge(offline, %{"args" => ["api graphql"], "stdin" => ["PullRequestListOpen"]})
+    ])
+  end
+
+  step "the background status poll of {string} found the open pull request for {string} in the repository's open list",
+       %{args: [title, branch]} = context do
+    assert World.project(context, title).root == context.cwd
+    context = shared_answers(context)
+    published(context, branch)
+
+    context =
+      World.cli_rules(context, %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestListOpen"],
+        "pulls" => [pr(42, branch, "OPEN", false)]
+      })
+
+    context = context |> fetch_interval(30) |> show(true)
+    assert %{"number" => 42} = fetch_now(context)
+    # Matched from the open list: the branch alone was never asked.
+    assert asked(context, branch) == 0
+    Map.put(context, :pr_branch, branch)
+  end
+
+  step "the status's automatic fetch runs after what the host said has gone stale", context do
+    lists = length(World.cli_calls(context, "api graphql"))
+    # The open list is believed for 30 seconds.
+    pass(context, 30_000)
+    pr = fetch_now(context)
+    assert length(World.cli_calls(context, "api graphql")) > lists
+    Map.put(context, :reply, {:ok, %{"pr" => pr}})
   end
 
   step "status is read for {string} again", %{args: [title]} = context do

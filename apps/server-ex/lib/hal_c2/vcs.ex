@@ -310,7 +310,8 @@ defmodule HalC2.Vcs do
         %{kind: "github", host: host, repository: repository} when own? ->
           HalC2.PullRequests.Branches.lookup_pooled(cwd, host, repository, branch,
             fresh: fresh?,
-            on_read: &reread/1
+            on_read: &reread/1,
+            identity: head.identity
           )
 
         _ ->
@@ -1143,7 +1144,7 @@ defmodule HalC2.Vcs do
 
     case Git.run(cwd, args, timeout: worktree_timeout()) do
       {:ok, %{status: 0}} ->
-        changed(cwd)
+        removed(cwd, path)
         {:ok, nil}
 
       {:ok, _} ->
@@ -1151,7 +1152,7 @@ defmodule HalC2.Vcs do
           {:error, git_error(cwd, "vcs.removeWorktree", "git worktree remove failed")}
         else
           Git.run(cwd, ~w(worktree prune))
-          changed(cwd)
+          removed(cwd, path)
           {:ok, nil}
         end
 
@@ -1163,6 +1164,12 @@ defmodule HalC2.Vcs do
   # --- helpers --------------------------------------------------------------------
 
   defp changed(cwd), do: HalC2.Vcs.Watch.refresh(cwd)
+
+  # A removed worktree's branches are polled no more: what is held of them goes too.
+  defp removed(cwd, path) do
+    HalC2.PullRequests.Branches.forget(path)
+    changed(cwd)
+  end
 
   defp ref?(cwd, ref), do: match?({:ok, _}, Git.ok(cwd, ["show-ref", "--verify", "--quiet", ref]))
 

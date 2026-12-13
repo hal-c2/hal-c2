@@ -339,6 +339,15 @@ Feature: Repository status and working tree changes
     When status is read for "shop" again
     Then the status still carries that pull request
 
+  # The background poll matches a branch's own pull request from the repository's open list
+  # rather than asking for the branch alone, and that match is remembered too.
+  @mc
+  Scenario: A pull request the background poll found stays when the host cannot be reached
+    Given the background status poll of "shop" found the open pull request for "feature/tax" in the repository's open list
+    And the host now refuses or cannot be reached
+    When the status's automatic fetch runs after what the host said has gone stale
+    Then the status still carries that pull request
+
   # Legacy: apps/server/src/git/GitManager.ts (resolveLastKnownPr: remote identity)
   @mc
   Scenario: A branch moved to another remote does not keep the old pull request
