@@ -188,6 +188,34 @@ defmodule HalC2.TerminalTest do
       assert File.read!(terminals_dir("thread_x.log")) == "theirs\n"
     end
 
+    test "a replay window cut inside a character starts on a character boundary" do
+      # 2-, 3- and 4-byte characters; each cut offset lands inside one of them.
+      text = "aé€🦀b" |> String.duplicate(3)
+      Terminal.put_scrollback("thread-1", "term-1", text)
+      size = byte_size(text)
+
+      for max <- 1..(size - 1) do
+        start = size - max
+        # What the cut leaves, minus the leading continuation bytes.
+        tail = binary_part(text, start, max)
+        expected = drop_leading_continuation(tail)
+        replayed = Terminal.read_scrollback("thread-1", "term-1", max)
+
+        assert String.valid?(replayed), "max #{max}: #{inspect(replayed)}"
+        assert replayed == expected, "max #{max}"
+        # Only continuation bytes went, and the rest is kept byte for byte.
+        assert byte_size(tail) - byte_size(replayed) <= 3
+        assert String.ends_with?(text, replayed)
+      end
+
+      assert Terminal.read_scrollback("thread-1", "term-1", size) == text
+    end
+
+    defp drop_leading_continuation(<<byte, rest::binary>>) when byte in 0x80..0xBF,
+      do: drop_leading_continuation(rest)
+
+    defp drop_leading_continuation(data), do: data
+
     test "deleting the history of a terminal whose id is * leaves its siblings alone" do
       Terminal.put_scrollback("thread-1", "*", "star\n")
       Terminal.put_scrollback("thread-1", "term-1", "sibling\n")
@@ -450,6 +478,47 @@ defmodule HalC2.TerminalTest do
 
         await_output("shell-args:#{unquote(waiting)}")
       end
+    end
+
+    test "a shared terminal is as large as its smallest client, and grows when it leaves",
+         %{input: input} do
+      phone = spawn_link(fn -> Process.sleep(:infinity) end)
+      {:ok, _} = Terminal.attach(Map.merge(input, %{"cols" => 120, "rows" => 40}), self())
+
+      # Each side is the smaller of the two clients'.
+      assert {:ok, %{"cols" => 80, "rows" => 40}} =
+               Terminal.attach(Map.merge(input, %{"cols" => 80, "rows" => 50}), phone)
+
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 80, "rows" => 40}}
+
+      # A client resizing its own view still cannot make the terminal larger than another's.
+      {:ok, nil} = Terminal.resize(Map.merge(input, %{"cols" => 200, "rows" => 60}), phone)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 120, "rows" => 40}}
+
+      # A restarted shell starts at the shared size too.
+      {:ok, nil} = Terminal.resize(Map.merge(input, %{"cols" => 70, "rows" => 20}), phone)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 70, "rows" => 20}}
+      assert {:ok, %{"cols" => 70, "rows" => 20}} = Terminal.restart(input)
+
+      Terminal.detach("thread-1", "term-1", phone)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 120, "rows" => 40}}
+    end
+
+    test "a resumed attach to a closed terminal is told so, and follows it when it opens",
+         %{input: input} do
+      {:ok, _} = Terminal.open(input)
+      {:ok, nil} = Terminal.close(input)
+      resume = Map.merge(input, %{"resume" => true, "restartIfNotRunning" => true})
+
+      assert {:closed, %{"type" => "closed", "terminalId" => "term-1"}} =
+               Terminal.attach(resume, self())
+
+      assert [] = Registry.lookup(HalC2.Terminal.Registry, {"thread-1", "term-1"})
+
+      {:ok, _} = Terminal.open(input)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "snapshot"}}
+      # Opened again, a resumed attach attaches as any other.
+      assert {:ok, %{"status" => "running"}} = Terminal.attach(resume, self())
     end
 
     test "a missing cwd is a contract error", %{input: input} do

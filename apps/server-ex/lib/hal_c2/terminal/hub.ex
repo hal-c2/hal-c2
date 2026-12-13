@@ -10,7 +10,8 @@ defmodule HalC2.Terminal.Hub do
   can show the running command.
 
   It also holds what outlives one terminal's process: who follows a closed terminal
-  until it opens again (`closed/3`), and how many ended terminals stay in memory.
+  until it opens again (`closed/3`), which terminals were closed and not opened since
+  (`follow_closed/3`), and how many ended terminals stay in memory.
   """
 
   use GenServer
@@ -18,6 +19,9 @@ defmodule HalC2.Terminal.Hub do
   @poll_ms 1_000
   @ended_limit 128
   @ended ~w(exited error)
+  # Closed terminals remembered for a resumed attach (`follow_closed/3`), the oldest
+  # forgotten first.
+  @closed_limit 1024
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -32,6 +36,14 @@ defmodule HalC2.Terminal.Hub do
   @doc "A terminal has closed; `followers` are handed to its next process when it reports."
   def closed(thread_id, terminal_id, followers),
     do: GenServer.cast(__MODULE__, {:closed, {thread_id, terminal_id}, followers})
+
+  @doc """
+  Whether the terminal was closed and has not opened since; if so `pid` follows it, as
+  `closed/3`'s followers do. A client resuming its attach after a reconnect is told
+  such a terminal is closed rather than opening it again (`HalC2.Terminal.attach/2`).
+  """
+  def follow_closed(thread_id, terminal_id, pid),
+    do: GenServer.call(__MODULE__, {:follow_closed, {thread_id, terminal_id}, pid})
 
   @doc "`pid` no longer follows a closed terminal."
   def forget(thread_id, terminal_id, pid),
@@ -61,7 +73,9 @@ defmodule HalC2.Terminal.Hub do
        activity: %{},
        polling: false,
        # Closed terminal => %{following pid => monitor}.
-       followers: %{}
+       followers: %{},
+       # Closed terminal not opened since => when, in closing order.
+       closed: %{}
      }, {:continue, :resync}}
   end
 
@@ -86,6 +100,16 @@ defmodule HalC2.Terminal.Hub do
 
   def handle_call(:summaries, _from, state),
     do: {:reply, for({_key, {summary, _session}} <- state.terminals, do: summary), state}
+
+  def handle_call({:follow_closed, key, pid}, _from, state) do
+    if is_map_key(Map.get(state, :closed, %{}), key) do
+      pids = Map.get(state.followers, key, %{})
+      pids = if is_map_key(pids, pid), do: pids, else: Map.put(pids, pid, Process.monitor(pid))
+      {:reply, true, %{state | followers: Map.put(state.followers, key, pids)}}
+    else
+      {:reply, false, state}
+    end
+  end
 
   def handle_call({:watch, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)
@@ -120,6 +144,8 @@ defmodule HalC2.Terminal.Hub do
         followers: waiting
     }
 
+    state = Map.put(state, :closed, Map.delete(Map.get(state, :closed, %{}), key))
+
     if summary["status"] in @ended, do: evict_ended(state)
     {:noreply, maybe_poll(state)}
   end
@@ -130,7 +156,7 @@ defmodule HalC2.Terminal.Hub do
         do: state.followers,
         else: Map.put(state.followers, key, Map.new(followers, &{&1, Process.monitor(&1)}))
 
-    {:noreply, drop(%{state | followers: followers}, key)}
+    {:noreply, %{state | followers: followers} |> mark_closed(key) |> drop(key)}
   end
 
   def handle_cast({:forget, key, pid}, state) do
@@ -194,9 +220,21 @@ defmodule HalC2.Terminal.Hub do
     %{state | activity: activity}
   end
 
-  # A hub from before followers has no field for them.
+  # A hub from before followers or closed terminals has no field for them.
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :followers, %{})}
+  def code_change(_old, state, _extra),
+    do: {:ok, state |> Map.put_new(:followers, %{}) |> Map.put_new(:closed, %{})}
+
+  defp mark_closed(state, key) do
+    closed = Map.put(Map.get(state, :closed, %{}), key, System.unique_integer([:monotonic]))
+
+    closed =
+      if map_size(closed) > @closed_limit,
+        do: Map.delete(closed, closed |> Enum.min_by(&elem(&1, 1)) |> elem(0)),
+        else: closed
+
+    Map.put(state, :closed, closed)
+  end
 
   defp put_followers(followers, key, pids) when pids == %{}, do: Map.delete(followers, key)
   defp put_followers(followers, key, pids), do: Map.put(followers, key, pids)

@@ -79,6 +79,18 @@ defmodule HalC2.Flows.FlowGrantsTest do
     refute Flows.allowed?(flow, node, @read, "connections", "prod")
   end
 
+  test "removing the node takes its billing meter with it", %{flow: flow, node: node} do
+    limits = %{"billed" => @ops, "requests" => 3, "windowMinutes" => 60}
+    :ok = Flows.bill(flow, node, "run-1", limits, true)
+    assert %{^node => _} = meters(flow)
+
+    {:ok, _} = Flows.remove_nodes(%{"flowId" => flow, "nodeIds" => [node]})
+    assert meters(flow) == %{}
+  end
+
+  defp meters(flow),
+    do: HalC2.StreamState.get(HalC2.Streams.state(Flows.stream_id(flow)), "flowMeter")
+
   # Found by HalC2.FlowGrantsStreamPropTest: an edit to the config the node already has
   # was committed as an `:unchanged` patch, which crashed the flow's stream.
   test "an edit that changes nothing leaves the node and its grant as they are",

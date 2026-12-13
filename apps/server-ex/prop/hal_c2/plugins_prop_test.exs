@@ -11,7 +11,9 @@ defmodule HalC2.PluginsPropTest do
   refuses must leave that version loaded), install one the cache cannot copy (a later
   scan must load it), enable with whatever a client sends as accepted permissions, disable, restart, save
   settings, or fill them (`fillMissing`: only the keys nothing is saved for; every
-  accepted save moves the plugin's `settingsRevision` on) (version 2 of a package takes them live, so its process stays; version 1
+  accepted save moves the plugin's `settingsRevision` on; a package that never ran has no
+  code to check them with, so it is not turned on with settings its code refuses, and no
+  plugin runs on them) (version 2 of a package takes them live, so its process stays; version 1
   is restarted with them), call the running plugin (whose process must run with the
   settings saved last, after a crash too), read its files, follow, publish and drop topics,
   kill a client (what a plugin published is forgotten once it does not run, held or
@@ -143,12 +145,14 @@ defmodule HalC2.PluginsPropTest do
   # held entry's `run` its own. queue: the Slack events handed to each id and not yet
   # heard to the end, `{run, n}` in order; next: the number of the next event. broken:
   # settings.json cannot be read; gone: it was removed since, so the document lives only
-  # in Settings until the host's next save writes it; unrevoked: the ids whose dropped
+  # in Settings until the host's next save writes it; refused: the id this step turned on
+  # and back off because its code, compiled to start it, refused its settings; unrevoked: the ids whose dropped
   # permissions a scan could not take back while it was (hal-c2/hal-c2#1225).
   def initial_state,
     do: %{
       broken: false,
       gone: false,
+      refused: nil,
       unrevoked: MapSet.new(),
       runs: 0,
       queue: %{},
@@ -159,7 +163,9 @@ defmodule HalC2.PluginsPropTest do
       accepted: %{},
       last: %{},
       subs: %{0 => MapSet.new(), 1 => MapSet.new()},
-      inbox: %{0 => [], 1 => []}
+      inbox: %{0 => [], 1 => []},
+      # The package an unscoped call of `swap` is under way in, during a scan.
+      busy: nil
     }
 
   def command(state) do
@@ -175,6 +181,7 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :write, [id(), desc()]}},
         {5, {:call, __MODULE__, :install, [id(), desc()]}},
         {2, {:call, __MODULE__, :install_busy, [id(), desc()]}},
+        {1, {:call, __MODULE__, :install_mid_call, [id(), desc()]}},
         {1, {:call, __MODULE__, :remove, [id()]}},
         {4, {:call, __MODULE__, :rescan, []}},
         {6, let(id <- held, do: {:call, __MODULE__, :enable, [id, consent(state, id)]})},
@@ -222,6 +229,7 @@ defmodule HalC2.PluginsPropTest do
             {3, {:call, __MODULE__, :save_settings, [oneof(workers), accepted_settings()]}},
             {1, {:call, __MODULE__, :fill_settings, [oneof(workers), accepted_settings()]}},
             {3, {:call, __MODULE__, :call_plugin, [oneof(workers)]}},
+            {3, {:call, __MODULE__, :install_mid_call, [oneof(workers), desc()]}},
             {2, {:call, __MODULE__, :kill_feed, [oneof(workers)]}},
             # A plugin's process, or a Task it starts, asks the host naming itself or another.
             {3, {:call, __MODULE__, :host_call, [oneof(workers), id(), oneof([:own, :task])]}}
@@ -418,7 +426,7 @@ defmodule HalC2.PluginsPropTest do
   # A step, then the events of runs it stopped or replaced dropped, and what a plugin it
   # left not running (held and stopped, or not held at all) last published forgotten.
   defp step(s, call) do
-    {next, expect} = act(s, call)
+    {next, expect} = act(%{s | refused: nil}, call)
 
     next = %{
       next
@@ -589,6 +597,28 @@ defmodule HalC2.PluginsPropTest do
   defp act(s, {:call, _, :install_busy, [id, desc]}),
     do: act(s, {:call, nil, :install, [id, desc]})
 
+  # A call of `swap` without `terminal:operate`, held between the host's reply and its
+  # dispatch while a package is installed (hal-c2/hal-c2#1817). Version 2 marks `swap`
+  # exec: a call the host let run keeps it from loading, and none runs it without the
+  # scope. What answers is the code loaded once the scan is done: the version held, if
+  # its code is, or else whatever stayed loaded, never version 2.
+  defp act(s, {:call, _, :install_mid_call, [id, desc]}) do
+    case swap_refusal(s, id) do
+      nil ->
+        next = %{scan(%{put_in(s.disk[id], desc) | busy: id}) | busy: nil}
+        e = next.held[id]
+
+        known =
+          if match?(%{st: :compiled, desc: {variant, _, _}} when variant in @working, e),
+            do: version(e)
+
+        {next, {:swap, known}}
+
+      tag ->
+        {scan(put_in(s.disk[id], desc)), {:swap_refused, tag}}
+    end
+  end
+
   # A restarted host remembers nothing it held, only the document and the disk. What
   # its last scan found (stays, node types, flows) is still read while it is down.
   defp act(s, {:call, _, :kill_plugins, []}),
@@ -635,9 +665,23 @@ defmodule HalC2.PluginsPropTest do
           |> put_in([:held, id], %{e | failed: false, check: nil})
           |> reconcile()
 
-        if s.held[id].st == :error_code,
-          do: {s, {:tag, "PluginUnavailable"}},
-          else: {s, :ok}
+        cond do
+          s.held[id].st == :error_code ->
+            {s, {:tag, "PluginUnavailable"}}
+
+          # It compiled only now, and refuses the settings saved while it had no code to
+          # check them with: it stays off (hal-c2/hal-c2#1674).
+          refuses?(s, id, s.held[id]) and not s.held[id].running ->
+            s =
+              s
+              |> put_conf(id, &%{&1 | enabled: false})
+              |> put_in([:held, id, :failed], false)
+
+            {%{s | refused: id}, {:tag, "PluginSettingsInvalid"}}
+
+          true ->
+            {s, :ok}
+        end
     end
   end
 
@@ -801,6 +845,26 @@ defmodule HalC2.PluginsPropTest do
     {put_in(s.held[id], %{e | running: false, failed: true, crashes: 0, restarts: nil}), :ok}
   end
 
+  # Why the host refuses an unscoped call of `swap`, or nil when it lets it run.
+  defp swap_refusal(s, id) do
+    case s.held[id] do
+      nil ->
+        "PluginNotFound"
+
+      %{st: st} = e when st != :error_manifest and elem(e.desc, 1) == "2" ->
+        "EnvironmentScopeRequiredError"
+
+      %{running: false} ->
+        "PluginNotRunning"
+
+      %{desc: {:ui, _, _}} ->
+        "PluginCallFailed"
+
+      _ ->
+        nil
+    end
+  end
+
   # A version of a package as the host holds it. st: :compiled (its code loaded, or a
   # package of UI parts only), :uncompiled (waits for the user to let it run),
   # :error_code (its code did not load) or :error_manifest (its manifest is refused).
@@ -885,6 +949,8 @@ defmodule HalC2.PluginsPropTest do
 
         cond do
           not runnable?(s, id, new) -> new
+          # It marks `swap` exec, and an unscoped call of it runs: it does not load.
+          s.busy == id and version(new) == "2" -> keep(held, %{new | st: :error_code})
           compiles?(desc) -> %{new | st: :compiled}
           true -> keep(held, %{new | st: :error_code})
         end
@@ -920,7 +986,14 @@ defmodule HalC2.PluginsPropTest do
       else: put_in(s.held[id], %{e | st: :error_code})
   end
 
+  # A plugin never runs on settings its code refuses.
   defp start(s, id, e) do
+    if refuses?(s, id, e),
+      do: put_in(s.held[id], %{e | running: false, failed: true, crashes: 0}),
+      else: run(s, id, e)
+  end
+
+  defp run(s, id, e) do
     s = %{s | runs: s.runs + 1}
     put_in(s.held[id], %{e | running: true, failed: false, crashes: 0, run: s.runs})
   end
@@ -979,6 +1052,10 @@ defmodule HalC2.PluginsPropTest do
     end
   end
 
+  # The packages' `validate_settings/1`, of a version whose code is loaded.
+  defp refuses?(s, id, e),
+    do: e.st == :compiled and code?(e.desc) and effective(conf(s, id))["count"] > 100
+
   defp typed?("count", value), do: is_number(value)
   defp typed?("mode", value), do: value in ["a", "b"]
   defp typed?("token", value), do: is_binary(value)
@@ -1014,6 +1091,15 @@ defmodule HalC2.PluginsPropTest do
        do: []
 
   defp reply_problems({:exactly, value}, value), do: []
+
+  defp reply_problems({:swap_refused, tag}, {:swap, {:error, %{"_tag" => tag}}}), do: []
+
+  # Whatever answers, version 2 never runs `swap` for a caller without the scope.
+  defp reply_problems({:swap, _}, {:swap, {:ok, "swap 2"}} = reply),
+    do: [{:unscoped_exec_call, reply}]
+
+  defp reply_problems({:swap, nil}, {:swap, _}), do: []
+  defp reply_problems({:swap, version}, {:swap, {:ok, "swap " <> version}}), do: []
 
   defp reply_problems({:client_write, broken}, {:client_write, changed, reply}) do
     case reply do
@@ -1060,6 +1146,17 @@ defmodule HalC2.PluginsPropTest do
       )
     )
     |> check(
+      :runs_only_on_settings_it_takes,
+      [],
+      for(
+        %{"id" => id, "status" => "running"} <- observed.list,
+        e = s.held[id],
+        e != nil and code?(e.desc),
+        (count = observed.config[id].stored["count"]) != nil and count > 100,
+        do: {id, count}
+      )
+    )
+    |> check(
       :settings_fit_the_manifest,
       [],
       for(
@@ -1073,7 +1170,11 @@ defmodule HalC2.PluginsPropTest do
     |> check(
       :compiled_only_when_enabled,
       [],
-      for({id, _version} <- observed.marks, conf(s, id).enabled != true, do: id)
+      for(
+        {id, _version} <- observed.marks,
+        conf(s, id).enabled != true and s.refused != id,
+        do: id
+      )
     )
   end
 
@@ -1331,6 +1432,59 @@ defmodule HalC2.PluginsPropTest do
 
   def call_plugin(id),
     do: {Plugins.handle("call", %{"id" => id, "method" => "about"}), observe()}
+
+  # A call of `swap` without `terminal:operate` from a process held between the host's
+  # reply and its dispatch while the package is installed. The host is suspended until
+  # the call's request reaches it, so the caller can be suspended before the reply; the
+  # rescan is asked after the request, so the host has replied when it is done.
+  def install_mid_call(id, desc) do
+    host = Process.whereis(Plugins)
+    :ok = :sys.suspend(host)
+    :erlang.trace(host, true, [:receive])
+    me = self()
+
+    caller =
+      spawn(fn ->
+        send(
+          me,
+          {:swap_answered, self(), Plugins.handle("call", %{"id" => id, "method" => "swap"}, [])}
+        )
+      end)
+
+    receive do
+      {:trace, ^host, :receive, {:"$gen_call", {^caller, _}, {:context, ^id, "swap", false}}} ->
+        :ok
+    after
+      10_000 -> exit(:call_never_reached_host)
+    end
+
+    :erlang.trace(host, false, [:receive])
+    ref = :erlang.trace_delivered(host)
+
+    receive do
+      {:trace_delivered, ^host, ^ref} -> flush_traces(host)
+    end
+
+    true = :erlang.suspend_process(caller)
+    :ok = :sys.resume(host)
+    put_package(id, desc)
+    Plugins.handle("rescan", %{})
+    true = :erlang.resume_process(caller)
+
+    receive do
+      {:swap_answered, ^caller, reply} -> {{:swap, reply}, observe()}
+    after
+      10_000 -> exit(:call_never_answered)
+    end
+  end
+
+  defp flush_traces(host) do
+    receive do
+      {:trace, ^host, _, _} -> flush_traces(host)
+    after
+      0 -> :ok
+    end
+  end
 
   # Asks `HalC2.Plugins.Host.projects/1` naming `named`, from the process of the plugin
   # `caller` (`:own`) or a Task it starts (`:task`), or from this process as the MC.
@@ -1956,6 +2110,8 @@ defmodule HalC2.PluginsPropTest do
         "permissions" =>
           for(p <- permissions, do: %{"id" => p, "reason" => "The property asks."}),
         "settings" => @settings,
+        # Version 2 needs the shell's scope for `swap` (`install_mid_call/2`).
+        "execCalls" => if(version == "2", do: ["swap"], else: []),
         "contributes" => %{
           "pages" => [%{"id" => "main", "title" => "Main", "qml" => "ui/main.qml"}]
         }
@@ -2074,6 +2230,8 @@ defmodule HalC2.PluginsPropTest do
              "worker" => GenServer.call(__MODULE__, :settings)
            }}
         end
+
+        def call("swap", _input, _context), do: {:ok, "swap " <> version()}
 
         def call(method, _input, _context), do: {:error, "no method " <> method}
 

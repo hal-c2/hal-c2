@@ -1616,6 +1616,259 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- a status read after a saved checkpoint (upstream #20195) ------------------------
+
+  step "a run's checkpoint has been saved", context do
+    context = fake_git(context)
+    context = complete(context, "t1", "write saved.txt")
+    checkpoint = checkpoint(context, "t1", 1)
+    assert checkpoint["status"] == "ready"
+    Map.put(context, :saved_checkpoint, checkpoint)
+  end
+
+  # `git status` waits while the hold is in place, so the read runs past its limit.
+  step "reading the project's status afterwards times out", context do
+    File.write!(Path.join(context.fake_git, "hold-status"), "")
+    World.put_app_env(:vcs_status_limits, timeout: 300)
+    cwd = cwd(context, "t1")
+    assert {:error, reason} = HalC2.Vcs.read_status(cwd)
+    assert reason =~ "timed out"
+    context
+  end
+
+  step "the checkpoint stays saved and is not captured again", context do
+    saved = context.saved_checkpoint
+    assert checkpoint(context, "t1", 1) == saved
+    cwd = cwd(context, "t1")
+    assert Checkpoint.exists?(cwd, saved["ref"])
+    assert [_] = Enum.filter(git_calls(context), &(&1 =~ "update-ref #{saved["ref"]} "))
+    context
+  end
+
+  # Another status read is still held while the next turn starts and ends.
+  step "the user's next message starts its turn at once", context do
+    World.put_app_env(:vcs_status_limits, [])
+    cwd = cwd(context, "t1")
+    held = Task.async(fn -> HalC2.Vcs.read_status(cwd) end)
+    context = complete(context, "t1", "write next.txt")
+    assert Enum.map(World.runs(context, "t1"), & &1["status"]) == ["completed", "completed"]
+    assert Task.yield(held, 0) == nil
+    File.rm!(Path.join(context.fake_git, "hold-status"))
+    assert {:ok, _} = Task.await(held, 15_000)
+    context
+  end
+
+  # --- a held lock in another language (upstream #32252) ------------------------------
+
+  # Git as one following a Chinese system language answers: gettext prints its
+  # messages in Chinese unless `LANGUAGE=C`. (The MC's own locale is left as it is,
+  # so the hooks below see the user's.)
+  step "the MC runs without a language set and Git would answer in Chinese", context do
+    context = fake_git(context)
+    File.write!(Path.join(context.fake_git, "chinese"), "")
+
+    hooks =
+      Path.join(String.trim(git(cwd(context, "t1"), ~w(rev-parse --git-common-dir))), "hooks")
+
+    hooks = Path.expand(hooks, cwd(context, "t1"))
+    File.mkdir_p!(hooks)
+    hook = Path.join(hooks, "reference-transaction")
+
+    File.write!(hook, """
+    #!/bin/sh
+    cat >/dev/null
+    env | grep -E '^(LANG|LC_[A-Z]+)=' | sort > '#{context.fake_git}/hook-env.'$$
+    """)
+
+    File.chmod!(hook, 0o755)
+    context
+  end
+
+  # The other process lets go of its lock right after the capture is first refused
+  # (`fake_git/1`).
+  step "another git process briefly holds a lock the checkpoint capture of {string} needs",
+       %{args: [thread]} = context do
+    cwd = cwd(context, thread)
+    common = Path.expand(String.trim(git(cwd, ~w(rev-parse --git-common-dir))), cwd)
+    ref = Checkpoint.ref(Checkpoint.scope_id(World.thread_id(context, thread)), 1)
+    lock = Path.join(common, ref <> ".lock")
+    File.mkdir_p!(Path.dirname(lock))
+    File.write!(lock, "")
+    File.write!(Path.join(context.fake_git, "held-lock"), lock)
+    Map.merge(context, %{held_lock: lock, run_title: thread})
+  end
+
+  step "the checkpoint capture is retried once the lock is free and is captured", context do
+    thread = context.run_title
+    checkpoint = checkpoint(context, thread, 1)
+    assert checkpoint["status"] == "ready"
+    refute File.exists?(context.held_lock)
+    assert Checkpoint.exists?(cwd(context, thread), checkpoint["ref"])
+    # Refused once, in English, then captured.
+    assert [_, _] = Enum.filter(git_calls(context), &(&1 =~ "update-ref #{checkpoint["ref"]} "))
+    context
+  end
+
+  step "git hooks the capture runs still see the user's own locale", context do
+    own =
+      System.get_env()
+      |> Enum.filter(fn {name, _} -> name == "LANG" or String.starts_with?(name, "LC_") end)
+      |> Enum.map(fn {name, value} -> "#{name}=#{value}" end)
+      |> Enum.sort()
+
+    seen = Path.wildcard(Path.join(context.fake_git, "hook-env.*"))
+    assert seen != []
+
+    for file <- seen,
+        do: assert(String.split(File.read!(file), "\n", trim: true) == own)
+
+    context
+  end
+
+  # --- a stopped run's late capture (upstream #30830) -----------------------------------
+
+  # The stop waits at the provider until `the stopped run's checkpoint is captured`.
+  step "the user stopped a run of {string}", %{args: [thread]} = context do
+    hold = Path.join(context.mc.home, "hold-interrupt")
+    File.write!(hold, "")
+    World.put_env("FAKE_CODEX_HOLD_INTERRUPT", hold)
+    context = World.send_turn(context, thread, "say and wait a partial answer")
+
+    # Stopped once Codex has the turn: it has said its partial answer.
+    World.await_state(context, thread, fn state ->
+      Enum.any?(StreamState.list(state, "message"), &(&1["text"] == "a partial answer"))
+    end)
+
+    run = context |> World.runs(thread) |> List.last()
+    World.put_app_env(:codex_interrupt_timeout_ms, 60_000)
+
+    # The stop waits on Codex, which holds it: it is under way once it is recorded.
+    stop =
+      Task.async(fn ->
+        HalC2.Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => World.thread_id(context, thread),
+          "runId" => run["id"]
+        })
+      end)
+
+    World.await_state(context, thread, fn state ->
+      StreamState.get(state, "turn-item")["turn-item:run:#{run["id"]}:signal:interrupt-request"] !=
+        nil
+    end)
+
+    context
+    |> Map.merge(%{stopped_run: run, interrupt_hold: hold, run_title: thread, stop: stop})
+  end
+
+  step "the user sent {string} before the stopped run's checkpoint was captured",
+       %{args: [text]} = context do
+    thread = context.run_title
+    context = World.send_turn(context, thread, text)
+    assert checkpoint(context, thread, 1) == nil
+
+    assert StreamState.get(World.state(context, thread), "run")[context.stopped_run["id"]][
+             "status"
+           ] == "running"
+
+    context
+  end
+
+  step "the stopped run's checkpoint is captured", context do
+    File.rm!(context.interrupt_hold)
+    assert {:ok, _} = Task.await(context.stop, 60_000)
+    World.await_runs(context, context.run_title, ["interrupted", "completed"], 10_000)
+    context
+  end
+
+  step "its baselines name the stopped run and the time it was asked for", context do
+    stopped = checkpoint(context, context.run_title, 1)
+    assert stopped["runId"] == context.stopped_run["id"]
+    assert stopped["status"] == "ready"
+    baseline = checkpoint(context, context.run_title, 0)
+    assert baseline["status"] == "ready"
+    assert baseline["runId"] == nil
+    assert baseline["nodeId"] == context.stopped_run["rootNodeId"]
+    assert baseline["capturedAt"] == stopped["capturedAt"]
+    context
+  end
+
+  step "the run {string} started keeps its own baselines", %{args: [_text]} = context do
+    thread = context.run_title
+    [_, next] = World.runs(context, thread)
+    own = checkpoint(context, thread, 2)
+    assert own["runId"] == next["id"]
+    assert own["nodeId"] == next["rootNodeId"]
+    assert own["parentCheckpointId"] == checkpoint(context, thread, 1)["id"]
+    # What the stopped run recorded is not taken over by the next.
+    assert checkpoint(context, thread, 1)["nodeId"] == context.stopped_run["rootNodeId"]
+    assert checkpoint(context, thread, 0)["nodeId"] == context.stopped_run["rootNodeId"]
+    context
+  end
+
+  # --- the turn after a stopped turn (upstream #17150) ---------------------------------
+
+  step "run {int} of {string} was stopped and run {int} of {string} completed",
+       %{args: [stopped, thread, n, thread]} = context do
+    context = complete_through(context, thread, stopped - 1)
+    context = World.send_turn(context, thread, "say and wait a partial answer")
+
+    World.await_runs(
+      context,
+      thread,
+      List.duplicate("completed", stopped - 1) ++ ["running"],
+      10_000
+    )
+
+    run = context |> World.runs(thread) |> List.last()
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, thread),
+        "runId" => run["id"]
+      })
+
+    World.await_runs(
+      context,
+      thread,
+      List.duplicate("completed", stopped - 1) ++ ["interrupted"],
+      10_000
+    )
+
+    assert File.exists?(Path.join(cwd(context, thread), "partial.txt"))
+    complete(context, thread, "write run-#{n}.txt")
+  end
+
+  # A failed run is no turn either: what it wrote stays out of the next turn's diff.
+  step "run {int} of {string} failed after writing a file and run {int} of {string} completed",
+       %{args: [failed, thread, n, thread]} = context do
+    context = complete_through(context, thread, failed - 1)
+
+    assert %{"status" => "failed"} =
+             World.finish_turn(context, thread, "write partial.txt then fail", 10_000)
+
+    assert File.exists?(Path.join(cwd(context, thread), "partial.txt"))
+    context |> complete(thread, "write run-#{n}.txt") |> Map.put(:failed_ordinal, failed)
+  end
+
+  step "the failed run keeps what it wrote in a checkpoint of its own", context do
+    failed = Enum.at(World.runs(context, context.run_title), context.failed_ordinal - 1)
+    own = checkpoint(context, context.run_title, context.failed_ordinal)
+    assert own["runId"] == failed["id"]
+    assert own["status"] == "ready"
+    assert own["files"] |> Enum.map(& &1["path"]) == ["partial.txt"]
+    context
+  end
+
+  step "the patch shows only what run {int} changed", %{args: [n]} = context do
+    patch = patch(context)
+    assert patch =~ "+++ b/run-#{n}.txt"
+    refute patch =~ "partial.txt"
+    refute patch =~ "run-#{n - 2}.txt"
+    context
+  end
+
   # --- flagged entries (25,000 files) ----------------------------------------------
 
   step ~r/^the worktree of "(?<thread>[^"]+)" has 25,000 tracked files, one of them marked (?<flag>skip-worktree|assume-unchanged)$/,
@@ -2357,6 +2610,56 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
   defp rewind_requests(context),
     do: Enum.filter(World.codex_methods(context), &(&1 in ~w(thread/revert thread/rollback)))
+
+  # Git in place of the MC's (`:git_command`), logging each call to `calls`. While
+  # `hold-status` exists, `git status` waits. A refusal for a lock that exists lets go
+  # of the lock `held-lock` names, as the other process finishing; while `chinese`
+  # exists, failures read as a Chinese system language prints them, unless
+  # `LANGUAGE=C`.
+  defp fake_git(context) do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "fake-git")
+    script = Path.join(dir, "git")
+    real = System.find_executable("git")
+
+    File.write!(script, """
+    #!/bin/sh
+    d='#{dir}'
+    printf '%s\\n' "$*" >> "$d/calls"
+    case " $* " in *" status "*) while [ -f "$d/hold-status" ]; do sleep 0.05; done;; esac
+    err="$d/err.$$"
+    '#{real}' "$@" 2>"$err"
+    s=$?
+    if grep -q 'File exists' "$err" && [ -f "$d/held-lock" ]; then
+      rm -f "$(cat "$d/held-lock")" "$d/held-lock"
+    fi
+    if [ $s -ne 0 ] && [ -f "$d/chinese" ] && [ "$LANGUAGE" != C ]; then
+      sed -e 's/fatal: /致命错误：/' \\
+          -e "s/cannot lock ref '\\([^']*\\)'/无法锁定引用 '\\1'/" \\
+          -e "s/Unable to create '\\([^']*\\)': File exists\\./无法创建 '\\1'：文件已存在。/" \\
+          -e 's/Another git process seems to be running in this repository.*/另一个 git 进程似乎正在这个仓库中运行。/' "$err" >&2
+    else
+      cat "$err" >&2
+    fi
+    rm -f "$err"
+    exit $s
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      File.rm(Path.join(dir, "hold-status"))
+    end)
+
+    Map.put(context, :fake_git, dir)
+  end
+
+  defp git_calls(context) do
+    case File.read(Path.join(context.fake_git, "calls")) do
+      {:ok, calls} -> String.split(calls, "\n", trim: true)
+      _ -> []
+    end
+  end
 
   defp git(cwd, args) do
     {:ok, out} = HalC2.Git.ok(cwd, args)

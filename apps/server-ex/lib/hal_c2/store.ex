@@ -125,6 +125,7 @@ defmodule HalC2.Store do
       text TEXT NOT NULL,
       created_at TEXT,
       typed INTEGER,
+      folded TEXT,
       PRIMARY KEY (stream, id)
     )
     """
@@ -182,6 +183,20 @@ defmodule HalC2.Store do
 
   def append(store, batches, at) when is_list(batches) and is_integer(at),
     do: write(store, {:append, batches, at})
+
+  @doc """
+  `append/3` that also records a command's receipt (`{key, value}` in `meta`) in the
+  same transaction, so the change and the receipt for it land together or not at all.
+  A receipt already there for `key` refuses the whole append with
+  `{:error, {:receipt_taken, value}}`: the command was answered already.
+  """
+  @spec append(GenServer.server(), [{stream_kind, String.t(), [change]}], integer, {
+          String.t(),
+          String.t()
+        }) :: {:ok, non_neg_integer} | {:error, term}
+  def append(store, batches, at, {key, value} = receipt)
+      when is_list(batches) and is_integer(at) and is_binary(key) and is_binary(value),
+      do: write(store, {:append, batches, at, receipt})
 
   @typedoc "A cold entity: `{kind, id, run id, created seq, changed seq, entity}`."
   @type cold_row ::
@@ -354,17 +369,27 @@ defmodule HalC2.Store do
     do: GenServer.cast(store, {:index_messages, stream_id, messages})
 
   @doc """
-  Indexed messages whose text contains `pattern` (a `LIKE` pattern escaped with
-  `!`), newest first, as `{stream_id, role, text, created_at}`.
+  Indexed messages whose folded text (`HalC2.TextFold`) contains every `LIKE` pattern in
+  `patterns` (one per folded query word, escaped with `!`), newest first, as
+  `{stream_id, role, text, created_at}`. `patterns` is never empty.
   """
-  def search_messages(path, pattern, limit) do
+  def search_messages(path, patterns, limit) do
+    patterns = List.wrap(patterns)
+
+    where =
+      patterns
+      |> Enum.with_index(1)
+      |> Enum.map_join(" AND ", fn {_, i} -> "m.folded LIKE ?#{i} ESCAPE '!'" end)
+
+    n = length(patterns) + 1
+
     sql = """
     SELECT s.id, m.role, m.text, m.created_at FROM messages m
     JOIN streams s ON s.key = m.stream
-    WHERE m.text LIKE ?1 ESCAPE '!' ORDER BY m.created_at DESC LIMIT ?2
+    WHERE #{where} ORDER BY m.created_at DESC LIMIT ?#{n}
     """
 
-    with_query(path, sql, [pattern, limit], fn db, stmt ->
+    with_query(path, sql, patterns ++ [limit], fn db, stmt ->
       db
       |> step_reduce(stmt, [], fn [id, role, text, at], acc -> [{id, role, text, at} | acc] end)
       |> Enum.reverse()
@@ -420,6 +445,13 @@ defmodule HalC2.Store do
     do: write(store, {:put_meta, key, value})
 
   def delete_meta(store \\ __MODULE__, key), do: write(store, {:delete_meta, key})
+
+  @doc """
+  Records a command's outcome under `key`, unless another outcome is there already:
+  it replaces only `provisional`, the receipt its own commit carried (`append/4`).
+  """
+  def put_receipt(store \\ __MODULE__, key, value, provisional),
+    do: write(store, {:put_receipt, key, value, provisional})
 
   @doc """
   Copies the WAL back into the database now rather than at the next periodic
@@ -874,6 +906,7 @@ defmodule HalC2.Store do
   defp open(path, db) do
     Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
     add_typed(db)
+    add_folded(db)
 
     :ok =
       Sqlite3.execute(
@@ -1000,6 +1033,70 @@ defmodule HalC2.Store do
       )
   end
 
+  # The text search compares (`HalC2.TextFold`), added beside `text`. Rows an older MC wrote
+  # have none, and are filled from their text on every open, a batch per transaction, until
+  # none are left: an open cut short leaves the rest for the next one, never a row that
+  # search can no longer find. The partial index holds only those rows, so a filled store
+  # answers at once. An older MC's upsert changes `text` and leaves `folded` as it was, so
+  # the trigger clears it for the next open to fill again.
+  @fold_batch 1_000
+  defp add_folded(db) do
+    {:ok, stmt} =
+      Sqlite3.prepare(db, "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'folded'")
+
+    missing? = Sqlite3.step(db, stmt) == :done
+    :ok = Sqlite3.release(db, stmt)
+    if missing?, do: :ok = Sqlite3.execute(db, "ALTER TABLE messages ADD COLUMN folded TEXT")
+
+    :ok =
+      Sqlite3.execute(
+        db,
+        "CREATE INDEX IF NOT EXISTS messages_unfolded ON messages(stream) WHERE folded IS NULL"
+      )
+
+    :ok =
+      Sqlite3.execute(db, """
+      CREATE TRIGGER IF NOT EXISTS messages_refold AFTER UPDATE OF text ON messages
+      WHEN NEW.text IS NOT OLD.text AND NEW.folded IS OLD.folded
+      BEGIN UPDATE messages SET folded = NULL WHERE rowid = NEW.rowid; END
+      """)
+
+    fill_folded(db)
+  end
+
+  defp fill_folded(db) do
+    {:ok, read} =
+      Sqlite3.prepare(
+        db,
+        "SELECT rowid, text FROM messages WHERE folded IS NULL LIMIT #{@fold_batch}"
+      )
+
+    rows = read_rows(db, read, [])
+    :ok = Sqlite3.release(db, read)
+
+    if rows != [] do
+      :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE")
+
+      for {rowid, text} <- rows,
+          do:
+            :ok =
+              exec(db, "UPDATE messages SET folded = ?1 WHERE rowid = ?2", [
+                HalC2.TextFold.fold(text),
+                rowid
+              ])
+
+      :ok = Sqlite3.execute(db, "COMMIT")
+      fill_folded(db)
+    end
+  end
+
+  defp read_rows(db, stmt, acc) do
+    case Sqlite3.step(db, stmt) do
+      {:row, [rowid, text]} -> read_rows(db, stmt, [{rowid, text} | acc])
+      :done -> acc
+    end
+  end
+
   # The schema version a store was written with, or 0 for a new file.
   defp stored_version(db) do
     {:ok, stmt} = Sqlite3.prepare(db, "SELECT value FROM meta WHERE key = 'schema_version'")
@@ -1018,20 +1115,34 @@ defmodule HalC2.Store do
   # lock on, retried with a bound: each try already waited out the 5 s
   # `busy_timeout` inside SQLite. Past the bound the caller is answered
   # `{:error, "database is locked"}` instead of the match taking this process
-  # (and, for an append, its stream) down.
+  # (and, for an append, its stream) down. Any other error is answered at once.
+  # Each retry logs a warning, which is also what a test waits on.
   @begin_attempts 3
   defp begin_immediate(db, attempts \\ @begin_attempts) do
     case Sqlite3.execute(db, "BEGIN IMMEDIATE") do
-      :ok -> :ok
-      {:error, "database is locked"} when attempts > 1 -> begin_immediate(db, attempts - 1)
-      {:error, _} = error -> error
+      :ok ->
+        :ok
+
+      {:error, "database is locked"} when attempts > 1 ->
+        Logger.warning(
+          "the store found the database locked by another writer; trying again " <>
+            "(#{attempts - 1} more #{if attempts == 2, do: "try", else: "tries"})"
+        )
+
+        begin_immediate(db, attempts - 1)
+
+      {:error, _} = error ->
+        error
     end
   end
 
   @impl true
-  def handle_call({:append, batches, at}, _from, state) do
+  def handle_call({:append, batches, at}, from, state),
+    do: handle_call({:append, batches, at, nil}, from, state)
+
+  def handle_call({:append, batches, at, receipt}, _from, state) do
     case begin_immediate(state.db) do
-      :ok -> append_batches(state, batches, at)
+      :ok -> append_batches(state, batches, at, receipt)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -1168,6 +1279,17 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
+  def handle_call({:put_receipt, key, value, provisional}, _from, state) do
+    :ok =
+      exec(
+        state.db,
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ?3",
+        [key, value, provisional]
+      )
+
+    {:reply, :ok, state}
+  end
+
   def handle_call({:put_meta, key, value}, _from, state) do
     :ok =
       exec(
@@ -1179,7 +1301,7 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
-  defp append_batches(state, batches, at) do
+  defp append_batches(state, batches, at, receipt) do
     try do
       {last, state} =
         Enum.reduce(batches, {nil, state}, fn {stream_kind, stream_id, changes}, {last, state} ->
@@ -1205,14 +1327,34 @@ defmodule HalC2.Store do
           {last, state}
         end)
 
-      last = last || log_end(state.db)
-      :ok = Sqlite3.execute(state.db, "COMMIT")
-      {:reply, {:ok, last}, state}
+      case put_new_receipt(state.db, receipt) do
+        :ok ->
+          last = last || log_end(state.db)
+          :ok = Sqlite3.execute(state.db, "COMMIT")
+          {:reply, {:ok, last}, state}
+
+        {:taken, value} ->
+          Sqlite3.execute(state.db, "ROLLBACK")
+          {:reply, {:error, {:receipt_taken, value}}, %{state | keys: %{}}}
+      end
     rescue
       error ->
         Sqlite3.execute(state.db, "ROLLBACK")
         # Keys created inside the failed transaction were rolled back too.
         {:reply, {:error, error}, %{state | keys: %{}}}
+    end
+  end
+
+  defp put_new_receipt(_db, nil), do: :ok
+
+  defp put_new_receipt(db, {key, value}) do
+    {:ok, stmt} = Sqlite3.prepare(db, "SELECT value FROM meta WHERE key = ?1")
+    taken = run(db, stmt, [key])
+    :ok = Sqlite3.release(db, stmt)
+
+    case taken do
+      [] -> exec(db, "INSERT INTO meta (key, value) VALUES (?1, ?2)", [key, value])
+      [[value]] -> {:taken, value}
     end
   end
 
@@ -1288,8 +1430,8 @@ defmodule HalC2.Store do
   defp index_message(db, key, {id, role, text, created_at, typed?}) do
     exec(
       db,
-      "INSERT INTO messages (stream, id, role, text, created_at, typed) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(stream, id) DO UPDATE SET role = excluded.role, text = excluded.text, created_at = excluded.created_at, typed = excluded.typed",
-      [key, id, role, text, created_at, if(typed?, do: 1, else: 0)]
+      "INSERT INTO messages (stream, id, role, text, created_at, typed, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(stream, id) DO UPDATE SET role = excluded.role, text = excluded.text, created_at = excluded.created_at, typed = excluded.typed, folded = excluded.folded",
+      [key, id, role, text, created_at, if(typed?, do: 1, else: 0), HalC2.TextFold.fold(text)]
     )
   end
 

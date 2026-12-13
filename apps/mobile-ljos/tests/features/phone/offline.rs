@@ -88,7 +88,9 @@ fn say(world: &mut World, id: &str, fields: serde_json::Value) -> Outcome {
 /// The Background's thread holds a conversation, which the phone opened
 /// and so keeps; and a second thread it lists and never opened.
 fn seed(world: &mut World) -> Outcome {
-    if offline(world).seeded || world.phone().thread.is_empty() {
+    // A scenario that reviewed the thread already holds a conversation the
+    // phone opened; seeding another over its runs would replace it.
+    if offline(world).seeded || world.phone().thread.is_empty() || super::review::reviewing(world) {
         return Ok(());
     }
     offline(world).seeded = true;

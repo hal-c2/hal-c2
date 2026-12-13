@@ -142,6 +142,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.driver_for/1" => "names an instance's driver",
       "HalC2.Orchestration.run_under_way?/1" =>
         "reads whether a run's status is one the model's runs are under way in; it changes no run",
+      "HalC2.Orchestration.TurnWriter.stop_requested?/1" =>
+        "reads whether a stop was recorded for a starting run; such a run ends interrupted before its prompt goes out, as one stopped before `started` does; it changes no run",
       "HalC2.Orchestration.session_call/2" =>
         "answers a call into a session that stopped mid-call as a lookup that found none would; it changes no run",
       "HalC2.Orchestration.TurnWriter.commit/2" => @items,
