@@ -2227,7 +2227,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     point = Task.async(fn -> edit.(%{"config" => %{"repository" => @repo}}) end)
     pid = point.pid
 
-    assert_receive {:trace, ^stream, :receive, {:"$gen_call", {^pid, _}, {:transact, _, _}}},
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", {^pid, _}, {:transact, _, _, _}}},
                    5_000
 
     :erlang.trace(stream, false, [:receive])

@@ -5,7 +5,7 @@
 #   docs/user/source-control.md
 #   packages/contracts/src/git.ts (GitRunStackedActionResult, GitActionToastCta)
 #   packages/contracts/src/rpc.ts (git.runStackedAction, vcs.pull)
-#   apps/server-ex/lib/hal_c2/git_actions.ex (push step, toast)
+#   apps/server-ex/lib/hal_c2/git_actions.ex (push step, toast, pull request head)
 #   apps/server-ex/lib/hal_c2/vcs.ex (pull)
 #   apps/server-ex/lib/hal_c2/projects.ex (auto_pull), apps/server-ex/lib/hal_c2/application.ex (boot task)
 #   packages/contracts/src/settings.ts (defaultAutoPull)
@@ -97,6 +97,22 @@ Feature: Pushing, pulling and guarding the default branch
     Given the checkout is on a local branch named "origin/hotfix"
     When the user pushes it to "origin"
     Then "origin/hotfix" has the new commit
+
+  # hal-c2#1887: a remote that fetches from the base repository and pushes to a fork
+  # (`pushurl`) updates the same remote-tracking branch either way, so an in-sync branch
+  # with no pull request yet may live on either; the fork is asked before one is opened.
+  @mc @priority-high
+  Scenario Outline: A pull request for an in-sync branch that pushes to a fork is opened from where the branch lives
+    Given "origin" fetches from "acme/shop" and pushes to the fork "forker/shop"
+    And "feature/tax" is level with its upstream and lives on <where>
+    When the user creates a pull request
+    Then nothing is pushed and the pull request is opened from "<head>"
+
+    Examples:
+      | where                    | head               |
+      | "acme/shop" only         | feature/tax        |
+      | "forker/shop" only       | forker:feature/tax |
+      | both of them             | forker:feature/tax |
 
   @mc
   Scenario: Pushing an up to date branch does nothing

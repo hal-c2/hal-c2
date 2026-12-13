@@ -270,7 +270,7 @@ defmodule HalC2.Mcp.Tools.Projects do
 
     if result != :ok do
       HalC2.Vcs.remove_worktree(%{"cwd" => root, "path" => worktree["path"], "force" => true})
-      HalC2.Git.run(root, ["branch", "-D", worktree["refName"]])
+      HalC2.Git.run(root, ["branch", "-D", "--", worktree["refName"]])
     end
 
     result

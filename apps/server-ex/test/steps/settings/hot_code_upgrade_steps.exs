@@ -609,7 +609,7 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
 
     HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
     |> HalC2.StreamState.list("message")
-    |> Enum.filter(&(&1["text"] == "Continue where you left off."))
+    |> Enum.filter(&String.starts_with?(&1["text"] || "", "Continue where you left off."))
   end
 
   # A second BEAM MC running this checkout's code with its own home and HTTP

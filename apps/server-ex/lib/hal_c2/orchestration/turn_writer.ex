@@ -227,14 +227,16 @@ defmodule HalC2.Orchestration.TurnWriter do
     # finished, not forever active.
     done = Enum.all?(steps, &(&1["status"] == "completed"))
 
-    fields =
-      %{"steps" => steps}
-      |> then(&if(explanation, do: Map.put(&1, "explanation", explanation), else: &1))
-
     # The item is a snapshot of the list; the plan's status tracks its progress.
     item_status = "completed"
 
     commit(state, fn stream ->
+      before = (stream.entities["plan"][plan_id] || %{})["steps"] || []
+
+      fields =
+        %{"steps" => timed_steps(before, steps, at)}
+        |> then(&if(explanation, do: Map.put(&1, "explanation", explanation), else: &1))
+
       if stream.entities["plan"][plan_id] do
         [
           Orchestration.upsert(
@@ -299,6 +301,35 @@ defmodule HalC2.Orchestration.TurnWriter do
     end)
 
     state
+  end
+
+  # A step is timed from when it started running (`durationAnchorAt`) until it is done
+  # (`durationMs`). A step is the same one while its id and wording are: one reworded
+  # since starts its time again.
+  defp timed_steps(before, steps, at) do
+    for step <- steps do
+      was = Enum.find(before, &(&1["id"] == step["id"] and &1["text"] == step["text"]))
+      anchor = was && was["status"] in ~w(running completed) && was["durationAnchorAt"]
+
+      case step["status"] do
+        "running" ->
+          Map.put(step, "durationAnchorAt", (was["status"] == "running" && anchor) || at)
+
+        "completed" when is_binary(anchor) ->
+          step
+          |> Map.put("durationAnchorAt", anchor)
+          |> Map.put("durationMs", was["durationMs"] || elapsed_ms(anchor, at))
+
+        _ ->
+          step
+      end
+    end
+  end
+
+  defp elapsed_ms(from, to) do
+    {:ok, from, _} = DateTime.from_iso8601(from)
+    {:ok, to, _} = DateTime.from_iso8601(to)
+    max(DateTime.diff(to, from, :millisecond), 0)
   end
 
   @doc """
@@ -802,9 +833,30 @@ defmodule HalC2.Orchestration.TurnWriter do
   process drives the turn from here: if it crashes before `finish/3`, the turn ends
   as failed (`HalC2.Orchestration.TurnWatch`). Returns `:ended`, writing nothing, if
   the run ended while the turn started (the thread was deleted, or the start gave up
-  waiting); the caller then has no turn to drive.
+  waiting); the caller then has no turn to drive. A run the user asked to stop while
+  it started (`stop_requested?/1`) ends here as interrupted, and is `:ended` too: its
+  prompt never reaches the provider (#1737).
   """
   def started(state) do
+    if stop_requested?(state) do
+      finish(state, "interrupted", nil)
+      :ended
+    else
+      mark_started(state)
+    end
+  end
+
+  @doc """
+  Whether a stop was recorded for `state`'s run (its `run_interrupt_request`). A runtime
+  checks it where the turn's prompt would go out, as `started/1` does: a stop that came
+  while the session opened waits behind that opening, and must keep the prompt back.
+  """
+  def stop_requested?(%{thread_id: thread_id, turn: %{ids: %{run: run}}}) do
+    request = "turn-item:run:#{run}:signal:interrupt-request"
+    StreamState.get(HalC2.Streams.state(thread_id), "turn-item")[request] != nil
+  end
+
+  defp mark_started(state) do
     %{turn: turn} = state
     ids = turn.ids
     at = Entities.now()
@@ -939,8 +991,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp unrecorded(_state, _run), do: nil
 
   defp finish_active(state, status, failure, at) do
+    # A run the user stopped, or one whose provider turn failed, keeps what it changed,
+    # as a stopped one nothing drove does (`stopped_checkpoint/4`): its checkpoint and
+    # baselines are its own, captured before the run ends and so before the next run
+    # can start. It is no turn, but the next turn's own diff starts from it.
     checkpoint =
-      if status == "completed",
+      if status in ["completed", "interrupted", "failed"],
         do:
           HalC2.Traces.span("checkpoint.capture", trace_attributes(state), fn ->
             capture_checkpoint(state.turn, at)
@@ -1494,7 +1550,11 @@ defmodule HalC2.Orchestration.TurnWriter do
           %{"status" => active} = run when active in @active_runs ->
             state = abandoned_turn(stream, thread_id, run)
             turn = Map.put(state.turn, :scope_id, args["scopeId"])
-            baselines = if checkpoint, do: baselines(%{turn | cwd: args["cwd"]}, at), else: []
+            # Recorded as of when the capture was asked for, as its checkpoint is.
+            baselines =
+              if checkpoint,
+                do: baselines(%{turn | cwd: args["cwd"]}, args["at"] || at),
+                else: []
 
             open = left_open(stream, run, "completed", at)
 
@@ -1522,7 +1582,9 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   # A run the user stopped that nothing drove keeps what it changed: its checkpoint is
-  # captured from the folder it worked in, as a completed run's is.
+  # captured from the folder it worked in, as a completed run's is. A run abandoned as
+  # failed mostly never started (its provider off or refusing); whatever one that did
+  # left is in the next run's start baseline, so the next turn's diff leaves it out.
   defp stopped_checkpoint(thread_id, run_id, "interrupted", at) do
     stream = HalC2.Streams.state(thread_id)
     scope_id = HalC2.Checkpoint.scope_id(thread_id)

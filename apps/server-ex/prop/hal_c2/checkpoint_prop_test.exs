@@ -14,9 +14,16 @@ defmodule HalC2.CheckpointPropTest do
   @paths ["a.txt", "b.txt", "src/c.txt", "src/d.txt", "docs/e.md"]
   @readme {"README.md", "readme\n"}
 
+  # Every case is a few git processes (a fraction of a second, more on a busy machine),
+  # so 500 cases outlast ExUnit's minute: each property gets up to 2 s a case.
+  @case_ms 2_000
+
+  # The two snapshots are drawn as a list: PropCheck prints a 2-tuple counterexample
+  # as a parallel state machine's `{sequential, parallel}` commands, and crashes.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint puts back the workspace it captured",
     numtests: HalC2.Prop.numtests(25) do
-    forall {first, second} <- {snapshot(), snapshot()} do
+    forall [first, second] <- [snapshot(), snapshot()] do
       round_trip(first, second)
     end
   end
@@ -24,9 +31,10 @@ defmodule HalC2.CheckpointPropTest do
   # The same law for a workspace that is a folder inside a repository: the
   # folder itself stays (even restored empty) and files outside it are left
   # as they were.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint in a subfolder keeps the folder and the rest of the repository",
     numtests: HalC2.Prop.numtests(25) do
-    forall {first, second} <- {sub_snapshot(), sub_snapshot()} do
+    forall [first, second] <- [sub_snapshot(), sub_snapshot()] do
       sub_round_trip(first, second)
     end
   end
@@ -34,21 +42,97 @@ defmodule HalC2.CheckpointPropTest do
   # The same law with an untracked nested repository in the workspace:
   # `git clean` skips it on every pass, so it must neither fail the restore
   # as left behind nor be removed by it.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint leaves an untracked nested repository alone",
     numtests: HalC2.Prop.numtests(25) do
-    forall {first, second} <- {snapshot(), snapshot()} do
+    forall [first, second] <- [snapshot(), snapshot()] do
       nested_round_trip(first, second)
     end
   end
 
-  defp nested_round_trip(first, second) do
-    dir =
-      Path.join(
-        System.tmp_dir!(),
-        "hal-c2-checkpoint-prop-#{System.unique_integer([:positive])}"
-      )
+  # Each run writes a file of its own and ends as the MC ends it. A completed, stopped
+  # or failed provider turn captures a checkpoint and records its baselines
+  # (`TurnWriter.finish_active/4`); a run abandoned as failed (its provider refused,
+  # or died) captures none, and what it wrote is in the next run's start baseline
+  # (`Orchestration.start_turn_now/2`). Only completed runs are turns. A turn's own
+  # diff (the one before it to it) shows its run's file and no other, whatever runs
+  # that are no turn came between.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "a turn's own diff shows only what its run changed",
+    numtests: HalC2.Prop.numtests(25) do
+    forall outcomes <- runs() do
+      own_turn_diffs(outcomes)
+    end
+  end
 
-    File.mkdir_p!(dir)
+  # Up to 8 runs: every mix of non-turns between turns, at a few git processes a run.
+  defp runs, do: resize(8, non_empty(list(oneof(~w(completed interrupted failed abandoned)))))
+
+  defp own_turn_diffs(outcomes) do
+    dir = scratch_dir()
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, %{"README.md" => "readme\n"})
+      git!(dir, ~w(add README.md))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      scope = Checkpoint.scope_id("t")
+
+      runs =
+        for {outcome, n} <- Enum.with_index(outcomes, 1) do
+          :ok = Checkpoint.baseline(dir, scope, n - 1)
+          File.write!(Path.join(dir, "run-#{n}.txt"), "#{n}\n")
+
+          captured =
+            if outcome == "abandoned",
+              do: [],
+              else: [
+                Checkpoint.capture_run(dir, scope, n, "run-#{n}", "n", "t", nil)
+                | Checkpoint.baselines(dir, scope, n, "n", "t", nil)
+              ]
+
+          {n, if(outcome == "abandoned", do: "failed", else: outcome), captured}
+        end
+
+      # A baseline never replaces a ready checkpoint (`TurnWriter.baseline_changes/2`).
+      checkpoints =
+        for {_, _, captured} <- runs, checkpoint <- captured, reduce: %{} do
+          acc ->
+            Map.update(acc, checkpoint["id"], checkpoint, fn
+              %{"status" => "ready"} = had -> had
+              had -> Map.merge(had, checkpoint)
+            end)
+        end
+
+      state = %HalC2.StreamState{
+        entities: %{
+          "run" =>
+            Map.new(runs, fn {n, status, _} ->
+              {"run-#{n}", %{"id" => "run-#{n}", "status" => status}}
+            end),
+          "checkpoint" => checkpoints,
+          "checkpoint-scope" => %{
+            scope => Checkpoint.scope("t", "run-1", "n", "pt", dir, "2026-01-01T00:00:00Z")
+          }
+        }
+      }
+
+      turns = for {n, "completed", _} <- runs, do: n
+
+      turns
+      |> Enum.with_index(1)
+      |> Enum.all?(fn {n, turn} ->
+        {:ok, %{"diff" => diff}} = Checkpoint.turn_diff(state, "t", turn - 1, turn)
+        files = Regex.scan(~r"^\+\+\+ b/(\S+)$"m, diff, capture: :all_but_first)
+        files == [["run-#{n}.txt"]]
+      end)
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  defp nested_round_trip(first, second) do
+    dir = scratch_dir()
 
     try do
       git!(dir, ~w(init -q -b main))
@@ -81,12 +165,7 @@ defmodule HalC2.CheckpointPropTest do
   defp sub_snapshot, do: oneof([exactly(%{}), snapshot()])
 
   defp sub_round_trip(first, second) do
-    dir =
-      Path.join(
-        System.tmp_dir!(),
-        "hal-c2-checkpoint-prop-#{System.unique_integer([:positive])}"
-      )
-
+    dir = scratch_dir()
     sub = Path.join(dir, "packages/app")
     File.mkdir_p!(sub)
 
@@ -129,13 +208,7 @@ defmodule HalC2.CheckpointPropTest do
   end
 
   defp round_trip(first, second) do
-    dir =
-      Path.join(
-        System.tmp_dir!(),
-        "hal-c2-checkpoint-prop-#{System.unique_integer([:positive])}"
-      )
-
-    File.mkdir_p!(dir)
+    dir = scratch_dir()
 
     try do
       git!(dir, ~w(init -q -b main))
@@ -189,6 +262,21 @@ defmodule HalC2.CheckpointPropTest do
     |> Map.delete("staged.txt")
     # The nested repository's files are no part of any snapshot.
     |> Map.reject(fn {path, _content} -> String.starts_with?(path, "vendor/") end)
+  end
+
+  # A repository of the case's own. The OS pid keeps two runs that share a temporary
+  # folder (two `mix prop` at once) apart: `unique_integer` starts over in every VM, and
+  # one run's cleanup would remove the other's repository mid-case.
+  defp scratch_dir do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "hal-c2-checkpoint-prop-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
+
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+    dir
   end
 
   defp git!(dir, args) do

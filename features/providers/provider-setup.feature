@@ -97,7 +97,7 @@ Feature: Provider setup, updates and sign-in
   # Ownership is proven from where the executable really lives, never from a name
   # (apps/server/src/provider/providerMaintenance.ts resolvePackageManagedProviderMaintenance).
   # Upstream #19887: Vite+ provider installs get update prompts, Windows included.
-  @backlog @mc
+  @mc
   Scenario Outline: A package manager that proves it owns the executable updates it
     Given Codex's executable lives in <location>
     When the user opens Codex's update details
@@ -134,7 +134,7 @@ Feature: Provider setup, updates and sign-in
     When the user opens Codex's update details
     Then no update command is offered for Codex
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Node installed by Homebrew still updates its global packages through npm
     Given Codex was installed with npm into a Node that Homebrew installed
     When the user opens Codex's update details
@@ -146,7 +146,7 @@ Feature: Provider setup, updates and sign-in
     When the user opens Codex's update details
     Then no update command is offered for Codex
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A version manager's shim is never updated through Homebrew
     Given Codex's executable is a shim that resolves into Homebrew's mise
     When the user opens Codex's update details
@@ -189,7 +189,7 @@ Feature: Provider setup, updates and sign-in
     When the user updates Codex
     Then Codex's updater runs against that home and not the default one
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The update command is copyable as written
     Given Codex's executable path contains spaces
     When the user opens Codex's update details
@@ -289,7 +289,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #27321: a provider whose settings put a version manager's Node on its PATH failed to
   # update with "npm: NotFound", because the update ran with the server's PATH.
-  @backlog @mc
+  @mc
   Scenario: A provider update runs with the PATH the provider's settings give it
     Given Codex was installed with npm into a Node that only Codex's environment puts on the PATH
     When the user updates Codex

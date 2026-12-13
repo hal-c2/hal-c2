@@ -634,12 +634,7 @@ pub fn register(steps: &mut Steps) {
             let (title, says, why) = (c[0].clone(), c[1] == "says", c[2].clone());
             let id = text(&row(world, &title)?["id"]);
             // The page on screen, for what it tells the user.
-            crate::brick::Brick::show(
-                world,
-                "import QtQuick\nimport HalC2.Bricks\nScheduledTasksSettings {}\n",
-                800.0,
-                1200.0,
-            )?;
+            crate::surface::scheduled_tasks_page(world)?;
             let brick = crate::brick::shown(world)?;
             world.wait_for_with(
                 |w| {
@@ -648,8 +643,12 @@ pub fn register(steps: &mut Steps) {
                         .ok()
                         .flatten()
                         .and_then(|row| brick.find_under(w, row, "triggerError").ok().flatten());
+                    // And in words a user can read: not squeezed to a few
+                    // letters by the row's actions beside them.
                     let shown = label.is_some_and(|label| {
-                        brick.flag(w, label, "visible") && brick.text_of(w, label, "text") == why
+                        brick.flag(w, label, "visible")
+                            && brick.text_of(w, label, "text") == why
+                            && brick.text_of(w, label, "width").parse().unwrap_or(0.0) >= 200.0
                     });
                     shown == says
                 },
