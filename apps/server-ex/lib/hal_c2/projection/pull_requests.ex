@@ -46,13 +46,16 @@ defmodule HalC2.Projection.PullRequests do
   tombstones from the row. Returns the links in their order and how many were left out.
   """
   @spec for_row(term) :: {[map], non_neg_integer}
-  # A stored record can hold a malformed `pullRequests` value. The row carries
-  # no links but reports one left out, so readers that must see every link
-  # (`HalC2.PullRequests.linked_threads/1`) read the thread instead of trusting
-  # an empty row, and the stream server never crashes building it.
-  def for_row(links) when not is_list(links), do: {[], 1}
-
+  # A stored record can hold a malformed `pullRequests` value, or a list with a
+  # link that is not an object. The row carries no links but reports one left out,
+  # so readers that must see every link (`HalC2.PullRequests.linked_threads/1`)
+  # read the thread instead of trusting an empty row, and the stream server never
+  # crashes building it.
   def for_row(links) do
+    if is_list(links) and Enum.all?(links, &is_map/1), do: bound(links), else: {[], 1}
+  end
+
+  defp bound(links) do
     indexed = Enum.with_index(links)
 
     kept =

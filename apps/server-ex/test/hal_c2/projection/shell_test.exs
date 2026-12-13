@@ -446,6 +446,16 @@ defmodule HalC2.Projection.ShellTest do
     assert shell["pullRequestsOmitted"] == 1
   end
 
+  test "a link that is not an object leaves an empty row that points at the thread" do
+    shell =
+      Shell.thread_shell(
+        state([{"thread", Map.put(@thread, "pullRequests", [%{"url" => "u"}, "unreadable"])}])
+      )
+
+    assert shell["pullRequests"] == []
+    assert shell["pullRequestsOmitted"] == 1
+  end
+
   describe "visible items" do
     test "rolled-back runs and superseded interrupts are not counted" do
       shell =
