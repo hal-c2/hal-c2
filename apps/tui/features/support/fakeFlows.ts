@@ -6,6 +6,8 @@ import {
   type Flow,
   type FlowEdge,
   FlowEdgeId,
+  type FlowGrant,
+  type FlowGrantNeed,
   FlowId,
   type FlowNode,
   FlowNodeId,
@@ -25,13 +27,16 @@ export interface FakeFlow {
   nodes: FlowNode[];
   edges: FlowEdge[];
   runs: FlowRun[];
+  /** What its nodes need, and what the user let them do. */
+  needs: FlowGrantNeed[];
+  grants: FlowGrant[];
 }
 
 const text = (key: string, label: string): PluginSettingField => ({ key, label, type: "text" });
 
 const nodeType = (
   spec: Pick<FlowNodeTypeSpec, "type" | "label" | "description" | "category" | "role"> &
-    Partial<Pick<FlowNodeTypeSpec, "inputs" | "outputs" | "config">>,
+    Partial<Pick<FlowNodeTypeSpec, "inputs" | "outputs" | "config" | "permissions">>,
 ): FlowNodeTypeSpec => ({
   pluginId: null,
   inputs: [],
@@ -86,6 +91,15 @@ export const NODE_TYPES: ReadonlyArray<FlowNodeTypeSpec> = [
     outputs: [{ id: "issue", label: "Issue", type: "issue" }],
   }),
   nodeType({
+    type: "aws.billing",
+    label: "AWS Cost Explorer",
+    description: "Reads billing data.",
+    category: "effect",
+    role: "step",
+    outputs: [{ id: "costs", label: "Costs", type: "text" }],
+    permissions: ["aws:read"],
+  }),
+  nodeType({
     type: "ai.summarize",
     label: "Summarize",
     description: "Writes a short account of its text.",
@@ -107,6 +121,8 @@ export interface FakeFlows {
   /** The flow named `name`; throws when there is none. */
   readonly named: (name: string) => FakeFlow;
   readonly add: (name: string, patch?: Partial<Flow>) => FakeFlow;
+  /** Say what a node needs; the flow is held until it is granted, as the MC holds it. */
+  readonly need: (flow: FakeFlow, need: FlowGrantNeed) => void;
   readonly addNode: (flow: FakeFlow, typeLabel: string, label?: string) => FlowNodeId;
   readonly connect: (flow: FakeFlow, from: FlowNodeId, to: FlowNodeId) => void;
   /** Start a run of the flow, or replace the one with this id. */
@@ -143,6 +159,7 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
           ...held.nodes.map((node) => row("flowNode", node)),
           ...held.edges.map((edge) => row("flowEdge", edge)),
           ...held.runs.map((run) => row("flowRun", run)),
+          ...held.grants.map((grant) => row("flowGrant", grant)),
         ]
       : [];
   };
@@ -195,6 +212,8 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
       nodes: [],
       edges: [],
       runs: [],
+      needs: [],
+      grants: [],
     };
     flows.set(id, created);
     changed();
@@ -255,6 +274,45 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     return found;
   };
 
+  // As the MC: a flow is held for each need no grant covers, and runs once none is left.
+  const rehold = (flow: FakeFlow) => {
+    const missing = flow.needs.filter(
+      (need) =>
+        !flow.grants.some(
+          (grant) => grant.nodeId === need.nodeId && grant.permission === need.permission,
+        ),
+    );
+    flow.flow = {
+      ...flow.flow,
+      held:
+        missing.length === 0
+          ? null
+          : { code: "awaitingGrant", reason: "A node waits for a grant.", missing },
+    };
+    changed();
+  };
+  server.on("flow.grant", ({ flowId, nodeId, permission, scope }) => {
+    const flow = held(flowId);
+    flow.grants = [
+      ...flow.grants.filter((g) => !(g.nodeId === nodeId && g.permission === permission)),
+      {
+        id: `${nodeId}:${permission}`,
+        flowId: flow.flow.id,
+        nodeId,
+        permission,
+        scope,
+        grantedAt: at(++next),
+      },
+    ];
+    rehold(flow);
+    return {};
+  });
+  server.on("flow.revoke", ({ flowId, nodeId, permission }) => {
+    const flow = held(flowId);
+    flow.grants = flow.grants.filter((g) => !(g.nodeId === nodeId && g.permission === permission));
+    rehold(flow);
+    return {};
+  });
   server.on("flow.nodeTypes", () => ({ nodeTypes: NODE_TYPES }));
   server.on("flow.create", ({ name }) => ({ flowId: add(name).flow.id }));
   const change = (flowId: string, patch: Partial<Flow>) => {
@@ -309,6 +367,10 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     },
     changed,
     add,
+    need: (flow, need) => {
+      flow.needs.push(need);
+      rehold(flow);
+    },
     run,
     named: (name) => {
       const found = [...flows.values()].find((each) => each.flow.name === name);

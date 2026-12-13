@@ -157,7 +157,9 @@ impl Controller for SavedEnvironments {
         };
         match action {
             "savedEnvironments.pair" => self.pair(engine, &text("link")),
-            "savedEnvironments.remove" => self.remove(engine, &text("id")),
+            "savedEnvironments.remove" => {
+                let _ = self.remove(engine, &text("id"));
+            }
             "savedEnvironments.retry" => {
                 let id = text("id");
                 let link = self.link(&id);
@@ -205,9 +207,12 @@ impl SavedEnvironments {
                 .map(|e| e.id.clone())
                 .collect();
             for id in ids {
-                self.connect_to(engine, &id);
+                self.connect(engine, &id);
             }
         }
+        // Once, after every link is as it will be: a subscription moves
+        // to the link that serves it now, not through the shell's own.
+        self.mc.reroute();
         self.publish(engine);
     }
 
@@ -258,8 +263,16 @@ impl SavedEnvironments {
         self.device = device;
     }
 
-    /// Connects to `id` anew, or says why it cannot.
+    /// Connects to `id` anew, or says why it cannot, and moves what the
+    /// shell held on the link it replaces.
     fn connect_to(&mut self, engine: &Engine, id: &str) {
+        self.connect(engine, id);
+        self.mc.reroute();
+    }
+
+    /// `connect_to` without the reroute: a loop over several reroutes once
+    /// at its end.
+    fn connect(&mut self, engine: &Engine, id: &str) {
         let Some(catalog) = &self.catalog else {
             return;
         };
@@ -300,13 +313,12 @@ impl SavedEnvironments {
             self.blocked.insert(id.to_owned(), error);
             self.disconnect(engine, id, false);
             store::reserve_link(engine, id);
-            return;
         }
-        // What the shell held on the link this one replaces moves to it.
-        self.mc.reroute();
     }
 
     /// Ends the connection to `id`; with `forget`, what it listed goes too.
+    /// What was held on its link moves on only when the caller reroutes
+    /// (once per operation, the store's borrow being over by then).
     fn disconnect(&mut self, engine: &Engine, id: &str, forget: bool) {
         let link = self.links.borrow_mut().remove(id);
         // A blocked one has no link, but the store holds its place.
@@ -430,15 +442,36 @@ impl SavedEnvironments {
     /// connection serves it. The shell's own credential is not the
     /// catalog's (the phone keeps it in pairing.json), so forgetting the
     /// catalog's copy under the same id cannot delete it.
-    pub fn drop_duplicate(&mut self, engine: &Engine, id: &str) {
+    ///
+    /// Why not when the catalog could not be written: nothing changed then,
+    /// and `error` says so too.
+    pub fn drop_duplicate(&mut self, engine: &Engine, id: &str) -> Result<(), String> {
+        if let Some(why) = self.forget_record(id) {
+            return self.refuse(engine, why);
+        }
         self.disconnect(engine, id, false);
-        // What was held on its link is the shell's own to hold now.
         self.mc.reroute();
         self.blocked.remove(id);
-        if let Some(catalog) = &mut self.catalog {
-            catalog.forget(id);
-        }
+        self.error.clear();
         self.publish(engine);
+        Ok(())
+    }
+
+    /// Why the last pairing or forget failed; "" when none.
+    pub fn error(&self) -> &str {
+        &self.error
+    }
+
+    /// Why the record of `id` could not be forgotten; None once it is gone.
+    fn forget_record(&mut self, id: &str) -> Option<String> {
+        self.catalog.as_mut()?.forget(id).err()
+    }
+
+    fn refuse(&mut self, engine: &Engine, why: String) -> Result<(), String> {
+        eprintln!("[catalog] {why}");
+        self.error = why.clone();
+        self.publish(engine);
+        Err(why)
     }
 
     /// Connects each saved environment again, for a shell that emptied what
@@ -451,24 +484,30 @@ impl SavedEnvironments {
             .map(|environment| environment.id.clone())
             .collect();
         for id in ids {
-            self.connect_to(engine, &id);
+            self.connect(engine, &id);
         }
+        self.mc.reroute();
         self.publish(engine);
     }
 
     /// The way back out of one beside the shell's own, as
     /// `savedEnvironments.remove` does; the phone's Pairing calls it too.
-    pub fn remove(&mut self, engine: &Engine, id: &str) {
+    /// Why not when the catalog could not be written: it stays as it was,
+    /// connection included, and `error` says it was not forgotten.
+    pub fn remove(&mut self, engine: &Engine, id: &str) -> Result<(), String> {
         // A copy of the shell's own: what is kept of it is still shown.
         if id == self.mc.open_for() {
             return self.drop_duplicate(engine, id);
         }
-        self.disconnect(engine, id, true);
-        self.blocked.remove(id);
-        if let Some(catalog) = &mut self.catalog {
-            catalog.forget(id);
+        if let Some(why) = self.forget_record(id) {
+            return self.refuse(engine, why);
         }
+        self.disconnect(engine, id, true);
+        self.mc.reroute();
+        self.blocked.remove(id);
+        self.error.clear();
         self.publish(engine);
+        Ok(())
     }
 
     fn publish(&self, engine: &Engine) {

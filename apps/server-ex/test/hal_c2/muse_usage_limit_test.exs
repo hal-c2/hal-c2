@@ -1,4 +1,5 @@
 defmodule HalC2.MuseUsageLimitTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # A Muse turn that fails on the subscription quota (hal-c2#1287) is a usage limit,
   # driven through the fake `muse serve`, whose turn ends `failed` with Muse's quota error.
   use ExUnit.Case, async: false
@@ -61,7 +62,12 @@ defmodule HalC2.MuseUsageLimitTest do
     )
 
     bin = Path.join([fake, "bin", "muse"])
-    File.write!(bin, "#!/bin/sh\nexport FAKE_DIR='#{fake}'\nexec python3 -u '#{@fake}' \"$@\"\n")
+
+    File.write!(
+      bin,
+      "#!/bin/sh\nexport FAKE_DIR=#{sh(fake)}\nexec python3 -u #{sh(@fake)} \"$@\"\n"
+    )
+
     File.chmod!(bin, 0o755)
 
     {:ok, _} =

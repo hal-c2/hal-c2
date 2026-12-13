@@ -1,4 +1,5 @@
 defmodule HalC2.Steps.Platform.HostIntegration do
+  import HalC2.Test.Shell, only: [sh: 1]
   @moduledoc "Steps for features/mc/platform/host-integration.feature."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -550,7 +551,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     World.put_app_env(:codex_version_timeout_ms, 300)
     context = bin(context)
     log = Path.join(context.bin, "codex.log")
-    install_script(context, "codex", ~s(echo "$*" >> "#{log}"\nexec sleep 30))
+    install_script(context, "codex", ~s(echo "$*" >> #{sh(log)}\nexec sleep 30))
     Map.put(context, :codex_log, log)
   end
 
@@ -1062,6 +1063,15 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     config = Path.join(Mc.tmp_dir(context.mc, "user-git"), "config")
     File.write!(config, "[url \"#{to}\"]\n\t#{rule} = #{from}\n")
     World.put_os_env("GIT_CONFIG_GLOBAL", config)
+    context
+  end
+
+  # As an MC started from a shell that lost GIT_CONFIG_VALUE_0 but kept the rest (#1814).
+  step "the MC was started with a git config key in its environment but not its value",
+       context do
+    World.put_os_env("GIT_CONFIG_COUNT", "1")
+    World.put_os_env("GIT_CONFIG_KEY_0", "include.path")
+    World.put_os_env("GIT_CONFIG_VALUE_0", nil)
     context
   end
 

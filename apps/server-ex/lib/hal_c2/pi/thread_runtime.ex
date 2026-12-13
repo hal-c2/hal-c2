@@ -1397,7 +1397,7 @@ defmodule HalC2.Pi.ThreadRuntime do
           true ->
             []
         end
-      end)
+      end) ++ HalC2.Attachments.window_notes(attachments)
 
     message = if lines == [], do: expanded, else: expanded <> "\n\n" <> Enum.join(lines, "\n")
 

@@ -340,9 +340,7 @@ Feature: Thread list and thread actions in the terminal
     When the user clicks the "+" on the project row
     Then the add project page opens
 
-  # Stays @backlog: this card indents the title and branch two cells past the
-  # status dot, but the OpenTUI client (Sidebar.tsx) draws them under the dot.
-  @tui @backlog @priority-high
+  @tui @priority-high
   Scenario: An active thread is a card with its project, age, title and branch
     Given the thread "Alpha" was last active 5 minutes ago
     And the thread "Beta" is selected
@@ -388,7 +386,7 @@ Feature: Thread list and thread actions in the terminal
   @tui
   Scenario: A long title is clipped with an ellipsis
     Given a thread titled "Investigate the flaky checkout test on the release branch"
-    Then its card shows "Investigate the flaky che…"
+    Then its card shows "Investigate the flaky c…"
 
   @tui
   Scenario: An empty list says how to start a thread

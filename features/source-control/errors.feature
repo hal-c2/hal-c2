@@ -124,7 +124,7 @@ Feature: When source control goes wrong
       | rejected as not a fast-forward            | The remote has commits this branch doesn't have. Pull or rebase, then push again.         |
 
   # Upstream #22904: only a push's rejection is named; a rejected fetch is left as it was.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A rejected fetch is not reported as a refused push
     Given git rejects a fetch of "feature/tax" as not a fast-forward
     When the user fetches
@@ -201,7 +201,7 @@ Feature: When source control goes wrong
     And watching pull request 42 goes on
 
   # Upstream #18780: a credential that may read pull requests but not its own account was refused.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Pull requests load for a GitHub credential that cannot read its own profile
     Given the GitHub credential can read pull requests but is refused its user profile
     When the MC reads pull request 42
@@ -317,7 +317,7 @@ Feature: When source control goes wrong
       | a name of 1,000 characters                               | its first 256 characters                        |
 
   # Upstream #8645: a failed git command names its cause
-  @backlog @mc
+  @mc
   Scenario: A failed git command names its cause
     Given a git command fails with a well-known error
     When the failure is shown

@@ -12,7 +12,8 @@
 //!     with the focused control.
 //!   - In a terminal, only a sequence that resolves to a native command with
 //!     terminalFocus set is taken (mod+j, mod+d, mod+shift+d, mod+n, mod+w
-//!     by default); every other chord reaches the terminal.
+//!     by default on Linux and Windows; macOS moves some, see `MAC_DEFAULTS`);
+//!     every other chord reaches the terminal.
 //!   - Unmodified keys are never registered.
 //!   - The application menu's accelerators (mod+, for settings, the app
 //!     zoom) come after every keymap binding, and are not rows in Settings.
@@ -213,12 +214,14 @@ static KNOWN_VARIABLES: LazyLock<HashSet<String>> = LazyLock::new(|| {
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
-    for binding in keymap::default_bindings() {
-        let mut names = Vec::new();
-        if let Some(when) = &binding.when {
-            when.identifiers(&mut names);
+    for mac in [false, true] {
+        for binding in keymap::default_bindings_for(mac) {
+            let mut names = Vec::new();
+            if let Some(when) = &binding.when {
+                when.identifiers(&mut names);
+            }
+            known.extend(names.into_iter().map(str::to_owned));
         }
-        known.extend(names.into_iter().map(str::to_owned));
     }
     known
 });
@@ -506,9 +509,9 @@ impl Keymap {
                 return;
             }
             let count = s.rules.len();
-            s.bindings = keymap::merge(&rules);
-            s.rules = rules;
             let mac = s.mac;
+            s.bindings = keymap::merge_for(&rules, mac);
+            s.rules = rules;
             s.sequences = s
                 .bindings
                 .iter()
@@ -769,11 +772,11 @@ impl Keymap {
 
     /// Rebuilds the rows Settings → Keybindings lists; whether they changed.
     fn refresh_rows(&self) -> bool {
-        let defaults = keymap::default_bindings();
         let (bindings, mac) = {
             let s = self.0.state.borrow();
             (s.bindings.clone(), s.mac)
         };
+        let defaults = keymap::default_bindings_for(mac);
         let mut rows: Vec<Json> = Vec::with_capacity(bindings.len());
         for (index, binding) in bindings.iter().enumerate() {
             let key = keymap::key_text(&binding.shortcut);

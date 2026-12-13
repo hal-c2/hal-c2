@@ -606,9 +606,13 @@ defmodule HalC2.Orchestration.Handoff do
     # An ACP agent's driver is its instance's id.
     kind = if driver in @native_forks, do: driver, else: HalC2.Acp.driver(driver)
 
+    # A source that is running has a live provider session: forking it natively fails
+    # (Claude, OpenCode) or copies the run in flight (Codex), so the fork starts from
+    # the transcript instead (upstream #26901). Checked when the fork first runs.
     native? =
       kind in @native_forks and thread_ref != nil and thread_ref["driver"] == driver and
-        (transfer["sourceProviderInstanceId"] || driver) == instance
+        (transfer["sourceProviderInstanceId"] || driver) == instance and
+        not source_running?(transfer["sourceThreadId"])
 
     boundary =
       if native? and driver in ~w(codex claudeAgent) do
@@ -666,7 +670,11 @@ defmodule HalC2.Orchestration.Handoff do
 
         fork =
           if kind in ~w(pi opencode),
-            do: Map.merge(fork, next_turn(transfer, turn_ref)),
+            do:
+              Map.merge(
+                fork,
+                next_turn(HalC2.Streams.state(transfer["sourceThreadId"]), turn_ref)
+              ),
             else: fork
 
         {Map.merge(fork, source_shape(transfer, thread_ref)), nil, [settled]}
@@ -695,6 +703,13 @@ defmodule HalC2.Orchestration.Handoff do
         {nil, history, [settled, handoff]}
     end
   end
+
+  defp source_running?(source_id),
+    do:
+      source_id
+      |> HalC2.Streams.state()
+      |> StreamState.list("run")
+      |> Enum.any?(&(&1["status"] in ~w(preparing starting running waiting)))
 
   # The fork continues the source's conversation, so it runs with the tools plugins
   # turned off as that conversation started (`HalC2.Orchestration.RunShape`): `shape`.
@@ -744,22 +759,14 @@ defmodule HalC2.Orchestration.Handoff do
       true ->
         native = get_in(boundary, ["nativeTurnRef", "nativeId"])
 
-        # Turns of runs the source has since rolled back are no longer in the
-        # provider's conversation, though their provider turns stay completed:
-        # they are not after the boundary there.
-        attempt_run =
-          Map.new(StreamState.list(source, "run-attempt"), &{&1["id"], &1["runId"]})
-
-        run_status = Map.new(StreamState.list(source, "run"), &{&1["id"], &1["status"]})
+        run_status = turn_run_status(source)
 
         after_boundary =
           turns
           |> Enum.filter(fn turn ->
-            status = run_status[attempt_run[turn["runAttemptId"]]]
-
             turn["providerThreadId"] == boundary["providerThreadId"] and
               turn["ordinal"] > boundary["ordinal"] and turn["status"] in @finished and
-              status in [nil | @finished]
+              run_status.(turn) in [nil | @finished]
           end)
           |> Enum.sort_by(& &1["ordinal"])
 
@@ -782,25 +789,39 @@ defmodule HalC2.Orchestration.Handoff do
     end
   end
 
-  # Pi and OpenCode fork a session before an entry: `before` is the user message of the
-  # source's turn after the fork point, nil when the fork point is the source's latest
-  # turn. `head` is the session's last entry when the fork point settled, so a runtime
-  # can find a next turn the source has not recorded yet.
-  defp next_turn(transfer, turn_ref) do
-    turns =
-      HalC2.Streams.state(transfer["sourceThreadId"])
-      |> StreamState.list("provider-turn")
+  # The status of the run each provider turn belongs to. Turns of runs the source has
+  # since rolled back are no longer in the provider's conversation, though their
+  # provider turns stay completed: no fork cuts at or counts them.
+  defp turn_run_status(source) do
+    attempt_run = Map.new(StreamState.list(source, "run-attempt"), &{&1["id"], &1["runId"]})
+    run_status = Map.new(StreamState.list(source, "run"), &{&1["id"], &1["status"]})
+    &run_status[attempt_run[&1["runAttemptId"]]]
+  end
+
+  @doc """
+  Where a Pi or OpenCode native fork cuts `source` (the source thread's state), which
+  forks a session before an entry: `before` is the user message of the source's turn
+  after the fork point `turn_ref`, nil when the fork point is the source's latest turn
+  still in its conversation. `head` is the session's last entry when the fork point
+  settled, so a runtime can find a next turn the source has not recorded yet. A turn of
+  a run the source has since rolled back is not in the session, so it is no cut.
+  """
+  def next_turn(source, turn_ref) do
+    turns = StreamState.list(source, "provider-turn")
 
     case Enum.find(turns, &(get_in(&1, ["nativeTurnRef", "nativeId"]) == turn_ref["nativeId"])) do
       nil ->
         %{before: nil}
 
       point ->
+        run_status = turn_run_status(source)
+
         before =
           turns
           |> Enum.filter(
             &(&1["providerThreadId"] == point["providerThreadId"] and
-                &1["ordinal"] > point["ordinal"] and &1["nativeTurnRef"] != nil)
+                &1["ordinal"] > point["ordinal"] and &1["nativeTurnRef"] != nil and
+                run_status.(&1) != "rolled_back")
           )
           |> Enum.min_by(& &1["ordinal"], fn -> nil end)
           |> then(&(&1 && get_in(&1, ["nativeTurnRef", "nativeId"])))

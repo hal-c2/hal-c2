@@ -1529,6 +1529,195 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     end
   end
 
+  # --- who owns the executable ----------------------------------------------------------
+
+  # A Codex 0.1.0 script at `real` (under the scratch home), found through a link at
+  # `link`; every other argument prints the version. Installed as the MC's Codex.
+  defp codex_at(context, real, link) do
+    context =
+      HalC2.Steps.Settings.Updates.install(context, "Codex", "a global npm install")
+
+    real = Path.join(context.mc.home, real)
+    link = Path.join(context.mc.home, link)
+    for path <- [real, link], do: File.mkdir_p!(Path.dirname(path))
+
+    File.write!(real, """
+    #!/bin/sh
+    dir=$(dirname "$(readlink -f "$0")")
+    if [ -f "$dir/version" ]; then v=$(cat "$dir/version"); else v=0.1.0; fi
+    echo "codex-cli $v"
+    """)
+
+    File.chmod!(real, 0o755)
+    File.ln_s!(real, link)
+    World.put_app_env(:codex_command, [link])
+    Map.put(context, :codex_link, link)
+  end
+
+  # An npm that logs what it was asked and installs 9.9.9 of the Codex beside it.
+  defp fake_npm(path, log, codex_dir) do
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(path, """
+    #!/bin/sh
+    echo "$@" >> #{log}
+    echo 9.9.9 > #{codex_dir}/version
+    """)
+
+    File.chmod!(path, 0o755)
+  end
+
+  step "Codex's executable is a shim that resolves into Homebrew's mise", context do
+    codex_at(context, "homebrew/Cellar/mise/2025.1.0/bin/mise", "mise/shims/codex")
+  end
+
+  step "Codex was installed with npm into a Node that Homebrew installed", context do
+    node = "homebrew/Cellar/node/22.1.0"
+
+    context =
+      codex_at(
+        context,
+        "#{node}/lib/node_modules/@openai/codex/bin/codex.js",
+        "homebrew/bin/codex"
+      )
+
+    prefix = Path.join(context.mc.home, node)
+
+    fake_npm(
+      Path.join(prefix, "bin/npm"),
+      Path.join(prefix, "npm.log"),
+      Path.dirname(File.read_link!(context.codex_link))
+    )
+
+    Map.put(context, :prefix, prefix)
+  end
+
+  step "Codex's executable path contains spaces", context do
+    context =
+      codex_at(context, "my node/lib/node_modules/@openai/codex/bin/codex.js", "my bin/codex")
+
+    prefix = Path.join(context.mc.home, "my node")
+
+    fake_npm(
+      Path.join(prefix, "bin/npm"),
+      Path.join(prefix, "npm.log"),
+      Path.dirname(File.read_link!(context.codex_link))
+    )
+
+    Map.put(context, :prefix, prefix)
+  end
+
+  # Where each package manager keeps a global package, and what updates it.
+  @managers %{
+    "a Vite+ global install" =>
+      {"home/.vite-plus/packages/@openai/codex/lib/node_modules/@openai/codex/bin/codex.js",
+       ~r/^vp install -g @openai\/codex@latest$/},
+    "a Bun global install" =>
+      {"home/.bun/install/global/node_modules/@openai/codex/bin/codex.js",
+       ~r/^bun add -g @openai\/codex@latest$/},
+    "a pnpm global install" =>
+      {"home/.local/share/pnpm/global/5/node_modules/@openai/codex/bin/codex.js",
+       ~r/^pnpm add -g @openai\/codex@latest$/},
+    "an npm global prefix" =>
+      {"prefix/lib/node_modules/@openai/codex/bin/codex.js",
+       ~r/^npm install -g --prefix \S+\/prefix @openai\/codex@latest$/}
+  }
+
+  step ~r/^Codex's executable lives in (?<location>an? (?:Vite\+|Bun|pnpm|npm) global .+)$/,
+       %{args: [location]} = context do
+    {real, _} = Map.fetch!(@managers, location)
+    context |> codex_at(real, "bin-link/codex") |> Map.put(:location, location)
+  end
+
+  step ~r/^the update command runs (?<updater>.+) to install the latest Codex$/,
+       %{args: [_]} = context do
+    {_, pattern} = Map.fetch!(@managers, context.location)
+    assert context.codex["versionAdvisory"]["updateCommand"] =~ pattern
+    assert context.codex["versionAdvisory"]["canUpdate"]
+    context
+  end
+
+  step "the user opens Codex's update details", context do
+    {providers, ctx} = opened_providers(context)
+    Map.put(ctx, :codex, Enum.find(providers, &(&1["instanceId"] == "codex")))
+  end
+
+  step "no update command is offered for Codex", context do
+    advisory = context.codex["versionAdvisory"]
+    assert advisory["updateCommand"] == nil
+    assert advisory["canUpdate"] == false
+    context
+  end
+
+  step "the update command runs npm and not Homebrew", context do
+    advisory = context.codex["versionAdvisory"]
+    npm = Path.join(context.prefix, "bin/npm")
+
+    assert advisory["updateCommand"] ==
+             "#{npm} install -g --prefix #{context.prefix} @openai/codex@latest"
+
+    assert advisory["canUpdate"]
+    context
+  end
+
+  step "the update command quotes that path so it can be pasted into a shell", context do
+    line = context.codex["versionAdvisory"]["updateCommand"]
+    # What a shell makes of the pasted line is the argv the MC runs.
+    {out, 0} = System.cmd("sh", ["-c", "printf '%s\\n' " <> line])
+
+    assert String.split(out, "\n", trim: true) ==
+             [
+               Path.join(context.prefix, "bin/npm"),
+               "install",
+               "-g",
+               "--prefix",
+               context.prefix,
+               "@openai/codex@latest"
+             ]
+
+    assert line =~ "'"
+    context
+  end
+
+  # --- an update runs with the provider's own PATH ---------------------------------------
+
+  step "Codex was installed with npm into a Node that only Codex's environment puts on the PATH",
+       context do
+    context =
+      codex_at(context, "node/lib/node_modules/@openai/codex/bin/codex.js", "bin-link/codex")
+
+    context = without_npm(context)
+    prefix = Path.join(context.mc.home, "node")
+    refute File.exists?(Path.join(prefix, "bin/npm"))
+    bin = Path.join(context.mc.home, "codex-path")
+    log = Path.join(context.mc.home, "codex-npm.log")
+    fake_npm(Path.join(bin, "npm"), log, Path.dirname(File.read_link!(context.codex_link)))
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        "codex" => %{
+          "environment" => [
+            %{"name" => "PATH", "value" => bin <> ":" <> System.get_env("PATH")}
+          ]
+        }
+      }
+    })
+
+    context |> Map.put(:prefix, prefix) |> Map.put(:npm_log, log)
+  end
+
+  step "the update finds npm on Codex's PATH and installs the latest Codex", context do
+    assert {:ok, %{"providers" => providers}} = context.reply
+
+    assert File.read!(context.npm_log) ==
+             "install -g --prefix #{context.prefix} @openai/codex@latest\n"
+
+    codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+    assert codex["version"] == "9.9.9"
+    assert %{"status" => "succeeded"} = codex["updateState"]
+    context
+  end
+
   # A policy for `driver` that supports every release and recommends `version`.
   defp recommending(driver, version),
     do: %{

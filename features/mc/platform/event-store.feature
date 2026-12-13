@@ -86,7 +86,7 @@ Feature: The MC's event store and projections
     Then it starts without waiting for the writer
 
   # Upstream #24571: a brief lock on the database failed an otherwise healthy run.
-  @backlog @mc
+  @mc
   Scenario: A provider event write retries after a brief database lock
     Given a turn is running in the thread
     And another writer holds the database lock past its timeout once
@@ -311,7 +311,7 @@ Feature: The MC's event store and projections
 
   # Upstream #29806: a client resuming from before what the log still holds loads a snapshot
   # instead of replaying only part of the history.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A client resuming from before what the log still holds loads a snapshot
     Given a client last read a thread at an offset the log no longer holds
     When the client resumes from its offset
@@ -349,7 +349,7 @@ Feature: The MC's event store and projections
     Then it refuses and changes nothing
 
   # Upstream #19436: t3 doctor reclaims database space
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: The doctor command pauses this home's background service while it repairs
     Given the MC runs as a background service for this home
     When the user runs the MC's doctor command with "--fix"

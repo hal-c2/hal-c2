@@ -36,7 +36,7 @@ defmodule HalC2.ProviderUsageLimitsTest do
   test "probes shape Codex windows and credits and Claude's session, weekly and model weeklies" do
     :ok = HalC2.Settings.watch(self())
     start()
-    assert_received {:hal_c2_providers_changed, _}
+    assert_receive {:hal_c2_providers_changed, _}, 5_000
 
     codex = Limits.get("codex")
 
@@ -756,6 +756,39 @@ defmodule HalC2.ProviderUsageLimitsTest do
              %{"rateLimitType" => "seven_day_overage_included", "utilization" => 0.5},
              nil
            ) == nil
+  end
+
+  # The plugin host hears of it (`HalC2.Plugins.provider_account/1`); this test stands
+  # in for the host, so every cast to it arrives here before `:sys.get_state/1` answers.
+  test "plugins hear once when another account signs in to an instance, never on a sign-out" do
+    Process.register(self(), HalC2.Plugins)
+    start()
+    account = fn instance, account -> Limits.remember_account(instance, account) end
+    heard = fn -> :sys.get_state(Limits) end
+
+    # The first account seen is no change, nor the same one's plan or label changing.
+    account.("codex-work", %{"type" => "chatgpt", "email" => "a@example.com"})
+    account.("codex-work", %{"type" => "chatgpt", "email" => "a@example.com", "label" => "Pro"})
+    heard.()
+    refute_received {:"$gen_cast", {:provider_account, "codex-work"}}
+
+    # Signing out is no other account; signing back in to the same one is none either.
+    account.("codex-work", %{"status" => "unauthenticated", "message" => "Sign in."})
+    account.("codex-work", %{"type" => "chatgpt", "email" => "a@example.com"})
+    heard.()
+    refute_received {:"$gen_cast", {:provider_account, "codex-work"}}
+
+    # Another account, after a sign-out or straight away, and an API key in its place.
+    account.("codex-work", %{"status" => "unauthenticated", "message" => "Sign in."})
+    account.("codex-work", %{"type" => "chatgpt", "email" => "b@example.com"})
+    heard.()
+    assert_received {:"$gen_cast", {:provider_account, "codex-work"}}
+    refute_received {:"$gen_cast", {:provider_account, "codex-work"}}
+
+    account.("codex-work", %{"type" => "apiKey", "label" => "OpenAI API Key"})
+    heard.()
+    assert_received {:"$gen_cast", {:provider_account, "codex-work"}}
+    refute_received {:"$gen_cast", {:provider_account, _}}
   end
 
   describe "with_command/2" do

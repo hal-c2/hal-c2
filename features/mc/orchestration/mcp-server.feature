@@ -188,7 +188,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #26502: a search word found inside a provider's name was dropped, so "code" on Codex
   # gave the default listing instead of filtering models.
-  @backlog @mc
+  @mc
   Scenario: A search word that is part of a provider's name still filters its models
     Given provider "codex" offers the models "gpt-code-1" and "gpt-chat-1"
     When the agent of "caller" asks for the orchestrator capabilities with query "code"
@@ -225,18 +225,20 @@ Feature: The HAL-C2 MCP server agents receive
       | grok     |
 
   # Upstream #22889: a search matches every word, legacy models included.
-  @backlog @mc
+  @mc
   Scenario: Searching the capabilities matches every word
+    Given provider "codex" offers the models "sonnet-4-5", "sonnet-3-7" and "opus-4", and the legacy model "sonnet-4"
     When the agent of "caller" asks for the orchestrator capabilities searching "sonnet 4"
     Then the listed models are those whose id or label has both words, legacy models included
 
   # Upstream #26448: "codex" found only the one legacy model with "codex" in its id. A word that
   # names a provider (its id, driver or name) matches all its models; the rest still narrow.
-  @backlog @mc
+  @mc
   Scenario: Searching the capabilities by a provider's name lists that provider's current models
     Given provider "codex" offers current models and one legacy model "gpt-5.3-codex-spark"
     When the agent of "caller" asks for the orchestrator capabilities searching "codex"
     Then "codex" lists its current models
+    And "codex" reports its legacy model as left out
     And searching "codex gpt 5" lists only its models whose id or label has "gpt" and "5"
 
   # Upstream #22889: delegating is not limited to the models the short list shows.
@@ -248,7 +250,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #18109: a disabled provider is reported only as disabled, not as missing its
   # executable or failing its health and sign-in checks, which it never ran.
-  @mc @backlog
+  @mc
   Scenario: A switched-off provider is reported as switched off and nothing else
     Given provider "claude" is switched off
     When the agent of "caller" asks for the orchestrator capabilities
@@ -298,7 +300,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #25661: agents drove simulators over ssh and simctl, out of sight of the Device panel
   # and fighting other threads for them, since only Codex was told to use the device tools.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: Every session with device access is told to drive devices through the device tools
     Given the agent of "caller" runs on <provider> with the device capability
     When its session starts
@@ -314,14 +316,14 @@ Feature: The HAL-C2 MCP server agents receive
       | an ACP agent                     |
 
   # Upstream #25661: a session without device access is told nothing new.
-  @backlog @mc
+  @mc
   Scenario: A session without device access gets no device instructions
     Given the agent of "caller" runs without the device capability
     When its session starts
     Then its instructions say nothing about devices
 
   # Upstream #25661: a failed screenshot said only "Device screenshot failed.".
-  @backlog @mc
+  @mc
   Scenario: A device tool that fails says why
     Given no device is open in the thread of "caller"
     When the agent of "caller" asks for a device screenshot
@@ -349,14 +351,14 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #19751: a background subagent outlives its parent's turn and calls tools with
   # the parent thread's credential. The thread lists it as background work while it runs.
-  @backlog @mc
+  @mc
   Scenario: A caller whose background subagent still runs can still change things
     Given "caller" has no active run
     And "caller" lists a subagent of its own provider instance running in the background
     When that subagent sends a message to another thread of "demo"
     Then the message is sent
 
-  @backlog @mc
+  @mc
   Scenario Outline: Background work that is not the caller's does not keep it running
     Given "caller" has no active run
     And "caller" lists a subagent running in the background that <owner>
@@ -369,14 +371,14 @@ Feature: The HAL-C2 MCP server agents receive
       | runs on a different provider instance than the caller        |
       | has no known owner                                           |
 
-  @backlog @mc
+  @mc
   Scenario: Stopping the background work ends the caller's standing
     Given "caller" has no active run and a subagent running in the background
     When the user stops the background work of "caller"
     And the agent of "caller" sends a message to another thread of "demo"
     Then it fails with code "parent_not_active"
 
-  @backlog @mc
+  @mc
   Scenario: Delegating still needs a running caller
     Given "caller" has no active run and a subagent running in the background
     When that subagent delegates a task
@@ -436,7 +438,7 @@ Feature: The HAL-C2 MCP server agents receive
     But a credential that was revoked stays refused
 
   # Upstream #18552: a turn waiting over a day on a question or approval lost its credential.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A credential stays valid while its turn waits longer than the idle limit
     Given "caller" has a turn in progress waiting on the user's answer
     When the user answers after longer than the idle limit
@@ -501,7 +503,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #29727: events framed with CR-only or mixed line endings were lost, merged into the
   # next one, or held until the stream closed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A streamed answer is split into events whatever its line endings
     Given the MC answers a request as a stream of events ended by <endings>
     When the local command relays it
@@ -880,7 +882,7 @@ Feature: The HAL-C2 MCP server agents receive
       | "https://studio.ts.net" and "http://10.0.0.5:3773", neither connected | on the first ranked of them, "https://studio.ts.net" |
 
   # Upstream #20411: optional tool arguments accept null as left out.
-  @backlog @mc
+  @mc
   Scenario: A HAL-C2 tool called with null for an optional argument treats it as left out
     When an agent reads a thread with "afterPosition" set to null
     Then the thread is read as if "afterPosition" had not been given
