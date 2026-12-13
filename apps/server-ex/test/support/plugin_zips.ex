@@ -31,6 +31,32 @@ defmodule HalC2.Test.PluginZips do
         do: {Path.join(folder, Path.relative_to(path, dir)), File.read!(path)}
   end
 
+  @doc """
+  `zip` with the entry `name` declaring it unpacks to `size` bytes, in its local header
+  and the central directory, whatever its data inflates to: a zip bomb's lie.
+  """
+  def declare_size(zip, name, size) do
+    zip
+    |> :binary.matches(name)
+    |> Enum.reduce(zip, fn {at, _}, zip ->
+      cond do
+        at >= 30 and binary_part(zip, at - 30, 4) == <<0x50, 0x4B, 0x03, 0x04>> ->
+          put_size(zip, at - 30 + 22, size)
+
+        at >= 46 and binary_part(zip, at - 46, 4) == <<0x50, 0x4B, 0x01, 0x02>> ->
+          put_size(zip, at - 46 + 24, size)
+
+        true ->
+          zip
+      end
+    end)
+  end
+
+  defp put_size(zip, at, size) do
+    <<before::binary-size(^at), _::little-32, rest::binary>> = zip
+    before <> <<size::little-32>> <> rest
+  end
+
   # Unix made it, and its mode says symbolic link.
   defp mark_link(zip, name) do
     header = <<0x50, 0x4B, 0x01, 0x02>>

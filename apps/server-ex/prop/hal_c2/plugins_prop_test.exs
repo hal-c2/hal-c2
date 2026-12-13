@@ -10,8 +10,9 @@ defmodule HalC2.PluginsPropTest do
   install one while a process is parked in the code now loaded (an update the host
   refuses must leave that version loaded), install one the cache cannot copy (a later
   scan must load it), install one from an uploaded zip (`plugins.install`: a zip of one
-  package is the same install, and one with an entry outside its folder, a link, two
-  folders or no manifest is refused with the plugins directory and the host unchanged), enable with whatever a client sends as accepted permissions, disable, restart, save
+  package is the same install, and one with an entry outside its folder (in its central
+  directory or only in an entry's local header), a link, two folders, no manifest or a
+  size it does not inflate to is refused with the plugins directory and the host unchanged), enable with whatever a client sends as accepted permissions, disable, restart, save
   settings, or fill them (`fillMissing`: only the keys nothing is saved for; every
   accepted save moves the plugin's `settingsRevision` on) (version 2 of a package takes them live, so its process stays; version 1
   is restarted with them), call the running plugin (whose process must run with the
@@ -254,7 +255,9 @@ defmodule HalC2.PluginsPropTest do
         {1, :absolute},
         {1, :symlink},
         {1, :two},
-        {1, :no_manifest}
+        {1, :no_manifest},
+        {1, :renamed},
+        {1, :lying}
       ])
 
   # How a plugin asked to shape a run can fail.
@@ -1212,6 +1215,25 @@ defmodule HalC2.PluginsPropTest do
 
         :no_manifest ->
           HalC2.Test.PluginZips.zip(Map.delete(files, "#{id}/plugin.json"))
+
+        # The local header, which `:zip` would write, names a file outside the folder
+        # (of the same length) while the central directory lists one inside it.
+        :renamed ->
+          listed = "#{id}/escaped.txt"
+
+          files
+          |> Map.put(listed, "out")
+          |> HalC2.Test.PluginZips.zip()
+          |> :binary.replace(
+            listed,
+            "../" <> String.duplicate("_", byte_size(id) - 2) <> "escaped.txt"
+          )
+
+        # The manifest declares a size it does not inflate to.
+        :lying ->
+          files
+          |> HalC2.Test.PluginZips.zip()
+          |> HalC2.Test.PluginZips.declare_size("#{id}/plugin.json", 1)
       end
 
     {:ok, %{"attachmentId" => upload, "relativeUrl" => "/api/attachments/upload/" <> token}} =
