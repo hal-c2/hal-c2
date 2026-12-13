@@ -155,6 +155,21 @@ defmodule HalC2.PairTest do
     refute File.exists?(Path.join(installed.data, "hal-c2.sqlite"))
   end
 
+  # The command it suggests names the same variable that chose the home, so following it
+  # pairs with what it starts.
+  for {kind, var} <- [root: "HAL_C2_HOME", mc: "HAL_C2_MC_HOME"] do
+    test "a chosen #{kind} home with no server running names #{var} in the start command",
+         %{tmp_dir: dir} do
+      chosen = Path.join(dir, "chosen")
+      Application.put_env(:hal_c2, :home, {unquote(kind), chosen})
+
+      assert {:error, message} = HalC2.Pair.command(["--release"])
+      assert message =~ "No running server was found"
+      assert message =~ "`#{unquote(var)}=#{chosen} hal-c2-service`"
+      refute File.exists?(chosen)
+    end
+  end
+
   test "a mapping is not blessed when neither side has an identity to check", %{tmp_dir: dir} do
     # The installed MC's identity file is empty and it answers "" at its
     # origin, as does the mapping's target: "" must not match "".

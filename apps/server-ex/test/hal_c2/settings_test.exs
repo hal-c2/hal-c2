@@ -51,7 +51,14 @@ defmodule HalC2.SettingsTest do
   end
 
   # Linux follows 40 links in one path and refuses the 41st (ELOOP); so does a save.
-  test "a save follows as many links as the system does", %{tmp_dir: dir, path: path} do
+  test "a save follows as many links as the system does", %{tmp_dir: tmp, path: path} do
+    # The system counts every link in the whole path, so a scratch folder that sits under
+    # a link (a symlinked TMPDIR) would use some of the 40: work from its resolved place.
+    dir = HalC2.Paths.canonical(tmp)
+    path = Path.join(dir, Path.basename(path))
+    Application.put_env(:hal_c2, :home, dir)
+    :ok = stop_supervised(Settings)
+    start_supervised!(Settings)
     target = Path.join(dir, "dotfiles.json")
     File.write!(target, "{}")
 
