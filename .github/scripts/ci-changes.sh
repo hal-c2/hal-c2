@@ -4,6 +4,9 @@
 #   scenarios              a JSON list of the scenario groups to run
 #   named                  every directory those groups name, for `rest` to leave out
 #   proofs                 a JSON list of the Maude proofs to run
+#   desktop, phone         "true" or "false": the main check runs the Ljós shell's workflow
+#                          (desktop-ljos.yml, mobile-ljos.yml), scenarios included. A pull
+#                          request runs their quick tier in those workflows instead.
 #
 # Run with HEAD a pull request's merge commit or a push to main, so HEAD^1..HEAD is the
 # whole change, unless a push to main holds several commits (a rebase merge). Then it is
@@ -40,6 +43,11 @@ named=$(printf '%s\n' "${scenario_groups[@]}" | grep -vx rest | tr ' ' '\n' | pa
 # runs only when its model does, or when what every proof runs on changes.
 all_proofs='^(apps/server-ex/(mix\.exs|mix\.lock|config/proof\.exs|proof/support/|proof/test_helper\.exs)|\.github/(workflows/ci\.yml|scripts/ci-changes\.sh|actions/setup-mc/))'
 
+# What each Ljós shell builds from, or holds scenarios of in its RATCHET. Unlike the lists
+# above, these name what it does depend on, as its workflow's pull_request paths do.
+desktop_inputs='^(apps/desktop-ljos/|packages/qml/|apps/server-ex/VERSION$|features/|plugins/|native/syntax/|mise-tasks/desktop-ljos/|\.github/(workflows/(ci|desktop-ljos)\.yml|scripts/ci-changes\.sh)$)'
+phone_inputs='^(apps/(mobile|desktop)-ljos/|packages/qml/|features/|\.github/(workflows/(ci|mobile-ljos)\.yml|scripts/ci-changes\.sh)$)'
+
 proofs=$(git ls-tree --name-only HEAD apps/server-ex/proof/hal_c2/ | sed -nE 's|.*/(.*)_proof_test\.exs$|\1|p')
 
 # Whether anything changed outside the paths a job cannot depend on. Not `| grep -q .`: it
@@ -73,14 +81,19 @@ scenario_groups_for() {
 
 mode=${1:-pr}
 if [ "$mode" = skip ]; then
-  mc=false unit=false props=false tui=false scenarios='' selected=''
+  mc=false unit=false props=false tui=false scenarios='' selected='' desktop=false phone=false
 elif [ "$mode" = all ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
-  mc=true unit=true props=true tui=true selected=$proofs
+  mc=true unit=true props=true tui=true selected=$proofs desktop=true phone=true
   scenarios=$(printf '%s\n' "${scenario_groups[@]}")
 else
   # Without rename detection a moved file lists both paths: it left one place and reached another.
   changed=$(git diff --no-renames --name-only "${CI_BASE:-HEAD^1}" HEAD)
   mc=$(needed '^$')
+  desktop=false phone=false
+  if [ "$mode" = check ]; then
+    if grep -qE "$desktop_inputs" <<<"$changed"; then desktop=true; fi
+    if grep -qE "$phone_inputs" <<<"$changed"; then phone=true; fi
+  fi
   if [ "$mode" = merged ]; then
     unit=false props=false tui=false scenarios='' selected=''
   else
@@ -131,3 +144,5 @@ echo "tui=$tui"
 echo "scenarios=$(json_list "$scenarios")"
 echo "named=$named"
 echo "proofs=$(json_list "$proof_jobs")"
+echo "desktop=$desktop"
+echo "phone=$phone"
