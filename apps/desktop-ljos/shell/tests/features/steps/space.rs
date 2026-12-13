@@ -2323,10 +2323,10 @@ fn active_space_page(world: &mut World) -> Outcome<Brick> {
         world.part::<Shown>().0 = Some(page);
         return Ok(page);
     }
-    if let Some(brick) = world.part::<Shown>().0 {
-        if brick.root(world).is_some() {
-            return Ok(brick);
-        }
+    if let Some(brick) = world.part::<Shown>().0
+        && brick.root(world).is_some()
+    {
+        return Ok(brick);
     }
     Brick::show(
         world,
