@@ -175,11 +175,12 @@ defmodule HalC2.Subprocess.Durable do
 
   def child_spec(opts), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
 
+  # `:os_type` stands in for the system in tests, as elsewhere.
   @doc "Whether a program may be started durable here."
   def enabled?,
     do:
       Application.get_env(:hal_c2, :durable_programs, true) and
-        HalC2.Paths.platform() != :windows
+        not match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type()))
 
   @doc "Where the programs' dirs live."
   def root, do: Path.join(HalC2.Paths.state_dir(), "durable")
