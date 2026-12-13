@@ -1,4 +1,6 @@
 defmodule HalC2.GitHubRoutePropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   `HalC2.Git.use_gh_for_github/0` against a model of the route git takes to GitHub:
   git as configured because the GitHub CLI is signed out (an empty include), git on
@@ -52,8 +54,8 @@ defmodule HalC2.GitHubRoutePropTest do
 
     File.write!(Path.join(bin, "ssh"), """
     #!/bin/sh
-    echo $$ >> '#{bin}/ssh.pids'
-    case "$(cat '#{bin}/outcome')" in
+    echo $$ >> #{sh(bin <> "/ssh.pids")}
+    case "$(cat #{sh(bin <> "/outcome")})" in
       answers) echo "Hi acme! You've successfully authenticated, but GitHub does not provide shell access." >&2; exit 1 ;;
       refused) echo 'git@github.com: Permission denied (publickey).' >&2; exit 255 ;;
       unreachable) echo 'ssh: Could not resolve hostname github.com' >&2; exit 255 ;;

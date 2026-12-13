@@ -49,6 +49,8 @@ pub struct FakeConfig {
     pub hold_reads: bool,
     /// Another client saves right after each read.
     pub edit_on_read: bool,
+    /// Another client adds this provider instance right after the next read.
+    pub add_on_read: Option<(String, Value)>,
     pub refuse_writes: String,
     /// Sensitive provider variables sealed out of the document, by
     /// "<instance>/<name>" (HalC2.ProviderSecrets).
@@ -260,7 +262,16 @@ fn read_settings(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         return Ok(());
     }
     let (settings, version, edit) = (fake.settings.clone(), fake.version, fake.edit_on_read);
+    let added = fake.add_on_read.take();
     mc.reply(rpc, json!({"settings": settings, "version": version}));
+    if let Some((id, instance)) = added {
+        let mut instances = match settings.get("providerInstances") {
+            Some(Value::Object(instances)) => instances.clone(),
+            _ => Map::new(),
+        };
+        instances.insert(id, instance);
+        save_elsewhere(mc, "providerInstances", Value::Object(instances), true);
+    }
     if edit {
         let n = settings
             .get("otherEdits")

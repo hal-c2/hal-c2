@@ -1,4 +1,5 @@
 defmodule HalC2.GitActionsTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   use ExUnit.Case, async: false
 
   alias HalC2.GitActions
@@ -345,14 +346,14 @@ defmodule HalC2.GitActionsTest do
 
     File.write!(gh, """
     #!/bin/sh
-    echo "$@" >> "#{log}"
+    echo "$@" >> #{sh(log)}
     if [ "$1 $2" = "pr list" ]; then echo '[]'; exit 0; fi
     if [ "$1 $2" = "pr create" ]; then
       while [ $# -gt 0 ]; do
         if [ "$1" = "--head" ]; then head="$2"; fi
         shift
       done
-      git --git-dir="#{origin}" rev-parse -q --verify "refs/heads/$head" > /dev/null ||
+      git --git-dir=#{sh(origin)} rev-parse -q --verify "refs/heads/$head" > /dev/null ||
         { echo "pull request create failed: Head sha can't be blank" >&2; exit 1; }
       echo 'https://github.com/acme/shop/pull/7'; exit 0
     fi
@@ -802,7 +803,7 @@ defmodule HalC2.GitActionsTest do
 
     File.write!(gh, """
     #!/bin/sh
-    echo "$@" >> "#{log}"
+    echo "$@" >> #{sh(log)}
     if [ "$1 $2" = "pr list" ]; then echo '#{pr_list_json}'; exit 0; fi
     if [ "$1 $2" = "pr create" ]; then echo 'https://github.com/acme/shop/pull/7'; exit 0; fi
     echo '{}'
@@ -823,7 +824,7 @@ defmodule HalC2.GitActionsTest do
 
     File.write!(claude, """
     #!/bin/sh
-    cat > "#{Path.join(dir, "claude.log")}"
+    cat > #{sh(Path.join(dir, "claude.log"))}
     printf '{"type":"result","structured_output":{"subject":"Add greeting file.","title":"Add greeting","body":"- says hello","branch":"add greeting"}}\\n'
     """)
 

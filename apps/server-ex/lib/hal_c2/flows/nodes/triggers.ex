@@ -24,10 +24,11 @@ defmodule HalC2.Flows.Nodes.Schedule do
   Starts a run on a cadence while the flow is on: the flow's timer record
   (`HalC2.ScheduledTasks.put_flow_task/1`) fires it. The cadence is the one
   scheduled tasks have always had (`packages/contracts/src/scheduledTask.ts`):
-  an interval, or a local time of day on chosen weekdays. A `timeOfDay` in the
-  config picks the second; otherwise the interval is `everyMs` when a client
-  that counts milliseconds set it (the scheduled tasks form does), else
-  `everyMinutes`.
+  an interval, a local time of day on chosen weekdays, or one date and time. A
+  `runAt` in the config picks the last and a `timeOfDay` the second, and a
+  config holding both is refused, so neither hides the other; otherwise the
+  interval is `everyMs` when a client that counts milliseconds set it (the
+  scheduled tasks form does), else `everyMinutes`.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -38,17 +39,22 @@ defmodule HalC2.Flows.Nodes.Schedule do
       "type" => "trigger.schedule",
       "label" => "On a schedule",
       "description" =>
-        "Starts the flow every so many minutes, or at a local time of day, while it is on.",
+        "Starts the flow every so many minutes, at a local time of day, or once at a date and time, while it is on.",
       "category" => "trigger",
       "role" => "source",
       "outputs" => [output("event", "Event", "event")],
       "config" => [
         setting("everyMinutes", "Every (minutes)", "number", %{"default" => 60}),
         setting("timeOfDay", "At (HH:MM)", "text", %{
-          "description" => "Run at this local time instead of every so many minutes."
+          "description" =>
+            "Run at this local time instead of every so many minutes. Leave it empty for a run once at a date and time."
         }),
         setting("weekdays", "Weekdays", "list", %{
           "description" => "For a time of day: 0 is Sunday, 6 is Saturday. Empty is every day."
+        }),
+        setting("runAt", "Once at", "text", %{
+          "description" =>
+            "Run once at this date and time, with its offset, such as 2026-11-03T09:00Z. Leave the time of day empty."
         })
       ]
     })
@@ -67,6 +73,26 @@ defmodule HalC2.Flows.Nodes.Schedule do
 
   @impl true
   def validate(config) do
+    run_at = text(config, "runAt")
+
+    cond do
+      run_at != nil and run_at(run_at) == nil ->
+        {:error,
+         "The run time must be a date and time with an offset, such as 2026-11-03T09:00Z."}
+
+      run_at != nil and text(config, "timeOfDay") != nil ->
+        {:error,
+         "A schedule runs at a time of day or once at a date and time, not both. Clear one of them."}
+
+      run_at != nil ->
+        :ok
+
+      true ->
+        validate_time(config)
+    end
+  end
+
+  defp validate_time(config) do
     case text(config, "timeOfDay") do
       nil ->
         :ok
@@ -80,14 +106,51 @@ defmodule HalC2.Flows.Nodes.Schedule do
 
   @doc "The node's schedule, as a timer record and the scheduled tasks form hold it."
   def schedule(config) do
-    case text(config, "timeOfDay") do
-      nil ->
+    case {text(config, "runAt"), text(config, "timeOfDay")} do
+      {nil, nil} ->
         %{"type" => "interval", "everyMs" => interval_ms(config)}
 
-      time ->
+      {nil, time} ->
         %{"type" => "fixed_time", "timeOfDay" => time, "weekdays" => weekdays(config)}
+
+      {run_at, _time} ->
+        %{"type" => "once", "runAt" => canonical_run_at(run_at)}
     end
   end
+
+  @doc """
+  A run time as the MC keeps it, in UTC with milliseconds like
+  `Date#toISOString` (`2026-11-03T09:00:00.000Z`), the one form every client's
+  contract reads; a value `run_at/1` cannot read comes back as it was.
+  """
+  def canonical_run_at(value) do
+    case run_at(value) do
+      %DateTime{microsecond: {us, _}} = at ->
+        DateTime.to_iso8601(%{at | microsecond: {div(us, 1000) * 1000, 3}})
+
+      nil ->
+        value
+    end
+  end
+
+  @doc """
+  The instant an ISO date and time with an offset names (`2026-11-03T09:00Z`,
+  seconds optional), or nil: a time without an offset, an impossible day, or
+  one outside the years 0000 to 9999 is no run time.
+  """
+  def run_at(value) when is_binary(value) do
+    value =
+      Regex.replace(~r/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-])/, String.trim(value), "\\1:00\\2")
+
+    with {:ok, at, _offset} <- DateTime.from_iso8601(value),
+         true <- at.year in 0..9999 do
+      at
+    else
+      _ -> nil
+    end
+  end
+
+  def run_at(_value), do: nil
 
   # A count an older MC saved under the minute floor still reads back as it
   # was (the read model keeps it; saving the task again refuses it), so only

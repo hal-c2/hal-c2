@@ -71,7 +71,8 @@ export function formatDuration(durationMs: number): string {
     // A whole number of seconds drops the trailing zero ("7s", not "7.0s").
     return tenths >= 10 ? "10s" : `${tenths}s`;
   }
-  if (durationMs < 60_000) return `${Math.round(durationMs / 1_000)}s`;
+  // A time that rounds up to a minute reads as one ("1m", never "60s": upstream #20299).
+  if (durationMs < 59_500) return `${Math.round(durationMs / 1_000)}s`;
   const totalSeconds = Math.round(durationMs / 1_000);
   const hours = Math.floor(totalSeconds / 3_600);
   const minutes = Math.floor((totalSeconds % 3_600) / 60);

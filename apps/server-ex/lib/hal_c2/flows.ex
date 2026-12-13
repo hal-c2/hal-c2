@@ -919,16 +919,21 @@ defmodule HalC2.Flows do
   timer records any other answer as a failed run, so a scheduled task's history says
   how its prompt fared, not merely that its run queued). The timer only fires a
   schedule it armed, which arming only a flow that is on does; a timer run someone
-  asked for by hand (a scheduled task's "run now") fires a paused flow too. The timer
-  starts before flows do, so a record overdue as the MC starts can fire first; that
-  run fails saying so, and the next goes on schedule.
+  asked for by hand (a scheduled task's "run now") fires a paused flow too.
+
+  Flows that are down (not started yet, or restarting) answer `{:error, :not_started}`,
+  whether the run finds them down as it starts or they go down before its flow's
+  `Live` takes it (`Live.take/2`), as does a run whose `Live` alone stopped before
+  taking it: the run never began, and the timer holds the record until it can fire
+  it again rather than count a failed run. A `Live` that stops after taking the run
+  still fails it, so no run goes twice.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
     with :ok <- started(),
          {:ok, flow} <- fetch(flow_id),
          :ok <- not_held(flow),
          {:ok, %{"status" => "completed"}, _answer} <-
-           Live.call(flow_id, %{
+           Live.take(flow_id, %{
              node_id: node_id,
              payload: %{"firedAt" => Entities.now()},
              key: "schedule:" <> fire_key,
@@ -941,8 +946,13 @@ defmodule HalC2.Flows do
       # The key already started its run: a fire delivered twice answers that run.
       {:ok, run_id} when is_binary(run_id) -> {:ok, flow_id}
       {:ok, run, _answer} -> {:error, node_error(run) || "The flow's run #{run["status"]}."}
+      {:error, :not_started} -> {:error, :not_started}
       {:error, %{"message" => message}} -> {:error, message}
     end
+  catch
+    # The flows' supervisor of Lives went away between the check and the start of the
+    # flow's Live: no Live took the run.
+    :exit, {_reason, {GenServer, :call, [HalC2.Flows.Lives | _]}} -> {:error, :not_started}
   end
 
   def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
@@ -962,10 +972,13 @@ defmodule HalC2.Flows do
     failed || run["error"]
   end
 
-  defp started do
-    if Process.whereis(HalC2.Flows.Lives),
-      do: :ok,
-      else: {:error, %{"message" => "Flows had not started yet on this MC."}}
+  @doc """
+  Whether flows can take a run: `:ok` once their processes are up, `{:error,
+  :not_started}` before they start and while they restart. The scheduled tasks'
+  timer arms a flow's record on the same answer.
+  """
+  def started do
+    if Process.whereis(HalC2.Flows.Lives), do: :ok, else: {:error, :not_started}
   end
 
   # --- boot --------------------------------------------------------------------------
@@ -1211,12 +1224,29 @@ defmodule HalC2.Flows do
       "timeOfDay" => time,
       "weekdays" => List.wrap(schedule["weekdays"]),
       "everyMinutes" => nil,
-      "everyMs" => nil
+      "everyMs" => nil,
+      "runAt" => nil
     }
   end
 
   def schedule_config(%{"type" => "interval", "everyMs" => ms}) when is_integer(ms) do
-    %{"everyMs" => ms, "everyMinutes" => ms / 60_000, "timeOfDay" => nil, "weekdays" => nil}
+    %{
+      "everyMs" => ms,
+      "everyMinutes" => ms / 60_000,
+      "timeOfDay" => nil,
+      "weekdays" => nil,
+      "runAt" => nil
+    }
+  end
+
+  def schedule_config(%{"type" => "once", "runAt" => run_at}) do
+    %{
+      "runAt" => run_at,
+      "timeOfDay" => nil,
+      "weekdays" => nil,
+      "everyMinutes" => nil,
+      "everyMs" => nil
+    }
   end
 
   def schedule_config(_schedule), do: %{"everyMinutes" => 60}
@@ -1227,7 +1257,19 @@ defmodule HalC2.Flows do
   # reads back). An edit that sets only the minutes the editor exposes must
   # not leave the stale millisecond count in charge, and one that sets only
   # milliseconds refreshes the minutes beside it, as a task save writes them.
+  # A run time is kept in the one form the RPC path stores and every client's
+  # contract reads (`canonical_run_at/1`): Elixir also reads `2099-06-01
+  # 09:00:00Z`, which the clients would not.
   defp edited_schedule(config, "trigger.schedule", changes) do
+    config =
+      case config["runAt"] do
+        run_at when is_binary(run_at) ->
+          Map.put(config, "runAt", HalC2.Flows.Nodes.Schedule.canonical_run_at(run_at))
+
+        _ ->
+          config
+      end
+
     cond do
       changes["everyMinutes"] != nil and changes["everyMs"] == nil ->
         Map.delete(config, "everyMs")

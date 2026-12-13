@@ -208,4 +208,64 @@ defmodule HalC2.Web.WireTest do
       assert Wire.entity("turn-item", item) == item
     end
   end
+
+  describe "a provider-defined tool's output" do
+    defp tool(output), do: %{"id" => "t", "type" => "dynamic_tool", "output" => output}
+
+    test "goes as the ids its result named and whether it failed" do
+      text = JSON.encode!(%{"threadId" => "th-1", "messageId" => "m-1", "body" => "long"})
+
+      assert Wire.entity("turn-item", tool([%{"type" => "text", "text" => text}]))["output"] ==
+               %{"threadId" => "th-1", "messageId" => "m-1"}
+
+      assert Wire.entity("turn-item", tool(%{"isError" => true, "content" => "boom"}))["output"] ==
+               %{"isError" => true}
+
+      created = %{"threads" => [%{"threadId" => "a"}, %{"status" => "rolled_back", "x" => 1}]}
+
+      assert Wire.entity("turn-item", tool(%{"structuredContent" => created}))["output"] ==
+               %{"threads" => [%{"threadId" => "a"}, %{"status" => "rolled_back"}]}
+    end
+
+    test "a result that names nothing is left off" do
+      refute Map.has_key?(Wire.entity("turn-item", tool("plain text")), "output")
+      refute Map.has_key?(Wire.entity("turn-item", tool(String.duplicate("x", 20_000))), "output")
+    end
+
+    test "a partial list of created threads drops the count it would get wrong" do
+      threads = %{"threadId" => "top", "threads" => [%{"threadId" => "a"}, "junk"]}
+      refute Map.has_key?(Wire.entity("turn-item", tool(threads)), "output")
+    end
+
+    test "a patch sets the compact form, or unsets it when the result names nothing" do
+      set =
+        Wire.patch("turn-item", %{"s" => %{"output" => %{"taskId" => "k"}}}, "dynamic_tool", nil)
+
+      assert set == %{"s" => %{"output" => %{"taskId" => "k"}}}
+
+      assert Wire.patch("turn-item", %{"s" => %{"output" => "ok"}}, "dynamic_tool", nil) ==
+               %{"u" => ["output"]}
+    end
+
+    test "an append is read with the text it grows" do
+      was = tool(~s({"threadId":))
+
+      assert Wire.patch("turn-item", %{"a" => %{"output" => ~s("th-2"})}}, "dynamic_tool", was) ==
+               %{"s" => %{"output" => %{"threadId" => "th-2"}}}
+
+      # An output grown past what is read names nothing, and is not built to find out.
+      long = tool(String.duplicate("x", 16_384))
+
+      assert Wire.patch("turn-item", %{"a" => %{"output" => "y"}}, "dynamic_tool", long) ==
+               %{"u" => ["output"]}
+
+      assert Wire.tool_basis(long) == %{"output" => String.duplicate("x", 16_384)}
+      longer = tool(String.duplicate("x", 40_000))
+      assert byte_size(Wire.tool_basis(longer)["output"]) == 16_385
+
+      # A replay does not know the text at the client's offset: the item goes whole.
+      grown = tool(~s({"threadId":"th-2"}))
+      assert Wire.replay_patch("turn-item", %{"a" => %{"output" => "x"}}, grown) == :replacement
+    end
+  end
 end

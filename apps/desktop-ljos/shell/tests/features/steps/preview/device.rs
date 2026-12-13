@@ -753,7 +753,16 @@ fn register_devices(steps: &mut Steps) {
             wait_for_engine(
                 world,
                 |w| devices_frame(w, id).is_some_and(|f| read_text(w, f, "url") == url),
-                |_| format!("the {id:?} frame to show {url}"),
+                |w| {
+                    let shown: Vec<String> = DEVICES
+                        .iter()
+                        .map(|id| match devices_frame(w, id) {
+                            Some(f) => format!("{id}: {}", read_text(w, f, "url")),
+                            None => format!("{id}: no frame"),
+                        })
+                        .collect();
+                    format!("the {id:?} frame to show {url}; the frames show {shown:?}")
+                },
             )?;
         }
         Ok(())
