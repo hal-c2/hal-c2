@@ -1,4 +1,5 @@
 defmodule HalC2.TurnLifecycleTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # Regressions proof/hal_c2/turns_proof_test.exs found: a run's start and end racing a
   # delete, a start that gave up, a start that could not reach its runtime, and an idle
   # session's release. Codex stands for every runtime there; the runtimes' own handling
@@ -42,7 +43,7 @@ defmodule HalC2.TurnLifecycleTest do
     # Pi runs its settings' binary, never the `pi` on PATH.
     pi = Path.join([dir, "bin", "pi"])
     File.mkdir_p!(Path.dirname(pi))
-    File.write!(pi, "#!/bin/sh\nFAKE_DIR='#{dir}' exec python3 -u '#{@fake_pi}' \"$@\"\n")
+    File.write!(pi, "#!/bin/sh\nFAKE_DIR=#{sh(dir)} exec python3 -u #{sh(@fake_pi)} \"$@\"\n")
     File.chmod!(pi, 0o755)
     File.write!(Path.join(dir, "config.json"), "{}")
     Application.put_env(:hal_c2, :settings_check_ms, nil)

@@ -860,7 +860,7 @@ Feature: Runs, interruptions and the queue
     And the notice about what the agent is doing waits behind it
 
   # Upstream #20299: a time that rounds up to a minute reads as a minute.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A time just under a minute reads as one minute
     Given a turn has been working for 59.5 seconds
     Then its elapsed time reads "1m", not "60s"

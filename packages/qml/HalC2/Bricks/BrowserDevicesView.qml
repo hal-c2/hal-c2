@@ -92,6 +92,14 @@ Item {
                     settings.errorPageEnabled: false
                     settings.focusOnNavigationEnabled: false
 
+                    // A superseded load can abort after the new one started and
+                    // leave the frame on the page it was sent away from (`leftUrl`).
+                    // A load that ends back there is sent on to `pageUrl` once per
+                    // page (`retried`); one that ends anywhere else (a redirect, a
+                    // trailing slash, a fragment) is where the page went, and stays.
+                    property string leftUrl: ""
+                    property string retried: ""
+
                     function applyAppearance() {
                         view.userScripts.clear();
                         if (root.appearance !== "system") {
@@ -111,11 +119,22 @@ Item {
                             view.url = root.pageUrl;
                     }
 
+                    onLoadingChanged: info => {
+                        if (info.status === WebEngineView.LoadStartedStatus || root.pageUrl.length === 0)
+                            return;
+                        if (view.leftUrl.length > 0 && view.url.toString() === view.leftUrl && view.retried !== root.pageUrl) {
+                            view.retried = root.pageUrl;
+                            view.url = root.pageUrl;
+                        }
+                    }
+
                     Connections {
                         target: root
                         function onPageUrlChanged() {
-                            if (root.pageUrl.length > 0 && view.url.toString() !== root.pageUrl)
+                            if (root.pageUrl.length > 0 && view.url.toString() !== root.pageUrl) {
+                                view.leftUrl = view.url.toString();
                                 view.url = root.pageUrl;
+                            }
                         }
                         function onAppearanceChanged() {
                             view.applyAppearance();

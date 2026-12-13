@@ -617,6 +617,35 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context |> Map.put(:reply, reply) |> put_in([:tasks, title], task["id"])
   end
 
+  step "an agent schedules {string} to run once tomorrow at {word}",
+       %{args: [title, time]} = context do
+    context = context |> pin(at(context, "08:00")) |> caller("caller", "demo")
+    run_at = at(%{context | day: Date.add(context.day, 1)}, time)
+
+    reply =
+      tool(context, "caller", "schedule_task", %{
+        "title" => title,
+        "prompt" => "Check CI on the open pull requests.",
+        "schedule" => %{"type" => "once", "runAt" => iso(run_at)},
+        "bindToCurrentThread" => false
+      })
+
+    assert {:ok, %{"task" => task}} = reply
+    context |> Map.put(:reply, reply) |> put_in([:tasks, title], task["id"])
+  end
+
+  step "the task's next run is tomorrow at {word}", %{args: [time]} = context do
+    assert local(current(context, only_task(context))["nextRunAt"]) == tomorrow_at(context, time)
+    context
+  end
+
+  step "after that run it has no next run", context do
+    name = only_task(context)
+    context = run_due(context, name)
+    assert %{"enabled" => true, "nextRunAt" => nil, "runCount" => 1} = current(context, name)
+    context
+  end
+
   step "the task is bound to {string}, uses its model and modes, and was created by an agent through MCP",
        %{args: [thread]} = context do
     assert {:ok, %{"task" => task}} = context.reply

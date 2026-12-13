@@ -71,6 +71,11 @@ export const TerminalAttachInput = Schema.Struct({
    * back by the MC when it falls behind (`HalC2.Terminal.OutputWindow`).
    */
   acks: Schema.optional(Schema.Boolean),
+  /**
+   * The client is resuming an attach it held before reconnecting: a terminal the user
+   * closed meanwhile is reported `closed` instead of being opened again.
+   */
+  resume: Schema.optional(Schema.Boolean),
 });
 export type TerminalAttachInput = typeof TerminalAttachInput.Type;
 
@@ -125,6 +130,9 @@ export const TerminalSessionSnapshot = Schema.Struct({
   label: Schema.String.check(Schema.isMaxLength(128)),
   updatedAt: Schema.String,
   sequence: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** The shared grid: the smallest of the attached clients' sizes. */
+  cols: Schema.optional(TerminalColsSchema),
+  rows: Schema.optional(TerminalRowsSchema),
 });
 export type TerminalSessionSnapshot = typeof TerminalSessionSnapshot.Type;
 
@@ -219,6 +227,9 @@ const TerminalActivityEvent = Schema.Struct({
   type: Schema.Literal("activity"),
   hasRunningSubprocess: Schema.Boolean,
   label: Schema.String.check(Schema.isMaxLength(128)),
+  /** A change of the shared grid rides on activity: older clients reject unknown event types. */
+  cols: Schema.optional(TerminalColsSchema),
+  rows: Schema.optional(TerminalRowsSchema),
 });
 
 export const TerminalEvent = Schema.Union([
