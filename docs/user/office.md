@@ -20,11 +20,14 @@ the machine at the top. **+** and **−** zoom, and **Fit** shows the whole offi
 - A person at the computer is editing, running commands or tests. One at a
   whiteboard is planning; one at a bookshelf is reading.
 - A thread that is waiting or idle sits back at its desk, and now and then takes
-  a short break: coffee, the couch, the arcade or a chat in the break room. At
+  a short break: coffee, toast, the couch, the arcade or a chat in the break room. At
   its desk, a waiting thread's screen often shows a game, a cat video, a meme
   or some shopping.
 - A question mark means the thread's agent is asking you something. Click the
-  person to open the thread and answer. A red mark means its last turn failed.
+  person to open the thread and answer. A red mark means its last turn failed:
+  its person stands at a dead computer trying to fix it. A thread that fails
+  while you watch may set its desk on fire first, and its person runs for the
+  extinguisher. A fire is only for show; nothing else about the thread changes.
 - When one agent hands work to another or sends it a message, the two walk up
   to each other and the message shows in a speech bubble. A very long message
   shows as "…". The office shows talks as they happen: what was said before you

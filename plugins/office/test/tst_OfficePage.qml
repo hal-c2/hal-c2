@@ -3524,6 +3524,111 @@ Item {
             tryVerify(() => page.game.running, 5000, "and goes on once it is back");
         }
 
+        // A thread that fails in front of you can set its computer on fire:
+        // its person runs for the extinguisher, puts the fire out, hangs the
+        // extinguisher back and then tries to fix the dead computer.
+        function test_a_computer_that_fails_in_view_catches_fire_and_is_put_out() {
+            page.fireOdds = 1;
+            plugin.publish([person("lead", "Lead", "working", "typing")]);
+            tryVerify(() => page.settled);
+            const lead = actor("lead");
+            runUntil(() => arrived(lead));
+            const seat = page.world.seatOf["lead"];
+            const key = "desk:" + seat.index;
+
+            plugin.publish([person("lead", "Lead", "failed")]);
+            verify(page.fireAt(key), "its desk catches fire");
+            verify(find("officeFire:" + key), "and the fire is drawn");
+            compare(lead.mishap, "fetch");
+            if (seat.screen) {
+                page.game.advance(6);
+                compare(viewsIn(page.screenViews)[seat.screen].mode, "burning");
+            }
+            runUntil(() => lead.holding, 3000, "it runs for the extinguisher");
+            runUntil(() => page.extinguisherOut, 5, "which leaves the bracket");
+            verify(find("officeExtinguisher").empty);
+            verify(find("officeHeld:lead").visible, "and is in its hands");
+            runUntil(() => page.fireAt(key)?.sprayed > 0, 3000, "it sprays the fire");
+            compare([lead.tx, lead.ty], [seat.x, seat.y], "from its seat");
+            runUntil(() => page.fireAt(key)?.out > 0, 200, "the fire goes out");
+            runUntil(() => !lead.holding && lead.plan === "failed" && arrived(lead), 3000, "it hangs the extinguisher back and goes back to its desk");
+            compare(lead.goal.pose, "fix");
+            const frames = {};
+            for (let i = 0; i < 200; i++) {
+                page.game.advance(1);
+                frames[lead.frame] = true;
+            }
+            verify(frames[page.frame.raise1] && frames[page.frame.walk1], "it smacks the computer and stamps its feet");
+            if (seat.screen)
+                verify(["dead", "blink"].includes(viewsIn(page.screenViews)[seat.screen].mode), "its computer is dead");
+            runUntil(() => !page.fireAt(key), 200, "the smoke clears");
+            verify(!page.extinguisherOut);
+            verify(!find("officeExtinguisher").empty, "the extinguisher is back on its bracket");
+        }
+
+        // An office first seen with a failed thread shows a dead computer, not
+        // a fire, and no fire comes when the odds say none.
+        function test_a_failed_thread_shows_a_dead_computer() {
+            page.fireOdds = 1;
+            plugin.publish(many(8, "f", "failed"));
+            tryVerify(() => page.settled);
+            runUntil(() => Object.values(page.game.actors).every(arrived));
+            compare(page.fires.length, 0, "no fire for what failed before it was seen");
+            for (const a of Object.values(page.game.actors))
+                compare(a.look.pet ? "sit" : "fix", a.goal.pose);
+
+            page.fireOdds = 0;
+            plugin.publish(many(8, "f", "working", "typing"));
+            runUntil(() => Object.values(page.game.actors).every(a => a.plan.startsWith("working") && arrived(a)));
+            plugin.publish(many(8, "f", "failed"));
+            page.game.advance(10);
+            compare(page.fires.length, 0, "no fire at odds of none");
+            const screens = viewsIn(page.screenViews);
+            let dead = 0;
+            for (const id of Object.keys(page.game.actors)) {
+                const view = screens[page.world.seatOf[id].screen];
+                if (view) {
+                    verify(["dead", "blink"].includes(view.mode), id + "'s computer is dead");
+                    dead++;
+                }
+            }
+            verify(dead > 0, "some of them have a screen to see");
+        }
+
+        // Toast left in burns, and whoever made it puts the fire out.
+        function test_burnt_toast_is_put_out() {
+            page.toastOdds = 1;
+            plugin.publish([person("lead", "Lead", "idle")]);
+            tryVerify(() => page.settled);
+            const lead = actor("lead");
+            runUntil(() => arrived(lead));
+            const spot = page.game.plan().spots.find(s => s.kind === "toaster");
+            verify(spot, "the break room has a toaster");
+            lead.begin(lead.breakTime);
+            page.game.release(lead);
+            page.game.claim(lead, spot);
+            lead.setGoal(Object.assign({}, spot));
+            lead.stay = 3000;
+            runUntil(() => page.fireAt("toaster"), 3000, "the toast burns");
+            verify(find("officeFire:toaster"));
+            runUntil(() => lead.holding, 3000, "it runs for the extinguisher");
+            runUntil(() => page.fireAt("toaster")?.sprayed > 0, 3000, "it sprays the toaster");
+            runUntil(() => !lead.holding && !lead.mishap, 3000, "and hangs the extinguisher back");
+        }
+
+        // Thinking goes with a coffee at the desk.
+        function test_a_thinking_person_has_a_coffee() {
+            plugin.publish([person("lead", "Lead", "working", "thinking")]);
+            const lead = actor("lead");
+            runUntil(() => arrived(lead));
+            verify(lead.cup);
+            page.game.advance(1);
+            verify([page.frame.sitCup, page.frame.sitSip].includes(lead.frame), "sitting with the cup");
+            plugin.publish([person("lead", "Lead", "working", "typing")]);
+            page.game.advance(1);
+            verify(!lead.cup, "and puts it down to type");
+        }
+
         function test_a_covered_office_holds_still_until_it_is_drawn_again() {
             // A compositor draws no frames of a window it does not show
             // (covered, or on another workspace), though Qt still has it
