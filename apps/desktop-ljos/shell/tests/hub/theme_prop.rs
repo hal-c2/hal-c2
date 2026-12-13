@@ -234,6 +234,8 @@ struct World {
     builtins: Vec<String>,
     /// The standard look's own accent, light and dark.
     own_accent: (String, String),
+    /// The standard look's own message action hover, light and dark.
+    own_hover: (String, String),
 }
 
 impl World {
@@ -249,10 +251,10 @@ impl World {
             .filter(|t| t["source"] == "builtIn")
             .map(|t| t["id"].as_str().unwrap_or_default().to_owned())
             .collect();
-        let accent = |hub: &Hub| hub.published("theme")["colors"]["accent"].clone();
-        let light = accent(&hub);
+        let role = |hub: &Hub, role: &str| hub.published("theme")["colors"][role].clone();
+        let (light, light_hover) = (role(&hub, "accent"), role(&hub, "messageActionHover"));
         themes(&hub, |t, e| assert!(t.set_mode(e, Mode::Dark)));
-        let dark = accent(&hub);
+        let (dark, dark_hover) = (role(&hub, "accent"), role(&hub, "messageActionHover"));
         themes(&hub, |t, e| assert!(t.restore_defaults(e)));
         // As on macOS, where it follows from the start.
         themes(&hub, |t, e| t.set_follows_system_accent(e, true));
@@ -263,6 +265,7 @@ impl World {
             model: Model::default(),
             builtins,
             own_accent: (own(light), own(dark)),
+            own_hover: (own(light_hover), own(dark_hover)),
         }
     }
 
@@ -502,6 +505,23 @@ impl World {
                 &self.own_accent.0
             };
             assert_eq!(accent, system.unwrap_or(own), "the standard look");
+            // The message action follows it whole: text as on the accent,
+            // a hover of its own.
+            if system.is_some() {
+                let role = |r: &str| drawn["colors"][r].as_str().unwrap_or_default();
+                assert_eq!(role("messageAction"), accent);
+                assert_eq!(
+                    role("messageActionForeground"),
+                    role("accentForeground"),
+                    "text on {accent}"
+                );
+                let own_hover = if dark {
+                    &self.own_hover.1
+                } else {
+                    &self.own_hover.0
+                };
+                assert_ne!(role("messageActionHover"), own_hover, "hover on {accent}");
+            }
         } else {
             assert!(
                 ACCENTS.iter().all(|(l, d)| accent != *l && accent != *d),

@@ -423,8 +423,10 @@ pub fn derive(
 }
 
 /// `colors` in the system's `accent`: every role drawn in the palette's
-/// own accent or focus colour takes it, and text on the accent is solved
-/// for it. Nothing changes when `accent` is not a colour.
+/// own accent or focus colour takes it, and the companions of each such
+/// role (`<role>Foreground`, `<role>Hover`) that did not are solved for it
+/// as [`derive`] solves them: text by contrast, the hover a step away from
+/// the canvas. Nothing changes when `accent` is not a colour.
 pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
     let Some(accent) = canonical_color(accent).and_then(|c| Rgb::parse(&c)) else {
         return;
@@ -442,20 +444,34 @@ pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
     if owned.is_empty() {
         return;
     }
+    let dark = own("canvas")
+        .and_then(|c| Rgb::parse(&c))
+        .is_some_and(|c| luminance(c) < DARK_BELOW);
+    let tone = to_oklch(accent);
+    let hover = from_oklch(Oklch {
+        l: (tone.l + if dark { 0.05 } else { -0.05 }).clamp(0.3, 0.9),
+        ..tone
+    });
     let name = Json::from(accent.name());
-    for value in colors.values_mut() {
+    let mut swept = Vec::new();
+    for (role, value) in colors.iter_mut() {
         if value
             .as_str()
             .and_then(canonical_color)
             .is_some_and(|c| owned.contains(&c))
         {
             *value = name.clone();
+            swept.push(role.clone());
         }
     }
-    colors.insert(
-        "accentForeground".into(),
-        Json::from(readable_on(accent).name()),
-    );
+    for role in &swept {
+        for (suffix, color) in [("Foreground", readable_on(accent)), ("Hover", hover)] {
+            let companion = format!("{role}{suffix}");
+            if colors.contains_key(&companion) && !swept.contains(&companion) {
+                colors.insert(companion, Json::from(color.name()));
+            }
+        }
+    }
 }
 
 /// The editor's groups of `roles` (the web's ThemeEditorPanel): each role
