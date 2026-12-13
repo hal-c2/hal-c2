@@ -308,8 +308,11 @@ ShellWindow {
                 radius: 6
                 color: meter.value > 0 ? meter.tint : root.line
 
+                // Only while the drawer shows: the bars follow the MC's
+                // numbers while it is closed too, and a hidden bar has nothing
+                // to animate for.
                 Behavior on height {
-                    enabled: !root.reduceMotion
+                    enabled: root.drawerOpen && !root.reduceMotion
 
                     NumberAnimation {
                         duration: 460
