@@ -17,8 +17,9 @@ defmodule HalC2.StreamsPropTest do
   patch, so a client that folds the appends must hold the cut text a snapshot shows,
   for each of the wire's cut keys and for an item growing both in one commit. Others are
   provider-defined tools, whose output the wire sends only as the ids it names and
-  whether it failed; it grows by appends that may make it parse only once whole, and
-  a client folding what it is sent holds the same summary a snapshot shows.
+  whether it failed; it grows by appends, several in one commit too, that may make it
+  parse only once whole, and a client folding what it is sent holds the same summary
+  a snapshot shows.
 
   Memory holds a single run's turn items, so settled runs go cold and are read back
   from disk (`HalC2.StreamState`, "Hot and cold"): nothing a subscriber is sent, and
@@ -265,7 +266,10 @@ defmodule HalC2.StreamsPropTest do
       {1, {:grow, oneof(@items), cut_key(), progress()}},
       {1, {:reset, oneof(@items), cut_key(), progress(), oneof([:unset, :delete])}},
       {1, {:tool, oneof(@items), tool_output()}},
-      {1, {:tool_grow, oneof(@items), oneof(["", "x", ~s("t-9"}), ~s(","isError":true}), "}"])}},
+      {1, {:tool_grow, oneof(@items), tool_suffix()}},
+      {2,
+       {:tool_stream, oneof(@items), oneof([:held, ~s({"threadId":), ~s({"messageId":)]),
+        resize(4, non_empty(list(tool_suffix())))}},
       {1, {:message, oneof(@messages)}},
       {1,
        {:delete, oneof(Enum.map(@items, &{"turn-item", &1}) ++ Enum.map(@notes, &{"note", &1}))}},
@@ -311,12 +315,32 @@ defmodule HalC2.StreamsPropTest do
     ])
   end
 
+  # What a provider streams onto a tool's text output: the piece that makes it parse
+  # whole, a piece after it, or nothing at all.
+  defp tool_suffix, do: oneof(["", "x", ~s("t-9"}), ~s("m-1"}), ~s(","isError":true}), "}"])
+
   defp let_dup(sizes, char), do: let(n <- sizes, do: String.duplicate(char, n))
 
   @doc false
   def resolve(intents, st) do
     {changes, _} =
       Enum.flat_map_reduce(intents, st, fn
+        # Several appends to one tool's output in one commit, as a provider streams
+        # it, onto the output it holds or one the commit sets first: each is sent
+        # against the output the ones before it in the commit left.
+        # A set one starts its run first when there is none yet.
+        {:tool_stream, id, start, suffixes}, st ->
+          run = @run_of[id]
+
+          started =
+            cond do
+              start == :held -> []
+              StreamState.get(st, "run")[run] -> [{:tool, id, start}]
+              true -> [{:run, run, "running"}, {:tool, id, start}]
+            end
+
+          Enum.flat_map_reduce(started ++ Enum.map(suffixes, &{:tool_grow, id, &1}), st, &step/2)
+
         {:finished, run}, st ->
           # The run, each of its items, then the run completed: one change at a time.
           [{:run, run, "running"}]

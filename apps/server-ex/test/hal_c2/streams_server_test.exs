@@ -89,6 +89,27 @@ defmodule HalC2.StreamsServerTest do
     assert client == HalC2.Web.Wire.entity("turn-item", server)
   end
 
+  # A tool's output goes as the ids it names, read from the whole text: the second
+  # append is read from the output the first left, not from the output before them.
+  test "appends to a tool's output in one commit reach a client as the snapshot has them" do
+    item = %{"type" => "dynamic_tool", "runId" => "r1", "output" => ~s({"threadId":)}
+    {:ok, _} = Streams.commit("th-1", :thread, [{"turn-item", "i1", %{"s" => item}}])
+    :ok = Streams.subscribe("th-1", self(), nil, %{kinds: nil})
+    assert_receive {:hal_c2_stream, "th-1", {:live, _, _handle}}
+
+    {:ok, last} =
+      Streams.commit("th-1", :thread, [
+        {"turn-item", "i1", %{"a" => %{"output" => ~s("t-9"})}}},
+        {"turn-item", "i1", %{"a" => %{"output" => ""}}}
+      ])
+
+    assert_receive {:hal_c2_stream, "th-1", {:events, events, ^last}}
+    held = HalC2.Web.Wire.entity("turn-item", item)
+    client = Enum.reduce(events, held, &HalC2.Patch.apply(&2, &1.patch))
+    assert client["output"] == %{"threadId" => "t-9"}
+    assert client == wire_item("i1")
+  end
+
   # A client resuming from an offset is sent one merged patch per item, from text it
   # holds cut or whole: what it folds is the snapshot, whether the text went past the
   # limit since or went past it and was reset below.
