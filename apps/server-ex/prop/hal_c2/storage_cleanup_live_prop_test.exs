@@ -7,7 +7,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
   local changes" choice may count, an unpublished commit or not, and a rule set
   (idle days, settled days, merged, unchanged; the choice, one of them unknown). An idle
   thread may have stopped on a usage limit, set to resume or snoozed until a reset that
-  has not come, or snoozed past a reset that has.
+  has not come, snoozed past a reset that has, or set to resume after a reset that came
+  since it stopped, which is resumed only within a day of it.
 
   A worktree is removed only when a rule applies, nothing is open or running, the
   choice counts nothing in it, no usage limit's reset waits to resume it, and its
@@ -60,7 +61,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
            frequency([{4, "idle"}, {1, "running"}]),
            frequency([{4, nil}, {1, :terminal}, {1, :session}]), subset(@kinds), boolean(),
            {oneof([nil, 1, 5]), oneof([nil, 1, 5]), boolean(), boolean()}, oneof(@choices),
-           frequency([{3, nil}, {1, :auto}, {1, :snoozed}, {1, :over}])} do
+           frequency([{3, nil}, {1, :auto}, {1, :snoozed}, {1, :over}, {1, :auto_over}])} do
       %{
         activity: activity,
         settled: settled,
@@ -100,6 +101,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
       not enabled?(s) -> :untouched
       s.status != "idle" or s.open != nil -> :kept
       s.limit in [:auto, :snoozed] -> :kept
+      s.limit == :auto_over and auto_over_reset(s) < @day -> :kept
       Enum.any?(s.kinds, &(&1 in counted(s.choice))) -> :kept
       last != nil and last < 60 -> :kept
       idle != nil and s.activity > idle * @day -> :removed
@@ -200,7 +202,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
     }
 
     limited = %{
-      "autoResumeLimitedThreads" => s.limit == :auto,
+      "autoResumeLimitedThreads" => s.limit in [:auto, :auto_over],
       "snoozeLimitedThreads" => s.limit in [:snoozed, :over]
     }
 
@@ -306,15 +308,21 @@ defmodule HalC2.StorageCleanupLivePropTest do
     end
   end
 
+  # How long ago `:auto_over`'s reset came: after the turn stopped, well clear of a day.
+  defp auto_over_reset(s), do: div(s.activity * 3, 4)
+
   # The thread's last turn failed on a usage limit; the row reads its reset from the
-  # error item. `:over`'s reset came after the turn stopped and before now.
+  # error item. `:over`'s and `:auto_over`'s resets came after the turn stopped and
+  # before now.
   defp limit(s, ago) do
     at = ago.(s.activity)
 
     reset =
-      if s.limit == :over,
-        do: ago.(div(s.activity, 2)),
-        else: DateTime.utc_now() |> DateTime.add(@day) |> DateTime.to_iso8601()
+      case s.limit do
+        :over -> ago.(div(s.activity, 2))
+        :auto_over -> ago.(auto_over_reset(s))
+        _ -> DateTime.utc_now() |> DateTime.add(@day) |> DateTime.to_iso8601()
+      end
 
     run = %{
       "id" => "run-0",

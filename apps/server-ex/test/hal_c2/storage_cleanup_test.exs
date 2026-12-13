@@ -461,6 +461,62 @@ defmodule HalC2.StorageCleanupTest do
     assert kept(waiting) == "Thread is running or has pending work"
   end
 
+  test "a usage limit whose reset is over a day past holds no worktree for auto-resume",
+       %{repo: repo} do
+    # Auto-resume arms only for a reset at most a day past, so this thread is never
+    # resumed and its worktree is not waiting on anything.
+    stale = thread(repo, "th-stale-limit")
+    at = DateTime.utc_now() |> DateTime.add(-3, :day) |> DateTime.to_iso8601()
+    reset = DateTime.utc_now() |> DateTime.add(-2, :day) |> DateTime.to_iso8601()
+
+    run = %{
+      "id" => "run-1",
+      "threadId" => "th-stale-limit",
+      "ordinal" => 1,
+      "providerInstanceId" => "codex",
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "rootNodeId" => "node-run-1",
+      "status" => "failed",
+      "requestedAt" => at,
+      "startedAt" => at,
+      "completedAt" => at
+    }
+
+    error = %{
+      "id" => "error-1",
+      "threadId" => "th-stale-limit",
+      "runId" => "run-1",
+      "nodeId" => "node-run-1",
+      "type" => "error",
+      "status" => "failed",
+      "ordinal" => 2,
+      "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset},
+      "startedAt" => at,
+      "completedAt" => at,
+      "updatedAt" => at
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit("th-stale-limit", :thread, [
+        {"run", "run-1", %{"s" => run}},
+        {"turn-item", "error-1", %{"s" => error}}
+      ])
+
+    :ok = HalC2.Streams.flush_shell("th-stale-limit")
+
+    {_, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"autoResumeLimitedThreads" => true, "storageCleanup" => %{"worktreeUnchanged" => true}},
+        version
+      )
+
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+
+    refute File.exists?(stale)
+  end
+
   test "rotated logs go when the HAL-C2 home is reached through a link", %{tmp_dir: dir} do
     real = Path.join(dir, "disk")
     link = Path.join(dir, "home-link")
