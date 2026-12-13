@@ -27,6 +27,7 @@ composer/queue-and-steer.feature: An unchanged edit whose message starts running
 composer/queue-and-steer.feature: Deleting a thread ends its queued edit
 composer/queue-and-steer.feature: Leaving the thread keeps the edit
 composer/queue-and-steer.feature: The phone sends a follow-up the other way than its setting
+connections/cluster.feature: Removing a saved environment keeps a cluster member the shell's own MC still lists
 connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
 connections/connection-health.feature: A change to a repository's branches drops every kept branch list for it
 connections/connection-health.feature: A client opened without a network waits for it
