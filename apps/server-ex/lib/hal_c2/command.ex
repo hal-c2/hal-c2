@@ -38,7 +38,7 @@ defmodule HalC2.Command do
       cwd != nil and not File.dir?(cwd) ->
         {:error, {:not_started, "#{name} could not start: the folder does not exist"}}
 
-      path = executable(command) ->
+      path = executable(command, cwd) ->
         start([path | args], name, opts)
 
       true ->
@@ -46,10 +46,14 @@ defmodule HalC2.Command do
     end
   end
 
-  defp executable(command) do
-    if String.contains?(command, "/"),
-      do: if(File.regular?(command), do: command),
-      else: System.find_executable(command)
+  # A command with a slash is a path, relative to the folder it runs in like a shell's.
+  defp executable(command, cwd) do
+    if String.contains?(command, "/") do
+      path = if cwd, do: Path.expand(command, cwd), else: command
+      if File.regular?(path), do: path
+    else
+      System.find_executable(command)
+    end
   end
 
   # Why a name was not found: a PATH entry that is a file is named, since a lookup
