@@ -2425,9 +2425,8 @@ defmodule HalC2.Web.Socket do
 
       bytes > max_buffered() or count > @max_buffered_events ->
         # The client has everything before the oldest event it has not been sent.
-        oldest = List.last(buffer.events) || hd(events)
         state = unsubscribe(state, id)
-        resync = %{"t" => "resync", "id" => id, "offset" => oldest.seq - 1}
+        resync = %{"t" => "resync", "id" => id, "offset" => oldest_unsent(buffer, events) - 1}
         {:push, Protocol.encode(resync), state}
 
       true ->
@@ -2456,7 +2455,8 @@ defmodule HalC2.Web.Socket do
         events: held,
         bytes: bytes,
         count: Map.get_lazy(buffer, :count, fn -> length(buffer.events) end) + length(events),
-        seq: seq
+        seq: seq,
+        oldest: oldest_unsent(buffer, events)
       })
 
     cond do
@@ -2473,6 +2473,15 @@ defmodule HalC2.Web.Socket do
         if frames == [], do: {:ok, state}, else: {:push, frames, state}
     end
   end
+
+  # The seq of the oldest change the client has not been sent. Composing held progress
+  # moves an entity's earlier update to its latest seq and reorders the buffer, so the
+  # buffer keeps it as `oldest` rather than reading it off its last event. A buffer from
+  # before `oldest` was kept has never composed, and its last event is its oldest.
+  defp oldest_unsent(%{oldest: oldest}, _events) when is_integer(oldest), do: oldest
+  defp oldest_unsent(%{events: [_ | _] = held}, _events), do: List.last(held).seq
+  defp oldest_unsent(_buffer, []), do: nil
+  defp oldest_unsent(_buffer, events), do: Enum.min_by(events, & &1.seq).seq
 
   # Held progress keeps one event per entity, the updates composed into it, and is
   # charged only for that: superseded updates would otherwise fill the subscription's
@@ -2508,7 +2517,7 @@ defmodule HalC2.Web.Socket do
     do: {[events_frame(id, Enum.reverse(buffer.events), buffer.seq)], sent(buffer)}
 
   defp sent(buffer),
-    do: buffer |> Map.merge(%{events: [], bytes: 0, count: 0}) |> Map.delete(:hold)
+    do: buffer |> Map.merge(%{events: [], bytes: 0, count: 0}) |> Map.drop([:hold, :oldest])
 
   # The offset is the one the stream gave with the last of the events: a replay in
   # several parts only moves the client's offset with its last.

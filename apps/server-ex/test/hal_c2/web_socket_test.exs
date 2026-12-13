@@ -332,6 +332,51 @@ defmodule HalC2.Web.SocketTest do
              List.last(frame["events"])
   end
 
+  # Regression: composing held progress moved an entity's earlier update to its later
+  # seq, and the resync offset was read off the buffer's last event, past the earlier
+  # update. The client resumed after it and lost the output it appended.
+  test "a resync during held progress resumes before the oldest update composed away", %{
+    port: port
+  } do
+    previous = Application.fetch_env(:hal_c2, :socket_max_buffered)
+    Application.put_env(:hal_c2, :socket_max_buffered, 64 * 1024)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :socket_max_buffered, value)
+        :error -> Application.delete_env(:hal_c2, :socket_max_buffered)
+      end
+    end)
+
+    stream = "th-held-resync"
+    running = %{"type" => "command_execution", "status" => "running", "detail" => ""}
+    append = fn tool, text -> {"turn-item", tool, %{"a" => %{"detail" => text}}} end
+
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [{"turn-item", "a", %{"s" => running}}])
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [{"turn-item", "b", %{"s" => running}}])
+    shape = %{"type" => "stream", "mc" => Atom.to_string(node()), "stream" => stream}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+    {%{"t" => "live"}, _, client} = WsClient.recv_until(client, &(&1["t"] == "live"))
+
+    [socket] = Map.keys(:sys.get_state(HalC2.Streams.ensure(stream)).subscribers)
+    :ok = :sys.suspend(socket)
+
+    # `a` reports twice around `b`, so its first append is composed into its second;
+    # then one update past the budget drops the subscription while all of it is held.
+    {:ok, absorbed} = HalC2.Streams.commit(stream, :thread, [append.("a", "one ")])
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [append.("b", "two ")])
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [append.("a", "three ")])
+
+    {:ok, _} =
+      HalC2.Streams.commit(stream, :thread, [append.("b", String.duplicate("x", 96 * 1024))])
+
+    :ok = :sys.resume(socket)
+
+    {resync, skipped, _client} = WsClient.recv_until(client, &(&1["t"] == "resync"))
+    assert [] = for(%{"t" => "events"} = frame <- skipped, do: frame)
+    assert resync["offset"] <= absorbed - 1
+  end
+
   test "a stream named by environment resumes on the MC serving it; an unknown one fails",
        %{port: port} do
     {:ok, first} =
