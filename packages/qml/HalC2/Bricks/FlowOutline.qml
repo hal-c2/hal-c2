@@ -24,6 +24,8 @@ ListView {
     property var nodeTypes: []
     property var run: null
     property bool readOnly: false
+    // The plugin that ships the open flow, or "": its nodes say they came from it.
+    property string pluginId: ""
 
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
@@ -203,6 +205,18 @@ ListView {
                         color: outline.statusColour(row.modelData.status)
                         font.pixelSize: Math.round(12 * Theme.fontScale)
                     }
+                }
+
+                // A plugin's node says where it came from, and that the user changed it
+                // (the inspector shows what, beside the plugin's value).
+                Label {
+                    objectName: "flowOutlineOrigin"
+                    Layout.fillWidth: true
+                    visible: row.modelData.node.origin === "plugin"
+                    text: (row.modelData.node.overrides ?? []).length > 0 ? qsTr("From the plugin %1 · changed").arg(outline.pluginId) : qsTr("From the plugin %1").arg(outline.pluginId)
+                    color: outline.muted
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(12 * Theme.fontScale)
                 }
 
                 Label {

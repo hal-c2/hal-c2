@@ -1,4 +1,6 @@
 defmodule HalC2.Test.FakeAcp do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A scripted ACP agent (`test/support/fake_acp_scripted.py`) standing in for a
   provider CLI (Grok, OpenCode) in the provider features, and a scripted Pi RPC
@@ -169,8 +171,8 @@ defmodule HalC2.Test.FakeAcp do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}' FAKE_BIN="$0"
-    exec python3 -u '#{Keyword.get(opts, :script, @script)}' "$@"
+    export FAKE_DIR=#{sh(dir)} FAKE_BIN="$0"
+    exec python3 -u #{sh(Keyword.get(opts, :script, @script))} "$@"
     """)
 
     File.chmod!(bin, 0o755)

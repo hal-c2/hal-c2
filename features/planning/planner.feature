@@ -504,6 +504,16 @@ Feature: Planner
       When the user opens "notes" in the run's summary
       Then nothing opens
 
+    # #1815: a finger has no hover, so on a phone a link tapped in a run's summary shows its
+    # address, its host set apart, before it opens. The phone has no plugin pages to show
+    # the planner on yet: #2002.
+    @mobile @backlog @priority-high
+    Scenario: A link tapped in a run's summary on the phone shows where it goes before it opens
+      Given the run of "Give feedback" finished with a summary that links "the plan" to "https://example.com/plan"
+      When the user taps "the plan" in the run's summary on the phone
+      Then "https://example.com/plan" is shown
+      And nothing opens
+
     @mc
     Scenario: The user dismisses feedback
       Given "Docs" has the feedback "No owner yet"

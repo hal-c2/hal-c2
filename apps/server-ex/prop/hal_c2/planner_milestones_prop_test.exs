@@ -1,4 +1,6 @@
 defmodule HalC2.PlannerMilestonesPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine model of how the planner plugin (`plugins/planner/mc`) moves issues
   between the milestones of a repository it syncs both ways, against the fake GitHub
@@ -520,7 +522,7 @@ defmodule HalC2.PlannerMilestonesPropTest do
         :binary,
         :exit_status,
         {:line, 4096},
-        args: ["-c", ~s|exec awk '$0 == "stop" { exit } { print; fflush() }' 0<> '#{notify}'|]
+        args: ["-c", ~s|exec awk '$0 == "stop" { exit } { print; fflush() }' 0<> #{sh(notify)}|]
       ])
 
     Process.put(:pl_reader, {reader, notify})
@@ -617,9 +619,9 @@ defmodule HalC2.PlannerMilestonesPropTest do
           "args" => ["--method PATCH", "repos/#{@repository}/issues/#{n} "],
           "stdin" => [~s("milestone":#{value}})],
           "run" =>
-            "g='#{gh}/move-'$$; mkfifo \"$g\"; echo \"$g\" > '#{notify}'; " <>
+            "g=#{sh(gh <> "/move-")}$$; mkfifo \"$g\"; echo \"$g\" > #{sh(notify)}; " <>
               "read a < \"$g\" || :; rm -f \"$g\"; [ \"$a\" != no ] || exit 1; " <>
-              "echo '#{n} #{value}' >> '#{taken}'",
+              "echo '#{n} #{value}' >> #{sh(taken)}",
           "stdout" => %{"number" => n}
         }
       end
@@ -683,7 +685,7 @@ defmodule HalC2.PlannerMilestonesPropTest do
     # Not File.write!: a gh already gone with its caller leaves a fifo with no reader, and
     # opening that blocks for good.
     for gate <- Process.get(:pl_held) do
-      System.cmd("timeout", ["5", "sh", "-c", "echo go > '#{gate}'"])
+      System.cmd("timeout", ["5", "sh", "-c", "echo go > #{sh(gate)}"])
     end
 
     {reader, notify} = Process.get(:pl_reader)

@@ -636,6 +636,46 @@ export function flowsSection(
     }
     if (flow.held) {
       items.push({ kind: "note", text: `Held: ${flow.held.reason}`, tone: "warning" });
+      // A node waiting on a grant says what it may do; the row lets it.
+      for (const need of flow.held.missing ?? []) {
+        items.push(
+          { kind: "note", text: need.consent },
+          {
+            kind: "row",
+            id: `grant:${need.nodeId}:${need.permission}`,
+            label: `Grant: ${need.consent}`,
+            tone: "warning",
+            run: () =>
+              call(
+                "flow.grant",
+                {
+                  flowId: flow.id,
+                  nodeId: need.nodeId,
+                  permission: need.permission,
+                  scope: need.scope,
+                },
+                "Could not grant it",
+                () => host.status("Granted.", "success"),
+              ),
+          },
+        );
+      }
+    }
+    // The way back: a grant given stays listed until it is revoked.
+    for (const grant of graph.grants) {
+      const node = graph.nodes.find((each) => each.id === grant.nodeId);
+      items.push({
+        kind: "row",
+        id: `revoke:${grant.id}`,
+        label: `Revoke: ${node ? nameOf(node) : grant.nodeId} · ${grant.permission}`,
+        run: () =>
+          call(
+            "flow.revoke",
+            { flowId: flow.id, nodeId: grant.nodeId, permission: grant.permission },
+            "Could not revoke it",
+            () => host.status("Revoked.", "success"),
+          ),
+      });
     }
     if (flow.triggerError) {
       items.push({ kind: "note", text: flow.triggerError, tone: "warning" });
