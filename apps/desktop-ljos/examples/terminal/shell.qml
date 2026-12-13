@@ -38,11 +38,20 @@ ShellWindow {
     readonly property var swatches: [Theme.palette.color("ansiBlack", Theme.palette.color("surfaceRaised", "#2e3247")), Theme.palette.color("ansiRed", Theme.palette.color("error", "#f7768e")), Theme.palette.color("ansiGreen", Theme.palette.color("update", "#9ece6a")), Theme.palette.color("ansiYellow", Theme.palette.color("warning", "#e0af68")), Theme.palette.color("ansiBlue", Theme.palette.color("accent", "#7aa2f7")), Theme.palette.color("ansiMagenta", Theme.palette.color("accentSurface", "#374465")), Theme.palette.color("ansiCyan", Theme.palette.color("info", "#7dcfff")), Theme.palette.color("ansiWhite", Theme.palette.color("textMuted", "#757b98")), Theme.palette.color("ansiBrightBlack", Theme.palette.color("border", "#31364e")), Theme.palette.color("ansiBrightRed", Theme.palette.color("errorForeground", "#f7768e")), Theme.palette.color("ansiBrightGreen", Theme.palette.color("updateForeground", "#9ece6a")), Theme.palette.color("ansiBrightYellow", Theme.palette.color("warningForeground", "#e0af68")), Theme.palette.color("ansiBrightBlue", Theme.palette.color("focus", "#7aa2f7")), Theme.palette.color("ansiBrightMagenta", Theme.palette.color("accent", "#bb9af7")), Theme.palette.color("ansiBrightCyan", Theme.palette.color("info", "#7dcfff")), Theme.palette.color("ansiBrightWhite", Theme.palette.color("text", "#c0caf5"))]
 
     property date now: new Date()
+    // On macOS the content reaches under the title bar and AppKit keeps the
+    // traffic lights, centred in its strip at the window's top left: the
+    // status line is that strip, as tall as it, so the lights and its text
+    // share a centre, and starts clear of them.
+    readonly property bool underTitleBar: frame.SafeArea.margins.top > 0
+    readonly property real lightsInset: underTitleBar ? 80 : 14
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
 
     width: 1360
     height: 860
+    flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Theme.frameless ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
+    // AppKit would draw the title over the status line (hal-c2/ljos-ui#1285).
+    title: underTitleBar ? "" : route !== null && route.title ? qsTr("%1 — %2").arg(route.title).arg(appName) : appName
 
     Timer {
         interval: 1000
@@ -78,13 +87,15 @@ ShellWindow {
     }
 
     ColumnLayout {
+        id: frame
+
         anchors.fill: parent
         spacing: 0
 
         // Status line: the wordmark as the app draws it, then a prompt.
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 34
+            Layout.preferredHeight: root.underTitleBar ? frame.SafeArea.margins.top : 34
             color: root.chrome
 
             DragHandler {
@@ -94,6 +105,8 @@ ShellWindow {
             }
 
             TapHandler {
+                // TODO(hal-c2/ljos-ui#1288): on macOS, what the user set for a
+                // title bar's double-click.
                 onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
             }
 
@@ -103,7 +116,7 @@ ShellWindow {
 
                 HalC2Wordmark {
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.leftMargin: 14
+                    Layout.leftMargin: root.lightsInset
                     size: 10
                     // "DEV" after C2 in a development shell (StageController).
                     dev: Shell.state.stage?.artwork === "dev"

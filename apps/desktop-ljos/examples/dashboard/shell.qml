@@ -62,8 +62,17 @@ ShellWindow {
     readonly property bool reduceMotion: Terminals.reduceMotion
     readonly property var sheetCurve: [0.32, 0.72, 0, 1, 1, 1]
 
+    // On macOS the content reaches under the title bar and AppKit keeps the
+    // traffic lights in its strip at the window's top left: the strip stays
+    // the canvas's, a handle to move the window by, and the cards start
+    // below it.
+    readonly property real titleStrip: backdrop.SafeArea.margins.top
+
     width: 1400
     height: 880
+    flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Theme.frameless ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
+    // AppKit would draw the title in the strip (hal-c2/ljos-ui#1285).
+    title: titleStrip > 0 ? "" : route !== null && route.title ? qsTr("%1 — %2").arg(route.title).arg(appName) : appName
     color: canvas
 
     function isoWeek(date) {
@@ -339,6 +348,8 @@ ShellWindow {
     }
 
     Rectangle {
+        id: backdrop
+
         anchors.fill: parent
 
         gradient: Gradient {
@@ -354,9 +365,30 @@ ShellWindow {
         }
     }
 
+    // The title strip on macOS moves the window, as the brand pill does.
+    Item {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: root.titleStrip
+        visible: root.titleStrip > 0
+
+        DragHandler {
+            target: null
+            onActiveChanged: if (active)
+                root.startSystemMove()
+        }
+
+        TapHandler {
+            // TODO(hal-c2/ljos-ui#1288): what the user set for a title
+            // bar's double-click.
+            onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 14
+        anchors.topMargin: Math.max(14, root.titleStrip)
         spacing: 12
 
         // Top strip: the title pill spans the rail and sidebar columns and
@@ -367,8 +399,8 @@ ShellWindow {
             Layout.preferredHeight: 44
             spacing: 12
 
-            // The brand pill: traffic lights, the wordmark and the build's
-            // stage. It drags the window; the thread's title is the
+            // The brand pill: traffic lights (drawn ones off macOS), the
+            // wordmark and the build's stage. It drags the window; the thread's title is the
             // workspace strip's. Never narrower than what it holds.
             ShellCard {
                 id: brandCard
@@ -383,6 +415,8 @@ ShellWindow {
                 }
 
                 TapHandler {
+                    // TODO(hal-c2/ljos-ui#1288): on macOS, what the user set for a
+                    // title bar's double-click.
                     onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
                 }
 
