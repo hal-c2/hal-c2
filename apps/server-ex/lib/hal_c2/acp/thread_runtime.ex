@@ -272,8 +272,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # `task` tool): tool call id -> %{sub: NativeSubagent handle, session: child
        # session id, done: bool, background: bool}.
        subagents: %{},
-       # Grok's background tasks: task id -> the tool call's id while its turn runs,
-       # then its turn item (`%{id, node}`).
+       # Grok's background tasks, and Antigravity's commands left running: task id ->
+       # the tool call's id while its turn runs, then its turn item (`%{id, node}`).
        tasks: %{},
        # Grok's prompt completion: the id this turn's prompt carries, the next
        # one's number, and the ids of prompts already completed (newest last),
@@ -680,6 +680,11 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       update["sessionUpdate"] == "current_mode_update" ->
         {:noreply, mode_changed(state, update)}
+
+      antigravity_command_end?(update, state) ->
+        # Its exit code is shown, not a failure by itself, as `finish_tool/3` reads it.
+        status = task_end_status(update["status"], nil)
+        {:noreply, end_task(state, update["toolCallId"], status, ended_command(update))}
 
       state.turn == nil ->
         {:noreply, state}
@@ -1523,7 +1528,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          %{
            state
            | session_id: session_id,
-             announce: mcp_servers(state, turn) != [],
+             announce: announce?(state, turn),
              announced: nil
          }}
       else
@@ -1573,7 +1578,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A new agent process for `instance` in the working directory of `context` (a turn,
   # or a rewind's plan), initialized; OpenCode's serves its HTTP API.
   defp launch(state, instance, mode, %{cwd: cwd} = context) do
-    if state.conn, do: Connection.stop(state.conn)
+    # The old process's background work ends with it: its exit no longer names
+    # this runtime's connection, so it cannot end the work later.
+    state =
+      if state.conn do
+        Connection.stop(state.conn)
+        end_work(state, "interrupted")
+      else
+        state
+      end
+
     # The old session's MCP-over-ACP connections end with it; the next one
     # starts a fresh bridge with the credential this launch prepares.
     state = close_mcp_bridge(state)
@@ -1590,6 +1604,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          {command, env, server} = serve_opencode(instance, command, env),
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
+         :ok = project_config_notice(instance, trusted, context),
          env = subagents_off(instance, mcp, env),
          {:ok, conn} <-
            Connection.start_link(
@@ -1664,6 +1679,16 @@ defmodule HalC2.Acp.ThreadRuntime do
     else
       env
     end
+  end
+
+  # Grok, Antigravity and registry agents have no switch HAL-C2 can set to make them
+  # skip a checkout's own hooks, MCP servers and rules (Grok's own folder trust is a
+  # grant HAL-C2 cannot revoke), so an untrusted project's run says so.
+  @no_config_switch ~w(grok antigravity acpRegistry)
+  defp project_config_notice(instance, trusted, context) do
+    if not trusted and HalC2.Acp.driver(instance) in @no_config_switch,
+      do: HalC2.ProjectEnvironment.config_not_deferred(context, HalC2.Acp.label(instance)),
+      else: :ok
   end
 
   # OpenCode's own subagents (its task tool) are denied while agents use HAL-C2's
@@ -1891,6 +1916,19 @@ defmodule HalC2.Acp.ThreadRuntime do
         HalC2.Mcp.Connectors.for_thread(state.thread_id),
         state.capabilities
       )
+  end
+
+  # Whether `mcp_servers/2` gives the session any server. HAL-C2's own settles it,
+  # so the connectors, and the project environment a `.mcp.json` may load, are read
+  # again only when it is not there.
+  defp announce?(state, turn) do
+    server = HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
+
+    HalC2.Mcp.AcpServers.build(state.capabilities, server).servers != [] or
+      HalC2.Mcp.Connectors.acp(
+        HalC2.Mcp.Connectors.for_thread(state.thread_id),
+        state.capabilities
+      ) != []
   end
 
   # Runs `answer` off the runtime and responds with its result; a dead
@@ -3902,7 +3940,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Nothing wakes an ACP agent when its background work ends, so between turns that
   # may be the last thing a delegated task of this thread waited on: checked as a run's
   # end is, retried while a thread it reads is busy (`Delegation.report/5`).
-  defp end_task(state, task, status) do
+  defp end_task(state, task, status, fun \\ & &1) do
     # A steer joins the run of the subagent it names, and one report ends them all
     # with what the subagent said.
     running =
@@ -3913,7 +3951,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     ended =
       cond do
         Map.has_key?(state.tasks, task) ->
-          end_tool_task(state, task, status)
+          end_tool_task(state, task, status, fun)
 
         running != [] ->
           Enum.reduce(running, state, fn {id, _}, state ->
@@ -3940,19 +3978,62 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # While its turn runs the tool call is one of the turn's items; after, its own.
-  defp end_tool_task(state, task, status) do
+  # `fun` fills in what the end reported.
+  defp end_tool_task(state, task, status, fun \\ & &1) do
     {ref, tasks} = Map.pop(state.tasks, task)
     state = %{state | tasks: tasks}
 
     case ref do
       id when is_binary(id) and is_map_key(state.items, id) ->
-        finish_item(state, id, status, & &1)
+        finish_item(state, id, status, fun)
 
       %{id: item_id, node: node_id} ->
-        end_item(state, item_id, node_id, status)
+        end_item(state, item_id, node_id, status, fun)
 
       _ ->
         state
+    end
+  end
+
+  # Antigravity keeps a command it started running after its turn ended: one still
+  # running when the turn completes goes on as background work, its tool call's id
+  # the task, ended by that call's own end (`antigravity_command_end?/2`).
+  defp antigravity_open_commands(state) do
+    if antigravity_turn?(state) do
+      items = state.thread_id |> HalC2.Streams.state() |> HalC2.StreamState.get("turn-item")
+
+      open =
+        for {native, %{kind: :command, id: id}} <- state.items,
+            match?(%{"status" => "running"}, items[id]),
+            into: %{},
+            do: {native, native}
+
+      %{state | tasks: Map.merge(state.tasks, open)}
+    else
+      state
+    end
+  end
+
+  defp antigravity_command_end?(
+         %{"sessionUpdate" => "tool_call_update", "toolCallId" => id, "status" => status},
+         state
+       )
+       when status in ["completed", "failed", "cancelled"],
+       do: Antigravity.antigravity?(state.agent) and is_map_key(state.tasks, id)
+
+  defp antigravity_command_end?(_update, _state), do: false
+
+  # What an Antigravity command's own end reports of it: its output and exit code,
+  # over what the command showed; an end with neither keeps what it showed.
+  defp ended_command(call) do
+    native = HalC2.Acp.Antigravity.Protocol.native_fields(call)
+    output = native[:output] || content_text(call["content"]) || raw_output(call["rawOutput"])
+    exit_code = native[:exit_code] || reported_exit(call["rawOutput"])
+
+    fn entity ->
+      entity
+      |> then(&if(output, do: Map.put(&1, "output", output), else: &1))
+      |> then(&if(is_integer(exit_code), do: Map.put(&1, "exitCode", exit_code), else: &1))
     end
   end
 
@@ -4848,6 +4929,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp end_turn(state, status, failure) do
     state = flush(state)
+    state = if status == "completed", do: antigravity_open_commands(state), else: state
 
     # A completed turn's background tasks go on without it.
     state =

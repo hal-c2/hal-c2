@@ -34,7 +34,12 @@ struct FakeIdentity {
 impl Default for FakeIdentity {
     fn default() -> FakeIdentity {
         FakeIdentity {
-            scopes: vec!["orchestration:read".into(), "orchestration:operate".into()],
+            scopes: vec![
+                "orchestration:read".into(),
+                "orchestration:operate".into(),
+                "access:write".into(),
+                "terminal:operate".into(),
+            ],
             project: String::new(),
             at: None,
         }

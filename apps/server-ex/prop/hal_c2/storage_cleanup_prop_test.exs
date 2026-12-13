@@ -6,7 +6,8 @@ defmodule HalC2.StorageCleanupPropTest do
   repositories nested in an untracked or ignored folder), the thread's effects come
   and go in every status, and sweeps run under each "Keep worktrees with local
   changes" choice, one of them unknown, sometimes with the agent writing a file just
-  before removal, inside the worktree's lease.
+  before removal, inside the worktree's lease, and every other case with the MC's
+  home reached through a symbolic link.
 
   The worktree goes exactly when no cleanup of the deletion waits or runs (a failed
   effect, or any other kind, holds nothing) and nothing the choice counts is in it;
@@ -59,6 +60,19 @@ defmodule HalC2.StorageCleanupPropTest do
 
   defp start_case do
     home = HalC2.Prop.scratch_home("storage-cleanup")
+
+    # Every other case reaches the MC's home through a link, as a data dir moved to
+    # another drive is: its worktrees are the MC's all the same (hal-c2/hal-c2#2379).
+    # Counted outside the case's process, which `trap_exit` makes anew each time.
+    n = :persistent_term.get({__MODULE__, :cases}, 0)
+    :persistent_term.put({__MODULE__, :cases}, n + 1)
+
+    if rem(n, 2) == 1 do
+      link = Path.join(home, "via-link")
+      File.ln_s!(home, link)
+      HalC2.Prop.put_env(:home, link)
+    end
+
     Application.put_env(:hal_c2, :storage_cleanup_first_ms, nil)
 
     HalC2.Prop.start_services([

@@ -48,7 +48,7 @@ defmodule HalC2.ProviderUpdatesTest do
     assert advisory["updateCommand"] == "npm install -g --prefix #{dir} @openai/codex@latest"
   end
 
-  test "OpenCode's own install upgrades itself, and an npm one updates opencode-ai",
+  test "OpenCode own install upgrades itself, and an npm one updates opencode-ai",
        %{tmp_dir: dir} do
     own = install(dir, "home/.opencode/bin/opencode", "home/bin/opencode")
 
@@ -66,6 +66,64 @@ defmodule HalC2.ProviderUpdatesTest do
 
     assert %{"canUpdate" => false, "updateCommand" => nil, "status" => "unknown"} =
              HalC2.ProviderUpdates.advisory("codex", path, "unknown")
+  end
+
+  test "a version manager shim in a Homebrew keg is not updated through brew",
+       %{tmp_dir: dir} do
+    path = install(dir, "Cellar/mise/2025.1.0/bin/mise", "shims/codex")
+
+    assert %{"canUpdate" => false, "updateCommand" => nil} =
+             HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
+  end
+
+  test "npm updates global packages kept in a Homebrew Node, not brew", %{tmp_dir: dir} do
+    path =
+      install(
+        dir,
+        "Cellar/node/22.1.0/lib/node_modules/@openai/codex/bin/codex.js",
+        "bin/codex"
+      )
+
+    prefix = Path.join(dir, "Cellar/node/22.1.0")
+
+    assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+             "npm install -g --prefix #{prefix} @openai/codex@latest"
+
+    # A formula that carries its own node_modules is still brew's.
+    own = install(dir, "Cellar/codex/0.1.0/libexec/lib/node_modules/@openai/codex/x", "own/codex")
+
+    assert HalC2.ProviderUpdates.advisory("codex", own, "0.1.0")["updateCommand"] ==
+             "brew upgrade codex"
+  end
+
+  test "the update command quotes arguments a shell would split", %{tmp_dir: dir} do
+    path = install(dir, "my node/lib/node_modules/@openai/codex/bin/codex.js", "bin/codex")
+    prefix = Path.join(dir, "my node")
+
+    assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+             "npm install -g --prefix '#{prefix}' @openai/codex@latest"
+  end
+
+  test "Bun and pnpm global installs update through their own manager", %{tmp_dir: dir} do
+    bun =
+      install(
+        dir,
+        "home/.bun/install/global/node_modules/@openai/codex/bin/codex.js",
+        "bin/codex"
+      )
+
+    assert HalC2.ProviderUpdates.advisory("codex", bun, "0.1.0")["updateCommand"] ==
+             "bun add -g @openai/codex@latest"
+
+    pnpm =
+      install(
+        dir,
+        "share/pnpm/global/5/node_modules/@openai/codex/bin/codex.js",
+        "pnpm/codex"
+      )
+
+    assert HalC2.ProviderUpdates.advisory("codex", pnpm, "0.1.0")["updateCommand"] ==
+             "pnpm add -g @openai/codex@latest"
   end
 
   test "only a global npm install can pin a version", %{tmp_dir: dir} do

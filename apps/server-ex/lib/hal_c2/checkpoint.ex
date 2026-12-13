@@ -216,10 +216,11 @@ defmodule HalC2.Checkpoint do
          {:scope, %{"cwd" => cwd}} <- {:scope, scopes[to_checkpoint["scopeId"]]},
          {:from, from_ref} when is_binary(from_ref) <-
            {:from,
-            if(from == 0,
-              do: start_ref(state, cwd),
-              else: ready[from] && resolved(cwd, ready[from]["ref"])
-            )},
+            (to - from == 1 && previous_ref(state, cwd, to_checkpoint)) ||
+              if(from == 0,
+                do: start_ref(state, cwd),
+                else: ready[from] && resolved(cwd, ready[from]["ref"])
+              )},
          {:ok, diff} <-
            diff_git(
              cwd,
@@ -239,6 +240,19 @@ defmodule HalC2.Checkpoint do
       {:error, reason} -> {:error, "git diff failed: #{inspect(reason)}"}
     end
   end
+
+  # One turn's own diff starts where its run did: the ready checkpoint just before it
+  # in its scope. That is the previous turn's, unless a run the user stopped (or a
+  # baseline taken after it) came between, whose changes are not this turn's.
+  defp previous_ref(state, cwd, %{"scopeId" => scope, "ordinalWithinScope" => n})
+       when is_integer(n) and n > 0 do
+    case HalC2.StreamState.get(state, "checkpoint")[checkpoint_id(scope, n - 1)] do
+      %{"status" => "ready", "ref" => ref} -> existing(cwd, ref)
+      _ -> nil
+    end
+  end
+
+  defp previous_ref(_state, _cwd, _checkpoint), do: nil
 
   # A patch past the cap fails the request rather than sending a cut-off patch.
   defp diff_git(cwd, args, opts) do

@@ -281,16 +281,25 @@ Feature: Tool calls and file changes
     Then the call reads "<label>"
 
     Examples:
-      | tool                    | label                                  |
-      | delegate_task           | Delegate a child task                  |
-      | hal_c2_thread_wait      | Wait for a HAL-C2 thread               |
-      | hal_c2_thread_read      | Read a HAL-C2 thread                   |
-      | hal_c2_thread_interrupt | Interrupt a HAL-C2 thread              |
-      | task_cancel             | Cancel delegated task                  |
-      | link_pull_request       | Link a pull request                    |
-      | subscribe_pull_request  | Subscribe to pull request news         |
-      | preview_open            | Open a page in the preview browser     |
-      | device_screenshot       | Take a screenshot of the device        |
+      | tool                    | label                              |
+      | delegate_task           | Delegate a child task              |
+      | hal_c2_thread_wait      | Wait for a HAL-C2 thread           |
+      | hal_c2_thread_read      | Read a HAL-C2 thread               |
+      | hal_c2_thread_interrupt | Interrupt a HAL-C2 thread          |
+      | task_cancel             | Cancel delegated task              |
+      | link_pull_request       | Link a pull request                |
+      | subscribe_pull_request  | Subscribe to pull request news     |
+      | preview_open            | Open a page in the preview browser |
+      | device_screenshot       | Take a screenshot of the device    |
+
+  # Upstream #19767 made unwatch calls read as plain sentences. HAL-C2 has no unwatch tool, only
+  # unsubscribe_pull_request, and its surfaces name a call once, whatever its state (the status
+  # beside it says if it is running or stopped). Review guide and task cancel labels: see above
+  # and "An agent's guide requests are named in the thread's work log".
+  @tui
+  Scenario: Unsubscribing from pull request news is named for what it does
+    Given the agent called HAL-C2's "unsubscribe_pull_request" tool
+    Then the call reads "Unsubscribe from pull request news"
 
   # Legacy: packages/shared/src/halC2McpToolPresentation.ts (resolveHalC2McpToolName: provider prefixes, "completed" suffix)
   @desktop @mobile @tui
@@ -671,21 +680,6 @@ Feature: Tool calls and file changes
     When the user opens the activity group
     Then the command is labelled "git status" and the file change "src/cart.ts"
 
-  # Upstream #19767: unwatch, review guide and task cancel calls read as plain sentences.
-  @backlog @shared @priority-low
-  Scenario Outline: An orchestration call reads as a plain sentence
-    Given the agent's call <did>
-    When the user opens the activity group
-    Then the call reads "<label>"
-
-    Examples:
-      | did                                         | label                                      |
-      | to unwatch a pull request is still running  | Unwatching a pull request                  |
-      | to unwatch a pull request was interrupted   | Stopped unwatching a pull request          |
-      | to write review guides finished             | Started writing review guides              |
-      | to cancel a delegated task is still running | Canceling a delegated task                 |
-      | to cancel a delegated task finished         | Requested cancellation of a delegated task |
-
   # TUI: implemented in apps/tui/src/worklog.ts
   @shared
   Scenario Outline: A tool call shows how it ended
@@ -713,7 +707,7 @@ Feature: Tool calls and file changes
       | called an MCP tool | wrench         |
       | asked for approval | message-circle |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: A tool call made through a website, an integration or an app shows that one's own icon
     Given the agent's tool call <call>
     Then the call is shown with <icon>
@@ -725,7 +719,7 @@ Feature: Tool calls and file changes
       | drove an app on the environment's machine  | that app's icon, fetched from the environment                |
       | used a website whose icon cannot be loaded | the generic icon for that kind of work, without a gap        |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: Long pressing a tool call or a failure copies what it says
     Given the activity log shows a tool call and a failed turn
     When the user long presses the tool call
@@ -973,15 +967,11 @@ Feature: Tool calls and file changes
 
     Examples:
       | state                                            | row                     |
+      | it has not made a tool call yet                  | Thinking                |
       | its latest tool call is still running            | what that call is doing |
       | its latest tool call succeeded and none followed | what that call did      |
-
-    @backlog-mobile
-    Examples: the phone has no Thinking row yet
-      | state                            | row      |
-      | it has not made a tool call yet  | Thinking |
-      | its latest tool call failed      | Thinking |
-      | its latest tool call was stopped | Thinking |
+      | its latest tool call failed                      | Thinking                |
+      | its latest tool call was stopped                 | Thinking                |
 
   # Legacy: packages/client-runtime/src/work-log/commandLabel.ts (commandProgramName)
   @desktop @mobile
@@ -1145,7 +1135,7 @@ Feature: Tool calls and file changes
       | a notification              |
       | a provider error that failed the turn |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: A call that never reported an end in a settled turn is not listed
     Given a tool call in a turn that has settled never reported that it ended
     Then the call is not listed among the turn's tool calls
@@ -1155,7 +1145,7 @@ Feature: Tool calls and file changes
     Given a settled turn has a tool call that was interrupted and one that the user declined
     Then both are listed with "Stopped" and "Declined"
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: A delegation is not repeated as a tool call once its subagent has a card
     Given the agent delegated "write the tax tests" and the subagent's card is in the timeline
     Then the delegating call is not also listed among the tool calls
@@ -1171,7 +1161,7 @@ Feature: Tool calls and file changes
       | the delegation is still being started            |
       | no subagent card matches the delegation          |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: The step that prepares the workspace is not listed as a tool call
     Given the MC prepared the thread's workspace before the first turn
     Then the activity log does not show a command for preparing the workspace

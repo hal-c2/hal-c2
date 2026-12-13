@@ -392,6 +392,24 @@ defmodule HalC2.ProviderUsageLimits do
 
   defp sort_key(window), do: {Map.get(@kind_order, window["kind"], 3), window["id"]}
 
+  # Plugins hear when another account signs in to `instance`
+  # (`HalC2.Plugins.provider_account/1`): not on its first sighting since this process
+  # started, not on a sign-out, and not when only the plan or label of the same account
+  # changed. A sign-out keeps the last account, so signing back in to it is no change.
+  defp signed_in(instance, account) do
+    with who when who != nil <- identity(account) do
+      before = lookup({:signed_in, instance})
+      :ets.insert(__MODULE__, {{:signed_in, instance}, who})
+      if before not in [nil, who], do: HalC2.Plugins.provider_account(instance)
+    end
+  end
+
+  # The account's email, or for one without (an API key, a cloud provider) its kind.
+  defp identity(%{"status" => "unauthenticated"}), do: nil
+  defp identity(%{"email" => email}) when is_binary(email) and email != "", do: email
+  defp identity(%{"type" => type}) when is_binary(type), do: {:type, type}
+  defp identity(_account), do: nil
+
   # --- server --------------------------------------------------------------------
 
   @impl true
@@ -486,6 +504,7 @@ defmodule HalC2.ProviderUsageLimits do
   def handle_cast({key, instance, value}, state) when key in [:account, :commands] do
     if lookup({key, instance}) != value do
       :ets.insert(__MODULE__, {{key, instance}, value})
+      if key == :account, do: signed_in(instance, value)
       HalC2.Settings.notify_providers()
     end
 

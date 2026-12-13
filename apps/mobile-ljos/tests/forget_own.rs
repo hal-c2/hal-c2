@@ -327,6 +327,28 @@ fn removing_own_saved_copy_in_settings_keeps_what_it_showed() {
 }
 
 #[test]
+fn removing_own_saved_copy_clears_an_earlier_error() {
+    let mut phone = Phone::start("remove-copy-error", "session-own", &[]);
+    phone.listed_beside("env-b");
+    let error = |phone: &Phone| {
+        shell_controller::with::<controller::SavedEnvironments, _>(&phone.engine, |c, _| {
+            c.error().to_owned()
+        })
+        .expect("the controller")
+    };
+    // The catalog cannot be written: the forget is refused, and says so.
+    let partial = phone.data.join(format!("{FILE}.partial"));
+    std::fs::create_dir(&partial).unwrap();
+    phone.dispatch("savedEnvironments.remove", "id", "env-b");
+    assert!(!error(&phone).is_empty(), "a refused forget said nothing");
+
+    std::fs::remove_dir(&partial).unwrap();
+    phone.dispatch("savedEnvironments.remove", "id", "env-b");
+
+    assert_eq!(error(&phone), "", "the stale error outlived the forget");
+}
+
+#[test]
 fn removing_own_saved_copy_takes_the_open_thread_off_its_link() {
     let held = holds_after_removal("remove-held", |phone| {
         phone.dispatch("savedEnvironments.remove", "id", "env-b");
@@ -473,4 +495,47 @@ fn forgetting_says_so_when_what_was_kept_cannot_be_deleted() {
         .map(|state| format!("{state:?}"))
         .expect("the pairing's state");
     assert!(said.contains("could not be deleted"), "{said}");
+}
+
+/// The phone's catalog can no longer be written: its scratch file's place is
+/// a directory. What is on disk stays readable.
+fn block_catalog(phone: &Phone) {
+    std::fs::create_dir(phone.data.join(format!("{FILE}.partial"))).unwrap();
+}
+
+#[test]
+fn removing_a_saved_one_the_catalog_cannot_write_keeps_it() {
+    let mut phone = Phone::start("remove-unwritable", "session-own", &["env-c"]);
+    block_catalog(&phone);
+
+    phone.dispatch("savedEnvironments.remove", "id", "env-c");
+
+    assert_eq!(
+        phone.left(),
+        (
+            Some("env-b session-own".into()),
+            vec!["env-c".to_string()],
+            vec!["session-env-c".to_string()]
+        ),
+        "it is still listed, so its credential stays"
+    );
+}
+
+#[test]
+fn promoting_with_a_catalog_that_cannot_write_keeps_the_saved_copys_credential() {
+    let mut phone = Phone::start("promote-unwritable", "session-own", &["env-c"]);
+    block_catalog(&phone);
+
+    phone.dispatch("pairing.forget", "id", "env-b");
+
+    // Promoted all the same; its saved copy is listed beside it and still
+    // connects, rather than listed without its credential.
+    assert_eq!(
+        phone.left(),
+        (
+            Some("env-c session-env-c".into()),
+            vec!["env-c".to_string()],
+            vec!["session-env-c".to_string()]
+        )
+    );
 }

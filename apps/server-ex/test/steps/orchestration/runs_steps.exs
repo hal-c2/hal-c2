@@ -1914,7 +1914,134 @@ defmodule HalC2.Steps.Orchestration.Runs do
     context
   end
 
+  # --- stopping a run that outlived its provider turn --------------------------------
+
+  # Codex completed the turn with the thread's goal still active: the run waits for
+  # Codex's next turn toward it, which does not come.
+  step "{string} has a run still running whose provider turn already completed",
+       %{args: [thread]} = context do
+    World.put_app_env(:codex_goal_grace_ms, 3_600_000)
+    goal = %{"objective" => "Ship the fix", "status" => "active"}
+    World.put_env("FAKE_CODEX_GOAL", JSON.encode!(goal))
+    World.put_env("FAKE_CODEX_GOAL_STALL", "1")
+    context = World.running_turn(context, thread)
+    {pid, runtime} = World.codex_runtime(context, thread)
+    params = %{"threadId" => runtime.native_thread_id, "goal" => goal}
+    context = World.codex_notify(context, thread, "thread/goal/updated", params)
+    context = World.complete_codex_turn(context, thread)
+    assert %{goal_hold: hold} = :sys.get_state(pid)
+    assert hold != nil
+
+    World.await_state(context, thread, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "provider-turn"), &(&1["status"] == "completed"))
+    end)
+
+    assert run(Map.put(context, :run, context.running))["status"] == "running"
+
+    Map.put(context, :on_choose, fn context, "Stop" ->
+      context |> Map.put(:stop, "Stop") |> World.command(stop_command(context))
+    end)
+  end
+
+  step "the run ends as interrupted", context do
+    assert {:ok, _} = context.reply, "the stop failed: #{inspect(context.reply)}"
+    await_status(context, context.running, "interrupted")
+    context
+  end
+
+  step "the next message to {string} starts a run", %{args: [thread]} = context do
+    context = World.dispatch_message(context, thread, "Next")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+
+    World.await_state(context, thread, fn state ->
+      Enum.any?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["ordinal"] == 2 and &1["status"] in ["running", "completed"])
+      )
+    end)
+
+    context
+  end
+
+  # --- output of other conversations -------------------------------------------------
+
+  # Codex's app-server can carry conversations besides the thread's own (a reviewer's,
+  # one a subagent opened before its parent reported it): each runtime keeps only its
+  # own conversation's reports. The fakes name every runtime's conversation alike, so
+  # "t1" hears "t2"'s under an id of its own.
+  step "{string} and thread {string} share one provider process and both have a running turn",
+       %{args: [thread, other]} = context do
+    context = World.running_turn(context, other)
+    context |> Map.put(:other_run, context.running) |> World.running_turn(thread)
+  end
+
+  step "the provider reports output for the turn of {string}", %{args: [other]} = context do
+    {_pid, runtime} = World.codex_runtime(context, other)
+    turn = runtime.turn.native_turn_id
+
+    report = fn context, title, conversation ->
+      on = &Map.merge(&1, %{"threadId" => conversation, "turnId" => turn})
+
+      context
+      |> World.codex_notify(title, "item/started", on.(item("agentMessage", "msg-other")))
+      |> World.codex_notify(
+        title,
+        "item/agentMessage/delta",
+        on.(delta("msg-other", "From the other thread."))
+      )
+      |> World.codex_notify(
+        title,
+        "item/started",
+        on.(item("commandExecution", "cmd-other", %{"command" => "ls"}))
+      )
+      |> World.codex_notify(
+        title,
+        "item/commandExecution/outputDelta",
+        on.(delta("cmd-other", "a.txt\n"))
+      )
+    end
+
+    context
+    |> report.(context.thread, "#{runtime.native_thread_id}-of-#{other}")
+    |> report.(other, runtime.native_thread_id)
+    |> Map.put(:other, other)
+  end
+
+  step "nothing is recorded on the run of {string}", %{args: [thread]} = context do
+    # The thread's own output after the other's lands behind it, in the same flush.
+    context = stream_witnessed(context, "msg-own", "item/agentMessage/delta", "Own.")
+    state = World.state(context, thread)
+
+    refute Enum.any?(
+             HalC2.StreamState.list(state, "turn-item"),
+             &String.ends_with?(&1["id"], ["msg-other", "cmd-other"])
+           )
+
+    assert state.entities["run"][context.running]["status"] == "running"
+    context
+  end
+
+  step "the output is recorded on the run of {string}", %{args: [other]} = context do
+    World.await_state(context, other, fn state ->
+      items = state.entities["turn-item"]
+
+      items["turn-item:codex:msg-other"]["runId"] == context.other_run and
+        items["turn-item:codex:cmd-other"]["outputSize"] == 6
+    end)
+
+    context
+  end
+
   # --- helpers -----------------------------------------------------------------------
+
+  # What the thread's Stop sends for its running run.
+  defp stop_command(context),
+    do: %{
+      "type" => "run.interrupt",
+      "threadId" => World.thread_id(context, context.thread),
+      "runId" => context.running,
+      "stopDelegated" => true
+    }
 
   defp run(context), do: World.state(context, context.thread).entities["run"][context.run]
 

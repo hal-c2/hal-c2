@@ -6,6 +6,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23758
 #   apps/server-ex/lib/hal_c2/web/protocol.ex (protocol 3 frames)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (subscriptions, buffering, resync, state migration)
+#   https://github.com/hal-c2/hal-c2/issues/1792 (a watched service restarting alone)
 #   apps/server-ex/lib/hal_c2/web/router.ex (/ws upgrade)
 #   apps/server-ex/lib/hal_c2/streams/server.ex (handles, replay, what changed since, chunks, idle stop)
 #   apps/server-ex/lib/hal_c2/streams/view.ex (the kinds and window a client holds)
@@ -176,7 +177,7 @@ Feature: The protocol 3 WebSocket
 
   # Upstream #16317: superseded updates stayed charged to the 8 MiB buffer until the 50 ms window
   # ended, so 150 updates of 64 KiB each overflowed it.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: A burst of large tool progress does not overflow a subscription
     Given the client subscribed to a thread where a command is running
     When the command reports 150 updates of 64 KiB of output each within 50 milliseconds
@@ -238,6 +239,13 @@ Feature: The protocol 3 WebSocket
     Given the client follows the MC's scheduled tasks
     When it adds a task, enables it and deletes it
     Then every change pushes the complete task list
+
+  @mc
+  Scenario: A client following a service keeps hearing from it after the service restarts alone
+    Given the client follows the MC's scheduled tasks
+    When the scheduled tasks service restarts alone
+    Then the client is sent the scheduled tasks again
+    And a task added afterwards reaches the client
 
   @mc
   Scenario: Methods the MC does not serve fail on their own
@@ -368,7 +376,7 @@ Feature: The protocol 3 WebSocket
     Then the MC answers with a bounded window of the thread's most recent rows
     And the call does not materialise the whole transcript
 
-  @backlog @mc
+  @mc
   Scenario: Provider status changes reach a client in bursts, not one by one
     Given the client follows the MC's lifecycle stream
     When several providers change status within a moment

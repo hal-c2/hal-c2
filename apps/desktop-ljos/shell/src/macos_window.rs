@@ -9,6 +9,9 @@
 //! content, and not a handle of its own, so that a drag over the shell's
 //! header is the header's. The shell moves the window from its own handles
 //! (`startSystemMove`), which AppKit allows an unmovable window.
+//!
+//! A framed window whose content reaches under its bar keeps its buttons
+//! but not its title, which would lie under the shell's own chrome.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -103,22 +106,25 @@ fn ns_window(native: &dyn NativeWindow) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
-/// A borderless window (frameless) gets a titled frame whose bar is clear,
-/// empty and under the content; a titled one (framed) gets the system's own
-/// bar back.
+/// Fits the window's title bar to its flags (`crate::title_bar::fit`). A
+/// window whose content reaches under its bar keeps its buttons but loses
+/// its title, which Ljós leaves showing and the shell's own chrome would
+/// cover (TODO(ljos#1285)).
 fn fit_title_bar(window: &NSWindow) {
     let mask = window.styleMask();
-    let frameless = !mask.contains(NSWindowStyleMask::Titled);
-    if !frameless && mask.contains(NSWindowStyleMask::FullSizeContentView) {
-        return;
-    }
-    if frameless {
+    let fit = crate::title_bar::fit(
+        mask.contains(NSWindowStyleMask::Titled),
+        mask.contains(NSWindowStyleMask::FullSizeContentView),
+    );
+    if fit.titled_under {
         window.setStyleMask(
             mask | NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView,
         );
     }
-    window.setTitlebarAppearsTransparent(frameless);
-    window.setTitleVisibility(if frameless {
+    if let Some(transparent) = fit.transparent {
+        window.setTitlebarAppearsTransparent(transparent);
+    }
+    window.setTitleVisibility(if fit.title_hidden {
         NSWindowTitleVisibility::Hidden
     } else {
         NSWindowTitleVisibility::Visible
@@ -129,10 +135,10 @@ fn fit_title_bar(window: &NSWindow) {
         NSWindowButton::ZoomButton,
     ] {
         if let Some(button) = window.standardWindowButton(button) {
-            button.setHidden(frameless);
+            button.setHidden(fit.buttons_hidden);
         }
     }
-    window.setMovable(!frameless);
+    window.setMovable(fit.movable);
     // A new style mask takes the keyboard from the content (as winit's own
     // style changes say).
     if let Some(content) = window.contentView() {

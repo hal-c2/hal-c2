@@ -490,6 +490,100 @@ defmodule HalC2.Steps.Plugins.NodePlugins do
     context
   end
 
+  step "the plugin {string} is off", %{args: [id]} = context do
+    {_, context} = World.call!(context, "plugins.disable", %{"id" => id})
+    assert %{"status" => "disabled"} = Fixtures.entry(id)
+    context
+  end
+
+  # hal-c2/hal-c2#1674. A package with code whose `count` may not pass 100; it was never
+  # turned on, so the MC has not compiled it.
+  step "a plugin package that is off and has never run", context do
+    id = "off-counter"
+    dir = Path.join([context.mc.home, "plugins", id])
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => id,
+        "name" => "Off counter",
+        "version" => "1",
+        "description" => "Counts, up to 100.",
+        "apiVersion" => 1,
+        "settings" => [
+          %{"key" => "count", "label" => "Count", "type" => "number", "default" => 1}
+        ]
+      })
+    )
+
+    File.write!(Path.join([dir, "mc", "counter.ex"]), """
+    defmodule #{inspect(Fixtures.module(id))} do
+      @behaviour HalC2.Plugins.Extension
+      use Agent
+
+      def start_link(settings), do: Agent.start_link(fn -> settings end, name: __MODULE__)
+      def validate_settings(%{"count" => count}) when count > 100,
+        do: {:error, "Count: \#{count} is more than 100."}
+      def validate_settings(_settings), do: :ok
+      def call(method, _input, _context), do: {:error, "no method " <> method}
+    end
+    """)
+
+    context = context |> Fixtures.ensure() |> Fixtures.rescan()
+    assert %{"status" => "disabled"} = Fixtures.entry(id)
+    Map.put(context, :plugin, id)
+  end
+
+  step "its settings hold a value its code refuses", context do
+    {_, context} =
+      World.call!(context, "plugins.saveSettings", %{
+        "id" => context.plugin,
+        "settings" => %{"count" => 500}
+      })
+
+    context
+  end
+
+  step "the user turns the package on", context do
+    {reply, context} = World.call(context, "plugins.enable", %{"id" => context.plugin})
+    Map.put(context, :reply, reply)
+  end
+
+  step "it stays off, and the refusal names the setting and how to fix it", context do
+    assert {:error, message, %{"_tag" => "PluginSettingsInvalid"}} = context.reply
+    assert message =~ "Count: 500 is more than 100."
+    assert message =~ "Change that in its settings, then turn it on."
+    assert %{"status" => "disabled"} = Fixtures.entry(context.plugin)
+    assert Process.whereis(Fixtures.module(context.plugin)) == nil
+    context
+  end
+
+  step "a save its code refuses is now refused while it is off", context do
+    assert {:error, "Count: 600 is more than 100.", %{"_tag" => "PluginSettingsInvalid"}} =
+             World.call(context, "plugins.saveSettings", %{
+               "id" => context.plugin,
+               "settings" => %{"count" => 600}
+             })
+             |> elem(0)
+
+    assert Fixtures.entry(context.plugin)["settings"] == %{"count" => 500}
+    context
+  end
+
+  step "once the setting is fixed it turns on with it", context do
+    {_, context} =
+      World.call!(context, "plugins.saveSettings", %{
+        "id" => context.plugin,
+        "settings" => %{"count" => 7}
+      })
+
+    {_, context} = World.call!(context, "plugins.enable", %{"id" => context.plugin})
+    assert %{"status" => "running"} = Fixtures.entry(context.plugin)
+    assert Agent.get(Fixtures.module(context.plugin), & &1) == %{"count" => 7}
+    context
+  end
+
   # The real CLIProxyAPI package, whose manifest marks its binary path `exec`, and a
   # client paired to operate but not to use the shell.
   step "a session that may operate but not use the shell", context do
@@ -526,6 +620,92 @@ defmodule HalC2.Steps.Plugins.NodePlugins do
     # In words the settings page can show as it is.
     assert message =~ "cli-proxy-api binary"
     assert message =~ "terminal:operate"
+    context
+  end
+
+  # A package whose manifest marks `exec` the calls it is given, and whose MC part
+  # answers `swap` with its version.
+  defp swap_package(context, version, exec) do
+    dir = Path.join([context.mc.home, "plugins", "swapper"])
+    File.rm_rf!(dir)
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "swapper",
+        "name" => "Swapper",
+        "version" => version,
+        "description" => "A package whose update marks a call exec.",
+        "apiVersion" => 1,
+        "execCalls" => exec
+      })
+    )
+
+    File.write!(Path.join([dir, "mc", "swapper.ex"]), """
+    defmodule HalC2.Steps.Plugins.Swapper do
+      @behaviour HalC2.Plugins.Extension
+      def call("swap", _input, _context), do: {:ok, "swap #{version}"}
+    end
+    """)
+
+    context
+  end
+
+  @operator ~w(orchestration:read orchestration:operate)
+
+  defp swap_call(scopes),
+    do:
+      HalC2.Rpc.handle_with_scopes(
+        "plugins.call",
+        %{"id" => "swapper", "method" => "swap"},
+        scopes
+      )
+
+  step "a running plugin whose {string} call needs no shell", context do
+    context = context |> Fixtures.ensure() |> swap_package("1", []) |> Fixtures.rescan()
+    Fixtures.enable(context, "swapper")
+  end
+
+  # The host is suspended until the session's request reaches it, and the session is
+  # held between the host's reply and running the call while the update is installed.
+  step "a session without the shell's scope calls {string} while an update that marks it exec is installed",
+       context do
+    host = Process.whereis(HalC2.Plugins)
+    :ok = :sys.suspend(host)
+    :erlang.trace(host, true, [:receive])
+    me = self()
+    caller = spawn(fn -> send(me, {:swap_answered, swap_call(@operator)}) end)
+
+    assert_receive {:trace, ^host, :receive,
+                    {:"$gen_call", {^caller, _}, {:context, "swapper", "swap", false}}}
+
+    :erlang.trace(host, false, [:receive])
+    true = :erlang.suspend_process(caller)
+    :ok = :sys.resume(host)
+
+    context = context |> swap_package("2", ["swap"]) |> Fixtures.rescan()
+    true = :erlang.resume_process(caller)
+    assert_receive {:swap_answered, reply}, 10_000
+    Map.put(context, :reply, reply)
+  end
+
+  step "the call is answered by the version it was let run under", context do
+    assert {:ok, "swap 1"} = context.reply
+    assert %{"version" => "1", "reloadError" => error} = Fixtures.entry("swapper")
+    assert error =~ "terminal:operate"
+    context
+  end
+
+  step "the update loads once the call is done", context do
+    context = Fixtures.rescan(context)
+    assert %{"version" => "2", "reloadError" => nil} = Fixtures.entry("swapper")
+    context
+  end
+
+  step "the session's next {string} call is refused for want of the shell's scope", context do
+    assert {:error, %{"_tag" => "EnvironmentScopeRequiredError"}} = swap_call(@operator)
+    assert {:ok, "swap 2"} = swap_call(@operator ++ ["terminal:operate"])
     context
   end
 

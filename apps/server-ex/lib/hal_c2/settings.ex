@@ -39,6 +39,9 @@ defmodule HalC2.Settings do
 
   use GenServer
 
+  # How long provider changes are gathered into one telling (`notify_providers/0`).
+  @providers_burst_ms 200
+
   alias HalC2.Settings.Shared
 
   require Logger
@@ -620,7 +623,11 @@ defmodule HalC2.Settings do
       end
   end
 
-  @doc "Tells watchers to read the provider list again, such as after a model probe."
+  @doc """
+  Tells watchers to read the provider list again, such as after a model probe. Calls
+  within `@providers_burst_ms` of the first are told once, when it has passed: every
+  provider probes at start, and each telling has every client's socket read the list.
+  """
   def notify_providers, do: GenServer.cast(__MODULE__, :providers_changed)
 
   @doc "Tells watchers this MC now runs another version (`HalC2.Upgrade`)."
@@ -1077,9 +1084,12 @@ defmodule HalC2.Settings do
   end
 
   @impl true
+  def handle_cast(:providers_changed, %{providers_pending: true} = state),
+    do: {:noreply, state}
+
   def handle_cast(:providers_changed, state) do
-    HalC2.Watchers.notify(state.watchers, {:hal_c2_providers_changed, node()})
-    {:noreply, state}
+    Process.send_after(self(), :providers_changed, @providers_burst_ms)
+    {:noreply, Map.put(state, :providers_pending, true)}
   end
 
   def handle_cast({:merge_shared, _records}, %{held: true} = state), do: {:noreply, state}
@@ -1116,6 +1126,11 @@ defmodule HalC2.Settings do
 
   # The watchers table claimed back from the heir.
   def handle_info({:"ETS-TRANSFER", _table, _from, _data}, state), do: {:noreply, state}
+
+  def handle_info(:providers_changed, state) do
+    HalC2.Watchers.notify(state.watchers, {:hal_c2_providers_changed, node()})
+    {:noreply, Map.put(state, :providers_pending, false)}
+  end
 
   # The file changed under the MC: adopt it unless it is unreadable. While held it is
   # tried every time: one that could not be read at all has no stamp, so its removal
