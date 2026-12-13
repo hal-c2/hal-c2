@@ -52,7 +52,10 @@ defmodule HalC2.MixProject do
   defp test_paths(:proof), do: ["proof"]
   defp test_paths(_), do: ["test"]
 
-  def cli, do: [preferred_envs: [features: :test, prop: :prop, proof: :proof]]
+  def cli,
+    do: [
+      preferred_envs: [features: :test, "features.ambiguous": :test, prop: :prop, proof: :proof]
+    ]
 
   def application do
     [
@@ -104,7 +107,7 @@ defmodule HalC2.MixProject do
   end
 
   # The Cursor sidecar (packages/cursor-acp) ships in the release's priv/, bundled to
-  # plain JavaScript so any Node 22+ runs it, including an Electron binary. Its SDK is
+  # plain JavaScript so any Node 22+ runs it. Its SDK is
   # installed flat by npm (no symlinks, this platform's native package only), so the
   # tree survives copying into an app bundle and code signing. Workspace packages the
   # sidecar imports (bundled in by esbuild) therefore stay in its devDependencies:

@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/source-control/worktrees-and-setup-scripts.feature`: new
   threads prepared in their own worktree (`HalC2.WorktreeSetup`, launched with
@@ -454,9 +456,9 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
       git "$@"
       while [ "$1" != "-b" ]; do shift; done
       path=$3
-      echo "$path" > "#{writer}.path"
+      echo "$path" > #{sh(writer <> ".path")}
       (i=0; while [ $i -lt 600 ]; do mkdir -p "$path"; : > "$path/late"; sleep 0.05; i=$((i + 1)); done) &
-      echo $! > "#{writer}.pid"
+      echo $! > #{sh(writer <> ".pid")}
       exec sleep 120;;
     esac
     exec git "$@"
@@ -517,7 +519,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(git, """
     #!/bin/sh
-    case "$*" in *"branch -m"*) git "$@"; echo > "#{renamed}"; exec sleep 600;; esac
+    case "$*" in *"branch -m"*) git "$@"; echo > #{sh(renamed)}; exec sleep 600;; esac
     exec git "$@"
     """)
 
@@ -793,7 +795,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     # What the script's terminal tells the tools in it comes back beside its folder.
     command =
-      ~s(pwd > '#{log}'; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > '#{log}.env')
+      ~s(pwd -P > #{sh(log)}; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > #{sh(log <> ".env")})
 
     context |> put_setup(title, command, false) |> Map.put(:setup_log, log)
   end
@@ -805,7 +807,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     assert %{"terminalId" => ^terminal} = snapshot["setupScript"]
     assert World.setup_stage(snapshot, "setup-script") == "done"
     # The script succeeded, so its idle terminal is closed by now (upstream #13673).
-    assert String.trim(File.read!(context.setup_log)) == path
+    assert World.logical(String.trim(File.read!(context.setup_log))) == path
     context
   end
 
@@ -1442,7 +1444,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
 
     context
-    |> put_setup(title, "pwd > '#{log}'; echo \"setup done $((6*7))\"", false)
+    |> put_setup(title, "pwd -P > #{sh(log)}; echo \"setup done $((6*7))\"", false)
     |> World.create_thread("Work", title)
     |> agent_running()
     |> Map.put(:setup_log, log)
@@ -1453,7 +1455,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     World.worktree_services()
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     root = World.project(context, title).root
-    commit_setup_file(root, "pwd > '#{log}'; echo \"setup done $((6*7))\"")
+    commit_setup_file(root, "pwd -P > #{sh(log)}; echo \"setup done $((6*7))\"")
 
     context
     |> World.create_thread("Work", title)
@@ -1519,7 +1521,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     # Only the shell running the line prints "setup done 42": the terminal's echo of it
     # has `$((6*7))`, and the log's path, which it also echoes, holds no space.
     await_output({key["threadId"], "setup"}, "setup done 42", terminal["history"] || "")
-    assert String.trim(File.read!(context.setup_log)) == path
+    assert World.logical(String.trim(File.read!(context.setup_log))) == path
     context
   end
 
@@ -1685,8 +1687,8 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(script, """
     #!/bin/sh
-    echo fetch >> '#{count}'
-    [ "$(wc -l < '#{count}')" -ge 2 ] && rm -f '#{lock}'
+    echo fetch >> #{sh(count)}
+    [ "$(wc -l < #{sh(count)})" -ge 2 ] && rm -f #{sh(lock)}
     exec git-upload-pack "$@"
     """)
 
@@ -2090,7 +2092,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     pipe = Path.join(Mc.tmp_dir(context.mc, "hook"), "checkout")
     {_, 0} = System.cmd("mkfifo", [pipe])
     hook = Path.join(root, ".git/hooks/post-checkout")
-    File.write!(hook, "#!/bin/sh\necho \"$$ $(pwd)\" > '#{pipe}'\nexec sleep 600\n")
+    File.write!(hook, "#!/bin/sh\necho \"$$ $(pwd)\" > #{sh(pipe)}\nexec sleep 600\n")
     File.chmod!(hook, 0o755)
     {Task.async(fn -> Fifo.read!(pipe, 15_000) end), pipe}
   end

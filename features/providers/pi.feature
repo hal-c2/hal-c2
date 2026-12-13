@@ -86,6 +86,16 @@ Feature: Pi
     When the user refreshes provider status
     Then Pi is shown as unsupported with a hint to update to 0.80.5 or newer
 
+  # `--no-approve` (how an untrusted project's Pi ignores project-local files) arrived in Pi 0.79.0,
+  # below the supported floor, so a supported Pi always accepts it. A Pi swapped for an older one
+  # between provider checks still fails closed, naming the floor rather than Pi's own flag error.
+  Scenario: Pi older than 0.80.5 is not launched in an untrusted project
+    Given the installed Pi is 0.79.0
+    And the user refreshes provider status
+    When Pi is launched for an untrusted project
+    Then the launch is refused with a message to update to Pi 0.80.5 or newer
+    And Pi is not started
+
   Scenario: Pi launch arguments that change how HAL-C2 runs Pi are refused
     When the user adds the launch argument "--mode json" to Pi
     Then the setting is refused with a message that HAL-C2 owns that part of Pi
@@ -798,6 +808,10 @@ Feature: Pi
   Scenario: A file Pi cannot take as an image is handed over as a saved path
     When the user attaches a PDF to a Pi message
     Then Pi receives the line "[Attachment saved at" followed by the file's path
+
+  Scenario: A Snap Shot's window data reaches Pi after the message
+    When the user attaches a Snap Shot of the "Inbox" window to a Pi message
+    Then Pi receives the window's title as untrusted data after the message
 
   # Upstream #21356: Pi silently skipped an attachment whose saved copy could not be found.
   @mc @plugin-pi

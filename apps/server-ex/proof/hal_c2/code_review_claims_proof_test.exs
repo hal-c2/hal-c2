@@ -120,6 +120,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:start, _, _}" => @user,
       "HalC2Plugins.CodeReview handle_call :resume" =>
         "the user's ask to end this machine's pause now, which the model's resume does at any time; no cluster claim goes through it",
+      "HalC2Plugins.CodeReview handle_cast {:account_changed, _}" =>
+        "another account signed in to the instance reviews run on ends this machine's pause, as the model's resume does at any time; no cluster claim goes through it",
       "HalC2Plugins.CodeReview handle_call {:dismiss, _, _, _}" => @user,
       "HalC2Plugins.CodeReview handle_call {:approve, _, _, _}" => @trust,
       "HalC2Plugins.CodeReview handle_call {:unapprove, _}" => @trust,

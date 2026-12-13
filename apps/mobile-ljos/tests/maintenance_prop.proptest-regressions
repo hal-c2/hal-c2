@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0a42f335c9e228588be9a561d833abfe20e20e90c755407d5ee3378fa0d7eee6 # shrinks to actions = [ComeBack("env-b")]
+cc 2f335772a8e8eeb1a072f15fc2fcbfd27ce13f71d6e76eb7ea7647d138ac8877 # shrinks to actions = [Release("env-b", true), NewApp, NewApp, ComeBack("env-b"), Reconnect]

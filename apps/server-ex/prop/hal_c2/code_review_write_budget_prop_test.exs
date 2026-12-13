@@ -2,6 +2,8 @@ unless Code.ensure_loaded?(HalC2Plugins.CodeReview.Checkout),
   do: Code.require_file("../../../../plugins/code-review/mc/checkout.ex", __DIR__)
 
 defmodule HalC2.CodeReviewWriteBudgetPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine model of what the code-review plugin's checkouts
   (`HalC2Plugins.CodeReview.Checkout`) may write on disk (#2076): each review run has
@@ -59,7 +61,7 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
     File.write!(ssh, """
     #!/bin/sh
     for last; do :; done
-    cd '#{fx}/remotes' && exec sh -c "$last"
+    cd #{sh(fx <> "/remotes")} && exec sh -c "$last"
     """)
 
     # Git as the checkout runs it, but a submodule update run in a worktree whose
@@ -70,7 +72,7 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
     #!/bin/sh
     case "$*" in
       *" submodule update "*)
-        hold='#{fx}/holds/'"$(basename "$PWD")"
+        hold=#{sh(fx <> "/holds/")}"$(basename "$PWD")"
         if [ -e "$hold" ]; then
           touch "$hold.held"
           while [ -e "$hold" ]; do sleep 0.05; done
@@ -188,7 +190,7 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
              "120",
              "sh",
              "-c",
-             "until [ -e '#{hold}.held' ]; do sleep 0.05; done"
+             "until [ -e #{sh(hold <> ".held")} ]; do sleep 0.05; done"
            ]) do
         {_, 0} ->
           Process.put({:parked, n}, {task, path, hold})

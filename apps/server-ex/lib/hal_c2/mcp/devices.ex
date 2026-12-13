@@ -183,7 +183,7 @@ defmodule HalC2.Mcp.Devices do
         "  #{executable} screenshot \"$TMPDIR/shot.png\" #{target}        # or call device_screenshot",
         "  #{executable} install <app> <path-to-.app-or-.apk> #{target}",
         "Prefer snapshot refs over coordinates. Run #{executable} help for workflow guides and #{executable} <command> --help for flags.",
-        "Do not call simctl, adb, xcrun, or serve-sim directly while these tools are attached; use agent-device.",
+        "Run every launch, tap, screenshot and recording through #{executable}, not simctl, adb, xcrun or serve-sim; those stay for builds, installs and logs, and for device actions only when the user asks.",
         "For remote hosts, arrange builds, app installation, and any Metro reverse forwarding yourself. HAL-C2 provides discovery, streaming, and control only.",
         "Keep the returned --config and --session flags on every command. Other hosts can be used concurrently; opening one does not switch these commands.",
         notes
