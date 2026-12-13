@@ -6,7 +6,8 @@
 #   https://github.com/pingdotgg/t3code/pull/19937
 #   packages/contracts/src/orchestrationV2.ts (thread.auto-settle, thread.settled)
 #   https://github.com/pingdotgg/t3code/pull/11846 (per-thread auto-settle switch)
-#   packages/contracts/src/settings.ts (sidebarAutoSettleOnMerge, sidebarAutoSettleAfterDays)
+#   packages/contracts/src/settings.ts (sidebarAutoSettleOnMerge, sidebarAutoSettleAfterDays,
+#     sidebarAutoSettleKeepPullRequests)
 #   apps/server-ex/lib/hal_c2/orchestration/settlement.ex
 #   apps/server-ex/lib/hal_c2/orchestration.ex (thread.auto-settle)
 #   apps/server/src/orchestration-v2/ (auto-settle reactor)
@@ -16,6 +17,7 @@
 #   https://github.com/pingdotgg/t3code/pull/15355
 #   https://github.com/pingdotgg/t3code/pull/15388
 #   https://github.com/pingdotgg/t3code/pull/22202
+#   https://github.com/pingdotgg/t3code/pull/27468 (only a monitor the agent waits on holds the thread)
 Feature: Threads settle on their own
   A thread that is done, because its pull request merged or closed or because
   nobody has touched it for days, settles itself. Anything that shows the thread
