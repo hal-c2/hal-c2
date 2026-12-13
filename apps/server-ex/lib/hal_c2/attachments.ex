@@ -1350,6 +1350,10 @@ defmodule HalC2.Attachments do
     end
   end
 
+  # `path` is `secret/0`'s `<data>/secrets/asset-signing-key`, this MC's own file. The
+  # key is written owner-only beside it and linked into place whole, so a reader racing
+  # its creation never sees part of it, and the first of two creators wins.
+  # sobelow_skip ["Traversal.FileModule"]
   defp read_or_create_key(path) do
     case File.read(path) do
       {:ok, key} when byte_size(key) == 32 ->
@@ -1360,12 +1364,19 @@ defmodule HalC2.Attachments do
 
       {:error, :enoent} ->
         key = :crypto.strong_rand_bytes(32)
+        tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
 
-        with :ok <- File.mkdir_p(Path.dirname(path)),
-             :ok <- File.write(path, key, [:exclusive]),
-             :ok <- File.chmod(path, 0o600) do
-          {:ok, key}
-        else
+        result =
+          with :ok <- File.mkdir_p(Path.dirname(path)),
+               :ok <- File.write(tmp, key, [:exclusive]),
+               :ok <- File.chmod(tmp, 0o600) do
+            File.ln(tmp, path)
+          end
+
+        File.rm(tmp)
+
+        case result do
+          :ok -> {:ok, key}
           {:error, :eexist} -> read_or_create_key(path)
           {:error, reason} -> {:error, "The signing key could not be created: #{reason}"}
         end
