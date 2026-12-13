@@ -149,6 +149,8 @@ defmodule HalC2.TerminalPropTest.Client do
 end
 
 defmodule HalC2.TerminalPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   `HalC2.Terminal` and its hub against a model of which terminals exist, what each has
   printed, and who is attached. The shell is `cat` on a PTY: a written line comes back
@@ -839,7 +841,7 @@ defmodule HalC2.TerminalPropTest do
         System.put_env("SHELL", System.find_executable("cat"))
         table = Path.join(home, "ps-table")
         ps = Path.join(home, "ps")
-        File.write!(ps, "#!/bin/sh\nexec cat '#{table}'\n")
+        File.write!(ps, "#!/bin/sh\nexec cat #{sh(table)}\n")
         File.chmod!(ps, 0o755)
         File.write!(table, "")
         Application.put_env(:hal_c2, :terminal_ps, ps)

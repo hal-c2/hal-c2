@@ -1,4 +1,5 @@
 defmodule HalC2.Steps.Platform.HostIntegration do
+  import HalC2.Test.Shell, only: [sh: 1]
   @moduledoc "Steps for features/mc/platform/host-integration.feature."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -579,7 +580,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     World.put_app_env(:codex_version_timeout_ms, 300)
     context = bin(context)
     log = Path.join(context.bin, "codex.log")
-    install_script(context, "codex", ~s(echo "$*" >> "#{log}"\nexec sleep 30))
+    install_script(context, "codex", ~s(echo "$*" >> #{sh(log)}\nexec sleep 30))
     Map.put(context, :codex_log, log)
   end
 
