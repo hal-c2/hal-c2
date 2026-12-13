@@ -527,6 +527,22 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert Handoff.fork_boundary(source, @point, "claudeAgent") == {:trim, 0, nil}
   end
 
+  # #2511: the cut named run 2's message, which the undo had taken out of the session.
+  test "a Pi or OpenCode fork does not cut at a turn the source rolled back" do
+    source = fork_source("native-1")
+    assert %{before: "native-2"} = Handoff.next_turn(source, %{"nativeId" => "native-1"})
+
+    source =
+      HalC2.StreamState.apply_event(source, %{
+        seq: 100,
+        kind: "run",
+        entity: "run-2",
+        patch: %{"s" => %{"id" => "run-2", "ordinal" => 2, "status" => "rolled_back"}}
+      })
+
+    assert %{before: nil} = Handoff.next_turn(source, %{"nativeId" => "native-1"})
+  end
+
   test "no recorded provider turns at all is unknown, not an error" do
     assert Handoff.fork_boundary(state([]), @point, "codex") == :unknown
   end
