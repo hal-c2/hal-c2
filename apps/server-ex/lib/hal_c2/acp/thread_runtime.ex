@@ -682,8 +682,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, mode_changed(state, update)}
 
       antigravity_command_end?(update, state) ->
+        # Its exit code is shown, not a failure by itself, as `finish_tool/3` reads it.
         status = task_end_status(update["status"], nil)
-        {:noreply, end_task(state, update["toolCallId"], status)}
+        {:noreply, end_task(state, update["toolCallId"], status, ended_command(update))}
 
       state.turn == nil ->
         {:noreply, state}
@@ -1577,7 +1578,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A new agent process for `instance` in the working directory of `context` (a turn,
   # or a rewind's plan), initialized; OpenCode's serves its HTTP API.
   defp launch(state, instance, mode, %{cwd: cwd} = context) do
-    if state.conn, do: Connection.stop(state.conn)
+    # The old process's background work ends with it: its exit no longer names
+    # this runtime's connection, so it cannot end the work later.
+    state =
+      if state.conn do
+        Connection.stop(state.conn)
+        end_work(state, "interrupted")
+      else
+        state
+      end
+
     # The old session's MCP-over-ACP connections end with it; the next one
     # starts a fresh bridge with the credential this launch prepares.
     state = close_mcp_bridge(state)
@@ -3906,7 +3916,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Nothing wakes an ACP agent when its background work ends, so between turns that
   # may be the last thing a delegated task of this thread waited on: checked as a run's
   # end is, retried while a thread it reads is busy (`Delegation.report/5`).
-  defp end_task(state, task, status) do
+  defp end_task(state, task, status, fun \\ & &1) do
     # A steer joins the run of the subagent it names, and one report ends them all
     # with what the subagent said.
     running =
@@ -3917,7 +3927,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     ended =
       cond do
         Map.has_key?(state.tasks, task) ->
-          end_tool_task(state, task, status)
+          end_tool_task(state, task, status, fun)
 
         running != [] ->
           Enum.reduce(running, state, fn {id, _}, state ->
@@ -3944,16 +3954,17 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # While its turn runs the tool call is one of the turn's items; after, its own.
-  defp end_tool_task(state, task, status) do
+  # `fun` fills in what the end reported.
+  defp end_tool_task(state, task, status, fun \\ & &1) do
     {ref, tasks} = Map.pop(state.tasks, task)
     state = %{state | tasks: tasks}
 
     case ref do
       id when is_binary(id) and is_map_key(state.items, id) ->
-        finish_item(state, id, status, & &1)
+        finish_item(state, id, status, fun)
 
       %{id: item_id, node: node_id} ->
-        end_item(state, item_id, node_id, status)
+        end_item(state, item_id, node_id, status, fun)
 
       _ ->
         state
@@ -3987,6 +3998,20 @@ defmodule HalC2.Acp.ThreadRuntime do
        do: Antigravity.antigravity?(state.agent) and is_map_key(state.tasks, id)
 
   defp antigravity_command_end?(_update, _state), do: false
+
+  # What an Antigravity command's own end reports of it: its output and exit code,
+  # over what the command showed; an end with neither keeps what it showed.
+  defp ended_command(call) do
+    native = HalC2.Acp.Antigravity.Protocol.native_fields(call)
+    output = native[:output] || content_text(call["content"]) || raw_output(call["rawOutput"])
+    exit_code = native[:exit_code] || reported_exit(call["rawOutput"])
+
+    fn entity ->
+      entity
+      |> then(&if(output, do: Map.put(&1, "output", output), else: &1))
+      |> then(&if(is_integer(exit_code), do: Map.put(&1, "exitCode", exit_code), else: &1))
+    end
+  end
 
   defp work?(state),
     do:

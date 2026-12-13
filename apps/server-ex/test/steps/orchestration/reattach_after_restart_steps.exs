@@ -198,11 +198,12 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   defp status(context, thread),
     do: World.state(context, thread).entities["run"][context.running]["status"]
 
-  defp await_dead(pid, tries \\ 200) do
+  # `each` runs before every look after the first.
+  defp await_dead(pid, tries \\ 200, each \\ fn -> :ok end) do
     cond do
       not alive?(pid) -> :ok
       tries == 0 -> flunk("program #{pid} is still running")
-      true -> Process.sleep(10) && await_dead(pid, tries - 1)
+      true -> each.() && Process.sleep(10) && await_dead(pid, tries - 1, each)
     end
   end
 
@@ -577,24 +578,29 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     context
   end
 
-  # Ten minutes pass as the shim reads them: its `alive` file, which no helper touches
-  # any more, ages past them. The shim then needs two looks (a second each) to end it.
+  # Ten minutes pass as the shim reads them: its `alive` file ages past them. The
+  # shim then needs two looks (a second each) to end it.
   step "the MC dies and does not start again within ten minutes", context do
     context = stop_mc(context)
     %{dir: dir} = Durable.survivors_peek()[World.thread_id(context, context.thread)]
-    File.touch!(Path.join(dir, "alive"), System.os_time(:second) - 11 * 60)
-    Map.put(context, :mc_gone, true)
+    alive = Path.join(dir, "alive")
+    age_alive(alive)
+    Map.put(context, :mc_gone, alive)
   end
 
-  # With no MC to clear the program's dir, only the program itself can be gone.
+  # With no MC to clear the program's dir, only the program itself can be gone. The
+  # stopped helper's heartbeat may still land one touch of `alive` (its shutdown does
+  # not wait on it), so the file is aged again at every look.
   step "no program of {string} is left running", %{args: [thread]} = context do
-    if context[:mc_gone],
-      do: await_dead(context.program, 1_000),
+    if alive = context[:mc_gone],
+      do: await_dead(context.program, 1_000, fn -> age_alive(alive) end),
       else: await_no_programs(context, thread)
 
     if context[:program], do: await_dead(context.program)
     context
   end
+
+  defp age_alive(path), do: File.touch!(path, System.os_time(:second) - 11 * 60)
 
   defp await_no_programs(context, thread, tries \\ 500) do
     cond do

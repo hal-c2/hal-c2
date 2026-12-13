@@ -3,13 +3,14 @@ defmodule HalC2.AntigravityBackgroundPropTest do
   A state machine over the commands Antigravity leaves running after its turn
   (`HalC2.Acp.ThreadRuntime`): a turn either finishes its command or leaves it
   running, Antigravity later reports such a command ended (or reports one the MC
-  does not hold), the user stops the thread between turns, and the MC goes down
-  and the next one adopts the program, which runs durable.
+  does not hold), the user stops the thread between turns, the MC goes down and
+  the next one adopts the program, which runs durable, and a turn in another
+  runtime mode replaces the program with a new one.
 
   The promise: the thread shows as running exactly the commands left running and
   not reported ended since, across any number of restarts; a report for a command
-  the MC does not hold ends nothing; and a stop ends every one and closes the
-  program.
+  the MC does not hold ends nothing; a stop ends every one and closes the
+  program; and a new program ends those the old one left running.
 
   Turns run on the scripted fake in `test/support/fake_acp_scripted.py`, answered
   at once. The ends of commands come between turns, which the test delivers to the
@@ -74,7 +75,8 @@ defmodule HalC2.AntigravityBackgroundPropTest do
         if(state.live,
           do: [
             {1, {:call, __MODULE__, :report, [:stray, "completed"]}},
-            {2, {:call, __MODULE__, :restart, []}}
+            {2, {:call, __MODULE__, :restart, []}},
+            {1, {:call, __MODULE__, :remode, [state.next, boolean()]}}
           ],
           else: []
         )
@@ -86,6 +88,7 @@ defmodule HalC2.AntigravityBackgroundPropTest do
   def precondition(state, {:call, _, :report, [n, _]}), do: n in state.open
   def precondition(state, {:call, _, :stop, []}), do: state.open != []
   def precondition(state, {:call, _, :restart, []}), do: state.live
+  def precondition(state, {:call, _, :remode, [n, _]}), do: state.live and n == state.next
   def precondition(_state, _call), do: false
 
   def next_state(state, _result, {:call, _, :prompt, [n, leave?]}),
@@ -101,6 +104,9 @@ defmodule HalC2.AntigravityBackgroundPropTest do
 
   def next_state(state, _result, {:call, _, :stop, []}), do: %{state | open: [], live: false}
   def next_state(state, _result, {:call, _, :restart, []}), do: state
+
+  def next_state(state, _result, {:call, _, :remode, [n, leave?]}),
+    do: %{state | open: if(leave?, do: [n], else: []), next: n + 1}
 
   def postcondition(state, {:call, _, :stop, []} = call, seen),
     do: seen == %{open: next_state(state, nil, call).open, closed: true}
@@ -124,6 +130,26 @@ defmodule HalC2.AntigravityBackgroundPropTest do
 
     await_until(fn -> runs_settled?(n) end)
     seen()
+  end
+
+  # The thread's runtime mode changes, so its next turn starts a new program in
+  # place of the one that left its commands running.
+  def remode(n, leave?) do
+    thread = HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid)) |> StreamState.get("thread")
+
+    mode =
+      if thread[@tid]["runtimeMode"] == "full-access",
+        do: "approval-required",
+        else: "full-access"
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "threadId" => @tid,
+        "runtimeMode" => mode
+      })
+
+    prompt(n, leave?)
   end
 
   # Antigravity reports a command ended: one it left running, or one the MC does not hold.
