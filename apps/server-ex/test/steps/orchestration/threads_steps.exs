@@ -833,6 +833,73 @@ defmodule HalC2.Steps.Orchestration.Threads do
   step("their saved output is deleted", context, do: saved_output_deleted(context))
   step("its saved output is deleted", context, do: saved_output_deleted(context))
 
+  # A provider-lane effect of the thread, held where it starts until the scenario
+  # lets it finish: cleanup queued behind provider work would wait for it.
+  step "provider work for {string} is still running", %{args: [thread]} = context do
+    thread_id = id(context, thread)
+    World.put_app_env(:effects_hook, {__MODULE__, :hold_effect, [self(), thread_id]})
+
+    HalC2.Orchestration.Effects.enqueue(thread_id, "provider-turn.start", %{
+      "runId" => "run-held"
+    })
+
+    receive do
+      {:effect_held, effect, pid} -> Map.put(context, :held_effect, {effect, pid})
+    after
+      10_000 -> flunk("the provider work never started")
+    end
+  end
+
+  @doc false
+  def hold_effect(
+        test,
+        thread,
+        :execute,
+        %{"threadId" => thread, "type" => "provider-turn.start"} = record
+      ) do
+    id = record["id"]
+    send(test, {:effect_held, id, self()})
+
+    receive do
+      {:release_effect, ^id} -> :ok
+    after
+      30_000 -> :ok
+    end
+  end
+
+  def hold_effect(_test, _thread, _stage, _record), do: :ok
+
+  step "the terminal of {string} is opened again with new output", %{args: [thread]} = context do
+    thread_id = id(context, thread)
+    World.open_terminal(thread_id, HalC2.Test.Mc.tmp_dir(context.mc, "terminal"), "term-1")
+    HalC2.Terminal.put_scrollback(thread_id, "term-1", "$ make again\nbuilt\n")
+
+    [pid] =
+      for {pid, _} <- Registry.lookup(HalC2.Terminal.Registry, {thread_id, "term-1"}), do: pid
+
+    Map.put(context, :reopened, pid)
+  end
+
+  step "the provider work finishes", context do
+    {effect, pid} = context.held_effect
+    send(pid, {:release_effect, effect})
+    drained(context)
+  end
+
+  step "the reopened terminal is still running", context do
+    thread_id = id(context, context.thread)
+    assert Process.alive?(context.reopened)
+    assert [{pid, _}] = Registry.lookup(HalC2.Terminal.Registry, {thread_id, "term-1"})
+    assert pid == context.reopened
+    context
+  end
+
+  step "its new output is kept", context do
+    assert [{"term-1", output}] = HalC2.Terminal.saved_scrollback(id(context, context.thread))
+    assert output =~ "make again"
+    context
+  end
+
   step "thread {string} is idle with a live provider session that left work running in the background",
        %{args: [thread]} = context do
     context =

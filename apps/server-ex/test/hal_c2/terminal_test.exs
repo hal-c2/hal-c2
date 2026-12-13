@@ -62,7 +62,45 @@ defmodule HalC2.TerminalTest do
       assert Terminal.saved_scrollback("thread-1") == []
       assert Terminal.saved_scrollback("thread-2") == [{"a", "kept"}]
     end
+
+    # The archive and delete cleanups used to count a log that stayed as removed.
+    test "saved output that cannot be removed is an error, and the rest still goes",
+         %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+
+      Terminal.put_scrollback("thread-1", "a", "one")
+      stuck = terminals_dir("terminal_#{enc("thread-1")}_#{enc("b")}.log")
+      File.mkdir_p!(Path.join(stuck, "inside"))
+
+      assert {:error, message} =
+               Terminal.close(%{"threadId" => "thread-1", "deleteHistory" => true})
+
+      assert message =~ "terminal b could not be removed"
+      assert File.dir?(stuck)
+      refute File.exists?(terminals_dir("terminal_#{enc("thread-1")}_#{enc("a")}.log"))
+    end
+
+    # The older layout's `<thread>.log` is the default terminal's. Its name replaces
+    # what is outside `[a-zA-Z0-9._-]` with `_`, so a thread id with `_` or such a
+    # character shares the name with another id and leaves the file be.
+    test "the older layout's log goes with the thread only when its name is the thread's",
+         %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      File.mkdir_p!(terminals_dir(""))
+      File.write!(terminals_dir("thread-1.log"), "old")
+      File.write!(terminals_dir("thread_x.log"), "old")
+
+      assert {:ok, nil} = Terminal.close(%{"threadId" => "thread-1", "deleteHistory" => true})
+      assert {:ok, nil} = Terminal.close(%{"threadId" => "thread:x", "deleteHistory" => true})
+      refute File.exists?(terminals_dir("thread-1.log"))
+      assert File.exists?(terminals_dir("thread_x.log"))
+    end
   end
+
+  defp terminals_dir(name), do: Path.join([HalC2.Paths.state_dir(), "terminals", name])
+  defp enc(id), do: Base.url_encode64(id, padding: false)
 
   describe "sessions" do
     @describetag :tmp_dir

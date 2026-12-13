@@ -80,6 +80,11 @@ mod TURNS is
   op timer : Tm -> Item [ctor] .
   op stopper : Bool -> Item [ctor] .
 
+  --- thread.archive, accepted, about to call release_session/2 from its caller, and
+  --- that call's release of the runtime under way: nothing orders it against
+  --- IdleSessions' own release.
+  ops archiving releasing : -> Item [ctor] .
+
   --- How a runtime went: it crashed, was stopped, or released itself.
   ops crashed stopped released : -> Why [ctor] .
 
@@ -188,10 +193,11 @@ mod TURNS is
   eq answered(R, C) = C [owise] .
 
   --- The runtime went under run R's start_turn call: its caller gets an exit, and
-  --- calls once more if the runtime released itself first (start_turn/2).
+  --- calls again each time the runtime released itself first (start_turn/2). Only a
+  --- release that checked the thread before the run began does that, so the calls end.
   op cut : Why Rid Conf -> Conf .
   eq cut(W, R, disp(R, await) C) = disp(R, if W == released then retry else gaveup fi) C .
-  eq cut(W, R, disp(R, again) C) = disp(R, gaveup) C .
+  eq cut(W, R, disp(R, again) C) = disp(R, if W == released then retry else gaveup fi) C .
   eq cut(W, R, C) = C [owise] .
 
   --- The runtime goes: calls in its mailbox and under way exit, and TurnWatch hears
@@ -205,6 +211,8 @@ mod TURNS is
   eq gone(W, mbox(R ; L) C) = gone(W, mbox(L) cut(W, R, C)) .
   eq gone(W, icall(Y) C) = undriven(Y) gone(W, C) .
   eq gone(W, work(R) C) = gone(W, C) .
+  --- A release call to the process that went exits: its caller takes it as gone.
+  eq gone(W, releasing C) = gone(W, C) .
   eq gone(W, C) = C [owise] .
 
   --- decide_next/2: the first queued run not held.
@@ -254,6 +262,8 @@ mod TURNS is
   eq wipe(down(R) C) = wipe(C) .
   eq wipe(next C) = wipe(C) .
   eq wipe(stopper(B) C) = wipe(C) .
+  eq wipe(archiving C) = wipe(C) .
+  eq wipe(releasing C) = wipe(C) .
   eq wipe(intr(Y) C) = wipe(C) .
   eq wipe(undriven(Y) C) = wipe(C) .
   eq wipe(aimed(Y) C) = wipe(C) .
@@ -289,7 +299,7 @@ mod TURNS is
   crl [begin-turn] : disp(R, begin) rt(X) mbox(L) => disp(R, await) rt(X) mbox(L ; R)
     if X =/= none .
 
-  --- start_turn/2 again, once, after the runtime released itself with the call unanswered.
+  --- start_turn/2 again, after the runtime released itself with the call unanswered.
   rl [retry] : disp(R, retry) rt(none) mbox(L) => disp(R, again) rt(idle) mbox(L ; R) .
   crl [retry] : disp(R, retry) rt(X) mbox(L) => disp(R, again) rt(X) mbox(L ; R)
     if X =/= none .
@@ -389,6 +399,18 @@ mod TURNS is
   rl [release-idle] : stopper(true) timer(busy) rt(none) => timer(ready) rt(none) .
   rl [keep-turn] : stopper(true) timer(busy) rt(turn(R, I)) => timer(ready) rt(turn(R, I)) .
 
+  --- thread.archive's release_session/2: with no run active it asks the runtime to
+  --- release itself, whether or not IdleSessions is asking too; with one active it
+  --- releases nothing. The release then goes as IdleSessions' does: a runtime already
+  --- gone answers gone, one that took a turn keeps it, and a start that lost its
+  --- runtime is tried again.
+  crl [archive-release] : { archiving rt(X) C } => { releasing rt(X) C }
+    if X =/= none /\ not busy?(C) .
+  crl [archive-release] : { archiving rt(X) C } => { rt(X) C } if X == none or busy?(C) .
+  rl [archive-idle] : { releasing rt(idle) C } => { die(released, rt(idle) C) } .
+  rl [archive-idle] : releasing rt(none) => rt(none) .
+  rl [archive-keep] : releasing rt(turn(R, I)) => rt(turn(R, I)) .
+
   --- environment --------------------------------------------------------------------
 
   --- The runtime crashes: its turn's caller gets an exit, its claims crash.
@@ -460,6 +482,8 @@ mod TURNS is
   eq settled({ next C }) = false .
   eq settled({ down(R) C }) = false .
   eq settled({ stopper(B) C }) = false .
+  eq settled({ archiving C }) = false .
+  eq settled({ releasing C }) = false .
   eq settled({ intr(Y) C }) = false .
   eq settled({ undriven(Y) C }) = false .
   eq settled({ del C }) = false .

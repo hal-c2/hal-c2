@@ -800,9 +800,18 @@ defmodule HalC2.Orchestration do
 
       # An archived thread keeps nothing running: its terminals close with their saved
       # output, and an idle session stops, ending the background work it left (a
-      # running turn keeps its session until it ends).
+      # running turn keeps its session until it ends). The terminals close before the
+      # reply, on their own lane rather than behind provider work, so a terminal
+      # opened after the thread is unarchived is never one this archive closes.
       if type == "thread.archive" do
-        HalC2.Orchestration.Effects.enqueue(thread_id, "terminal.cleanup", %{})
+        HalC2.Orchestration.Effects.run_now(
+          thread_id,
+          "terminal.cleanup",
+          %{"archivedAt" => archived_at(thread_id)},
+          nil,
+          "terminal"
+        )
+
         release_session(thread_id, "Thread archived.")
       end
 
@@ -2017,12 +2026,18 @@ defmodule HalC2.Orchestration do
   defp session_registry(_plugin), do: nil
 
   # A runtime that released itself as idle just before this run began stops with the
-  # call unanswered (or is gone by the call); a new one takes the turn.
-  defp start_turn(thread_id, turn) do
+  # call unanswered (or is gone by the call); a new one takes the turn. Each release
+  # is a release_session/2 that found the thread idle before this run began, and an
+  # archive's can land beside IdleSessions', so a start is tried again after every
+  # one; a runtime gone by the call is tried once.
+  defp start_turn(thread_id, turn, gone_before \\ false) do
     runtime(turn.ids.instance).start_turn(thread_id, turn)
   catch
-    :exit, {reason, _} when reason in [{:shutdown, :released}, :noproc] ->
-      runtime(turn.ids.instance).start_turn(thread_id, turn)
+    :exit, {{:shutdown, :released}, _} ->
+      start_turn(thread_id, turn, gone_before)
+
+    :exit, {:noproc, _} when not gone_before ->
+      start_turn(thread_id, turn, true)
   end
 
   # A turn resumes the provider conversation where it stands when the turn
@@ -3365,10 +3380,19 @@ defmodule HalC2.Orchestration do
 
         {:ok, checkpoint}
 
-      # The terminals close and their saved output goes, running or not.
+      # The terminals close and their saved output goes, running or not. An archive's
+      # cleanup replayed after a restart does nothing once that archive no longer
+      # stands: the terminals then are the unarchived thread's. A file that could not
+      # be removed is retried like any failing effect, then kept as a failed record.
       "terminal.cleanup" ->
-        HalC2.Terminal.close(%{"threadId" => thread_id, "deleteHistory" => true})
-        :ok
+        if Map.has_key?(args, "archivedAt") and args["archivedAt"] != archived_at(thread_id) do
+          :ok
+        else
+          case HalC2.Terminal.close(%{"threadId" => thread_id, "deleteHistory" => true}) do
+            {:ok, _} -> :ok
+            {:error, message} -> {:retry, message}
+          end
+        end
 
       "attachment.cleanup" ->
         HalC2.Attachments.delete_thread(thread_id)
@@ -4211,6 +4235,11 @@ defmodule HalC2.Orchestration do
   end
 
   # The thread fields a command sets.
+  defp archived_at(thread_id) do
+    thread = StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
+    thread && thread["archivedAt"]
+  end
+
   defp thread_fields("thread.archive", _, _, at), do: %{"archivedAt" => at}
   defp thread_fields("thread.unarchive", _, _, _), do: %{"archivedAt" => nil}
   defp thread_fields("thread.delete", _, _, at), do: %{"deletedAt" => at}

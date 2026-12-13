@@ -152,6 +152,17 @@ Feature: Thread lifecycle in the orchestration engine
     Then both terminals are closed
     And their saved output is deleted
 
+  @mc
+  Scenario: A terminal opened after unarchiving outlives the archive's cleanup
+    Given thread "t1" has an open terminal with saved output
+    And provider work for "t1" is still running
+    When a client archives "t1"
+    And a client unarchives "t1"
+    And the terminal of "t1" is opened again with new output
+    And the provider work finishes
+    Then the reopened terminal is still running
+    And its new output is kept
+
   @mc @priority-high
   Scenario: Archiving a thread stops its agent's live session
     Given thread "t1" is idle with a live provider session that left work running in the background

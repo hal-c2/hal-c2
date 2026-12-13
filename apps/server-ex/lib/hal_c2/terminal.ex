@@ -137,17 +137,19 @@ defmodule HalC2.Terminal do
 
     Enum.each(pids, &close_and_wait(&1, delete))
 
-    # Scrollback of terminals that are not running is on disk only.
+    # Scrollback of terminals that are not running is on disk only. Every file is
+    # tried; the first that could not be removed is the answer.
     if delete do
       input["terminalId"]
       |> case do
-        nil -> saved_ids(thread_id)
+        nil -> Enum.uniq(saved_ids(thread_id) ++ [@default_terminal_id])
         terminal_id -> [terminal_id]
       end
-      |> Enum.each(&delete_history(thread_id, &1))
+      |> Enum.map(&delete_history(thread_id, &1))
+      |> Enum.find({:ok, nil}, &match?({:error, _}, &1))
+    else
+      {:ok, nil}
     end
-
-    {:ok, nil}
   end
 
   # Returns once the terminal is gone and unregistered, so a `terminal.open` that
@@ -1064,11 +1066,40 @@ defmodule HalC2.Terminal do
     File.write!(path, text)
   end
 
+  # A file that is already gone is removed. The `.id` beside a hashed log goes only
+  # after the log, so a log that stays is still listed and its removal tried again.
   defp delete_history(thread_id, terminal_id) do
     path = history_path(thread_id, terminal_id)
-    File.rm(path)
-    if hashed_history?(path), do: File.rm(id_path(path))
+
+    with :ok <- remove(path),
+         :ok <- if(hashed_history?(path), do: remove(id_path(path)), else: :ok),
+         :ok <- remove_legacy_log(thread_id, terminal_id) do
+      {:ok, nil}
+    else
+      {:error, reason} ->
+        {:error,
+         "The saved output of terminal #{terminal_id} could not be removed: #{:file.format_error(reason)}."}
+    end
   end
+
+  defp remove(path) do
+    case File.rm(path) do
+      {:error, :enoent} -> :ok
+      other -> other
+    end
+  end
+
+  # The default terminal's log from the older layout, unless a read adopted it. Its name
+  # maps every character outside `[a-zA-Z0-9._-]` to `_`, so only a name without `_`
+  # has one thread id that maps to it: a log under any other name may be another
+  # thread's, and stays.
+  defp remove_legacy_log(thread_id, @default_terminal_id) do
+    if thread_id =~ ~r/^[a-zA-Z0-9.-]+$/,
+      do: remove(terminals_path("#{thread_id}.log")),
+      else: :ok
+  end
+
+  defp remove_legacy_log(_thread_id, _terminal_id), do: :ok
 
   # The ids of a thread's terminals with scrollback on disk.
   defp saved_ids(thread_id) do

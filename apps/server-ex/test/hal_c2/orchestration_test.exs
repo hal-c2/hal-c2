@@ -218,6 +218,32 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # An archive's release_session/2 and IdleSessions' can both find the thread idle
+  # before a message starts its turn, and each release the session under the start:
+  # the start goes to a new session after each, and the turn runs.
+  test "a turn whose start finds its session released twice still runs" do
+    thread_id = launch("hello")
+    _ = await_run(thread_id, "completed")
+    stand_in(HalC2.Codex.Registry, thread_id, :start_turn, 2)
+
+    {:ok, _} = send_message(thread_id, "m2", "again")
+    assert ["completed", "completed"] = await_ended(thread_id, 2)
+  end
+
+  # The statuses of the thread's runs once `count` of them have ended.
+  defp await_ended(thread_id, count) do
+    statuses = Enum.map(runs(current(thread_id)), & &1["status"])
+
+    if length(statuses) == count and
+         Enum.all?(statuses, &(&1 in ~w(completed failed interrupted cancelled))) do
+      statuses
+    else
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> await_ended(thread_id, count)
+      end
+    end
+  end
+
   # The thread's session stops as it is asked to steer the running turn: the command
   # answers as with no session, and the message does not join the turn.
   test "a steer whose session stops as it is asked is refused while the turn runs" do
@@ -6083,9 +6109,10 @@ defmodule HalC2.OrchestrationTest do
   end
 
   # Stands in for the thread's session in `registry`: it exits as a released session
-  # would when it is asked `tag` (a request, or the tag of one). The real session, if
-  # any, leaves the registry and keeps running, so a turn it holds still runs.
-  defp stand_in(registry, thread_id, tag) do
+  # would when it is asked `tag` (a request, or the tag of one), `times` times over,
+  # each time with the next stand-in in its place. The real session, if any, leaves
+  # the registry and keeps running, so a turn it holds still runs.
+  defp stand_in(registry, thread_id, tag, times \\ 1) do
     case Registry.lookup(registry, thread_id) do
       [{real, _}] ->
         :sys.replace_state(real, fn state ->
@@ -6100,19 +6127,26 @@ defmodule HalC2.OrchestrationTest do
     test = self()
 
     # Not linked: its exit would take the test with it.
-    session =
-      spawn(fn ->
-        {:ok, _} = Registry.register(registry, thread_id, nil)
-        send(test, :registered)
-
-        receive do
-          {:"$gen_call", _from, request} when request == tag when elem(request, 0) == tag ->
-            exit({:shutdown, :released})
-        end
-      end)
-
+    session = spawn(fn -> released_stand_in(registry, thread_id, tag, times, test) end)
     assert_receive :registered
     on_exit(fn -> Process.exit(session, :kill) end)
+  end
+
+  defp released_stand_in(registry, thread_id, tag, times, registered) do
+    {:ok, _} = Registry.register(registry, thread_id, nil)
+    send(registered, :registered)
+
+    receive do
+      {:"$gen_call", _from, request} when request == tag when elem(request, 0) == tag ->
+        if times > 1 do
+          :ok = Registry.unregister(registry, thread_id)
+          me = self()
+          spawn(fn -> released_stand_in(registry, thread_id, tag, times - 1, me) end)
+          assert_receive :registered
+        end
+
+        exit({:shutdown, :released})
+    end
   end
 
   # A question asked in the background is answered by the next message the user
