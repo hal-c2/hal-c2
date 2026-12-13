@@ -260,6 +260,14 @@ Feature: Organizing threads in the engine
       | an approval request            |
       | a question for the user        |
 
+  # Nobody could answer it, so it is dismissed at once and shown to no one: nothing waits
+  # on the user, and the thread stays where they put it.
+  @mc
+  Scenario: A question nobody could answer leaves a settled thread settled
+    Given thread "t1" is settled
+    When the provider raises a question nobody could answer on "t1"
+    Then thread "t1" is still settled
+
   @backlog @mc
   Scenario Outline: A settled thread is brought back when its agent session comes alive
     Given thread "t1" is settled

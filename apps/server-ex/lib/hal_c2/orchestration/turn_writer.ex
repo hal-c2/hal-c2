@@ -593,7 +593,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     commit(state, fn stream ->
       [
-        woken_by_request(stream, state.thread_id, at),
+        if(not unanswerable?(what), do: woken_by_request(stream, state.thread_id, at)),
         Orchestration.create(
           "node",
           node_id,
@@ -668,6 +668,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   # A request waits on the user, so it never stays hidden in a settled thread: the
   # thread comes back as a message brings it back, free to settle again. A snooze is
   # left alone: snoozing never pauses the agent, so its asking is not the user's return.
+  # A question nobody could answer is dismissed unseen, so it wakes nothing.
   defp woken_by_request(stream, thread_id, at) do
     if match?(%{"settledOverride" => "settled"}, StreamState.get(stream, "thread")[thread_id]),
       do:

@@ -514,6 +514,41 @@ defmodule HalC2.Steps.Orchestration.ThreadOrganization do
     context
   end
 
+  # A request with no question in it (Codex keeps no `allowCustomAnswer`): dismissed at once.
+  step "the provider raises a question nobody could answer on {string}",
+       %{args: [thread]} = context do
+    context = World.running_turn(context, thread)
+
+    context =
+      World.patch_thread(context, thread, %{
+        "settledOverride" => "settled",
+        "settledAt" => World.iso_from_now(0),
+        "unsettledAt" => nil
+      })
+
+    {pid, runtime} = World.codex_runtime(context, thread)
+    id = 900_000 + System.unique_integer([:positive])
+
+    send(
+      pid,
+      {:json_rpc, runtime.conn,
+       {:request, id, "item/tool/requestUserInput",
+        %{"itemId" => "question-#{id}", "questions" => []}}}
+    )
+
+    World.await_state(context, thread, fn state ->
+      requests = HalC2.StreamState.list(state, "runtime-request")
+      requests != [] and Enum.all?(requests, &(&1["status"] != "pending"))
+    end)
+
+    context
+  end
+
+  step "thread {string} is still settled", %{args: [thread]} = context do
+    assert %{"settledOverride" => "settled", "unsettledAt" => nil} = World.thread(context, thread)
+    context
+  end
+
   step "the request is pending on {string}", %{args: [thread]} = context do
     assert Enum.any?(
              World.entities(context, thread, "runtime-request"),
