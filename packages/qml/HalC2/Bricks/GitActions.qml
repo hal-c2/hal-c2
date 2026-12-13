@@ -214,7 +214,7 @@ Item {
             parent: Overlay.overlay
             scale: Shell.state.layout?.zoom ?? 1
             transformOrigin: Item.TopLeft
-            // A Popup is no Item, so the RowLayout leaves it be: a qmllint false positive.
+            // A Popup is no Item, so the Row leaves it be: a qmllint false positive.
             // qmllint disable Quick.layout-positioning
             x: Math.round((parent.width - width * scale) / 2)
             y: Math.round((parent.height - height * scale) / 2)
@@ -395,7 +395,7 @@ Item {
             parent: Overlay.overlay
             scale: Shell.state.layout?.zoom ?? 1
             transformOrigin: Item.TopLeft
-            // A Popup is no Item, so the RowLayout leaves it be: a qmllint false positive.
+            // A Popup is no Item, so the Row leaves it be: a qmllint false positive.
             // qmllint disable Quick.layout-positioning
             x: Math.round((parent.width - width * scale) / 2)
             y: Math.round((parent.height - height * scale) / 2)
@@ -495,7 +495,7 @@ Item {
             parent: Overlay.overlay
             scale: Shell.state.layout?.zoom ?? 1
             transformOrigin: Item.TopLeft
-            // A Popup is no Item, so the RowLayout leaves it be: a qmllint false positive.
+            // A Popup is no Item, so the Row leaves it be: a qmllint false positive.
             // qmllint disable Quick.layout-positioning
             x: Math.round((parent.width - width * scale) / 2)
             y: Math.round((parent.height - height * scale) / 2)
