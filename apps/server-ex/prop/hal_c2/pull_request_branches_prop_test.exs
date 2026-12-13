@@ -202,8 +202,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :forget, [cwd]}),
     do: %{state | held: Map.reject(state.held, fn {key, _} -> forgotten?(key, cwd) end)}
 
+  # The open list stands: removing a checkout changes nothing on the host.
   def next_state(state, _result, {:call, _, :drop_checkout, [cwd]}) do
-    forgotten? = fn {key, _} -> forgotten?(key, cwd) end
+    forgotten? = fn {key, _} -> key != @open and forgotten?(key, cwd) end
 
     %{
       state

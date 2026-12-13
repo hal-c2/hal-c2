@@ -187,7 +187,8 @@ defmodule HalC2.PullRequests.Branches do
   end
 
   @doc """
-  As `forget/1` for removed checkout `cwd`, and drops the last pull requests found.
+  As `forget/1` for removed checkout `cwd`, and drops the last pull requests found. The
+  repositories' open lists stand: removing a checkout changes nothing on the host.
 
   Every checkout path is made canonical (`HalC2.Paths.canonical/1`) by the calling process
   before it reaches this one, so a trailing slash, a symlink or `..` still names the
@@ -255,7 +256,7 @@ defmodule HalC2.PullRequests.Branches do
 
   def handle_call({:drop_checkout, cwd}, _from, state) do
     dropped? = fn
-      {{:open, _, _}, _} -> true
+      {{:open, _, _}, _} -> false
       {{key_cwd, _}, _} -> key_cwd == cwd
     end
 
