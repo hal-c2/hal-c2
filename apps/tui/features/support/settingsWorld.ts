@@ -103,7 +103,12 @@ export function fixture(ctx: SettingsWorld): SettingsFixture {
       },
       origin: `http://${link.id}.example:3773`,
       online: link.online,
-      scopes: link.scopes ?? ["orchestration:read", "orchestration:operate", "terminal:operate"],
+      scopes: link.scopes ?? [
+        "orchestration:read",
+        "orchestration:operate",
+        "access:write",
+        "terminal:operate",
+      ],
       ...(link.online ? {} : { problem: "unreachable" }),
     })),
   );

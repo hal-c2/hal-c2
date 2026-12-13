@@ -481,7 +481,7 @@ fn choose_to_pair_with_another(world: &mut World) -> Outcome {
 
 /// The user pairs with `label` from Settings, and it is listed there,
 /// beside the one the phone had, connected.
-fn pair_beside(world: &mut World, label: &str) -> Outcome {
+pub fn pair_beside(world: &mut World, label: &str) -> Outcome {
     let link = another_link(world, label);
     choose_to_pair_with_another(world)?;
     enter_pairing_link(world, &link)?;

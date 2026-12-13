@@ -2662,8 +2662,12 @@ settings/updates.feature: A requested update looks again before saying the app i
 settings/updates.feature: A requested update that cannot start says why [automatic updates are disabled on this machine, Automatic updates are disabled on this machine.]
 settings/updates.feature: A requested update that cannot start says why [the downloaded update is gone before it is ready, The desktop app lost the downloaded update.]
 settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [terminal:operate]
 settings/updates.feature: A server run by a desktop app this client cannot update points to that machine
 settings/updates.feature: A server run by another machine's desktop app asks before that app relaunches
+settings/updates.feature: A session without server-update access sees why it cannot update [access:write]
+settings/updates.feature: A session without server-update access sees why it cannot update [terminal:operate]
 settings/updates.feature: A stable update shows no release notes popover
 settings/updates.feature: A successful update names the version it reconnected on
 settings/updates.feature: A track the user never chose follows the installed build [nightly build, Nightly]
