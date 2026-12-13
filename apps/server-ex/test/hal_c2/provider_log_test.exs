@@ -85,6 +85,20 @@ defmodule HalC2.ProviderLogTest do
       assert second =~ "after"
     end
 
+    # Found by review on #2392: a write made the table and only then handed it to the root
+    # heir, so a write that ended between the two took the table, and a check's claim in it,
+    # with it. The table names the heir from the moment it is made.
+    test "the writers' table a write makes outlives the write, whenever it ends" do
+      heir = start_supervised!(HalC2.Heir)
+      if :ets.whereis(ProviderLog.Retention) != :undefined, do: :ets.delete(ProviderLog.Retention)
+
+      ProviderLog.Retention.writing(ProviderLog.path("thread-made"), fn ->
+        assert :ets.info(ProviderLog.Retention, :heir) == heir
+      end)
+
+      assert :ets.info(ProviderLog.Retention, :owner) == heir
+    end
+
     # Found by review on #2392: an upgrade loads this code while a write may still run the
     # code before it, which counts nowhere. No check removes anything until none does.
     test "no check removes a file while a write runs the code before an upgrade" do

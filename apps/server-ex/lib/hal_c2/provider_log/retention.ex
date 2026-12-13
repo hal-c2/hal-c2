@@ -55,11 +55,14 @@ defmodule HalC2.ProviderLog.Retention do
   end
 
   # Makes the writers' table if it is not there, held by the root heir when one runs (its
-  # maker, a write, may end at any time), else by the caller.
+  # maker, a write, may end at any time), else by the caller. The heir is named as the
+  # table is made, so a maker that ends before handing it over still leaves the table, and
+  # every claim in it, with the heir.
   defp table do
     if :ets.whereis(@table) == :undefined do
-      table = :ets.new(@table, [:named_table, :public, :set, write_concurrency: true])
-      if heir = Process.whereis(HalC2.Heir), do: :ets.give_away(table, heir, nil)
+      heir = HalC2.Heir.option(HalC2.Heir)
+      table = :ets.new(@table, [:named_table, :public, :set, write_concurrency: true] ++ heir)
+      with [{:heir, pid, _}] <- heir, do: :ets.give_away(table, pid, nil)
     end
 
     :ok
