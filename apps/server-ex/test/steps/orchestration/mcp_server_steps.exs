@@ -1865,6 +1865,11 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  step "{string} reports its legacy model as left out", %{args: [instance]} = context do
+    assert provider(context, instance)["legacyModelCount"] == 1
+    context
+  end
+
   step "searching {string} lists only its models whose id or label has {string} and {string}",
        %{args: [query, first, second]} = context do
     context = capabilities(context, "caller", %{"query" => query})

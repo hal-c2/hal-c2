@@ -571,15 +571,16 @@ defmodule HalC2.Mcp.Tools.Threads do
     models = provider["models"] || []
     wanted = if is_binary(args["model"]), do: args["model"]
 
-    matching =
-      models
-      |> Enum.filter(&(wanted == nil or &1["slug"] == wanted))
-      |> search(provider, args["query"], &(all? or wanted != nil or not legacy?(&1, own)))
+    candidates = Enum.filter(models, &(wanted == nil or &1["slug"] == wanted))
+    current? = &(all? or wanted != nil or not legacy?(&1, own))
+    matching = search(candidates, provider, args["query"], current?)
 
+    # What the listing left out: legacy models the query matched that `matching` dropped.
     legacy =
-      if all? or wanted != nil or is_binary(args["query"]),
-        do: [],
-        else: Enum.filter(models, &legacy?(&1, own))
+      Enum.filter(
+        search(candidates, provider, args["query"], fn _ -> true end) -- matching,
+        &legacy?(&1, own)
+      )
 
     listed =
       cond do

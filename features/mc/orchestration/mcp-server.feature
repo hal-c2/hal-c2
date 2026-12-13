@@ -238,6 +238,7 @@ Feature: The HAL-C2 MCP server agents receive
     Given provider "codex" offers current models and one legacy model "gpt-5.3-codex-spark"
     When the agent of "caller" asks for the orchestrator capabilities searching "codex"
     Then "codex" lists its current models
+    And "codex" reports its legacy model as left out
     And searching "codex gpt 5" lists only its models whose id or label has "gpt" and "5"
 
   # Upstream #22889: delegating is not limited to the models the short list shows.
