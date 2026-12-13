@@ -472,10 +472,11 @@ defmodule HalC2.Orchestration do
 
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
-      limited? =
+      {limited?, target} =
         HalC2.Streams.transact(thread_id, :thread, fn state ->
           {resume, limited?} = cancel_scheduled_resume(state, command["runId"])
-          {stop_request(state, command) ++ resume, limited?}
+          target = stop_target(state, command["runId"])
+          {stop_request(state, command) ++ resume, {limited?, target && target["id"]}}
         end)
 
       # Stopping a turn also stops its delegated tasks from waking it later.
@@ -497,6 +498,12 @@ defmodule HalC2.Orchestration do
           else: interrupt_any(thread_id, command["runId"])
 
       HalC2.Orchestration.Delegation.child_stopped(thread_id)
+
+      # A run that ended interrupted under this stop is stopped, though its runtime
+      # had no turn left to stop: one ended before its prompt went out
+      # (`TurnWriter.started/1`, #1737).
+      interrupted =
+        if interrupted != :ok and stopped?(thread_id, target), do: :ok, else: interrupted
 
       with :ok <- interrupted, do: {:ok, %{"sequence" => sequence(thread_id)}}
     end
@@ -3657,6 +3664,16 @@ defmodule HalC2.Orchestration do
          else: []
 
     Enum.reject(requested ++ held, &is_nil/1)
+  end
+
+  defp stopped?(_thread_id, nil), do: false
+
+  defp stopped?(thread_id, run_id) do
+    state = HalC2.Streams.state(thread_id)
+
+    match?(%{"status" => "interrupted"}, StreamState.get(state, "run")[run_id]) and
+      StreamState.get(state, "turn-item")["turn-item:run:#{run_id}:signal:interrupt-request"] !=
+        nil
   end
 
   defp hold(state, run), do: upsert(state, "run", run["id"], &Map.put(&1, "queueHeld", true))
