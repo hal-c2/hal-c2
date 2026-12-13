@@ -221,6 +221,8 @@ defmodule HalC2.LoginShell do
   # A field of this account's passwd entry (5 the home folder, 6 the shell), or nil.
   # macOS has no `getent`: its directory service answers `dscl` instead. `os` and `cmd`
   # are what a test substitutes.
+  # `cmd` runs fixed programs (`dscl`, `id`, `getent`) with argument lists, never a shell.
+  # sobelow_skip ["CI.System"]
   def account_field(index, os \\ :os.type(), cmd \\ &System.cmd/3)
 
   def account_field(index, {:unix, :darwin}, cmd) do

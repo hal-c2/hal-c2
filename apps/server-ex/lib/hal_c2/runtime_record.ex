@@ -67,6 +67,8 @@ defmodule HalC2.RuntimeRecord do
   `Unreadable` rather than passing for no MC: the MC writes it whole (`init/1`), so a
   damaged one is worth a look, not a second MC on the same files.
   """
+  # The file is `<state>/server-runtime.json` under the home this MC or its operator named.
+  # sobelow_skip ["Traversal.FileModule"]
   def running(home) do
     state = HalC2.Paths.mc_dirs(home, System.get_env(), HalC2.Paths.user_home()).state
     path = Path.join(state, "server-runtime.json")

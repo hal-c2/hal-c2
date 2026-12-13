@@ -30,6 +30,8 @@ defmodule HalC2.Secrets do
   the value is written whole beside it and linked into place, so no reader sees a
   part of it. Raises `File.Error` when the secret cannot be stored.
   """
+  # `name` is a caller's fixed key, such as connectors' `"mcp-fingerprint-key"`, never input.
+  # sobelow_skip ["Traversal.FileModule"]
   def get_or_create(name, generate) do
     case File.read(path(name)) do
       {:ok, bytes} ->
@@ -44,7 +46,9 @@ defmodule HalC2.Secrets do
     end
   end
 
-  # `File.ln/2` refuses a name that exists, so the first writer's value stays.
+  # `File.ln/2` refuses a name that exists, so the first writer's value stays. `name` is
+  # `get_or_create/2`'s fixed key.
+  # sobelow_skip ["Traversal.FileModule"]
   defp put_new(name, value) do
     dir = dir()
     File.mkdir_p!(dir)
