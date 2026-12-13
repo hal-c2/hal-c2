@@ -607,7 +607,6 @@ defmodule HalC2.GitActions do
 
     {base, base_qualified} = pr_base(cwd, branch)
     {head_branch, fork_owner} = github_head(cwd, branch, target, pushed?)
-    head = if fork_owner, do: "#{fork_owner}:#{head_branch}", else: head_branch
     lookup_owners = pr_lookup_owners(cwd, branch, fork_owner, pushed?)
 
     case existing_github_pull_request(cwd, head_branch, lookup_owners) do
@@ -624,6 +623,11 @@ defmodule HalC2.GitActions do
       _ ->
         %{"title" => title, "body" => body} =
           pr_content(cwd, base, base_qualified, branch, kind)
+
+        owner =
+          created_from(cwd, branch, head_branch, target && target.repository, pushed?, fork_owner)
+
+        head = if owner, do: "#{owner}:#{head_branch}", else: head_branch
 
         args =
           ["pr", "create", "--base", base, "--head", head, "--title", title] ++
@@ -742,17 +746,64 @@ defmodule HalC2.GitActions do
   # both finds its open pull request either way. Creating still uses
   # the push repository, as `fork_repository/4` tells it.
   defp published_repositories(cwd, branch, pushed?) do
+    case published_urls(cwd, branch, pushed?) do
+      {push_url, fetch_url} -> repositories_at(push_url, fetch_url, pushed?)
+      nil -> []
+    end
+  end
+
+  # The published remote's push and fetch URLs, or nil when the branch has none.
+  defp published_urls(cwd, branch, pushed?) do
     case published_remote(cwd, branch, pushed?) do
-      remote when is_binary(remote) ->
-        push = repository_at(push_url(cwd, remote))
-        fetch = repository_at(remote_url(cwd, remote))
+      remote when is_binary(remote) -> {push_url(cwd, remote), remote_url(cwd, remote)}
+      _ -> nil
+    end
+  end
 
-        if !pushed? && push && fetch && !same_repository?(push, fetch),
-          do: [push, fetch],
-          else: Enum.reject([push], &is_nil/1)
+  defp repositories_at(push_url, fetch_url, pushed?) do
+    push = repository_at(push_url)
+    fetch = repository_at(fetch_url)
 
-      _ ->
-        []
+    if !pushed? && push && fetch && !same_repository?(push, fetch),
+      do: [push, fetch],
+      else: Enum.reject([push], &is_nil/1)
+  end
+
+  # The owner a new pull request is opened from: `fork_owner` (where the
+  # branch was published, as `fork_repository/4` tells it), except for an
+  # in-sync branch whose remote pushes to another repository than it
+  # fetches from (`published_repositories/3` names both). Git's refs
+  # cannot tell which of the two holds it, so the push repository is
+  # asked — one `git ls-remote`, made only in this case: when it holds the
+  # branch (pushes go there) its owner is the head's, and when it surely
+  # does not, the fetch repository's (nil when that is the base). An
+  # unanswered probe keeps `fork_owner`.
+  defp created_from(cwd, branch, head_branch, base_repository, pushed?, fork_owner) do
+    with {push_url, fetch_url} <- published_urls(cwd, branch, pushed?),
+         [_push, fetch] <- repositories_at(push_url, fetch_url, pushed?),
+         :absent <- remote_holds?(cwd, push_url, head_branch) do
+      if same_repository?(fetch, base_repository),
+        do: nil,
+        else: fetch |> String.split("/") |> hd()
+    else
+      _ -> fork_owner
+    end
+  end
+
+  # Whether the repository at `url` has `refs/heads/<name>`: `:present`,
+  # `:absent`, or `:unknown` when it did not answer. Git stops what it
+  # started (ssh, credential helpers) if the action dies mid-probe, and
+  # never prompts.
+  defp remote_holds?(cwd, url, name) do
+    case Git.run(cwd, ["ls-remote", "--exit-code", "--heads", "--", url, "refs/heads/#{name}"],
+           timeout: 20_000,
+           max_bytes: 64 * 1024,
+           env: [{"GIT_TERMINAL_PROMPT", "0"}],
+           stop_children: {__MODULE__, :ls_remote, cwd}
+         ) do
+      {:ok, %{status: 0}} -> :present
+      {:ok, %{status: 2}} -> :absent
+      _ -> :unknown
     end
   end
 
@@ -843,6 +894,8 @@ defmodule HalC2.GitActions do
       [] ->
         %{"title" => title, "body" => body} =
           pr_content(cwd, base, base_qualified, branch, target.kind)
+
+        owner = created_from(cwd, branch, head_branch, target.repository, pushed?, owner)
 
         request = %{
           "base" => base,

@@ -62,6 +62,11 @@ pub fn pack() -> ljos::MapSource {
     ljos::include_qml!("qml.pack")
 }
 
+/// The third-party license manifest the Open source licenses page reads
+/// (build.rs embeds apps/mobile-ljos/licenses/third-party-licenses.json,
+/// which `mise run mobile-ljos:licenses` writes; empty without it).
+pub const LICENSES: &str = include_str!(concat!(env!("OUT_DIR"), "/third-party-licenses.json"));
+
 /// The key of every QML file build.rs found, compiled or not.
 pub const QML_FILES: &[&str] = include!(concat!(env!("OUT_DIR"), "/qml_files.rs"));
 
@@ -154,6 +159,7 @@ pub fn device() -> hal_c2_mc::pairing::Client {
 /// MobileApp keeps it in the shell's config). Before
 /// [`hal_c2_shell::start_with`].
 pub fn install(engine: &Engine, data: Option<PathBuf>, config: Option<PathBuf>) {
+    hal_c2_shell::controllers::threads::set_phone(engine, true);
     notifications::set_data_dir(engine, data.clone());
     pairing::set_path(engine, data.map(|dir| dir.join("pairing.json")));
     mobile_terminal::set_store_path(engine, config.map(|dir| dir.join("terminal.json")));

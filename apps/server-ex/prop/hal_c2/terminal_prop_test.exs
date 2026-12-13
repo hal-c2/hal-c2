@@ -34,6 +34,11 @@ defmodule HalC2.TerminalPropTest.Client do
 
               put_in(st.terms[key], term)
 
+            # A resumed attach to a closed terminal follows it, as a client that was
+            # attached when it closed does.
+            {:closed, _} ->
+              put_in(st.terms[key], %{text: "", status: "closed", seq: 0, bad: []})
+
             _ ->
               st
           end
@@ -155,7 +160,9 @@ defmodule HalC2.TerminalPropTest do
   its snapshot and the events after (in order, nothing twice, nothing lost); a closed
   terminal, a replaced shell and a crashed terminal leave no OS process; the registry
   and the hub list exactly the terminals that exist, also after the hub restarts or a
-  client crashes; a client that stops reading does not stall the others.
+  client crashes; a client that stops reading does not stall the others; a shared
+  terminal is as large as its smallest attached client; a client resuming its attach
+  after the terminal closed is told so, and follows it, rather than opening it again.
   """
 
   use ExUnit.Case, async: false
@@ -169,6 +176,9 @@ defmodule HalC2.TerminalPropTest do
   @moduletag timeout: :infinity
 
   @keys [{"th1", "a"}, {"th1", "b"}, {"th2", "a"}]
+  # A terminal's size before anyone asks for one, and the size `launch/2` asks for.
+  @initial_size {120, 30}
+  @launch_size {80, 24}
   @registry HalC2.Terminal.Registry
   @wait 15_000
   @ended_keys for n <- 1..5, do: {"th-ended", "t#{n}"}
@@ -395,7 +405,10 @@ defmodule HalC2.TerminalPropTest do
   # ending: the PTY writes "t2" and its "\r\n" apart, and `inject` can land in between.
   # disk: key => tokens a closed terminal saved. clients: pid => %{stalled, watching}
   # followers: who was attached to a terminal when it closed, attached again when it opens.
-  def initial_state, do: %{terms: %{}, disk: %{}, clients: %{}, n: 0, followers: %{}}
+  # closed: terminals closed and not opened since, which a resumed attach does not open.
+  # A term's size is its grid; sizes, what each attached client said it has room for.
+  def initial_state,
+    do: %{terms: %{}, disk: %{}, clients: %{}, n: 0, followers: %{}, closed: MapSet.new()}
 
   def command(s) do
     keys = @keys
@@ -403,12 +416,23 @@ defmodule HalC2.TerminalPropTest do
     running = for {k, %{status: :running}} <- s.terms, do: k
     free = for {pid, %{stalled: false}} <- s.clients, do: pid
     attachments = for {k, t} <- s.terms, pid <- t.attached, free?(s, pid), do: {pid, k}
+    sized = for {k, t} <- s.terms, t.sizes != %{}, do: k
+
+    shared =
+      for {k, t} <- s.terms,
+          map_size(t.sizes) > 1,
+          pid <- Map.keys(t.sizes),
+          free?(s, pid),
+          do: {pid, k}
+
     token = "t#{s.n}."
 
+    # Another client joins one already sized, so one leaving changes the size.
     entries =
       [
         {4, {:call, __MODULE__, :open, [elements(keys)]}},
-        {2, {:call, __MODULE__, :new_client, []}},
+        # Two clients at least, so they can share a terminal at different sizes.
+        {if(map_size(s.clients) < 2, do: 8, else: 2), {:call, __MODULE__, :new_client, []}},
         {2, {:call, __MODULE__, :restart_hub, []}},
         {2, {:call, __MODULE__, :resize, [elements(keys), integer(10, 200), integer(5, 60)]}},
         {2, {:call, __MODULE__, :restart, [elements(keys)]}},
@@ -439,6 +463,11 @@ defmodule HalC2.TerminalPropTest do
           do: [
             {5,
              {:call, __MODULE__, :attach, [elements(free), elements(keys), boolean(), boolean()]}},
+            {8,
+             {:call, __MODULE__, :attach_sized,
+              [elements(free), elements(if(live == [], do: keys, else: live)), size()]}},
+            {5, {:call, __MODULE__, :reattach, [elements(free), elements(keys)]}},
+            {5, {:call, __MODULE__, :resize_by, [elements(free), elements(keys), size()]}},
             {2, {:call, __MODULE__, :stall, [elements(free)]}},
             {2, {:call, __MODULE__, :kill_client, [elements(free)]}},
             {2, {:call, __MODULE__, :watch, [elements(free)]}},
@@ -448,7 +477,7 @@ defmodule HalC2.TerminalPropTest do
         ) ++
         if(attachments != [],
           do: [
-            {3, {:call, __MODULE__, :detach, [elements(attachments)]}},
+            {6, {:call, __MODULE__, :detach, [elements(attachments)]}},
             {3,
              let(
                attachment <- elements(attachments),
@@ -457,6 +486,14 @@ defmodule HalC2.TerminalPropTest do
                   [attachment, tokens_of(s, elem(attachment, 1))]}
              )}
           ],
+          else: []
+        ) ++
+        if(free != [] and sized != [],
+          do: [{6, {:call, __MODULE__, :attach_sized, [elements(free), elements(sized), size()]}}],
+          else: []
+        ) ++
+        if(shared != [],
+          do: [{6, {:call, __MODULE__, :detach, [elements(shared)]}}],
           else: []
         ) ++
         if(Enum.any?(s.clients, fn {_, c} -> c.stalled end),
@@ -471,12 +508,14 @@ defmodule HalC2.TerminalPropTest do
     frequency(entries)
   end
 
+  defp size, do: {integer(10, 200), integer(5, 60)}
+
   # Terminals in the model with who is attached, and what the hub should list.
   defp check_args(s) do
     {for({k, t} <- s.terms, do: {k, t.status, t.attached}),
      for({pid, %{watching: true, stalled: false}} <- s.clients, do: pid),
      for({pid, %{stalled: true}} <- s.clients, do: pid),
-     for({pid, %{watching: true}} <- s.clients, do: pid)}
+     for({pid, %{watching: true}} <- s.clients, do: pid), for({k, t} <- s.terms, do: {k, t.size})}
   end
 
   defp sync_args(s) do
@@ -502,8 +541,11 @@ defmodule HalC2.TerminalPropTest do
     free?(s, pid) and (cwd? or Map.has_key?(s.terms, key))
   end
 
-  def precondition(s, {:call, _, name, [pid]})
-      when name in [:stall, :kill_client, :watch, :unwatch],
+  def precondition(s, {:call, _, :attach_sized, [pid, key, _]}),
+    do: free?(s, pid) and Map.has_key?(s.terms, key)
+
+  def precondition(s, {:call, _, name, [pid | _]})
+      when name in [:stall, :kill_client, :watch, :unwatch, :reattach, :resize_by],
       do: free?(s, pid)
 
   def precondition(s, {:call, _, :resume, [pid]}), do: match?(%{stalled: true}, s.clients[pid])
@@ -531,7 +573,11 @@ defmodule HalC2.TerminalPropTest do
     do: put_in(s.clients[pid], %{stalled: false, watching: false})
 
   def next_state(s, _, {:call, _, :kill_client, [pid]}) do
-    terms = Map.new(s.terms, fn {k, t} -> {k, %{t | attached: List.delete(t.attached, pid)}} end)
+    terms =
+      Map.new(s.terms, fn {k, t} ->
+        {k, leave(%{t | attached: List.delete(t.attached, pid)}, pid)}
+      end)
+
     followers = Map.new(s.followers, fn {k, pids} -> {k, List.delete(pids, pid)} end)
     %{s | clients: Map.delete(s.clients, pid), terms: terms, followers: followers}
   end
@@ -544,35 +590,76 @@ defmodule HalC2.TerminalPropTest do
   # Who follows a closed terminal is the hub's, and goes with it.
   def next_state(s, _, {:call, _, :restart_hub, []}) do
     clients = Map.new(s.clients, fn {p, c} -> {p, %{c | watching: false}} end)
-    %{s | clients: clients, followers: %{}}
+    %{s | clients: clients, followers: %{}, closed: MapSet.new()}
   end
 
   def next_state(s, _, {:call, _, :open, [key]}) do
-    case s.terms[key] do
-      nil -> start(s, key)
-      %{status: :exited} = t -> put_in(s.terms[key], %{t | status: :running, tokens: []})
-      _ -> s
-    end
+    s =
+      case s.terms[key] do
+        nil -> start(s, key)
+        %{status: :exited} = t -> put_in(s.terms[key], %{t | status: :running, tokens: []})
+        _ -> s
+      end
+
+    update_in(s.terms[key], &%{&1 | size: fit(&1, @launch_size)})
   end
 
   def next_state(s, _, {:call, _, :attach, [pid, key, cwd?, restart?]}) do
     s =
       case s.terms[key] do
         nil ->
-          start(s, key)
+          start(s, key, nil, @initial_size)
 
+        # A new shell is as large as the smallest attached client.
         %{status: :exited} = t when cwd? and restart? ->
-          put_in(s.terms[key], %{t | status: :running, tokens: []})
+          put_in(s.terms[key], %{t | status: :running, tokens: [], size: fit(t, t.size)})
 
         _ ->
           s
       end
 
+    # An attach that says no size changes it only by starting a shell.
     update_in(s.terms[key].attached, &Enum.uniq(&1 ++ [pid]))
   end
 
+  def next_state(s, _, {:call, _, :attach_sized, [pid, key, size]}) do
+    update_in(s.terms[key], fn t ->
+      t = %{t | attached: Enum.uniq(t.attached ++ [pid]), sizes: Map.put(t.sizes, pid, size)}
+      %{t | size: fit(t, t.size)}
+    end)
+  end
+
+  def next_state(s, r, {:call, m, :reattach, [pid, key]}) do
+    if s.terms[key] == nil and MapSet.member?(s.closed, key),
+      do:
+        update_in(
+          s.followers,
+          &Map.update(&1, key, [pid], fn pids -> Enum.uniq(pids ++ [pid]) end)
+        ),
+      else: next_state(s, r, {:call, m, :attach, [pid, key, true, false]})
+  end
+
+  def next_state(s, _, {:call, _, :resize, [key, cols, rows]}) do
+    if s.terms[key], do: put_in(s.terms[key].size, {cols, rows}), else: s
+  end
+
+  def next_state(s, _, {:call, _, :resize_by, [pid, key, size]}) do
+    case s.terms[key] do
+      nil ->
+        s
+
+      t ->
+        if pid in t.attached do
+          t = %{t | sizes: Map.put(t.sizes, pid, size)}
+          put_in(s.terms[key], %{t | size: fit(t, t.size)})
+        else
+          put_in(s.terms[key].size, size)
+        end
+    end
+  end
+
   def next_state(s, _, {:call, _, :detach, [{pid, key}]}),
-    do: update_in(s.terms[key].attached, &List.delete(&1, pid))
+    do: update_in(s.terms[key], &leave(%{&1 | attached: List.delete(&1.attached, pid)}, pid))
 
   def next_state(s, _, {:call, _, :write, [key, token]}) do
     s = %{s | n: s.n + 1}
@@ -592,10 +679,13 @@ defmodule HalC2.TerminalPropTest do
   end
 
   def next_state(s, _, {:call, _, :restart, [key]}) do
-    case s.terms[key] do
-      nil -> start(s, key, [])
-      t -> put_in(s.terms[key], %{t | status: :running, tokens: []})
-    end
+    s =
+      case s.terms[key] do
+        nil -> start(s, key, [])
+        t -> put_in(s.terms[key], %{t | status: :running, tokens: []})
+      end
+
+    update_in(s.terms[key], &%{&1 | size: fit(&1, @launch_size)})
   end
 
   def next_state(s, _, {:call, _, :close, [key, delete?, _]}) do
@@ -612,7 +702,13 @@ defmodule HalC2.TerminalPropTest do
         t -> Map.put(s.followers, key, t.attached)
       end
 
-    %{s | terms: Map.delete(s.terms, key), disk: disk, followers: followers}
+    %{
+      s
+      | terms: Map.delete(s.terms, key),
+        disk: disk,
+        followers: followers,
+        closed: MapSet.put(s.closed, key)
+    }
   end
 
   def next_state(s, r, {:call, m, :close_detaching, [{_, key} = attachment, tokens]}) do
@@ -629,15 +725,36 @@ defmodule HalC2.TerminalPropTest do
 
   def next_state(s, _, _call), do: s
 
-  defp start(s, key, disk \\ nil) do
+  # Followers handed to a new process said no size to it.
+  defp start(s, key, disk \\ nil, size \\ @launch_size) do
     tokens = disk || Map.get(s.disk, key, [])
     {attached, followers} = Map.pop(s.followers, key, [])
 
-    put_in(%{s | followers: followers}.terms[key], %{
+    put_in(%{s | followers: followers, closed: MapSet.delete(s.closed, key)}.terms[key], %{
       status: :running,
       tokens: tokens,
-      attached: attached
+      attached: attached,
+      size: size,
+      sizes: %{}
     })
+  end
+
+  # The smallest of what the attached clients have room for, else `otherwise`.
+  defp fit(%{sizes: sizes}, otherwise) when sizes == %{}, do: otherwise
+
+  defp fit(%{sizes: sizes}, _),
+    do:
+      {sizes |> Map.values() |> Enum.map(&elem(&1, 0)) |> Enum.min(),
+       sizes |> Map.values() |> Enum.map(&elem(&1, 1)) |> Enum.min()}
+
+  # A client that left no longer holds the terminal small.
+  defp leave(t, pid) do
+    if is_map_key(t.sizes, pid) do
+      t = %{t | sizes: Map.delete(t.sizes, pid)}
+      %{t | size: fit(t, t.size)}
+    else
+      t
+    end
   end
 
   def postcondition(s, {:call, _, :open, [key]}, result) do
@@ -650,6 +767,27 @@ defmodule HalC2.TerminalPropTest do
     {:ok, %{status: status}} = result
     status == Atom.to_string(next.terms[key].status)
   end
+
+  def postcondition(s, {:call, _, :attach_sized, [_, key, _]} = call, result) do
+    next = next_state(s, nil, call)
+    {cols, rows} = next.terms[key].size
+    match?({:ok, %{"cols" => ^cols, "rows" => ^rows}}, result)
+  end
+
+  def postcondition(s, {:call, _, :reattach, [pid, key]} = call, result) do
+    next = next_state(s, nil, call)
+
+    case next.terms[key] do
+      nil -> match?({:closed, %{"type" => "closed"}}, result) and pid in next.followers[key]
+      t -> result == {:ok, %{status: Atom.to_string(t.status)}}
+    end
+  end
+
+  def postcondition(s, {:call, _, :resize_by, [_, key, _]}, result),
+    do: postcondition(s, {:call, __MODULE__, :resize, [key]}, result)
+
+  def postcondition(s, {:call, _, :detach, [{_, key}]} = call, result),
+    do: result == {:ok, next_state(s, nil, call).terms[key].size}
 
   def postcondition(s, {:call, _, :write, [key, _]}, result) do
     case s.terms[key] do
@@ -845,6 +983,11 @@ defmodule HalC2.TerminalPropTest do
   end
 
   def resize(key, cols, rows), do: Terminal.resize(input(key, %{"cols" => cols, "rows" => rows}))
+
+  # A client resizes the terminal it may be attached to.
+  def resize_by(client, key, {cols, rows}),
+    do: Terminal.resize(input(key, %{"cols" => cols, "rows" => rows}), client)
+
   # Output of writes still on its way would land after the clear; wait for it first.
   def clear(key, tokens) do
     settle(key, tokens)
@@ -1021,7 +1164,30 @@ defmodule HalC2.TerminalPropTest do
     client |> ask(:attach, [input(key, extra)]) |> handed_followers(key) |> slim()
   end
 
-  def detach({client, key}), do: ask(client, :detach, [key])
+  def attach_sized(client, key, {cols, rows}) do
+    note_pids()
+    ask(client, :attach, [input(key, %{"cols" => cols, "rows" => rows})])
+  end
+
+  # A client attaches again after it reconnected, as `attach/4` with a cwd and a restart;
+  # a resumed attach restarts no shell.
+  def reattach(client, key) do
+    note_pids()
+    input = input(key, %{"cwd" => File.cwd!(), "restartIfNotRunning" => true, "resume" => true})
+
+    case client |> ask(:attach, [input]) |> handed_followers(key) do
+      {:closed, _} = closed -> closed
+      other -> slim(other)
+    end
+  end
+
+  # Returns the terminal's size once it has heard of the detach.
+  def detach({client, key}) do
+    :ok = ask(client, :detach, [key])
+    state = term_state(key)
+    {:ok, {state.cols, state.rows}}
+  end
+
   def stall(client), do: ask(client, :stall)
 
   def resume(client),
@@ -1110,7 +1276,7 @@ defmodule HalC2.TerminalPropTest do
     end
   end
 
-  def check({terms, watchers, stalled, all_watchers}) do
+  def check({terms, watchers, stalled, all_watchers, sizes}) do
     note_pids()
     live = for {key, _, _} <- terms, do: pid_of(key)
     for pid <- live, do: :sys.get_state(pid)
@@ -1135,6 +1301,7 @@ defmodule HalC2.TerminalPropTest do
           do: terminal_problems(key, status, attached, summaries)
         ) ++
         for(pid <- watchers, do: watcher_problem(pid, terms)) ++
+        for({key, size} <- sizes, do: size_problem(key, size)) ++
         os_problems(terms)
 
     case for({true, problem} <- problems, do: problem) |> List.flatten() do
@@ -1155,6 +1322,11 @@ defmodule HalC2.TerminalPropTest do
       {summary == nil or summary["status"] != want, {:hub_status, key, summary, want}},
       {state.output != [] and state.output_timer == nil, {:output_without_timer, key}}
     ]
+  end
+
+  defp size_problem(key, size) do
+    state = term_state(key)
+    {{state.cols, state.rows} != size, {:size, key, {state.cols, state.rows}, size}}
   end
 
   defp watcher_problem(pid, terms) do

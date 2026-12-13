@@ -58,13 +58,13 @@ hal_c2_mc = { path = "../desktop-ljos/mc" }
 # them; pinned as desktop-ljos pins Ljós. user-qml: the app runs the
 # QML build.rs compiled (its pack), with the user's files in the config
 # dir laid over it (src/main.rs).
-ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", default-features = false, features = ["shell", "user-qml", "render"] }
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["shell", "user-qml", "render"] }
 # `--render`'s host for the shell's `Window`, as the desktop shell's
 # main: a window of its own, where its popups find their overlay.
-ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53" }
+ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
 # Whether the browser tabs can draw here at all (main's one question):
 # through CEF on a desktop, never on a phone (below).
-ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53" }
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A pairing link's origin, as hal_c2_mc takes it.
@@ -81,7 +81,7 @@ base64 = "0.23"
 # build.rs: the phone's QML compiled into its pack, and its bindings
 # and handlers to Rust, as desktop-ljos's.
 [build-dependencies]
-ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", default-features = false, features = ["build"] }
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["build"] }
 
 [dev-dependencies]
 # The encoder the desktop draws its codes with, for the round trip.
@@ -90,7 +90,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # `testing`: a window without a platform, on a virtual clock, for the
 # features harness's touches; dev-qml: the shared steps compile the
 # checkout's QML for a brick's scenario, as desktop-ljos's.
-ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", default-features = false, features = ["testing", "dev-qml"] }
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["testing", "dev-qml"] }
 # The state machine properties (the pairing's, the terminal row's).
 proptest = "1.11"
 tempfile = "3"
@@ -99,9 +99,9 @@ fancy-regex = "0.19"
 # The rest is what desktop-ljos's features World, fake MC and steps use,
 # which this runner shares (tests/features/main.rs), at the versions
 # desktop-ljos builds them with.
-ljos_dev = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53" }
-ljos_runtime = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53" }
-ljos_quick = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53" }
+ljos_dev = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_runtime = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_quick = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 regex = "1"
 sha2 = "0.10"
@@ -120,11 +120,11 @@ blake2 = "=0.10.6"
 # CEF has no Android build: a phone's browser tabs open in the system
 # browser (start::browser_tabs).
 [target.'cfg(not(target_os = "android"))'.dependencies]
-ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", features = ["cef"] }
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", features = ["cef"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", default-features = false, features = ["android", "mcp"] }
-ljos_shell = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", features = ["android"] }
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["android", "mcp"] }
+ljos_shell = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", features = ["android"] }
 
 # The features runner's own runtime directory (tests/features/main.rs).
 [target.'cfg(unix)'.dev-dependencies]

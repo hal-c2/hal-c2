@@ -184,6 +184,59 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # Review of hal-c2#2412: the Stop's mark (`stopRequestedAt`) outlived the Stop, so every
+  # later boot finished that Stop again.
+  describe "the mark of the caller's Stop" do
+    defp mark_stop,
+      do:
+        {:ok, _} =
+          HalC2.Streams.commit("p", :thread, [
+            {"subagent", "task", %{"s" => %{"stopRequestedAt" => @at}}}
+          ])
+
+    defp child_run(id) do
+      "c"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.get("run")
+      |> Map.get(id)
+    end
+
+    test "is cleared by the Stop's cancel, and a later boot does no Stop work" do
+      Application.put_env(:hal_c2, :auto_actions, false)
+      on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+      delegate("running")
+      # As `stop_delegated/1` does: the mark, then the cancel.
+      mark_stop()
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+      refute Map.has_key?(task(), "stopRequestedAt")
+
+      # A run of the child from before the Stop, which a boot finishing the Stop cancels.
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cq", 2, "queued", %{"createdAt" => "2026-09-23T09:00:00.000Z"})
+        ])
+
+      for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
+      Recovery.run()
+      Recovery.continue()
+
+      assert child_run("cq")["status"] == "queued"
+    end
+
+    test "is cleared by the boot that finishes a Stop a crash cut short" do
+      delegate("running")
+      mark_stop()
+      for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
+
+      Recovery.run()
+      Recovery.continue()
+
+      assert %{"status" => "cancelled"} = task()
+      refute Map.has_key?(task(), "stopRequestedAt")
+    end
+  end
+
   describe "a task whose child's program could not be reattached" do
     test "is interrupted when its caller's program was reattached and nothing continues the child" do
       delegate("running")

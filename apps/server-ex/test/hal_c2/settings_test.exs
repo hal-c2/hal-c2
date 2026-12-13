@@ -31,6 +31,29 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  # Two clients adding the same provider instance (#2272): each reads, adds and writes
+  # back at the version it read. The second write is refused as stale, so its re-read
+  # finds the id taken and its add, which never writes over an instance, stops there.
+  test "of two clients adding the same instance, the second is refused and finds it taken" do
+    write = &HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => &1, "version" => &2})
+
+    add = fn settings, entry ->
+      put_in(settings, ["providerInstances"], %{"codex_work" => entry})
+    end
+
+    desktop = %{"driver" => "codex", "enabled" => true, "displayName" => "Desktop"}
+    phone = %{"driver" => "codex", "enabled" => true, "displayName" => "Phone"}
+
+    {:ok, %{"settings" => read, "version" => version}} =
+      HalC2.Rpc.handle("hal-c2.readSettings", %{})
+
+    assert {:ok, %{"version" => _}} = write.(add.(read, phone), version)
+
+    assert {:error, %{"_tag" => "StaleSettings"}} = write.(add.(read, desktop), version)
+    assert {:ok, %{"settings" => again}} = HalC2.Rpc.handle("hal-c2.readSettings", %{})
+    assert again["providerInstances"]["codex_work"] == phone
+  end
+
   # A watcher that outlived a crash of Settings hears both files the next run read, the
   # keybinding rules included: the restart is the only push an edit made meanwhile gets.
   test "watchers kept across a crash hear the settings and rules the next run read" do

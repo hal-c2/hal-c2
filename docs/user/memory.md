@@ -35,8 +35,14 @@ these changes under **Waiting for you**, with the thread that proposed them and
 why they wait: **Approve** applies one, **Reject** drops it. When the agent
 starts a new conversation in that thread, it writes to memory directly again.
 
+A thread an agent delegated work to inherits this: once the thread that
+delegated it has taken in outside content, its changes wait for you too, even
+after either agent starts a new conversation.
+
 Changes also wait when the plugin could not follow the conversation: one that
-was already running when you turned the plugin on or restarted it, one with
+was already running when you turned the plugin on or restarted it (and a
+thread it delegated, until that conversation runs another turn or starts a new
+one), one with
 more turns behind it than the plugin reads back, or any conversation running
 while the plugin missed turn events because the MC was busy.
 

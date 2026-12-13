@@ -1293,6 +1293,11 @@ impl RightPanel {
                 LinkPreviews::set_context(engine, obj, &environment, projects);
             }
             self.open_proactively(engine);
+        } else if let Some(devices) = self.devices {
+            // Off a thread nothing shows its environment's devices, and the
+            // environment may be about to go (forgotten): let go of its
+            // device list.
+            ThreadDevices::set_thread(engine, devices, "", "", "");
         }
         self.present_commands(engine);
         self.update(engine);

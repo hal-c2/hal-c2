@@ -50,7 +50,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #22807: after a git switch in a terminal, the picker kept the old branch as
   # current, even once that branch was deleted.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Opening the branch list picks up a branch switched outside HAL-C2
     Given the user ran "git switch main" in a terminal of the thread
     When the user opens the branch list
@@ -205,7 +205,7 @@ Feature: Picking, switching and creating branches
     Then "feature/old" is marked with that worktree's path
 
   # Upstream #19315: "git worktree list -z" needs git 2.36, and older git dropped every path.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Worktree paths are found on git older than 2.36
     Given the machine's git is 2.25
     And "feature/old" is checked out in another worktree
@@ -243,7 +243,7 @@ Feature: Picking, switching and creating branches
   # Upstream #20440: remote, ref and path names reach git after "--end-of-options", and a
   # branch name starting with "-" (other than a lone "-") is refused before a checkout or a
   # worktree is made.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A branch named like an option is refused before git sees it
     When the user <action> the branch "--upload-pack=touch pwned"
     Then the MC refuses it as a branch name

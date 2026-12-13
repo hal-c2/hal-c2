@@ -518,3 +518,57 @@ fn a_pick_matches_the_thread_running_it() {
         &obj(json!({"instanceId": "codex"}))
     ));
 }
+
+#[test]
+fn antigravity_unavailable_flags_unready_or_unlisted_models() {
+    let pick = |model: &str| obj(json!({"instanceId": "ag", "model": model}));
+    let ready_ag = instance(json!({
+        "instanceId": "ag",
+        "driver": "antigravity",
+        "enabled": true,
+        "status": "ready",
+        "models": [{"slug": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"}],
+    }));
+    let unready_ag = instance(json!({
+        "instanceId": "ag",
+        "driver": "antigravity",
+        "enabled": true,
+        "status": "error",
+        "models": [],
+    }));
+    let unready_codex = instance(json!({
+        "instanceId": "codex",
+        "driver": "codex",
+        "enabled": true,
+        "status": "error",
+        "models": [],
+    }));
+
+    assert!(!antigravity_unavailable(None, &pick("gemini-2.5-pro")));
+    assert!(!antigravity_unavailable(
+        Some(&unready_codex),
+        &pick("gpt-5")
+    ));
+    assert!(antigravity_unavailable(Some(&unready_ag), &pick("")));
+    assert!(antigravity_unavailable(
+        Some(&unready_ag),
+        &pick(ANTIGRAVITY_DEFAULT)
+    ));
+    assert!(antigravity_unavailable(
+        Some(&unready_ag),
+        &pick("gemini-2.5-pro")
+    ));
+    assert!(!antigravity_unavailable(Some(&ready_ag), &pick("")));
+    assert!(!antigravity_unavailable(
+        Some(&ready_ag),
+        &pick(ANTIGRAVITY_DEFAULT)
+    ));
+    assert!(!antigravity_unavailable(
+        Some(&ready_ag),
+        &pick("gemini-2.5-pro")
+    ));
+    assert!(antigravity_unavailable(
+        Some(&ready_ag),
+        &pick("unlisted-model")
+    ));
+}

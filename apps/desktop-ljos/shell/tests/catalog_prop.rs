@@ -16,10 +16,18 @@ const IDS: [&str; 3] = ["studio", "rack", "laptop"];
 
 #[derive(Clone, Debug)]
 enum Op {
-    Save { id: usize, n: u8, origin: bool },
-    Forget { id: usize },
+    Save {
+        id: usize,
+        n: u8,
+        origin: bool,
+    },
+    Forget {
+        id: usize,
+    },
     Refusing(bool),
     Unreadable(bool),
+    /// The record file can no longer be written.
+    Blocked(bool),
     Restart,
 }
 
@@ -30,6 +38,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0..IDS.len()).prop_map(|id| Op::Forget { id }),
         1 => any::<bool>().prop_map(Op::Refusing),
         1 => any::<bool>().prop_map(Op::Unreadable),
+        1 => any::<bool>().prop_map(Op::Blocked),
         1 => Just(Op::Restart),
     ]
 }
@@ -45,6 +54,8 @@ proptest! {
         let secrets = Rc::new(MemorySecretStore::default());
         let mut catalog = EnvironmentCatalog::open(&path, secrets.clone());
         let mut model = Model::new();
+        let partial = home.path().join("saved-environments.json.partial");
+        let mut blocked = false;
         for op in ops {
             match op {
                 Op::Save { id, n, origin } => {
@@ -60,19 +71,44 @@ proptest! {
                         },
                         &credential,
                     );
-                    if secrets.refusing.get() {
+                    if secrets.refusing.get() || blocked {
                         prop_assert!(saved.is_err());
+                        // A save the record file refused, over a credential the
+                        // keyring would not read back, keeps the new one: what it
+                        // replaced could not be restored.
+                        if blocked
+                            && !secrets.refusing.get()
+                            && secrets.unreadable.get()
+                            && let Some(kept) = model.get_mut(&id)
+                        {
+                            kept.2 = credential;
+                        }
                     } else {
                         prop_assert!(saved.is_ok(), "{saved:?}");
                         model.insert(id, (label, origin, credential));
                     }
                 }
                 Op::Forget { id } => {
-                    catalog.forget(IDS[id]);
-                    model.remove(IDS[id]);
+                    let forgotten = catalog.forget(IDS[id]);
+                    // What it says is saved is what a reload lists: one it
+                    // could not write out is still there.
+                    if blocked && model.contains_key(IDS[id]) {
+                        prop_assert!(forgotten.is_err());
+                    } else {
+                        prop_assert!(forgotten.is_ok(), "{forgotten:?}");
+                        model.remove(IDS[id]);
+                    }
                 }
                 Op::Refusing(on) => secrets.refusing.set(on),
                 Op::Unreadable(on) => secrets.unreadable.set(on),
+                Op::Blocked(on) => {
+                    if on && !blocked {
+                        std::fs::create_dir(&partial).unwrap();
+                    } else if !on && blocked {
+                        std::fs::remove_dir(&partial).unwrap();
+                    }
+                    blocked = on;
+                }
                 Op::Restart => catalog = EnvironmentCatalog::open(&path, secrets.clone()),
             }
             let listed: BTreeMap<String, String> = catalog
@@ -82,8 +118,14 @@ proptest! {
                 .collect();
             let expected: BTreeMap<String, String> =
                 model.iter().map(|(id, (label, _, _))| (id.clone(), label.clone())).collect();
-            prop_assert_eq!(listed, expected);
+            prop_assert_eq!(listed, expected.clone());
             prop_assert!(catalog.damaged().is_empty());
+            let reloaded: BTreeMap<String, String> = EnvironmentCatalog::open(&path, secrets.clone())
+                .environments()
+                .iter()
+                .map(|e| (e.id.clone(), e.label.clone()))
+                .collect();
+            prop_assert_eq!(&reloaded, &expected);
             let unreadable = secrets.refusing.get() || secrets.unreadable.get();
             for id in IDS {
                 let connection = catalog.connect(id);

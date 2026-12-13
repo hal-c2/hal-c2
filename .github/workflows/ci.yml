@@ -200,6 +200,10 @@ jobs:
       - name: Compile
         run: mix compile --warnings-as-errors
 
+      # What `mise run features:check` runs for the MC: no MC, no database, seconds.
+      - name: No step line matches two step definitions
+        run: mix features.ambiguous
+
       # Waits in code a hot update changes, against credo/waits_baseline.exs.
       - name: Credo
         run: mix credo
@@ -718,10 +722,10 @@ jobs:
         with:
           bun-version: "1.4.2"
 
-      - name: Check formatting (TUI, Qt host, Cursor sidecar)
+      - name: Check formatting (TUI, Cursor sidecar)
         run: vp fmt --check apps/tui packages/cursor-acp
 
-      - name: Lint (TUI, Qt host, Cursor sidecar)
+      - name: Lint (TUI, Cursor sidecar)
         run: vp lint apps/tui packages/cursor-acp
 
       - name: Typecheck

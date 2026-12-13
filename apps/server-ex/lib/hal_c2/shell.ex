@@ -248,6 +248,12 @@ defmodule HalC2.Shell do
   def subscribe(pid), do: GenServer.call(__MODULE__, {:subscribe, pid})
 
   @doc """
+  Every MC's rows and version as a subscription with nothing held would be sent
+  them, without subscribing: `%{mcs: [...], rows: [{mc, id, kind, row}]}`.
+  """
+  def snapshot, do: GenServer.call(__MODULE__, :snapshot)
+
+  @doc """
   Subscribes a client that holds each MC's rows as of `have` (by MC name) and
   returns what it lacks: every MC as
   `%{mc:, online:, environment:, epoch:, rev:, reset:}` and the rows after its
@@ -552,6 +558,16 @@ defmodule HalC2.Shell do
 
   def handle_call({:subscribe, pid, have, limit, omit_idle?}, _from, state) do
     kind = client_kind(limit)
+    reply = shell_of(state, have, kind, omit_idle?)
+    put_subscriber(pid, kind)
+    {:reply, reply, state}
+  end
+
+  def handle_call(:snapshot, _from, state),
+    do: {:reply, shell_of(state, %{}, :client, false), state}
+
+  # What a client holding `have` is sent of every MC's rows.
+  defp shell_of(state, have, kind, omit_idle?) do
     parents = if omit_idle?, do: subagent_parents(:ets.tab2list(@table))
 
     {mcs, rows} =
@@ -587,8 +603,7 @@ defmodule HalC2.Shell do
         {entry, mc_rows ++ rows}
       end)
 
-    put_subscriber(pid, kind)
-    {:reply, %{mcs: mcs, rows: rows}, state}
+    %{mcs: mcs, rows: rows}
   end
 
   defp client_kind(limit) when is_integer(limit) and limit > 0, do: {:client, limit}

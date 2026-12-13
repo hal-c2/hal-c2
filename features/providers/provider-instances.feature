@@ -101,6 +101,15 @@ Feature: Provider instances
       | 9lives          | Instance ID must start with a letter and use only letters, digits, '-', or '_'. |
       | codex           | An instance named 'codex' already exists.                                 |
 
+  # #2272: the settings write is versioned, so the add re-reads, finds the id taken
+  # and writes nothing over it.
+  @desktop @mobile @backlog-mobile @backlog-mc
+  Scenario: Two clients adding the same instance: the second is told the name is taken
+    Given another client adds the instance "claudeAgent_work" while the user adds one
+    When the user adds a Claude instance labelled "Work"
+    Then the user stays on the identity step and is told "An instance named 'claudeAgent_work' already exists."
+    And the instance "claudeAgent_work" is still the other client's
+
   @desktop @mobile @backlog-mobile @priority-low
   Scenario: An instance can be renamed and given an accent colour
     Given the instance "claudeAgent_work"

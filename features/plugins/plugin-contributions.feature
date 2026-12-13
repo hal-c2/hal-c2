@@ -240,6 +240,13 @@ Feature: What plugins add to the clients
       And the user checks that "code-review" compiles
       Then the card of "code-review" says of its code "Its code compiles."
 
+    # The phone leaves the plugin list out and the TUI lists only its own UI plugins.
+    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    Scenario: A plugin card says when this machine cannot start the plugin's sandbox
+      Given the sandbox of "code-review" cannot start because "this machine's AppArmor blocks user namespaces"
+      When the user opens the plugin list
+      Then the card of "code-review" says of its sandbox "Its nodes cannot run: this machine's AppArmor blocks user namespaces"
+
     @desktop @mobile @tui @backlog-mobile @backlog-tui
     Scenario: A running plugin is not checked from the plugin list
       When the user opens the plugin list

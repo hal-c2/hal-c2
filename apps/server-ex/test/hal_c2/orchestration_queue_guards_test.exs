@@ -467,7 +467,7 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
   # `stream`, answering each call it makes before it and holding it again after.
   defp await_transact(stream, from) do
     receive do
-      {:trace, ^stream, :receive, {:"$gen_call", {^from, _}, {:transact, _, _}}} ->
+      {:trace, ^stream, :receive, {:"$gen_call", {^from, _}, {:transact, _, _, _}}} ->
         :ok
 
       {:trace, ^stream, :receive, {:"$gen_call", {^from, tag}, _}} ->

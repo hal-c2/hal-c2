@@ -940,3 +940,19 @@ step(
     expect(colour(result!.text, 0)).not.toEqual(colour(call!.text, 1));
   },
 );
+
+// --- a plugin's notice offering to stop its turn (plugins/turn-hooks.feature) ------------
+
+step("a plugin's notice in a turn that is working, offering to stop it", async (ctx: TurnWorld) => {
+  await startRun(ctx);
+  await addItem(ctx, "system_notice", {
+    message: "The agent is repeating itself.",
+    title: "Loop",
+    pluginId: "loop-guard",
+    actions: ["interrupt"],
+  });
+});
+
+step("the notice says which key stops the turn", async (ctx: TurnWorld) => {
+  expect(await snapshot(ctx)).toContain("Esc stops this turn");
+});
