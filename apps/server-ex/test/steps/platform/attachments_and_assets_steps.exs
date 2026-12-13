@@ -2259,6 +2259,28 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     context
   end
 
+  step "an agent asking for an upload URL is told in words that the MC could not sign it",
+       context do
+    upload = %{
+      "type" => "image",
+      "name" => "shot.png",
+      "mimeType" => "image/png",
+      "sizeBytes" => 100
+    }
+
+    # The agent asks from a running turn, as only a live thread may.
+    context = World.launch_titled(context, "agent", "widgets", "wait for it")
+    World.await_runs(context, "agent", ["running"])
+
+    assert {:error, "operation_failed", message} =
+             World.mcp_tool(context, "agent", "hal_c2_attachment_prepare_upload", %{
+               "upload" => upload
+             })
+
+    assert message == "Failed to load the attachment upload signing key."
+    context
+  end
+
   step "a URL signed earlier is not served until the key can be read", context do
     assert {403, _, _} = Mc.request(context.mc, :get, context.earlier_url)
     path = signing_key_path()
@@ -2322,6 +2344,12 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
 
   step "the MC serves neither", context do
     for {status, _, _} <- context.answers, do: assert(status in [400, 403, 404])
+    context
+  end
+
+  step "the URL without any name is not served either", context do
+    tok = token(asset_url!(context))
+    assert {404, _, _} = Mc.request(context.mc, :get, "/api/assets/#{tok}")
     context
   end
 

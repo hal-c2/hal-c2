@@ -311,6 +311,8 @@ defmodule HalC2.Mcp.Tools.Threads do
     with :ok <- live(caller) do
       case HalC2.Attachments.create_upload_url(upload) do
         {:ok, result} -> {:ok, result}
+        # The MC could not sign the URL: its fault, not the request's.
+        {:error, %{"message" => message}} -> {:error, "operation_failed", message}
         {:error, message} -> {:error, "invalid_request", message}
       end
     end

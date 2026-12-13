@@ -887,8 +887,9 @@ defmodule HalC2.Attachments do
   """
   def serve(token, headers \\ %{}, name \\ nil) do
     case verify(token) do
+      # An exact-name URL answers only to its name: not to another, nor to none.
       {:ok, %{"kind" => "asset", "exactName" => true, "fileName" => signed}}
-      when is_binary(name) and name != signed ->
+      when name != signed ->
         {:error, 404, "That name is not the signed file's."}
 
       {:ok, %{"kind" => "asset"} = claims} ->

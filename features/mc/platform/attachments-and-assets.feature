@@ -218,6 +218,7 @@ Feature: Attachments and assets served by the MC
     Given the MC's signing key cannot be read or created
     When a client asks for an upload URL or an asset URL
     Then the request fails with AttachmentUploadSigningKeyError or AssetSigningKeyLoadError
+    And an agent asking for an upload URL is told in words that the MC could not sign it
     And a URL signed earlier is not served until the key can be read
 
   @mc
@@ -682,6 +683,7 @@ Feature: Attachments and assets served by the MC
     Given a signed URL for "icon.png" in a folder that also holds "other.png"
     When the client asks the same URL for "other.png" or for "../icon.png"
     Then the MC serves neither
+    And the URL without any name is not served either
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (resolveAsset workspace-file: decodeRelativePath,
   #   PREVIEW_ASSET_EXTENSIONS)
