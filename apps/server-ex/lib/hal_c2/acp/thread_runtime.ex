@@ -272,8 +272,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # `task` tool): tool call id -> %{sub: NativeSubagent handle, session: child
        # session id, done: bool, background: bool}.
        subagents: %{},
-       # Grok's background tasks: task id -> the tool call's id while its turn runs,
-       # then its turn item (`%{id, node}`).
+       # Grok's background tasks, and Antigravity's commands left running: task id ->
+       # the tool call's id while its turn runs, then its turn item (`%{id, node}`).
        tasks: %{},
        # Grok's prompt completion: the id this turn's prompt carries, the next
        # one's number, and the ids of prompts already completed (newest last),
@@ -680,6 +680,10 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       update["sessionUpdate"] == "current_mode_update" ->
         {:noreply, mode_changed(state, update)}
+
+      antigravity_command_end?(update, state) ->
+        status = task_end_status(update["status"], nil)
+        {:noreply, end_task(state, update["toolCallId"], status)}
 
       state.turn == nil ->
         {:noreply, state}
@@ -3956,6 +3960,34 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # Antigravity keeps a command it started running after its turn ended: one still
+  # running when the turn completes goes on as background work, its tool call's id
+  # the task, ended by that call's own end (`antigravity_command_end?/2`).
+  defp antigravity_open_commands(state) do
+    if antigravity_turn?(state) do
+      items = state.thread_id |> HalC2.Streams.state() |> HalC2.StreamState.get("turn-item")
+
+      open =
+        for {native, %{kind: :command, id: id}} <- state.items,
+            match?(%{"status" => "running"}, items[id]),
+            into: %{},
+            do: {native, native}
+
+      %{state | tasks: Map.merge(state.tasks, open)}
+    else
+      state
+    end
+  end
+
+  defp antigravity_command_end?(
+         %{"sessionUpdate" => "tool_call_update", "toolCallId" => id, "status" => status},
+         state
+       )
+       when status in ["completed", "failed", "cancelled"],
+       do: Antigravity.antigravity?(state.agent) and is_map_key(state.tasks, id)
+
+  defp antigravity_command_end?(_update, _state), do: false
+
   defp work?(state),
     do:
       state.tasks != %{} or
@@ -4848,6 +4880,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp end_turn(state, status, failure) do
     state = flush(state)
+    state = if status == "completed", do: antigravity_open_commands(state), else: state
 
     # A completed turn's background tasks go on without it.
     state =
