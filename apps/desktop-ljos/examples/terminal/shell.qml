@@ -279,7 +279,10 @@ ShellWindow {
                     Layout.fillHeight: true
                     visible: !root.settingsActive && (!root.sidebarCollapsed || width > 0)
 
+                    // Snaps when the system or the "Reduce motion" setting asks for less motion.
                     Behavior on Layout.preferredWidth {
+                        enabled: !Terminals.reduceMotion
+
                         NumberAnimation {
                             duration: 220
                             easing.type: Easing.OutCubic
