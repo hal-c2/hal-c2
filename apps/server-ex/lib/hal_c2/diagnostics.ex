@@ -2,9 +2,13 @@ defmodule HalC2.Diagnostics do
   @moduledoc """
   What the MC and the processes it started are doing (Settings → Diagnostics).
 
-  A sampler reads the process tree under the MC with `ps`: every 15 seconds,
-  or every 2 while a client watches the resource monitor. It keeps an hour of
-  samples. From those come the process list (`server.getProcessDiagnostics`),
+  A sampler reads the process tree under the MC with `ps` every 2 seconds while a client
+  watches the resource monitor (5 on battery, 15 in low power mode, locked, suspended or
+  throttled, by the host power a desktop reported), and otherwise only when asked (a client starting to watch, or
+  `server.retryResourceTelemetry`): its interval then reads 0, "On demand". The interval shown is
+  the one the next sample is scheduled at, so a change in host power shows from the next sample
+  on. It keeps an hour of samples; older ones are dropped whenever they are read or a sample is
+  taken. From those come the process list (`server.getProcessDiagnostics`),
   the resource monitor's live snapshots and timeline (`subscribeResourceTelemetry`,
   `server.getResourceTelemetryHistory`) and the process history
   (`server.getProcessResourceHistory`). `server.signalProcess` only signals a
@@ -12,15 +16,20 @@ defmodule HalC2.Diagnostics do
   comes from `/proc/<pid>/io` (storage bytes) where the platform has it, and is
   reported as unavailable elsewhere; the MC's own writes by operation are
   `HalC2.Diagnostics.Attribution`. Traces are recorded only while `HalC2.Traces`
-  is on, and there is no desktop host to supply power state.
+  is on. Host power is what a desktop reported to `HalC2.BackgroundPolicy`; it reads as stale
+  once the MC received no newer report within the reporting interval plus a grace period.
 
   Watchers get `{:hal_c2_resource_telemetry, mc, snapshot}` after every sample.
   """
 
   use GenServer
 
-  @idle_every 15_000
   @watched_every 2_000
+  @battery_every 5_000
+  @constrained_every 15_000
+  # A desktop reports at least every two minutes (every 30 seconds while the user is at it).
+  @power_every 120_000
+  @power_grace 30_000
   @keep :timer.hours(1)
   @min_window 1_000
   # A counter that moved over a longer gap than this is not attributed to the gap: the process
@@ -198,25 +207,30 @@ defmodule HalC2.Diagnostics do
   @impl true
   def init(nil) do
     HalC2.Diagnostics.Attribution.create()
-    send(self(), :sample)
-    {:ok, %{samples: [], watchers: %{}, timer: nil}}
+    {:ok, %{samples: [], watchers: %{}, timer: nil, interval: 0}}
   end
 
   @impl true
   def handle_call(:sample_now, _from, state) do
-    state = sample(state)
-    {:reply, snapshot(state), state}
+    power = reported_power()
+    state = sample(state, power)
+    {:reply, snapshot(state, power), state}
   end
 
-  def handle_call(:snapshot, _from, state), do: {:reply, snapshot(state), state}
+  def handle_call(:snapshot, _from, state) do
+    state = retained(state)
+    {:reply, snapshot(state, reported_power()), state}
+  end
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)
-    state = sample(%{state | watchers: watchers})
-    {:reply, {:ok, snapshot(state)}, state}
+    power = reported_power()
+    state = sample(%{state | watchers: watchers}, power)
+    {:reply, {:ok, snapshot(state, power)}, state}
   end
 
   def handle_call({:history, kind, window, bucket}, _from, state) do
+    state = retained(state)
     {window, bucket} = history_bounds(window, bucket)
     at = System.system_time(:millisecond)
     samples = state.samples |> Enum.filter(fn {t, _} -> at - t <= window end) |> Enum.reverse()
@@ -226,21 +240,45 @@ defmodule HalC2.Diagnostics do
   @impl true
   def handle_cast({:unsubscribe, pid, ref}, state) do
     watchers = HalC2.Watchers.remove(state.watchers, pid, ref)
-    {:noreply, %{state | watchers: watchers}}
+    {:noreply, unwatched(%{state | watchers: watchers})}
   end
 
+  # A sample already on its way when the last watcher left is dropped.
   @impl true
+  def handle_info(:sample, %{watchers: watchers} = state) when watchers == %{},
+    do: {:noreply, state}
+
   def handle_info(:sample, state) do
-    state = sample(%{state | timer: nil})
-    snapshot = if state.watchers != %{}, do: snapshot(state)
-    HalC2.Watchers.notify(state.watchers, {:hal_c2_resource_telemetry, node(), snapshot})
+    power = reported_power()
+    state = sample(%{state | timer: nil}, power)
+
+    HalC2.Watchers.notify(
+      state.watchers,
+      {:hal_c2_resource_telemetry, node(), snapshot(state, power)}
+    )
+
     {:noreply, state}
   end
 
   def handle_info({:DOWN, _ref, :process, pid, _}, state),
-    do: {:noreply, %{state | watchers: Map.delete(state.watchers, pid)}}
+    do: {:noreply, unwatched(%{state | watchers: Map.delete(state.watchers, pid)})}
 
-  defp sample(state) do
+  # A sampler from before it kept its armed interval: a running timer is armed again at the
+  # watched cadence, which the next sample corrects for the host power. It asks nothing of
+  # `HalC2.BackgroundPolicy`, which may be suspended by the same upgrade.
+  @impl true
+  def code_change(_old, %{interval: _} = state, _extra), do: {:ok, state}
+
+  def code_change(_old, %{timer: nil} = state, _extra), do: {:ok, Map.put(state, :interval, 0)}
+
+  def code_change(_old, state, _extra) do
+    Process.cancel_timer(state.timer)
+    timer = Process.send_after(self(), :sample, @watched_every)
+    {:ok, Map.merge(state, %{timer: timer, interval: @watched_every})}
+  end
+
+  # `power` is the host power as shown, resolved once per sample (`reported_power/0`).
+  defp sample(state, power) do
     if state.timer, do: Process.cancel_timer(state.timer)
     at = System.system_time(:millisecond)
 
@@ -250,19 +288,82 @@ defmodule HalC2.Diagnostics do
         _ -> state.samples
       end
 
-    %{
+    # 0 is "On demand": nobody watches, so nothing samples on its own.
+    interval = if state.watchers == %{}, do: 0, else: watched_interval(power)
+
+    retained(%{
       state
-      | samples: Enum.take_while(samples, fn {t, _} -> at - t <= @keep end),
-        timer: Process.send_after(self(), :sample, interval(state))
-    }
+      | samples: samples,
+        timer: if(interval > 0, do: Process.send_after(self(), :sample, interval)),
+        interval: interval
+    })
   end
 
-  defp interval(state), do: if(state.watchers == %{}, do: @idle_every, else: @watched_every)
+  # Samples an hour old and older are gone.
+  defp retained(state) do
+    at = System.system_time(:millisecond)
+    %{state | samples: Enum.take_while(state.samples, fn {t, _} -> at - t <= @keep end)}
+  end
+
+  # The last watcher leaving stops the sampling.
+  defp unwatched(%{watchers: watchers, timer: timer} = state) when watchers == %{} do
+    if timer, do: Process.cancel_timer(timer)
+    %{state | timer: nil, interval: 0}
+  end
+
+  defp unwatched(state), do: state
+
+  @doc """
+  How often a watched monitor samples given the host power a desktop reported: every 5 seconds
+  on battery, every 15 in low power mode, locked, suspended or thermally throttled, every 2
+  otherwise, and every 2 for power that is stale or unknown.
+  """
+  def watched_interval(%{"stale" => true}), do: @watched_every
+  def watched_interval(%{"source" => source}) when source in ["unknown", nil], do: @watched_every
+
+  def watched_interval(power) do
+    cond do
+      power["suspended"] == true or power["locked"] == "true" or
+        power["lowPowerMode"] == "true" or power["thermalState"] in ["serious", "critical"] ->
+        @constrained_every
+
+      power["onBattery"] == "true" ->
+        @battery_every
+
+      true ->
+        @watched_every
+    end
+  end
+
+  @doc """
+  The reported host power as shown, `age_ms` after the MC received it: stale once that is
+  longer than the reporting interval plus a grace period, when the MC never received it
+  (`nil`), or when the report says so. The report's own `updatedAt` is the client's clock and
+  is not compared with the MC's.
+  """
+  def power_view(power, age_ms) do
+    fresh? =
+      power["stale"] != true and is_integer(age_ms) and age_ms <= @power_every + @power_grace
+
+    Map.put(power, "stale", not fresh?)
+  end
+
+  # The host power as shown: what a desktop reported, or unknown. The MC's own probe
+  # (`node-linux`) is not a report. One call to `HalC2.BackgroundPolicy`.
+  defp reported_power do
+    case HalC2.BackgroundPolicy.host_power() do
+      {%{"source" => source} = power, age} when source not in ["unknown", "node-linux", nil] ->
+        power_view(power, age)
+
+      _ ->
+        unknown_power()
+    end
+  end
 
   # --- telemetry ---------------------------------------------------------------
 
-  # `ResourceTelemetrySnapshot` from the latest sample.
-  defp snapshot(state) do
+  # `ResourceTelemetrySnapshot` from the latest sample, with the host power as shown.
+  defp snapshot(state, power) do
     {at, rows} = List.first(state.samples, {System.system_time(:millisecond), []})
     first_seen = first_seen(state.samples)
 
@@ -303,7 +404,7 @@ defmodule HalC2.Diagnostics do
 
     %{
       "readAt" => iso(at),
-      "sampleIntervalMs" => interval(state),
+      "sampleIntervalMs" => state.interval,
       "processes" => processes,
       "groups" => %{
         "backend" => backend,
@@ -311,7 +412,7 @@ defmodule HalC2.Diagnostics do
         "monitor" => empty,
         "allHalC2" => backend
       },
-      "power" => power(),
+      "power" => power,
       "speedLimitPercent" => none(),
       "attribution" => %{
         "readAt" => iso(at),
@@ -362,7 +463,7 @@ defmodule HalC2.Diagnostics do
     }
   end
 
-  defp power do
+  defp unknown_power do
     %{
       "source" => "unknown",
       "idle" => "unknown",
@@ -433,7 +534,7 @@ defmodule HalC2.Diagnostics do
       "readAt" => now(),
       "windowMs" => window,
       "bucketMs" => bucket,
-      "sampleIntervalMs" => interval(state),
+      "sampleIntervalMs" => state.interval,
       "retainedSampleCount" => length(state.samples),
       "buckets" => buckets,
       "topProcesses" => top

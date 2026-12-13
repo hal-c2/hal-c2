@@ -13,9 +13,13 @@ defmodule HalC2.Space.Files do
       file in the same step (`follow/2`, from `HalC2.Space.transact/2`). The file is
       written as the page's Markdown (`HalC2.Space.Markdown`), which keeps what the page
       does not model as raw blocks, so a file comes back byte for byte but for what was
-      edited. Should the file have changed since it was last read, the file wins: the
-      page takes the file and says so, and the edit it lost is a version in its history.
-      A file that can't be read or written refuses the edit, so the two never part.
+      edited. Should the file have changed since it was last read, say by an agent
+      writing it directly, the edit and the file's change merge as two edits to one
+      block do (`HalC2.Space.Merge`, from the page as it last matched the file), and
+      the merge is written to the file. Where both changed the same words, or the page
+      no longer writes as what was last read, the file wins: the page takes the file
+      and says so, and the edit it lost is a version in its history. A file that can't
+      be read or written refuses the edit, so the two never part.
     * This server follows the files: told a project folder changed (`changed/1`, sent
       at a turn's end, by a git action, a checkout and a save from the file viewer), it
       brings every page of a file that changed up to date, moving a page with its file
@@ -29,6 +33,10 @@ defmodule HalC2.Space.Files do
   files are opened; what it knows is checked against the Space each time, so a page
   deleted is simply passed over.
 
+  A block the file changes takes a new `revision`, its origin the file, so an edit made
+  from what the block said before merges with the file's words (`HalC2.Space.Blocks`)
+  rather than writing over them.
+
   Before that, a file was opened as a page of one of the user's Spaces. When it starts,
   this server makes each such page an ordinary page where it is (`unlink/2`), so the
   user's Spaces keep what they had, and the file opens afresh in the project's Space.
@@ -36,7 +44,7 @@ defmodule HalC2.Space.Files do
   use GenServer
 
   alias HalC2.{Patch, ProjectFile, Space, StreamState, Streams, Workspace}
-  alias HalC2.Space.{Blocks, Markdown, Pages}
+  alias HalC2.Space.{Blocks, Markdown, Merge, Pages}
 
   @author %{"type" => "file"}
 
@@ -191,25 +199,41 @@ defmodule HalC2.Space.Files do
     page = Pages.get(next, id)
 
     cond do
-      page == nil or page["file"] == nil -> []
-      before == nil or before["file"] != page["file"] -> []
-      not Pages.live?(next, page) -> []
-      true -> follow_file(next, page, content(state, before) != content(next, page))
+      page == nil or page["file"] == nil ->
+        []
+
+      before == nil or before["file"] != page["file"] ->
+        []
+
+      not Pages.live?(next, page) ->
+        []
+
+      true ->
+        follow_file(state, before, next, page, content(state, before) != content(next, page))
     end
   end
 
-  defp follow_file(state, page, edited) do
+  # `state` and `before` are the Space and the page before the changes, `next` and
+  # `page` after them.
+  defp follow_file(state, before, next, page, edited) do
     file = page["file"]
 
     case read(page) do
       {:ok, text} ->
         cond do
-          hash(text) != file["hash"] or file["missing"] ->
-            {changes, _} = take(state, page, page, text, if(edited, do: now()))
+          file["missing"] ->
+            {changes, _} = take(next, page, page, text, if(edited, do: now()))
+            changes
+
+          hash(text) != file["hash"] and edited ->
+            merge(state, before, next, page, text)
+
+          hash(text) != file["hash"] ->
+            {changes, _} = take(next, page, page, text, nil)
             changes
 
           edited ->
-            write(state, page, text)
+            write(next, page, text)
 
           true ->
             []
@@ -227,6 +251,29 @@ defmodule HalC2.Space.Files do
     end
   end
 
+  # The page was edited while its file changed under it: the edit and the file's change
+  # merge from the page as it last matched the file, which must write as exactly what
+  # was last read or written there. The page takes the merge, which is written to the
+  # file. Otherwise the file wins over the edit.
+  defp merge(state, before, next, page, text) do
+    base = markdown(state, before, text)
+
+    with true <- hash(base) == page["file"]["hash"],
+         {:ok, merged} <- Merge.merge_document(base, markdown(next, page, text), text),
+         :ok <- if(merged == text, do: :ok, else: put(page, merged)) do
+      settled = put_in(page, ["file", "conflictAt"], nil)
+      {changes, _} = take(next, page, settled, merged, nil)
+      changes
+    else
+      {:error, reason} ->
+        unavailable(page["file"], "written", reason)
+
+      _ ->
+        {changes, _} = take(next, page, page, text, now())
+        changes
+    end
+  end
+
   # What the page holds, as it is compared with the file.
   defp content(state, page),
     do: {page["title"], Enum.map(Blocks.of_page(state, page["id"]), &key/1)}
@@ -239,16 +286,24 @@ defmodule HalC2.Space.Files do
     text = markdown(state, page, original)
 
     with false <- text == original,
-         {:ok, root} <- root(file["projectId"]),
-         {:ok, top} <- real(root),
-         {:ok, path} <- under(top, file["path"]),
-         :ok <- replace(path, text) do
-      wrote(root, path, path != Path.join(top, file["path"]))
+         :ok <- put(page, text) do
       next = Map.merge(file, %{"hash" => hash(text), "size" => byte_size(text)})
       [{"page", page["id"], Patch.diff(page, %{page | "file" => %{next | "conflictAt" => nil}})}]
     else
       true -> []
       {:error, reason} -> unavailable(file, "written", reason)
+    end
+  end
+
+  # `text` written to the page's file, and the pages that are that file through a link told.
+  defp put(page, text) do
+    file = page["file"]
+
+    with {:ok, root} <- root(file["projectId"]),
+         {:ok, top} <- real(root),
+         {:ok, path} <- under(top, file["path"]),
+         :ok <- replace(path, text) do
+      wrote(root, path, path != Path.join(top, file["path"]))
     end
   end
 
@@ -339,7 +394,8 @@ defmodule HalC2.Space.Files do
       end)
 
     blocks = Blocks.of_page(state, page["id"])
-    diff = List.myers_difference(Enum.map(blocks, &key/1), Enum.map(specs, &key/1))
+    # Bounded: a page rewritten throughout takes the file's blocks in place, in order.
+    diff = Merge.diff(Enum.map(blocks, &key/1), Enum.map(specs, &key/1))
     block_changes = edits(state, page["id"], diff, blocks, specs)
 
     fields = %{
@@ -428,7 +484,16 @@ defmodule HalC2.Space.Files do
             []
 
           _ ->
-            next = Map.merge(next, %{"updatedBy" => @author, "updatedAt" => at})
+            next =
+              next
+              |> Map.delete("editSummary")
+              |> Map.merge(%{
+                "updatedBy" => @author,
+                "updatedAt" => at,
+                "editOrigin" => @author["type"],
+                "revision" => Blocks.revision(block) + 1
+              })
+
             [{"block", block["id"], Patch.diff(block, next)}]
         end
       end)

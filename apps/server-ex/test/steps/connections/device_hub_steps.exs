@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Connections.DeviceHub do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/connections/device-hub.feature`.
 
@@ -1934,13 +1936,13 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     # adb -s SERIAL ...: light mode at font scale 1.15 with wifi on; keeps the
     # settings put since and the launched app. A file `adb-fails` fails every command.
     shift 2
-    echo "adb $*" >> "#{log}"
-    [ -f "#{bin}/adb-fails" ] && { echo "error: device offline" >&2; exit 1; }
+    echo "adb $*" >> #{sh(log)}
+    [ -f #{sh(bin)}/adb-fails ] && { echo "error: device offline" >&2; exit 1; }
     case "$*" in
       "shell cmd uimode night") echo "Night mode: no" ;;
-      "shell settings put "*) echo "$6" > "#{bin}/adb-$4-$5" ;;
+      "shell settings put "*) echo "$6" > #{sh(bin)}/"adb-$4-$5" ;;
       "shell settings get "*)
-        if [ -f "#{bin}/adb-$4-$5" ]; then cat "#{bin}/adb-$4-$5"
+        if [ -f #{sh(bin)}/"adb-$4-$5" ]; then cat #{sh(bin)}/"adb-$4-$5"
         else
           case "$5" in
             font_scale) echo 1.15 ;;
@@ -1949,13 +1951,13 @@ defmodule HalC2.Steps.Connections.DeviceHub do
             *) echo null ;;
           esac
         fi ;;
-      "shell svc wifi enable") echo 1 > "#{bin}/adb-global-wifi_on" ;;
-      "shell svc wifi disable") echo 0 > "#{bin}/adb-global-wifi_on" ;;
-      "shell monkey -p "*) echo "$4" > "#{bin}/foreground" ;;
+      "shell svc wifi enable") echo 1 > #{sh(bin)}/adb-global-wifi_on ;;
+      "shell svc wifi disable") echo 0 > #{sh(bin)}/adb-global-wifi_on ;;
+      "shell monkey -p "*) echo "$4" > #{sh(bin)}/foreground ;;
       "shell am force-stop "*)
-        [ "$(cat "#{bin}/foreground" 2>/dev/null)" = "$4" ] && rm "#{bin}/foreground" ;;
+        [ "$(cat #{sh(bin)}/foreground 2>/dev/null)" = "$4" ] && rm #{sh(bin)}/foreground ;;
       "shell dumpsys window")
-        app=$(cat "#{bin}/foreground" 2>/dev/null || echo com.android.launcher)
+        app=$(cat #{sh(bin)}/foreground 2>/dev/null || echo com.android.launcher)
         echo "  mCurrentFocus=Window{1a2b u0 $app/.MainActivity}" ;;
     esac
     exit 0
@@ -1992,16 +1994,16 @@ defmodule HalC2.Steps.Connections.DeviceHub do
 
     script(Path.join(bin, "xcrun"), """
     #!/bin/sh
-    echo "xcrun $*" >> "#{log}"
+    echo "xcrun $*" >> #{sh(log)}
     [ "$1" = simctl ] || exit 0
     # A file `fail-appearance` makes setting the appearance fail, saying why.
-    if [ "$2 $4" = "ui appearance" ] && [ -n "$5" ] && [ -f "#{bin}/fail-appearance" ]; then
+    if [ "$2 $4" = "ui appearance" ] && [ -n "$5" ] && [ -f #{sh(bin)}/fail-appearance ]; then
       echo "simctl: the simulator refused the appearance change" >&2
       exit 3
     fi
     case "$2" in
       ui)
-        file="#{bin}/$3-$4"
+        file=#{sh(bin)}/"$3-$4"
         if [ -n "$5" ]; then echo "$5" > "$file"
         elif [ -f "$file" ]; then cat "$file"
         else
@@ -2011,15 +2013,15 @@ defmodule HalC2.Steps.Connections.DeviceHub do
             increase_contrast) echo disabled ;;
           esac
         fi ;;
-      push) cat > "#{bin}/push.json" ;;
+      push) cat > #{sh(bin)}/push.json ;;
       # spawn UDID HELPER set KEY VALUE | status: the accessibility helper's settings.
       spawn)
         case "$5" in
-          set) echo "$7" > "#{bin}/$3-ax-$6" ;;
+          set) echo "$7" > #{sh(bin)}/"$3-ax-$6" ;;
           status)
             sep=
             printf '{'
-            for file in "#{bin}/$3-ax-"*; do
+            for file in #{sh(bin)}/"$3-ax-"*; do
               [ -f "$file" ] || continue
               printf '%s"%s":"%s"' "$sep" "${file##*-ax-}" "$(cat "$file")"
               sep=,

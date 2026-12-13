@@ -1528,7 +1528,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          %{
            state
            | session_id: session_id,
-             announce: mcp_servers(state, turn) != [],
+             announce: announce?(state, turn),
              announced: nil
          }}
       else
@@ -1604,6 +1604,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          {command, env, server} = serve_opencode(instance, command, env),
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
+         :ok = project_config_notice(instance, trusted, context),
          env = subagents_off(instance, mcp, env),
          {:ok, conn} <-
            Connection.start_link(
@@ -1678,6 +1679,16 @@ defmodule HalC2.Acp.ThreadRuntime do
     else
       env
     end
+  end
+
+  # Grok, Antigravity and registry agents have no switch HAL-C2 can set to make them
+  # skip a checkout's own hooks, MCP servers and rules (Grok's own folder trust is a
+  # grant HAL-C2 cannot revoke), so an untrusted project's run says so.
+  @no_config_switch ~w(grok antigravity acpRegistry)
+  defp project_config_notice(instance, trusted, context) do
+    if not trusted and HalC2.Acp.driver(instance) in @no_config_switch,
+      do: HalC2.ProjectEnvironment.config_not_deferred(context, HalC2.Acp.label(instance)),
+      else: :ok
   end
 
   # OpenCode's own subagents (its task tool) are denied while agents use HAL-C2's
@@ -1905,6 +1916,19 @@ defmodule HalC2.Acp.ThreadRuntime do
         HalC2.Mcp.Connectors.for_thread(state.thread_id),
         state.capabilities
       )
+  end
+
+  # Whether `mcp_servers/2` gives the session any server. HAL-C2's own settles it,
+  # so the connectors, and the project environment a `.mcp.json` may load, are read
+  # again only when it is not there.
+  defp announce?(state, turn) do
+    server = HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
+
+    HalC2.Mcp.AcpServers.build(state.capabilities, server).servers != [] or
+      HalC2.Mcp.Connectors.acp(
+        HalC2.Mcp.Connectors.for_thread(state.thread_id),
+        state.capabilities
+      ) != []
   end
 
   # Runs `answer` off the runtime and responds with its result; a dead

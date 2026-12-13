@@ -42,8 +42,11 @@ and leaves the rest of `hal-c2.json` working.
 
 ## When both change
 
-When the file changed since the page last read it and you edit the page, the file wins. The page
-says so, and what you typed is a version in the page's history that you can restore.
+When the file changed since the page last read it, say because an agent wrote it, and you edit the
+page, your edit and the file's change merge: words only one of you changed both survive, and the
+merge is written to the file. Where you both changed the same words, or the file changed too much
+to merge quickly (most of a long file rewritten, say), the file wins. The page says
+so, and what you typed is a version in the page's history that you can restore.
 
 When the file can't be written, for example because it is read-only, the edit is refused and you
 are told why; the page and the file stay as they were.

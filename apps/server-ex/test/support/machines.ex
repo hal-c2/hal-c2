@@ -1,4 +1,6 @@
 defmodule HalC2.Test.Machines do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Several machines in one scenario, by label. The scenario's MC (`context.mc`, this
   VM) is the first; each other one is a `:peer` running the whole MC in its own
@@ -379,8 +381,8 @@ defmodule HalC2.Test.Machines do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}' FAKE_BIN="$0"
-    exec python3 -u '#{Path.join(@support, "fake_pi_rpc.py")}' "$@"
+    export FAKE_DIR=#{sh(dir)} FAKE_BIN="$0"
+    exec python3 -u #{sh(Path.join(@support, "fake_pi_rpc.py"))} "$@"
     """)
 
     File.chmod!(bin, 0o755)

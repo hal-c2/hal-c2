@@ -642,6 +642,254 @@ defmodule HalC2.Steps.Orchestration.Projects do
     context
   end
 
+  # --- scripts saved before the id rules ---------------------------------------------
+
+  step "project {string} has a script whose id {string} predates the id rules",
+       %{args: [id, script_id]} = context do
+    context = World.create_project(context, id, %{"projectId" => id})
+    old = Map.put(script(), "id", script_id)
+
+    :ok =
+      HalC2.Streams.transact(id, :project, fn state ->
+        current = HalC2.StreamState.get(state, "project")[id]
+        {[{"project", id, HalC2.Patch.diff(current, Map.put(current, "scripts", [old]))}], :ok}
+      end)
+
+    context |> Map.put(:old_script, old) |> Map.put(:project_id, id)
+  end
+
+  step "a client edits that script's command", context do
+    edited = Map.put(context.old_script, "command", "make build")
+
+    context =
+      mutate(context, %{
+        "type" => "project.update",
+        "projectId" => context.project_id,
+        "scripts" => [edited]
+      })
+
+    Map.put(context, :edit_reply, context.reply)
+  end
+
+  step "a client removes that script", context do
+    context =
+      mutate(context, %{
+        "type" => "project.update",
+        "projectId" => context.project_id,
+        "scripts" => []
+      })
+
+    Map.put(context, :remove_reply, context.reply)
+  end
+
+  step "both updates are accepted", context do
+    assert {:ok, %{"scripts" => [%{"command" => "make build"}]}} = context.edit_reply
+    assert {:ok, %{"scripts" => []}} = context.remove_reply
+    assert stored(context.project_id)["scripts"] == []
+    context
+  end
+
+  # Several remotes: each is `<name> "<path>"` or `"<name>" "<path>"`, on github.com.
+  step ~r/^the folder "(?<folder>[^"]+)" is a checkout whose remotes are (?<remotes>.+)$/,
+       %{args: [folder, remotes]} = context do
+    context = home(context)
+    root = path(context, folder)
+    File.mkdir_p!(root)
+    System.cmd("git", ~w(init -q), cd: root)
+
+    for part <- String.split(remotes, " and "), {name, repo} <- [named_remote(part)] do
+      {_, 0} = System.cmd("git", ["remote", "add", name, hosted(repo)], cd: root)
+    end
+
+    context
+  end
+
+  step ~r/^project "(?<id>[^"]+)" is a checkout of the repository at (?<chosen>.+)$/,
+       %{args: [id, chosen]} = context do
+    {name, repo} = named_remote(chosen)
+    key = HalC2.AgentSessions.remote_key(hosted(repo))
+    identity = shell_row(context, id)["repositoryIdentity"]
+    assert identity["canonicalKey"] == key
+    assert identity["locator"]["remoteName"] == name
+    context
+  end
+
+  step "project {string} and project {string} each have only the origin {string}",
+       %{args: [a, b, remote]} = context do
+    context
+    |> project_with_remotes(a, [{"origin", remote}])
+    |> project_with_remotes(b, [{"origin", remote}])
+  end
+
+  step "project {string} has the remote {string} at {string} and the origin {string}",
+       %{args: [id, name, folder, url]} = context do
+    project_with_remotes(context, id, [{name, folder}, {"origin", url}])
+  end
+
+  step "project {string} has the origin {string}", %{args: [id, url]} = context do
+    project_with_remotes(context, id, [{"origin", url}])
+  end
+
+  step "project {string} has the origin {string} and the upstream {string}",
+       %{args: [id, origin, upstream]} = context do
+    project_with_remotes(context, id, [{"origin", origin}, {"upstream", upstream}])
+  end
+
+  # What an MC before the corrections stored: lowercase names, the origin as the remote.
+  step "project {string} is stored with the lowercase identity of its origin",
+       %{args: [id]} = context do
+    old = stored(id)["repositoryIdentity"]
+    key = old["canonicalKey"]
+    path = key |> String.split("/") |> Enum.drop(1) |> Enum.join("/")
+
+    old =
+      old
+      |> put_in(["locator", "remoteName"], "origin")
+      |> Map.merge(%{"displayName" => path, "owner" => "acme", "name" => "shop"})
+
+    :ok =
+      HalC2.Streams.transact(id, :project, fn state ->
+        current = HalC2.StreamState.get(state, "project")[id]
+        next = Map.put(current, "repositoryIdentity", old)
+        {[{"project", id, HalC2.Patch.diff(current, next)}], :ok}
+      end)
+
+    HalC2.Streams.flush_shell(id)
+    context
+  end
+
+  step "the MC identifies the repositories of its projects", context do
+    ids = for %{id: id} <- Map.values(context.projects), do: id
+    for id <- ids, do: HalC2.Streams.flush_shell(id)
+    seqs = Map.new(ids, &{&1, seq(&1)})
+    :ok = HalC2.Projects.identify_repositories()
+    for id <- ids, do: HalC2.Streams.flush_shell(id)
+    Map.put(context, :seq_before, seqs)
+  end
+
+  step "project {string} is not written to", %{args: [id]} = context do
+    assert seq(id) == context.seq_before[id]
+    context
+  end
+
+  step "project {string} is a checkout of a repository named {string} owned by {string} through its remote {string}",
+       %{args: [id, name, owner, remote]} = context do
+    identity = shell_row(context, id)["repositoryIdentity"]
+    assert %{"name" => ^name, "owner" => ^owner} = identity
+    assert identity["displayName"] == "#{owner}/#{name}"
+    assert identity["locator"]["remoteName"] == remote
+    context
+  end
+
+  step "a client reads the projects", context do
+    rows =
+      for %{id: id} <- Map.values(context.projects), into: %{}, do: {id, shell_row(context, id)}
+
+    Map.put(context, :rows, rows)
+  end
+
+  step "neither project is a checkout of a known repository", context do
+    for {_id, row} <- context.rows, do: refute(Map.has_key?(row, "repositoryIdentity"))
+    context
+  end
+
+  step "they are not grouped together", context do
+    keys = for {_id, row} <- context.rows, do: get_in(row, ["repositoryIdentity", "canonicalKey"])
+    assert Enum.all?(keys, &is_nil/1)
+    context
+  end
+
+  step "project {string} is a checkout of a repository named {string} owned by {string}",
+       %{args: [id, name, owner]} = context do
+    assert %{"name" => ^name, "owner" => ^owner} = context.rows[id]["repositoryIdentity"]
+    context
+  end
+
+  step "projects {string} and {string} are grouped as checkouts of one repository",
+       %{args: [a, b]} = context do
+    assert [key] =
+             Enum.uniq(
+               for id <- [a, b], do: context.rows[id]["repositoryIdentity"]["canonicalKey"]
+             )
+
+    assert is_binary(key)
+    context
+  end
+
+  step "the folder {string} is inside a checkout rooted at {string} with an origin",
+       %{args: [folder, top]} = context do
+    context = home(context)
+    File.mkdir_p!(path(context, folder))
+    checkout(path(context, top), "git@github.com:acme/shop.git")
+    context
+  end
+
+  step "project {string} is a checkout of that repository rooted at {string}",
+       %{args: [id, top]} = context do
+    identity = shell_row(context, id)["repositoryIdentity"]
+    assert identity["canonicalKey"] == "github.com/acme/shop"
+    assert identity["rootPath"] == real(path(context, top))
+    context
+  end
+
+  step "a project whose folder is a bare repository with the origin {string}",
+       %{args: [url]} = context do
+    root = Mc.tmp_dir(context.mc, "bare")
+    {_, 0} = System.cmd("git", ~w(init -q --bare), cd: root)
+    {_, 0} = System.cmd("git", ["remote", "add", "origin", url], cd: root)
+
+    context =
+      World.create_project(context, "bare", %{"projectId" => "bare", "workspaceRoot" => root})
+
+    Map.put(context, :bare_url, url)
+  end
+
+  step "a client reads the project", context do
+    Map.put(context, :row, shell_row(context, "bare"))
+  end
+
+  step "the project carries the repository {string}", %{args: [repo]} = context do
+    assert context.row["repositoryIdentity"]["displayName"] == repo
+    context
+  end
+
+  step "it is grouped with the other checkouts of {string}", %{args: [repo]} = context do
+    other = context |> World.git_repo("other") |> checkout("https://github.com/#{repo}.git")
+
+    context =
+      World.create_project(context, "other", %{"projectId" => "other", "workspaceRoot" => other})
+
+    assert shell_row(context, "other")["repositoryIdentity"]["canonicalKey"] ==
+             context.row["repositoryIdentity"]["canonicalKey"]
+
+    context
+  end
+
+  # `origin "acme/fork"` or `"zeta" "acme/z"`: the remote's name and its repository.
+  defp named_remote(text) do
+    case Regex.scan(~r/"([^"]*)"/, text) do
+      [[_, name], [_, repo]] -> {name, repo}
+      [[_, repo]] -> {text |> String.split(" ") |> hd(), repo}
+    end
+  end
+
+  defp hosted(repo), do: "https://github.com/#{repo}.git"
+
+  defp project_with_remotes(context, id, remotes) do
+    root = World.git_repo(context, id)
+
+    for {name, url} <- remotes do
+      {_, 0} = System.cmd("git", ["remote", "add", name, url], cd: root)
+    end
+
+    World.create_project(context, id, %{"projectId" => id, "workspaceRoot" => root})
+  end
+
+  defp real(path) do
+    {top, 0} = System.cmd("realpath", [path])
+    String.trim(top)
+  end
+
   defp checkout(root, url) do
     System.cmd("git", ~w(init -q), cd: root)
     {_, 0} = System.cmd("git", ["remote", "add", "origin", url], cd: root)

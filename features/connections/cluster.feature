@@ -25,6 +25,7 @@
 #   packages/client-runtime/src/v3/clusterSocket.ts (one socket per cluster)
 #   packages/client-runtime/src/v3/clusterMembers.ts (registering members that join later)
 #   packages/client-runtime/src/connection/compatibility.ts (descriptorServesEnvironment)
+#   apps/desktop-ljos/shell/src/store.rs (a member listed by the shell's own MC and a saved environment's link)
 
 Feature: Clustering one person's machines
   MCs on one person's machines form a cluster. A machine joins with an invite from
@@ -588,6 +589,23 @@ Feature: Clustering one person's machines
     And the user goes back from settings
     And the user opens Cluster in the desktop's settings
     Then the cluster page shows the error "The MC is shutting down." instead of the machines
+
+  # A member the shell's own MC lists can be saved as an environment of its own too,
+  # and whichever of the two connections spoke for it last holds its rows (#1756).
+  # Removing the saved environment leaves the member to the shell's own MC, its rows
+  # and the version they are at with it.
+  @desktop @mobile
+  Scenario: Removing a saved environment keeps a cluster member the shell's own MC still lists
+    Given the app's MC lists the cluster member "Studio" with two threads
+    And "Studio" is also saved as an environment of its own, which spoke for it last
+    And the user has Studio's thread "t-plans" open
+    When the user removes the saved environment "Studio"
+    Then both of Studio's threads are still listed
+    And the open thread "t-plans" is followed through the app's MC
+    When a message arrives on the open thread "t-plans" through the app's MC
+    Then the open timeline shows the message
+    When one of Studio's threads changes through the app's MC
+    Then both of Studio's threads are still listed
 
   @desktop
   Scenario: A session without administrative access sees the cluster read-only

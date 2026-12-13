@@ -174,6 +174,8 @@ describe("formatDuration", () => {
     expect(formatDuration(5_000)).toBe("5s");
     expect(formatDuration(22_000)).toBe("22s");
     expect(formatDuration(299_000)).toBe("4m 59s");
+    expect(formatDuration(59_499)).toBe("59s");
+    expect(formatDuration(59_500)).toBe("1m");
     expect(formatDuration(120_000)).toBe("2m");
   });
 

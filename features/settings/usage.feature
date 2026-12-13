@@ -674,7 +674,7 @@ Feature: Usage and limits
       Then the Codex limit says to sign in with "codex login"
       And it does not say "Could not read limits."
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Without limits to show the page says so
       Given no provider reports limits
       When the user views limits

@@ -1,4 +1,6 @@
 defmodule HalC2.CodeReviewPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine model of the code-review plugin's MC process
   (`plugins/code-review/mc`), loaded and enabled through `HalC2.Plugins` as a user
@@ -19,7 +21,8 @@ defmodule HalC2.CodeReviewPropTest do
   dismiss, discard and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
   until the limit resets, restarts included, unless the user asks for a review, looks,
-  resumes the queue or picks another model; a limit a run of the old model hits after
+  resumes the queue, picks another model or signs in to another account of the instance
+  reviews run on; a limit a run of the old model hits after
   that only queues it; a queued review the user asks to start now starts next),
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, and
@@ -37,7 +40,8 @@ defmodule HalC2.CodeReviewPropTest do
   - a report with nothing to post goes back to the agent as an error, and one posted
     automatically is answered once GitHub has, with how the post went;
   - a review stopped while its checkout is fetched, or once claimed as it reads the
-    pull request, gets no thread and keeps no checkout, nor does one whose thread
+    pull request, gets no thread and keeps no checkout, and its fetch ends with the
+    Stop, nor does one whose thread
     Codex, turned off, refused, and one stopped later keeps
     its thread but not its checkout nor a turn running, and its agent's report is
     refused;
@@ -129,13 +133,13 @@ defmodule HalC2.CodeReviewPropTest do
     #!/bin/sh
     for last; do :; done
     # The submodule acme/lib is not held: a hold is on the fetch of a pull request.
-    if [ -e '#{fx}/fetch.hold' ] && ! echo "$last" | grep -q 'acme/lib'; then
-      marker='#{fx}/holds/'$$
+    if [ -e #{sh(fx <> "/fetch.hold")} ] && ! echo "$last" | grep -q 'acme/lib'; then
+      marker=#{sh(fx <> "/holds/")}$$
       echo $PPID > "$marker.tmp" && mv "$marker.tmp" "$marker"
-      while [ -e '#{fx}/fetch.hold' ] && [ ! -e '#{fx}/holds/go-'$PPID ] && [ -d '#{fx}' ]; do sleep 0.05; done
+      while [ -e #{sh(fx <> "/fetch.hold")} ] && [ ! -e #{sh(fx <> "/holds/go-")}$PPID ] && [ -d #{sh(fx)} ]; do sleep 0.05; done
       rm -f "$marker"
     fi
-    cd '#{fx}/remotes' && exec sh -c "$last"
+    cd #{sh(fx <> "/remotes")} && exec sh -c "$last"
     """)
 
     File.chmod!(ssh, 0o755)
@@ -366,6 +370,22 @@ defmodule HalC2.CodeReviewPropTest do
   # the view was read while that git still showed as held, so the run counted as parked.
   test "a run held at its fetch that exits fails its review" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
+  end
+
+  # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
+  test "a run held at its fetch that is stopped ends its fetch" do
+    replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
+  end
+
+  # A run behind another on its clone's fetch lock holds no fetch: stopping it leaves
+  # the other's fetch held.
+  test "a run stopped behind another's held fetch leaves that fetch" do
+    replay([
+      {:hold, [true]},
+      {:start, ["acme/api#1"]},
+      {:start, ["acme/api#2"]},
+      {:stop, ["acme/api#2"]}
+    ])
   end
 
   # hal-c2/hal-c2#2139: a run killed while the server held its claim was taken for one
@@ -662,6 +682,8 @@ defmodule HalC2.CodeReviewPropTest do
         {5, {:call, __MODULE__, :start, [key]}},
         {2, {:call, __MODULE__, :retry, [key]}},
         {if(m.paused, do: 3, else: 1), {:call, __MODULE__, :resume, []}},
+        {if(m.paused, do: 2, else: 1),
+         {:call, __MODULE__, :account_changed, [oneof(~w(codex claudeAgent))]}},
         {2, {:call, __MODULE__, :approve, [key, frequency([{4, true}, {1, false}])]}},
         {1, {:call, __MODULE__, :unapprove, [key]}},
         {2, {:call, __MODULE__, :dismiss, [commented, oneof([1, 2]), boolean()]}},
@@ -761,7 +783,7 @@ defmodule HalC2.CodeReviewPropTest do
   # everything a review owns or a run is preparing, planted or not.
   @swept %{orphan: false, empty: false, owned: [], preparing: []}
 
-  @plugin_commands ~w(refresh poll start start_stop end_start retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
+  @plugin_commands ~w(refresh poll start start_stop end_start retry resume account_changed approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
 
   def precondition(m, call), do: allowed?(m, call) and not contested?(m, call)
 
@@ -1108,6 +1130,13 @@ defmodule HalC2.CodeReviewPropTest do
 
   # The user ends a pause now, whatever set it.
   defp step(m, {:call, _, :resume, []}), do: {%{unpause(m) | failures: 0} |> pump(), :ok}
+
+  # Another account signed in to the instance reviews run on (codex) ends a pause, as
+  # the pause was the account's that hit the limit; another instance's changes nothing.
+  defp step(%{paused: true} = m, {:call, _, :account_changed, ["codex"]}),
+    do: {%{unpause(m) | failures: 0} |> pump(), nil}
+
+  defp step(m, {:call, _, :account_changed, _}), do: {m, nil}
 
   defp step(m, {:call, _, :late_published, _}), do: {m, :ok}
 
@@ -2013,7 +2042,41 @@ defmodule HalC2.CodeReviewPropTest do
 
   def discard(key), do: observe(discarding(key))
 
-  def stop(key), do: observe(call("stop", %{"key" => key}))
+  # A run held at its fetch is ended by the Stop (#1855): it goes, and its held git
+  # with it, rather than fetching on to its deadline. Every run the server still tracks
+  # once the plugin settled is one held at its fetch or one behind it on the clone's
+  # fetch lock, which holds no git: only the first takes a marker with it.
+  def stop(key) do
+    server = Process.whereis(@server)
+
+    {fetching, refs, holders} =
+      with true <- is_pid(server),
+           %{reviews: reviews, runs: runs} <- :sys.get_state(server),
+           thread when is_binary(thread) <- get_in(reviews, [key, "threadId"]) do
+        held = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+        pids = for {pid, %{review: %{"threadId" => ^thread}}} <- runs, do: pid
+        {held, Enum.map(pids, &Process.monitor/1), Enum.count(pids, &holds_a_fetch?/1)}
+      else
+        _ -> {[], [], 0}
+      end
+
+    reply = call("stop", %{"key" => key})
+
+    for ref <- refs do
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        @settle_ms -> problem("the run of #{key} held at its fetch outlived its Stop")
+      end
+    end
+
+    left = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+
+    if length(left) > length(fetching) - holders,
+      do: problem("the fetch of #{key} outlived its Stop: #{inspect(left)}")
+
+    observe(reply)
+  end
 
   # Starts `key` with its run held at the fetch, then at its read of the pull request
   # once it claimed the commit, stops the review there and lets the read go: Stop
@@ -2023,10 +2086,10 @@ defmodule HalC2.CodeReviewPropTest do
     for name <- ~w(read.hold read.held), do: File.rm(fx_path(name))
     File.write!(fx_path("fetch.hold"), "")
     started = call("start", %{"repository" => "acme/#{repo}", "number" => number})
-    await_sh("[ -n \"$(ls '#{fx_path("holds")}' | grep -v go-)\" ]")
+    await_sh("[ -n \"$(ls #{sh(fx_path("holds"))} | grep -v go-)\" ]")
     File.write!(fx_path("read.hold"), "")
     File.rm(fx_path("fetch.hold"))
-    await_sh("[ -e '#{fx_path("read.held")}' ]")
+    await_sh("[ -e #{sh(fx_path("read.held"))} ]")
     stopped = call("stop", %{"key" => key})
     File.rm(fx_path("read.hold"))
     observe({started, stopped})
@@ -2316,6 +2379,12 @@ defmodule HalC2.CodeReviewPropTest do
       "resetAt" => "2999-01-01T00:00:00Z"
     }
 
+    apply(@server, :handle_event, [event, %{}])
+    observe(nil)
+  end
+
+  def account_changed(instance) do
+    event = %{"type" => "provider.account", "instanceId" => instance}
     apply(@server, :handle_event, [event, %{}])
     observe(nil)
   end
@@ -2970,6 +3039,19 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
+  # Whether run `pid` holds its clone's fetch: it waits on its git inside the fetch
+  # lock, where a run behind it waits for the lock and has no git yet.
+  defp holds_a_fetch?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, frames} ->
+        Enum.any?(frames, &match?({HalC2.Git, _, _, _}, &1)) and
+          Enum.any?(frames, &match?({:global, :trans, _, _}, &1))
+
+      _ ->
+        false
+    end
+  end
+
   # Whether a process failed to get a post's lock and is backing off to try again. Steps
   # settle in turn, so with the gate closed the lock's holder is a post GitHub holds. A
   # run backing off from its repository's clone lock or its claim is not held: the run
@@ -3064,7 +3146,7 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp wait_for_file(path) do
     {_, 0} =
-      System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{path}' ]; do sleep 0.05; done"])
+      System.cmd("timeout", ["5", "sh", "-c", "until [ -s #{sh(path)} ]; do sleep 0.05; done"])
   end
 
   # Back once the process replacing `old` publishes, as it does on starting. The
@@ -3237,10 +3319,10 @@ defmodule HalC2.CodeReviewPropTest do
     fx = fx_dir()
 
     gate =
-      "echo $PPID >> '#{fx}/gate.pids'; while [ -e '#{fx}/gate.closed' ] && [ -d '#{fx}' ]; do sleep 0.05; done"
+      "echo $PPID >> #{sh(fx <> "/gate.pids")}; while [ -e #{sh(fx <> "/gate.closed")} ] && [ -d #{sh(fx)} ]; do sleep 0.05; done"
 
     hold =
-      "echo $PPID >> '#{fx}/list.pids'; while [ -e '#{fx}/list.hold' ] && [ -d '#{fx}' ]; do sleep 0.05; done"
+      "echo $PPID >> #{sh(fx <> "/list.pids")}; while [ -e #{sh(fx <> "/list.hold")} ] && [ -d #{sh(fx)} ]; do sleep 0.05; done"
 
     lists =
       for repo <- ~w(api web) do
@@ -3534,8 +3616,8 @@ defmodule HalC2.CodeReviewPropTest do
     # While `read.hold` exists a read of a pull request on its own waits, and says so
     # in `read.held`.
     read_hold =
-      "if [ -e '#{fx}/read.hold' ]; then touch '#{fx}/read.held'; " <>
-        "while [ -e '#{fx}/read.hold' ] && [ -d '#{fx}' ]; do sleep 0.05; done; fi"
+      "if [ -e #{sh(fx <> "/read.hold")} ]; then touch #{sh(fx <> "/read.held")}; " <>
+        "while [ -e #{sh(fx <> "/read.hold")} ] && [ -d #{sh(fx)} ]; do sleep 0.05; done; fi"
 
     for key <- @keys do
       {repo, number} = @prs[key]

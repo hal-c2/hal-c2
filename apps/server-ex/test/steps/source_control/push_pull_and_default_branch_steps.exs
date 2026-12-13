@@ -209,6 +209,60 @@ defmodule HalC2.Steps.SourceControl.PushPullAndDefaultBranch do
     context |> track() |> Map.put(:pushed, head(context.cwd))
   end
 
+  # --- a remote that pushes to a fork (`pushurl`) ------------------------------------
+
+  # `origin` names `base` on github.com and pushes to `fork`; both are rewritten
+  # (`insteadOf`) to local bare repositories, the fork a copy of origin's.
+  step "{string} fetches from {string} and pushes to the fork {string}",
+       %{args: ["origin", base, fork]} = context do
+    fork_bare = HalC2.Test.Mc.tmp_dir(context.mc, "fork")
+    World.git!(fork_bare, ["clone", "-q", "--bare", context.bare, "."])
+    git(context, ["config", "url.#{context.bare}.insteadOf", "https://github.com/#{base}.git"])
+    git(context, ["config", "url.#{fork_bare}.insteadOf", "https://github.com/#{fork}.git"])
+    git(context, ["remote", "set-url", "origin", "https://github.com/#{base}.git"])
+    Map.merge(context, %{fork_bare: fork_bare, fork_url: "https://github.com/#{fork}.git"})
+  end
+
+  # Pushed before `pushurl` is aimed at the fork lands on the base repository;
+  # pushed after, on the fork. Either way `origin/feature/tax` is level with it.
+  step ~r/^"(?<name>[^"]+)" is level with its upstream and lives on (?<where>"[^"]+" only|both of them)$/,
+       %{args: [name, where]} = context do
+    context = branch(context, name)
+    change(context, "cart")
+    on_base? = where != ~s("forker/shop" only)
+    on_fork? = where != ~s("acme/shop" only)
+    if on_base?, do: git(context, ~w(push -q -u origin HEAD))
+    git(context, ["remote", "set-url", "--push", "origin", context.fork_url])
+    if on_fork?, do: git(context, ~w(push -q -u origin HEAD))
+
+    assert World.git!(context.fork_bare, ~w(branch --list) ++ [name]) != "" == on_fork?
+    assert World.git!(context.bare, ~w(branch --list) ++ [name]) != "" == on_base?
+    Map.put(context, :pushed, head(context.cwd))
+  end
+
+  step "the user creates a pull request", context do
+    context =
+      context
+      |> Shared.answering_writer()
+      |> World.cli_rules([
+        %{"args" => ["pr list"], "stdout" => []},
+        %{"args" => ["pr create"], "stdout" => "https://github.com/acme/shop/pull/43\n"}
+      ])
+
+    {events, context} = World.git_action(context, context.cwd, "create_pr")
+    Map.put(context, :git_events, events)
+  end
+
+  step "nothing is pushed and the pull request is opened from {string}",
+       %{args: [head]} = context do
+    %{"push" => push, "pr" => pr} = result(context)
+    refute push["status"] == "pushed"
+    assert %{"status" => "created", "number" => 43} = pr
+    assert [call] = World.cli_calls(context, "pr create")
+    assert Enum.join(call["args"], " ") =~ "--head #{head} "
+    context
+  end
+
   step "nothing is pushed and the push step is reported as already up to date", context do
     %{"push" => push} = result(context)
     assert push["status"] == "skipped_up_to_date"

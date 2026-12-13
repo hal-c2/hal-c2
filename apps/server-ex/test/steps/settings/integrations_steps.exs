@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Settings.Integrations do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   The device hub half of Settings → Integrations, driven over `device.configure`
   and `device.list` on an MC whose device tools are the `HalC2.DevicesTest` fakes.
@@ -153,7 +155,7 @@ defmodule HalC2.Steps.Settings.Integrations do
           """
           prefix="$3"; package="${6%@*}"
           mkdir -p "$prefix/node_modules/$package/dist/server"
-          cp '#{hub}' "$prefix/node_modules/$package/dist/server/cli.mjs"
+          cp #{sh(hub)} "$prefix/node_modules/$package/dist/server/cli.mjs"
           """
 
         :offline ->
@@ -165,7 +167,7 @@ defmodule HalC2.Steps.Settings.Integrations do
       end
 
     path = Path.join(bin, "npm")
-    File.write!(path, "#!/bin/sh\necho \"$@\" >> '#{npm_log(context)}'\n" <> body)
+    File.write!(path, "#!/bin/sh\necho \"$@\" >> #{sh(npm_log(context))}\n" <> body)
     File.chmod!(path, 0o755)
     World.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
     context

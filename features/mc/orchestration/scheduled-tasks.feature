@@ -66,10 +66,10 @@ Feature: Scheduled tasks
       | 10:00 | Friday    | 9:00  | Mondays only     | next Monday at 09:00   |
 
   @mc
-  Scenario: Tasks are listed oldest first
+  Scenario: Tasks are listed newest first
     Given tasks "a" then "b" were created
     When a client lists the tasks
-    Then it receives "a" then "b"
+    Then it receives "b" then "a"
 
   @mc
   Scenario: Editing a task that was deleted meanwhile fails
@@ -335,7 +335,7 @@ Feature: Scheduled tasks
     Then the task is bound to "caller", uses its model and modes, and was created by an agent through MCP
 
   # Upstream #28104: schedule_task and update_scheduled_task take a one-time schedule.
-  @backlog @mc
+  @mc
   Scenario: An agent schedules a task to run once
     When an agent schedules "Check CI" to run once tomorrow at 09:00
     Then the task's next run is tomorrow at 09:00
