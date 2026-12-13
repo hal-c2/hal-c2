@@ -32,8 +32,15 @@ defmodule HalC2.CodeReviewTest do
     def send_resp(_state, _status, _headers, _body), do: raise("the connection is closed")
   end
 
-  # Ahead of the rest, as what this MC holds is keyed by its node's name.
-  setup context, do: if(context[:laptop], do: %{laptop: start_laptop()}, else: :ok)
+  # Ahead of the rest, as what this MC holds is keyed by its node's name. `@tag laptop:
+  # "prefix"` begins the peer node's name, which is the machine a peer error names.
+  setup context do
+    case context[:laptop] do
+      nil -> :ok
+      true -> %{laptop: start_laptop("hal_c2_laptop")}
+      prefix -> %{laptop: start_laptop(prefix)}
+    end
+  end
 
   setup %{tmp_dir: dir} do
     restore = [
@@ -5767,6 +5774,48 @@ defmodule HalC2.CodeReviewTest do
     assert [_] = posts(context)
   end
 
+  # A peer error names the machine, and a name such as `laptop429` holds what a rate
+  # limit says: its post is still the peer's, retried once per poll interval up to the
+  # bound, not at every look as a rate-limited one is.
+  @tag laptop: "hal_c2_laptop429_"
+  test "a silent peer whose name reads like a rate limit is still retried a bounded number of times",
+       %{laptop: laptop} = context do
+    clock = peer_clock()
+    save_settings(%{"publishing" => "automatic", "pollMinutes" => 4})
+    review = start_review()
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :unanswered])
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ ~r/hal_c2_laptop429_\d+@127\.0\.0\.1 did not answer whether it posted/
+
+    # A look within the poll interval spends no retry.
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 1
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 1
+
+    for expected <- 2..3 do
+      :atomics.add(clock, 1, 4 * 60_000)
+      refresh()
+      assert :sys.get_state(@server).reviews[@key]["publishRetries"] == expected
+    end
+
+    # The bound holds once the peer answers again.
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    :atomics.add(clock, 1, 4 * 60_000)
+    refresh()
+    assert %{"status" => "waiting"} = review()
+    assert posts(context) == []
+  end
+
   @tag :laptop
   test "a burst of looks while a peer is down spends one retry per poll interval, not one per look",
        %{laptop: laptop} = context do
@@ -6362,8 +6411,9 @@ defmodule HalC2.CodeReviewTest do
   # A bare node connected to this one (`@tag :laptop`), with no MC: only a `HalC2.Plugins.Host` whose
   # `peer/3` answers the code-review claims in its `:claims` persistent term, takes a
   # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
-  # refuses it otherwise, and has no shared starts. It stops with the test, and the distribution started for it too.
-  defp start_laptop do
+  # refuses it otherwise, and has no shared starts. `prefix` starts its node name. It
+  # stops with the test, and the distribution started for it too.
+  defp start_laptop(prefix) do
     alive? = Node.alive?()
 
     unless alive? do
@@ -6374,7 +6424,7 @@ defmodule HalC2.CodeReviewTest do
 
     {:ok, pid, node} =
       :peer.start_link(%{
-        name: :"hal_c2_laptop#{System.unique_integer([:positive])}",
+        name: :"#{prefix}#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
         args: [~c"-setcookie", Atom.to_charlist(Node.get_cookie())]

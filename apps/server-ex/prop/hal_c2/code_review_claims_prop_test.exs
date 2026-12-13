@@ -74,7 +74,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     times and at most once per poll interval, however many looks come between (a
     burst of them spends one), then left waiting; a look the rate limit cut short
     retries none; one the user published is never retried, and a published review is
-    never posted twice.
+    never posted twice. This holds whatever the laptop is called, even a name (which
+    its error carries) holding what a rate limit says, such as `laptop429`.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -199,12 +200,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   property "of two connected machines one reviews each commit, and it posts its review once",
     numtests: HalC2.Prop.numtests(60),
     max_size: 40 do
-    forall {met, sandbox, auto} <-
+    forall {met, sandbox, auto, machine} <-
              {frequency([{3, true}, {1, false}]), frequency([{3, false}, {1, true}]),
-              frequency([{1, false}, {1, true}])} do
+              frequency([{1, false}, {1, true}]), machines()} do
       forall cmds <- commands(__MODULE__, initial_state(met, sandbox, auto)) do
         trap_exit do
-          begin_case(met, sandbox, auto)
+          begin_case(met, sandbox, auto, machine)
           {history, state, result} = run_commands(__MODULE__, cmds)
           end_case()
 
@@ -313,6 +314,29 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     )
   end
 
+  # From a flake of `HalC2.CodeReviewTest` (CI run 49038692912): a peer's error names
+  # the machine, and one named with `429` in it read as a rate limit, so its post was
+  # retried at every look, past the bound.
+  test "a silent peer named like a rate limit is retried once per poll interval up to the bound" do
+    replay(
+      [
+        {:silent, [true]},
+        {:report, [{"acme/api#1", 1}]},
+        {:refresh, []},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:refresh, []}
+      ],
+      auto: true,
+      machine: "laptop429"
+    )
+  end
+
   # A look a rate limit cuts short retries no post, even one a peer has been
   # unsure of for over a poll interval.
   test "a review a peer is unsure of is not retried on a look a rate limit cuts short" do
@@ -327,11 +351,17 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     )
   end
 
+  # The name the laptop goes by, which a peer's error names: an ordinary one, or one
+  # holding what a rate limit says (as an MC's node name with `429` in it does).
+  defp machines, do: frequency([{2, "laptop"}, {1, "laptop429"}, {1, "quota-mini"}])
+
   # `sandbox: true`: every review needs a sandbox this machine cannot open.
-  # `auto: true`: the repository posts its reviews on its own.
+  # `auto: true`: the repository posts its reviews on its own. `machine`: the name the
+  # laptop goes by.
   defp replay(steps, opts \\ []) do
     sandbox = Keyword.get(opts, :sandbox, false)
     auto = Keyword.get(opts, :auto, false)
+    machine = Keyword.get(opts, :machine, "laptop")
     Process.flag(:trap_exit, true)
     Process.put(:cr_init_auto, auto)
 
@@ -340,7 +370,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         for {{name, args}, i} <- Enum.with_index(steps, 1),
             do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
-    begin_case(true, sandbox, auto)
+    begin_case(true, sandbox, auto, machine)
     {history, state, result} = run_commands(__MODULE__, cmds)
     end_case()
 
@@ -1555,7 +1585,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         observe(
           cond do
             note == nil -> :ok
-            note =~ "laptop already posted its review of this commit." -> :refused
+            note =~ "#{machine()} already posted its review of this commit." -> :refused
             note =~ "The review of this commit is already on the pull request." -> :on_github
             true -> :error
           end
@@ -1564,13 +1594,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       {:error, %{"message" => message}} ->
         observe(
           cond do
-            message =~ "laptop already posted its review of this commit." ->
+            message =~ "#{machine()} already posted its review of this commit." ->
               :refused
 
-            message =~ "laptop is restarting code review; try again." ->
+            message =~ "#{machine()} is restarting code review; try again." ->
               :restarting
 
-            message =~ "laptop did not answer whether it posted this review; try again." ->
+            message =~ "#{machine()} did not answer whether it posted this review; try again." ->
               :silent
 
             message =~ "The review of this commit is already on the pull request." ->
@@ -1711,6 +1741,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   defp review_view(r) do
     key = r["key"]
+    machine = machine()
     gone = to_string(laptop().node)
     # Shown out of reach exactly while the laptop is cut off.
     away = gone not in Enum.map(Node.list(), &to_string/1)
@@ -1720,7 +1751,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         nil ->
           nil
 
-        %{"machine" => "laptop", "node" => ^gone, "status" => status, "away" => ^away} = other ->
+        %{"machine" => ^machine, "node" => ^gone, "status" => status, "away" => ^away} = other ->
           {status, other["claimed"] == true}
 
         other ->
@@ -2060,13 +2091,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             true -> restarting;
             false -> maps:with(Keys, persistent_term:get(cr_peer_rows, \#{}))
         end,
-        {ok, \#{<<"machine">> => <<"laptop">>, <<"result">> => Result}};
+        {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => Result}};
     answer(<<"code-review">>, starts, []) ->
         Result = case persistent_term:get(cr_peer_restarting, false) of
             true -> restarting;
             false -> persistent_term:get(cr_peer_starts, []) ++ persistent_term:get(cr_peer_told, [])
         end,
-        {ok, \#{<<"machine">> => <<"laptop">>, <<"result">> => Result}};
+        {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => Result}};
     answer(<<"code-review">>, count_start, [Row]) ->
         Result = case persistent_term:get(cr_peer_restarting, false) of
             true -> restarting;
@@ -2074,7 +2105,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
                 persistent_term:put(cr_peer_told, persistent_term:get(cr_peer_told, []) ++ [Row]),
                 persistent_term:get(cr_peer_starts, []) ++ persistent_term:get(cr_peer_told, [])
         end,
-        {ok, \#{<<"machine">> => <<"laptop">>, <<"result">> => Result}};
+        {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => Result}};
     answer(<<"code-review">>, take, [Ask]) ->
         Result = case {persistent_term:get(cr_peer_restarting, false), persistent_term:get(cr_peer_takes, false)} of
             {true, _} -> {error, <<"Code review is not running on this machine.">>};
@@ -2090,7 +2121,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
                 persistent_term:put(cr_peer_asks, maps:put(Key, maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_asks, \#{}))),
                 {ok, nil}
         end,
-        {ok, \#{<<"machine">> => <<"laptop">>, <<"result">> => Result}};
+        {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => Result}};
     answer(<<"code-review">>, untake, [Ask]) ->
         Key = <<(maps:get(<<"repository">>, Ask))/binary, "#", (integer_to_binary(maps:get(<<"number">>, Ask)))/binary>>,
         Asks = persistent_term:get(cr_peer_asks, \#{}),
@@ -2101,7 +2132,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
                 persistent_term:put(cr_peer_asks, maps:remove(Key, Asks)),
                 persistent_term:put(cr_peer_rows, maps:remove(Key, persistent_term:get(cr_peer_rows, \#{})))
         end,
-        {ok, \#{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+        {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => {ok, nil}}};
     answer(_, _, _) ->
         none.
     """
@@ -2129,23 +2160,28 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   defp laptop, do: fx().laptop
 
+  # The name the laptop goes by in this case, as its cluster label and its answers.
+  defp machine, do: Process.get(:cr_machine)
+
   # --- one case ----------------------------------------------------------------------------
 
   @doc false
-  def admit_laptop do
+  def admit_laptop(machine) do
     {:ok, _} =
       HalC2.Cluster.admit(%{
         "id" => laptop().id,
         "fingerprint" => String.duplicate("a", 64),
-        "label" => "laptop",
+        "label" => machine,
         "version" => HalC2.Upgrade.version()
       })
 
     :ignore
   end
 
-  # `sandbox`: every review needs a sandbox, which this machine cannot open.
-  defp begin_case(met, sandbox, auto) do
+  # `sandbox`: every review needs a sandbox, which this machine cannot open. `machine`:
+  # the name the laptop goes by.
+  defp begin_case(met, sandbox, auto, machine) do
+    Process.put(:cr_machine, machine)
     # The clock the plugin reads a rate limit's reset against, which only `tick/1` moves.
     clock = :atomics.new(1, signed: true)
     :atomics.put(clock, 1, @clock_base)
@@ -2182,6 +2218,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     # The laptop starts connected, or (`met` false) never yet in reach, with nothing of
     # the pull requests in hand.
     %{pid: peer, node: node} = laptop()
+    :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_machine, machine])
     :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_rows, %{}])
     :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_restarting, false])
     :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_silent, false])
@@ -2218,7 +2255,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       # The cluster, which has the laptop as a member whether it was ever in reach, before
       # the plugin's first look counts the machines.
       HalC2.Cluster,
-      %{id: :admit_laptop, start: {__MODULE__, :admit_laptop, []}, restart: :temporary},
+      %{id: :admit_laptop, start: {__MODULE__, :admit_laptop, [machine]}, restart: :temporary},
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
       HalC2.Settings,
       HalC2.Streams,
