@@ -1267,3 +1267,84 @@ fn the_shell_theme_file_is_followed_as_it_changes() {
     delivered(&hub, &woken, |hub| theme_store(hub, "loaded") == "false");
     assert_eq!(theme_store(&hub, "lastError"), "");
 }
+
+// -- The system's accent -------------------------------------------------------
+
+/// The user picks an accent for the system (`light/dark`), or none.
+fn system_accent(hub: &Hub, accent: Option<&str>) {
+    let accent = accent.map(|a| ljos_quick::Accent::parse(a).expect("an accent"));
+    ljos::testing::update_system_prefs(&hub.engine, |p| p.accent = accent);
+}
+
+/// What the bricks draw `role` in (`Theme.palette.color(role)`).
+fn drawn(hub: &Hub, role: &str) -> String {
+    let color = hal_c2_shell::theme::drawn_color(&hub.engine, role).expect(role);
+    hub.engine
+        .to_js_string(&Value::Color(color))
+        .to_string()
+}
+
+// The standard look takes the accent the user picked for the system, in
+// light and dark (macOS: features/desktop/mac-shell.feature).
+#[test]
+fn the_standard_look_takes_the_system_accent() {
+    let (hub, _dir) = hub();
+    let own = color(&hub, "accent");
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    // Nothing named, nothing taken.
+    assert_eq!(color(&hub, "accent"), own);
+    system_accent(&hub, Some("#ff9500/#ff9f0a"));
+    for role in ["accent", "focus", "messageAction", "accentText"] {
+        assert_eq!(color(&hub, role), "#ff9500", "{role}");
+    }
+    assert_eq!(drawn(&hub, "accent"), "#ff9500");
+    // Text on orange reads in black, not the standard look's white.
+    assert_eq!(color(&hub, "accentForeground"), "#111111");
+    system_dark(&hub, true);
+    for role in ["accent", "focus", "messageAction", "accentText"] {
+        assert_eq!(color(&hub, role), "#ff9f0a", "{role}");
+    }
+    assert_eq!(drawn(&hub, "focus"), "#ff9f0a");
+    // The user picks another while it runs.
+    system_accent(&hub, Some("#af52de"));
+    assert_eq!(drawn(&hub, "accent"), "#af52de");
+    // And none again: the standard look's own.
+    system_accent(&hub, None);
+    assert_eq!(color(&hub, "accent"), "#3b6fe0");
+    assert_eq!(color(&hub, "focus"), "#5b8cff");
+}
+
+// A theme the user chose, or a theme.json naming an accent, pins its own.
+#[test]
+fn a_theme_pins_its_own_accent() {
+    let (hub, dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    system_accent(&hub, Some("#ff9500"));
+    assert_eq!(drawn(&hub, "accent"), "#ff9500");
+    themes(&hub, |t, e| assert!(t.choose(e, "grove")));
+    assert_eq!(resolved(&hub), "grove");
+    assert_ne!(color(&hub, "accent"), "#ff9500");
+    themes(&hub, |t, e| assert!(t.choose(e, "")));
+    assert_eq!(drawn(&hub, "accent"), "#ff9500");
+
+    let (wake, woken) = mpsc::channel();
+    hal_c2_shell::theme::set_wake(&hub.engine, move || {
+        let _ = wake.send(());
+    });
+    std::fs::write(
+        dir.path().join("theme.json"),
+        r##"{"colors": {"accent": "#00aa55"}}"##,
+    )
+    .unwrap();
+    delivered(&hub, &woken, |hub| theme_store(hub, "loaded") == "true");
+    assert_eq!(drawn(&hub, "accent"), "#00aa55");
+}
+
+// Off macOS the standard look keeps its own accent.
+#[test]
+fn elsewhere_the_standard_look_keeps_its_accent() {
+    let (hub, _dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, false));
+    system_accent(&hub, Some("#ff9500"));
+    assert_eq!(color(&hub, "accent"), "#1d4ed8");
+}
