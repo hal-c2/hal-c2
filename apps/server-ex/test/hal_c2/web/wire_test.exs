@@ -253,6 +253,16 @@ defmodule HalC2.Web.WireTest do
       assert Wire.patch("turn-item", %{"a" => %{"output" => ~s("th-2"})}}, "dynamic_tool", was) ==
                %{"s" => %{"output" => %{"threadId" => "th-2"}}}
 
+      # An output grown past what is read names nothing, and is not built to find out.
+      long = tool(String.duplicate("x", 16_384))
+
+      assert Wire.patch("turn-item", %{"a" => %{"output" => "y"}}, "dynamic_tool", long) ==
+               %{"u" => ["output"]}
+
+      assert Wire.tool_basis(long) == %{"output" => String.duplicate("x", 16_384)}
+      longer = tool(String.duplicate("x", 40_000))
+      assert byte_size(Wire.tool_basis(longer)["output"]) == 16_385
+
       # A replay does not know the text at the client's offset: the item goes whole.
       grown = tool(~s({"threadId":"th-2"}))
       assert Wire.replay_patch("turn-item", %{"a" => %{"output" => "x"}}, grown) == :replacement

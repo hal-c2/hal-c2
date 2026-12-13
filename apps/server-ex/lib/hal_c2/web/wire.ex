@@ -132,6 +132,23 @@ defmodule HalC2.Web.Wire do
   end
 
   @doc """
+  What `patch/4` reads of a provider-defined tool item as `was`: its output, a text
+  kept to the bytes that decide its compact form (the first `#{@max_dynamic}` and
+  whether there are more), however long it has grown.
+  """
+  def tool_basis(nil), do: nil
+
+  def tool_basis(item) do
+    case Map.take(item, ["output"]) do
+      %{"output" => text} when is_binary(text) and byte_size(text) > @max_dynamic ->
+        %{"output" => binary_part(text, 0, @max_dynamic + 1)}
+
+      basis ->
+        basis
+    end
+  end
+
+  @doc """
   `patch` with its subagent texts kept to what `cut_basis/1` keeps, so that applied to
   an item's basis it gives the patched item's basis, without growing a long text.
   """
@@ -229,7 +246,7 @@ defmodule HalC2.Web.Wire do
 
     if set? or is_binary(appended) do
       output = if set?, do: patch["s"]["output"], else: held(patch, "output", was)
-      output = if is_binary(appended) and is_binary(output), do: output <> appended, else: output
+      output = grown(output, appended)
       patch = patch |> drop(["output"]) |> keep("output")
 
       case compact_output(output) do
@@ -240,6 +257,16 @@ defmodule HalC2.Web.Wire do
       patch
     end
   end
+
+  # A text grown past what `compact_output/1` reads names nothing, however it grows,
+  # so it is not built: each append to a long streamed output would copy it whole.
+  defp grown(output, appended) when is_binary(output) and is_binary(appended) do
+    if byte_size(output) + byte_size(appended) > @max_dynamic,
+      do: :unread,
+      else: output <> appended
+  end
+
+  defp grown(output, _appended), do: output
 
   defp app_result_field(%{"toolResult" => _} = app),
     do: app_result(%{"mcpApp" => app}) |> Map.fetch!("mcpApp")
@@ -369,6 +396,7 @@ defmodule HalC2.Web.Wire do
   @max_compact 8_192
 
   defp compact_output(nil), do: nil
+  defp compact_output(:unread), do: nil
 
   defp compact_output(value) do
     {failed, data, budget} =

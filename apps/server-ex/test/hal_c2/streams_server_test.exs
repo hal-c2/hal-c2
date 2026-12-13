@@ -89,6 +89,29 @@ defmodule HalC2.StreamsServerTest do
     assert client == HalC2.Web.Wire.entity("turn-item", server)
   end
 
+  # The fold keeps a long output only to the bytes that decide its compact form, and
+  # what the client is sent still matches the snapshot once the output is past them.
+  test "appends that take a tool's output past what is read reach a client as the snapshot has them" do
+    item = %{"type" => "dynamic_tool", "runId" => "r1", "output" => ~s({"threadId":"t-1"})}
+    {:ok, _} = Streams.commit("th-1", :thread, [{"turn-item", "i1", %{"s" => item}}])
+    :ok = Streams.subscribe("th-1", self(), nil, %{kinds: nil})
+    assert_receive {:hal_c2_stream, "th-1", {:live, _, _handle}}
+    chunk = String.duplicate(" ", 10_000)
+
+    {:ok, last} =
+      Streams.commit("th-1", :thread, [
+        {"turn-item", "i1", %{"a" => %{"output" => chunk}}},
+        {"turn-item", "i1", %{"a" => %{"output" => chunk}}},
+        {"turn-item", "i1", %{"a" => %{"output" => chunk}}}
+      ])
+
+    assert_receive {:hal_c2_stream, "th-1", {:events, events, ^last}}
+    held = HalC2.Web.Wire.entity("turn-item", item)
+    client = Enum.reduce(events, held, &HalC2.Patch.apply(&2, &1.patch))
+    refute Map.has_key?(client, "output")
+    assert client == wire_item("i1")
+  end
+
   # A tool's output goes as the ids it names, read from the whole text: the second
   # append is read from the output the first left, not from the output before them.
   test "appends to a tool's output in one commit reach a client as the snapshot has them" do

@@ -269,7 +269,7 @@ defmodule HalC2.Streams.View do
 
   defp basis("subagent", item), do: Wire.cut_basis(item)
   defp basis("dynamic_tool", nil), do: nil
-  defp basis("dynamic_tool", item), do: Map.take(item, ["output"])
+  defp basis("dynamic_tool", item), do: Wire.tool_basis(item)
 
   defp basis_patch("subagent", patch), do: Wire.cut_basis_patch(patch)
   defp basis_patch("dynamic_tool", patch), do: patch
