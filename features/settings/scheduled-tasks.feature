@@ -86,7 +86,7 @@ Feature: Scheduled tasks
       And its next run moves to the next 09:00
 
     # Upstream #28104: a task can run once at a date and time, then has no next run.
-    @backlog @mc
+    @mc
     Scenario: A one-time task runs once at its date and time
       Given a task "Release notes" that runs once on Friday at 15:00
       When Friday 15:00 passes
@@ -94,7 +94,7 @@ Feature: Scheduled tasks
       And it has no next run
 
     # Upstream #28104: a one-time run missed while the MC was off runs when it is back, like intervals.
-    @backlog @mc
+    @mc
     Scenario: A one-time run missed while the machine was off runs when the MC starts
       Given a task that runs once on Friday at 15:00
       And the machine was off from 14:00 until 16:00
@@ -103,10 +103,10 @@ Feature: Scheduled tasks
       And it has no next run
 
     # Upstream #28104
-    @backlog @mc
+    @mc
     Scenario Outline: A one-time task cannot be aimed at the past
       Given it is Friday 16:00
-      When the user <action> a task that runs once on Friday at 15:00
+      When the user <action> task that runs once on Friday at 15:00
       Then it fails with "The run time has passed. Pick a time in the future."
 
       Examples:
@@ -115,7 +115,7 @@ Feature: Scheduled tasks
         | resumes a paused        |
 
     # Upstream #28104: editing the title or prompt of a task that already ran neither fails nor runs it again.
-    @backlog @mc
+    @mc
     Scenario: Editing a one-time task that already ran does not run it again
       Given a task that ran once on Friday at 15:00
       When the user changes its prompt on Saturday
@@ -123,7 +123,7 @@ Feature: Scheduled tasks
       And it does not run again
 
     # Upstream #28104: a save racing a finishing run keeps the run's next time.
-    @backlog @mc
+    @mc
     Scenario: A one-time task saved while its run finishes runs only once
       Given a task that runs once is running
       When the user saves a new prompt for it before the run finishes
@@ -239,7 +239,7 @@ Feature: Scheduled tasks
 
     # Upstream #22899: the task list sorts by creation, newest first, so a toggle,
     # run or edit no longer moves a task to the top under the user's pointer.
-    @mc @backlog @priority-low
+    @mc @priority-low
     Scenario: Tasks list newest first and keep their place when toggled
       Given the user created "Check Sentry" and then "Nightly report"
       Then the task list shows "Nightly report" above "Check Sentry"
@@ -379,6 +379,13 @@ Feature: Scheduled tasks
       When the user edits it
       Then the editor says saving raises the interval to a minute
       And saving it runs every minute
+
+    # #2385: the editors read a one-time task as a daily one and saved it as one.
+    @shared @backlog-mobile @priority-low
+    Scenario: Editing a one-time task keeps it one-time
+      Given a task "Release notes" saved to run once at 2099-06-01T09:00:30Z
+      When the user changes that task's prompt and saves it
+      Then the task still runs once at 2099-06-01T09:00:30Z
 
     # Upstream #26658: the editor kept a task's destination thread without ever showing it.
     @backlog @shared @priority-low

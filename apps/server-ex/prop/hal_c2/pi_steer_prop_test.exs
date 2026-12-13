@@ -1,4 +1,6 @@
 defmodule HalC2.PiSteerPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine over one Pi thread (`HalC2.Pi.ThreadRuntime`) driven through the
   orchestration commands a client sends: send a message whose turn works (after a tool
@@ -2242,8 +2244,8 @@ defmodule HalC2.PiSteerPropTest do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}' FAKE_BIN="$0"
-    exec python3 -u '#{@fake_pi}' "$@"
+    export FAKE_DIR=#{sh(dir)} FAKE_BIN="$0"
+    exec python3 -u #{sh(@fake_pi)} "$@"
     """)
 
     File.chmod!(bin, 0o755)

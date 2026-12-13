@@ -1,11 +1,14 @@
 defmodule HalC2.OpencodeSteerPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine over one OpenCode thread (`HalC2.Acp.ThreadRuntime`) driven through
   the orchestration commands a client sends: send a message whose turn runs until it is
   steered or stopped, either joining the steer into its running loop or ending that loop,
   or failing it, as the steer lands (so OpenCode answers the steer in a loop of its own);
   steer the running turn, with a message whose own loop answers, fails, or keeps working
-  until the next steer joins, ends or fails it; interrupt it; rename the thread.
+  until the next steer joins, ends or fails it; interrupt it; rename the thread; send a
+  message and stop it while its session opens, which never reaches OpenCode (#1737).
 
   Turns run on the fake `opencode acp` in `test/support/fake_acp.py`. The model checks
   that each turn ends once, with the status of the last loop it ran (a failed loop
@@ -47,6 +50,8 @@ defmodule HalC2.OpencodeSteerPropTest do
         {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
         sessions = Path.join(home, "opencode-sessions")
         System.put_env("FAKE_ACP_SESSIONS", sessions)
+        System.put_env("FAKE_ACP_HOLD_OPEN", Path.join(home, "hold-open"))
+        System.put_env("FAKE_ACP_TRACE", Path.join(home, "opencode.trace"))
         bin = install_fake(home)
 
         HalC2.Prop.start_services([
@@ -81,6 +86,8 @@ defmodule HalC2.OpencodeSteerPropTest do
         HalC2.Prop.stop_services()
         HalC2.Acp.forget("opencode")
         System.delete_env("FAKE_ACP_SESSIONS")
+        System.delete_env("FAKE_ACP_HOLD_OPEN")
+        System.delete_env("FAKE_ACP_TRACE")
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -110,6 +117,7 @@ defmodule HalC2.OpencodeSteerPropTest do
   def command(%{turn: nil, next: next}) do
     frequency([
       {4, {:call, __MODULE__, :send, ["m#{next}", oneof([:joins, :ends, :fails])]}},
+      {1, {:call, __MODULE__, :stop_opening, ["m#{next}"]}},
       {1, rename()}
     ])
   end
@@ -126,6 +134,7 @@ defmodule HalC2.OpencodeSteerPropTest do
   end
 
   def precondition(%{turn: turn}, {:call, _, :send, _}), do: turn == nil
+  def precondition(%{turn: turn}, {:call, _, :stop_opening, _}), do: turn == nil
   def precondition(_state, {:call, _, :rename, _}), do: true
 
   def precondition(%{turn: turn, how: how}, {:call, _, :steer, [_, _, steered]}),
@@ -147,6 +156,11 @@ defmodule HalC2.OpencodeSteerPropTest do
   end
 
   def next_state(state, _result, {:call, _, :rename, [title]}), do: %{state | title: title}
+
+  # Stopped while its session opened, the turn ends interrupted and its prompt, which
+  # would have named the session, never goes out.
+  def next_state(state, _result, {:call, _, :stop_opening, [msg]}),
+    do: %{state | next: state.next + 1, runs: state.runs ++ [{msg, "interrupted"}]}
 
   # A steer the turn's loop takes in answers with it; one in a loop of its own ends the
   # turn as that loop does, or keeps the turn running, its loop now the one the next
@@ -240,6 +254,104 @@ defmodule HalC2.OpencodeSteerPropTest do
     reply(result, [])
   end
 
+  # Sends `msg` to a runtime that must open its session again (the thread's is released,
+  # as an idle one is), holds the opening in the fake, and stops the turn while it waits.
+  # The reply is :ok only if both the send and the stop are, and no prompt went out.
+  def stop_opening(msg) do
+    case Registry.lookup(HalC2.Acp.Registry, @tid) do
+      [{runtime, _}] -> :ok = GenServer.call(runtime, :release)
+      [] -> :ok
+    end
+
+    hold = System.fetch_env!("FAKE_ACP_HOLD_OPEN")
+    File.write!(hold, "")
+    opening = trace_openings(true)
+    text = "stopped #{msg}"
+
+    sending =
+      Task.async(fn ->
+        Orchestration.dispatch(message(msg, text, "queue_after_active", "auto"))
+      end)
+
+    receive do
+      {:trace, _, :call, _} -> :ok
+    after
+      @wait_ms -> :ok
+    end
+
+    trace_openings(not opening)
+
+    stop =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+      end)
+
+    interrupt_requested(msg, System.monotonic_time(:millisecond) + @wait_ms)
+    File.rm!(hold)
+    sent = Task.await(sending, @wait_ms)
+    stopped = Task.await(stop, @wait_ms)
+    flush_traces()
+
+    prompted? =
+      case File.read(System.fetch_env!("FAKE_ACP_TRACE")) do
+        {:ok, lines} -> String.contains?(lines, text)
+        _ -> false
+      end
+
+    {reply, projection} = reply(sent, [])
+
+    cond do
+      prompted? -> {{:prompted, msg}, projection}
+      reply != :ok -> {reply, projection}
+      true -> reply(stopped, [])
+    end
+  end
+
+  # Traces the runtime's session openings to this process while `on`.
+  defp trace_openings(on) do
+    for fun <- [:call, :ask] do
+      spec =
+        if on,
+          do:
+            for(m <- ~w(session/new session/resume session/load), do: {[:_, m, :_, :_], [], []}),
+          else: false
+
+      :erlang.trace_pattern({HalC2.JsonRpc.Connection, fun, 4}, spec, [:global])
+    end
+
+    :erlang.trace(:all, on, [:call | if(on, do: [{:tracer, self()}], else: [])])
+    on
+  end
+
+  defp flush_traces do
+    receive do
+      {:trace, _, _, _} -> flush_traces()
+    after
+      0 -> :ok
+    end
+  end
+
+  # Waits until the stop of `msg`'s run is recorded in the thread.
+  defp interrupt_requested(msg, deadline) do
+    state = current()
+    items = StreamState.get(state, "turn-item")
+
+    requested? =
+      Enum.any?(
+        runs(state),
+        &(&1["userMessageId"] == msg and
+            items["turn-item:run:#{&1["id"]}:signal:interrupt-request"] != nil)
+      )
+
+    unless requested? do
+      receive do
+        {:hal_c2_stream, @tid, _} -> interrupt_requested(msg, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
+      end
+    end
+  end
+
   def interrupt do
     ending = active_runs()
     reply(Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid}), ending)
@@ -263,7 +375,7 @@ defmodule HalC2.OpencodeSteerPropTest do
   defp install_fake(home) do
     bin = Path.join([home, "bin", "opencode"])
     File.mkdir_p!(Path.dirname(bin))
-    File.write!(bin, "#!/bin/sh\nexec python3 -u '#{@fake_acp}' \"$@\"\n")
+    File.write!(bin, "#!/bin/sh\nexec python3 -u #{sh(@fake_acp)} \"$@\"\n")
     File.chmod!(bin, 0o755)
     bin
   end

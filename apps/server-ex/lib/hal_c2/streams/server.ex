@@ -72,6 +72,9 @@ defmodule HalC2.Streams.Server do
   @gc_min_words 32_768
   @gc_slack_words 131_072
 
+  @typedoc "A command's receipt to record with a commit (`HalC2.Store.append/4`), or none."
+  @type receipt :: {String.t(), String.t()} | nil
+
   @typedoc """
   What a client asks for: the `handle` its offset came from, the `kinds` it folds
   (`HalC2.Streams.View`), and its `window`, either `{:items, n}` to start with the
@@ -195,9 +198,21 @@ defmodule HalC2.Streams.Server do
   # die over a slow disk (hal-c2/hal-c2#644). A stream that stops still ends the call.
   @spec commit(GenServer.server(), Store.stream_kind(), [Store.change()]) ::
           {:ok, non_neg_integer}
-  def commit(server, stream_kind, changes) do
-    case GenServer.call(server, {:commit, stream_kind, changes}, :infinity) do
-      {:ok, _} = ok -> ok
+  def commit(server, stream_kind, changes),
+    do: server |> commit(stream_kind, changes, nil) |> elem(0)
+
+  @doc """
+  `commit/3` that records a command's receipt (`HalC2.Store.append/4`) with the
+  changes, and says whether it did: changes that write nothing carry no receipt. A
+  receipt already recorded throws `{:hal_c2_receipt_taken, receipt}`, the changes
+  left unwritten.
+  """
+  @spec commit(GenServer.server(), Store.stream_kind(), [Store.change()], receipt) ::
+          {{:ok, non_neg_integer}, boolean}
+  def commit(server, stream_kind, changes, receipt) do
+    case GenServer.call(server, {:commit, stream_kind, changes, receipt}, :infinity) do
+      {:ok, last, carried?} -> {{:ok, last}, carried?}
+      {:error, {:receipt_taken, taken}} -> throw({:hal_c2_receipt_taken, taken})
       # A store that could not record the changes recorded none of them: the
       # failure is the caller's, and the stream stays as it was.
       {:error, error} -> raise_commit(error)
@@ -224,9 +239,25 @@ defmodule HalC2.Streams.Server do
                                                              {[Store.change()], reply})) ::
           reply
         when reply: term
-  def transact(server, stream_kind, fun) do
-    case GenServer.call(server, {:transact, stream_kind, fun}, :infinity) do
-      {:transacted, reply} -> reply
+  def transact(server, stream_kind, fun),
+    do: server |> transact(stream_kind, fun, nil) |> elem(0)
+
+  @doc """
+  `transact/3` whose commit carries a command's receipt, as `commit/4` does, and
+  says whether it did.
+  """
+  @spec transact(
+          GenServer.server(),
+          Store.stream_kind(),
+          (StreamState.t() ->
+             {[Store.change()], reply}),
+          receipt
+        ) ::
+          {reply, boolean}
+        when reply: term
+  def transact(server, stream_kind, fun, receipt) do
+    case GenServer.call(server, {:transact, stream_kind, fun, receipt}, :infinity) do
+      {:transacted, reply, carried?} -> {reply, carried?}
       {:raised, kind, reason, stack} -> :erlang.raise(kind, reason, stack)
     end
   end
@@ -352,10 +383,10 @@ defmodule HalC2.Streams.Server do
   end
 
   # Nothing to write is nothing to tell anyone; the stream stays where it is.
-  def handle_call({:commit, _stream_kind, []}, _from, state),
-    do: {:reply, {:ok, state.stream.seq}, state, timeout(state)}
+  def handle_call({:commit, _stream_kind, [], _receipt}, _from, state),
+    do: {:reply, {:ok, state.stream.seq, false}, state, timeout(state)}
 
-  def handle_call({:commit, stream_kind, changes}, _from, state) do
+  def handle_call({:commit, stream_kind, changes, receipt}, _from, state) do
     # A change whose patch is `Patch.diff/2`'s `:unchanged` writes nothing:
     # dropped here, whatever callback diffed an entity against a fresh read,
     # instead of crashing in `StreamState.apply_event/2` on the atom. A list
@@ -368,24 +399,27 @@ defmodule HalC2.Streams.Server do
       end)
 
     if changes == [] do
-      {:reply, {:ok, state.stream.seq}, state, timeout(state)}
+      {:reply, {:ok, state.stream.seq, false}, state, timeout(state)}
     else
-      commit_changes(stream_kind, changes, state)
+      commit_changes(stream_kind, changes, state, receipt)
     end
   end
 
   # A `fun` that fails fails its caller, not the stream and everyone subscribed to it.
-  def handle_call({:transact, stream_kind, fun}, from, state) do
+  def handle_call({:transact, stream_kind, fun, receipt}, from, state) do
     state = ensure_migrating(state)
 
     case run(fun, state.stream) do
       {[], reply} ->
-        {:reply, {:transacted, reply}, state, timeout(state)}
+        {:reply, {:transacted, reply, false}, state, timeout(state)}
 
       {changes, reply} ->
-        case handle_call({:commit, stream_kind, changes}, from, state) do
-          {:reply, {:ok, _last}, state, _} ->
-            {:reply, {:transacted, reply}, state, timeout(state)}
+        case handle_call({:commit, stream_kind, changes, receipt}, from, state) do
+          {:reply, {:ok, _last, carried?}, state, _} ->
+            {:reply, {:transacted, reply, carried?}, state, timeout(state)}
+
+          {:reply, {:error, {:receipt_taken, taken}}, state, _} ->
+            {:reply, {:raised, :throw, {:hal_c2_receipt_taken, taken}, []}, state, timeout(state)}
 
           {:reply, {:error, error}, state, _} ->
             {:reply, {:raised, :error, HalC2.Streams.Unrecorded.of(error), []}, state,
@@ -444,7 +478,7 @@ defmodule HalC2.Streams.Server do
     {:reply, :ok, state, timeout(state)}
   end
 
-  defp commit_changes(stream_kind, changes, state) do
+  defp commit_changes(stream_kind, changes, state, receipt) do
     # One time for the log and this process, so a restart reads back the same `at`.
     at = System.os_time(:millisecond)
 
@@ -454,9 +488,18 @@ defmodule HalC2.Streams.Server do
         do: HalC2.Orchestration.Selection.stamp(state.stream, changes),
         else: changes
 
-    case Store.append(Store, [{stream_kind, state.id, changes}], at) do
-      {:ok, last} -> commit_events(state, changes, at, last)
-      {:error, error} -> {:reply, {:error, error}, state, timeout(state)}
+    appended =
+      if receipt == nil,
+        do: Store.append(Store, [{stream_kind, state.id, changes}], at),
+        else: Store.append(Store, [{stream_kind, state.id, changes}], at, receipt)
+
+    case appended do
+      {:ok, last} ->
+        {:reply, {:ok, last}, state, timeout} = commit_events(state, changes, at, last)
+        {:reply, {:ok, last, receipt != nil}, state, timeout}
+
+      {:error, error} ->
+        {:reply, {:error, error}, state, timeout(state)}
     end
   end
 

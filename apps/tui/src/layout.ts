@@ -1,5 +1,7 @@
 export const LIST_PANE_WIDTH = 34;
 export const RIGHT_PANEL_WIDTH = 32;
+/** The source-control panel is wider: its key hint ("↑/↓ select · Enter activate · Esc back") is 38 cells. */
+export const SOURCE_CONTROL_PANEL_WIDTH = 42;
 export const MIN_CHAT_PANE_WIDTH = 48;
 /** Terminal-cell equivalent of the web UI's shared `max-w-3xl` chat column. */
 export const CHAT_CONTENT_MAX_WIDTH = 96;
@@ -26,13 +28,14 @@ export function resolveChatColumnLayout(
   terminalWidth: number,
   rightPanelVisible: boolean,
   sidebarCollapsed = false,
+  panelWidth = RIGHT_PANEL_WIDTH,
 ): ChatColumnLayout {
   const width = Math.max(1, Math.floor(terminalWidth));
   const sidebarVisible = !sidebarCollapsed && width >= LIST_PANE_WIDTH + MIN_CHAT_PANE_WIDTH;
   const listWidth = sidebarVisible ? LIST_PANE_WIDTH : 0;
   const mainWidth = Math.max(1, width - listWidth);
-  const rightPanelAsMain = rightPanelVisible && mainWidth < RIGHT_PANEL_WIDTH + MIN_CHAT_PANE_WIDTH;
-  const rightWidth = rightPanelVisible && !rightPanelAsMain ? RIGHT_PANEL_WIDTH : 0;
+  const rightPanelAsMain = rightPanelVisible && mainWidth < panelWidth + MIN_CHAT_PANE_WIDTH;
+  const rightWidth = rightPanelVisible && !rightPanelAsMain ? panelWidth : 0;
   return {
     sidebarVisible,
     listWidth,

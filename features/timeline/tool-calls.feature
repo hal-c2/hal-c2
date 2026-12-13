@@ -281,16 +281,25 @@ Feature: Tool calls and file changes
     Then the call reads "<label>"
 
     Examples:
-      | tool                    | label                                  |
-      | delegate_task           | Delegate a child task                  |
-      | hal_c2_thread_wait      | Wait for a HAL-C2 thread               |
-      | hal_c2_thread_read      | Read a HAL-C2 thread                   |
-      | hal_c2_thread_interrupt | Interrupt a HAL-C2 thread              |
-      | task_cancel             | Cancel delegated task                  |
-      | link_pull_request       | Link a pull request                    |
-      | subscribe_pull_request  | Subscribe to pull request news         |
-      | preview_open            | Open a page in the preview browser     |
-      | device_screenshot       | Take a screenshot of the device        |
+      | tool                    | label                              |
+      | delegate_task           | Delegate a child task              |
+      | hal_c2_thread_wait      | Wait for a HAL-C2 thread           |
+      | hal_c2_thread_read      | Read a HAL-C2 thread               |
+      | hal_c2_thread_interrupt | Interrupt a HAL-C2 thread          |
+      | task_cancel             | Cancel delegated task              |
+      | link_pull_request       | Link a pull request                |
+      | subscribe_pull_request  | Subscribe to pull request news     |
+      | preview_open            | Open a page in the preview browser |
+      | device_screenshot       | Take a screenshot of the device    |
+
+  # Upstream #19767 made unwatch calls read as plain sentences. HAL-C2 has no unwatch tool, only
+  # unsubscribe_pull_request, and its surfaces name a call once, whatever its state (the status
+  # beside it says if it is running or stopped). Review guide and task cancel labels: see above
+  # and "An agent's guide requests are named in the thread's work log".
+  @tui
+  Scenario: Unsubscribing from pull request news is named for what it does
+    Given the agent called HAL-C2's "unsubscribe_pull_request" tool
+    Then the call reads "Unsubscribe from pull request news"
 
   # Legacy: packages/shared/src/halC2McpToolPresentation.ts (resolveHalC2McpToolName: provider prefixes, "completed" suffix)
   @desktop @mobile @tui
@@ -670,21 +679,6 @@ Feature: Tool calls and file changes
     Given the agent ran "git status" through a shell and changed a file in the workspace
     When the user opens the activity group
     Then the command is labelled "git status" and the file change "src/cart.ts"
-
-  # Upstream #19767: unwatch, review guide and task cancel calls read as plain sentences.
-  @backlog @shared @priority-low
-  Scenario Outline: An orchestration call reads as a plain sentence
-    Given the agent's call <did>
-    When the user opens the activity group
-    Then the call reads "<label>"
-
-    Examples:
-      | did                                         | label                                      |
-      | to unwatch a pull request is still running  | Unwatching a pull request                  |
-      | to unwatch a pull request was interrupted   | Stopped unwatching a pull request          |
-      | to write review guides finished             | Started writing review guides              |
-      | to cancel a delegated task is still running | Canceling a delegated task                 |
-      | to cancel a delegated task finished         | Requested cancellation of a delegated task |
 
   # TUI: implemented in apps/tui/src/worklog.ts
   @shared

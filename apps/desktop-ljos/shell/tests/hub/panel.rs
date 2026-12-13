@@ -1094,6 +1094,24 @@ fn a_device_the_agent_opens_gets_a_tab_named_for_it() {
     assert_eq!(titles(&hub), named("Olafur's iPhone"));
 }
 
+#[test]
+fn the_devices_of_a_thread_are_followed_only_while_it_shows() {
+    let hub = hub(&["t1"]);
+    let followed = |hub: &Hub| {
+        hub.mc
+            .subscriptions()
+            .into_iter()
+            .filter(|(_, s)| s["type"] == "devices")
+            .count()
+    };
+    open(&hub, "t1");
+    assert_eq!(followed(&hub), 1);
+    hub.dispatch("settings.navigate", json!({"to": "/settings/general"}));
+    assert_eq!(followed(&hub), 0, "nothing of it is asked once it is left");
+    open(&hub, "t1");
+    assert_eq!(followed(&hub), 1);
+}
+
 mod prop {
     use proptest::prelude::*;
 

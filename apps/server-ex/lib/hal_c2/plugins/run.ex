@@ -47,6 +47,31 @@ defmodule HalC2.Plugins.Run do
 
   defp mark(_name), do: nil
 
+  defmodule Stopping do
+    @moduledoc """
+    A provider plugin's last process to start, so the first its run stops, however the
+    run ends: turned off (`HalC2.Plugins`' `stop/2`), or given up after crashing more
+    than it may. Going, it marks the turns its run's processes drive
+    (`HalC2.Orchestration.TurnWatch.stopping/2`) before they go, so each fails saying
+    `failure` instead of reading as running for good. Nothing else would mark them in
+    time: the host hears that a run gave up only once its processes are gone.
+    """
+
+    use GenServer
+
+    def start_link(failure), do: GenServer.start_link(__MODULE__, failure)
+
+    @impl true
+    def init(failure) do
+      Process.flag(:trap_exit, true)
+      {:ok, {hd(Process.get(:"$ancestors")), failure}}
+    end
+
+    @impl true
+    def terminate(_reason, {run, failure}),
+      do: HalC2.Orchestration.TurnWatch.stopping(run, failure)
+  end
+
   defmodule Sessions do
     @moduledoc """
     A provider plugin's thread processes (`HalC2.Plugins.sessions/1`): the MC's

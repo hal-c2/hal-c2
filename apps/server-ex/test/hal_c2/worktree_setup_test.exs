@@ -1,4 +1,5 @@
 defmodule HalC2.WorktreeSetupTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
@@ -216,8 +217,8 @@ defmodule HalC2.WorktreeSetupTest do
     File.write!(stub, """
     #!/bin/sh
     case "$*" in *" fetch "*)
-      echo fetch >> "#{fetched}"
-      if [ "$(wc -l < "#{fetched}")" -le #{hangs} ]; then echo > "#{started}"; exec sleep 60; fi;;
+      echo fetch >> #{sh(fetched)}
+      if [ "$(wc -l < #{sh(fetched)})" -le #{hangs} ]; then echo > #{sh(started)}; exec sleep 60; fi;;
     esac
     exec git "$@"
     """)
@@ -624,7 +625,7 @@ defmodule HalC2.WorktreeSetupTest do
 
     File.write!(git, """
     #!/bin/sh
-    case "$*" in *"worktree remove"*) echo > "#{started}"; cat "#{hold}" > /dev/null;; esac
+    case "$*" in *"worktree remove"*) echo > #{sh(started)}; cat #{sh(hold)} > /dev/null;; esac
     exec git "$@"
     """)
 
