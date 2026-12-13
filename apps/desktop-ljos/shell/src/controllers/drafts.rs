@@ -758,6 +758,7 @@ fn add_commands(engine: &Engine) {
     let commands = Commands::of(engine);
     let new_thread = "chat.new";
     commands.add(engine, new_thread, &command_label(new_thread), |engine| {
+        controller::reopen_if_hidden(engine);
         start_new(engine, "");
     });
     commands.set_terms(new_thread, &["new thread", "chat", "create", "draft"]);

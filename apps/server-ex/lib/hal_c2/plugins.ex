@@ -1529,10 +1529,18 @@ defmodule HalC2.Plugins do
 
           state = put_in(state.plugins[id], plugin) |> reconcile() |> push()
 
-          # A package compiles when it is first enabled, and may not.
+          # A package compiles when it is first enabled, and may not. An off package that
+          # never ran has no code to check its saved settings with until then
+          # (hal-c2/hal-c2#1674), so it stays off when its code refuses them.
           case state.plugins[id] do
             %{problem: {:load, message}} when enabled ->
               {:reply, {:error, %{"_tag" => "PluginUnavailable", "message" => message}}, state}
+
+            %{sup: nil, module: module} = plugin when enabled and module != nil ->
+              case validate(module, settings(plugin)) do
+                {:error, message} -> turn_off_refused(state, plugin, message)
+                :ok -> {:reply, {:ok, entry(plugin)}, state}
+              end
 
             plugin ->
               {:reply, {:ok, entry(plugin)}, state}
@@ -2606,6 +2614,28 @@ defmodule HalC2.Plugins do
     }
   end
 
+  # Enabling is refused, and the plugin left off, when its code refuses the settings it
+  # would start on; the user changes them, still off, and turns it on again.
+  defp turn_off_refused(state, plugin, message) do
+    case update_config(plugin.id, &Map.put(&1, "enabled", false)) do
+      :ok ->
+        state = put_in(state.plugins[plugin.id], %{plugin | failed: false, last_error: nil})
+        state = state |> reconcile() |> push()
+
+        {:reply,
+         {:error, %{"_tag" => "PluginSettingsInvalid", "message" => refused(plugin, message)}},
+         state}
+
+      {:error, error} ->
+        {:reply, {:error, error}, state}
+    end
+  end
+
+  defp refused(plugin, message),
+    do:
+      "#{name(plugin)} does not run on its saved settings: #{message} " <>
+        "Change that in its settings, then turn it on."
+
   defp not_running(plugin),
     do: {:error, %{"_tag" => "PluginNotRunning", "message" => "#{name(plugin)} is not running."}}
 
@@ -2907,7 +2937,25 @@ defmodule HalC2.Plugins do
     end
   end
 
-  defp start(state, plugin) do
+  # A plugin never runs on settings its code refuses: saved while it had no code to
+  # check them with (an off package), or written to the settings document by hand.
+  defp start(state, %{module: module} = plugin) when module != nil do
+    case validate(module, settings(plugin)) do
+      :ok ->
+        run(state, plugin)
+
+      {:error, message} ->
+        put_in(state.plugins[plugin.id], %{
+          plugin
+          | failed: true,
+            last_error: refused(plugin, message)
+        })
+    end
+  end
+
+  defp start(state, plugin), do: run(state, plugin)
+
+  defp run(state, plugin) do
     %{id: id, module: module} = plugin
 
     children =
@@ -3187,7 +3235,8 @@ defmodule HalC2.Plugins do
     if module != nil and function_exported?(module, :validate_settings, 1) do
       case safely(fn -> module.validate_settings(settings) end) do
         :ok -> :ok
-        {:error, message} -> {:error, to_string(message)}
+        {:error, message} -> {:error, text(message)}
+        other -> {:error, "validate_settings/1 answered #{inspect(other)}."}
       end
     else
       :ok

@@ -1138,6 +1138,30 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        &format!("another client adds the instance {Q} while the user adds one"),
+        |world, c, _| {
+            open_panel(world)?;
+            fake_config(&mut world.mc).add_on_read = Some((
+                c[0].clone(),
+                json!({"driver": "claudeAgent", "enabled": true, "displayName": "Theirs"}),
+            ));
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the instance {Q} is still the other client's"),
+        |world, c, _| {
+            let saved = saved_instance(world, &c[0]);
+            expect!(
+                saved["displayName"] == json!("Theirs") && !wizard_closed(world),
+                "the saved instance is {}, the wizard {}",
+                show(&saved),
+                show(&wizard(world))
+            );
+            Ok(())
+        },
+    );
     steps.step("the user is told the instance was added", |world, _, _| {
         expect_toast(
             world,

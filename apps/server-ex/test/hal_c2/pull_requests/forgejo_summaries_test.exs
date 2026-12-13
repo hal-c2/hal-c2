@@ -269,6 +269,73 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
     refute Map.has_key?(summary, "failedChecks")
   end
 
+  # With a branch protection that requires checks, only the statuses it names decide
+  # `checksState`; without one every status counts (the first test above: one
+  # failing status of two fails the checks).
+  describe "required checks" do
+    defp protected(tmp, required, statuses) do
+      serve(
+        tmp,
+        routes(%{
+          "/api/v1/repos/acme/shop/branch_protections" =>
+            {200,
+             [
+               %{
+                 "rule_name" => "main",
+                 "enable_status_check" => true,
+                 "status_check_contexts" => required
+               }
+             ]},
+          "/api/v1/repos/acme/shop/commits/abc123/status" =>
+            {200,
+             %{
+               "state" => "failure",
+               "total_count" => length(statuses),
+               "statuses" =>
+                 for(
+                   {context, status} <- statuses,
+                   do: %{"context" => context, "status" => status}
+                 )
+             }}
+        })
+      )
+    end
+
+    test "an unrelated failing status does not fail a passing required one", %{tmp_dir: tmp} do
+      {base, _log} =
+        protected(tmp, ["ci / build"], [{"ci / build", "success"}, {"lint", "failure"}])
+
+      summary = summarize(base)
+      assert summary["checksState"] == "passing"
+      refute Map.has_key?(summary, "failedChecks")
+    end
+
+    test "a required failing status fails the checks, whatever the others say", %{tmp_dir: tmp} do
+      {base, _log} =
+        protected(tmp, ["ci / build"], [
+          {"ci / build", "failure"},
+          {"lint", "success"},
+          {"deploy", "pending"}
+        ])
+
+      summary = summarize(base)
+      assert summary["checksState"] == "failing"
+      assert [%{"name" => "ci / build"}] = summary["failedChecks"]
+    end
+
+    test "a required pending status keeps the checks pending", %{tmp_dir: tmp} do
+      {base, _log} =
+        protected(tmp, ["ci / build"], [{"ci / build", "pending"}, {"lint", "success"}])
+
+      assert %{"checksState" => "pending"} = summarize(base)
+    end
+
+    test "a protection that requires no checks counts every status", %{tmp_dir: tmp} do
+      {base, _log} = protected(tmp, [], [{"ci / build", "success"}, {"lint", "failure"}])
+      assert %{"checksState" => "failing"} = summarize(base)
+    end
+  end
+
   test "a merged pull request is merged; a conflicting one says so", %{tmp_dir: tmp} do
     {base, _log} =
       serve(

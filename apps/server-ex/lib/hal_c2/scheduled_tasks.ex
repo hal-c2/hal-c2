@@ -56,6 +56,8 @@ defmodule HalC2.ScheduledTasks do
   alias HalC2.Orchestration
 
   @min_interval 60_000
+  @past_run "The run time has passed. Pick a time in the future."
+  @flows_down "Flows had not started yet on this MC."
   @missed_grace 10 * 60_000
   @max_sleep 60_000
   @run_timeout_ms 60 * 60_000
@@ -76,7 +78,7 @@ defmodule HalC2.ScheduledTasks do
   # timer record instead (a page's task, a flow's own record), as it did when
   # every caller but the settings used this process's ids.
 
-  @doc "The scheduled tasks: every flow that is one, oldest first."
+  @doc "The scheduled tasks: every flow that is one, newest first."
   def list(_input \\ %{}), do: {:ok, %{"tasks" => view_tasks()}}
 
   @doc """
@@ -106,6 +108,7 @@ defmodule HalC2.ScheduledTasks do
 
   defp upsert_locked(id, input) do
     parts = task_parts(id)
+    input = utc_run_at(input)
     # Refused before any flow is made or changed: a save the task's node would
     # refuse (no prompt, no project) leaves the task as it was.
     refused = refused_send(input, parts)
@@ -117,6 +120,9 @@ defmodule HalC2.ScheduledTasks do
       Map.has_key?(input, "schedule") and invalid_schedule?(input["schedule"]) ->
         error("The schedule is not valid.", input["id"])
 
+      past_once?(input, parts) ->
+        error(@past_run, input["id"])
+
       refused ->
         error(refused, input["id"])
 
@@ -127,6 +133,31 @@ defmodule HalC2.ScheduledTasks do
         end
     end
   end
+
+  # A one-time run is kept in UTC, as every other time the MC keeps.
+  defp utc_run_at(%{"schedule" => %{"type" => "once", "runAt" => run_at} = schedule} = input),
+    do: %{
+      input
+      | "schedule" => %{schedule | "runAt" => HalC2.Flows.Nodes.Schedule.canonical_run_at(run_at)}
+    }
+
+  defp utc_run_at(input), do: input
+
+  # A save that turns a task on, or aims it anew, at a one-time run already
+  # past is refused: it would never run. A save that leaves both as they were
+  # (a new prompt for a task that already ran) is not.
+  defp past_once?(input, parts) do
+    existing = parts && HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{})
+    was_on = parts != nil and parts.flow["enabled"] == true
+    enabled = if is_boolean(input["enabled"]), do: input["enabled"], else: was_on
+    schedule = if Map.has_key?(input, "schedule"), do: input["schedule"], else: existing
+    unchanged = parts != nil and enabled == was_on and same_schedule?(existing, schedule)
+
+    enabled and not unchanged and past_run?(schedule)
+  end
+
+  defp past_run?(%{"type" => "once"} = schedule), do: next_run(schedule, now()) == nil
+  defp past_run?(_schedule), do: false
 
   defp refused_send(input, parts) do
     existing = (parts && parts.send["config"]) || %{}
@@ -170,8 +201,12 @@ defmodule HalC2.ScheduledTasks do
       nil ->
         GenServer.call(__MODULE__, {:set_enabled, id, enabled})
 
-      _parts ->
-        case Flows.set_enabled(id, enabled) do
+      parts ->
+        resume_past_once? =
+          enabled == true and parts.flow["enabled"] != true and
+            past_run?(HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}))
+
+        case if(resume_past_once?, do: {:error, @past_run}, else: Flows.set_enabled(id, enabled)) do
           {:ok, _} -> {:ok, %{"task" => view_entry(id)}}
           {:error, message} when is_binary(message) -> error(message, id)
           other -> other
@@ -334,7 +369,7 @@ defmodule HalC2.ScheduledTasks do
         parts -> [task_entry(parts, watch)]
       end
     end)
-    |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
+    |> Enum.sort_by(&{&1["createdAt"], &1["id"]}, :desc)
   end
 
   # A task as watchers hold it: the wire shape plus the schedule node its
@@ -414,6 +449,9 @@ defmodule HalC2.ScheduledTasks do
 
   defp readable_schedule?(%{"type" => "fixed_time", "timeOfDay" => time}),
     do: time_of_day(time) != nil
+
+  defp readable_schedule?(%{"type" => "once", "runAt" => run_at}),
+    do: HalC2.Flows.Nodes.Schedule.run_at(run_at) != nil
 
   defp readable_schedule?(_schedule), do: false
 
@@ -718,19 +756,21 @@ defmodule HalC2.ScheduledTasks do
   # older than the view it would replace: applying it would drop the task
   # that change saved until the next change, so it is answered `:stale`
   # and retaken (`refresh_all/0`). One that matches is told only when it
-  # changes what watchers hold, as a single task's change is.
+  # changes what watchers hold, as a single task's change is. Flows take
+  # one as they start, so the timer is aimed again: the records it held
+  # back until then (`armed?/1`) are due now.
   def handle_call({:refresh_view, generation, tasks}, _from, state) do
     cond do
       generation != state.view_generation ->
         {:reply, :stale, state}
 
       tasks == state.view ->
-        {:reply, :ok, state}
+        {:reply, :ok, schedule(state)}
 
       true ->
         changed = %{state | view: tasks, view_generation: generation + 1}
         if merged_view(changed) != merged_view(state), do: tell(changed)
-        {:reply, :ok, changed}
+        {:reply, :ok, schedule(changed)}
     end
   end
 
@@ -746,7 +786,7 @@ defmodule HalC2.ScheduledTasks do
         state.view
         |> Enum.reject(&(&1["id"] == id))
         |> Kernel.++(List.wrap(entry))
-        |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
+        |> Enum.sort_by(&{&1["createdAt"], &1["id"]}, :desc)
 
       # Every flow's change lands here; only one that changes the list is
       # told, and only one that changes the view stales a snapshot of it
@@ -1031,6 +1071,8 @@ defmodule HalC2.ScheduledTasks do
       message_id: message_id(fire_key),
       flow: task["flow"],
       fire_key: fire_key,
+      # What the record showed before the run, for a run flows were down for.
+      before: %{"lastRunStatus" => task["lastRunStatus"], "updatedAt" => task["updatedAt"]},
       timer: arm_timeout(pid)
     }
 
@@ -1341,6 +1383,7 @@ defmodule HalC2.ScheduledTasks do
     {%{id: id, started: started, from: from} = run, runs} = Map.pop(state.runs, pid)
     if run[:timer], do: Process.cancel_timer(run.timer)
     state = %{state | runs: runs}
+    held? = result == :held and run[:trigger] != "manual" and is_map_key(run, :before)
 
     case state.tasks[id] do
       # Deleted while it ran.
@@ -1348,7 +1391,15 @@ defmodule HalC2.ScheduledTasks do
         if from, do: GenServer.reply(from, error("Schedule task not found.", id))
         {state, nil}
 
+      # Flows were down as a scheduled run went to start: it never began, so the
+      # record is as it was and still due. Flows arm the timer again as they start
+      # (`{:refresh_view, _, _}`), and it fires then.
+      task when held? ->
+        task = Map.merge(task, run.before)
+        {put(state, task), task}
+
       task ->
+        result = if result == :held, do: {:error, @flows_down}, else: result
         task = finished(task, result, started, run[:trigger])
         if from, do: GenServer.reply(from, {:ok, %{"task" => task}})
         {put(state, task), task}
@@ -1357,14 +1408,19 @@ defmodule HalC2.ScheduledTasks do
 
   # A scheduled run aims the next one afresh; a run asked for by hand ("manual")
   # leaves the schedule where it was, so the pending run still fires when due.
+  # A one-time task is aimed from the run's start: a run by hand that started
+  # before its time does not use it up, and its own run does. A run that found
+  # flows down never began, so it uses up no run: a one-time task keeps its time.
   defp finished(task, result, started, trigger \\ "scheduled") do
     at = now()
+    from = if match?(%{"type" => "once"}, task["schedule"]), do: started, else: at
 
     next =
       cond do
         not task["enabled"] -> nil
         trigger == "manual" and task["nextRunAt"] != nil -> task["nextRunAt"]
-        true -> next_run(task["schedule"], at)
+        result == {:error, @flows_down} and task["nextRunAt"] != nil -> task["nextRunAt"]
+        true -> next_run(task["schedule"], from)
       end
 
     Map.merge(task, %{
@@ -1403,6 +1459,8 @@ defmodule HalC2.ScheduledTasks do
 
     case result do
       {:ok, _} -> :ok
+      # Flows are down: the run never began (`complete/3` holds it).
+      {:error, :not_started} -> :held
       {:error, %{"message" => message}} -> {:error, message}
       {:error, reason} when is_binary(reason) -> {:error, reason}
       other -> {:error, inspect(other)}
@@ -1462,6 +1520,16 @@ defmodule HalC2.ScheduledTasks do
       weekday_key(a["weekdays"]) == weekday_key(b["weekdays"])
   end
 
+  defp same_schedule?(%{"type" => "once"} = a, %{"type" => "once"} = b) do
+    # Compared as instants: `Z` and `.000Z` differ in precision, not in time.
+    with %DateTime{} = at <- HalC2.Flows.Nodes.Schedule.run_at(a["runAt"]),
+         %DateTime{} = other <- HalC2.Flows.Nodes.Schedule.run_at(b["runAt"]) do
+      DateTime.compare(at, other) == :eq
+    else
+      _ -> false
+    end
+  end
+
   defp same_schedule?(a, b), do: a == b
 
   defp weekday_key(weekdays) do
@@ -1489,6 +1557,9 @@ defmodule HalC2.ScheduledTasks do
 
   defp invalid_schedule?(%{"type" => "fixed_time", "timeOfDay" => time}),
     do: time_of_day(time) == nil
+
+  defp invalid_schedule?(%{"type" => "once", "runAt" => run_at}),
+    do: HalC2.Flows.Nodes.Schedule.run_at(run_at) == nil
 
   defp invalid_schedule?(_), do: true
 
@@ -1526,6 +1597,16 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
+  # A one-time run is its time until that has passed, then nothing.
+  def next_run(%{"type" => "once", "runAt" => run_at}, from) do
+    with %DateTime{} = at <- HalC2.Flows.Nodes.Schedule.run_at(run_at),
+         :gt <- DateTime.compare(at, from) do
+      iso(at)
+    else
+      _ -> nil
+    end
+  end
+
   def next_run(_schedule, _from), do: nil
 
   defp time_of_day(time) when is_binary(time) do
@@ -1539,10 +1620,17 @@ defmodule HalC2.ScheduledTasks do
 
   # A prompt record saved before tasks were flows is due to become one, never
   # to fire: the flows' boot makes its flow before its slot can be aimed.
-  defp due?(task, at),
+  defp due?(task, at), do: armed?(task) and before?(task["nextRunAt"], at, 0)
+
+  # The timer starts before flows do, and flows can restart under it. A flow's record
+  # waits while they are down rather than fire into a run that fails: flows arm the
+  # timer again as they start, so a run missed meanwhile (a one-time run's only one)
+  # still goes. One that saw them up and found them down as it started is held
+  # (`complete/3`) and waits the same way.
+  defp armed?(task),
     do:
-      task["enabled"] and (task["page"] != nil or task["flow"] != nil) and
-        before?(task["nextRunAt"], at, 0)
+      task["enabled"] and
+        (task["page"] != nil or (task["flow"] != nil and HalC2.Flows.started() == :ok))
 
   defp missed?(%{"schedule" => %{"type" => "fixed_time"}} = task, at),
     do: before?(task["nextRunAt"], at, @missed_grace)
@@ -1765,10 +1853,7 @@ defmodule HalC2.ScheduledTasks do
     delay =
       state.tasks
       |> Map.values()
-      |> Enum.filter(
-        &(&1["enabled"] and (&1["page"] != nil or &1["flow"] != nil) and
-            not running?(state, &1["id"]))
-      )
+      |> Enum.filter(&(armed?(&1) and not running?(state, &1["id"])))
       |> Enum.flat_map(fn task ->
         case task["nextRunAt"] && DateTime.from_iso8601(task["nextRunAt"]) do
           {:ok, time, _} -> [max(DateTime.diff(time, at, :millisecond), 0)]
