@@ -170,7 +170,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
       max_write = Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
 
       with {:ok, incoming} <- incoming(clone, attempt) do
-        result =
+        # Removed in `after`, under the fetch lock, so a fetch whose run Stop ended in
+        # the middle leaves none of what it wrote (#1855). It is this attempt's own, so
+        # no other run's fetch is touched.
+        try do
           with {:ok, _} <-
                  git(
                    incoming,
@@ -213,9 +216,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
               drop(clone, attempt)
               error
           end
-
-        File.rm_rf(incoming)
-        result
+        after
+          File.rm_rf(incoming)
+        end
       end
     end)
   end

@@ -61,6 +61,7 @@ defmodule HalC2.ThreadFilesProofTest do
       "HalC2.Attachments.dir/0" => @files,
       "HalC2.Attachments.native_images/1" => @files,
       "HalC2.Attachments.prompt_text/2" => @files,
+      "HalC2.Attachments.window_notes/1" => @files,
       "HalC2.Attachments.thread_segment/1" => @files,
       "HalC2.Attachments.valid_id?/1" => @files,
       "HalC2.Attachments.read/1" => @files,

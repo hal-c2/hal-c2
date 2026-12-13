@@ -100,6 +100,36 @@ defmodule HalC2.Steps.Plugins.Memory do
     Enum.reduce(2..turns//1, context, fn _, context -> ended_turn(context, title, nil) end)
   end
 
+  # A thread the agent in `parent` delegated (`delegate_task`, or a provider's own
+  # subagent): its lineage names `parent`, and its first turn starts.
+  step "the agent in {string} delegated a Codex thread {string}",
+       %{args: [parent, title]} = context do
+    context = create(context, title, nil, "codex")
+
+    lineage = %{
+      "parentThreadId" => World.thread_id(context, parent),
+      "relationshipToParent" => "subagent"
+    }
+
+    id = World.thread_id(context, title)
+
+    context
+    |> World.put_entity(title, "thread", id, %{"s" => %{"lineage" => lineage}})
+    |> turn(title, true)
+  end
+
+  # Codex's own web search (an ACP `fetch` alike): the item says what it is, and names
+  # no tool.
+  step "the agent in {string} searches the web with its provider's own search",
+       %{args: [title]} = context do
+    called(context, title, nil)
+  end
+
+  step "a Codex thread {string} in {string} whose earlier turn searched the web with its provider's own search while the memory plugin was off",
+       %{args: [title, project]} = context do
+    context |> create(title, project, "codex") |> ended_turn(title, :web_search)
+  end
+
   step "the agent in {string} calls {string}", %{args: [title, tool]} = context do
     called(context, title, tool)
   end
@@ -217,6 +247,13 @@ defmodule HalC2.Steps.Plugins.Memory do
        %{args: [tool]} = context do
     assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
     assert message =~ "(it called #{tool})"
+    context
+  end
+
+  step "the agent is told its change waits for the user because the thread that delegated it took in outside content",
+       context do
+    assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
+    assert message =~ "(the thread that delegated it took in outside content)"
     context
   end
 
@@ -348,16 +385,20 @@ defmodule HalC2.Steps.Plugins.Memory do
     if tool do
       item = "turn-item:#{run}:fetch"
 
+      named =
+        if tool == :web_search,
+          do: %{"type" => "web_search", "patterns" => ["auth tokens"]},
+          else: %{"type" => "dynamic_tool_call", "toolName" => tool}
+
       World.put_entity(context, title, "turn-item", item, %{
-        "s" => %{
-          "id" => item,
-          "threadId" => World.thread_id(context, title),
-          "runId" => run,
-          "ordinal" => HalC2.Orchestration.next_ordinal(World.state(context, title)),
-          "type" => "dynamic_tool_call",
-          "toolName" => tool,
-          "status" => "completed"
-        }
+        "s" =>
+          Map.merge(named, %{
+            "id" => item,
+            "threadId" => World.thread_id(context, title),
+            "runId" => run,
+            "ordinal" => HalC2.Orchestration.next_ordinal(World.state(context, title)),
+            "status" => "completed"
+          })
       })
     else
       context
@@ -395,7 +436,7 @@ defmodule HalC2.Steps.Plugins.Memory do
         "runId" => context.runs[title],
         "provider" => context.instances[title],
         "itemId" => "item-#{System.unique_integer([:positive])}",
-        "itemType" => "dynamic_tool_call",
+        "itemType" => if(tool, do: "dynamic_tool_call", else: "web_search"),
         "tool" => tool,
         "status" => "completed"
       })

@@ -230,6 +230,14 @@ pub trait Mc {
         self.call("", &format!("GET {path}"), Json::Null, reply);
     }
 
+    /// GETs `path` where `environment` is served: on the saved environment's
+    /// own link, with the access token that link holds, when another client
+    /// serves it; the shell's own MC otherwise. A fake answers it as the
+    /// call `"GET <path>"` on `environment`.
+    fn get_on(&self, environment: &str, path: &str, reply: Reply) {
+        self.call(environment, &format!("GET {path}"), Json::Null, reply);
+    }
+
     // Streams on the MC's origin, beside the socket (a device's screen). A
     // fake without them has no origin to open one at.
 
@@ -634,6 +642,13 @@ impl Mc for Connection {
         self.client.get(path, move |result| {
             with_delivering(|engine| reply(engine, result.map_err(McError::from)));
         });
+    }
+
+    fn get_on(&self, environment: &str, path: &str, reply: Reply) {
+        match self.routed(environment, "") {
+            Some(link) => link.get(path, reply),
+            None => self.get(path, reply),
+        }
     }
 
     fn upload(&self, relative_url: &str, bytes: Vec<u8>, mime_type: &str, reply: Reply) {

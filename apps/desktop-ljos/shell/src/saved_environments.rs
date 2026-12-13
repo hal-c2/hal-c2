@@ -331,14 +331,25 @@ impl EnvironmentCatalog {
         ))
     }
 
-    /// The record and the credential both go.
-    pub fn forget(&mut self, id: &str) {
-        self.secrets.remove(id);
-        let before = self.environments.len();
+    /// The record and the credential both go. Why not, for the user, when
+    /// the record file could not be written: the record and its credential
+    /// stay then, as the next start would list it again.
+    pub fn forget(&mut self, id: &str) -> Result<(), String> {
+        let before = self.environments.clone();
         self.environments.retain(|kept| kept.id != id);
-        if self.environments.len() != before {
-            self.write();
+        if self.environments.len() != before.len() && !self.write() {
+            let named = before
+                .iter()
+                .find(|kept| kept.id == id)
+                .map_or(id, |kept| kept.named())
+                .to_owned();
+            self.environments = before;
+            return Err(format!(
+                "{named} could not be forgotten: the record of saved environments could not be written."
+            ));
         }
+        self.secrets.remove(id);
+        Ok(())
     }
 
     /// A renewed credential runs out at `expires_at`.
@@ -447,6 +458,44 @@ mod tests {
         assert_eq!(aside, b"{\"version\": 1, \"environments\": [{\"id\"");
         let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written, json!({"version": 1, "environments": []}));
+    }
+
+    /// The catalog can no longer be written: its scratch file's place is a
+    /// directory. What is on disk stays readable.
+    fn unwritable(dir: &Path) {
+        std::fs::create_dir(dir.join(format!("{FILE}.partial"))).unwrap();
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_be_written_does_not_forget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let store = Rc::new(MemorySecretStore::default());
+        let mut catalog = EnvironmentCatalog::open(&path, store.clone());
+        catalog.save(studio(), "secret").unwrap();
+        unwritable(dir.path());
+
+        let refused = catalog.forget("studio").unwrap_err();
+
+        assert_eq!(
+            refused,
+            "Studio could not be forgotten: the record of saved environments could not be written."
+        );
+        assert!(catalog.find("studio").is_some());
+        assert_eq!(catalog.connect("studio").credential, "secret");
+        let reloaded = EnvironmentCatalog::open(&path, store.clone());
+        assert!(reloaded.find("studio").is_some());
+        assert_eq!(store.read("studio").as_deref(), Some("secret"));
+
+        // Writable again, the retry forgets it for good.
+        std::fs::remove_dir(dir.path().join(format!("{FILE}.partial"))).unwrap();
+        catalog.forget("studio").unwrap();
+        assert!(
+            EnvironmentCatalog::open(&path, store.clone())
+                .find("studio")
+                .is_none()
+        );
+        assert_eq!(store.read("studio"), None);
     }
 
     #[test]

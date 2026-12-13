@@ -15,7 +15,9 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
   @models %{
     "codex" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
     "claudeAgent" => %{"instanceId" => "claudeAgent", "model" => "haiku"},
-    "grok" => %{"instanceId" => "grok", "model" => "grok-build"}
+    "grok" => %{"instanceId" => "grok", "model" => "grok-build"},
+    "opencode" => %{"instanceId" => "opencode", "model" => "openai/gpt-4.1"},
+    "pi" => %{"instanceId" => "pi", "model" => "fake/one"}
   }
 
   # --- setup ---------------------------------------------------------------------
@@ -703,6 +705,90 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
 
     (items ++ sessions) |> Enum.filter(&is_binary/1) |> Enum.join("\n")
   end
+
+  # --- a native fork after an undo -------------------------------------------------
+
+  # "t1" is run again on `driver` (a new thread under the same name), its run 2 undone
+  # once it finished, then run 3 taken. OpenCode keeps its sessions where every fake
+  # OpenCode sees them, as OpenCode does: a fork's process copies the source's session.
+  step "{string} ran runs 1 and 2 on {string}, the user undid run 2 and then ran run 3",
+       %{args: [thread, driver]} = context do
+    context = on_provider(context, driver)
+    title = World.thread(context, thread)["title"]
+
+    context =
+      context
+      |> World.create_thread(thread, nil, %{"title" => title, "modelSelection" => @models[driver]})
+      |> complete_through(thread, 2)
+      |> World.rollback(thread, 1, %{"restoreFiles" => false})
+
+    assert {:ok, _} = context.reply
+    World.await_state(context, thread, &(run(&1, 2)["status"] == "rolled_back"), 10_000)
+    complete_through(context, thread, 3)
+  end
+
+  defp on_provider(context, "opencode") do
+    World.put_env("FAKE_ACP_SESSIONS", opencode_sessions(context))
+    context
+  end
+
+  defp on_provider(context, "pi") do
+    installed = HalC2.Test.FakeAcp.install_pi(context, %{}, enabled: true)
+    Map.put(context, :fakes, installed.fakes)
+  end
+
+  defp on_provider(context, _driver), do: context
+
+  defp opencode_sessions(context), do: Path.join(context.mc.home, "opencode-sessions")
+
+  # What the provider's conversation for the fork held when "Try again" reached it:
+  # the cut each provider was asked for, or the session the fork's provider kept.
+  step "the provider's conversation for {string} holds run 1 and not runs 2 or 3",
+       %{args: [fork]} = context do
+    state = finished(context, fork)
+    source = World.state(context, "t1")
+    run_1 = provider_turn(source, run(source, 1))["nativeTurnRef"]["nativeId"]
+
+    case context.prompt_driver do
+      "codex" ->
+        # Codex copies its thread through run 1's turn and has nothing to cut after it.
+        assert %{"lastTurnId" => ^run_1} = List.last(World.codex_requests(context, "thread/fork"))
+
+        refute Enum.any?(
+                 World.codex_requests(context, "thread/revert"),
+                 &String.starts_with?(&1["threadId"], "forked-")
+               )
+
+      "claudeAgent" ->
+        argv = List.last(World.claude_starts(context))
+        assert "--fork-session" in argv
+        assert "--resume-session-at=#{run_1}" in argv
+
+      "opencode" ->
+        [session] =
+          for thread <- StreamState.list(state, "provider-thread"),
+              id = get_in(thread, ["nativeThreadRef", "nativeId"]),
+              do: id
+
+        asked =
+          for message <- opencode_sessions(context) |> Path.join("#{session}.json") |> read_json(),
+              message["info"]["role"] == "user",
+              do: hd(message["parts"])["text"]
+
+        assert asked == ["write run-1.txt", "Try again"]
+
+      "pi" ->
+        # The fake Pi's reply names the conversation it answered after.
+        assert List.last(World.replies(context, fork)) =~ ~r/after \[write run-1\.txt\]$/
+    end
+
+    assert %{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}} =
+             transfer(context, fork, "fork")
+
+    context
+  end
+
+  defp read_json(path), do: path |> File.read!() |> JSON.decode!()
 
   # --- outcomes: merging back ----------------------------------------------------
 

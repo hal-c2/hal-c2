@@ -11,6 +11,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
   import ExUnit.Assertions
   import ExUnit.CaptureLog, only: [with_log: 1]
 
+  alias HalC2.Steps.Settings.Updates
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
   alias HalC2.Test.WsClient
@@ -1179,6 +1180,62 @@ defmodule HalC2.Steps.Platform.Upgrades do
     client = WsClient.send_json(World.client(context), %{"t" => "ping"})
     {_, client} = Mc.await(client, &(&1["t"] == "pong"))
     World.put_client(context, client)
+  end
+
+  # --- the desktop app as the MC's launcher --------------------------------------------
+  #
+  # The one launcher the MC asks to update it is the desktop app that started it
+  # (`HalC2.DesktopUpdate`), a socket listening for update control messages.
+
+  # It takes the request and says nothing; its acknowledgement deadline is the one
+  # left, made to pass at once.
+  step "the service launcher is not answering", context do
+    assert HalC2.DesktopUpdate.ack_timeout() == :timer.seconds(30)
+    World.put_app_env(:desktop_update_timeout, :infinity)
+    World.put_app_env(:desktop_ack_timeout, 0)
+
+    context
+    |> Updates.desktop_plays([])
+    |> Map.put(:input, %{"targetVersion" => "latest"})
+  end
+
+  step "the update fails after thirty seconds saying the launcher did not respond", context do
+    assert {:error, _, %{"_tag" => "ServerSelfUpdateError", "reason" => reason}} = context.reply
+    assert reason == "The desktop app did not respond to the update request."
+    {_request, context} = Updates.control(context, "requestDesktopUpdate")
+    # Told to drop the request it never answered.
+    {_cancelled, context} = Updates.control(context, "cancelDesktopUpdate")
+    context
+  end
+
+  step "the running MC keeps serving", context do
+    refute_received {:hal_c2_restart, _}
+    client = WsClient.send_json(Mc.connect(context.mc), %{"t" => "ping"})
+    {_, _client} = Mc.await(client, &(&1["t"] == "pong"))
+    context
+  end
+
+  # No deadline can end it: only the launcher going away.
+  step "an update request is waiting on the service launcher", context do
+    World.put_app_env(:desktop_update_timeout, :infinity)
+    World.put_app_env(:desktop_ack_timeout, :infinity)
+    context = Updates.desktop_plays(context, [])
+    {client, id} = Updates.start_update(Mc.connect(context.mc), "latest")
+    {_request, context} = Updates.control(context, "requestDesktopUpdate")
+    context |> World.put_client("updater", client) |> Map.put(:update_id, id)
+  end
+
+  step "the service launcher disconnects", context do
+    Mint.HTTP.close(context.desktop.conn)
+    context
+  end
+
+  step "the update fails saying the launcher disconnected before acknowledging", context do
+    {frames, _client} = Updates.collect(World.client(context, "updater"), context.update_id, [])
+
+    assert %{"t" => "error", "detail" => %{"reason" => reason}} = List.last(frames)
+    assert reason == "The desktop app disconnected before acknowledging the update request."
+    context
   end
 
   step "an MC that is neither the desktop app's server nor a background service", context do

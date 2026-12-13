@@ -106,6 +106,20 @@ Feature: Windows, zoom and quitting
       When another app's window is active
       Then the window controls are grey
 
+    # A shell drawn under a transparent title bar (Qt.ExpandedClientAreaHint, the
+    # glass example) puts its sidebar toggle beside the traffic lights; AppKit's own
+    # title, which Ljós leaves showing there (hal-c2/ljos-ui#1285), lay under it.
+    # Proved by title_bar.rs's tests (the decision) and macos_window.rs (AppKit), not
+    # yet by a step: no Linux test sees AppKit's title.
+    @desktop @backlog-desktop
+    Scenario: The system title never lies under the app's own toolbar on macOS
+      Given the user is on macOS
+      And the shell draws under the window's transparent title bar
+      Then the traffic lights are shown
+      And AppKit draws no title in the title bar
+      And the window is still titled "HAL-C2" in the Window menu
+      And the sidebar toggle sits to the right of the traffic lights at every sidebar width
+
     # The window system does the moving; offscreen tests can only see the ask.
     @desktop @backlog-desktop
     Scenario: Dragging the header asks the window system to move the window

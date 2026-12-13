@@ -1019,7 +1019,8 @@ defmodule HalC2.Steps.Common do
     exists? = World.git!(context.cwd, ["branch", "--list", branch]) != ""
     args = if exists?, do: [path, branch], else: ["-b", branch, path]
     World.git!(context.cwd, ["worktree", "add", "-q" | args])
-    Map.put(context, :other_worktree, path)
+    # As git names it: a scratch folder reached through a symlink is listed by its target.
+    Map.put(context, :other_worktree, World.git!(path, ~w(rev-parse --show-toplevel)))
   end
 
   # Expanding a file of the working tree review (`review.getDiffFileContents`).

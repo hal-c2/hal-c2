@@ -4,11 +4,14 @@
 #   docs/user/mcp-connectors.md
 #   packages/qml/HalC2/Bricks/McpConnectorsSettings.qml (the shared page)
 #   features/mc/orchestration/mcp-connectors.feature (what agents receive)
+#   apps/server-ex/lib/hal_c2/mcp/project_config.ex (mcpConnectors.projectConfigs)
+#   hal-c2/hal-c2#1941 (repository MCP configs only in trusted workspaces)
 #
 # The shared QML page and both shells' settings registries ship with the MC
 # behaviour; the desktop and mobile feature runners have no steps for the new
 # page yet, so these scenarios stay @backlog on their surfaces until that
-# coverage lands. The TUI has no settings surface that reaches MC rows today.
+# coverage lands (hal-c2/hal-c2#1939). The TUI has no settings surface that
+# reaches MC rows today.
 Feature: Configuring MCP connectors in Settings
   Settings → MCP connectors holds the MCP servers every agent session on the
   selected environments gets. A secret value is typed once and kept by the
@@ -87,6 +90,40 @@ Feature: Configuring MCP connectors in Settings
     When the user gives it the arguments --root "/home/me/My Projects"
     And saves
     Then the connector runs with the two arguments "--root" and "/home/me/My Projects"
+
+  # A project's own .mcp.json is the project's, not the user's: the page lists
+  # its servers so the user can see what agents in that project get, and
+  # edits them in the file, not here.
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: A trusted project's .mcp.json servers are listed read-only
+    Given project "Shop" is trusted and its .mcp.json has a server "lint"
+    When the user opens the MCP connectors settings
+    Then the server "lint" is listed under "Shop" from ".mcp.json"
+    And it cannot be edited, turned off or removed on the page
+
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: An untrusted project's .mcp.json is shown as not loaded
+    Given project "Shop" is not trusted and has a .mcp.json
+    When the user opens the MCP connectors settings
+    Then "Shop" says its .mcp.json is not loaded because the project is not trusted
+
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: A project server the user's connector overrides says so
+    Given a connector "github" in the MCP connectors settings
+    And project "Shop" is trusted and its .mcp.json has a server "github"
+    When the user opens the MCP connectors settings
+    Then the project's "github" says the user's connector is used instead
+
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: A malformed .mcp.json shows its error
+    Given project "Shop" is trusted and its .mcp.json is not valid JSON
+    When the user opens the MCP connectors settings
+    Then "Shop" shows that its .mcp.json could not be read, and why
+
+  @tui @backlog-tui @priority-low
+  Scenario: Seeing project MCP servers from the terminal client
+    Given the user opens settings in the terminal client
+    Then the servers each trusted project's .mcp.json adds are listed
 
   @tui @backlog-tui @priority-low
   Scenario: Configuring MCP connectors from the terminal client
