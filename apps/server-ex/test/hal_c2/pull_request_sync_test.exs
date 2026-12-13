@@ -364,6 +364,45 @@ defmodule HalC2.PullRequestSyncTest do
              pull_requests(id)
   end
 
+  test "a host whose read exits does not stop the other hosts' syncs", %{dir: dir} do
+    a = thread!("t-up")
+    {:ok, _} = link(a, 5, "manual")
+    b = thread!("t-down")
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.pull-request.link",
+        "threadId" => b,
+        "host" => "ghe.example.com",
+        "repository" => "corp/api",
+        "number" => 7,
+        "url" => "https://ghe.example.com/corp/api/pull/7",
+        "source" => "manual"
+      })
+
+    rules!(dir, [summary_rule("OPEN", nil), stack_rule(404)])
+
+    # The host that exits is reduced first: the other must still be applied after it.
+    Application.put_env(:hal_c2, :pull_request_reader, fn [%{"host" => host}] = refs ->
+      if host == "ghe.example.com" do
+        exit({:noproc, {GenServer, :call, [:down, :read, 5_000]}})
+      else
+        Process.sleep(150)
+        HalC2.PullRequests.summaries(refs)
+      end
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    sync = start_supervised!({Sync, interval: nil})
+
+    :ok = Sync.sweep()
+    # The exiting host did not take the sweep down with it, and its read is left for the next.
+    assert Process.alive?(sync)
+    # The sweep's own return already carries the up host's sync.
+    assert [%{"snapshot" => %{"state" => "open"}}] = thread(a)["pullRequests"]
+    assert [%{"snapshot" => nil}] = thread(b)["pullRequests"]
+  end
+
   test "a merged pull request settles its thread", %{dir: dir} do
     id = thread!("t-merged")
     {:ok, _} = link(id, 5, "manual")

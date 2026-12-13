@@ -272,6 +272,12 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     fifo = Path.join(Mc.tmp_dir(context.mc, "slow-host"), "answer")
     {_, 0} = System.cmd("mkfifo", [fifo])
 
+    # However the scenario ends, open the fifo read-write (it never blocks) and close
+    # it, so the fake host's `cat` is released instead of outliving the deleted dir.
+    ExUnit.Callbacks.on_exit(fn ->
+      with {:ok, fd} <- File.open(fifo, [:read, :write, :raw]), do: File.close(fd)
+    end)
+
     context
     |> World.cli_rules(%{
       "args" => ["api graphql", "github.example.com"],

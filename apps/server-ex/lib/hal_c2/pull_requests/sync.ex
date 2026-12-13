@@ -178,13 +178,19 @@ defmodule HalC2.PullRequests.Sync do
         ordered: false,
         timeout: :infinity
       )
-      |> Enum.reduce({state, MapSet.new()}, fn {:ok, {due, summaries}}, acc ->
-        Enum.reduce(due, acc, fn {key, entries}, acc ->
-          case summaries[refs[key]] do
-            nil -> acc
-            summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
-          end
-        end)
+      |> Enum.reduce({state, MapSet.new()}, fn
+        {:ok, {due, summaries}}, acc ->
+          Enum.reduce(due, acc, fn {key, entries}, acc ->
+            case summaries[refs[key]] do
+              nil -> acc
+              summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
+            end
+          end)
+
+        # A host's task that died or was killed leaves its links for the next sweep.
+        {:exit, reason}, acc ->
+          Logger.warning("pull request sync of a host exited: #{inspect(reason)}")
+          acc
       end)
 
     state
@@ -195,11 +201,19 @@ defmodule HalC2.PullRequests.Sync do
   end
 
   # A host whose read fails leaves its links for the next sweep; the others go on.
+  # An exit (a call to a process that is down) is no different from a raise here: it
+  # would otherwise take the whole sweep, and the other hosts' reads, with it. The
+  # reader is `HalC2.PullRequests.summaries/1` unless `:pull_request_reader` stands in.
   defp summaries(host, refs) do
-    HalC2.PullRequests.summaries(refs)
+    reader = Application.get_env(:hal_c2, :pull_request_reader, &HalC2.PullRequests.summaries/1)
+    reader.(refs)
   rescue
     error ->
       Logger.warning("pull request sync of #{host} failed: #{Exception.message(error)}")
+      %{}
+  catch
+    :exit, reason ->
+      Logger.warning("pull request sync of #{host} exited: #{inspect(reason)}")
       %{}
   end
 
