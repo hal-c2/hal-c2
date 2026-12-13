@@ -1382,7 +1382,7 @@ defmodule HalC2.Plugins do
   def handle_continue(:scan, state), do: {:noreply, state |> scan() |> reconcile() |> push()}
 
   @impl true
-  def handle_call(:list, _from, state), do: {:reply, list(state), state}
+  def handle_call(:list, _from, state), do: {:reply, list(wake_sandboxes(state)), state}
   def handle_call(:installed, _from, state), do: {:reply, installed(state), state}
 
   def handle_call(:rescan, _from, state) do
@@ -1579,7 +1579,7 @@ defmodule HalC2.Plugins do
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watch({:list, pid}, ref)
-    {:reply, list(state), state}
+    {:reply, list(wake_sandboxes(state)), state}
   end
 
   def handle_call({:subscribe_topic, pid, id, topic, ref}, _from, state) do
@@ -1759,11 +1759,12 @@ defmodule HalC2.Plugins do
   end
 
   # A running plugin's sandbox booted (`HalC2.Plugins.Sandbox`): its pure node types'
-  # specs, until it boots again or the plugin stops.
+  # specs, until it boots again or the plugin stops. The listing is pushed, since a boot
+  # after a refusal clears its `sandboxError`.
   def handle_info({:sandbox_specs, id, specs}, state) do
     case state.plugins[id] do
       %{sup: sup, pure: pure} when sup != nil and pure != nil ->
-        {:noreply, state |> put_in([:plugins, id, :pure_specs], specs) |> sync()}
+        {:noreply, state |> put_in([:plugins, id, :pure_specs], specs) |> sync() |> push()}
 
       _ ->
         {:noreply, state}
@@ -3032,6 +3033,17 @@ defmodule HalC2.Plugins do
     plugins = state.plugins |> Map.values() |> Enum.sort_by(& &1.id)
     sandbox = sandbox_check(plugins)
     Enum.map(plugins, &entry(&1, sandbox))
+  end
+
+  # Listing the plugins asks a running plugin's sandbox that never booted (this machine
+  # refused it, say) to boot again, so a machine the user fixed runs its nodes without
+  # turning it off and on; a boot sends `{:sandbox_specs, ...}`, which pushes the listing.
+  defp wake_sandboxes(state) do
+    for {id, %{sup: sup, pure: pure} = plugin} <- state.plugins,
+        sup != nil and pure != nil and (Map.get(plugin, :pure_specs) || %{}) == %{},
+        do: HalC2.Plugins.Sandbox.wake(id)
+
+    state
   end
 
   # The sandbox probe is machine-global, so a listing asks it once for all its pure plugins.

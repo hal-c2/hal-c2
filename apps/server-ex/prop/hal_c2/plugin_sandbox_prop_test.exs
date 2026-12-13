@@ -18,7 +18,10 @@ defmodule HalC2.PluginSandboxPropTest do
     makes it), a sandbox that has to start fails the call saying so, without counting
     a crash; it asks again on every start until it is let, and once let it is not
     asked again. `Sandbox.check/0`, which the plugin list reads, answers the last
-    probe and probes only when there was none, across restarts of the plugin.
+    probe and probes only when there was none, across restarts of the plugin;
+  - `Sandbox.wake/1`, which listing the plugins sends a sandbox that never booted, boots
+    one with no VM as its next call would (asking a refused probe again), and leaves a
+    running or given-up one alone.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -85,10 +88,14 @@ defmodule HalC2.PluginSandboxPropTest do
       {1, {:call, __MODULE__, :break, [boolean()]}},
       {2, {:call, __MODULE__, :refuse, [boolean()]}},
       {1, {:call, __MODULE__, :check, []}},
+      {1, {:call, __MODULE__, :wake, []}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
 
+  # A broken script fails its boot after the boot was asked for; a call waits for that,
+  # and `wake/0` only for a boot that gets ready.
+  def precondition(s, {:call, _, :wake, []}), do: not s.broken
   def precondition(_s, _call), do: true
 
   def next_state(s, _result, {:call, _, :call, [_]}) when s.off, do: s
@@ -99,6 +106,11 @@ defmodule HalC2.PluginSandboxPropTest do
   end
 
   def next_state(s, _result, {:call, _, :call, [function]}), do: called(s, function)
+  def next_state(s, _result, {:call, _, :wake, []}) when s.off or s.vm, do: s
+
+  def next_state(s, _result, {:call, _, :wake, []}),
+    do: if(starts?(s), do: %{s | probed: :ok, vm: true}, else: %{s | probed: :refused})
+
   def next_state(s, _result, {:call, _, :break, [broken]}), do: %{s | broken: broken}
   def next_state(s, _result, {:call, _, :refuse, [refused]}), do: %{s | refused: refused}
   def next_state(s, _result, {:call, _, :check, []}), do: %{s | probed: kept(s)}
@@ -174,6 +186,32 @@ defmodule HalC2.PluginSandboxPropTest do
   # What the plugin list reads.
   def check, do: Sandbox.check()
 
+  # What listing the plugins does (`Sandbox.wake/1`), then, if a boot began, its
+  # receipt: the specs the sandbox sends once ready.
+  def wake do
+    pid = Process.get(:sandbox)
+    flush_specs()
+    :ok = Sandbox.wake(pid)
+
+    if :sys.get_state(pid).status == :booting do
+      receive do
+        {:sandbox_specs, "plugin", _specs} -> :ok
+      after
+        5_000 -> :never_ready
+      end
+    else
+      :ok
+    end
+  end
+
+  defp flush_specs do
+    receive do
+      {:sandbox_specs, _, _} -> flush_specs()
+    after
+      0 -> :ok
+    end
+  end
+
   # The plugin starts again: a new host, as its supervisor would start.
   def restart do
     :ok = GenServer.stop(Process.get(:sandbox))
@@ -195,7 +233,8 @@ defmodule HalC2.PluginSandboxPropTest do
            grace: @grace,
            boot_timeout: 5_000,
            max_restarts: @max_restarts,
-           max_seconds: 3_600
+           max_seconds: 3_600,
+           notify: self()
          ]}
       )
 
@@ -225,6 +264,8 @@ defmodule HalC2.PluginSandboxPropTest do
 
     File.chmod!(bwrap, 0o755)
     Application.put_env(:hal_c2, :bwrap_paths, %{"bwrap" => bwrap, "prlimit" => bwrap})
+    # `HalC2.Bwrap.executable/1` answers Linux only; the fake bwrap runs anywhere.
+    Application.put_env(:hal_c2, :os_type, {:unix, :linux})
     Process.put(:refused, refused)
     Process.put(:bwrap, bwrap)
     Process.put(:script, script)
@@ -234,6 +275,7 @@ defmodule HalC2.PluginSandboxPropTest do
 
   defp end_case do
     Application.delete_env(:hal_c2, :bwrap_paths)
+    Application.delete_env(:hal_c2, :os_type)
 
     with pid when is_pid(pid) <- Process.delete(:sandbox),
          true <- Process.alive?(pid),

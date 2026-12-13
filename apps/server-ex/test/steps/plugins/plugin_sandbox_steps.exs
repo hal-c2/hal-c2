@@ -29,6 +29,41 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
     context
   end
 
+  step "the node fails saying its sandbox needs unprivileged user namespaces", context do
+    assert {:error, why} = context.result
+    assert why =~ "#{context.plugin}'s sandbox cannot start: "
+    assert why =~ "needs unprivileged user namespaces"
+    context
+  end
+
+  step "the user follows the plugin list", context do
+    HalC2.Plugins.subscribe(self())
+    context
+  end
+
+  # The push the sandbox's boot sends, its receipt; the listing the subscription answered
+  # was made before the boot.
+  step "the plugin list is pushed with {string} no longer marked as unable to start its sandbox",
+       %{args: [id]} = context do
+    assert %{"sandboxed" => true} = pushed(id, &(&1["sandboxError"] == nil))
+    context
+  end
+
+  defp pushed(id, fun) do
+    receive do
+      {:hal_c2_plugins, _mc, plugins} ->
+        entry = Enum.find(plugins, &(&1["id"] == id))
+        if entry && fun.(entry), do: entry, else: pushed(id, fun)
+    after
+      10_000 -> flunk("no listing of #{id} as expected was pushed")
+    end
+  end
+
+  step "a flow's node {string} runs", %{args: [type]} = context do
+    assert HalC2.Plugins.run_node(type, %{"a" => 1}, %{"b" => 1}, %{}) == {:ok, %{"sum" => 2}}
+    context
+  end
+
   # The same bwrap now hands its arguments to the real one: the refusal the MC kept
   # must be asked again for the plugin to run.
   step "the user lets bubblewrap create user namespaces on this machine", context do

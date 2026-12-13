@@ -12,7 +12,7 @@ Feature: A plugin's sandbox that cannot start on this machine
   machines refuse them: Ubuntu 24.04 and later do, through AppArmor, unless bubblewrap
   has a profile. The plugin list says so for each sandboxed plugin before a flow runs
   one of its nodes, in words that say what to change, and a machine the user fixes runs
-  them on the next try.
+  them on the next try, or once the user opens the plugin list.
 
   Background:
     Given a connected environment
@@ -23,7 +23,13 @@ Feature: A plugin's sandbox that cannot start on this machine
     And the package "pure-probe" whose pure node "escape" tries to get out is enabled
     When the user lists the plugins
     Then "pure-probe" is marked as unable to start its sandbox, saying the machine's AppArmor blocks user namespaces
-    And the node "sum" of "pure-probe" fails saying its sandbox needs unprivileged user namespaces
+
+  @mc
+  Scenario: A sandboxed plugin's node says its sandbox cannot start where user namespaces are blocked
+    Given this machine blocks unprivileged user namespaces
+    And the package "pure-probe" whose pure node "escape" tries to get out is enabled
+    When the node "sum" of "pure-probe" runs
+    Then the node fails saying its sandbox needs unprivileged user namespaces
 
   @mc
   Scenario: A machine the user fixes runs the plugin's nodes on the next try
@@ -33,3 +39,14 @@ Feature: A plugin's sandbox that cannot start on this machine
     When the user lets bubblewrap create user namespaces on this machine
     Then the node "sum" of "pure-probe" still runs
     And once the user lists the plugins, "pure-probe" is not marked as unable to start its sandbox
+
+  # The sandbox was refused as the plugin started, so the MC offers none of its node types
+  # until it boots: following the plugin list asks it to boot again.
+  @mc
+  Scenario: Opening the plugin list on a machine the user fixed starts the plugin's sandbox
+    Given this machine blocks unprivileged user namespaces
+    And the package "pure-probe" whose pure node "escape" tries to get out is enabled
+    When the user lets bubblewrap create user namespaces on this machine
+    And the user follows the plugin list
+    Then the plugin list is pushed with "pure-probe" no longer marked as unable to start its sandbox
+    And a flow's node "pure-probe.sum" runs

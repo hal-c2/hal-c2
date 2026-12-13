@@ -114,6 +114,13 @@ defmodule HalC2.Plugins.Sandbox do
     end
   end
 
+  @doc """
+  Asks plugin `plugin`'s sandbox to boot now if it has no VM, as `boot: true` does at
+  start: a sandbox whose boot was refused tries again. Never waits.
+  """
+  @spec wake(server) :: :ok
+  def wake(plugin), do: GenServer.cast(server(plugin), :boot)
+
   @doc "Pure node type `module`'s `spec/0`, from the sandbox."
   @spec spec(server, String.t()) :: {:ok, map} | {:error, String.t()}
   def spec(plugin, module) do
@@ -315,6 +322,9 @@ defmodule HalC2.Plugins.Sandbox do
   end
 
   def handle_continue(:boot, state), do: {:noreply, state}
+
+  @impl true
+  def handle_cast(:boot, state), do: handle_continue(:boot, state)
 
   @impl true
   def handle_call(:specs, _from, state), do: {:reply, state.specs, state}
