@@ -7,28 +7,27 @@ name: mobile
 # crate and what its features change build cold. They never save a cache
 # of their own.
 #
-# On a pull request a newer push cancels the older run, and the first failure stops the run:
-# each job ends with a step that, after a failed step, cancels the whole run (`gh run
-# cancel`), and the shards fail fast. So no runner keeps working on a run already lost while
-# the organisation's 20 runners have hundreds of jobs queued. A push to main and a dispatch
-# run every job to its end, one run at a time; a newer one waits and replaces any already
-# waiting.
+# A pull request runs only `phone`: format, unit and property tests, the QML compile check
+# and the features runner's clippy, in one job that stops at its first failure. A newer push
+# cancels the older run.
+#
+# The scenarios (`features`, three shares) run only in ci.yml's main check, which calls this
+# workflow whole on what changed since `verified` every few hours and on everything nightly,
+# and files the `main-check` issue when a job fails. A dispatch runs every job.
 
 on:
-  push:
-    branches:
-      - main
-    paths: &paths
+  # The phone's crate, the shell, controllers and MC client it runs on (and the features
+  # World and steps its runner shares), and the bricks and the phone's QML it compiles.
+  # Scenarios alone do not start it, as in desktop.yml: the Ledger check in ci.yml
+  # fails one that breaks the RATCHET, and the main check runs the rest.
+  pull_request:
+    paths:
       - "apps/mobile/**"
-      # The shell, controllers and MC client the phone runs on (and the
-      # features World and steps its runner shares), the bricks and the
-      # phone's QML it compiles, and the scenarios its RATCHET holds.
       - "apps/desktop/**"
       - "packages/qml/**"
-      - "features/**"
       - ".github/workflows/mobile.yml"
-  pull_request:
-    paths: *paths
+  # ci.yml's main check.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -177,16 +176,17 @@ jobs:
     # default-globs.txt) is too long for one job, so it runs in three
     # shares split by a hash of each scenario's id (HAL_C2_FEATURES_SHARD):
     # every scenario is in exactly one, whatever default-globs.txt gains.
-    # Two at a time, so they do not hold every runner. On main one failing
-    # does not cancel the rest; on a pull request it stops the run (the
-    # header).
+    # Only in the main check (the header), after `phone`, and two at a time,
+    # so they do not hold every runner. One failing does not cancel the
+    # rest, so the `main-check` issue names every share that fails.
+    needs: [phone]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     strategy:
-      fail-fast: ${{ github.event_name == 'pull_request' }}
+      fail-fast: false
       max-parallel: 2
       matrix:
         shard: [1, 2, 3]
@@ -208,14 +208,3 @@ jobs:
         env:
           HAL_C2_FEATURES_SHARD: ${{ matrix.shard }}/3
         run: cargo test -q --target-dir ../desktop/target -p hal_c2_mobile --test features
-
-      # Fail fast (the header): on a pull request the run's other jobs stop and their
-      # runners go back to the queue. From the workspace, so it runs when checkout failed.
-      - name: Fail fast
-        if: failure() && github.event_name == 'pull_request'
-        working-directory: ${{ github.workspace }}
-        run: gh run cancel "$RUN" -R "$REPO"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ github.run_id }}
-          REPO: ${{ github.repository }}
