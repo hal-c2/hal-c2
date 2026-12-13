@@ -280,6 +280,58 @@ defmodule HalC2.Web.SocketTest do
            ] = skipped
   end
 
+  # Regression: superseded progress stayed charged to the subscription's byte budget
+  # while held, so a burst of large output from one command cost the client a resync.
+  test "a busy socket's burst of large tool progress is held as its latest, not resynced", %{
+    port: port
+  } do
+    previous = Application.fetch_env(:hal_c2, :socket_max_buffered)
+    Application.put_env(:hal_c2, :socket_max_buffered, 256 * 1024)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :socket_max_buffered, value)
+        :error -> Application.delete_env(:hal_c2, :socket_max_buffered)
+      end
+    end)
+
+    tool = fn detail ->
+      {"turn-item", "tool",
+       %{"s" => %{"type" => "command_execution", "status" => "running", "detail" => detail}}}
+    end
+
+    {:ok, _} = HalC2.Streams.commit("th-burst", :thread, [tool.("")])
+    shape = %{"type" => "stream", "mc" => Atom.to_string(node()), "stream" => "th-burst"}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+    {%{"t" => "live"}, _, client} = WsClient.recv_until(client, &(&1["t"] == "live"))
+
+    [socket] = Map.keys(:sys.get_state(HalC2.Streams.ensure("th-burst")).subscribers)
+    :ok = :sys.suspend(socket)
+
+    # Together twice the budget; each update alone a sixteenth of it.
+    outputs = for n <- 1..32, do: String.duplicate(<<?a + rem(n, 26)>>, 16 * 1024)
+
+    seq =
+      Enum.reduce(outputs, 0, fn output, _ ->
+        {:ok, seq} = HalC2.Streams.commit("th-burst", :thread, [tool.(output)])
+        seq
+      end)
+
+    :ok = :sys.resume(socket)
+    latest = List.last(outputs)
+
+    {frame, skipped, _client} =
+      WsClient.recv_until(client, fn frame ->
+        frame["t"] == "resync" or
+          (frame["t"] == "events" and List.last(frame["events"]) |> hd() == seq)
+      end)
+
+    assert [] = for(%{"t" => "resync"} = resync <- [frame | skipped], do: resync)
+
+    assert [_seq, "turn-item", "tool", %{"s" => %{"detail" => ^latest}}, _at] =
+             List.last(frame["events"])
+  end
+
   test "a stream named by environment resumes on the MC serving it; an unknown one fails",
        %{port: port} do
     {:ok, first} =

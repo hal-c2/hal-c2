@@ -555,6 +555,50 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     World.put_client(context, client)
   end
 
+  # The socket takes nothing while the updates are committed, so all 150 wait in one
+  # hold however fast the machine writes them: 9.6 MB of updates against 8 MiB.
+  step "the command reports 150 updates of 64 KiB of output each within 50 milliseconds",
+       context do
+    :ok = :sys.suspend(context.socket)
+
+    seqs =
+      for i <- 1..150 do
+        output = String.duplicate(<<?a + rem(i, 26)>>, 64 * 1024)
+
+        {:ok, seq} =
+          HalC2.Streams.commit(context.stream, :thread, [
+            {"turn-item", "t1", %{"s" => %{"detail" => output}}}
+          ])
+
+        seq
+      end
+
+    :ok = :sys.resume(context.socket)
+
+    Map.merge(context, %{
+      seq: List.last(seqs),
+      output: String.duplicate(<<?a + rem(150, 26)>>, 64 * 1024)
+    })
+  end
+
+  step "the subscription stays live within its 8 MiB budget", context do
+    {frame, frames, client} =
+      WsClient.recv_until(World.client(context), &(&1["t"] in ["events", "resync"]))
+
+    assert Enum.filter(frames, &(&1["id"] == 1)) == []
+    assert frame["t"] == "events"
+    context |> Map.put(:frame, frame) |> World.put_client(client)
+  end
+
+  step "the client receives the command's latest output", context do
+    {seq, output} = {context.seq, context.output}
+
+    assert [[^seq, "turn-item", "t1", %{"s" => %{"detail" => ^output}}, _]] =
+             context.frame["events"]
+
+    context
+  end
+
   step "clients hold several subscriptions open", context do
     # Two threads of 2 MB each: what a socket kept of them would show in its memory.
     big = String.duplicate("x", 100_000)
@@ -735,6 +779,40 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
   step "the client follows the MC's config", context do
     Mc.ensure(HalC2.Settings)
     World.put_client(context, Mc.config(World.client(context)))
+  end
+
+  # The MC announces its lifecycle on the config shape: the config is its welcome and
+  # `config.ready` its ready, and providers' statuses come with them.
+  step "the client follows the MC's lifecycle stream", context do
+    Mc.ensure(HalC2.Settings)
+    World.put_client(context, Mc.config(World.client(context)))
+  end
+
+  # Busy for the moment, so the changes reach the MC together however slow it is.
+  step "several providers change status within a moment", context do
+    :ok = :sys.suspend(HalC2.Settings)
+    for _ <- 1..3, do: HalC2.Settings.notify_providers()
+    :ok = :sys.resume(HalC2.Settings)
+    context
+  end
+
+  step "the client receives one update that holds the latest statuses", context do
+    providers? = &(&1["t"] == "config.providers")
+    {frame, client} = Mc.await(World.client(context), providers?)
+
+    ids = for %{"instanceId" => id} <- HalC2.Environment.providers(), do: id
+    assert for(%{"instanceId" => id} <- frame["providers"], do: id) == ids
+
+    # The MC told the socket all it will; anything more would be here before the pong.
+    :sys.get_state(HalC2.Settings)
+
+    {_pong, frames, client} =
+      client
+      |> WsClient.send_json(%{"t" => "ping"})
+      |> WsClient.recv_until(&(&1["t"] == "pong"))
+
+    assert Enum.filter(frames, providers?) == []
+    World.put_client(context, client)
   end
 
   step "it adds a keybinding and then removes it", context do

@@ -479,6 +479,53 @@ defmodule HalC2.Web.Router do
     end)
   end
 
+  # The sidebar for a client that loads it before it opens a socket: every MC's rows,
+  # and the version each is at, which a shell subscription sends as "have" to be sent
+  # only what changed since. Read from the shell's table: no lookup holds it up.
+  get "/api/orchestration/shell" do
+    with_scope(conn, "orchestration:read", fn _session ->
+      %{mcs: mcs, rows: rows} = HalC2.Shell.snapshot()
+
+      {200,
+       %{
+         "mcs" =>
+           for(
+             mc <- mcs,
+             do: %{
+               "mc" => Atom.to_string(mc.mc),
+               "environment" => mc.environment,
+               "epoch" => mc.epoch,
+               "rev" => mc.rev
+             }
+           ),
+         "rows" => for({mc, id, kind, row} <- rows, do: [Atom.to_string(mc), id, kind, row])
+       }}
+    end)
+  end
+
+  # One thread whole, as `hal-c2.threadRows` answers it, read on the MC that has it.
+  get "/api/orchestration/threads/:thread_id" do
+    with_scope(conn, "orchestration:read", fn _session ->
+      rows = HalC2.Shell.query(id: thread_id, kind: "thread")
+
+      case Enum.find_value(rows, fn {{mc, _}, {_, row}} -> row["deletedAt"] == nil && mc end) do
+        nil ->
+          {404,
+           %{
+             "_tag" => "EnvironmentResourceNotFoundError",
+             "code" => "not_found",
+             "reason" => "thread_not_found",
+             "traceId" => trace_id()
+           }}
+
+        mc ->
+          input = %{"threadId" => thread_id}
+          {:ok, thread} = :erpc.call(mc, HalC2.Rpc, :handle, ["hal-c2.threadRows", input])
+          {200, Map.delete(thread, "next")}
+      end
+    end)
+  end
+
   # Client spans (OTLP JSON), kept in the MC's trace file and handed to the
   # running trace exporters (`HalC2.Traces.accept/1`).
   post "/api/observability/v1/traces" do

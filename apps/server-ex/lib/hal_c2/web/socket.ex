@@ -2423,7 +2423,7 @@ defmodule HalC2.Web.Socket do
       Map.get(buffer, :replay, false) ->
         {:push, events_frame(id, events, seq), state}
 
-      bytes > @max_buffered or count > @max_buffered_events ->
+      bytes > max_buffered() or count > @max_buffered_events ->
         # The client has everything before the oldest event it has not been sent.
         oldest = List.last(buffer.events) || hd(events)
         state = unsubscribe(state, id)
@@ -2446,10 +2446,15 @@ defmodule HalC2.Web.Socket do
     # With nothing else waiting, the progress waits for more of itself.
     hold? = progress? and (held? or buffer.events == [])
 
+    {held, bytes} =
+      if hold?,
+        do: merge_held(events, buffer.events, buffer.bytes),
+        else: {Enum.reverse(events, buffer.events), buffer.bytes + size}
+
     buffer =
       Map.merge(buffer, %{
-        events: Enum.reverse(events, buffer.events),
-        bytes: buffer.bytes + size,
+        events: held,
+        bytes: bytes,
         count: Map.get_lazy(buffer, :count, fn -> length(buffer.events) end) + length(events),
         seq: seq
       })
@@ -2469,6 +2474,25 @@ defmodule HalC2.Web.Socket do
     end
   end
 
+  # Held progress keeps one event per entity, the updates composed into it, and is
+  # charged only for that: superseded updates would otherwise fill the subscription's
+  # budget within one hold (upstream #16317). `held` is newest first, all progress.
+  defp merge_held(events, held, bytes) do
+    Enum.reduce(events, {held, bytes}, fn %{kind: kind, entity: entity} = event, {held, bytes} ->
+      case Enum.split_while(held, &(&1.kind != kind or &1.entity != entity)) do
+        {newer, [prev | older]} ->
+          merged = %{event | patch: HalC2.Patch.compose(prev.patch, event.patch)}
+          bytes = bytes - patch_size(prev) + patch_size(merged)
+          {[merged | newer ++ older], bytes}
+
+        {_, []} ->
+          {[event | held], bytes + patch_size(event)}
+      end
+    end)
+  end
+
+  defp patch_size(event), do: :erlang.external_size(event.patch)
+
   defp hold(id) do
     hold = make_ref()
     Process.send_after(self(), {:release_progress, id, hold}, progress_hold_ms())
@@ -2477,6 +2501,8 @@ defmodule HalC2.Web.Socket do
 
   # Features hold progress longer, so what they send in a row lands in one hold.
   defp progress_hold_ms, do: Application.get_env(:hal_c2, :progress_hold_ms, 50)
+  # `:socket_max_buffered` lets the property tests cross the budget with less.
+  defp max_buffered, do: Application.get_env(:hal_c2, :socket_max_buffered, @max_buffered)
 
   defp release(id, buffer),
     do: {[events_frame(id, Enum.reverse(buffer.events), buffer.seq)], sent(buffer)}

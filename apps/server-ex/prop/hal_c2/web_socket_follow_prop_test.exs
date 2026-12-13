@@ -13,7 +13,9 @@ defmodule HalC2.WebSocketFollowPropTest do
   1,000 unsent changes the socket drops the subscription with a `resync`, whose offset
   must leave none of the stream's changes after what the client saw, and the client
   subscribes again from it. Each stream also has a running tool call whose progress
-  the socket holds a moment to send its latest (`progress`). After
+  the socket holds a moment to send its latest (`progress`), and whose large updates
+  may reach a socket that is busy in a burst past its byte budget (`burst`): held
+  progress is charged once per tool call, so a burst never costs a `resync`. After
   every step the socket must answer a ping, and every subscription to a free stream
   must have reached its head with nothing sent twice, holding the tool call's latest
   progress; a subscription to a busy stream, or an id with none, is sent nothing.
@@ -31,9 +33,12 @@ defmodule HalC2.WebSocketFollowPropTest do
 
   @streams ["fp-a", "fp-b"]
   @ids [1, 2, 3]
+  @burst_bytes 16 * 1024
 
   setup do
-    saved = for key <- [:port, :home], do: {key, Application.fetch_env(:hal_c2, key)}
+    saved =
+      for key <- [:port, :home, :socket_max_buffered],
+          do: {key, Application.fetch_env(:hal_c2, key)}
 
     on_exit(fn ->
       :persistent_term.erase({HalC2.Web, :token})
@@ -70,6 +75,8 @@ defmodule HalC2.WebSocketFollowPropTest do
 
   defp start do
     Application.put_env(:hal_c2, :port, 0)
+    # A burst crosses this budget with @burst_bytes updates.
+    Application.put_env(:hal_c2, :socket_max_buffered, 256 * 1024)
     home = HalC2.Prop.scratch_home("web-socket-follow")
     :persistent_term.erase({HalC2.Web, :token})
 
@@ -112,7 +119,18 @@ defmodule HalC2.WebSocketFollowPropTest do
     for stream <- get(:busy) || [], do: :sys.resume(Streams.ensure(stream))
     for {_, tasks} <- get(:waiting) || %{}, task <- tasks, do: Task.await(task, 10_000)
 
-    for key <- [:client, :heads, :log, :progress, :shown, :subs, :seen, :busy, :waiting],
+    for key <- [
+          :client,
+          :heads,
+          :log,
+          :progress,
+          :shown,
+          :subs,
+          :seen,
+          :busy,
+          :waiting,
+          :bursting
+        ],
         do: Process.delete({__MODULE__, key})
 
     HalC2.Prop.stop_services()
@@ -135,7 +153,10 @@ defmodule HalC2.WebSocketFollowPropTest do
         {2, {:call, __MODULE__, :busy, [oneof(@streams)]}}
       ] ++
         if(lagging(state) != [],
-          do: [{1, {:call, __MODULE__, :lag, [oneof(lagging(state)), range(1, 3)]}}],
+          do: [
+            {1, {:call, __MODULE__, :lag, [oneof(lagging(state)), range(1, 3)]}},
+            {1, {:call, __MODULE__, :burst, [oneof(lagging(state)), range(20, 40)]}}
+          ],
           else: []
         ) ++
         if(state.busy != [],
@@ -163,6 +184,7 @@ defmodule HalC2.WebSocketFollowPropTest do
   def precondition(_state, {:call, _, :commit, _}), do: true
   def precondition(_state, {:call, _, :progress, _}), do: true
   def precondition(state, {:call, _, :lag, [stream, _]}), do: stream in lagging(state)
+  def precondition(state, {:call, _, :burst, [stream, _]}), do: stream in lagging(state)
 
   # A followed stream that is free: the socket is found by its subscription.
   defp lagging(state), do: Map.values(state.subs) -- state.busy
@@ -182,6 +204,7 @@ defmodule HalC2.WebSocketFollowPropTest do
   def next_state(state, _result, {:call, _, :commit, _}), do: state
   def next_state(state, _result, {:call, _, :progress, _}), do: state
   def next_state(state, _result, {:call, _, :lag, _}), do: state
+  def next_state(state, _result, {:call, _, :burst, _}), do: state
 
   def postcondition(_state, _call, result), do: result == :ok
 
@@ -236,6 +259,29 @@ defmodule HalC2.WebSocketFollowPropTest do
 
     :ok = :sys.resume(socket)
     settle()
+  end
+
+  # The socket takes nothing while `n` updates of the tool call's output, each
+  # @burst_bytes, reach it: more than its budget together, which only the latest of
+  # them is charged against.
+  def burst(stream, n) do
+    [socket] = Map.keys(:sys.get_state(Streams.ensure(stream)).subscribers)
+    :ok = :sys.suspend(socket)
+
+    for _ <- 1..n do
+      detail = "b#{System.unique_integer([:positive])}" <> String.duplicate("x", @burst_bytes)
+      {:ok, seq} = Streams.commit(stream, :thread, [tool(detail, "running")])
+      committed(stream, [seq], detail)
+    end
+
+    :ok = :sys.resume(socket)
+    put(:bursting, stream)
+
+    try do
+      settle()
+    after
+      put(:bursting, nil)
+    end
   end
 
   def busy(stream) do
@@ -335,6 +381,9 @@ defmodule HalC2.WebSocketFollowPropTest do
 
       busy?(stream) ->
         {:halt, {:while_busy, frame}}
+
+      frame["t"] == "resync" and stream == get(:bursting) ->
+        {:halt, {:resync_in_burst, frame["offset"]}}
 
       frame["t"] == "snapshot" ->
         {:cont, :ok}
