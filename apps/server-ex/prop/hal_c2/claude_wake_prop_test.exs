@@ -39,6 +39,10 @@ defmodule HalC2.ClaudeWakePropTest do
   @epoch DateTime.to_unix(~U[2026-09-24 13:00:00Z])
   @cooldown_s 4 * 60 + 6
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
+  end
+
   property "every Claude run ends, whether Claude wakes by itself or a user turn takes the wake over",
     numtests: HalC2.Prop.numtests(30),
     max_size: 12 do
@@ -47,8 +51,6 @@ defmodule HalC2.ClaudeWakePropTest do
         start()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :claude_command)
-        Application.delete_env(:hal_c2, :claude_clock)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -67,9 +69,9 @@ defmodule HalC2.ClaudeWakePropTest do
     clock = :atomics.new(1, [])
     :atomics.put(clock, 1, @epoch)
     Process.put(:clock, clock)
-    Application.put_env(:hal_c2, :claude_clock, fn -> :atomics.get(clock, 1) end)
+    HalC2.Prop.put_env(:claude_clock, fn -> :atomics.get(clock, 1) end)
 
-    Application.put_env(:hal_c2, :claude_command, [
+    HalC2.Prop.put_env(:claude_command, [
       "env",
       "FAKE_CLAUDE_PROMPT_LOG=#{prompts}",
       "python3",

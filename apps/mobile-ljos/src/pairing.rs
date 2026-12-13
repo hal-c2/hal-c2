@@ -605,14 +605,20 @@ impl Pairing {
         if !environment.environment_id.is_empty() {
             let id = environment.environment_id.clone();
             let token = environment.token.clone();
-            controller::with::<SavedEnvironments, _>(engine, |c, engine| {
+            let dropped = controller::with::<SavedEnvironments, _>(engine, |c, engine| {
                 if c.catalog().is_some_and(|catalog| {
                     let copy = catalog.connect(&id);
                     copy.blocked.is_empty() && copy.credential == token
                 }) {
-                    c.drop_duplicate(engine, &id);
+                    c.drop_duplicate(engine, &id)
+                } else {
+                    Ok(())
                 }
             });
+            // Still listed beside itself: the user is told.
+            if let Some(Err(why)) = dropped {
+                self.core.error = why;
+            }
         }
         self.open(engine, &environment);
     }
@@ -727,19 +733,27 @@ impl Pairing {
             return;
         }
         // Nor is it listed beside itself. Dropped, not removed: removing
-        // it erases the threads the shell shows of it.
+        // it erases the threads the shell shows of it. If the catalog cannot
+        // be written the copy stays listed, and the user is told so.
+        let mut listed_twice = None;
         if !next.environment_id.is_empty() {
             let id = next.environment_id.clone();
-            controller::with::<SavedEnvironments, _>(engine, |c, engine| {
+            let dropped = controller::with::<SavedEnvironments, _>(engine, |c, engine| {
                 if c.catalog()
                     .is_some_and(|catalog| catalog.find(&id).is_some())
                 {
-                    c.drop_duplicate(engine, &id);
+                    c.drop_duplicate(engine, &id)
+                } else {
+                    Ok(())
                 }
             });
+            listed_twice = dropped.and_then(Result::err);
         }
         self.saved = true;
         self.core.paired_own(attempt, next.clone());
+        if let Some(why) = listed_twice {
+            self.core.error = why;
+        }
         self.publish(engine);
         self.open(engine, &next);
     }
@@ -901,8 +915,12 @@ impl Pairing {
     fn forget(&mut self, engine: &Engine, id: &str) {
         // One beside the shell's own goes alone, the others untouched.
         if self.beside_label(engine, id).is_some() {
-            controller::with::<SavedEnvironments, _>(engine, |c, engine| c.remove(engine, id));
-            self.core.error.clear();
+            let removed =
+                controller::with::<SavedEnvironments, _>(engine, |c, engine| c.remove(engine, id));
+            self.core.error = match removed {
+                Some(Err(why)) => why,
+                _ => String::new(),
+            };
             self.publish(engine);
             return;
         }
@@ -964,13 +982,18 @@ impl Pairing {
         // catalog is asked directly.
         if let Some(own_id) = &forgotten_id {
             let own_id = own_id.clone();
-            controller::with::<SavedEnvironments, _>(engine, |c, engine| {
+            let removed = controller::with::<SavedEnvironments, _>(engine, |c, engine| {
                 if c.catalog()
                     .is_some_and(|catalog| catalog.find(&own_id).is_some())
                 {
-                    c.remove(engine, &own_id);
+                    c.remove(engine, &own_id)
+                } else {
+                    Ok(())
                 }
             });
+            if let Some(Err(why)) = removed {
+                self.core.error = why;
+            }
         }
         // One paired beside it takes its place, so the device stays
         // paired while it has any. Never the one just forgotten, even
@@ -1031,9 +1054,15 @@ impl Pairing {
             return false;
         }
         let id = next.environment_id.clone();
-        controller::with::<SavedEnvironments, _>(engine, |c, engine| c.remove(engine, &id));
+        let removed =
+            controller::with::<SavedEnvironments, _>(engine, |c, engine| c.remove(engine, &id));
         self.saved = true;
         self.core.paired = Some(next.clone());
+        // Promoted all the same; its saved copy is listed beside it until the
+        // catalog can be written, and the user is told so.
+        if let Some(Err(why)) = removed {
+            self.core.error = why;
+        }
         self.publish(engine);
         self.open(engine, &next);
         true

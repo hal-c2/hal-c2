@@ -135,8 +135,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   # HAL-C2's server: an edit restarts the CLI with the next turn. A sandboxed
   # review's agent gets none. The launch keeps only their fingerprint, since this
   # state is snapshotted to disk; the CLI is handed the values as it starts.
+  # Claude reads a trusted project's `.mcp.json` itself (`--strict-mcp-config` keeps
+  # it out of an untrusted one), so HAL-C2 does not hand those servers over again.
   defp mcp_connectors(_state, %{sandbox: true}), do: []
-  defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
+
+  defp mcp_connectors(state, _turn),
+    do: HalC2.Mcp.Connectors.for_thread(state.thread_id, project: false)
 
   defp workers_only?(%{sandbox: true}, _mcp), do: false
   defp workers_only?(_turn, mcp), do: HalC2.Mcp.workers_only?(mcp)

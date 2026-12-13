@@ -229,6 +229,8 @@ export interface TuiNewThreadState {
   readonly branch: string | null;
   readonly worktreePath: string | null;
   readonly refsStatus: "loading" | "ready" | "empty" | "error";
+  /** The project is a plain folder: no branch or worktree can be chosen (upstream #21404). */
+  readonly plainFolder: boolean;
   readonly refs: ReadonlyArray<{
     readonly name: string;
     readonly current: boolean;
@@ -385,6 +387,8 @@ interface NewDraft {
   readonly contextWorktreePath: string | null;
   readonly refs: ReadonlyArray<VcsRef>;
   readonly refsStatus: TuiNewThreadState["refsStatus"];
+  /** Set once the project's folder is known not to be a Git repository. */
+  readonly plainFolder?: boolean;
   /** The user picked the workspace: the project file's default no longer applies. */
   readonly workspaceChosen?: boolean;
   /**
@@ -1237,6 +1241,13 @@ export function createComposer(options: ComposerOptions): Composer {
       branch: clip(`branch ${branch}${pickable ? " ▾" : ""}`, room),
       pickable,
     });
+    if (newDraft?.plainFolder) {
+      return {
+        workspace: clip("Project folder", room),
+        branch: clip("not a Git repository", room),
+        pickable: false,
+      };
+    }
     if (newDraft) {
       return row(workspaceLabelFor(newDraft), newDraft.branch ?? "(current)", true);
     }
@@ -1280,6 +1291,7 @@ export function createComposer(options: ComposerOptions): Composer {
       branch: current.branch,
       worktreePath: current.worktreePath,
       refsStatus: current.refsStatus,
+      plainFolder: current.plainFolder === true,
       refs: current.refs.map((ref) => ({
         name: ref.name,
         current: ref.current,
@@ -1639,7 +1651,7 @@ export function createComposer(options: ComposerOptions): Composer {
       openPageProjectPicker(page);
       return;
     }
-    if (!newDraft) return;
+    if (!newDraft || newDraft.plainFolder) return;
     if (toggles("workspace")) return;
     openPicker({
       kind: "workspace",
@@ -1707,6 +1719,7 @@ export function createComposer(options: ComposerOptions): Composer {
         contextWorktreePath: null,
         refs: [],
         refsStatus: "loading",
+        plainFolder: false,
         workspaceChosen: false,
       };
       client.viewProject(projectId);
@@ -1738,7 +1751,7 @@ export function createComposer(options: ComposerOptions): Composer {
       openKindPicker(page);
       return;
     }
-    if (!newDraft) return;
+    if (!newDraft || newDraft.plainFolder) return;
     if (toggles("branch")) return;
     const refs = newDraft.refs;
     openPicker({
@@ -2066,7 +2079,7 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const setWorkspaceMode = (mode: NewThreadWorkspaceMode) => {
-    if (!newDraft || switchPending) return;
+    if (!newDraft || newDraft.plainFolder || switchPending) return;
     let branch = newDraft.branch;
     // Back on "current", the thread's own worktree (if any) is the workspace again.
     const worktreePath = mode === "new-worktree" ? null : newDraft.contextWorktreePath;
@@ -2100,7 +2113,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const selectBranch = (name: string) => {
     const draft = newDraft;
     const project = newProject();
-    if (!draft || !project || switchPending) return;
+    if (!draft || draft.plainFolder || !project || switchPending) return;
     const ref = draft.refs.find((candidate) => candidate.name === name);
     if (!ref) return;
     const selection = resolveNewThreadBranchSelection({
@@ -2162,6 +2175,23 @@ export function createComposer(options: ComposerOptions): Composer {
       client.listRefs(cwd).then(
         (result) => {
           if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
+          if (!result.isRepo) {
+            // A plain folder has no branch to base a worktree on: the thread works in the folder,
+            // whatever the last thread or a saved draft asked for.
+            newDraft = {
+              ...newDraft,
+              plainFolder: true,
+              workspaceMode: "current",
+              branch: null,
+              worktreePath: null,
+              contextWorktreePath: null,
+              refs: [],
+              refsStatus: "empty",
+            };
+            if (picker && ["workspace", "branch"].includes(picker.kind)) closePicker();
+            publish();
+            return;
+          }
           newDraft = {
             ...newDraft,
             refs: result.refs,
@@ -2262,7 +2292,7 @@ export function createComposer(options: ComposerOptions): Composer {
           const mode = envMode(file?.defaultThreadEnvMode);
           if (mode === null || newDraft?.draftId !== draftId || newDraft.workspaceChosen) return;
           // The draft moved to another project: this file is not its hal-c2.json.
-          if (newDraft.projectId !== projectId) return;
+          if (newDraft.projectId !== projectId || newDraft.plainFolder) return;
           const next = contextFor(mode);
           newDraft = {
             ...newDraft,

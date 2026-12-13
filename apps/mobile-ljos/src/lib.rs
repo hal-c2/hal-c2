@@ -62,6 +62,11 @@ pub fn pack() -> ljos::MapSource {
     ljos::include_qml!("qml.pack")
 }
 
+/// The third-party license manifest the Open source licenses page reads
+/// (build.rs embeds apps/mobile-ljos/licenses/third-party-licenses.json,
+/// which `mise run mobile-ljos:licenses` writes; empty without it).
+pub const LICENSES: &str = include_str!(concat!(env!("OUT_DIR"), "/third-party-licenses.json"));
+
 /// The key of every QML file build.rs found, compiled or not.
 pub const QML_FILES: &[&str] = include!(concat!(env!("OUT_DIR"), "/qml_files.rs"));
 

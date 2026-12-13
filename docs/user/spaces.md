@@ -112,6 +112,18 @@ On the desktop the command is `space.agent.focus`, listed as **Space: Ask an Age
 Page**. It has no default key; bind one in **Settings → Keybindings**. In the terminal client,
 `A` on a page does the same.
 
+Search the Space, a page's links and a page's history have a palette entry and a key each on
+the desktop, listed in **Settings → Keybindings** and changeable there:
+
+| Palette entry | Command | Default key |
+| --- | --- | --- |
+| Search Space | `space.search.focus` | `mod+Alt+Shift+F` |
+| Show page links | `space.links.open` | `mod+Alt+Shift+L` |
+| Show page history | `space.history.open` | `mod+Alt+Shift+H` |
+
+Search puts the keyboard in the Space's search field. Links and history need a page open and
+say so when none is.
+
 ## On the phone and in the terminal
 
 On the phone, a page made from a thread opens once it has been written, even if you went to
