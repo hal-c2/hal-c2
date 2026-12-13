@@ -479,7 +479,7 @@ Feature: Changing model and provider mid-thread
     And the user queues "Later" for "codex"
     When the running turn completes
     Then the run for "Needs claude" fails with the code "context_handoff_unsupported"
-    And "t1" stays on "codex"
+    And "t1" stays on the "codex" instance
     And the run for "Later" starts on "codex" with the conversation intact
 
   # Upstream #15477: a handoff between two accounts of the same provider and model is a handoff

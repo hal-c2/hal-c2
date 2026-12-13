@@ -1848,6 +1848,11 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  step "{string} stays on the {string} instance", %{args: [title, instance]} = context do
+    assert %{"modelSelection" => %{"instanceId" => ^instance}} = World.thread(context, title)
+    context
+  end
+
   step "the queued message runs on the {string} instance", %{args: [instance]} = context do
     assert %{"status" => "completed", "providerInstanceId" => ^instance} =
              named_run(context, "Carry on there")
