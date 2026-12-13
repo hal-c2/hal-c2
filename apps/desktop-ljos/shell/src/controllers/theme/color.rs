@@ -422,6 +422,36 @@ pub fn derive(
     Some(colors)
 }
 
+/// `colors` in the system's `accent`: every role drawn in the palette's
+/// own accent or focus colour takes it, and text on the accent is solved
+/// for it. Nothing changes when `accent` is not a colour.
+pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
+    let Some(accent) = canonical_color(accent).and_then(|c| Rgb::parse(&c)) else {
+        return;
+    };
+    let own = |role: &str| {
+        colors
+            .get(role)
+            .and_then(Json::as_str)
+            .and_then(canonical_color)
+    };
+    let owned: Vec<String> = [own("accent"), own("focus")].into_iter().flatten().collect();
+    if owned.is_empty() {
+        return;
+    }
+    let name = Json::from(accent.name());
+    for value in colors.values_mut() {
+        if value
+            .as_str()
+            .and_then(canonical_color)
+            .is_some_and(|c| owned.contains(&c))
+        {
+            *value = name.clone();
+        }
+    }
+    colors.insert("accentForeground".into(), Json::from(readable_on(accent).name()));
+}
+
 /// The editor's groups of `roles` (the web's ThemeEditorPanel): each role
 /// in the first family one of its prefixes starts, else Foundation.
 pub fn families(roles: &[String]) -> Json {
