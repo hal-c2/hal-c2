@@ -121,7 +121,19 @@ defmodule HalC2.Steps.Platform.HostIntegration do
   defp with_display(context) do
     World.put_app_env(:os_type, {:unix, :linux})
     World.put_os_env("DISPLAY", ":0")
-    context |> install("xdg-open") |> Map.put(:host, :linux)
+    context |> install("xdg-open") |> xdg_mime() |> Map.put(:host, :linux)
+  end
+
+  # An xdg-mime that names `text_plain` as the default text editor (none when nil) and
+  # `folders` as what opens folders.
+  defp xdg_mime(context, text_plain \\ nil, folders \\ "echo org.gnome.Nautilus.desktop") do
+    install_script(context, "xdg-mime", """
+    case "$*" in
+      "query default text/plain") #{if text_plain, do: "echo #{text_plain}", else: "true"} ;;
+      "query default inode/directory") #{folders} ;;
+      *) exit 1 ;;
+    esac
+    """)
   end
 
   defp headless(context) do
@@ -238,7 +250,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
 
     context
     |> with_display()
-    |> install_script("xdg-mime", ~s([ "$*" = "query default text/plain" ] && echo nvim.desktop))
+    |> xdg_mime("nvim.desktop")
     |> install("gio")
     |> Map.put(:entry, entry)
   end
@@ -253,7 +265,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
 
     context
     |> with_display()
-    |> install_script("xdg-mime", ~s([ "$*" = "query default text/plain" ] && echo #{id}))
+    |> xdg_mime(id)
     |> install("gio")
   end
 
@@ -769,6 +781,8 @@ defmodule HalC2.Steps.Platform.HostIntegration do
   end
 
   step "Zed is not installed on the host", context do
+    # Nor in the folders an editor is looked for off the PATH.
+    Mc.Host.home(context)
     World.put_os_env("PATH", Mc.tmp_dir(context.mc, "empty-bin"))
     context
   end
@@ -1261,6 +1275,362 @@ defmodule HalC2.Steps.Platform.HostIntegration do
 
   step "the available editors include Cursor", context do
     assert "cursor" in context.server_config["availableEditors"]
+    context
+  end
+
+  # --- folder handlers -----------------------------------------------------------------
+
+  step "no application is registered to open folders", context do
+    xdg_mime(context, nil, "true")
+  end
+
+  step "xdg-mime is not installed", context do
+    # Only the scenario's own programs, none of them xdg-mime.
+    File.rm!(Path.join(context.bin, "xdg-mime"))
+    World.put_os_env("PATH", context.bin)
+    context
+  end
+
+  step "the query for the folder handler fails", context do
+    xdg_mime(context, nil, "echo org.gnome.Nautilus.desktop; exit 1")
+  end
+
+  step "a Linux host with a display whose folder handler lookup never answers", context do
+    data = Mc.tmp_dir(context.mc, "xdg-data")
+    entry = Path.join([data, "applications", "nvim.desktop"])
+    File.mkdir_p!(Path.dirname(entry))
+    File.write!(entry, "[Desktop Entry]\nName=Neovim\nExec=nvim %F\nTerminal=true\n")
+    World.put_os_env("XDG_DATA_HOME", data)
+
+    context
+    |> install("cursor")
+    |> with_display()
+    |> xdg_mime("nvim.desktop", "exec sleep 30")
+    |> install("gio")
+  end
+
+  step "the server config arrives with the editors that were found", context do
+    editors = context.server_config["availableEditors"]
+    assert hd(editors) == "default"
+    assert "cursor" in editors
+    context
+  end
+
+  # --- editors off the PATH ------------------------------------------------------------
+
+  # Installs `name` at `path` as a program that reports the path it was started as.
+  defp install_at(context, path) do
+    context = listen(context)
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(path, """
+    #!/usr/bin/env bash
+    exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
+    printf '%s\\x1f' "$0" "$@" >&3
+    printf '\\n' >&3
+    read -r -u 3 _
+    """)
+
+    File.chmod!(path, 0o755)
+    context
+  end
+
+  step "Cursor is installed in an application folder that is not on the PATH", context do
+    home = Mc.Host.home(context)
+    World.put_app_env(:os_type, {:unix, :linux})
+    cursor = Path.join(home, ".local/bin/cursor")
+    refute System.find_executable("cursor")
+    context |> install_at(cursor) |> Map.put(:installed, cursor)
+  end
+
+  step "a client opens a folder in Cursor", context do
+    folder = Mc.tmp_dir(context.mc, "project")
+    context |> Map.put(:target, folder) |> open(%{"cwd" => folder, "editor" => "cursor"})
+  end
+
+  step "the MC launches Cursor from its installed location", context do
+    assert {:ok, nil} = context.reply
+    {conn, argv} = launched(context)
+    assert hd(argv) == context.installed
+    assert List.last(argv) == context.target
+    :gen_tcp.close(conn)
+    context
+  end
+
+  step "an editor application folder exists but contains no usable launcher", context do
+    home = Mc.Host.home(context)
+    World.put_app_env(:os_type, {:unix, :linux})
+    apps = Mc.tmp_dir(context.mc, "opt-cursor")
+    # A launcher that cannot be run, as an unpacked but broken install leaves.
+    File.write!(Path.join(apps, "cursor"), "not a program\n")
+    File.mkdir_p!(Path.join(home, ".local/bin/cursor"))
+    World.put_app_env(:editor_system_dirs, [apps])
+    context
+  end
+
+  step "the editor's command is on the PATH", context do
+    context = bin(context)
+    on_path = Path.join(context.bin, "cursor")
+    context |> install_at(on_path) |> with_display() |> Map.put(:installed, on_path)
+  end
+
+  step "the editor is offered launched through the PATH command", context do
+    assert "cursor" in context.server_config["availableEditors"]
+
+    context
+    |> open(%{"cwd" => Mc.tmp_dir(context.mc, "project"), "editor" => "cursor"})
+    |> then(fn context ->
+      assert {:ok, nil} = context.reply
+      {conn, [started | _]} = launched(context)
+      assert started == context.installed
+      :gen_tcp.close(conn)
+      context
+    end)
+  end
+
+  # --- the editor scan -----------------------------------------------------------------
+
+  defp keep_scans(ms) do
+    World.put_app_env(:editor_scan_cache_ms, ms)
+    :persistent_term.erase({HalC2.Editors, :available})
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Editors, :available}) end)
+  end
+
+  step "a client read the server config a moment ago", context do
+    keep_scans(60_000)
+    context |> with_display() |> server_config()
+  end
+
+  step "an editor is installed on the host", context do
+    refute "zed" in context.server_config["availableEditors"]
+    install(context, "zed")
+  end
+
+  step "the next read within a minute may still omit it", context do
+    context = read_config(context, 10)
+    refute "zed" in context.server_config["availableEditors"]
+    context
+  end
+
+  step "a read after a minute offers the new editor", context do
+    # The kept scan is made a minute old rather than waiting one out.
+    {scanned, editors} = :persistent_term.get({HalC2.Editors, :available})
+    :persistent_term.put({HalC2.Editors, :available}, {scanned - 60_000, editors})
+    context = read_config(context, 11)
+    assert "zed" in context.server_config["availableEditors"]
+    context
+  end
+
+  step "a client disconnects while the MC is scanning for editors", context do
+    context = context |> install("cursor") |> with_display()
+    asked = Path.join(Mc.tmp_dir(context.mc, "xdg-mime"), "asked")
+
+    # The first folder handler query reports to this test and waits for it; later ones
+    # answer at once. Each one is counted.
+    context =
+      xdg_mime(context, nil, """
+      echo >> #{asked}
+      if [ "$(wc -l < #{asked})" = 1 ]; then
+        exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
+        printf 'xdg-mime\\n' >&3
+        read -r -u 3 _
+      fi
+      echo org.gnome.Nautilus.desktop
+      """)
+
+    Mc.ensure(HalC2.Settings)
+
+    World.client(context)
+    |> Mc.sub(9, %{"type" => "config", "environment" => context.mc.environment})
+    |> then(&World.put_client(context, &1))
+    |> then(fn context ->
+      # The scan is under way: the folder handler query is waiting on this test.
+      {conn, ["xdg-mime"]} = launched(context)
+      context = World.disconnect(context)
+      :gen_tcp.close(conn)
+      Map.put(context, :asked, asked)
+    end)
+  end
+
+  step "another client reads the server config", context do
+    read_config(context, 12)
+  end
+
+  step "the MC scans again and the server config lists the available editors", context do
+    # The disconnected client's query and this one's.
+    assert File.read!(context.asked) =~ ~r/\A\n{2,}\z/
+    editors = context.server_config["availableEditors"]
+    assert "cursor" in editors and List.last(editors) == "file-manager"
+    context
+  end
+
+  # --- the command runner --------------------------------------------------------------
+
+  # A script in the scenario's bin that records its process id in `pid` first; whatever
+  # it is still running at the end of the scenario is killed by that id.
+  defp command_script(context, name, body) do
+    context = bin(context)
+    pid_file = Path.join(Mc.tmp_dir(context.mc, "pids"), name)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      with {:ok, pid} <- File.read(pid_file),
+           pid = String.trim(pid),
+           false <- stopped?(pid),
+           do: System.cmd("kill", ["-KILL", pid], stderr_to_stdout: true)
+    end)
+
+    context
+    |> install_script(name, "echo $$ > #{pid_file}\n" <> body)
+    |> Map.put(:pid_file, pid_file)
+  end
+
+  defp run_command(context, command, args \\ [], opts \\ []),
+    do: Map.put(context, :result, HalC2.Command.run(command, args, opts))
+
+  step "a client asks the MC to run a command that never exits", context do
+    World.put_app_env(:command_timeout_ms, 300)
+    context = listen(context)
+
+    context =
+      command_script(context, "never-exits", """
+      exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
+      printf 'never-exits\\n' >&3
+      read -r -u 3 _
+      """)
+
+    Map.put(context, :running, Task.async(fn -> HalC2.Command.run("never-exits", []) end))
+  end
+
+  step "the command has run for a minute", context do
+    # It started; the MC's time for it (300 ms here) runs out while it waits on this test.
+    {conn, ["never-exits"]} = launched(context)
+    result = Task.await(context.running, 10_000)
+    context |> Map.put(:result, result) |> Map.put(:conn, conn)
+  end
+
+  step "the MC stops it", context do
+    # Its end closes the connection it held open.
+    assert {:error, :closed} = :gen_tcp.recv(context.conn, 0, 5_000)
+    context
+  end
+
+  step "the client is told the command timed out after the time it was given", context do
+    assert {:error, {:timed_out, message}} = context.result
+    assert message =~ "'never-exits'"
+    assert message =~ "timed out after 300 ms"
+    context
+  end
+
+  step "a client asks the MC to run a command that prints more than 8 MiB", context do
+    command_script(context, "floods", "exec yes 'more output than the MC holds'")
+  end
+
+  step "the output passes the limit", context do
+    run_command(context, "floods")
+  end
+
+  step "the MC stops the command without waiting for it to finish", context do
+    assert {:error, {:output_limit, _}} = context.result
+    assert stopped?(String.trim(File.read!(context.pid_file)))
+    context
+  end
+
+  step "the client is told which stream went over the limit and what the limit is", context do
+    assert {:error, {:output_limit, message}} = context.result
+    assert message =~ "'floods' wrote more than #{8 * 1024 * 1024} bytes to stdout"
+    context
+  end
+
+  step "the MC runs a command for a view that can show a partial result", context do
+    install_script(context, "long-output", "head -c 5000 /dev/zero | tr '\\0' x\nexit 3")
+  end
+
+  step "the command prints more than the view's limit", context do
+    run_command(context, "long-output", [],
+      output: :truncate,
+      max_bytes: 1024,
+      marker: "\n[output cut at 1024 bytes]"
+    )
+  end
+
+  step "the view receives the output up to the limit followed by a marker that it was cut",
+       context do
+    assert {:ok, result} = context.result
+    assert result.stdout == String.duplicate("x", 1024) <> "\n[output cut at 1024 bytes]"
+    assert result.stdout_truncated
+    refute result.stderr_truncated
+    context
+  end
+
+  step "the command is reported as having succeeded or failed by its own exit code", context do
+    assert {:ok, %{code: 3}} = context.result
+    context
+  end
+
+  step "a client asks the MC to run a command that exits with status 1 and prints a message",
+       context do
+    # It runs to its end here; "the command finishes" (a Codex step too) has nothing left to do.
+    context
+    |> install_script("fails", "echo 'what it did'\necho 'what went wrong' >&2\nexit 1")
+    |> run_command("fails")
+  end
+
+  step "the client receives the exit status, the output and the error output", context do
+    assert {:ok, %{code: 1, stdout: "what it did\n", stderr: "what went wrong\n"}} =
+             context.result
+
+    context
+  end
+
+  step "a client asks the MC to run a command that is not installed", context do
+    folder = Mc.tmp_dir(context.mc, "project")
+    World.put_os_env("PATH", Mc.tmp_dir(context.mc, "empty-bin"))
+    context |> Map.put(:folder, folder) |> run_command("not-installed", [], cd: folder)
+  end
+
+  step "the client is told the command could not be started and in which folder it was tried",
+       context do
+    assert {:error, {:not_started, message}} = context.result
+    assert message =~ "'not-installed' in '#{context.folder}' could not start"
+    context
+  end
+
+  step "a PATH entry is a file, not a folder", context do
+    file = Path.join(Mc.tmp_dir(context.mc, "path"), "not-a-folder")
+    File.write!(file, "")
+    World.put_os_env("PATH", file)
+    Map.put(context, :path_file, file)
+  end
+
+  step "the MC runs a command found through that PATH", context do
+    run_command(context, "git", ["status"])
+  end
+
+  step "the user is told the command could not start and why", context do
+    assert {:error, {:not_started, message}} = context.result
+    assert message =~ "'git' could not start"
+    assert message =~ "names files as folders: #{context.path_file}"
+    context
+  end
+
+  step "the client stays connected", context do
+    # The MC answers its clients as before.
+    server_config(context)
+  end
+
+  step "a command prints bytes that are not valid UTF-8", context do
+    context
+    |> install_script("prints-bytes", "printf 'ok\\377\\n'")
+    |> run_command("prints-bytes")
+  end
+
+  step "the output is returned with the bad bytes replaced", context do
+    assert {:ok, %{code: 0, stdout: "ok�\n"}} = context.result
+    context
+  end
+
+  step "the result says the output was not valid UTF-8", context do
+    assert {:ok, %{stdout_invalid_utf8: true, stderr_invalid_utf8: false}} = context.result
     context
   end
 end
