@@ -1,4 +1,6 @@
 defmodule HalC2.Test.Storage do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   The scenario's user and their HAL-C2 directories, for
   `features/mc/platform/storage-layout.feature`, `storage-migration.feature` and
@@ -415,7 +417,7 @@ defmodule HalC2.Test.Storage do
 
     File.write!(Path.join(bin, "systemctl"), """
     #!/bin/sh
-    state="#{bin}"
+    state=#{sh(bin)}
     case "$2" in
       show-environment) [ -f "$state/no-user-manager" ] && exit 1; exit 0 ;;
       is-enabled) [ -f "$state/enabled" ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
@@ -432,7 +434,7 @@ defmodule HalC2.Test.Storage do
           [ -f "$state/podman-socket-enabled" ] && echo enabled || echo disabled
           exit 0
         fi
-        echo "systemctl $*" >> "#{log}"
+        echo "systemctl $*" >> #{sh(log)}
         case "$2" in
           start) [ -f "$state/podman-socket-fails" ] && { echo "Job for podman.socket failed."; exit 1; }
                  touch "$state/podman-socket-active" ;;
@@ -444,7 +446,7 @@ defmodule HalC2.Test.Storage do
         esac
         exit 0 ;;
     esac
-    echo "systemctl $*" >> "#{log}"
+    echo "systemctl $*" >> #{sh(log)}
     case "$*" in
       *-reap.*)
         case "$2" in
@@ -458,7 +460,7 @@ defmodule HalC2.Test.Storage do
     esac
     case "$2" in
       enable) touch "$state/enabled" ;;
-      restart) [ -f "$state/start-fails" ] && exit 1; touch "$state/active" ;;
+      restart|start) [ -f "$state/start-fails" ] && exit 1; touch "$state/active" ;;
       stop)
         [ -f "$state/stop-fails" ] && [ -f "$state/active" ] && exit 1
         [ -f "$state/not-loaded" ] && [ ! -f "$state/active" ] && { echo "Unit $3 not loaded."; exit 5; }
@@ -472,14 +474,14 @@ defmodule HalC2.Test.Storage do
 
     File.write!(Path.join(bin, "loginctl"), """
     #!/bin/sh
-    state="#{bin}"
+    state=#{sh(bin)}
     case "$1" in
       show-user)
         [ -f "$state/no-logind" ] && exit 1
         [ -f "$state/linger" ] && echo yes || echo no
         exit 0 ;;
     esac
-    echo "loginctl $*" >> "#{log}"
+    echo "loginctl $*" >> #{sh(log)}
     case "$1" in
       enable-linger) touch "$state/linger" ;;
     esac
@@ -490,13 +492,13 @@ defmodule HalC2.Test.Storage do
     # does not have, and `print` exits 113 for one.
     File.write!(Path.join(bin, "launchctl"), """
     #!/bin/sh
-    state="#{bin}"
+    state=#{sh(bin)}
     agent=loaded
     case "$*" in *.reap|*.reap.plist) agent=reap-loaded ;; esac
     case "$1" in
       print) [ -f "$state/$agent" ] && exit 0; echo "Could not find service"; exit 113 ;;
     esac
-    echo "launchctl $*" >> "#{log}"
+    echo "launchctl $*" >> #{sh(log)}
     case "$1" in
       bootout)
         if [ "$agent" = reap-loaded ]; then

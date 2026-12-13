@@ -602,7 +602,7 @@
   },
   {
     "name": "list_scheduled_tasks",
-    "description": "List the recurring scheduled tasks in the calling thread's project, including their id, schedule, prompt, enabled state, bound thread, next run time, and last run status. Use the returned scheduledTaskId with update_scheduled_task or delete_scheduled_task.",
+    "description": "List the scheduled tasks in the calling thread's project, including their id, schedule, prompt, enabled state, bound thread, next run time, and last run status. Use the returned scheduledTaskId with update_scheduled_task or delete_scheduled_task.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false
@@ -618,7 +618,7 @@
   },
   {
     "name": "orchestrator_capabilities",
-    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and a capped list of model ids and labels (modelCount gives the rest). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (substring of model id or label), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy.",
+    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and a capped list of its current model ids and labels (modelCount gives the rest; legacyModelCount counts the legacy models left out). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (words that must each be in a model id or label, legacy models included; a word naming a provider lists its current models), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -632,7 +632,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Only models whose id or label contains this text (case-insensitive)."
+          "description": "Words, case-insensitive: only models whose id or label contains every word, legacy models included. A word naming a provider (its instance id, driver or name) matches all its models."
         },
         "includeOptions": {
           "type": "boolean",
@@ -1623,7 +1623,7 @@
   },
   {
     "name": "schedule_task",
-    "description": "Create persistent recurring work in the app scheduler, which runs even when no turn is active. Pass schedule as a STRUCTURED OBJECT, never JSON text: {type:'interval', everyMs:3600000} means hourly; {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5]} means weekday mornings. By default (bindToCurrentThread=true) each run posts into THIS thread; use false only when the user wants a fresh top-level thread per run. Provider, model, and runtime settings inherit from this thread. Report the returned schedule and nextRunAt after success.",
+    "description": "Create persistent scheduled work in the app scheduler, which runs even when no turn is active. Pass schedule as a STRUCTURED OBJECT, never JSON text: {type:'interval', everyMs:3600000} means hourly; {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5]} means weekday mornings; {type:'once', runAt:'2026-11-03T09:00:00-08:00'} runs one time at that date and time (an ISO time with its offset). By default (bindToCurrentThread=true) each run posts into THIS thread; use false only when the user wants a fresh top-level thread per run. Provider, model, and runtime settings inherit from this thread. Report the returned schedule and nextRunAt after success.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1690,16 +1690,33 @@
                   "required": ["type", "timeOfDay"],
                   "additionalProperties": true,
                   "description": "Run at a fixed local wall-clock time on selected weekdays."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": ["once"],
+                      "description": "Select a single run at one date and time."
+                    },
+                    "runAt": {
+                      "type": "string",
+                      "description": "ISO date and time with an offset, such as 2026-11-03T09:00Z."
+                    }
+                  },
+                  "required": ["type", "runAt"],
+                  "additionalProperties": true,
+                  "description": "Run once at a date and time, then stay without a next run."
                 }
               ],
-              "description": "Writable recurring schedule. Pass an object with type 'interval' or 'fixed_time'."
+              "description": "Writable schedule. Pass an object with type 'interval', 'fixed_time' or 'once'."
             },
             {
               "type": "string",
               "contentMediaType": "application/json"
             }
           ],
-          "description": "Recurring schedule object: {type:'interval', everyMs} or {type:'fixed_time', timeOfDay, weekdays?}. Never stringify it unless the provider requires the compatibility form."
+          "description": "Schedule object: {type:'interval', everyMs}, {type:'fixed_time', timeOfDay, weekdays?} or {type:'once', runAt}. Never stringify it unless the provider requires the compatibility form."
         },
         "title": {
           "anyOf": [
@@ -4356,16 +4373,33 @@
                       "required": ["type", "timeOfDay"],
                       "additionalProperties": true,
                       "description": "Run at a fixed local wall-clock time on selected weekdays."
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": ["once"],
+                          "description": "Select a single run at one date and time."
+                        },
+                        "runAt": {
+                          "type": "string",
+                          "description": "ISO date and time with an offset, such as 2026-11-03T09:00Z."
+                        }
+                      },
+                      "required": ["type", "runAt"],
+                      "additionalProperties": true,
+                      "description": "Run once at a date and time, then stay without a next run."
                     }
                   ],
-                  "description": "Writable recurring schedule. Pass an object with type 'interval' or 'fixed_time'."
+                  "description": "Writable schedule. Pass an object with type 'interval', 'fixed_time' or 'once'."
                 },
                 {
                   "type": "string",
                   "contentMediaType": "application/json"
                 }
               ],
-              "description": "Recurring schedule object: {type:'interval', everyMs} or {type:'fixed_time', timeOfDay, weekdays?}. Never stringify it unless the provider requires the compatibility form."
+              "description": "Schedule object: {type:'interval', everyMs}, {type:'fixed_time', timeOfDay, weekdays?} or {type:'once', runAt}. Never stringify it unless the provider requires the compatibility form."
             },
             {
               "type": "null"

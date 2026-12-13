@@ -17,7 +17,7 @@ use crate::expect;
 use crate::harness::{Outcome, Q, Steps, show};
 use crate::phone::PhoneWorld;
 use crate::phone::notifications::open_settings_page;
-use crate::phone::pairing::pair_with_environment;
+use crate::phone::pairing::{another, pair_beside, pair_with_environment};
 use crate::steps::files_identity::set_scopes;
 use crate::steps::settings::{publish_providers, send_config};
 use crate::world::World;
@@ -623,4 +623,186 @@ fn register_blocked(steps: &mut Steps) {
             Ok(())
         },
     );
+    // Scope-gated server updates (#2080): access:write + terminal:operate,
+    // while orchestration:operate maintenance & provider actions stay enabled.
+    steps.surface_step("\"(server)\" is behind the app", |world, c, _| {
+        call_environment(world, &c[0])?;
+        describe(world, "1.3.0", service());
+        said(world).app_version = Some("1.4.0".into());
+        Ok(())
+    });
+    steps.surface_step(
+        "the user's session is missing (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = &c[0];
+            let scopes: Vec<String> = [
+                "orchestration:read",
+                "orchestration:operate",
+                "access:write",
+                "terminal:operate",
+            ]
+            .into_iter()
+            .filter(|scope| *scope != missing.as_str())
+            .map(str::to_owned)
+            .collect();
+            set_scopes(&mut world.mc, scopes);
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "the user looks at the update offer for \"(server)\"",
+        |world, _, _| {
+            pair_with_environment(world, false)?;
+            open_operable(world)
+        },
+    );
+    steps.surface_step(
+        "the server update cannot be started and the user is told it needs (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = c[0].clone();
+            let env = own(world);
+            let reason_id = format!("maintenanceServerUpdateBlocked-{env}");
+            let (watched, expected) = (reason_id.clone(), missing.clone());
+            let (named, wanted) = (reason_id.clone(), missing.clone());
+            world.wait_until(
+                move |world| text(world, &watched).contains(&expected),
+                move |world| {
+                    format!(
+                        "{named} to name {wanted}; the screen says: {}",
+                        screen(world)
+                    )
+                },
+            )?;
+            let update_btn = format!("maintenanceUpdate-{env}");
+            let update_item = world.find(&update_btn);
+            expect!(
+                update_item.is_some_and(|item| world.flag(item, "visible") && !world.flag(item, "enabled")),
+                "{update_btn} should be visible and disabled; state={}",
+                show(&world.state("maintenance"))
+            );
+            // Provider / check maintenance stays available because orchestration:operate is held.
+            for control in ["maintenanceCheck-", "maintenanceRefresh-"] {
+                let name = format!("{control}{env}");
+                expect!(
+                    world.find(&name).is_some_and(|item| world.flag(item, "visible") && world.flag(item, "enabled")),
+                    "{name} should stay enabled"
+                );
+            }
+            let state = world.state("maintenance");
+            expect!(
+                state["updatable"] == 0,
+                "Update all should be hidden: {}",
+                show(&state)
+            );
+            world.dispatch("maintenance.update", json!({"environment": env}))?;
+            world.dispatch("maintenance.updateAll", json!({}))?;
+            world.sync()?;
+            expect!(
+                calls(world, "server.updateServer").is_empty(),
+                "server.updateServer must not be called without required scopes"
+            );
+            Ok(())
+        },
+    );
+    // A machine the phone paired beside its own is called over its own
+    // link, so that link's session decides what may update it.
+    steps.surface_step(
+        "another machine \"(workstation)\" is behind the app and its link's session is missing (access:write|terminal:operate)",
+        |world, c, _| {
+            let (name, missing) = (c[0].clone(), c[1].clone());
+            let scopes: Vec<String> = [
+                "orchestration:read",
+                "orchestration:operate",
+                "access:write",
+                "terminal:operate",
+            ]
+            .into_iter()
+            .filter(|scope| *scope != missing.as_str())
+            .map(str::to_owned)
+            .collect();
+            let other = another(world, &name);
+            let id = other.environment_id.clone();
+            other.descriptor_fields.insert(
+                id,
+                json!({"serverVersion": "1.3.0", "capabilities": service()}),
+            );
+            set_scopes(other, scopes);
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "the user looks at the update offer for \"workstation\"",
+        |world, _, _| {
+            pair_with_environment(world, false)?;
+            pair_beside(world, "workstation")?;
+            open_operable(world)
+        },
+    );
+    steps.surface_step(
+        "updating \"workstation\" is refused and the user is told it needs (access:write|terminal:operate)",
+        |world, c, _| {
+            let missing = c[0].clone();
+            let remote = world
+                .others
+                .iter()
+                .find(|mc| mc.name == "mc-b")
+                .map(|mc| mc.environment_id.clone())
+                .unwrap_or_default();
+            let reason_id = format!("maintenanceServerUpdateBlocked-{remote}");
+            let (watched, expected) = (reason_id.clone(), missing.clone());
+            let (named, wanted) = (reason_id, missing);
+            world.wait_until(
+                move |world| text(world, &watched).contains(&expected),
+                move |world| {
+                    format!(
+                        "{named} to name {wanted}; the screen says: {}",
+                        screen(world)
+                    )
+                },
+            )?;
+            let update_btn = format!("maintenanceUpdate-{remote}");
+            expect!(
+                world
+                    .find(&update_btn)
+                    .is_some_and(|item| world.flag(item, "visible") && !world.flag(item, "enabled")),
+                "{update_btn} should be visible and disabled; state={}",
+                show(&world.state("maintenance"))
+            );
+            world.dispatch("maintenance.update", json!({"environment": remote}))?;
+            world.sync()?;
+            let asked = calls(world, "server.updateServer").len()
+                + world
+                    .others
+                    .iter()
+                    .map(|mc| mc.calls.iter().filter(|rpc| rpc.method == "server.updateServer").count())
+                    .sum::<usize>();
+            expect!(
+                asked == 0,
+                "server.updateServer must not be called over a link without the scope"
+            );
+            Ok(())
+        },
+    );
+    steps.surface_step("\"(server)\" can still be updated", |world, _, _| {
+        let env = own(world);
+        let (button, reason) = (
+            format!("maintenanceUpdate-{env}"),
+            format!("maintenanceServerUpdateBlocked-{env}"),
+        );
+        let (watched, named) = (button.clone(), button.clone());
+        world.wait_until(
+            move |world| {
+                world
+                    .find(&watched)
+                    .is_some_and(|item| world.flag(item, "visible") && world.flag(item, "enabled"))
+            },
+            move |world| format!("{named} to be enabled; the screen says: {}", screen(world)),
+        )?;
+        expect!(
+            !shown(world, &reason),
+            "{reason} says \"{}\"",
+            text(world, &reason)
+        );
+        Ok(())
+    });
 }

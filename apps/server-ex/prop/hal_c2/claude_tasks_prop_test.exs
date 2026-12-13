@@ -25,6 +25,10 @@ defmodule HalC2.ClaudeTasksPropTest do
   # The fake's session, which names Claude's task list.
   @session "fake-session-1"
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
+  end
+
   property "a Claude thread's task list is the list Claude keeps",
     numtests: HalC2.Prop.numtests(30),
     max_size: 20 do
@@ -33,7 +37,6 @@ defmodule HalC2.ClaudeTasksPropTest do
         start()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :claude_command)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -103,7 +106,9 @@ defmodule HalC2.ClaudeTasksPropTest do
   # tasks: Claude's list, oldest first, as `{id, subject, status}`. next: the id Claude
   # gives the next task. open: a turn is running. sub: that turn started a subagent.
   # n: the next message number. calls: tool calls made, which name their ids.
-  def initial_state, do: %{tasks: [], next: 1, open: false, sub: false, n: 1, calls: 0}
+  # shown: the turn's list as the last command saw it (stored, never inspected here).
+  def initial_state,
+    do: %{tasks: [], next: 1, open: false, sub: false, n: 1, calls: 0, shown: nil}
 
   @statuses ["pending", "in_progress", "completed"]
 
@@ -138,34 +143,35 @@ defmodule HalC2.ClaudeTasksPropTest do
   def precondition(%{open: open}, _call), do: open
 
   def next_state(state, _result, {:call, _, :open_turn, [_n]}),
-    do: %{state | open: true, sub: false, n: state.n + 1}
+    do: %{state | open: true, sub: false, n: state.n + 1, shown: nil}
 
   def next_state(state, _result, {:call, _, :restart, []}), do: state
 
   def next_state(state, _result, {:call, _, :end_turn, []}), do: %{state | open: false}
 
-  def next_state(state, _result, {:call, _, :create, [id, subject, by]}),
+  def next_state(state, result, {:call, _, :create, [id, subject, by]}),
     do: %{
       called(state, by)
       | tasks: state.tasks ++ [{"#{id}", subject, "pending"}],
-        next: state.next + 1
+        next: state.next + 1,
+        shown: result
     }
 
-  def next_state(state, _result, {:call, _, :update, [id, status, by]}) do
+  def next_state(state, result, {:call, _, :update, [id, status, by]}) do
     tasks =
       Enum.map(state.tasks, fn
         {^id, subject, _} -> {id, subject, status}
         task -> task
       end)
 
-    %{called(state, by) | tasks: tasks}
+    %{called(state, by) | tasks: tasks, shown: result}
   end
 
-  def next_state(state, _result, {:call, _, :delete, [id]}),
-    do: %{called(state, :root) | tasks: List.keydelete(state.tasks, id, 0)}
+  def next_state(state, result, {:call, _, :delete, [id]}),
+    do: %{called(state, :root) | tasks: List.keydelete(state.tasks, id, 0), shown: result}
 
-  def next_state(state, _result, {:call, _, fun, _}) when fun in [:list, :refused],
-    do: called(state, :root)
+  def next_state(state, result, {:call, _, fun, _}) when fun in [:list, :refused],
+    do: %{called(state, :root) | shown: result}
 
   defp called(state, :subagent), do: %{state | sub: true, calls: state.calls + 1}
   defp called(state, :root), do: %{state | calls: state.calls + 1}
@@ -179,11 +185,43 @@ defmodule HalC2.ClaudeTasksPropTest do
         true
 
       # A change to the list always shows; anything else leaves it as it was, if the
-      # turn shows one yet.
+      # turn shows one yet. Its steps are timed as they go.
       {:call, _, _, _} ->
-        if next.tasks != state.tasks, do: seen == want, else: seen in [nil, want]
+        listed = seen && for {id, text, status, _, _} <- seen, do: {id, text, status}
+
+        if(next.tasks != state.tasks, do: listed == want, else: listed in [nil, want]) and
+          timed?(state.shown, seen)
     end
   end
+
+  # A running step is timed from when it started (`durationAnchorAt`), kept while it
+  # runs; one done after running keeps that start and how long it took (`durationMs`),
+  # which stays; one never seen running has neither. Rewording is a scenario's.
+  defp timed?(before, seen) when is_list(before) and is_list(seen) do
+    Enum.all?(seen, fn {id, text, status, anchor, ms} ->
+      was = Enum.find(before, &match?({^id, ^text, _, _, _}, &1))
+      {_, _, was_status, was_anchor, was_ms} = was || {id, text, "pending", nil, nil}
+
+      case status do
+        "running" ->
+          is_binary(anchor) and ms == nil and
+            (was_status != "running" or anchor == was_anchor)
+
+        "completed" when is_binary(was_anchor) ->
+          anchor == was_anchor and is_integer(ms) and ms >= 0 and
+            (was_status != "completed" or ms == was_ms)
+
+        _ ->
+          anchor == nil and ms == nil
+      end
+    end)
+  end
+
+  defp timed?(_before, seen),
+    do:
+      Enum.all?(seen || [], fn {_, _, status, anchor, _} ->
+        status != "running" or is_binary(anchor)
+      end)
 
   defp shown("in_progress"), do: "running"
   defp shown(status), do: status
@@ -381,8 +419,14 @@ defmodule HalC2.ClaudeTasksPropTest do
     run = state |> StreamState.list("run") |> Enum.find(&(&1["status"] == "running"))
 
     case run && StreamState.get(state, "plan")["plan:claudeAgent:tasks:#{run["id"]}"] do
-      nil -> nil
-      plan -> for step <- plan["steps"], do: {step["id"], step["text"], step["status"]}
+      nil ->
+        nil
+
+      plan ->
+        for step <- plan["steps"],
+            do:
+              {step["id"], step["text"], step["status"], step["durationAnchorAt"],
+               step["durationMs"]}
     end
   end
 

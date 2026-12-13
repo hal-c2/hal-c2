@@ -460,7 +460,9 @@ Rectangle {
             ColumnLayout {
                 id: fileColumn
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: Theme.space.sm
                 spacing: 4
 
@@ -546,7 +548,9 @@ Rectangle {
             ColumnLayout {
                 id: siteColumn
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: 8
                 spacing: Theme.space.sm
 

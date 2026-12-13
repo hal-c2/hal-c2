@@ -229,7 +229,7 @@ Feature: Plugins that watch and shape turns
     When the thread moves on to its next turn before the notice redraws
     Then the notice's Stop stops nothing
 
-  @tui @backlog-tui
+  @tui
   Scenario: A plugin's notice tells the terminal user how to stop its turn
     Given a plugin's notice in a turn that is working, offering to stop it
     Then the notice says which key stops the turn

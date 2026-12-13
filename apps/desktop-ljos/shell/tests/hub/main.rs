@@ -10,6 +10,7 @@ mod alerts_parity_prop;
 mod archived_threads;
 mod attachment_viewer_parity_prop;
 mod aws;
+mod backdrop_prop;
 mod background_activity;
 mod client_activity;
 mod client_activity_prop;

@@ -7,7 +7,8 @@ import {
 } from "@hal-c2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { connectionChoices, orderNodes } from "./flows.ts";
+import { connectionChoices, orderNodes, readFlowGraph } from "./flows.ts";
+import { EMPTY_STREAM_ENTITIES, foldStreamEntities } from "./streamEntities.ts";
 
 const flowId = FlowId.make("flow");
 
@@ -91,5 +92,33 @@ describe("connectionChoices", () => {
         .filter(({ to }) => to.node.id === "join")
         .map(({ from }) => from.node.id),
     ).toEqual(["second"]);
+  });
+});
+
+describe("readFlowGraph", () => {
+  const grant = (nodeId: string, permission: string) => ({
+    id: `${nodeId}:${permission}`,
+    flowId,
+    nodeId,
+    permission,
+    scope: {},
+    grantedAt: "2026-01-01T00:00:00Z",
+  });
+  const fold = (grants: ReadonlyArray<ReturnType<typeof grant>>) =>
+    foldStreamEntities(EMPTY_STREAM_ENTITIES, {
+      type: "snapshot",
+      part: 0,
+      done: true,
+      offset: 1,
+      rows: grants.map((each) => ["flowGrant", each.id, each] as const),
+    });
+
+  it("lists the grants by id, and none once they are revoked", () => {
+    expect(
+      readFlowGraph(fold([grant("b", "aws:read"), grant("a", "aws:read")])).grants.map(
+        (each) => each.id,
+      ),
+    ).toEqual(["a:aws:read", "b:aws:read"]);
+    expect(readFlowGraph(fold([])).grants).toEqual([]);
   });
 });

@@ -136,7 +136,7 @@ it as a Markdown file, or saves it to a path in the thread's workspace.
 
 ## Prompt stash
 
-On desktop, press `Cmd+S` on macOS or `Ctrl+S` on Windows and Linux to save
+On desktop, press `Option+Cmd+S` on macOS or `Ctrl+S` on Windows and Linux to save
 the current prompt and its attachments for later. Wait for uploads to finish first.
 With an empty composer, the same shortcut restores a single stash or opens the
 stash menu when there are several.

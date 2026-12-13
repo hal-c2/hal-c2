@@ -1,4 +1,5 @@
 defmodule HalC2.WorktreeSetupTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
@@ -158,6 +159,30 @@ defmodule HalC2.WorktreeSetupTest do
     assert {^newer, 0} = git.(~w(rev-parse HEAD), snapshot["worktreePath"])
   end
 
+  # git would read either as its own option: `git fetch origin --upload-pack=...` runs
+  # a command for a local remote.
+  test "a base or branch named like an option fails the setup before git sees it",
+       %{repo: repo, tmp_dir: dir} do
+    upstream = Path.join(dir, "upstream")
+    {_, 0} = System.cmd("git", ["clone", "-q", repo, upstream], cd: dir)
+    {_, 0} = System.cmd("git", ~w(remote add origin) ++ [upstream], cd: repo)
+    pwned = Path.join(dir, "pwned")
+    project(repo, [])
+
+    for strategy <- [
+          %{"baseRef" => "--upload-pack=touch #{pwned}", "startFromOrigin" => true},
+          %{"branch" => "--orphan=x"}
+        ] do
+      thread_id = launch("list the files", strategy)
+
+      assert %{"error" => error, "worktreePath" => nil} = await_phase(thread_id, "failed")
+      assert error =~ "is not a valid branch name"
+    end
+
+    refute File.exists?(pwned)
+    refute File.exists?(Path.join(repo, ".git/FETCH_HEAD"))
+  end
+
   test "a fetch whose git twice never reports its exit fails the setup",
        %{repo: repo, tmp_dir: dir} do
     %{fetched: fetched} = hanging_fetches(repo, dir, 2)
@@ -192,8 +217,8 @@ defmodule HalC2.WorktreeSetupTest do
     File.write!(stub, """
     #!/bin/sh
     case "$*" in *" fetch "*)
-      echo fetch >> "#{fetched}"
-      if [ "$(wc -l < "#{fetched}")" -le #{hangs} ]; then echo > "#{started}"; exec sleep 60; fi;;
+      echo fetch >> #{sh(fetched)}
+      if [ "$(wc -l < #{sh(fetched)})" -le #{hangs} ]; then echo > #{sh(started)}; exec sleep 60; fi;;
     esac
     exec git "$@"
     """)
@@ -600,7 +625,7 @@ defmodule HalC2.WorktreeSetupTest do
 
     File.write!(git, """
     #!/bin/sh
-    case "$*" in *"worktree remove"*) echo > "#{started}"; cat "#{hold}" > /dev/null;; esac
+    case "$*" in *"worktree remove"*) echo > #{sh(started)}; cat #{sh(hold)} > /dev/null;; esac
     exec git "$@"
     """)
 

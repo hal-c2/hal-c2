@@ -540,6 +540,11 @@ defmodule HalC2.WorktreeSetup do
     status = fn id, status, extra -> set.(&set_stage(&1, id, status, extra)) end
     Orchestration.progress_prepared(thread_id, run_id, "worktree")
 
+    # A base or branch that git would read as an option never reaches git.
+    for ref <- [strategy["baseRef"], strategy["branch"]],
+        is_binary(ref) and String.starts_with?(ref, "-"),
+        do: fail("\"#{ref}\" is not a valid branch name.")
+
     # Fetch first when asked, from the remote the base tracks, and start from what
     # came: a remote that lacks the branch leaves its stale tracking ref unused.
     start_ref =
@@ -727,7 +732,7 @@ defmodule HalC2.WorktreeSetup do
   # git whose exit never reached the MC (`HalC2.Git.run/3`'s error) is tried once more
   # too, and fails the setup the second time: what it did to the ref is unknown.
   defp fetch(root, remote, branch, tries \\ 2) do
-    case HalC2.Git.ok(root, ["fetch", remote, branch]) do
+    case HalC2.Git.ok(root, ["fetch", "--", remote, branch]) do
       {:ok, _} ->
         :ok
 

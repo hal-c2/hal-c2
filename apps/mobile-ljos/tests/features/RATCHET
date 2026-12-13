@@ -27,6 +27,7 @@ composer/queue-and-steer.feature: An unchanged edit whose message starts running
 composer/queue-and-steer.feature: Deleting a thread ends its queued edit
 composer/queue-and-steer.feature: Leaving the thread keeps the edit
 composer/queue-and-steer.feature: The phone sends a follow-up the other way than its setting
+connections/cluster.feature: Removing a saved environment keeps a cluster member the shell's own MC still lists
 connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
 connections/connection-health.feature: A change to a repository's branches drops every kept branch list for it
 connections/connection-health.feature: A client opened without a network waits for it
@@ -125,15 +126,26 @@ files/file-viewer-and-editing.feature: Mermaid diagrams are drawn in a rendered 
 files/file-viewer-and-editing.feature: The open file's text is copied whole [from the command palette]
 files/file-viewer-and-editing.feature: The open file's text is copied whole [from the viewer]
 files/file-viewer-and-editing.feature: The way back leaves a thread's files for the thread
+flows/capabilities.feature: The user accepts a node's grant from the flow editor
+flows/editor.feature: A choice setting offers the node type's options
+flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
 flows/editor.feature: A flow whose trigger cannot reach its source says why until it can
+flows/editor.feature: A list setting takes one entry per line, so an entry may hold a comma
+flows/editor.feature: A node added on the canvas lands where the add menu was opened
 flows/editor.feature: A node the run skipped is shown skipped, not failed
+flows/editor.feature: A number setting is sent as a number
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
+flows/editor.feature: An on/off setting is a switch
 flows/editor.feature: Another client's edit shows without a reload
 flows/editor.feature: Closing a flow stops following it
+flows/editor.feature: Collapsing a node keeps its wires
+flows/editor.feature: Deleting the selected nodes takes their wires with them
 flows/editor.feature: Each node shows its status in the latest run
+flows/editor.feature: Moving a node is sent once, when it is dropped
 flows/editor.feature: Opening a flow shows its nodes and wires
 flows/editor.feature: The Flows page lists the flows by name
+flows/editor.feature: The add menu finds a node type by name
 flows/editor.feature: The full value a node produced is fetched only when asked
 flows/editor.feature: The user adds a node from the add menu
 flows/editor.feature: The user approves a proposal a run waits on
@@ -141,17 +153,22 @@ flows/editor.feature: The user cancels a running flow
 flows/editor.feature: The user changes a node's setting in the inspector
 flows/editor.feature: The user creates a flow and it opens
 flows/editor.feature: The user deletes a flow
+flows/editor.feature: The user expands a collapsed node again
 flows/editor.feature: The user opens the Flows page from the command palette
 flows/editor.feature: The user opens the Flows page with its keybinding
 flows/editor.feature: The user rejects a proposal a run waits on
 flows/editor.feature: The user removes a wire
 flows/editor.feature: The user renames a flow
 flows/editor.feature: The user runs a flow now
+flows/editor.feature: The user selects nodes with a box
 flows/editor.feature: The user turns a flow <state> [off]
 flows/editor.feature: The user turns a flow <state> [on]
+flows/editor.feature: The user undoes and redoes an edit
 flows/editor.feature: The user wires a second feeder into an input that is already wired
 flows/editor.feature: The user wires an output to an input of the same type
+flows/editor.feature: Undoing a deletion brings the node and its wires back
 flows/editor.feature: Wiring the same two sockets again keeps the one wire
+flows/editor.feature: Zoom moves in steps and frames the whole graph on request
 flows/mobile.feature: "Connect…" offers an input that is already fed, but no pair already joined
 flows/mobile.feature: "Connect…" only offers the ends that fit
 flows/mobile.feature: An input with several feeders lists each in the order they run
@@ -164,6 +181,13 @@ flows/mobile.feature: The user approves a proposal a run waits on
 flows/mobile.feature: The user rejects a proposal a run waits on
 flows/mobile.feature: The user removes a node from its menu
 flows/mobile.feature: The user runs a flow from one node
+flows/plugin-flows.feature: A changed setting shows the plugin's value beside the user's
+flows/plugin-flows.feature: A held flow says why in the editor
+flows/plugin-flows.feature: A plugin's node looks different from the user's own
+flows/plugin-flows.feature: Accepting a plugin names the flows and node types it ships
+flows/plugin-flows.feature: The user duplicates a plugin's flow from the editor
+flows/plugin-flows.feature: The user resets a plugin's flow from the editor
+flows/plugin-flows.feature: The user resets one node from the editor
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
 mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
@@ -182,6 +206,9 @@ mobile/composer.feature: A message sent while the agent works can restart the tu
 mobile/composer.feature: A message sent while the agent works can run later, steer or restart [run after the current turn, the message waits until the current turn ends]
 mobile/composer.feature: A message sent while the agent works can run later, steer or restart [steer now, the agent receives the message during the turn]
 mobile/composer.feature: A message the MC rejects says why in the thread
+mobile/composer.feature: A message whose context is too large is not sent
+mobile/composer.feature: A message with more attachments than one message can carry is not sent
+mobile/composer.feature: A model that has not been set up cannot be sent to
 mobile/composer.feature: A queue held after a restart is resumed from the queued messages
 mobile/composer.feature: A queue held with only the agent's own wakes can be resumed on the phone
 mobile/composer.feature: A queued message cannot be saved empty
@@ -371,6 +398,7 @@ mobile/pairing-and-environments.feature: The user removes one of two environment
 mobile/pairing-and-environments.feature: The user tries a camera that stopped again without leaving the scanner
 mobile/pairing-and-environments.feature: Turning down a pairing link opened from outside the app keeps the current environment
 mobile/review-and-diffs.feature: A diff cut short by the server is shown as partial and keeps whole-file counts
+mobile/review-and-diffs.feature: A diff seen before is shown while offline
 mobile/review-and-diffs.feature: A diff that could not be loaded names the file and can be retried
 mobile/review-and-diffs.feature: A file that is no longer in the diff is no longer selected
 mobile/review-and-diffs.feature: A large file's diff is held back until the user asks for it
@@ -379,6 +407,7 @@ mobile/review-and-diffs.feature: A range cannot be carried into another file
 mobile/review-and-diffs.feature: A renamed file's header shows where it came from
 mobile/review-and-diffs.feature: A review comment names what it is about [line 10, Line 10]
 mobile/review-and-diffs.feature: A review comment names what it is about [lines 10 to 14, Lines 10-14]
+mobile/review-and-diffs.feature: A review that cannot be loaded says why above whatever is cached
 mobile/review-and-diffs.feature: A thread with nothing to review says so
 mobile/review-and-diffs.feature: An empty diff says so
 mobile/review-and-diffs.feature: Android offers to refresh the current diff from the menu
@@ -395,8 +424,10 @@ mobile/review-and-diffs.feature: The user chooses which changes to review [worki
 mobile/review-and-diffs.feature: The user collapses and expands a file's diff
 mobile/review-and-diffs.feature: The user comments on a range of lines
 mobile/review-and-diffs.feature: The user discards a review comment
+mobile/review-and-diffs.feature: The user marks a file as viewed and unmarks it
 mobile/review-and-diffs.feature: Touching and holding a line then tapping another comments on the range
 mobile/review-and-diffs.feature: Turns are offered newest first and the newest is the latest turn
+mobile/review-and-diffs.feature: Viewed files are remembered per diff source
 mobile/spaces.feature: A page that opened in the wide layout is not awaited on the phone
 mobile/spaces.feature: A phone unfolded and folded again is back on the page it showed
 mobile/spaces.feature: Browsing Spaces while a page is written opens the written page
@@ -527,10 +558,35 @@ mobile/terminal.feature: Too much terminal context is refused
 mobile/terminal.feature: Touching the terminal brings up the keyboard
 mobile/terminal.feature: Two quick pastes arrive one after the other
 providers/codex.feature: A plan Codex marked finished can still be implemented
+settings/licenses.feature: Each notice names its version, license and where it is used
+settings/licenses.feature: Opening an entry shows its full notice text
+settings/scheduled-tasks.feature: A link to a task that is gone says so
+settings/scheduled-tasks.feature: A slow save does not close a task opened after it
+settings/scheduled-tasks.feature: A task resumed whose flow cannot start says why until it starts
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses a specific checkout with no path, Checkout path is required]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [without a prompt, Scheduled task is incomplete]
+settings/scheduled-tasks.feature: An open editor says when its task was deleted elsewhere
+settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
+settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
+settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
+settings/scheduled-tasks.feature: The base branch is picked from the project's branches
+settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off
+settings/scheduled-tasks.feature: The list follows the settings scope
+settings/scheduled-tasks.feature: The user creates a task with the defaults
+settings/scheduled-tasks.feature: The user deletes a task
 settings/updates.feature: A desktop app's install that fails is shown and can be tried again
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated
 settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
+settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [terminal:operate]
+settings/updates.feature: A session without server-update access sees why it cannot update [access:write]
+settings/updates.feature: A session without server-update access sees why it cannot update [terminal:operate]
 settings/updates.feature: A successful update names the version it reconnected on
 settings/updates.feature: An update that never comes back on a new version stops waiting
 settings/updates.feature: Maintenance of an environment needs a live connection and the operate scope [is connected without the operate scope]
@@ -541,6 +597,26 @@ settings/updates.feature: The phone lists only the enabled providers of an envir
 settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
+source-control/pull-request-review.feature: A finger resting on a link on the phone is not offered a Ctrl-click
+source-control/pull-request-review.feature: A finger resting on a pull request link on the phone brings up no hover card
+source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens
+source-control/pull-request-review.feature: A very long link address keeps the confirm buttons on screen
+source-control/pull-request-review.feature: A very long link host keeps the confirm buttons on screen
+source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https:// example.com/", disabled]
+source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https://exa mple.com/", disabled]
+source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https://example.com/", enabled]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https:// example.com/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://exa mple.com/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com /"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com: 80/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://user@/"]
+source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Cancel", nothing opens]
+source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Open", "https://example.com/docs" opens in the browser]
+source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://evil.test\@example.com/", "evil.test"]
+source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com @evil.test/", "evil.test"]
+source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com/docs", "example.com"]
+source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com@evil.test/", "evil.test"]
+source-control/pull-request-review.feature: The review page
 source-control/pull-request-threads.feature: A pull request from another repository on a host a project reads
 source-control/pull-request-threads.feature: A pull request on a host no project can read
 source-control/pull-request-threads.feature: A pull request the MC does not link says why
@@ -844,6 +920,7 @@ threads/sidebar-list.feature: The user can list settled plugin threads in the se
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
+timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [a permission for an app, App permission approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [access for an app, App access approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to change a file, File change approval]
@@ -851,6 +928,10 @@ timeline/approvals-and-questions.feature: A request says what kind of permission
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to run a command, Command approval]
 timeline/approvals-and-questions.feature: A request that was settled stays settled whatever order the news arrived in
 timeline/approvals-and-questions.feature: A request whose agent is gone cannot be answered
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [apply_patch_approval, change files]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [exec_command_approval, run a command]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]
@@ -904,6 +985,7 @@ timeline/plans-and-subagents.feature: A subagent's title is shown without its pr
 timeline/plans-and-subagents.feature: A thread's subagents are listed for the latest turn only
 timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress
+timeline/plans-and-subagents.feature: Background work does not bring back other calls that never ended
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the agent creates a thread, Created thread]
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is compacted, Context compacted]
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is handed to another agent, Context handoff]
@@ -1000,6 +1082,7 @@ timeline/streaming.feature: The user copies an assistant reply
 timeline/streaming.feature: The working time counts from the message while the agent is still starting up
 timeline/tool-calls.feature: A HAL-C2 tool call that answered with an error counts as failed though the provider finished it
 timeline/tool-calls.feature: A call is labelled by what it did
+timeline/tool-calls.feature: A call that never reported an end in a settled turn is not listed
 timeline/tool-calls.feature: A call that was stopped or declined stays listed
 timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [delegate_task, Delegate a child task]
 timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [device_screenshot, Take a screenshot of the device]
@@ -1037,6 +1120,7 @@ timeline/tool-calls.feature: A command with no program to name is called "comman
 timeline/tool-calls.feature: A command with no program to name is called "command" ["if test -f package.json; then vp test; fi"]
 timeline/tool-calls.feature: A command with no program to name is called "command" ["zsh -lc 'git status"]
 timeline/tool-calls.feature: A command's own text is not shown again as its output
+timeline/tool-calls.feature: A delegation is not repeated as a tool call once its subagent has a card
 timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [no subagent card matches the delegation]
 timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [the delegation failed]
 timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [the delegation is still being started]
@@ -1050,8 +1134,11 @@ timeline/tool-calls.feature: A question the user answered is previewed in the to
 timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [nothing but the question "Which database?", "Which database?"]
 timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [only the files "schema.sql" and "seed.sql", "schema.sql, seed.sql"]
 timeline/tool-calls.feature: A running command's progress does not split the agent's message in two
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [it has not made a tool call yet, Thinking]
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call failed, Thinking]
 timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call is still running, what that call is doing]
 timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call succeeded and none followed, what that call did]
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call was stopped, Thinking]
 timeline/tool-calls.feature: A summary names at most two kinds of work
 timeline/tool-calls.feature: A summary of calls that all failed says what the agent tried
 timeline/tool-calls.feature: A summary says what kind of work the calls were [edits to three different files, Changed 3 files]
@@ -1079,6 +1166,10 @@ timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's 
 timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [the same task cancelled twice, Requested cancellation of 1 task]
 timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [two attachments sent to one thread, Sent 2 attachments to 1 thread]
 timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [two tasks delegated to subagents, Delegated 2 tasks]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [drove an app on the environment's machine, that app's icon, fetched from the environment]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [used a website whose icon cannot be loaded, the generic icon for that kind of work, without a gap]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [used a website, that website's own icon]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [used an integration that has its own logo, the logo made for the phone's light or dark appearance]
 timeline/tool-calls.feature: A tool call shows how it ended [failed, Failed]
 timeline/tool-calls.feature: A tool call shows how it ended [is still running, Running]
 timeline/tool-calls.feature: A tool call shows how it ended [was declined by the user, Declined]
@@ -1113,6 +1204,7 @@ timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provi
 timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [hal_c2_thread_read]
 timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [mcp__hal-c2__hal_c2_thread_read]
 timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [mcp__hal_c2__hal_c2_thread_read]
+timeline/tool-calls.feature: Long pressing a tool call or a failure copies what it says
 timeline/tool-calls.feature: Reasoning is left out of a group's counts
 timeline/tool-calls.feature: Several integrations are named in a list [the "Chrome" and "Slack" integrations, Used Chrome and Slack integrations]
 timeline/tool-calls.feature: Several integrations are named in a list [the "Chrome", "Slack" and "Linear" integrations, Used Chrome, Slack, and Linear integrations]
@@ -1128,5 +1220,6 @@ timeline/tool-calls.feature: The live row's verb follows how the command ended [
 timeline/tool-calls.feature: The live row's verb follows how the command ended [is stopped, Stopped npm]
 timeline/tool-calls.feature: The live row's verb follows how the command ended [succeeds, Ran npm]
 timeline/tool-calls.feature: The previous tool calls can be shown and hidden again
+timeline/tool-calls.feature: The step that prepares the workspace is not listed as a tool call
 timeline/tool-calls.feature: The user opens the diff of a single changed file
 timeline/tool-calls.feature: The user opens the diff of one turn

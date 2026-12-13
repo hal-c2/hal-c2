@@ -255,6 +255,8 @@ defmodule HalC2.Codex.Provider do
                     "slug" => m["model"] || m["id"],
                     "name" => m["displayName"] || m["model"] || m["id"],
                     "isDefault" => m["isDefault"] == true,
+                    # A model Codex offers an upgrade from is superseded.
+                    "isLegacy" => m["upgrade"] not in [nil, ""],
                     "capabilities" => m |> capabilities() |> with_configured_tier(tier)
                   }
                 )
@@ -791,6 +793,7 @@ defmodule HalC2.Codex.Provider do
       "aliases" => for({alias, slug} <- Enum.sort(@aliases), slug == model["slug"], do: alias),
       "isCustom" => false,
       "isDefault" => model["isDefault"] == true,
+      "isLegacy" => model["isLegacy"] == true,
       "capabilities" => model["capabilities"]
     }
 
@@ -960,7 +963,12 @@ defmodule HalC2.Codex.Provider do
     end
   end
 
+  # Exile's process is linked to the task, and one whose spawn failed after it started
+  # (#1682) would end the task and, through its link, the caller: trapped, its end is
+  # only an exit of the stream's next call, read as an unknown version.
   defp run_version(path) do
+    Process.flag(:trap_exit, true)
+
     [path, "--version"]
     |> Exile.stream(stderr: :redirect_to_stdout, ignore_epipe: true)
     |> Enum.reduce({[], nil}, fn
@@ -977,5 +985,7 @@ defmodule HalC2.Codex.Provider do
     end
   rescue
     _ -> "unknown"
+  catch
+    :exit, _ -> "unknown"
   end
 end
