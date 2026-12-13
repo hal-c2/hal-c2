@@ -45,7 +45,13 @@ defmodule HalC2.Projection.PullRequests do
   links stay unbounded: they are the ones a thread acts on, and stack syncing reads their
   tombstones from the row. Returns the links in their order and how many were left out.
   """
-  @spec for_row([map]) :: {[map], non_neg_integer}
+  @spec for_row(term) :: {[map], non_neg_integer}
+  # A stored record can hold a malformed `pullRequests` value. The row carries
+  # no links but reports one left out, so readers that must see every link
+  # (`HalC2.PullRequests.linked_threads/1`) read the thread instead of trusting
+  # an empty row, and the stream server never crashes building it.
+  def for_row(links) when not is_list(links), do: {[], 1}
+
   def for_row(links) do
     indexed = Enum.with_index(links)
 
