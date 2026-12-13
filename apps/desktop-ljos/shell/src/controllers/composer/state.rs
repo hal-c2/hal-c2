@@ -1001,7 +1001,9 @@ impl Composer {
     /// The composer's chips for `attachments`, each image with its
     /// thumbnail, made once per image on the compute pool: decoding a
     /// screenshot takes longer than a frame. A chip shows no thumbnail until
-    /// its own arrives, which publishes again.
+    /// its own arrives, which publishes again; a batch of images publishes
+    /// once, when the last is made, so a hundred attached at once do not
+    /// rebuild a hundred chips a hundred times.
     fn shown_with_previews(&mut self, engine: &Engine, attachments: &[Attachment]) -> Vec<Json> {
         let missing: Vec<&Attachment> = attachments
             .iter()
@@ -1049,7 +1051,9 @@ impl Composer {
                     // A thumbnail that panicked is none, as one that does
                     // not decode.
                     c.previews.insert(made_for, made.unwrap_or_default());
-                    c.publish(engine);
+                    if c.making.is_empty() {
+                        c.publish(engine);
+                    }
                 });
             },
         );

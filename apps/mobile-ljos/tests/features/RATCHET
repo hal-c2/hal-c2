@@ -182,6 +182,9 @@ mobile/composer.feature: A message sent while the agent works can restart the tu
 mobile/composer.feature: A message sent while the agent works can run later, steer or restart [run after the current turn, the message waits until the current turn ends]
 mobile/composer.feature: A message sent while the agent works can run later, steer or restart [steer now, the agent receives the message during the turn]
 mobile/composer.feature: A message the MC rejects says why in the thread
+mobile/composer.feature: A message whose context is too large is not sent
+mobile/composer.feature: A message with more attachments than one message can carry is not sent
+mobile/composer.feature: A model that has not been set up cannot be sent to
 mobile/composer.feature: A queue held after a restart is resumed from the queued messages
 mobile/composer.feature: A queue held with only the agent's own wakes can be resumed on the phone
 mobile/composer.feature: A queued message cannot be saved empty
