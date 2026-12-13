@@ -303,8 +303,16 @@ defmodule HalC2.UpgradeTest do
     # 2.0.0 runs, and 2.1.0 is staged for the next start.
     File.write!(Path.join([root, "releases", "start_erl.data"]), "17.1 2.1.0\n")
 
-    # The applications of 2.0.0, one an earlier version left behind, and 2.1.0's.
-    for app <- ~w(hal_c2-2.0.0 kernel-11.0.3 exqlite-0.41.0 hal_c2-1.9.0 hal_c2-2.1.0),
+    # 2.0.0 runs exqlite rebuilt at its version, which its release names.
+    HalC2.Upgrade.Appup.write_term!(
+      Path.join([root, "releases", "2.0.0", "hal_c2.rel"]),
+      {:release, {~c"hal_c2", ~c"2.0.0"}, {:erts, ~c"17.0.5"},
+       [{:kernel, ~c"11.0.3"}, {:exqlite, ~c"0.41.0+0123456789ab"}, {:hal_c2, ~c"2.0.0"}]}
+    )
+
+    # The applications of 2.0.0, ones earlier versions left behind, and 2.1.0's.
+    for app <-
+          ~w(hal_c2-2.0.0 kernel-11.0.3 exqlite-0.41.0+0123456789ab exqlite-0.41.0 hal_c2-1.9.0 hal_c2-2.1.0),
         do: File.mkdir_p!(Path.join([root, "lib", app, "ebin"]))
 
     for erts <- ~w(17.0.5 17.1), do: File.mkdir_p!(Path.join([root, "erts-#{erts}", "bin"]))
@@ -344,7 +352,9 @@ defmodule HalC2.UpgradeTest do
       |> Enum.uniq()
 
     assert "lib/hal_c2-2.0.0" in dirs and "lib/kernel-11.0.3" in dirs and
-             "erts-17.0.5/bin" in dirs
+             "lib/exqlite-0.41.0+0123456789ab" in dirs and "erts-17.0.5/bin" in dirs
+
+    refute "lib/exqlite-0.41.0" in dirs
 
     assert "releases/2.0.0" in dirs
     refute "lib/hal_c2-1.9.0" in dirs
