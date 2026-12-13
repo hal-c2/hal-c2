@@ -710,12 +710,14 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   # A steer into a turn that compacts (`/compact` or `/logout`) waits in the queue
-  # instead, as a message the user queues (upstream #20184).
+  # instead, as a message the user queues (upstream #20184). It is still a steer, not
+  # the user sending a message, so it leaves a held queue held (`:steer_queued`).
   defp step(state, _result, {:call, _, :steer_compacting, [tid, msg, instance]}) do
     state = %{state | next: state.next + 1}
+    mode = if running(state.threads[tid]) == nil, do: :queue, else: :steer_queued
 
     case send_refusal(state, tid, :queue, instance) do
-      nil -> update(state, tid, &sent(&1, msg, :queue, instance))
+      nil -> update(state, tid, &sent(&1, msg, mode, instance))
       _ -> state
     end
   end
@@ -1823,7 +1825,8 @@ defmodule HalC2.OrchestrationPropTest do
     instance = if mode == :notice, do: thread.instance, else: instance
     run = %{msg: msg, status: :queued, held: false, instance: instance}
     # A message the user sends resumes a held queue; a restart, or the agent's own
-    # result (`:notice`), does not. A steer into the running turn starts no run.
+    # result (`:notice`), does not, nor does a steer queued behind a compaction
+    # (`:steer_queued`). A steer into the running turn starts no run.
     by_user? = mode in [:queue, :limit, :auto]
 
     cond do

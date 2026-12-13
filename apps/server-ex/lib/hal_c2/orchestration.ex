@@ -1763,19 +1763,8 @@ defmodule HalC2.Orchestration do
   # starts no turn: the run fails and says why. So does a run the handoff refused.
   defp begin_turn_now(thread_id, turn) do
     cond do
-      reason = HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance) ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", off(reason))
-
-      # A turn queued while its provider's plugin was there, coming up after the
-      # plugin was turned off or removed (`:none` when it was the last one): no
-      # other runtime stands in for it.
-      provider_gone?(turn.ids.instance) ->
-        HalC2.Orchestration.TurnWriter.abandon(
-          thread_id,
-          turn.ids.run,
-          "failed",
-          off(unavailable(turn.ids.instance))
-        )
+      failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", failure)
 
       # A bare `/compact` with nothing to compact, or a goal command the provider
       # cannot run (`new_run/5`), never reaches the provider.
@@ -1901,6 +1890,19 @@ defmodule HalC2.Orchestration do
   end
 
   defp goal_refusal(_command, _driver), do: nil
+
+  # Why a turn for `instance` cannot start, as the run's failure, or nil: the instance
+  # is turned off in settings, or a turn queued while its provider's plugin was there
+  # comes up after the plugin was turned off or removed (`:none` when it was the last
+  # one), and no other runtime stands in for it. `begin_turn_now/2` fails the run on
+  # it, and `new_run/5` leaves the provider thread alone for such a run.
+  defp provider_unavailable(project_id, instance) do
+    cond do
+      reason = HalC2.Settings.provider_off(project_id, instance) -> off(reason)
+      provider_gone?(instance) -> off(unavailable(instance))
+      true -> nil
+    end
+  end
 
   defp off(reason),
     do: %{
@@ -5180,14 +5182,15 @@ defmodule HalC2.Orchestration do
   # thread's newest run completes those run in queue order; what the user wrote stays
   # held. A run that failed or was stopped (the MC records one the provider completed
   # anyway as stopped), or an older run's record rewritten, releases nothing, nor does a
-  # thread still waiting for the worktree it could not get.
+  # thread still waiting for the worktree it could not get, nor one its queue may not run
+  # on (`runnable?/1`), whose held runs would otherwise start when it is unarchived.
   defp release_unattended(state, thread_id) do
     thread = StreamState.get(state, "thread")[thread_id]
     runs = StreamState.list(state, "run")
     messages = StreamState.get(state, "message")
     newest = runs |> Enum.filter(& &1["startedAt"]) |> Enum.max_by(& &1["ordinal"], fn -> nil end)
 
-    if thread != nil and match?(%{"status" => "completed"}, newest) and
+    if runnable?(thread) and match?(%{"status" => "completed"}, newest) and
          not worktree_missing?(state, thread),
        do:
          for(
@@ -5196,6 +5199,12 @@ defmodule HalC2.Orchestration do
            do: upsert(state, "run", run["id"], &Map.put(&1, "queueHeld", false))
          ),
        else: []
+  end
+
+  # A thread its queue may run on: not deleted, archived, moving or moved.
+  defp runnable?(thread) do
+    thread != nil and thread["deletedAt"] == nil and thread["archivedAt"] == nil and
+      thread["moving"] == nil and thread["movedTo"] == nil
   end
 
   defp unattended?(nil), do: false
@@ -5220,9 +5229,7 @@ defmodule HalC2.Orchestration do
     # thread starts nothing here either: this is the transaction that starts a
     # run, so the guard cannot be raced by a move marked after an earlier
     # caller's check (a refused promote's interrupt, say).
-    with true <-
-           thread != nil and thread["deletedAt"] == nil and thread["archivedAt"] == nil and
-             thread["moving"] == nil and thread["movedTo"] == nil,
+    with true <- runnable?(thread),
          false <- Enum.any?(runs, &(&1["status"] in @active_statuses)),
          %{} = next <- Enum.find(queued_runs(state), pick),
          %{} = message <- StreamState.get(state, "message")[next["userMessageId"]] do
@@ -5485,6 +5492,7 @@ defmodule HalC2.Orchestration do
          steer_refusal(state, active, command) != nil do
       command
       |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
+      |> Map.put("fromSteer", true)
       |> Map.delete("deliveryIntent")
     else
       command
@@ -6134,7 +6142,8 @@ defmodule HalC2.Orchestration do
       end
     end
 
-    untouched? = handoff.refusal != nil or provider_gone?(instance)
+    untouched? =
+      handoff.refusal != nil or provider_unavailable(thread["projectId"], instance) != nil
 
     taken_over =
       if foreign,
@@ -6151,8 +6160,8 @@ defmodule HalC2.Orchestration do
     provider_changes =
       cond do
         # A refused run leaves the provider thread as it was, or still to be made:
-        # nothing reached it. So does one whose provider's plugin is gone, which fails
-        # as it starts (`begin_turn_now/2`).
+        # nothing reached it. So does one whose provider is turned off or whose plugin
+        # is gone, which fails as it starts (`provider_unavailable/2`).
         untouched? ->
           [session_change]
 

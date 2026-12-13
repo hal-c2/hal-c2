@@ -645,6 +645,16 @@ Feature: Queueing, steering and restarting
       | /compact |
       | /logout  |
 
+  # A steer queued behind the compaction is still a steer, not the user sending a message:
+  # it leaves a queue held by a Stop or a restart held.
+  @mc
+  Scenario: A steer queued behind a compaction leaves a held queue held
+    Given "t1" has a held queued message "A"
+    And a turn no person started is running "/compact" on "t1"
+    When the user sends "Also check the docs" to "t1" as a steer
+    Then "Also check the docs" is queued to run after the active turn
+    And "A" is still held
+
   @shared @backlog
   Scenario: The composer offers to queue while the thread compacts
     Given the user's follow-up behaviour is to steer

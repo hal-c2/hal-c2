@@ -1601,6 +1601,14 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     World.put_entity(context, thread, "message", message_id, %{"s" => %{"text" => text}})
   end
 
+  # Started by the MC, so it runs past the held queue and leaves it held.
+  step "a turn no person started is running {string} on {string}",
+       %{args: [text, thread]} = context do
+    context = unattended_turn(context, thread)
+    message_id = run(context, context.running)["userMessageId"]
+    World.put_entity(context, thread, "message", message_id, %{"s" => %{"text" => text}})
+  end
+
   step "{string} is queued to run after the active turn", %{args: [text]} = context do
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     assert %{"status" => "queued"} = run_for(context, text)
