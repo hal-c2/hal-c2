@@ -526,6 +526,8 @@ defmodule HalC2.Usage do
     end
   end
 
+  # `path` is `host_id/0`'s `<data>/usage-host-id`, this MC's own file.
+  # sobelow_skip ["Traversal.FileModule"]
   defp saved_host_id(path) do
     with {:ok, text} <- File.read(path), id when id != "" <- String.trim(text) do
       id
