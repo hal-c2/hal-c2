@@ -239,6 +239,9 @@ pub struct Window {
     owner: Option<ObjectId>,
     /// The root that shows it ([`attach_root`]).
     root: Cell<Option<ObjectId>>,
+    /// True once closing the last window hid this window instead of quitting
+    /// (macOS convention), cleared when it is shown again.
+    hidden_on_close: Cell<bool>,
     /// Opened from `shell-windows.json` ([`restore_windows`]): set aside
     /// ([`set_aside_window`]), it keeps its files and its place there.
     restored: bool,
@@ -269,6 +272,9 @@ struct Host {
     opener: RefCell<Option<Opener>>,
     /// Whether the Dock's reopening is followed ([`attach_root`]).
     reopening: Cell<bool>,
+    /// Whether closing the last window hides it and keeps the app running
+    /// instead of quitting. `None` follows the host OS (`cfg!(target_os = "macos")`).
+    keep_running_on_close: Cell<Option<bool>>,
     /// Saved windows no root could be made for at restore: still saved,
     /// files and all, to come back once the shell can show them
     /// ([`reopen_set_aside`]).
@@ -381,6 +387,7 @@ fn add_window(
         mc: mc.clone(),
         owner,
         root: Cell::new(None),
+        hidden_on_close: Cell::new(false),
         restored,
     });
     // Listed before its controllers are built, which may read its files.
@@ -411,19 +418,39 @@ fn add_window(
             };
             // The window acted in is the one in front.
             window.bridge.set_front(engine);
-            if action == NEW_WINDOW && can_open(engine) {
-                let id = payload.get("id").and_then(Json::as_str).map(str::to_owned);
-                window.bridge.defer(engine, move |engine| {
-                    open_window(engine, id.as_deref());
-                });
+            if action == NEW_WINDOW {
+                if can_open(engine) {
+                    let id = payload.get("id").and_then(Json::as_str).map(str::to_owned);
+                    window.bridge.defer(engine, move |engine| {
+                        open_window(engine, id.as_deref());
+                    });
+                    return true;
+                }
+                if keep_running_on_close(&Host::of(engine)) && window.hidden_on_close.get() {
+                    window.bridge.defer(engine, |engine| {
+                        reopen_window(engine);
+                    });
+                    return true;
+                }
+            }
+            let handled = {
+                let handlers = window.handlers.borrow().clone();
+                handlers.iter().any(|(_, c)| {
+                    window
+                        .bridge
+                        .hold(engine, || c.borrow_mut().handle(engine, action, payload))
+                })
+            };
+            // On macOS, ⌘N (`chat.new`) when the last window was closed brings
+            // the hidden window back onto screen.
+            if action == "chat.new"
+                && keep_running_on_close(&Host::of(engine))
+                && window.hidden_on_close.get()
+            {
+                show_window(engine, &window);
                 return true;
             }
-            let handlers = window.handlers.borrow().clone();
-            handlers.iter().any(|(_, c)| {
-                window
-                    .bridge
-                    .hold(engine, || c.borrow_mut().handle(engine, action, payload))
-            })
+            handled
         }),
     );
     window
@@ -560,8 +587,20 @@ fn open_saved(engine: &Engine, id: Option<&str>, restored: bool) -> Option<Strin
     let host = Host::of(engine);
     host.mc.borrow().as_ref()?;
     if let Some(open) = id.and_then(|id| host.window(id)) {
+        open.hidden_on_close.set(false);
         open.bridge.window_command(engine, "raise");
         return Some(open.id.clone());
+    }
+    // On macOS, closing the last window hides it instead of quitting. Asking
+    // for a new window (`window.new` / ⌘N) while that sole window is hidden
+    // reopens it rather than spawning a second window beside an invisible one.
+    if id.is_none()
+        && keep_running_on_close(&host)
+        && let Some(hidden) = hidden_sole_window(engine, &host)
+    {
+        show_window(engine, &hidden);
+        hidden.bridge.set_front(engine);
+        return Some(hidden.id.clone());
     }
     // A window still closing keeps its id until it goes: its root and its
     // files are found by it.
@@ -620,10 +659,13 @@ fn close_now(engine: &Engine, id: &str) {
             return;
         };
         if windows.len() == 1 {
+            let last = windows[0].clone();
             drop(windows);
             // On macOS the app stays in the Dock, and opening it again
             // shows the window ([`attach_root`]).
-            if !cfg!(target_os = "macos") {
+            if keep_running_on_close(&host) {
+                last.hidden_on_close.set(true);
+            } else {
                 engine.request_quit();
             }
             return;
@@ -788,17 +830,98 @@ pub fn attach_root(engine: &Engine, id: &str, root: ObjectId) {
         if !matches!(args.first(), Some(Value::Bool(false))) {
             return;
         }
-        let root = Host::of(engine)
-            .windows
-            .borrow()
-            .first()
-            .and_then(|w| w.root.get());
-        if let Some(root) = root.filter(|&r| engine.is_alive(r)) {
-            for show in ["show", "raise", "requestActivate"] {
-                let _ = engine.invoke_by_name(root, show, &[]);
-            }
-        }
+        reopen_window(engine);
     });
+}
+
+/// Whether closing the last window hides it instead of quitting.
+fn keep_running_on_close(host: &Host) -> bool {
+    host.keep_running_on_close
+        .get()
+        .unwrap_or(cfg!(target_os = "macos"))
+}
+
+/// Overrides whether closing the last window keeps the app running instead of
+/// quitting. Defaults to `true` on macOS and `false` elsewhere.
+pub fn set_keep_running_on_close(engine: &Engine, keep: bool) {
+    Host::of(engine).keep_running_on_close.set(Some(keep));
+}
+
+fn is_window_visible(engine: &Engine, root: ObjectId) -> bool {
+    engine.is_alive(root) && matches!(engine.read_by_name(root, "visible"), Value::Bool(true))
+}
+
+fn hidden_sole_window(engine: &Engine, host: &Host) -> Option<Rc<Window>> {
+    let windows = host.windows.borrow();
+    if windows.len() != 1 {
+        return None;
+    }
+    let only = &windows[0];
+    if !only.hidden_on_close.get() {
+        return None;
+    }
+    let root = only.root.get()?;
+    if engine.is_alive(root) && !is_window_visible(engine, root) {
+        Some(only.clone())
+    } else {
+        None
+    }
+}
+
+fn show_window(engine: &Engine, window: &Window) -> bool {
+    window.hidden_on_close.set(false);
+    let Some(root) = window.root.get().filter(|&r| engine.is_alive(r)) else {
+        return false;
+    };
+    // `Window.Minimized` is enum value 3 in QtQuick / ljos_controls.
+    let minimized = engine.read_by_name(root, "visibility").to_number() as i32 == 3;
+    if minimized {
+        let _ = engine.invoke_by_name(root, "showNormal", &[]);
+    } else if !is_window_visible(engine, root) {
+        let _ = engine.invoke_by_name(root, "show", &[]);
+    }
+    let _ = engine.invoke_by_name(root, "raise", &[]);
+    let _ = engine.invoke_by_name(root, "requestActivate", &[]);
+    true
+}
+
+/// Reopens the sole window if closing it hid it instead of quitting (macOS).
+pub fn reopen_if_hidden(engine: &Engine) -> bool {
+    let host = Host::of(engine);
+    if !keep_running_on_close(&host) {
+        return false;
+    }
+    let Some(hidden) = hidden_sole_window(engine, &host) else {
+        return false;
+    };
+    if show_window(engine, &hidden) {
+        hidden.bridge.set_front(engine);
+        true
+    } else {
+        false
+    }
+}
+
+/// Shows, raises, and activates the first alive window (used when clicking the
+/// Dock icon or invoking new-window while all windows are hidden on macOS).
+pub fn reopen_window(engine: &Engine) -> bool {
+    let window = {
+        let host = Host::of(engine);
+        let windows = host.windows.borrow();
+        windows
+            .iter()
+            .find(|w| w.root.get().is_some_and(|r| engine.is_alive(r)))
+            .cloned()
+    };
+    let Some(window) = window else {
+        return false;
+    };
+    if show_window(engine, &window) {
+        window.bridge.set_front(engine);
+        true
+    } else {
+        false
+    }
 }
 
 /// Opens every saved window that is not open, once an opener can show
