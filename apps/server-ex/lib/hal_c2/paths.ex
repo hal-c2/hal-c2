@@ -366,16 +366,18 @@ defmodule HalC2.Paths do
 
   @doc """
   `path` with every symlink in it resolved, existing or not: the longest prefix
-  that exists is resolved and the rest is kept as written. nil for a loop of links.
-  For a path's identity, where two spellings of one directory must agree.
+  that exists is resolved and the rest is kept as written. nil past `max_links` links
+  (a loop, or more than the system follows; Linux follows 40, pass that to read a path as
+  it does). For a path's identity, where two spellings of one directory must agree.
   """
-  def canonical(path), do: canonical(Path.split(Path.expand(path)), "/", 0)
+  def canonical(path, max_links \\ 39),
+    do: canonical(Path.split(Path.expand(path)), "/", 0, max_links)
 
-  defp canonical(_parts, _at, 40), do: nil
-  defp canonical([], at, _depth), do: at
-  defp canonical(["/" | rest], _at, depth), do: canonical(rest, "/", depth)
+  defp canonical(_parts, _at, depth, max) when depth > max, do: nil
+  defp canonical([], at, _depth, _max), do: at
+  defp canonical(["/" | rest], _at, depth, max), do: canonical(rest, "/", depth, max)
 
-  defp canonical([part | rest], at, depth) do
+  defp canonical([part | rest], at, depth, max) do
     next = Path.join(at, part)
 
     case File.lstat(next) do
@@ -383,14 +385,14 @@ defmodule HalC2.Paths do
         case :file.read_link_all(next) do
           {:ok, target} ->
             target = Path.expand(to_string(target), at)
-            canonical(Path.split(target) ++ rest, "/", depth + 1)
+            canonical(Path.split(target) ++ rest, "/", depth + 1, max)
 
           _ ->
             nil
         end
 
       {:ok, _} ->
-        canonical(rest, next, depth)
+        canonical(rest, next, depth, max)
 
       {:error, _} ->
         Path.join([next | rest])

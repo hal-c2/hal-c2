@@ -330,9 +330,27 @@ defmodule HalC2.Pair do
         "The installed MC is not running. Start it, or leave --release out to pair with the MC this checkout runs."
   end
 
+  # The command to start is the one that names the same home, so following it pairs
+  # with what it starts (upstream #30689: one that used the default home failed the
+  # same way).
+  defp not_running({kind, dir}) when kind in [:root, :mc] do
+    var = if kind == :root, do: "HAL_C2_HOME", else: "HAL_C2_MC_HOME"
+
+    "No running server was found for the HAL-C2 home #{printable(dir)}. " <>
+      "Start one with `#{var}=#{shell_word(dir)} hal-c2-service`, " <>
+      "then run `#{command_name()}` again."
+  end
+
   defp not_running(_home),
     do:
       "The installed MC is not running at the home HAL_C2_HOME or HAL_C2_MC_HOME names. Start it, then run `#{command_name()}` again."
+
+  # A path as one shell word.
+  defp shell_word(text) do
+    if text =~ ~r{\A[A-Za-z0-9_@%+=:,./-]+\z},
+      do: text,
+      else: "'" <> String.replace(printable(text), "'", "'\\''") <> "'"
+  end
 
   defp base(true, port, serve_port, _rest, running, dirs),
     do: HalC2.TailscaleServe.publish(port, serve_port, located_id(dirs, running), command_name())

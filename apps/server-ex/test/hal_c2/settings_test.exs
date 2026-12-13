@@ -31,6 +31,52 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  # A settings.json that is a link into a dotfiles repository is written where the link
+  # leads, through a temporary file beside that target, and stays a link.
+  test "a save through a symbolic link rewrites the target and keeps the link", %{
+    tmp_dir: dir,
+    path: path
+  } do
+    dotfiles = Path.join(dir, "dotfiles")
+    File.mkdir_p!(dotfiles)
+    target = Path.join(dotfiles, "settings.json")
+    File.write!(target, "{}")
+    File.ln_s!(target, path)
+
+    assert {:ok, 1} = Settings.put(%{"enableAssistantStreaming" => false}, 0)
+
+    assert {:ok, %{type: :symlink}} = File.lstat(path)
+    assert %{"enableAssistantStreaming" => false} = JSON.decode!(File.read!(target))
+    assert File.ls!(dotfiles) == ["settings.json"]
+  end
+
+  # Linux follows 40 links in one path and refuses the 41st (ELOOP); so does a save.
+  test "a save follows as many links as the system does", %{tmp_dir: dir, path: path} do
+    target = Path.join(dir, "dotfiles.json")
+    File.write!(target, "{}")
+
+    last =
+      Enum.reduce(40..2//-1, target, fn n, to ->
+        link = Path.join(dir, "link-#{n}")
+        File.ln_s!(to, link)
+        link
+      end)
+
+    File.ln_s!(last, path)
+    assert {:ok, 1} = Settings.put(%{"a" => 1}, 0)
+    assert %{"a" => 1} = JSON.decode!(File.read!(target))
+
+    File.rm!(path)
+    File.ln_s!(path <> ".41", path)
+    File.ln_s!(last, path <> ".41")
+    assert {:error, :eloop} = File.read(path)
+
+    assert {:error, %{"_tag" => "ServerSettingsError"}} =
+             HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => %{"a" => 2}, "version" => 1})
+
+    assert %{"a" => 1} = JSON.decode!(File.read!(target))
+  end
+
   # A watcher that outlived a crash of Settings hears both files the next run read, the
   # keybinding rules included: the restart is the only push an edit made meanwhile gets.
   test "watchers kept across a crash hear the settings and rules the next run read" do

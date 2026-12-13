@@ -1326,10 +1326,20 @@ defmodule HalC2.Settings do
   defp publish(settings, version, held),
     do: :ets.insert(__MODULE__, [{:settings, {settings, version}}, {:held, held}])
 
-  # Written to a temporary file and renamed, so a crash never leaves half a file.
+  # Written to a temporary file and renamed, so a crash never leaves half a file. A
+  # settings file that is a symbolic link (into a dotfiles repository) is written where
+  # the link leads: the temporary file sits beside that target and replaces it, so the
+  # link stays and the save is as atomic as one without a link.
   defp write!(path, settings), do: path |> stage!(settings) |> commit!()
 
+  # Where a save of `path` lands: the end of its links, as many as Linux follows (40).
+  defp target!(path) do
+    HalC2.Paths.canonical(path, 40) ||
+      raise File.Error, reason: :eloop, action: "write", path: path
+  end
+
   defp stage!(path, settings) do
+    path = target!(path)
     File.mkdir_p!(Path.dirname(path))
     tmp = path <> ".tmp"
     File.write!(tmp, JSON.encode_to_iodata!(settings))
@@ -1343,7 +1353,7 @@ defmodule HalC2.Settings do
     files |> Enum.map(fn {path, data} -> stage!(path, data) end) |> Enum.each(&commit!/1)
   rescue
     exception ->
-      for {path, _} <- files, do: File.rm(path <> ".tmp")
+      for {path, _} <- files, do: File.rm((HalC2.Paths.canonical(path, 40) || path) <> ".tmp")
       reraise exception, __STACKTRACE__
   end
 
