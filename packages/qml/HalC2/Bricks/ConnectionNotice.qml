@@ -49,6 +49,9 @@ Item {
     property bool flat: false
     // The word's font.
     property alias font: status.font
+    // The chip's widest, for a place with less room than its word's 240:
+    // the word elides further to fit.
+    property real maximumWidth: Infinity
     // A brick's place for the window's connection, by preference (0 first);
     // -1, a shell's own notice, shows wherever it is.
     property int rank: -1
@@ -266,7 +269,7 @@ Item {
                     // A long word (a computer's label) elides rather than
                     // widening the area the chip is in; the tooltip and the
                     // accessible name keep all of it.
-                    Layout.maximumWidth: 240
+                    Layout.maximumWidth: Math.max(0, Math.min(240, notice.maximumWidth - (notice.flat ? 8 : 20) - Theme.icon.md - chipRow.spacing))
                     text: notice.word
                     elide: Text.ElideRight
                     font.pixelSize: Theme.type.meta.size

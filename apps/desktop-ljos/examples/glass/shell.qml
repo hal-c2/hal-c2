@@ -496,6 +496,10 @@ ShellWindow {
                     id: notice
 
                     anchors.verticalCenter: parent.verticalCenter
+                    // What the tab row leaves: its margin, a title's room
+                    // for the tabs, the scroll, "Open in centre" and add
+                    // buttons, and the gaps either side of the chip.
+                    maximumWidth: rightPanel.width - Theme.space.sm - 3.5 * Theme.space.xxl - 2 * Theme.control.md - 2 * rightPanel.stripHeight - 16
                 }
             }
             Rectangle {

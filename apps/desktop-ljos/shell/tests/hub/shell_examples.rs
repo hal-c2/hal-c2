@@ -725,6 +725,39 @@ fn the_connection_chip_sits_in_each_shells_status_area() {
     }
 }
 
+/// The thread's panel open on the first of `kinds`, a tab of each, as
+/// PanelController publishes it.
+fn open_inspector(engine: &Engine, kinds: &[&str]) {
+    let tabs: Vec<Json> = kinds
+        .iter()
+        .map(|kind| serde_json::json!({"id": kind, "kind": kind, "title": kind, "dock": "panel"}))
+        .collect();
+    Bridge::of(engine).publish(
+        engine,
+        "panel",
+        serde_json::json!({
+            "threadKey": "local:t1",
+            "isOpen": true,
+            "transitionMs": 0,
+            "activeId": kinds[0],
+            "floatingDevice": null,
+            "tabs": tabs,
+            "width": 540,
+            "stage": {
+                "tabs": [], "panes": [""], "layout": "single", "focusedPane": 0,
+                "focus": false, "chatWidth": 0,
+            },
+            "shownTabs": kinds,
+            "detailsOpen": false,
+            "details": null,
+            "spaceProjectId": "",
+            "onWorktree": false,
+            "canAdd": {},
+            "addReasons": {},
+        }),
+    );
+}
+
 /// The glass example's inspector, open: docked beside the content the chip
 /// stays in the toolbar; as a sheet over the content (under 980), which
 /// covers the toolbar, the chip is at the end of the sheet's tab row.
@@ -737,32 +770,7 @@ fn the_glass_chip_stays_in_sight_with_the_inspector_open() {
         let mut example = Example::install("glass", width);
         let engine = example.engine.clone();
         Bridge::of(&engine).publish(&engine, "workspace", open_thread());
-        // The thread's panel open on its Diff tab, as PanelController
-        // publishes it.
-        Bridge::of(&engine).publish(
-            &engine,
-            "panel",
-            serde_json::json!({
-                "threadKey": "local:t1",
-                "isOpen": true,
-                "transitionMs": 0,
-                "activeId": "diff",
-                "floatingDevice": null,
-                "tabs": [{"id": "diff", "kind": "diff", "title": "Diff", "dock": "panel"}],
-                "width": 540,
-                "stage": {
-                    "tabs": [], "panes": [""], "layout": "single", "focusedPane": 0,
-                    "focus": false, "chatWidth": 0,
-                },
-                "shownTabs": ["diff"],
-                "detailsOpen": false,
-                "details": null,
-                "spaceProjectId": "",
-                "onWorktree": false,
-                "canAdd": {},
-                "addReasons": {},
-            }),
-        );
+        open_inspector(&engine, &["diff"]);
         example.advance(1000);
         let inspector = example.item("glassInspector");
         assert!(example.shown(inspector), "the inspector is open at {width}");
@@ -799,6 +807,75 @@ fn the_glass_chip_stays_in_sight_with_the_inspector_open() {
             inset(&example),
             room,
             "the inspector's tabs leave room for the chip as a sheet only, at {width}"
+        );
+    }
+}
+
+/// The glass example's inspector as a sheet (900 wide) with enough tabs to
+/// scroll, while the thread's computer, with a long label, is offline: the
+/// chip at the tab row's end, its widest, leaves the row its controls and
+/// room to show the active tab whole, and covers none of them.
+#[test]
+fn the_glass_sheet_chip_leaves_the_tab_row_its_room() {
+    let width = 900.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    open_inspector(&engine, &["diff", "files", "browser", "terminal", "notes"]);
+    connected(&engine);
+    let label = "The build server in the basement rack, behind the long hallway";
+    Bridge::of(&engine).publish(
+        &engine,
+        "threadComputer",
+        serde_json::json!({
+            "kind": "offline",
+            "environmentId": "env-basement",
+            "title": format!("{label} is offline"),
+            "detail": "",
+            "canReconnect": true,
+            "canDisconnect": true,
+        }),
+    );
+    example.advance(1000);
+
+    let shown = notices(&example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    assert!(
+        lineage(&engine, notice).any(|at| text(&engine, at, "objectName") == "glassSheetNotice"),
+        "the chip is at the end of the sheet's tab row"
+    );
+    let sheet = example.item("glassInspector");
+    let (sx, _) = example.at(sheet);
+    let sheet_end = sx + example.width(sheet);
+    let (cx, _) = example.at(notice);
+    let tabs = find_where(&engine, sheet, &|obj| {
+        engine.find_property(obj, "overflowing").is_some()
+    })
+    .expect("the sheet has its tab row");
+    let (tx, _) = example.at(tabs);
+    let viewport = example.width(tabs);
+    let active = example.item("panelTab-diff");
+    assert!(
+        viewport >= example.width(active),
+        "the tab row shows the active tab ({}) whole in {viewport}, in a sheet {} wide \
+         beside a chip {} wide",
+        example.width(active),
+        example.width(sheet),
+        example.width(notice)
+    );
+    let mut controls = vec!["panelAdd", "panelMaximize"];
+    if engine.read_by_name(tabs, "overflowing").to_boolean() {
+        controls.extend(["panelScrollLeft", "panelScrollRight"]);
+    }
+    for name in controls {
+        let control = example.item(name);
+        let (x, _) = example.at(control);
+        let end = x + example.width(control);
+        assert!(
+            example.shown(control) && x >= tx + viewport && end <= cx && end <= sheet_end,
+            "{name} at {x}..{end} shows between the tabs (to {}) and the chip (at {cx})",
+            tx + viewport
         );
     }
 }
