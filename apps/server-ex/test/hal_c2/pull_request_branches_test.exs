@@ -230,6 +230,19 @@ defmodule HalC2.PullRequestBranchesTest do
     assert Branches.last_known(Path.join(real, "other/../wt"), "y", "h1") == nil
   end
 
+  @tag :tmp_dir
+  test "a look-up through a symlinked spelling reads the same held entry", %{tmp_dir: tmp} do
+    found = %{"number" => 7, "url" => "https://github.com/o/r/pull/7"}
+    File.mkdir_p!(Path.join(tmp, "real/wt"))
+    File.ln_s!(Path.join(tmp, "real"), Path.join(tmp, "link"))
+    start_supervised!({Branches, fetch: fn _cwd, _branch -> {:ok, found} end})
+
+    assert {_, true} = Branches.lookup(Path.join(tmp, "link/wt"), "x")
+    assert {_, false} = Branches.lookup(Path.join(tmp, "real/wt") <> "/", "x")
+    :ok = Branches.forget(Path.join(tmp, "link/wt"))
+    assert {_, true} = Branches.lookup(Path.join(tmp, "real/wt"), "x")
+  end
+
   test "past the cap the oldest last one found goes" do
     found = %{"number" => 7, "url" => "https://github.com/o/r/pull/7", "headIdentity" => "h1"}
     start_supervised!({Branches, known_max: 2, fetch: fn _cwd, _branch -> {:ok, found} end})

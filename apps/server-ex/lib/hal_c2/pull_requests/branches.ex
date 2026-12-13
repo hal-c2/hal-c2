@@ -62,7 +62,7 @@ defmodule HalC2.PullRequests.Branches do
   """
   def lookup(cwd, branch, opts \\ []) do
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
-      GenServer.call(__MODULE__, {:lookup, {cwd, branch}, fresh(opts)}, :infinity)
+      GenServer.call(__MODULE__, {:lookup, {canonical(cwd), branch}, fresh(opts)}, :infinity)
     else
       {GitHub.branch_pull_request(cwd, branch), true}
     end
@@ -140,7 +140,7 @@ defmodule HalC2.PullRequests.Branches do
   def last_known(cwd, branch, identity) do
     with true <- GenServer.whereis(__MODULE__) != nil,
          %{"headIdentity" => ^identity} = pr <-
-           GenServer.call(__MODULE__, {:known, {cwd, branch}}) do
+           GenServer.call(__MODULE__, {:known, {canonical(cwd), branch}}) do
       pr
     else
       _ -> nil
@@ -150,7 +150,7 @@ defmodule HalC2.PullRequests.Branches do
   defp remember(cwd, branch, pr, identity) do
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
       pr = Map.put(pr, "headIdentity", identity)
-      GenServer.call(__MODULE__, {:remember, {cwd, branch}, pr})
+      GenServer.call(__MODULE__, {:remember, {canonical(cwd), branch}, pr})
     end
   end
 
@@ -169,7 +169,9 @@ defmodule HalC2.PullRequests.Branches do
   asked again. The last pull request found (`last_known/3`) stays.
   """
   def forget(cwd \\ nil) do
-    if GenServer.whereis(__MODULE__), do: GenServer.call(__MODULE__, {:forget, cwd})
+    if GenServer.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:forget, cwd && canonical(cwd)})
+
     :ok
   end
 
@@ -185,9 +187,12 @@ defmodule HalC2.PullRequests.Branches do
   end
 
   @doc """
-  As `forget/1` for removed checkout `cwd`, and drops the last pull requests found. Paths
-  are compared canonically (`HalC2.Paths.canonical/1`), so a trailing slash, a symlink or
-  `..` in either spelling still names the checkout.
+  As `forget/1` for removed checkout `cwd`, and drops the last pull requests found.
+
+  Every checkout path is made canonical (`HalC2.Paths.canonical/1`) by the calling process
+  before it reaches this one, so a trailing slash, a symlink or `..` still names the
+  checkout and the process only compares strings: the walk is an `lstat` per path
+  component, which does not belong in the process every look-up goes through.
   """
   def drop_checkout(cwd) do
     if GenServer.whereis(__MODULE__),
@@ -251,7 +256,7 @@ defmodule HalC2.PullRequests.Branches do
   def handle_call({:drop_checkout, cwd}, _from, state) do
     dropped? = fn
       {{:open, _, _}, _} -> true
-      {{key_cwd, _}, _} -> canonical(key_cwd) == cwd
+      {{key_cwd, _}, _} -> key_cwd == cwd
     end
 
     {:reply, :ok,
