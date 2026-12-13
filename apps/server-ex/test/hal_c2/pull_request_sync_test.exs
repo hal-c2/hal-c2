@@ -378,38 +378,8 @@ defmodule HalC2.PullRequestSyncTest do
 
   test "a read that sees a thread's oldest finished link reopened syncs it, though its row leaves it out",
        %{dir: dir} do
-    id = thread!("t-many")
-
-    for n <- 1..21 do
-      {:ok, _} = link(id, n, "manual")
-      closed = %{"state" => "closed", "title" => "PR #{n}", "closedAt" => "2026-03-01T00:00:00Z"}
-      {:ok, _} = sync_link(id, n, closed, nil)
-    end
-
-    row = await_row(id, &(&1["pullRequestsOmitted"] == 1))
-    refute Enum.any?(row["pullRequests"], &(&1["number"] == 1))
-
-    rules!(dir, [
-      stack_rule(404),
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["PullRequestSummaries"],
-        "summaries" => %{
-          "acme/widgets#1" => %{
-            "number" => 1,
-            "title" => "PR 1",
-            "url" => "#{@url}1",
-            "state" => "OPEN",
-            "isDraft" => false,
-            "headRefName" => "feature",
-            "baseRefName" => "main",
-            "updatedAt" => "2026-03-02T00:00:00Z",
-            "author" => %{"login" => "someone"}
-          }
-        }
-      }
-    ])
-
+    id = many_finished!("t-many")
+    rules!(dir, [stack_rule(404), reopened_rule()])
     pid = start_supervised!({Sync, interval: nil})
 
     Sync.seen([
@@ -424,6 +394,53 @@ defmodule HalC2.PullRequestSyncTest do
              Enum.find(pull_requests(id), &(&1["number"] == 1))
 
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  test "a refresh of a thread's oldest finished link syncs it, though its row leaves it out",
+       %{dir: dir} do
+    id = many_finished!("t-refresh")
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    pid = start_supervised!({Sync, interval: nil})
+
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+
+    # The cast, then the read it queues.
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  test "a left-out link whose stack the host could not read is read again by the next sweep",
+       %{dir: dir} do
+    id = many_finished!("t-retry")
+
+    rules!(dir, [
+      %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 502: Bad Gateway", "exit" => 1},
+      reopened_rule()
+    ])
+
+    pid = start_supervised!({Sync, interval: nil})
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    # Without its stack nothing is written, and the link waits for a retry.
+    assert %{"snapshot" => %{"state" => "closed"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_] = graphql_calls(dir, "PullRequestSummaries")
+
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    :ok = Sync.sweep()
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_, _] = graphql_calls(dir, "PullRequestSummaries")
   end
 
   test "a merged pull request settles its thread", %{dir: dir} do
@@ -484,6 +501,21 @@ defmodule HalC2.PullRequestSyncTest do
       )
 
     await_row(id, & &1)
+    id
+  end
+
+  # A thread with 21 long-closed links: its row leaves out the oldest, #1.
+  defp many_finished!(id) do
+    id = thread!(id)
+
+    for n <- 1..21 do
+      {:ok, _} = link(id, n, "manual")
+      closed = %{"state" => "closed", "title" => "PR #{n}", "closedAt" => "2026-03-01T00:00:00Z"}
+      {:ok, _} = sync_link(id, n, closed, nil)
+    end
+
+    row = await_row(id, &(&1["pullRequestsOmitted"] == 1))
+    refute Enum.any?(row["pullRequests"], &(&1["number"] == 1))
     id
   end
 
@@ -602,6 +634,26 @@ defmodule HalC2.PullRequestSyncTest do
       "stdout" => %{"data" => %{"s0" => %{"pullRequest" => pr}, "s1" => %{"pullRequest" => pr}}}
     }
   end
+
+  # #1, reopened.
+  defp reopened_rule,
+    do: %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "summaries" => %{
+        "acme/widgets#1" => %{
+          "number" => 1,
+          "title" => "PR 1",
+          "url" => "#{@url}1",
+          "state" => "OPEN",
+          "isDraft" => false,
+          "headRefName" => "feature",
+          "baseRefName" => "main",
+          "updatedAt" => "2026-03-02T00:00:00Z",
+          "author" => %{"login" => "someone"}
+        }
+      }
+    }
 
   defp stack_rule(404),
     do: %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 404: Not Found", "exit" => 1}
