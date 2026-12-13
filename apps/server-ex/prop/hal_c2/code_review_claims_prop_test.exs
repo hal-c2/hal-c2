@@ -1905,7 +1905,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         settled? ->
           drain(now, since, true)
 
-        await_any(Enum.uniq(before ++ kids), holding?(), since + @hang_ms) == :stuck ->
+        await_any(Enum.uniq(before ++ kids), holding?(), since + @hang_ms) == :stuck and
+            unchanged?(pid, now) ->
           problem(
             "code-review stuck: nothing changed for #{div(@hang_ms, 1000)} s, #{length(kids)} processes, #{held} held, polling: #{state.polling != nil}" <>
               Enum.map_join([pid | kids], &whereabouts/1)
@@ -1916,6 +1917,19 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       end
     else
       _ -> :ok
+    end
+  end
+
+  # A wait that ran out looks once more before calling it a stall: what changed in its
+  # last stretch (polling cleared, a process ended) is progress, and the wait starts over.
+  defp unchanged?(pid, seen) do
+    case get_state(pid) do
+      {:ok, state} ->
+        kids = kids(pid)
+        {Enum.sort(kids), parked(), state.polling} == seen
+
+      _ ->
+        false
     end
   end
 
