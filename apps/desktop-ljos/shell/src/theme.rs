@@ -376,6 +376,16 @@ pub fn application_font_family(engine: &Engine) -> String {
     Derived::of(&file, &base).font_ui
 }
 
+/// The family of the desktop's own font, the one the shell started from:
+/// what text that names no font is drawn in while `fontUi` is "".
+pub fn desktop_font_family(engine: &Engine) -> String {
+    ThemeState::of(engine)
+        .desktop_font
+        .borrow()
+        .as_ref()
+        .map_or(String::new(), |f| f.family.to_string())
+}
+
 /// Makes `fontUi` the application font (desktop-qt's
 /// `ThemeStore::applyInterfaceFont`): the desktop's font in that family.
 /// What inherits its font takes it at once. A host calls it after

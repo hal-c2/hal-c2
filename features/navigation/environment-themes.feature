@@ -257,7 +257,11 @@ Feature: Environment themes and the desktop shell theme
     # named before an installed family wins: macOS's -apple-system stack drew in Helvetica Neue.
     @desktop
     Scenario: A shell theme's font list stops at the system font
-      Given the shell theme names its interface font as "No Such Face, system-ui" and then a font this computer has
+      Given the desktop shell is running
+      And a label that names no font is on screen
+      And the shell theme names a font this computer has as its interface font
+      And the label is written in that font
+      When the shell theme names its interface font as "No Such Face, system-ui" and then that font
       Then the interface is drawn in the system font
 
     @desktop
