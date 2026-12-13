@@ -532,6 +532,25 @@ mobile/terminal.feature: Two quick pastes arrive one after the other
 providers/codex.feature: A plan Codex marked finished can still be implemented
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text
+settings/scheduled-tasks.feature: A link to a task that is gone says so
+settings/scheduled-tasks.feature: A slow save does not close a task opened after it
+settings/scheduled-tasks.feature: A task resumed whose flow cannot start says why until it starts
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses a specific checkout with no path, Checkout path is required]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [without a prompt, Scheduled task is incomplete]
+settings/scheduled-tasks.feature: An open editor says when its task was deleted elsewhere
+settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
+settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
+settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
+settings/scheduled-tasks.feature: The base branch is picked from the project's branches
+settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off
+settings/scheduled-tasks.feature: The list follows the settings scope
+settings/scheduled-tasks.feature: The user creates a task with the defaults
+settings/scheduled-tasks.feature: The user deletes a task
 settings/updates.feature: A desktop app's install that fails is shown and can be tried again
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated
