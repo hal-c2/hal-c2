@@ -19,6 +19,13 @@ import HalC2.Shell
 // trailing end, a status line) and it takes no room while there is nothing
 // to say. `flat` drops the pill for a line of text segments, whose font the
 // shell sets through `font`.
+//
+// The bricks carry one in each area they already have, each with a `rank`:
+// 0 the thread's header; 1 a title band (the layout's, the tabs, a TitleBar,
+// a Space's); 2 a page's own header (home's message, the pull requests',
+// usage's, flows'); 3 the sidebar's footer; 4 Settings' header. The window
+// shows the first-ranked one on screen, and none while a notice the shell
+// placed itself (no `rank`) is on screen; with none on screen, none.
 Item {
     id: notice
 
@@ -42,6 +49,52 @@ Item {
     property bool flat: false
     // The word's font.
     property alias font: status.font
+    // A brick's place for the window's connection, by preference (0 first);
+    // -1, a shell's own notice, shows wherever it is.
+    property int rank: -1
+    // On screen: every item it is in visible (its own visibility follows).
+    readonly property bool onScreen: {
+        for (let item = parent; item; item = item.parent) {
+            if (!item.visible)
+                return false;
+        }
+        return true;
+    }
+    readonly property ShellWindow shellWindow: Window.window as ShellWindow
+    // The shell's own notice on screen, which the bricks stand down for.
+    readonly property bool shells: rank < 0 && onScreen
+    property bool counted: false
+    // A brick's place that is the best on screen: the shell shows none of
+    // its own, and the window's place is no other or one ranked after it.
+    readonly property bool wanted: {
+        const place = shellWindow?.connectionPlace ?? null;
+        return rank >= 0 && shellWindow !== null && shellWindow.shellConnectionNotices === 0 && onScreen && (place === null || place === notice || place.rank > rank);
+    }
+    readonly property bool placed: rank < 0 || (shellWindow !== null && shellWindow.connectionPlace === notice)
+    onShellsChanged: claim()
+    onWantedChanged: claim()
+    onShellWindowChanged: claim()
+    Component.onDestruction: {
+        if (!shellWindow)
+            return;
+        if (counted)
+            shellWindow.shellConnectionNotices -= 1;
+        if (shellWindow.connectionPlace === notice)
+            shellWindow.connectionPlace = null;
+    }
+
+    function claim() {
+        if (!shellWindow)
+            return;
+        if (shells !== counted) {
+            shellWindow.shellConnectionNotices += shells ? 1 : -1;
+            counted = shells;
+        }
+        if (wanted)
+            shellWindow.connectionPlace = notice;
+        else if (shellWindow.connectionPlace === notice)
+            shellWindow.connectionPlace = null;
+    }
 
     // The chip's word.
     readonly property string word: {
@@ -154,12 +207,15 @@ Item {
     readonly property string plainTip: sections.map(s => [s.title].concat(s.detail && s.detail.length > 0 ? [s.detail] : [], s.lines.map(l => l.plain)).join("\n")).join("\n\n")
 
     objectName: "connectionNotice"
-    visible: shown
+    visible: placed && shown
     onVisibleChanged: if (!visible)
         open = false
     onOpenChanged: open ? panel.open() : panel.close()
-    Component.onCompleted: if (open)
-        panel.open()
+    Component.onCompleted: {
+        claim();
+        if (open)
+            panel.open();
+    }
     implicitWidth: chip.implicitWidth
     implicitHeight: chip.implicitHeight
     width: implicitWidth

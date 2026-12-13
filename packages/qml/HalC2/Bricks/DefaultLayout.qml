@@ -262,6 +262,14 @@ Item {
                         // ljos-allow(focus-pointer-only): a double click on the title bar is the pointer's shortcut for the window controls' Maximize button, which the keyboard reaches
                         onDoubleTapped: layout.window.visibility === Window.Maximized ? layout.window.showNormal() : layout.window.showMaximized()
                     }
+
+                    // The window's connection, where the header would show it.
+                    ConnectionNotice {
+                        rank: 1
+                        anchors.right: parent.right
+                        anchors.rightMargin: (layout.corner === "centre" ? layout.windowButtonsInset : 0) + Theme.space.md
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                 }
 
                 Workspace {

@@ -43,6 +43,13 @@ Rectangle {
             else
                 Shell.dispatch("project.add");
         }
+
+        // Waiting on the connection, the message says how it is doing.
+        ConnectionNotice {
+            rank: 2
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: Theme.space.sm
+        }
     }
 
     FolderDialog {

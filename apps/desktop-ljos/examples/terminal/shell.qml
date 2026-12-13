@@ -43,8 +43,6 @@ ShellWindow {
 
     width: 1360
     height: 860
-    // The status line shows the connection, as one of its segments.
-    connectionNotice: false
 
     Timer {
         interval: 1000

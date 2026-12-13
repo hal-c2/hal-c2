@@ -42,37 +42,6 @@ Rectangle {
     // `trailingInset` how much of the strip's right end they cover.
     property bool windowControls: true
     property real trailingInset: 0
-    // Whether the strip shows the window's connection (ConnectionNotice) at
-    // the start of its trailing controls: while its ShellWindow leaves the
-    // connection to the bricks (`ShellWindow.connectionNotice`). While the
-    // strip is on screen and shows it, the window's corner does not.
-    property bool connectionNotice: (Window.window as ShellWindow)?.connectionNotice ?? false
-    // On screen: it and every item it is in visible.
-    readonly property bool onScreen: {
-        for (let item = strip; item; item = item.parent) {
-            if (!item.visible)
-                return false;
-        }
-        return true;
-    }
-    readonly property bool showsConnection: connectionNotice && onScreen
-    onShowsConnectionChanged: claimConnection()
-    Component.onCompleted: claimConnection()
-    Component.onDestruction: {
-        const window = Window.window as ShellWindow;
-        if (window && window.connectionHeader === strip)
-            window.connectionHeader = null;
-    }
-
-    function claimConnection() {
-        const window = Window.window as ShellWindow;
-        if (!window)
-            return;
-        if (showsConnection)
-            window.connectionHeader = strip;
-        else if (window.connectionHeader === strip)
-            window.connectionHeader = null;
-    }
     // How the strip fits its items, decided by what they need rather than a
     // width, giving way in one order so the thread title is the last thing
     // cut: first the project segment of the breadcrumb goes whole
@@ -403,7 +372,7 @@ Rectangle {
         ConnectionNotice {
             id: connectionChip
 
-            visible: strip.connectionNotice && shown
+            rank: 0
             Layout.alignment: Qt.AlignVCenter
         }
 

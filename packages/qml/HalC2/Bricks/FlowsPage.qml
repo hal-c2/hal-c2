@@ -101,8 +101,14 @@ Rectangle {
                         Layout.fillWidth: true
                         text: qsTr("Flows")
                         color: page.foreground
+                        elide: Text.ElideRight
                         font.pixelSize: Theme.type.title.size
                         font.weight: Font.DemiBold
+                    }
+
+                    ConnectionNotice {
+                        rank: 2
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
                     ShellButton {
@@ -286,6 +292,11 @@ Rectangle {
                     elide: Text.ElideRight
                     font.pixelSize: Theme.type.title.size
                     font.weight: Font.DemiBold
+                }
+
+                ConnectionNotice {
+                    rank: 2
+                    Layout.alignment: Qt.AlignVCenter
                 }
 
                 Label {

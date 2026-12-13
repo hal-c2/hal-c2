@@ -62,6 +62,11 @@ Rectangle {
                 font.weight: Font.DemiBold
             }
 
+            ConnectionNotice {
+                rank: 2
+                Layout.alignment: Qt.AlignVCenter
+            }
+
             Item {
                 Layout.fillWidth: true
             }

@@ -449,6 +449,18 @@ Feature: Connection health
     And every control the user could reach before is still visible and clickable
     And the status takes no room of its own: the thread is as large as before
 
+  # With no thread open the status floated in the window's corner, over the page. Proved
+  # for DefaultShell, the minimal example and a shell with no title band of its own by
+  # shell_examples.rs's the_connection_chip_has_a_place_without_a_thread, not yet by a
+  # step.
+  @desktop @backlog-desktop
+  Scenario: With no thread open, the window's status sits on a line the window already has
+    Given the client is connected to the MC
+    And the user is on the home page, Settings, the pull requests, usage or a Space
+    When 20 requests to the MC are not answered for 15 seconds
+    Then the window's status shows "20 slow requests" in the window's title band or the page's own header
+    And it lies over none of the page
+
   # Upstream #22212: the slow-request warning named the environment by its id.
   @backlog @desktop
   Scenario: The slow-request warning names the environment, not its id

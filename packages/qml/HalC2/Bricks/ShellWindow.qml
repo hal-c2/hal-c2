@@ -22,15 +22,12 @@ Window {
     // buttons are then its own to draw (the layout, and the wizard over it). A
     // root whose system frames the window (Android) turns it off.
     property bool framesWindow: true
-    // Whether the bricks show the window's connection while it is not live:
-    // the thread's header (Workspace) while one is on screen, else a small
-    // chip in the window's bottom-trailing corner. A shell that places a
-    // ConnectionNotice of its own, in its status area, turns this off (the
-    // examples, the phone).
-    property bool connectionNotice: true
-    // The Workspace showing the connection, while one does: it sets this
-    // itself, and the corner then shows none.
-    property Item connectionHeader: null
+    // The window's connection, while it is not live, shows in one place: a
+    // ConnectionNotice the shell placed itself, while one is on screen, else
+    // the first of the bricks' areas on screen (ConnectionNotice's `rank`).
+    // The notices keep these two themselves.
+    property int shellConnectionNotices: 0
+    property ConnectionNotice connectionPlace: null
     // The shell's menus (`menu`) as a popup where they were asked for. A
     // layout that draws them itself (the phone's sheet) turns it off.
     property bool contextMenus: true
@@ -202,14 +199,6 @@ Window {
 
     ShellErrorOverlay {
         anchors.fill: parent
-    }
-
-    // The window's connection, while it is not live and no header shows it:
-    // in the corner, clear of the header's controls.
-    ConnectionNotice {
-        visible: root.connectionNotice && root.connectionHeader === null && shown
-        x: root.width - width - 12
-        y: root.height - height - 12
     }
 
     // One window shortcut per sequence the keymap (Keybindings) binds. A key

@@ -67,8 +67,6 @@ ShellWindow {
     // The list is the full one or none: a narrow window hides it until it is
     // asked for over the content, rather than drawing a rail.
     sidebarModes: false
-    // The title band's trailing group shows the connection.
-    connectionNotice: false
     // AppKit keeps the traffic lights, window corners and resizing; the shell
     // draws under its transparent title bar and treats it as the top band.
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint

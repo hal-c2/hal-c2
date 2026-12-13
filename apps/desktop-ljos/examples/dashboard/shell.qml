@@ -59,8 +59,6 @@ ShellWindow {
     width: 1400
     height: 880
     color: canvas
-    // The brand pill shows the connection.
-    connectionNotice: false
 
     function isoWeek(date) {
         const utc = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));

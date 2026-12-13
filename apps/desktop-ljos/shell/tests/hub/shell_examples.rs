@@ -430,21 +430,131 @@ fn lineage(engine: &Engine, item: ObjectId) -> impl Iterator<Item = ObjectId> + 
     std::iter::successors(Some(item), |&at| parent(engine, at))
 }
 
-/// Where a shell shows the window's connection: an item of its own, or the
-/// thread's header, which the bricks put it in for a shell that places none.
-#[derive(Clone, Copy)]
+/// Where a shell shows the window's connection: an item of its own, or one
+/// of the bricks' places for it, by its rank (ConnectionNotice's `rank`): 0
+/// the thread's header, 1 a title band or the tabs, 2 a page's own header,
+/// 3 the sidebar's footer, 4 Settings' header.
+#[derive(Clone, Copy, Debug)]
 enum Area {
     Named(&'static str),
-    Header,
+    Brick(f64),
 }
 
-/// The window's status chip ("20 slow requests") sits in a shell's own
-/// status area, takes no room of its own and lies over none of the shell's
-/// controls: in the area each example places it in, and in the thread's
-/// header for DefaultShell and a shell that places none (a copy of the
-/// terminal example from before it placed one, as the user's may be).
-#[test]
-fn the_connection_chip_sits_in_each_shells_status_area() {
+/// The terminal example as it was before it placed a chip of its own, as a
+/// user's copy may be: the bricks place it.
+fn unplaced(shell: String) -> String {
+    let start = shell
+        .find("                ConnectionNotice {")
+        .expect("the terminal example places a ConnectionNotice");
+    let close = "\n                }\n";
+    let end = start + shell[start..].find(close).unwrap() + close.len();
+    format!("{}{}", &shell[..start], &shell[end..])
+}
+
+fn placed(shell: String) -> String {
+    shell
+}
+
+/// A thread open in a project with a script, editors and changes to commit:
+/// its header full of controls.
+fn open_thread() -> Json {
+    serde_json::json!({
+        "threadKey": "local:t1",
+        "projectTitle": "hal-c2",
+        "projectRoot": "/home/user/hal-c2",
+        "projectTrusted": true,
+        "threadTitle": "The header's controls stay clear",
+        "isDraft": false,
+        "envMode": "local",
+        "envModeLabel": "Local checkout",
+        "currentWorkspaceLabel": "Current checkout",
+        "envModeHint": "",
+        "envModeChangeable": false,
+        "startFromOrigin": false,
+        "branch": "main",
+        "worktreePath": null,
+        "git": {
+            "isRepo": true,
+            "hasWorkingTreeChanges": true,
+            "aheadCount": 1,
+            "behindCount": 0,
+            "hasUpstream": true,
+            "pullRequest": null,
+        },
+        "canOpenPullRequest": false,
+        "preferredEditorId": "vscode",
+        "editors": [
+            {"id": "vscode", "label": "VS Code"},
+            {"id": "file-manager", "label": "Files"},
+        ],
+        "openOverSsh": "",
+        "noSshRoute": "",
+        "revealLabel": "Show in Files",
+        "scripts": [{"id": "test", "name": "Test", "command": "npm test",
+                     "icon": "test", "runOnWorktreeCreate": false}],
+        "preferredScriptId": "test",
+        "environments": [],
+        "environmentShown": false,
+        "activeEnvironmentId": "local",
+        "offline": false,
+        "environmentChangeable": false,
+        "renameRequestId": 0,
+        "branchQuery": "",
+        "branches": [],
+        "branchesTotal": 0,
+        "branchesLoading": false,
+        "branchSwitchPending": false,
+        "branchChangeable": false,
+        "previousWorktree": null,
+    })
+}
+
+/// Connected (the test's MC never is), then the MC slow to answer 20 calls:
+/// one chip says so, in `area`, over none of the window's controls, and the
+/// shell's body and centre keep the size they had.
+fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(
+        &engine,
+        "connection",
+        serde_json::json!({
+            "phase": "connected",
+            "state": "connected",
+            "status": "Connected",
+            "title": "",
+            "detail": "",
+            "settling": false,
+            "traceId": "",
+            "canRetry": false,
+            "needsPairing": false,
+            "pairing": null,
+            "pairingError": null,
+            "versionWarning": null,
+        }),
+    );
+    example.advance(50);
+    let notices = |example: &Example| {
+        let mut shown = Vec::new();
+        let mut stack = vec![example.root];
+        while let Some(item) = stack.pop() {
+            stack.extend(engine.children(item));
+            if text(&engine, item, "objectName") == "connectionNotice" && example.shown(item) {
+                shown.push(item);
+            }
+        }
+        shown
+    };
+    assert!(
+        notices(example).is_empty(),
+        "{label} shows no chip while connected"
+    );
+    let centre = example.centre();
+    let body = example.item("shellBody");
+    let sizes = |example: &Example| {
+        [body, centre].map(|item| (example.width(item), number(&engine, item, "height")))
+    };
+    let before = sizes(example);
+
     let requests: Vec<Json> = (0..20)
         .map(|i| {
             serde_json::json!({
@@ -455,209 +565,170 @@ fn the_connection_chip_sits_in_each_shells_status_area() {
             })
         })
         .collect();
-    let placed = |shell: String| shell;
-    // The terminal example as it was: the bricks to place the chip.
-    let unplaced = |shell: String| {
-        shell
-            .replace("connectionNotice: false", "connectionNotice: true")
-            .replace(
-                "flat: true",
-                "flat: true\n                    visible: false",
-            )
+    Bridge::of(&engine).publish(
+        &engine,
+        "slowRequests",
+        serde_json::json!({
+            "title": "Some requests are slow",
+            "description": "The MC has not answered these yet.",
+            "requests": requests,
+        }),
+    );
+    example.advance(50);
+    let shown = notices(example);
+    assert_eq!(shown.len(), 1, "{label} shows one chip");
+    let notice = shown[0];
+    let says = example.texts(notice);
+    assert!(
+        says.iter().any(|t| t == "20 slow requests"),
+        "{label}'s chip says {says:?}"
+    );
+    assert_eq!(
+        sizes(example),
+        before,
+        "{label}: the shell's body and centre keep their size"
+    );
+
+    let (cx, cy) = example.at(notice);
+    let (cw, ch) = (example.width(notice), number(&engine, notice, "height"));
+    let holder = match area {
+        Area::Named(area) => {
+            lineage(&engine, notice).find(|&at| text(&engine, at, "objectName") == area)
+        }
+        Area::Brick(rank) => {
+            let has = number(&engine, notice, "rank");
+            assert_eq!(
+                has, rank,
+                "{label}: the chip shows in the bricks' place {has}"
+            );
+            parent(&engine, notice)
+        }
     };
-    let shells: [(&str, Area, &dyn Fn(String) -> String); 7] = [
-        ("glass", Area::Named("glassTitleBand"), &placed),
-        ("terminal", Area::Named("statusLine"), &placed),
-        ("terminal", Area::Header, &unplaced),
-        ("minimal", Area::Header, &placed),
-        ("folders", Area::Header, &placed),
-        ("dashboard", Area::Named("brandPill"), &placed),
-        (DEFAULT, Area::Header, &placed),
+    let holder = holder
+        .unwrap_or_else(|| panic!("{label}: the chip at ({cx}, {cy}) is not in its {area:?}"));
+    let (ax, ay) = example.at(holder);
+    let (aw, ah) = (example.width(holder), number(&engine, holder, "height"));
+    assert!(
+        ax <= cx && cx + cw <= ax + aw && ay <= cy && cy + ch <= ay + ah,
+        "{label}: the chip at ({cx}, {cy}) {cw}x{ch} spills out of its {area:?} at \
+         ({ax}, {ay}) {aw}x{ah}"
+    );
+    assert!(
+        cx >= 0.0 && cy >= 0.0 && cx + cw <= width && cy + ch <= HEIGHT,
+        "{label}: the chip at ({cx}, {cy}) {cw}x{ch} is in the window"
+    );
+
+    let mut under = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(engine.children(item));
+        if !presses(&engine, item)
+            || !example.shown(item)
+            // The chip's own button, and what it is laid out in.
+            || lineage(&engine, item).any(|at| at == notice)
+            || lineage(&engine, notice).any(|at| at == item)
+        {
+            continue;
+        }
+        let (x, y) = example.at(item);
+        let (w, h) = (example.width(item), number(&engine, item, "height"));
+        if x < cx + cw && cx < x + w && y < cy + ch && cy < y + h {
+            under.push(format!(
+                "{} at ({x}, {y}) {w}x{h}",
+                text(&engine, item, "objectName")
+            ));
+        }
+    }
+    assert!(
+        under.is_empty(),
+        "{label}: the chip at ({cx}, {cy}) {cw}x{ch} covers {under:?}"
+    );
+}
+
+/// The window's status chip ("20 slow requests") sits in a shell's own
+/// status area, takes no room of its own and lies over none of the shell's
+/// controls: in the area each example places it in, and in the thread's
+/// header for DefaultShell and a shell that places none (a copy of the
+/// terminal example from before it placed one, as the user's may be).
+#[test]
+fn the_connection_chip_sits_in_each_shells_status_area() {
+    let shells: [(&str, Area, fn(String) -> String); 7] = [
+        ("glass", Area::Named("glassTitleBand"), placed),
+        ("terminal", Area::Named("statusLine"), placed),
+        ("terminal", Area::Brick(0.0), unplaced),
+        ("minimal", Area::Brick(0.0), placed),
+        ("folders", Area::Brick(0.0), placed),
+        ("dashboard", Area::Named("brandPill"), placed),
+        (DEFAULT, Area::Brick(0.0), placed),
     ];
     for (name, area, edit) in shells {
         for width in [900.0, 1360.0] {
             let mut example = Example::install_edited(name, width, edit);
             let engine = example.engine.clone();
-            // A thread open in a project with a script, editors and changes
-            // to commit: its header full of controls.
-            Bridge::of(&engine).publish(
-                &engine,
-                "workspace",
-                serde_json::json!({
-                    "threadKey": "local:t1",
-                    "projectTitle": "hal-c2",
-                    "projectRoot": "/home/user/hal-c2",
-                    "projectTrusted": true,
-                    "threadTitle": "The header's controls stay clear",
-                    "isDraft": false,
-                    "envMode": "local",
-                    "envModeLabel": "Local checkout",
-                    "currentWorkspaceLabel": "Current checkout",
-                    "envModeHint": "",
-                    "envModeChangeable": false,
-                    "startFromOrigin": false,
-                    "branch": "main",
-                    "worktreePath": null,
-                    "git": {
-                        "isRepo": true,
-                        "hasWorkingTreeChanges": true,
-                        "aheadCount": 1,
-                        "behindCount": 0,
-                        "hasUpstream": true,
-                        "pullRequest": null,
-                    },
-                    "canOpenPullRequest": false,
-                    "preferredEditorId": "vscode",
-                    "editors": [
-                        {"id": "vscode", "label": "VS Code"},
-                        {"id": "file-manager", "label": "Files"},
-                    ],
-                    "openOverSsh": "",
-                    "noSshRoute": "",
-                    "revealLabel": "Show in Files",
-                    "scripts": [{"id": "test", "name": "Test", "command": "npm test",
-                                 "icon": "test", "runOnWorktreeCreate": false}],
-                    "preferredScriptId": "test",
-                    "environments": [],
-                    "environmentShown": false,
-                    "activeEnvironmentId": "local",
-                    "offline": false,
-                    "environmentChangeable": false,
-                    "renameRequestId": 0,
-                    "branchQuery": "",
-                    "branches": [],
-                    "branchesTotal": 0,
-                    "branchesLoading": false,
-                    "branchSwitchPending": false,
-                    "branchChangeable": false,
-                    "previousWorktree": null,
-                }),
-            );
-            // Connected (the test's MC never is): no chip yet.
-            Bridge::of(&engine).publish(
-                &engine,
-                "connection",
-                serde_json::json!({
-                    "phase": "connected",
-                    "state": "connected",
-                    "status": "Connected",
-                    "title": "",
-                    "detail": "",
-                    "settling": false,
-                    "traceId": "",
-                    "canRetry": false,
-                    "needsPairing": false,
-                    "pairing": null,
-                    "pairingError": null,
-                    "versionWarning": null,
-                }),
-            );
-            example.advance(50);
-            let notices = |example: &Example| {
-                let mut shown = Vec::new();
-                let mut stack = vec![example.root];
-                while let Some(item) = stack.pop() {
-                    stack.extend(engine.children(item));
-                    if text(&engine, item, "objectName") == "connectionNotice"
-                        && example.shown(item)
-                    {
-                        shown.push(item);
-                    }
-                }
-                shown
-            };
-            assert!(
-                notices(&example).is_empty(),
-                "{name} at {width} shows no chip while connected"
-            );
-            let centre = example.centre();
-            let body = example.item("shellBody");
-            let sizes = |example: &Example| {
-                [body, centre].map(|item| (example.width(item), number(&engine, item, "height")))
-            };
-            let before = sizes(&example);
+            Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+            chip_shows_in(&mut example, &format!("{name} at {width}"), width, area);
+        }
+    }
+}
 
-            // Then the MC slow to answer.
-            Bridge::of(&engine).publish(
-                &engine,
-                "slowRequests",
-                serde_json::json!({
-                    "title": "Some requests are slow",
-                    "description": "The MC has not answered these yet.",
-                    "requests": requests,
-                }),
-            );
-            example.advance(50);
-            let shown = notices(&example);
-            assert_eq!(shown.len(), 1, "{name} at {width} shows one chip");
-            let notice = shown[0];
-            let says = example.texts(notice);
-            assert!(
-                says.iter().any(|t| t == "20 slow requests"),
-                "{name}'s chip says {says:?}"
-            );
-            assert_eq!(
-                sizes(&example),
-                before,
-                "{name} at {width}: the shell's body and centre keep their size"
-            );
-
-            let (cx, cy) = example.at(notice);
-            let (cw, ch) = (example.width(notice), number(&engine, notice, "height"));
-            let holder = match area {
-                Area::Named(area) => {
-                    lineage(&engine, notice).find(|&at| text(&engine, at, "objectName") == area)
-                }
-                Area::Header => match engine.read_by_name(example.root, "connectionHeader") {
-                    Value::Object(header) if lineage(&engine, notice).any(|at| at == header) => {
-                        Some(header)
-                    }
-                    _ => None,
-                },
-            };
-            let area = match area {
-                Area::Named(area) => area,
-                Area::Header => "thread's header",
-            };
-            let holder = holder.unwrap_or_else(|| {
-                panic!("{name} at {width}: the chip at ({cx}, {cy}) is not in its {area}")
-            });
-            let (ax, ay) = example.at(holder);
-            let (aw, ah) = (example.width(holder), number(&engine, holder, "height"));
-            assert!(
-                ax <= cx && cx + cw <= ax + aw && ay <= cy && cy + ch <= ay + ah,
-                "{name} at {width}: the chip at ({cx}, {cy}) {cw}x{ch} spills out of its \
-                 {area} at ({ax}, {ay}) {aw}x{ah}"
-            );
-            assert!(
-                cx + cw <= width && cy + ch <= HEIGHT,
-                "{name}'s chip is in the window at {width}"
-            );
-
-            let mut under = Vec::new();
-            let mut stack = vec![example.root];
-            while let Some(item) = stack.pop() {
-                stack.extend(engine.children(item));
-                if !presses(&engine, item)
-                    || !example.shown(item)
-                    // The chip's own button, and what it is laid out in.
-                    || lineage(&engine, item).any(|at| at == notice)
-                    || lineage(&engine, notice).any(|at| at == item)
-                {
-                    continue;
-                }
-                let (x, y) = example.at(item);
-                let (w, h) = (example.width(item), number(&engine, item, "height"));
-                if x < cx + cw && cx < x + w && y < cy + ch && cy < y + h {
-                    under.push(format!(
-                        "{} at ({x}, {y}) {w}x{h}",
-                        text(&engine, item, "objectName")
-                    ));
-                }
+/// With no thread's header on screen (home, Settings, the pull requests,
+/// usage, a Space, the thread list put away) the chip is in another area the
+/// shell already has: DefaultShell's title band, the minimal example's title
+/// bar, a Space's title line, and for a shell with no title band (the
+/// user's copy of the terminal example) the page's own header or Settings'.
+/// Never a corner over the window's content.
+#[test]
+fn the_connection_chip_has_a_place_without_a_thread() {
+    let home = serde_json::json!({"kind": "home"});
+    let settings = serde_json::json!({"kind": "settings", "section": "general"});
+    let pull_requests = serde_json::json!({"kind": "pullRequests"});
+    let usage = serde_json::json!({"kind": "usage"});
+    let space = serde_json::json!({"kind": "space"});
+    let states: [(&str, &Json, bool); 7] = [
+        ("home", &home, false),
+        ("Settings", &settings, false),
+        ("the pull requests", &pull_requests, false),
+        ("usage", &usage, false),
+        ("a Space", &space, false),
+        ("home with the thread list put away", &home, true),
+        (
+            "the pull requests with the thread list put away",
+            &pull_requests,
+            true,
+        ),
+    ];
+    let shells: [(&str, fn(String) -> String, [f64; 7]); 3] = [
+        (DEFAULT, placed, [1.0; 7]),
+        ("minimal", placed, [1.0; 7]),
+        ("terminal", unplaced, [2.0, 4.0, 2.0, 2.0, 1.0, 2.0, 2.0]),
+    ];
+    let width = 1360.0;
+    for (name, edit, ranks) in shells {
+        for ((state, route, collapsed), rank) in states.iter().zip(ranks) {
+            let mut example = Example::install_edited(name, width, edit);
+            let engine = example.engine.clone();
+            Bridge::of(&engine).publish(&engine, "route", (*route).clone());
+            if *collapsed {
+                Bridge::of(&engine).publish(
+                    &engine,
+                    "layout",
+                    serde_json::json!({
+                        "sidebarCollapsed": true,
+                        "sidebarWidth": 256,
+                        "sidebarMode": "full",
+                        "sidebarOverlay": false,
+                        "contentMinimumWidth": 480,
+                        "zoom": 1.0,
+                    }),
+                );
             }
-            assert!(
-                under.is_empty(),
-                "{name} at {width}: the chip at ({cx}, {cy}) {cw}x{ch} covers {under:?}"
+            // The thread list's animation done before the sizes are taken.
+            example.advance(1000);
+            chip_shows_in(
+                &mut example,
+                &format!("{name} on {state}"),
+                width,
+                Area::Brick(rank),
             );
         }
     }

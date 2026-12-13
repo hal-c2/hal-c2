@@ -122,6 +122,11 @@ Rectangle {
                 font.weight: Font.DemiBold
             }
 
+            ConnectionNotice {
+                rank: 2
+                Layout.alignment: Qt.AlignVCenter
+            }
+
             Label {
                 objectName: "usageWindowLabel"
                 // Its own width where there is room for it, and the first to give

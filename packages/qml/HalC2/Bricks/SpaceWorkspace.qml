@@ -85,6 +85,14 @@ Rectangle {
             // ljos-allow(focus-pointer-only): a double click on the title bar is the pointer's shortcut for the window controls' Maximize button, which the keyboard reaches
             onDoubleTapped: workspace.Window.window.visibility === Window.Maximized ? workspace.Window.window.showNormal() : workspace.Window.window.showMaximized()
         }
+
+        // The window's connection, on the line above the page, clear of the
+        // Space picker to its left and the window's buttons to its right.
+        ConnectionNotice {
+            rank: 1
+            x: sidebar.width + 1 + Theme.space.md
+            anchors.verticalCenter: parent.verticalCenter
+        }
     }
 
     // Another page's comments are not this one's.

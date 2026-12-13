@@ -1297,6 +1297,15 @@ Rectangle {
             wrapMode: Text.Wrap
         }
 
+        // The window's connection, with the footer's other notices, while
+        // no header or band shows it.
+        ConnectionNotice {
+            rank: 3
+            Layout.leftMargin: Theme.space.sm
+            Layout.topMargin: Theme.space.xs
+            Layout.maximumWidth: sidebar.width - 2 * Theme.space.sm
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.space.sm

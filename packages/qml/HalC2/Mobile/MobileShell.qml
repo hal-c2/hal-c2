@@ -151,8 +151,6 @@ ShellWindow {
             spacePageComing = "";
     }
     Component.onCompleted: Shell.dispatch("layout.desktop", { shown: layout === "desktop" })
-    // The notice is placed below, clear of the system's bars, in both layouts.
-    connectionNotice: false
 
     // The client's own controls are Material's, in the Theme's colours. This
     // is the one place that names the style's attached properties; popups
