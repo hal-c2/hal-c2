@@ -19,15 +19,15 @@ pub const AT: &str = "2026-03-01T00:00:00Z";
 
 /// Member `a` serving env-1 with `rows` ([mc, id, kind, row]).
 pub fn shell(hub: &Hub, rows: Vec<Json>) {
-    hub.mc.frame(
-        &hub.engine,
-        "shell",
-        "",
-        json!({"t": "shell",
-            "mcs": [{"mc": "a", "online": true, "epoch": "e", "rev": 1,
-                     "environment": {"environmentId": "env-1", "label": "env-1"}}],
-            "rows": rows}),
-    );
+    hub.mc.frame(&hub.engine, "shell", "", shell_frame(rows));
+}
+
+/// The `shell` frame of [`shell`].
+pub fn shell_frame(rows: Vec<Json>) -> Json {
+    json!({"t": "shell",
+        "mcs": [{"mc": "a", "online": true, "epoch": "e", "rev": 1,
+                 "environment": {"environmentId": "env-1", "label": "env-1"}}],
+        "rows": rows})
 }
 
 /// Project p1 at /w/p, with `extra` fields.
