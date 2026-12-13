@@ -3360,8 +3360,8 @@ terminal/drawer.feature: Opening the drawer starts the thread's first terminal i
 terminal/drawer.feature: Output reaches the terminal
 terminal/drawer.feature: The drawer follows the user's own terminal chords
 terminal/drawer.feature: The drawer shows the terminals the thread already has
-terminal/drawer.feature: The drawer's buttons and its list of terminals are inside the window [in the built-in layout]
-terminal/drawer.feature: The drawer's buttons and its list of terminals are inside the window [under its thread in a column of its own]
+terminal/drawer.feature: The drawer's buttons and its tabs are inside the window [in the built-in layout]
+terminal/drawer.feature: The drawer's buttons and its tabs are inside the window [under its thread in a column of its own]
 terminal/drawer.feature: The drawer's height and open terminals survive a restart
 terminal/errors.feature: A failed terminal action is written into the terminal [clearing from the keyboard, , Failed to clear terminal]
 terminal/errors.feature: A failed terminal action is written into the terminal [copying a link from the terminal's menu, , Unable to copy link]
@@ -3484,7 +3484,7 @@ terminal/sessions.feature: The desktop terminal keeps a sensible height [900, 75
 terminal/sessions.feature: The terminal toggle is only offered where a terminal can run
 terminal/sessions.feature: The user shows and hides the terminal on desktop
 terminal/tabs.feature: A new terminal is not dropped while the MC's list catches up
-terminal/tabs.feature: A single terminal shows its actions without a terminal list
+terminal/tabs.feature: A single terminal shows its actions without tabs
 terminal/tabs.feature: A split group holds at most four terminals
 terminal/tabs.feature: A terminal tab runs its own terminal beside the drawer's
 terminal/tabs.feature: A terminal the user just closed does not come back from a late list
@@ -3496,7 +3496,8 @@ terminal/tabs.feature: Closing several terminals asks once for all of them
 terminal/tabs.feature: Closing the right-most active terminal activates the one before it
 terminal/tabs.feature: Declining the close confirmation keeps the terminal
 terminal/tabs.feature: Recently visited threads keep their terminals ready
-terminal/tabs.feature: The terminal list names each group and how many terminals it holds
+terminal/tabs.feature: Tabs that outgrow the drawer scroll sideways to the active one
+terminal/tabs.feature: The drawer's tabs run along its top, one per group
 terminal/tabs.feature: The user splits a terminal tab [horizontally, side by side]
 terminal/tabs.feature: The user splits a terminal tab [vertically, stacked]
 terminal/tabs.feature: The user splits the terminal [horizontally, side by side]
