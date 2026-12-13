@@ -34,6 +34,10 @@ TRACE = os.environ.get("FAKE_CODEX_TRACE")
 def steer_item_id():
     return f"msg-steer-{uuid.uuid4().hex}"
 
+# Message ids are unique across fake processes too (a fork's own process numbers its turns
+# from 1 again, and the same id would replace the message it inherited).
+PROCESS_TOKEN = uuid.uuid4().hex[:8]
+
 def trace(entry):
     if TRACE:
         with open(TRACE, "a") as f:
@@ -157,8 +161,8 @@ def print_output(ctx, turn_id, size):
 # "say A | B" answers with one assistant message per part and ends the turn.
 def say(ctx, text):
     for i, part in enumerate(text[4:].split(" | ")):
-        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{ctx['turnId']}-{i}", "text": ""}}})
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{ctx['turnId']}-{i}", "text": part}}})
+        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{PROCESS_TOKEN}-{ctx['turnId']}-{i}", "text": ""}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{PROCESS_TOKEN}-{ctx['turnId']}-{i}", "text": part}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
 
 
@@ -476,8 +480,8 @@ for line in sys.stdin:
             continue
         if text.startswith("repeat"):
             # Unique per turn, as Codex's item ids are.
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{turns}", "text": ""}}})
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{turns}", "text": text}}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{PROCESS_TOKEN}-{turns}", "text": ""}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{PROCESS_TOKEN}-{turns}", "text": text}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # 'run command {"command": ..., "output": ...}' reports that command and what it

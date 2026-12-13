@@ -5184,6 +5184,17 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "context-transfer")
     end
 
+    test "a fork's first turn does not replace the reply it inherited" do
+      source_id = launch("say source answer")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "msg-fork-say", "say fork answer")
+      state = await_statuses(fork_id, ["completed", "completed"])
+
+      assert ["source answer", "fork answer"] = Enum.filter(replies(state), &(&1 =~ "answer"))
+    end
+
     # An MCP app's document is an attachment of its thread, removed with it.
     test "a fork keeps an MCP app's document when its source is deleted" do
       source_id = launch("hello")
