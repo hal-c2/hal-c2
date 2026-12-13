@@ -356,6 +356,47 @@ defmodule HalC2.TerminalTest do
       end
     end
 
+    test "a shared terminal is as large as its smallest client, and grows when it leaves",
+         %{input: input} do
+      phone = spawn_link(fn -> Process.sleep(:infinity) end)
+      {:ok, _} = Terminal.attach(Map.merge(input, %{"cols" => 120, "rows" => 40}), self())
+
+      # Each side is the smaller of the two clients'.
+      assert {:ok, %{"cols" => 80, "rows" => 40}} =
+               Terminal.attach(Map.merge(input, %{"cols" => 80, "rows" => 50}), phone)
+
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 80, "rows" => 40}}
+
+      # A client resizing its own view still cannot make the terminal larger than another's.
+      {:ok, nil} = Terminal.resize(Map.merge(input, %{"cols" => 200, "rows" => 60}), phone)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 120, "rows" => 40}}
+
+      # A restarted shell starts at the shared size too.
+      {:ok, nil} = Terminal.resize(Map.merge(input, %{"cols" => 70, "rows" => 20}), phone)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 70, "rows" => 20}}
+      assert {:ok, %{"cols" => 70, "rows" => 20}} = Terminal.restart(input)
+
+      Terminal.detach("thread-1", "term-1", phone)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "activity", "cols" => 120, "rows" => 40}}
+    end
+
+    test "a resumed attach to a closed terminal is told so, and follows it when it opens",
+         %{input: input} do
+      {:ok, _} = Terminal.open(input)
+      {:ok, nil} = Terminal.close(input)
+      resume = Map.merge(input, %{"resume" => true, "restartIfNotRunning" => true})
+
+      assert {:closed, %{"type" => "closed", "terminalId" => "term-1"}} =
+               Terminal.attach(resume, self())
+
+      assert [] = Registry.lookup(HalC2.Terminal.Registry, {"thread-1", "term-1"})
+
+      {:ok, _} = Terminal.open(input)
+      assert_receive {:hal_c2_terminal, _, %{"type" => "snapshot"}}
+      # Opened again, a resumed attach attaches as any other.
+      assert {:ok, %{"status" => "running"}} = Terminal.attach(resume, self())
+    end
+
     test "a missing cwd is a contract error", %{input: input} do
       assert {:error, %{"_tag" => "TerminalCwdNotFoundError"}} =
                Terminal.open(%{input | "cwd" => "/nope/not/here"})

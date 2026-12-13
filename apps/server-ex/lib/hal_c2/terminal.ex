@@ -49,6 +49,9 @@ defmodule HalC2.Terminal do
   @appimage_search_paths ~w(PATH LD_LIBRARY_PATH XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR)
   @max_file_name 255
   @hashed_prefix "terminal-hashed_"
+  # A terminal opened again from its saved scrollback starts with at most what a
+  # client replays; a running one keeps up to `History`'s `max_bytes`.
+  @replay_bytes 512 * 1024
 
   # --- API ------------------------------------------------------------------------
 
@@ -65,7 +68,21 @@ defmodule HalC2.Terminal do
   input has a `cwd`, its shell running the input's `command` if it has one, after
   the shell's startup and with no output missed. Events the attach itself produces
   arrive as `{:hal_c2_terminal_attach, key, event}` (see the moduledoc).
+
+  With `resume` (a client attaching again after it reconnected), a terminal the user
+  closed meanwhile is neither opened nor restarted: the reply is `{:closed, event}`,
+  and `subscriber` follows the terminal should it open again.
   """
+  def attach(%{"resume" => true} = input, subscriber) do
+    %{"threadId" => thread_id, "terminalId" => terminal_id} = input
+    input = input |> Map.delete("resume") |> Map.delete("restartIfNotRunning")
+
+    if lookup(thread_id, terminal_id) == nil and
+         Hub.follow_closed(thread_id, terminal_id, subscriber),
+       do: {:closed, %{"type" => "closed", "threadId" => thread_id, "terminalId" => terminal_id}},
+       else: attach(input, subscriber)
+  end
+
   def attach(%{"threadId" => thread_id, "terminalId" => terminal_id} = input, subscriber) do
     case {lookup(thread_id, terminal_id), input["cwd"]} do
       {nil, nil} ->
@@ -97,8 +114,14 @@ defmodule HalC2.Terminal do
 
   def write(%{"data" => data} = input), do: with_session(input, &call(&1, {:write, data}))
 
-  def resize(%{"cols" => cols, "rows" => rows} = input),
-    do: with_session(input, &call(&1, {:resize, cols, rows}))
+  @doc """
+  `terminal.resize`: the size `owner`'s view of the terminal has room for. A terminal
+  `owner` is attached to is as large as its smallest attached client (each one's
+  latest size, from this or its attach); without an attached owner the size is set
+  as given.
+  """
+  def resize(%{"cols" => cols, "rows" => rows} = input, owner \\ nil),
+    do: with_session(input, &call(&1, {:resize, cols, rows, owner}))
 
   def clear(input), do: with_session(input, &call(&1, :clear))
 
@@ -129,6 +152,11 @@ defmodule HalC2.Terminal do
       end
 
     Enum.each(pids, &close_and_wait(&1, delete))
+
+    # A terminal that was not running is closed too: a client resuming its attach to
+    # it is not to open it again.
+    if pids == [] and is_binary(input["terminalId"]),
+      do: Hub.closed(thread_id, input["terminalId"], [])
 
     # Scrollback of terminals that are not running is on disk only.
     if delete do
@@ -372,7 +400,7 @@ defmodule HalC2.Terminal do
        os_pid: nil,
        exit_code: nil,
        exit_signal: nil,
-       history: History.new(read_history(thread_id, terminal_id)),
+       history: History.new(read_history(thread_id, terminal_id, @replay_bytes)),
        carry: "",
        output: [],
        output_timer: nil,
@@ -382,6 +410,9 @@ defmodule HalC2.Terminal do
        seq: 0,
        updated_at: now(),
        subscribers: %{},
+       # Each attached client's last reported size; a shared terminal is as large
+       # as the smallest (`fit/2`).
+       sizes: %{},
        # The pid of an attach in flight, told what the attach itself produces
        # as `:hal_c2_terminal_attach` (see `handle_call({:attach, …})`).
        attach_capture: nil,
@@ -414,10 +445,20 @@ defmodule HalC2.Terminal do
       (state.cwd == nil and input["cwd"] != nil) or
         (state.os_pid == nil and input["cwd"] != nil and input["restartIfNotRunning"] == true)
 
+    state = put_size(state, subscriber, input["cols"], input["rows"])
+
+    # The size changes when a client says how much room it has, or one that did leaves.
     state =
-      if open?,
-        do: open_session(state, input),
-        else: resize_to(state, input["cols"] || state.cols, input["rows"] || state.rows)
+      cond do
+        open? ->
+          open_session(state, input)
+
+        is_map_key(input, "cols") or is_map_key(input, "rows") ->
+          resize_shared(state, fit(state, input))
+
+        true ->
+          state
+      end
 
     state = Map.put(state, :attach_capture, nil)
     subscribers = Map.put(state.subscribers, subscriber, ref || Process.monitor(subscriber))
@@ -444,8 +485,17 @@ defmodule HalC2.Terminal do
     {:reply, {:ok, nil}, state}
   end
 
-  def handle_call({:resize, cols, rows}, _from, state),
-    do: {:reply, {:ok, nil}, resize_to(state, cols, rows)}
+  def handle_call({:resize, cols, rows}, from, state),
+    do: handle_call({:resize, cols, rows, nil}, from, state)
+
+  def handle_call({:resize, cols, rows, owner}, _from, state) do
+    state =
+      if is_map_key(state.subscribers, owner),
+        do: state |> put_size(owner, cols, rows) |> refit(),
+        else: resize_shared(state, {cols, rows})
+
+    {:reply, {:ok, nil}, state}
+  end
 
   def handle_call(:clear, _from, state) do
     # Output printed before the clear must reach the clients before "cleared".
@@ -484,7 +534,7 @@ defmodule HalC2.Terminal do
 
       {ref, subscribers} ->
         Process.demonitor(ref, [:flush])
-        {:noreply, %{state | subscribers: subscribers}}
+        {:noreply, %{state | subscribers: subscribers} |> drop_size(subscriber)}
     end
   end
 
@@ -525,8 +575,11 @@ defmodule HalC2.Terminal do
 
   def handle_info({:DOWN, ref, :process, pid, _}, state) do
     case state.subscribers do
-      %{^pid => ^ref} -> {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)}}
-      _ -> {:noreply, state}
+      %{^pid => ^ref} ->
+        {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)} |> drop_size(pid)}
+
+      _ ->
+        {:noreply, state}
     end
   end
 
@@ -584,9 +637,10 @@ defmodule HalC2.Terminal do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # A terminal from before the attach capture has no field for it.
+  # A terminal from before the attach capture or the client sizes has no field for them.
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :attach_capture, nil)}
+  def code_change(_old, state, _extra),
+    do: {:ok, state |> Map.put_new(:attach_capture, nil) |> Map.put_new(:sizes, %{})}
 
   @impl true
   def terminate(_reason, state) do
@@ -649,25 +703,35 @@ defmodule HalC2.Terminal do
           state
       end
 
+    # A running shell keeps its size unless the open asks for one.
+    asked? = is_map_key(input, "cols") or is_map_key(input, "rows")
+
+    {cols, rows} =
+      if state.os_pid && !asked?, do: {state.cols, state.rows}, else: fit(state, input)
+
     if state.os_pid,
-      do: resize_to(state, input["cols"] || state.cols, input["rows"] || state.rows),
+      do: resize_to(state, cols, rows),
       else:
         start_shell(
-          %{state | cols: input["cols"] || state.cols, rows: input["rows"] || state.rows},
+          %{state | cols: cols, rows: rows},
           if(ended?, do: "restarted", else: "started"),
           input["command"]
         )
   end
 
-  defp launch_context(state, input),
-    do: %{
+  # A new shell is as large as the smallest attached client too.
+  defp launch_context(state, input) do
+    {cols, rows} = fit(state, input)
+
+    %{
       state
       | cwd: input["cwd"],
         worktree_path: Map.get(input, "worktreePath", state.worktree_path),
         env: env_input(input),
-        cols: input["cols"] || state.cols,
-        rows: input["rows"] || state.rows
+        cols: cols,
+        rows: rows
     }
+  end
 
   defp env_input(input) do
     case input["env"] do
@@ -806,6 +870,54 @@ defmodule HalC2.Terminal do
     schedule_persist(state)
   end
 
+  defp put_size(state, pid, cols, rows) when is_integer(cols) and is_integer(rows),
+    do: Map.put(state, :sizes, Map.put(Map.get(state, :sizes, %{}), pid, {cols, rows}))
+
+  defp put_size(state, _pid, _cols, _rows), do: state
+
+  # A client that left no longer holds the terminal small.
+  defp drop_size(state, pid) do
+    sizes = Map.get(state, :sizes, %{})
+
+    if is_map_key(sizes, pid),
+      do: state |> Map.put(:sizes, Map.delete(sizes, pid)) |> refit(),
+      else: state
+  end
+
+  # The smallest of the attached clients' sizes, else the size `input` asks for (else
+  # the current one).
+  defp fit(state, input) do
+    case Map.values(Map.get(state, :sizes, %{})) do
+      [] ->
+        {input["cols"] || state.cols, input["rows"] || state.rows}
+
+      sizes ->
+        {sizes |> Enum.map(&elem(&1, 0)) |> Enum.min(),
+         sizes |> Enum.map(&elem(&1, 1)) |> Enum.min()}
+    end
+  end
+
+  defp refit(state), do: resize_shared(state, fit(state, %{}))
+
+  # Resizes the running shell and tells the other clients the new grid, on `activity`:
+  # older clients reject event types they do not know.
+  defp resize_shared(state, {cols, rows}) do
+    changed? = {cols, rows} != {state.cols, state.rows}
+    state = resize_to(state, cols, rows)
+    told? = state.subscribers != %{} or Map.get(state, :attach_capture) != nil
+
+    if changed? and state.os_pid != nil and told?,
+      do:
+        emit(state, %{
+          "type" => "activity",
+          "hasRunningSubprocess" => state.subprocess,
+          "label" => label(state),
+          "cols" => cols,
+          "rows" => rows
+        }),
+      else: state
+  end
+
   defp resize_to(state, cols, rows) do
     if state.os_pid && {cols, rows} != {state.cols, state.rows},
       do: :exec.winsz(state.os_pid, rows, cols)
@@ -864,7 +976,12 @@ defmodule HalC2.Terminal do
     state
     |> summary()
     |> Map.drop(["hasRunningSubprocess"])
-    |> Map.merge(%{"history" => History.value(state.history), "sequence" => state.seq})
+    |> Map.merge(%{
+      "history" => History.value(state.history),
+      "sequence" => state.seq,
+      "cols" => state.cols,
+      "rows" => state.rows
+    })
   end
 
   defp summary(state),
@@ -1007,26 +1124,34 @@ defmodule HalC2.Terminal do
     error -> Logger.warning("terminal history not saved: #{Exception.message(error)}")
   end
 
-  defp read_history(thread_id, terminal_id) do
+  # The newest `max` bytes, from the start of a character.
+  defp read_history(thread_id, terminal_id, max \\ %History{}.max_bytes) do
     path = history_path(thread_id, terminal_id)
-    max = %History{}.max_bytes
 
     case File.stat(path) do
       {:ok, %{size: size}} when size > max ->
         {:ok, file} = File.open(path, [:read, :binary])
         {:ok, data} = :file.pread(file, size - max, max)
         File.close(file)
-        data
+        drop_continuation(data)
 
       {:ok, _} ->
         File.read!(path)
 
       {:error, _} ->
         if adopt_thread_log(thread_id, terminal_id, path),
-          do: read_history(thread_id, terminal_id),
+          do: read_history(thread_id, terminal_id, max),
           else: ""
     end
   end
+
+  # A character is at most 4 bytes: at most 3 of a cut one are left.
+  defp drop_continuation(data, left \\ 3)
+
+  defp drop_continuation(<<byte, rest::binary>>, left) when left > 0 and byte in 0x80..0xBF,
+    do: drop_continuation(rest, left - 1)
+
+  defp drop_continuation(data, _left), do: data
 
   # An older layout kept one log per thread, which is the default terminal's history.
   defp adopt_thread_log(thread_id, @default_terminal_id, path) do
