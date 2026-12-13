@@ -1279,13 +1279,11 @@ fn system_accent(hub: &Hub, accent: Option<&str>) {
 /// What the bricks draw `role` in (`Theme.palette.color(role)`).
 fn drawn(hub: &Hub, role: &str) -> String {
     let color = hal_c2_shell::theme::drawn_color(&hub.engine, role).expect(role);
-    hub.engine
-        .to_js_string(&Value::Color(color))
-        .to_string()
+    hub.engine.to_js_string(&Value::Color(color)).to_string()
 }
 
 // The standard look takes the accent the user picked for the system, in
-// light and dark (macOS: features/desktop/mac-shell.feature).
+// light and dark (macOS: features/desktop/system-accent.feature).
 #[test]
 fn the_standard_look_takes_the_system_accent() {
     let (hub, _dir) = hub();
