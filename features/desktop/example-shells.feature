@@ -75,3 +75,26 @@ Feature: The example shells behave as the built-in one does
         | terminal  |
         | dashboard |
         | minimal   |
+
+  Rule: The terminal example's status line reads out
+
+    @desktop @backlog-desktop
+    Scenario: The terminal example's status line is read as words
+      Given the window is drawn by the terminal example shell
+      And the thread's checkout is on "main" with 3 changed files, 2 commits ahead
+      When a screen reader reads the status line
+      Then it reads "Branch main, 3 changes, 2 ahead"
+      And the line shows "*3" and "↑2" beside the branch, not only its colour
+      And the clock is read as hours and minutes, once
+
+    @desktop @backlog-desktop
+    Scenario: The terminal example's rules are drawn in full under increased contrast
+      Given the window is drawn by the terminal example shell
+      When the operating system asks for more contrast
+      Then the rules between the bands are drawn at full opacity
+
+    @desktop @backlog-desktop
+    Scenario: The terminal example keeps no clock while it cannot be seen
+      Given the terminal example shell shows its clock
+      When the window is hidden or minimized
+      Then the clock stops
