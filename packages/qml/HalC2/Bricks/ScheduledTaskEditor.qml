@@ -14,6 +14,7 @@ Dialog {
     readonly property var editor: Shell.state.scheduledTasks?.editor ?? null
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property var weekdayNames: [qsTr("Sun"), qsTr("Mon"), qsTr("Tue"), qsTr("Wed"), qsTr("Thu"), qsTr("Fri"), qsTr("Sat")]
+    readonly property var scheduleModes: ["fixed", "interval", "once"]
     readonly property var workspaceModes: ["worktree", "root", "existing_worktree"]
     property var draft: ({})
     property int seq: -1
@@ -171,18 +172,27 @@ Dialog {
                     objectName: "scheduleMode"
                     outline: true
                     implicitWidth: 150
-                    model: [qsTr("At a time of day"), qsTr("Every few minutes")]
-                    currentIndex: dialog.draft.scheduleMode === "interval" ? 1 : 0
-                    onActivated: index => dialog.set("scheduleMode", index === 1 ? "interval" : "fixed")
+                    model: [qsTr("At a time of day"), qsTr("Every few minutes"), qsTr("Once")]
+                    currentIndex: Math.max(0, dialog.scheduleModes.indexOf(dialog.draft.scheduleMode))
+                    onActivated: index => dialog.set("scheduleMode", dialog.scheduleModes[index])
                 }
 
                 ShellTextField {
                     objectName: "timeOfDay"
-                    visible: dialog.draft.scheduleMode !== "interval"
+                    visible: dialog.draft.scheduleMode === "fixed"
                     implicitWidth: 80
                     text: dialog.draft.timeOfDay ?? "09:00"
                     inputMask: "99:99"
                     onTextEdited: dialog.set("timeOfDay", text)
+                }
+
+                ShellTextField {
+                    objectName: "runAt"
+                    visible: dialog.draft.scheduleMode === "once"
+                    implicitWidth: 150
+                    text: dialog.draft.runAt ?? ""
+                    inputMask: "9999-99-99 99:99"
+                    onTextEdited: dialog.set("runAt", text)
                 }
 
                 ShellTextField {
@@ -209,7 +219,7 @@ Dialog {
 
             Flow {
                 Layout.fillWidth: true
-                visible: dialog.draft.scheduleMode !== "interval"
+                visible: dialog.draft.scheduleMode === "fixed"
                 spacing: 4
 
                 Repeater {

@@ -125,6 +125,39 @@ step(
   },
 );
 
+step(
+  "the flow {string} held for its aws.billing node reading with {string}",
+  (ctx: FlowsWorld, name: string, connection: string) => {
+    // The scenario's Background connected without flows: the fake joins the MC now.
+    ctx.flows ??= fakeFlows(mc(ctx));
+    const flow = flows(ctx).add(name);
+    const nodeId = addNode(ctx, flow, "AWS Cost Explorer");
+    flows(ctx).need(flow, {
+      nodeId,
+      permission: "aws:read",
+      scope: { connections: [connection.toLowerCase()], ops: ["ce:GetCostAndUsage"] },
+      consent: `AWS Cost Explorer may read billing data with ${connection}`,
+    });
+  },
+);
+
+step("the aws.billing node says {string}", async (ctx: FlowsWorld, said: string) => {
+  await expectLine(ctx, said);
+});
+
+step("the user grants it", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Grant: AWS Cost Explorer");
+});
+
+step("the flow {string} is no longer held", async (ctx: FlowsWorld, name: string) => {
+  await settle(ctx);
+  expect(flows(ctx).named(name).flow.held).toBeNull();
+  expect(lastCall(ctx, "flow.grant")).toMatchObject({ permission: "aws:read" });
+  expect(pageText(ctx)).not.toContain("Held:");
+  // The way back: the grant is listed with its revoke.
+  expect(lines(ctx).some((line) => line.startsWith("Revoke: AWS Cost Explorer"))).toBe(true);
+});
+
 step("the user opens the flows from the command palette", async (ctx: FlowsWorld) => {
   await runPaletteCommand(ctx, "Open flows");
 });
