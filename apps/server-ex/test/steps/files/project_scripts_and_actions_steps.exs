@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Files.ProjectScriptsAndActions do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/files/project-scripts-and-actions.feature`: a project's actions,
   and the setup script a new worktree runs before (or alongside) the agent.
@@ -196,7 +198,7 @@ defmodule HalC2.Steps.Files.ProjectScriptsAndActions do
 
     File.write!(Path.join(bin, "bun"), """
     #!/bin/sh
-    pwd > '#{log}'/"$1".cwd
+    pwd > #{sh(log)}/"$1".cwd
     #{if context[:bun_holds], do: "read _", else: ""}
     exit #{context[:bun_exit] || 0}
     """)
