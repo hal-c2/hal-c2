@@ -334,7 +334,7 @@ defmodule HalC2.Review do
   defp branch_contents(%{"baseRef" => base, "headRef" => head} = input)
        when is_binary(base) and is_binary(head) do
     with {:ok, merge_base} <-
-           Git.ok(input["cwd"], ["merge-base", base, head])
+           Git.ok(input["cwd"], ["merge-base", "--end-of-options", base, head])
            |> or_error(input, "Could not resolve the branch comparison base."),
          {:ok, old} <-
            side(input, input["changeType"] == "new", fn ->
