@@ -77,11 +77,11 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" =>
-        ~w(offer takes failedAt taken take-late withdrawn),
+        ~w(offer takes failedAt taken claimedThere there take-late withdrawn),
       "HalC2Plugins.CodeReview handle_call {:untake, _, _}" => ~w(untake withdrawn halt),
       "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer),
       "HalC2Plugins.CodeReview handle_info {:nodeup, _}" => ~w(connect wake reoffer offerable),
-      "HalC2Plugins.CodeReview handle_info :reoffer" => ~w(reoffer offerable),
+      "HalC2Plugins.CodeReview handle_info :reoffer" => ~w(reoffer offerable boot),
       "HalC2Plugins.CodeReview state :withdrawn" => ~w(withdrawn take-late),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
       "HalC2Plugins.CodeReview handle_info {:polled, _}" => ~w(polled pump away orAway),
@@ -466,6 +466,17 @@ defmodule HalC2.CodeReviewClaimsProofTest do
        %{proof: proof} do
     assert_ltl(proof, "rejoin", "<> [] boxed", fair: ~w(connect reoffer unoffered) ++ @handing)
     refute_reachable(proof, "rejoin", "unsafe", [])
+  end
+
+  # The same with b connected throughout as a's plugin restarts: no {:nodeup, ...} comes,
+  # and the plugin offers it on its own; a restart while it offers it, too.
+  @tag shard: :handoff
+  test "a review that failed for want of a sandbox gets done when its plugin restarts with a machine that can run it connected",
+       %{proof: proof} do
+    for init <- ~w[restarted(false) restarted(true)] do
+      assert_ltl(proof, init, "<> [] boxed", fair: ~w(restart reoffer unoffered) ++ @handing)
+      refute_reachable(proof, init, "unsafe", [])
+    end
   end
 
   # A take that comes after a stopped waiting for it is stopped, or refused if the

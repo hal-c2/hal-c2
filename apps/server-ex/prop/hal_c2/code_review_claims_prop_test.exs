@@ -1950,11 +1950,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # Back on one of `pids` ending (one that already has wakes it at once), or `:stuck`
   # at `until`. A run reaching a hold ends nothing and sends nothing: fake-ssh writes a
   # file, the laptop keeps its take in a persistent term. So while a hold is set it also
-  # looks again every 20 ms.
+  # looks again every 20 ms, as it does with nothing to wait on: a look that ended
+  # between the state read and `kids/1` leaves the server polling until it hears, and
+  # nothing to wake on.
   defp await_any(pids, holding?, until) do
     refs = Enum.map(pids, &Process.monitor/1)
     left = max(until - System.monotonic_time(:millisecond), 0)
-    wait = if holding?, do: min(20, left), else: left
+    wait = if holding? or pids == [], do: min(20, left), else: left
 
     woke =
       receive do

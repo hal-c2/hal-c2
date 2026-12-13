@@ -3408,6 +3408,25 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
   end
 
+  # ... but not when the machine it shows there asks: that machine gave its claim back
+  # to offer the review again (`reoffer/1`), and read as claimed there the review shows
+  # on that machine as its own, and runs nowhere.
+  @tag :laptop
+  test "a review handed over by the machine it shows claimed on is started",
+       %{laptop: laptop} = context do
+    row = %{"sha" => context.shas[1], "status" => "failed", "claimed" => true}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+    refresh()
+    assert %{"elsewhere" => %{"machine" => "laptop", "claimed" => true}} = review()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch"}
+    assert take(Map.put(ask, "from", to_string(laptop.node))) == {:ok, nil}
+    settle()
+    assert %{"status" => "running", "elsewhere" => nil} = review()
+  end
+
   # #1834: the machine handing a review over needed it sandboxed; one that would run
   # it unsandboxed as its own settings say must not take it.
   test "a review handed over to be sandboxed is refused by a machine that cannot open one" do
@@ -3415,6 +3434,22 @@ defmodule HalC2.CodeReviewTest do
     assert take(ask) == {:error, "Review sandboxes can't run on this machine either."}
     settle()
     refute match?(%{"status" => status} when status in ~w(queued running), review())
+  end
+
+  # A run under way chose its sandbox when it started: marking the review sandboxed
+  # leaves that run as it is, so the machine handing it over must not read it as taken.
+  test "a review handed over to be sandboxed is refused while it runs here unsandboxed",
+       context do
+    sandboxed!(context)
+    rules!(context, head: 1)
+    %{"threadId" => thread_id} = start_review()
+    assert %{"sandboxed" => false} = review()
+
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "sandbox" => true}
+    assert {:error, message} = take(ask)
+    assert message =~ "outside a sandbox"
+    settle()
+    assert %{"status" => "running", "threadId" => ^thread_id, "sandboxed" => false} = review()
   end
 
   # #1835: the machine handing a review over gave up waiting for this one's answer
@@ -3487,6 +3522,10 @@ defmodule HalC2.CodeReviewTest do
     await_review(&(&1["status"] == "failed"))
     assert %{"unboxed" => true} = review()
 
+    # The laptop takes it and shows it queued, as a machine that took it does: read
+    # with no row there, the review would be let go before this test read it handed.
+    row = %{"sha" => context.shas[1], "status" => "queued", "claimed" => false}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
     :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
     send(@server, {:nodeup, laptop.node})
     await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
@@ -3495,6 +3534,37 @@ defmodule HalC2.CodeReviewTest do
              :erpc.call(laptop.node, :persistent_term, :get, [:taken])
 
     assert is_binary(ask)
+  end
+
+  # Offered again when the plugin stopped, it is failed as it was, so it is offered
+  # again: failed as an ordinary run cut short, it would never be.
+  test "a review offered again while the plugin restarts is failed for want of a sandbox again",
+       context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed"))
+    file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+    saved = file |> File.read!() |> JSON.decode!()
+    %{"unboxed" => true, "threadId" => thread_id} = failed = saved["reviews"][@key]
+
+    # As `reoffer/1` saves it while the run that offers it is under way.
+    offering =
+      Map.merge(failed, %{
+        "status" => "running",
+        "threadId" => "offer",
+        "unboxed" => nil,
+        "error" => nil,
+        "reoffer" => failed
+      })
+
+    File.write!(file, JSON.encode!(put_in(saved, ["reviews", @key], offering)))
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+
+    assert %{"status" => "failed", "threadId" => ^thread_id} = review()
+
+    assert %{"unboxed" => true, "reoffer" => nil, "claimed" => false} =
+             :sys.get_state(@server, Wait.ms()).reviews[@key]
   end
 
   # The server's read of the other machines' claims, which it sends itself: what it

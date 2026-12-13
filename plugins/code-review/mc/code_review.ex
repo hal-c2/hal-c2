@@ -822,6 +822,15 @@ defmodule HalC2Plugins.CodeReview do
       paused?(state) ->
         {:reply, {:error, "Reviews are paused on this machine."}, state}
 
+      # A run under way chose its sandbox when it started, from the review as it was
+      # then: the mark above reaches only later runs. One not known to run sandboxed
+      # (claimed, and said so) is refused, or the machine handing the review over
+      # would read an unsandboxed run as the sandboxed one it asked for.
+      pr["sandbox"] == true and known != nil and known["status"] == "running" and
+          not (known["claimed"] == true and known["sandboxed"] == true) ->
+        {:reply, {:error, "Its review is already running on this machine outside a sandbox."},
+         state}
+
       known != nil and claimed?(known) and known["reviewedSha"] == pr["headSha"] and
           known["status"] in ~w(waiting publishing published kept) ->
         {:reply, {:ok, nil}, state}
@@ -830,8 +839,11 @@ defmodule HalC2Plugins.CodeReview do
           known["headSha"] == pr["headSha"] ->
         {:reply, {:error, "Its review failed on this machine at this commit."}, state}
 
+      # Never on the machine asking ("from"): this one saw its claim before it gave it
+      # back to offer the review again (`reoffer/1`).
       trigger not in ~w(user retry) and known != nil and
         match?(%{"claimed" => true}, known["elsewhere"]) and
+        (pr["from"] == nil or known["elsewhere"]["node"] != pr["from"]) and
         known["headSha"] == pr["headSha"] and left?(known) ->
         {:reply, {:ok, known["elsewhere"]}, state}
 
@@ -884,13 +896,8 @@ defmodule HalC2Plugins.CodeReview do
   # may have taken since it was let go.
   def handle_call({:unoffered, key, thread_id}, _from, state) do
     case state.reviews[key] do
-      %{"threadId" => ^thread_id, "status" => "running", "reoffer" => %{} = failed} = review ->
-        review =
-          review
-          |> Map.merge(Map.take(failed, @unoffered))
-          |> Map.merge(%{"claimed" => false, "reoffer" => nil})
-
-        {:reply, :ok, state |> put(review) |> pump() |> changed()}
+      %{"threadId" => ^thread_id, "status" => "running", "reoffer" => %{}} = review ->
+        {:reply, :ok, state |> put(unoffered(review)) |> pump() |> changed()}
 
       _ ->
         {:reply, :over, state}
@@ -1583,6 +1590,13 @@ defmodule HalC2Plugins.CodeReview do
         |> pump()
         |> changed()
     end
+  end
+
+  # A review offered again (`reoffer/1`) failed again as it was, without its claim.
+  defp unoffered(%{"reoffer" => failed} = review) do
+    review
+    |> Map.merge(Map.take(failed, @unoffered))
+    |> Map.merge(%{"claimed" => false, "reoffer" => nil})
   end
 
   # Run `thread_id` of the review at `key` is left to the machine `other` names: the
@@ -2920,7 +2934,8 @@ defmodule HalC2Plugins.CodeReview do
         "trigger" => review["trigger"],
         "approved" => review["approved"],
         "sandbox" => true,
-        "ask" => review["threadId"]
+        "ask" => review["threadId"],
+        "from" => to_string(node())
       }
 
       peers
@@ -4661,7 +4676,7 @@ defmodule HalC2Plugins.CodeReview do
              )
            ),
          pr = if(ask["sandbox"] == true, do: Map.put(pr, "sandbox", true), else: pr),
-         pr = Map.put(pr, "ask", ask["ask"]),
+         pr = Map.merge(pr, Map.take(ask, ~w(ask from))),
          true <-
            (not sandboxed?(settings, pr) or Host.sandboxes_ready?(@id)) ||
              {:error, "Review sandboxes can't run on this machine either."},
@@ -4869,10 +4884,15 @@ defmodule HalC2Plugins.CodeReview do
       # longer known, so it does not stand. They approve again, against a fresh read.
       reviews = Map.new(reviews, fn {key, review} -> {key, unbound(review)} end)
 
+      # A review offered again (`reoffer/1`) is failed as it was, so it is offered
+      # again once a machine that can open its sandbox is connected.
       reviews =
         Map.new(reviews, fn
           {key, %{"status" => "publishing"} = review} ->
             {key, %{review | "status" => "waiting"}}
+
+          {key, %{"status" => "running", "reoffer" => %{}} = review} ->
+            {key, unoffered(review)}
 
           {key, %{"status" => "running"} = review} ->
             {key,
