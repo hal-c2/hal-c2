@@ -1,4 +1,5 @@
 defmodule HalC2.GitActionsTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   use ExUnit.Case, async: false
 
   alias HalC2.GitActions
@@ -345,14 +346,14 @@ defmodule HalC2.GitActionsTest do
 
     File.write!(gh, """
     #!/bin/sh
-    echo "$@" >> "#{log}"
+    echo "$@" >> #{sh(log)}
     if [ "$1 $2" = "pr list" ]; then echo '[]'; exit 0; fi
     if [ "$1 $2" = "pr create" ]; then
       while [ $# -gt 0 ]; do
         if [ "$1" = "--head" ]; then head="$2"; fi
         shift
       done
-      git --git-dir="#{origin}" rev-parse -q --verify "refs/heads/$head" > /dev/null ||
+      git --git-dir=#{sh(origin)} rev-parse -q --verify "refs/heads/$head" > /dev/null ||
         { echo "pull request create failed: Head sha can't be blank" >&2; exit 1; }
       echo 'https://github.com/acme/shop/pull/7'; exit 0
     fi
@@ -582,6 +583,64 @@ defmodule HalC2.GitActionsTest do
     refute File.read!(log) =~ "pr create"
   end
 
+  # #1887: an in-sync branch with no open pull request, whose remote fetches
+  # from the base repository but pushes to a fork (`pushurl`). Git's refs
+  # cannot tell where the branch lives, so the fork is asked: the head is
+  # the fork's when it holds the branch (also when both do, since that is
+  # where pushes go), the base repository's otherwise.
+  for {where, head} <- [
+        base: "feature/tax",
+        fork: "forker:feature/tax",
+        both: "forker:feature/tax"
+      ] do
+    test "an in-sync pushurl-fork branch on the #{where} repository opens its pull request from #{head}",
+         %{repo: repo, origin: origin} do
+      dir = Path.dirname(repo)
+      log = fake_gh!(dir, "[]")
+      fork = pushurl_fork!(repo, origin, "github.com")
+      git!(repo, ~w(checkout -q -b feature/tax))
+      File.write!(Path.join(repo, "t.txt"), "t\n")
+      git!(repo, ~w(add t.txt))
+      git!(repo, ~w(commit -q -m tax))
+      publish_in_sync!(repo, unquote(where))
+
+      assert {{:ok, result}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
+
+      refute result["push"]["status"] == "pushed"
+      assert git!(fork, ~w(branch --list feature/tax)) != "" == (unquote(where) != :base)
+
+      assert %{"pr" => %{"status" => "created", "number" => 7, "headBranch" => "feature/tax"}} =
+               result
+
+      create =
+        log
+        |> File.read!()
+        |> String.split("\n", trim: true)
+        |> Enum.find("", &String.starts_with?(&1, "pr create"))
+
+      assert create =~ "--head #{unquote(head)} "
+    end
+  end
+
+  # The Forgejo twin of the base-repository case above.
+  test "a Forgejo in-sync pushurl-fork branch on the target repository opens its pull request from the target",
+       %{repo: repo, origin: origin} do
+    dir = Path.dirname(repo)
+    log = fake_forgejo!(dir, [])
+    pushurl_fork!(repo, origin, "codeberg.org")
+    git!(repo, ~w(checkout -q -b feature/tax))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+    git!(repo, ~w(add t.txt))
+    git!(repo, ~w(commit -q -m tax))
+    publish_in_sync!(repo, :base)
+
+    assert {{:ok, result}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
+
+    assert %{"pr" => %{"status" => "created", "number" => 43}} = result
+    assert [post] = forgejo_posts(log)
+    assert %{"head" => "feature/tax", "base" => "main"} = JSON.decode!(post["body"])
+  end
+
   # The Forgejo twin of the in-sync `pushurl` case above.
   test "a Forgejo in-sync branch reuses the target repository's pull request despite a pushurl fork",
        %{repo: repo, origin: origin} do
@@ -705,6 +764,32 @@ defmodule HalC2.GitActionsTest do
 
   # What the fake `gh` answers `pr list` with in the fork tests: an open
   # pull request from the base repository's own `feature/tax`.
+  # `origin` named `acme/shop` on `host`, with a fork `forker/shop` beside
+  # it, both rewritten (`insteadOf`) to local bare repositories. The fork
+  # is not yet origin's `pushurl` (`publish_in_sync!/2` aims it). Returns
+  # the fork's path.
+  defp pushurl_fork!(repo, origin, host) do
+    dir = Path.dirname(repo)
+    fork = Path.join(dir, "fork.git")
+    git!(dir, ["clone", "-q", "--bare", origin, fork])
+    git!(repo, ["config", "url.#{origin}.insteadOf", "https://#{host}/acme/shop.git"])
+    git!(repo, ["config", "url.#{fork}.insteadOf", "https://#{host}/forker/shop.git"])
+    git!(repo, ["remote", "set-url", "origin", "https://#{host}/acme/shop.git"])
+    fork
+  end
+
+  # Publishes the current branch so that it is in sync with
+  # `origin/<branch>` and origin pushes to the fork: on the base
+  # repository only (pushed before `pushurl` was set), the fork only
+  # (pushed through `pushurl`), or both.
+  defp publish_in_sync!(repo, where) do
+    fork_url = repo |> git!(~w(config --get remote.origin.url)) |> String.trim()
+    fork_url = String.replace(fork_url, "/acme/", "/forker/")
+    if where in [:base, :both], do: git!(repo, ~w(push -q -u origin HEAD:feature/tax))
+    git!(repo, ["remote", "set-url", "--push", "origin", fork_url])
+    if where in [:fork, :both], do: git!(repo, ~w(push -q -u origin HEAD:feature/tax))
+  end
+
   defp base_repo_pr_list,
     do:
       ~s([{"number":99,"title":"Base repo tax","url":"https://github.com/acme/shop/pull/99","baseRefName":"main","headRefName":"feature/tax","headRepositoryOwner":{"login":"acme"},"isCrossRepository":false}])
@@ -718,7 +803,7 @@ defmodule HalC2.GitActionsTest do
 
     File.write!(gh, """
     #!/bin/sh
-    echo "$@" >> "#{log}"
+    echo "$@" >> #{sh(log)}
     if [ "$1 $2" = "pr list" ]; then echo '#{pr_list_json}'; exit 0; fi
     if [ "$1 $2" = "pr create" ]; then echo 'https://github.com/acme/shop/pull/7'; exit 0; fi
     echo '{}'
@@ -739,7 +824,7 @@ defmodule HalC2.GitActionsTest do
 
     File.write!(claude, """
     #!/bin/sh
-    cat > "#{Path.join(dir, "claude.log")}"
+    cat > #{sh(Path.join(dir, "claude.log"))}
     printf '{"type":"result","structured_output":{"subject":"Add greeting file.","title":"Add greeting","body":"- says hello","branch":"add greeting"}}\\n'
     """)
 

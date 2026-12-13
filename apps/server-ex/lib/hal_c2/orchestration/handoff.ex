@@ -663,9 +663,13 @@ defmodule HalC2.Orchestration.Handoff do
     # An ACP agent's driver is its instance's id.
     kind = if driver in @native_forks, do: driver, else: HalC2.Acp.driver(driver)
 
+    # A source that is running has a live provider session: forking it natively fails
+    # (Claude, OpenCode) or copies the run in flight (Codex), so the fork starts from
+    # the transcript instead (upstream #26901). Checked when the fork first runs.
     native? =
       kind in @native_forks and thread_ref != nil and thread_ref["driver"] == driver and
-        (transfer["sourceProviderInstanceId"] || driver) == instance
+        (transfer["sourceProviderInstanceId"] || driver) == instance and
+        not source_running?(transfer["sourceThreadId"])
 
     boundary =
       if native? and driver in ~w(codex claudeAgent) do
@@ -756,6 +760,13 @@ defmodule HalC2.Orchestration.Handoff do
         {nil, history, [settled, handoff]}
     end
   end
+
+  defp source_running?(source_id),
+    do:
+      source_id
+      |> HalC2.Streams.state()
+      |> StreamState.list("run")
+      |> Enum.any?(&(&1["status"] in ~w(preparing starting running waiting)))
 
   # The fork continues the source's conversation, so it runs with the tools plugins
   # turned off as that conversation started (`HalC2.Orchestration.RunShape`): `shape`.

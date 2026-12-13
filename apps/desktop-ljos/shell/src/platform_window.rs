@@ -130,6 +130,26 @@ pub fn system_reduced_motion(engine: &Engine) -> bool {
     ljos::reduced_motion(engine)
 }
 
+/// Whether the user asked the system for solid windows (macOS's Reduce
+/// Transparency, the desktop's own elsewhere): the theme's transparency,
+/// opacity, blur and glass give way to its opaque colours while it is on.
+/// Tracked.
+pub fn reduced_transparency(engine: &Engine) -> bool {
+    ljos::reduced_transparency(engine)
+}
+
+/// Calls `f` each time [`reduced_transparency`] changes (not now), for the
+/// theme to ask the window for its backdrop and transparency again.
+pub fn on_reduced_transparency(engine: &Engine, f: impl Fn(&Engine) + 'static) {
+    let mut last = None;
+    let _ = engine.effect(move |engine| {
+        let reduced = reduced_transparency(engine);
+        if last.replace(reduced).is_some_and(|was| was != reduced) {
+            engine.untrack(|| f(engine));
+        }
+    });
+}
+
 /// `Window.NoBackdrop`, `Window.BlurBackdrop` and `Window.GlassBackdrop`.
 const NO_BACKDROP: i32 = 0;
 const BLUR_BACKDROP: i32 = 1;
@@ -209,7 +229,9 @@ fn show_backdrop(engine: &Engine, window: ObjectId, kind: i32) {
 /// What the theme asks of the window and the application, as
 /// ShellRuntime::applyWindowTheme did when it changed: its blur or liquid
 /// glass, and the scheme that gives the backdrop its material (when the
-/// theme, not the system, decides the appearance).
+/// theme, not the system, decides the appearance). Under
+/// [`reduced_transparency`] the window asks for no backdrop at all; the
+/// theme (`crate::theme`) has already made it opaque.
 pub fn apply_window_theme(
     engine: &Engine,
     transparent: bool,
@@ -218,7 +240,9 @@ pub fn apply_window_theme(
     follows_system: bool,
     dark: bool,
 ) {
-    let backdrop = transparent && blur;
+    let solid = reduced_transparency(engine);
+    let backdrop = transparent && blur && !solid;
+    let liquid_glass = liquid_glass && !solid;
     apply_application_appearance(engine, (backdrop || liquid_glass) && !follows_system, dark);
     apply_window_blur(engine, backdrop, liquid_glass);
 }
@@ -421,6 +445,40 @@ mod tests {
         engine.destroy(window);
         apply_window_blur(&engine, true, true);
         assert_eq!(backdrop(&engine, next), 2.0);
+    }
+
+    #[test]
+    fn reduce_transparency_takes_the_backdrop_away_and_gives_it_back() {
+        let engine = engine();
+        install(&engine);
+        let window = engine
+            .create_by_name("QtQuick", "Window", None)
+            .expect("a window");
+        Platform::of(&engine).native_window_opened(&engine, Some(window), &Opened);
+        let glass = |engine: &Engine| apply_window_theme(engine, true, true, true, true, true);
+        glass(&engine);
+        assert_eq!(backdrop(&engine, window), 2.0, "Window.GlassBackdrop");
+        let heard = std::rc::Rc::new(Cell::new(0));
+        let count = heard.clone();
+        on_reduced_transparency(&engine, move |engine| {
+            count.set(count.get() + 1);
+            glass(engine);
+        });
+        let reduce = |reduced| {
+            update_system_prefs(&engine, |p| p.reduced_transparency = reduced);
+        };
+        reduce(true);
+        assert!(reduced_transparency(&engine));
+        assert_eq!(heard.get(), 1);
+        assert_eq!(backdrop(&engine, window), 0.0, "Window.NoBackdrop");
+        // Asked again, the theme still gets none.
+        glass(&engine);
+        assert_eq!(backdrop(&engine, window), 0.0);
+        reduce(true);
+        assert_eq!(heard.get(), 1, "no change, no call");
+        reduce(false);
+        assert_eq!(heard.get(), 2);
+        assert_eq!(backdrop(&engine, window), 2.0);
     }
 
     #[test]

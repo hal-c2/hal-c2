@@ -1,4 +1,5 @@
 defmodule HalC2.Steps.Platform.NodeStartup do
+  import HalC2.Test.Shell, only: [sh: 1]
   @moduledoc "Steps for features/mc/platform/mc-startup.feature."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -438,8 +439,8 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     # `HalC2.Upgrade` stops with), the second with an ordinary failure.
     File.write!(Path.join(bin, "hal_c2"), """
     #!/bin/sh
-    echo "$* service=$HAL_C2_SERVICE" >> "#{log}"
-    [ "$(wc -l < "#{log}")" -eq 1 ] && exit 75
+    echo "$* service=$HAL_C2_SERVICE" >> #{sh(log)}
+    [ "$(wc -l < #{sh(log)})" -eq 1 ] && exit 75
     exit 3
     """)
 
@@ -478,8 +479,9 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     # and then stops only once it is let go, as an MC closing its threads takes a while.
     File.write!(Path.join(bin, "hal_c2"), """
     #!/bin/sh
-    trap 'echo told > "#{stopping}"; read _ < "#{release}"; echo stopped >> "#{log}"; exit 0' TERM
-    echo up > "#{ready}"
+    STOPPING=#{sh(stopping)} RELEASE=#{sh(release)} LOG=#{sh(log)}
+    trap 'echo told > "$STOPPING"; read _ < "$RELEASE"; echo stopped >> "$LOG"; exit 0' TERM
+    echo up > #{sh(ready)}
     while :; do sleep 1 & wait $!; done
     """)
 
@@ -541,8 +543,9 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     # stops on the next. It gives up after 15 seconds, so it cannot outlive a failed run.
     File.write!(Path.join(bin, "hal_c2"), """
     #!/bin/sh
-    trap 'echo missed >> "#{log}"; trap "echo stopped >> \\"#{log}\\"; exit 0" TERM' TERM
-    echo up > "#{ready}"
+    LOG=#{sh(log)}
+    trap 'echo missed >> "$LOG"; trap "echo stopped >> \\"$LOG\\"; exit 0" TERM' TERM
+    echo up > #{sh(ready)}
     i=0
     while [ "$i" -lt 15 ]; do sleep 1 & wait $!; i=$((i + 1)); done
     """)
@@ -1239,7 +1242,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     File.write!(wrapper, """
     #!/bin/sh
     here="$(cd "$(dirname "$0")" && pwd)"
-    echo "$(cut -d' ' -f2 "$here/../releases/start_erl.data") $*" >> "#{starts_log(context)}"
+    echo "$(cut -d' ' -f2 "$here/../releases/start_erl.data") $*" >> #{sh(starts_log(context))}
     """)
 
     File.chmod!(wrapper, 0o755)

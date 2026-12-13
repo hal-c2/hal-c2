@@ -34,6 +34,10 @@ TRACE = os.environ.get("FAKE_CODEX_TRACE")
 def steer_item_id():
     return f"msg-steer-{uuid.uuid4().hex}"
 
+# Message ids are unique across fake processes too (a fork's own process numbers its turns
+# from 1 again, and the same id would replace the message it inherited).
+PROCESS_TOKEN = uuid.uuid4().hex[:8]
+
 def trace(entry):
     if TRACE:
         with open(TRACE, "a") as f:
@@ -157,8 +161,8 @@ def print_output(ctx, turn_id, size):
 # "say A | B" answers with one assistant message per part and ends the turn.
 def say(ctx, text):
     for i, part in enumerate(text[4:].split(" | ")):
-        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{ctx['turnId']}-{i}", "text": ""}}})
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{ctx['turnId']}-{i}", "text": part}}})
+        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{PROCESS_TOKEN}-{ctx['turnId']}-{i}", "text": ""}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-say-{PROCESS_TOKEN}-{ctx['turnId']}-{i}", "text": part}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
 
 
@@ -283,6 +287,10 @@ for line in sys.stdin:
         text = "answered " + json.dumps(msg["result"]["answers"], sort_keys=True)
         send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": ""}}})
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": text}}})
+        # "ask, then hold" keeps the turn running after the answer, as "wait" does.
+        if globals().get("hold_after_answer"):
+            waiting_ctx = ctx
+            continue
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
     # A reply to our approval request: finish the command according to the decision.
@@ -348,6 +356,11 @@ for line in sys.stdin:
             os.remove(flag)
         send({"id": mid, "result": {"thread": {"id": params.get("threadId") or thread_id}}})
     elif method in ("thread/start", "thread/resume"):
+        # FAKE_CODEX_HOLD_OPEN names a file: while it exists, opening a thread is not
+        # answered, as an app-server slow to open one.
+        hold = os.environ.get("FAKE_CODEX_HOLD_OPEN")
+        while hold and os.path.exists(hold):
+            time.sleep(0.02)
         # FAKE_CODEX_SESSION_LOG collects each thread/start and thread/resume's params.
         if os.environ.get("FAKE_CODEX_SESSION_LOG"):
             with open(os.environ["FAKE_CODEX_SESSION_LOG"], "a") as f:
@@ -428,8 +441,10 @@ for line in sys.stdin:
         # "in the background" starts a dev server in a unified exec terminal and ends the
         # turn with it running (or, with "wait", keeps the turn open); Codex reports it
         # later, when it exits. thread/backgroundTerminals/terminate stops it.
+        # "in the background: COMMAND" names the command it starts.
         if "in the background" in text:
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-bg", "command": "npm run dev", "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}}})
+            command = text.split("in the background: ", 1)[1] if "in the background: " in text else "npm run dev"
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-bg", "command": command, "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}}})
             send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-bg", "delta": "listening on 5173\n"}})
             if "wait" not in text:
                 send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-bg", "text": ""}}})
@@ -476,8 +491,8 @@ for line in sys.stdin:
             continue
         if text.startswith("repeat"):
             # Unique per turn, as Codex's item ids are.
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{turns}", "text": ""}}})
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{turns}", "text": text}}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{PROCESS_TOKEN}-{turns}", "text": ""}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-repeat-{PROCESS_TOKEN}-{turns}", "text": text}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # 'run command {"command": ..., "output": ...}' reports that command and what it
@@ -535,8 +550,8 @@ for line in sys.stdin:
             open(name, "w", newline="").write(json.loads(contents))
         if text.startswith("remove "):
             os.remove(text.split()[1])
-        # "fail" ends the turn as failed.
-        if text.startswith("fail"):
+        # "fail" ends the turn as failed, as does "write NAME then fail" once NAME is written.
+        if text.startswith("fail") or text.endswith(" then fail"):
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "the turn failed"}}}})
             continue
         if "look" in text:
@@ -627,6 +642,7 @@ for line in sys.stdin:
             continue
         if "ask" in text:
             pending_ctx = ctx
+            hold_after_answer = "then hold" in text
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
                 {"id": "color", "header": "Color", "question": text.split("ask: ", 1)[1] if "ask: " in text else "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue

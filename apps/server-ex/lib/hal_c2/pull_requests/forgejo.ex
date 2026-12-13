@@ -9,7 +9,8 @@ defmodule HalC2.PullRequests.Forgejo do
   with fj's or tea's sign-in): the pull request itself, its reviews, the inline
   comments of its latest reviews (where replies to a review land), its conversation
   comments, and the combined commit status of its head, which Forgejo Actions and
-  any other CI write to.
+  any other CI write to. When the base branch's protection requires checks (read
+  once a batch, where the account may read protections), only those count.
 
   Activity counts as `activity` only from someone the repository trusts: its owner,
   a collaborator, an official reviewer or a requested one. The signed-in account's
@@ -23,6 +24,7 @@ defmodule HalC2.PullRequests.Forgejo do
 
   require Logger
 
+  alias HalC2.PullRequests.Glob
   alias HalC2.SourceControl.Forgejo
 
   @page 50
@@ -46,9 +48,12 @@ defmodule HalC2.PullRequests.Forgejo do
 
       case collaborators(cwd, target, repository) do
         {:ok, trusted} ->
+          protections = protections(cwd, target, repository)
+
           for number <- Enum.uniq(numbers),
               is_integer(number) and number > 0,
-              summary = summary(cwd, target, repository, number, viewer, trusted),
+              summary =
+                summary(cwd, target, repository, number, viewer, trusted, protections),
               do: {{String.downcase(repository), number}, summary}
 
         {:error, reason} ->
@@ -59,7 +64,7 @@ defmodule HalC2.PullRequests.Forgejo do
     |> Map.new()
   end
 
-  defp summary(cwd, target, repository, number, viewer, trusted) do
+  defp summary(cwd, target, repository, number, viewer, trusted, protections) do
     base = "repos/#{Forgejo.encode_repository(repository)}"
 
     with {:ok, %{"number" => ^number, "title" => title} = pull} <-
@@ -85,13 +90,20 @@ defmodule HalC2.PullRequests.Forgejo do
         end)
 
       {checks_state, failed_checks} =
-        check_summary(cwd, target, base, get_in(pull, ["head", "sha"]))
+        check_summary(
+          cwd,
+          target,
+          base,
+          get_in(pull, ["head", "sha"]),
+          required(protections, base_branch)
+        )
 
       %{
         "number" => number,
         "title" => title,
         "url" => pull["html_url"],
         "headBranch" => head,
+        "headSha" => get_in(pull, ["head", "sha"]),
         "baseBranch" => base_branch,
         "state" => state(pull),
         "isDraft" => draft?(pull),
@@ -162,11 +174,15 @@ defmodule HalC2.PullRequests.Forgejo do
   # failure or error fails it, anything still pending keeps it pending, and
   # otherwise it passes; nil when there are none, or when they cannot all be
   # read — a page of successes says nothing of the next) and the ones that
-  # failed, named with their links, for a wake to name.
-  defp check_summary(cwd, target, base, sha) do
+  # failed, named with their links, for a wake to name. When the base branch
+  # requires checks (`required/2`), only the statuses they match count, and
+  # one with no status yet keeps them pending (upstream #18775).
+  defp check_summary(cwd, target, base, sha, required) do
     with {:ok, statuses} <- commit_statuses(cwd, target, base, sha) do
+      counted = Enum.filter(statuses, &required?(required, &1["context"]))
+
       states =
-        for status <- statuses,
+        for status <- counted,
             state = status["status"] || status["state"],
             is_binary(state),
             do: state
@@ -175,17 +191,22 @@ defmodule HalC2.PullRequests.Forgejo do
       # as `GitHub.checks/1` leaves them, since a snapshot's `failedChecks`
       # hold trimmed nonempty names. The state above still fails on them.
       failing =
-        for status <- statuses,
+        for status <- counted,
             (status["status"] || status["state"]) in ~w(failure error),
             name = trimmed(status["context"]),
             do: %{"name" => name, "url" => trimmed(status["target_url"])}
 
       failed = Enum.take(failing, 10)
 
+      missing? =
+        Enum.any?(required, fn pattern ->
+          not Enum.any?(statuses, &(Glob.match(pattern, &1["context"] || "") == true))
+        end)
+
       state =
         cond do
           Enum.any?(states, &(&1 in ~w(failure error))) -> "failing"
-          Enum.any?(states, &(&1 == "pending")) -> "pending"
+          missing? or Enum.any?(states, &(&1 == "pending")) -> "pending"
           Enum.any?(states, &(&1 in ~w(success warning))) -> "passing"
           true -> nil
         end
@@ -193,6 +214,54 @@ defmodule HalC2.PullRequests.Forgejo do
       {state, failed}
     else
       _ -> {nil, []}
+    end
+  end
+
+  # Every status counts when nothing is required.
+  defp required?([], _context), do: true
+
+  defp required?(required, context),
+    do: Enum.any?(required, &(Glob.match(&1, context || "") == true))
+
+  # The repository's branch protections, read once a batch; none when the account may
+  # not read them (they need admin on Forgejo), so every check counts then.
+  defp protections(cwd, target, repository) do
+    case pages(cwd, target, "repos/#{Forgejo.encode_repository(repository)}/branch_protections") do
+      {:ok, rows} ->
+        rows
+
+      {:error, reason} ->
+        Logger.debug("Forgejo branch protections of #{repository}: #{inspect(reason)}")
+        []
+    end
+  end
+
+  # The check patterns the protection of `branch` requires: its rule named exactly,
+  # else the first whose glob matches it. A pattern that is not evaluable is left
+  # out (logged), rather than holding the checks pending forever.
+  defp required(protections, branch) do
+    named = &(&1["rule_name"] || &1["branch_name"] || "")
+
+    rule =
+      Enum.find(protections, &(named.(&1) == branch)) ||
+        Enum.find(protections, &(Glob.match(named.(&1), branch) == true))
+
+    with %{"enable_status_check" => true, "status_check_contexts" => patterns}
+         when is_list(patterns) <- rule do
+      for pattern <- patterns, is_binary(pattern), pattern != "", evaluable?(pattern), do: pattern
+    else
+      _ -> []
+    end
+  end
+
+  defp evaluable?(pattern) do
+    case Glob.match(pattern, "") do
+      :unevaluable ->
+        Logger.debug("Forgejo required check #{inspect(pattern)} is not a glob the MC reads")
+        false
+
+      _ ->
+        true
     end
   end
 

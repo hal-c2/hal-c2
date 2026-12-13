@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.WsClient
 
   @fake_gh Path.expand("../../support/fake_gh.py", __DIR__)
   @patch "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n"
@@ -196,6 +197,195 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
         ])
     end
     |> ask_diff()
+  end
+
+  # --- orchestration snapshots over HTTP ---------------------------------------
+
+  defp get(context, path), do: Mc.request(context.mc, :get, path, bearer: context.access)
+
+  defp access(context) do
+    {200, %{"access_token" => access}} =
+      Mc.exchange(context.mc, HalC2.Auth.create_pairing_token(context.mc.store))
+
+    Map.put(context, :access, access)
+  end
+
+  # Follows the shell on a socket from the versions an HTTP snapshot answered.
+  defp follow_shell(context, %{"mcs" => mcs}) do
+    have = Map.new(mcs, &{&1["mc"], [&1["epoch"], &1["rev"]]})
+
+    client =
+      context.mc
+      |> Mc.connect()
+      |> WsClient.send_json(%{
+        "t" => "sub",
+        "id" => 1,
+        "shape" => %{"type" => "shell"},
+        "have" => have
+      })
+
+    Mc.await(client, &(&1["t"] == "shell"))
+  end
+
+  step "it asks for {string}", %{args: [path]} = context do
+    context = context |> World.create_project("widgets") |> World.create_thread("Work")
+    Map.put(context, :response, get(context, path))
+  end
+
+  step "it receives every project and active thread row with the sequence they are at",
+       context do
+    assert {200, _, %{"mcs" => [%{"mc" => mc, "epoch" => epoch, "rev" => rev}], "rows" => rows}} =
+             context.response
+
+    assert mc == Atom.to_string(node()) and is_binary(epoch) and is_integer(rev)
+    ids = for [^mc, id, kind, _row] <- rows, do: {kind, id}
+    assert {"project", World.project(context, "widgets").id} in ids
+    assert {"thread", World.thread_id(context, "Work")} in ids
+    context
+  end
+
+  step "subscribing to the shell after that sequence sends only what changed since", context do
+    {200, _, snapshot} = context.response
+    renamed = World.thread_id(context, "Work")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => renamed,
+        "title" => "Renamed"
+      })
+
+    World.await_row(renamed, &(&1["title"] == "Renamed"))
+    {frame, _client} = follow_shell(context, snapshot)
+    assert [%{"reset" => false}] = frame["mcs"]
+    assert [[_mc, ^renamed, "thread", %{"title" => "Renamed"}]] = frame["rows"]
+    context
+  end
+
+  step "a project whose repository identity is still being looked up", context do
+    context = context |> access() |> World.create_project("widgets")
+    root = World.project(context, "widgets").root
+
+    {_, 0} =
+      System.cmd("git", ["remote", "add", "origin", "https://github.com/acme/widgets.git"],
+        cd: root
+      )
+
+    # git answers the project's origin only once the scenario releases it.
+    home = context.mc.home
+    [ready, release] = for name <- ~w(ready release), do: Path.join(home, "git-#{name}")
+    for fifo <- [ready, release], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    git = Path.join(home, "slow-git")
+
+    File.write!(git, """
+    #!/bin/sh
+    case " $* " in
+      *" remote.origin.url "*)
+        if [ "$(pwd -P)" = "$(cd "#{root}" && pwd -P)" ] && mkdir "#{home}/git-held" 2>/dev/null; then
+          echo held > "#{ready}"
+          read _ < "#{release}"
+        fi ;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    World.put_app_env(:git_command, git)
+    # The lookup the shell runs when it starts.
+    Task.start(&HalC2.Projects.identify_repositories/0)
+    {"held\n", 0} = System.cmd("cat", [ready])
+    Map.put(context, :release, release)
+  end
+
+  step "a client asks for the shell snapshot over HTTP", context do
+    Map.put(context, :response, get(context, "/api/orchestration/shell"))
+  end
+
+  step "the answer comes at once with that project's repository left empty", context do
+    id = World.project(context, "widgets").id
+    assert {200, _, %{"rows" => rows}} = context.response
+    assert [project] = for([_mc, ^id, "project", row] <- rows, do: row)
+    refute Map.has_key?(project, "repositoryIdentity")
+    context
+  end
+
+  step "the repository arrives later over the socket", context do
+    {200, _, snapshot} = context.response
+    {_frame, client} = follow_shell(context, snapshot)
+    {_, 0} = System.cmd("sh", ["-c", "echo go > \"$1\"", "sh", context.release])
+    id = World.project(context, "widgets").id
+
+    {frame, _client} =
+      Mc.await(client, fn frame ->
+        frame["t"] == "shell.rows" and
+          Enum.any?(frame["rows"], &match?([^id, "project", %{"repositoryIdentity" => _}], &1))
+      end)
+
+    assert [[^id, "project", %{"repositoryIdentity" => %{"canonicalKey" => key}}]] =
+             for(row = [^id | _] <- frame["rows"], do: row)
+
+    assert key =~ "acme/widgets"
+    context
+  end
+
+  step "it asks for {string} of an existing thread", %{args: [route]} = context do
+    context = context |> World.create_project("widgets") |> World.create_thread("Work")
+    id = World.thread_id(context, "Work")
+    path = String.replace(route, ":threadId", id)
+    Map.put(context, :response, get(context, path))
+  end
+
+  step "it receives the whole thread and the sequence it is at", context do
+    id = World.thread_id(context, "Work")
+    assert {200, _, %{"rows" => rows, "offset" => offset} = answer} = context.response
+    refute Map.has_key?(answer, "next")
+
+    assert ["thread", id, %{"title" => "Work"}] in Enum.map(rows, fn [k, i, e] ->
+             [k, i, Map.take(e, ["title"])]
+           end)
+
+    assert offset == HalC2.Streams.Server.state(HalC2.Streams.ensure(id)).seq
+    context
+  end
+
+  step "a client asks for a thread over HTTP and the thread does not exist", context do
+    context = access(context)
+    Map.put(context, :response, get(context, "/api/orchestration/threads/th-missing"))
+  end
+
+  step "the MC answers not found with reason {string}", %{args: [reason]} = context do
+    assert {404, _, %{"code" => "not_found", "reason" => ^reason, "traceId" => trace}} =
+             context.response
+
+    assert is_binary(trace)
+    context
+  end
+
+  step "a client without orchestration:read", context do
+    scopes = HalC2.Auth.standard_scopes() -- ["orchestration:read"]
+    {:ok, link} = HalC2.Auth.create_pairing_link(%{"scopes" => scopes, "label" => "Narrow"})
+    assert {200, %{"access_token" => access}} = Mc.exchange(context.mc, link["credential"])
+
+    context
+    |> Map.put(:access, access)
+    |> World.create_project("widgets")
+    |> World.create_thread("Work")
+  end
+
+  step "it asks for the shell snapshot or a thread over HTTP", context do
+    paths = [
+      "/api/orchestration/shell",
+      "/api/orchestration/threads/" <> World.thread_id(context, "Work")
+    ]
+
+    Map.put(context, :responses, for(path <- paths, do: get(context, path)))
+  end
+
+  step "the MC refuses the request", context do
+    for response <- context.responses,
+        do: assert({403, _, %{"_tag" => "EnvironmentScopeRequiredError"}} = response)
+
+    context
   end
 
   step "a client is receiving a large response or a socket upgrade", context do

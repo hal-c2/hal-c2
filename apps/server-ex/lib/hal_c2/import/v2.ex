@@ -19,6 +19,9 @@ defmodule HalC2.Import.V2 do
 
   A thread logged only as version 1 events (before an earlier install moved to v2) is
   folded by `HalC2.Import.V1Thread` into the v2 entities that install migrated it to.
+  A thread that install migrated before it carried every detail over gains the ones
+  its v2 thread lacks from its version 1 events (`@v1_details`), as that install's
+  later repair did; a detail its v2 thread holds, even as null, is kept.
 
   Options: `:only`, the stream ids to import, and `:rewrite`, a function every event's
   payload goes through first (`HalC2.ThreadArchive.rewriter/4`, to land in another project).
@@ -50,6 +53,13 @@ defmodule HalC2.Import.V2 do
   alias Exqlite.Sqlite3
 
   @batch 2_000
+
+  # The details an earlier install's migration once left out, and the version 1
+  # events that set them.
+  @v1_details ~w(pinnedAt pinOrderKey snoozedUntil snoozedAt unsettledAt linkedPullRequest
+    branchPullRequest activeOrderKey)
+  @v1_detail_events ~w(thread.created thread.meta-updated thread.pinned thread.unpinned
+    thread.pin-reordered thread.snoozed thread.unsnoozed thread.settled thread.unsettled)
 
   @type report :: %{
           streams: non_neg_integer,
@@ -190,6 +200,8 @@ defmodule HalC2.Import.V2 do
       latest: %{},
       bound_sessions: MapSet.new(),
       v1: if(legacy?, do: HalC2.Import.V1Thread.new(stream_id)),
+      v1_details:
+        if(aggregate == "thread" and not legacy?, do: v1_details(db, stream_id, rewrite)),
       rewrite: rewrite,
       progress: progress,
       pending: [],
@@ -220,6 +232,38 @@ defmodule HalC2.Import.V2 do
     acc = verify_tail(acc, store, stream_id)
     HalC2.Projection.rebuild(store, stream_id)
     Map.take(acc, [:source_events, :events, :source_bytes, :bytes])
+  end
+
+  # The `@v1_details` a migrated thread's version 1 events give it, or nil for none.
+  # An event that cannot be read gives none.
+  defp v1_details(db, stream_id, rewrite) do
+    {:ok, stmt} =
+      Sqlite3.prepare(db, """
+      SELECT event_type, payload_json, occurred_at FROM orchestration_events
+      WHERE aggregate_kind = 'thread' AND stream_id = ?1 AND application_event_version = 1
+        AND event_type IN (#{Enum.map_join(@v1_detail_events, ", ", &"'#{&1}'")})
+      ORDER BY sequence
+      """)
+
+    :ok = Sqlite3.bind(stmt, [stream_id])
+    {:ok, rows} = Sqlite3.fetch_all(db, stmt)
+    :ok = Sqlite3.release(db, stmt)
+
+    v1 =
+      Enum.reduce(rows, HalC2.Import.V1Thread.new(stream_id), fn [type, json, at], v1 ->
+        case JSON.decode(json) do
+          {:ok, %{} = payload} ->
+            elem(HalC2.Import.V1Thread.apply(v1, type, rewrite.(payload), at), 0)
+
+          _ ->
+            v1
+        end
+      end)
+
+    details =
+      for {k, v} <- Map.take(v1.thread || %{}, @v1_details), v != nil, into: %{}, do: {k, v}
+
+    if details != %{}, do: details
   end
 
   defp step(db, stmt, acc, store, stream_kind, stream_id) do
@@ -310,10 +354,18 @@ defmodule HalC2.Import.V2 do
 
   defp diff_v2(acc, type, payload, at) do
     case entity(type, payload) do
-      nil -> acc
-      {kind, id, entity} -> upsert(acc, kind, id, entity, at, type in @quiet_events)
+      nil ->
+        acc
+
+      {kind, id, entity} ->
+        upsert(acc, kind, id, backfill(acc, kind, id, entity), at, type in @quiet_events)
     end
   end
+
+  defp backfill(%{v1_details: %{} = details, stream_id: id}, "thread", id, thread),
+    do: Map.merge(details, thread)
+
+  defp backfill(_acc, _kind, _id, entity), do: entity
 
   defp upsert(acc, kind, id, entity, at, quiet? \\ false) do
     key = {kind, id}

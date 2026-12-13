@@ -29,6 +29,8 @@ defmodule HalC2.Streams.View do
 
   @windowed ~w(turn-item message node)
   @tools ~w(command_execution file_change file_search web_search dynamic_tool)
+  # The turn items whose earlier events in a commit the wire reads (`running_at/6`).
+  @folded ~w(subagent dynamic_tool)
 
   @type kinds :: %{String.t() => %{String.t() => term}} | nil
   @type window :: %{floor: integer | nil} | nil
@@ -205,13 +207,15 @@ defmodule HalC2.Streams.View do
 
   defp mark_progress(event, _kind, _was, _now), do: event
 
-  # What a subagent item was just before an event of the commit, for the wire to tell
-  # how much of its text the client holds. Only that kind of item needs the commit's
-  # earlier events folded into `before`, and an event's patch is applied only when a
-  # later event of the commit is to the same item (kept raw until then; its
-  # `Wire.cut_basis_patch/1` is taken at the fold). What is folded is the item's
-  # `Wire.cut_basis/1` and the patch's, so each view's fold stays within the wire's
-  # limit however long the text or an append is.
+  # What a subagent or tool item was just before an event of the commit, for the wire
+  # to read what the client holds: how much of a subagent's text, and a tool's output
+  # an append grows (sent as `Wire.compact_output/1` of the whole text). Only those
+  # kinds of item need the commit's earlier events folded into `before`, and an
+  # event's patch is applied only when a later event of the commit is to the same
+  # item (kept raw until then). What is folded is the item's basis, the part of it
+  # the wire reads: for a subagent its `Wire.cut_basis/1` and the patch's
+  # `Wire.cut_basis_patch/1`, so each view's fold stays within the wire's limit
+  # however long the text or an append is; for a tool its output.
   # It goes by the item's type at the end of the commit or the type a patch in it
   # sets, as `Wire.patch/4` does. The two agree for everything the item's writers
   # make today because an item's type is fixed at creation: it is set once by
@@ -223,36 +227,52 @@ defmodule HalC2.Streams.View do
   # ever did re-type an item mid-commit must revisit this; matching a patch that
   # sets the type (the second clause) keeps the fold on the wire's side of that
   # change in the meantime.
-  defp running_at(running, "turn-item", id, was, %{"type" => "subagent"}, patch),
-    do: subagent_at(running, id, was, patch)
+  defp running_at(running, "turn-item", id, was, %{"type" => type}, patch) when type in @folded,
+    do: item_at(running, type, id, was, patch)
 
-  defp running_at(running, "turn-item", id, was, _now, %{"s" => %{"type" => "subagent"}} = patch),
-    do: subagent_at(running, id, was, patch)
+  defp running_at(running, "turn-item", id, was, _now, %{"s" => %{"type" => type}} = patch)
+       when type in @folded,
+       do: item_at(running, type, id, was, patch)
 
   defp running_at(running, _kind, _id, was, _now, _patch), do: {was, running}
 
-  defp subagent_at(running, id, was, patch) do
-    # A patch that touches no cut text (and does not replace the item) cannot
-    # change its basis, and the wire does not read `was` to trim it, so it
+  defp item_at(running, type, id, was, patch) do
+    # A patch that touches nothing of the basis (and does not replace the item)
+    # cannot change it, and the wire does not read `was` to trim it, so it
     # neither needs the fold nor leaves anything for a later event to fold.
-    if Wire.changes_cut_text?(patch) do
+    if changes_basis?(type, patch) do
       at =
         case running do
           %{^id => {base, last}} ->
-            Wire.cut_basis(HalC2.Patch.apply(base, Wire.cut_basis_patch(last)))
+            basis(type, HalC2.Patch.apply(base, basis_patch(type, last)))
 
           _ ->
-            Wire.cut_basis(was)
+            basis(type, was)
         end
 
       # The raw patch is kept (the events list already retains it for the fold);
-      # its cut basis is taken only if a later event to this item folds it, which
-      # a commit's common one event per item never does.
+      # its basis is taken only if a later event to this item folds it, which a
+      # commit's common one event per item never does.
       {at, Map.put(running, id, {at, patch})}
     else
       {was, running}
     end
   end
+
+  defp changes_basis?("subagent", patch), do: Wire.changes_cut_text?(patch)
+
+  defp changes_basis?("dynamic_tool", patch) do
+    patch["d"] == true or "output" in List.wrap(patch["u"]) or
+      (is_map(patch["s"]) and is_map_key(patch["s"], "output")) or
+      (is_map(patch["a"]) and is_map_key(patch["a"], "output"))
+  end
+
+  defp basis("subagent", item), do: Wire.cut_basis(item)
+  defp basis("dynamic_tool", nil), do: nil
+  defp basis("dynamic_tool", item), do: Wire.tool_basis(item)
+
+  defp basis_patch("subagent", patch), do: Wire.cut_basis_patch(patch)
+  defp basis_patch("dynamic_tool", patch), do: patch
 
   # A run that moves in or out of the window takes its items with it, without an
   # event to any of them: the ones the client held go, the ones it comes to hold
