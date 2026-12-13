@@ -430,6 +430,28 @@ fn lineage(engine: &Engine, item: ObjectId) -> impl Iterator<Item = ObjectId> + 
     std::iter::successors(Some(item), |&at| parent(engine, at))
 }
 
+/// A press target the user can reach: shown, and neither it nor an item it
+/// is in disabled (as the content is under a sheet).
+fn reachable(example: &Example, item: ObjectId) -> bool {
+    presses(&example.engine, item)
+        && example.shown(item)
+        && lineage(&example.engine, item)
+            .all(|at| example.engine.read_by_name(at, "enabled") != Value::Bool(false))
+}
+
+/// The press targets the user can reach in the window.
+fn reachable_controls(example: &Example) -> Vec<ObjectId> {
+    let mut found = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(example.engine.children(item));
+        if reachable(example, item) {
+            found.push(item);
+        }
+    }
+    found
+}
+
 /// Where a shell shows the window's connection: an item of its own, or one
 /// of the bricks' places for it, by its rank (ConnectionNotice's `rank`): 0
 /// the thread's header, 1 a title band or the tabs, 2 a page's own header,
@@ -517,8 +539,9 @@ fn open_thread() -> Json {
 }
 
 /// Connected (the test's MC never is), then the MC slow to answer 20 calls:
-/// one chip says so, in `area`, over none of the window's controls, and the
-/// shell's body and centre keep the size they had.
+/// one chip says so, in `area`, over none of the window's controls; every
+/// control the user could reach before is still reachable, and the shell's
+/// body and centre keep the size they had.
 fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
     let engine = example.engine.clone();
     Bridge::of(&engine).publish(
@@ -561,6 +584,7 @@ fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
         [body, centre].map(|item| (example.width(item), number(&engine, item, "height")))
     };
     let before = sizes(example);
+    let controls = reachable_controls(example);
 
     let requests: Vec<Json> = (0..20)
         .map(|i| {
@@ -594,6 +618,15 @@ fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
         sizes(example),
         before,
         "{label}: the shell's body and centre keep their size"
+    );
+    let lost: Vec<String> = controls
+        .iter()
+        .filter(|&&item| !reachable(example, item))
+        .map(|&item| text(&engine, item, "objectName"))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "{label}: the chip put away controls the user could reach: {lost:?}"
     );
 
     let (cx, cy) = example.at(notice);
@@ -629,8 +662,7 @@ fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
     let mut stack = vec![example.root];
     while let Some(item) = stack.pop() {
         stack.extend(engine.children(item));
-        if !presses(&engine, item)
-            || !example.shown(item)
+        if !reachable(example, item)
             // The chip's own button, and what it is laid out in.
             || lineage(&engine, item).any(|at| at == notice)
             || lineage(&engine, notice).any(|at| at == item)
@@ -675,6 +707,60 @@ fn the_connection_chip_sits_in_each_shells_status_area() {
             Bridge::of(&engine).publish(&engine, "workspace", open_thread());
             chip_shows_in(&mut example, &format!("{name} at {width}"), width, area);
         }
+    }
+}
+
+/// The glass example's inspector, open: docked beside the content the chip
+/// stays in the toolbar; as a sheet over the content (under 980), which
+/// covers the toolbar, the chip is at the end of the sheet's tab row.
+#[test]
+fn the_glass_chip_stays_in_sight_with_the_inspector_open() {
+    for (width, area) in [
+        (900.0, Area::Named("glassSheetNotice")),
+        (1360.0, Area::Named("glassTitleBand")),
+    ] {
+        let mut example = Example::install("glass", width);
+        let engine = example.engine.clone();
+        Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+        // The thread's panel open on its Diff tab, as PanelController
+        // publishes it.
+        Bridge::of(&engine).publish(
+            &engine,
+            "panel",
+            serde_json::json!({
+                "threadKey": "local:t1",
+                "isOpen": true,
+                "transitionMs": 0,
+                "activeId": "diff",
+                "floatingDevice": null,
+                "tabs": [{"id": "diff", "kind": "diff", "title": "Diff", "dock": "panel"}],
+                "width": 540,
+                "stage": {
+                    "tabs": [], "panes": [""], "layout": "single", "focusedPane": 0,
+                    "focus": false, "chatWidth": 0,
+                },
+                "shownTabs": ["diff"],
+                "detailsOpen": false,
+                "details": null,
+                "spaceProjectId": "",
+                "onWorktree": false,
+                "canAdd": {},
+                "addReasons": {},
+            }),
+        );
+        example.advance(1000);
+        let inspector = example.item("glassInspector");
+        assert!(example.shown(inspector), "the inspector is open at {width}");
+        assert!(
+            example.at(inspector).0 < width,
+            "the inspector is in the window at {width}"
+        );
+        chip_shows_in(
+            &mut example,
+            &format!("glass with the inspector open at {width}"),
+            width,
+            area,
+        );
     }
 }
 

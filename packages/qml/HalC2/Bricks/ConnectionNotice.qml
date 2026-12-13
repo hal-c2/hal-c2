@@ -263,7 +263,12 @@ Item {
                     id: status
 
                     objectName: "connectionNoticeStatus"
+                    // A long word (a computer's label) elides rather than
+                    // widening the area the chip is in; the tooltip and the
+                    // accessible name keep all of it.
+                    Layout.maximumWidth: 240
                     text: notice.word
+                    elide: Text.ElideRight
                     font.pixelSize: Theme.type.meta.size
                     color: notice.flat ? notice.tint : Theme.palette.color("text", "#e4e4e7")
                 }
@@ -284,9 +289,13 @@ Item {
         transformOrigin: above ? Item.Bottom : Item.Top
         x: (notice.width - width) / 2
         y: above ? -height - Theme.space.xs : notice.height + Theme.space.xs
-        width: Math.min(Math.max(notice.Window.width, 360) - 32, 520)
+        // Inside the window once zoomed: the room is the window's less the
+        // margins, in the popover's own unscaled units.
+        width: Math.min((Math.max(notice.Window.width, 360) - 32) / scale, 520)
         padding: 12
         margins: 8
+        // Escape closes it while the composer had the keys.
+        focus: true
         // A press on the chip toggles it rather than closing and reopening it.
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         onAboutToShow: above = notice.mapToItem(null, 0, 0).y > notice.Window.height / 2

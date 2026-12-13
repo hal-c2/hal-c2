@@ -33,6 +33,8 @@ ShellWindow {
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
     readonly property bool inspectorShown: rightPanel.available && rightPanel.open && !root.settingsActive && !root.pluginTab
+    // The inspector is a sheet over the content, its toolbar included.
+    readonly property bool inspectorSheet: root.inspectorOverlay && inspector.visible
     readonly property bool overlayActive: !root.settingsActive && ((root.sidebarOverlay && root.sidebarVisible) || (root.inspectorOverlay && root.inspectorShown))
     // The sidebar slides unless the system or the "Reduce motion" setting
     // asks for less motion; the inspector moves as the app's right panel
@@ -211,10 +213,20 @@ ShellWindow {
                         spacing: 2
 
                         // The connection while it is not live, where a Mac
-                        // toolbar shows activity.
-                        ConnectionNotice {
+                        // toolbar shows activity; in the sheet's band while
+                        // the inspector's sheet lies over the toolbar.
+                        Item {
                             Layout.alignment: Qt.AlignVCenter
-                            Layout.rightMargin: 6
+                            Layout.rightMargin: toolbarNotice.visible ? 6 : 0
+                            implicitHeight: toolbarNotice.implicitHeight
+                            implicitWidth: toolbarNotice.visible ? toolbarNotice.implicitWidth : 0
+                            visible: !root.inspectorSheet
+
+                            ConnectionNotice {
+                                id: toolbarNotice
+
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                         }
                         ToolbarButton {
                             glyph: "panel-right"
@@ -462,7 +474,28 @@ ShellWindow {
                 ownToggle: false
                 // As a sheet its width is the sheet's, not the panel's own.
                 resizable: !root.inspectorOverlay
+                // Room for the connection at the tab row's end, as a sheet.
+                trailingInset: sheetNotice.visible ? sheetNotice.width + 8 : 0
                 width: inspector.openWidth - 1
+            }
+            // The connection while the sheet covers the toolbar's, at the
+            // end of the sheet's tab row.
+            Item {
+                id: sheetNotice
+
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                height: rightPanel.headerHeight
+                objectName: "glassSheetNotice"
+                visible: root.inspectorSheet
+                width: notice.visible ? notice.implicitWidth : 0
+                y: rightPanel.y
+
+                ConnectionNotice {
+                    id: notice
+
+                    anchors.verticalCenter: parent.verticalCenter
+                }
             }
             Rectangle {
                 anchors.bottom: parent.bottom
