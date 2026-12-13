@@ -477,6 +477,10 @@ pub fn register(steps: &mut Steps) {
     );
 
     steps.surface_step(&format!("{Q} is shown"), |world, c, _| {
+        // What an earlier step showed, as on the desktop.
+        if let Some(shown) = world.on_settings_page.get("isShown").cloned() {
+            return shown(world, c);
+        }
         if c[0].starts_with("term-") {
             return crate::phone::terminal::wait_shown(world, &c[0]);
         }
