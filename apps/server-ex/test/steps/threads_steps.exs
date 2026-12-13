@@ -4315,7 +4315,8 @@ defmodule HalC2.Steps.Threads do
 
   step "the thread is migrated", context do
     {log, [title]} = context.v2_log
-    assert {:ok, %{streams: 2}} = HalC2.Import.V2.run(log, HalC2.Store)
+    streams = context[:v2_log_streams] || 2
+    assert {:ok, %{streams: ^streams}} = HalC2.Import.V2.run(log, HalC2.Store)
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
     Map.update(
