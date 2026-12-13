@@ -285,27 +285,30 @@ defmodule HalC2.Projects do
 
   @doc """
   The repository a checkout belongs to, as the contracts' `RepositoryIdentity`: its
-  origin, normalized as `HalC2.AgentSessions.remote_key/1` does. Nil
-  outside a repository or without an origin.
+  most telling remote (`upstream`, else `origin`, else the first by name), normalized
+  as `HalC2.AgentSessions.remote_key/1` does. A remote that is a folder names no
+  repository and is skipped. A bare repository's root is its git dir. Nil outside a
+  repository or without a hosted remote.
   """
   def repository_identity(root) do
     with true <- is_binary(root) and File.dir?(root),
-         {:ok, url} <- HalC2.Git.ok(root, ~w(config --get remote.origin.url)),
-         url when url != "" <- String.trim(url),
-         {:ok, top} <- HalC2.Git.ok(root, ~w(rev-parse --show-toplevel)) do
+         git = git_opts(root),
+         {:ok, {name, url}} <- primary_remote(root, git),
+         {:ok, top} <- repository_root(root, git) do
       key = HalC2.AgentSessions.remote_key(url)
-      # Drops the host from `host/owner/.../name`.
-      path = key |> String.split("/") |> Enum.drop(1) |> Enum.join("/")
+      # `host/owner/.../name` without the host, in the capitals the remote writes
+      # (the key is lowercase, so grouping ignores them).
+      path = display_path(url, key)
       segments = String.split(path, "/", trim: true)
 
       %{
         "canonicalKey" => key,
         "locator" => %{
           "source" => "git-remote",
-          "remoteName" => "origin",
+          "remoteName" => name,
           "remoteUrl" => without_credentials(url)
         },
-        "rootPath" => String.trim(top),
+        "rootPath" => top,
         "displayName" => path,
         "owner" => List.first(segments),
         "name" => List.last(segments)
@@ -313,6 +316,64 @@ defmodule HalC2.Projects do
       |> Map.reject(fn {_field, value} -> value in [nil, ""] end)
     else
       _ -> nil
+    end
+  end
+
+  # A folder that is itself a bare repository is named to git (`GIT_DIR`), as `HalC2.Git`
+  # opens no other bare repository.
+  defp git_opts(root) do
+    if File.regular?(Path.join(root, "HEAD")) and File.dir?(Path.join(root, "objects")) and
+         not File.exists?(Path.join(root, ".git")),
+       do: [env: [{"GIT_DIR", root}]],
+       else: []
+  end
+
+  defp repository_root(root, git) do
+    case HalC2.Git.ok(root, ~w(rev-parse --show-toplevel), git) do
+      {:ok, top} -> {:ok, String.trim(top)}
+      # A bare repository has no work tree to be the top of.
+      _ when git != [] -> {:ok, root}
+      error -> error
+    end
+  end
+
+  defp primary_remote(root, git) do
+    with {:ok, out} <- HalC2.Git.ok(root, ~w(config --get-regexp ^remote\\..*\\.url$), git) do
+      remotes =
+        for line <- String.split(out, "\n", trim: true),
+            [_, name, url] <- [Regex.run(~r/^remote\.(.+)\.url\s+(.+)$/, String.trim(line))],
+            not folder?(url),
+            into: %{},
+            do: {name, String.trim(url)}
+
+      name =
+        Enum.find(["upstream", "origin"], &Map.has_key?(remotes, &1)) ||
+          remotes |> Map.keys() |> Enum.sort() |> List.first()
+
+      if name, do: {:ok, {name, remotes[name]}}, else: :none
+    end
+  end
+
+  # A remote that is a path, not a host to reach.
+  defp folder?(url) do
+    String.starts_with?(url, [".", "/", "~", "\\", "file:"]) or
+      Regex.match?(~r/^[a-zA-Z]:[\\\/]/, url)
+  end
+
+  defp display_path(url, key) do
+    lower = key |> String.split("/") |> Enum.drop(1) |> Enum.join("/")
+
+    # The tail of the URL that spells the same path in its own capitals.
+    stripped =
+      url |> String.trim() |> String.replace(~r{/+$}, "") |> String.replace(~r/\.git$/i, "")
+
+    case String.length(lower) do
+      n when n > 0 ->
+        tail = String.slice(stripped, -n, n)
+        if String.downcase(tail) == lower, do: tail, else: lower
+
+      _ ->
+        lower
     end
   end
 

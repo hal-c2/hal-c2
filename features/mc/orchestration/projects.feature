@@ -83,7 +83,7 @@ Feature: Projects on an MC
       | build_all                 |
       | abcdefghijklmnopqrstuvwxy |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A script saved with an id that is no longer valid can still be edited and removed
     Given project "p1" has a script whose id "Old_Build" predates the id rules
     When a client edits that script's command
@@ -186,7 +186,7 @@ Feature: Projects on an MC
       Then project "p1" is a checkout of "github.com/acme/shop" named "shop" owned by "acme"
 
     # Legacy: apps/server/src/project/RepositoryIdentityResolver.ts (pickPrimaryRemote)
-    @mc @backlog
+    @mc
     Scenario Outline: A checkout with several remotes is grouped by the most telling one
       Given the folder "~/code/app" is a checkout whose remotes are <remotes>
       When a client creates project "p1" for "~/code/app"
@@ -199,7 +199,7 @@ Feature: Projects on an MC
         | "zeta" "acme/z" and "beta" "acme/b", no origin | "beta" "acme/b"      |
 
     # Upstream #17340: bare repositories carry their remote's identity and group with checkouts of it.
-    @backlog @mc
+    @mc
     Scenario: A project in a bare repository carries its repository
       Given a project whose folder is a bare repository with the origin "git@github.com:acme/shop.git"
       When a client reads the project
@@ -207,7 +207,7 @@ Feature: Projects on an MC
       And it is grouped with the other checkouts of "acme/shop"
 
     # Upstream #13129: a remote that is a local path is not a repository identity
-    @mc @backlog
+    @mc
     Scenario Outline: A remote that points at a folder does not group checkouts
       Given project "p1" and project "p2" each have only the origin "<remote>"
       When a client reads the projects
@@ -225,14 +225,14 @@ Feature: Projects on an MC
         | file:///srv/git/shop |
 
     # Upstream #13129: a checkout with a local and a real remote uses the real one
-    @mc @backlog
+    @mc
     Scenario: A checkout with a folder remote and a hosted remote is grouped by the hosted one
       Given project "p1" has the remote "local" at "/srv/git/shop" and the origin "https://github.com/acme/shop.git"
       When a client reads the projects
       Then project "p1" is a checkout of "github.com/acme/shop" named "shop" owned by "acme"
 
     # Upstream #19202: repository names keep the remote's capitalisation
-    @mc @backlog
+    @mc
     Scenario: A repository's name keeps the capitals its remote writes
       Given project "p1" has the origin "https://github.com/Acme/Shop.git"
       And project "p2" has the origin "https://github.com/acme/shop.git"
@@ -241,7 +241,7 @@ Feature: Projects on an MC
       And projects "p1" and "p2" are grouped as checkouts of one repository
 
     # Legacy: apps/server/src/project/RepositoryIdentityResolver.ts (resolve)
-    @mc @backlog
+    @mc
     Scenario: A project in a subfolder of a checkout is the checkout's repository
       Given the folder "~/code/app/packages/ui" is inside a checkout rooted at "~/code/app" with an origin
       When a client creates project "p1" for "~/code/app/packages/ui"
