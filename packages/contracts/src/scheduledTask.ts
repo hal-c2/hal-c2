@@ -66,6 +66,8 @@ function isIsoWithOffset(value: string): boolean {
   // The server stores UTC, which must stay a four-digit year to decode again.
   const time = Date.parse(value);
   if (!match || !(time >= YEAR_0000 && time < YEAR_10000)) return false;
+  // ISO 8601 reserves -00:00 for "offset unknown", and the MC refuses it.
+  if (match[7] === "-00:00") return false;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];

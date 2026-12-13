@@ -135,12 +135,11 @@ defmodule HalC2.ScheduledTasks do
   end
 
   # A one-time run is kept in UTC, as every other time the MC keeps.
-  defp utc_run_at(%{"schedule" => %{"type" => "once", "runAt" => run_at} = schedule} = input) do
-    case HalC2.Flows.Nodes.Schedule.run_at(run_at) do
-      nil -> input
-      at -> %{input | "schedule" => %{schedule | "runAt" => iso(at)}}
-    end
-  end
+  defp utc_run_at(%{"schedule" => %{"type" => "once", "runAt" => run_at} = schedule} = input),
+    do: %{
+      input
+      | "schedule" => %{schedule | "runAt" => HalC2.Flows.Nodes.Schedule.canonical_run_at(run_at)}
+    }
 
   defp utc_run_at(input), do: input
 
@@ -1522,8 +1521,13 @@ defmodule HalC2.ScheduledTasks do
   end
 
   defp same_schedule?(%{"type" => "once"} = a, %{"type" => "once"} = b) do
-    at = HalC2.Flows.Nodes.Schedule.run_at(a["runAt"])
-    at != nil and at == HalC2.Flows.Nodes.Schedule.run_at(b["runAt"])
+    # Compared as instants: `Z` and `.000Z` differ in precision, not in time.
+    with %DateTime{} = at <- HalC2.Flows.Nodes.Schedule.run_at(a["runAt"]),
+         %DateTime{} = other <- HalC2.Flows.Nodes.Schedule.run_at(b["runAt"]) do
+      DateTime.compare(at, other) == :eq
+    else
+      _ -> false
+    end
   end
 
   defp same_schedule?(a, b), do: a == b

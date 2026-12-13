@@ -1296,6 +1296,87 @@ defmodule HalC2.ScheduledTasksFlowsTest do
              await_task("t1", &(&1["lastRunStatus"] == "succeeded"))
   end
 
+  # Elixir reads `2099-06-01 09:00:00Z`; the clients' contract does not, and one such
+  # task stopped the whole list from decoding on them.
+  test "a flow edit's run time is kept in the form a task save keeps", %{dir: dir} do
+    start_mc(dir)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Release notes",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "once", "runAt" => "2099-01-01T09:00+02:00"},
+        "projectId" => "p1"
+      })
+
+    schedule = schedule_node("t1")
+    assert schedule["config"]["runAt"] == "2099-01-01T07:00:00.000Z"
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => "t1",
+               "nodeId" => schedule["id"],
+               "config" => %{"runAt" => "2099-06-01 09:00:00Z"}
+             })
+
+    assert schedule_node("t1")["config"]["runAt"] == "2099-06-01T09:00:00.000Z"
+
+    assert %{"schedule" => %{"type" => "once", "runAt" => "2099-06-01T09:00:00.000Z"}} =
+             await_task("t1", &(&1["schedule"]["runAt"] != "2099-01-01T07:00:00.000Z"))
+
+    # One written past the editor still reads back in that form.
+    Streams.transact(Flows.stream_id("t1"), :flow, fn state ->
+      node = Flows.graph(state).nodes[schedule["id"]]
+      next = put_in(node, ["config", "runAt"], "2099-07-01 09:00:00Z")
+      {[{"flowNode", node["id"], HalC2.Patch.diff(node, next)}], :ok}
+    end)
+
+    assert {:ok, %{"tasks" => [%{"schedule" => %{"runAt" => "2099-07-01T09:00:00.000Z"}}]}} =
+             ScheduledTasks.list()
+  end
+
+  # `Z` and `.000Z` name one instant; compared as structs they differed in precision,
+  # and a save that kept a past one-time run as it was read as aiming it anew.
+  test "a save that keeps a past one-time run in another form is not refused", %{dir: dir} do
+    clock = {__MODULE__, :past_once_clock}
+    :persistent_term.put(clock, ~U[2026-06-01 00:00:00.000Z])
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> :persistent_term.get(clock) end)
+    on_exit(fn -> :persistent_term.erase(clock) end)
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _record, _key -> {:ok, %{}} end)
+    start_mc(dir)
+
+    task = %{
+      "id" => "t1",
+      "title" => "Release notes",
+      "prompt" => "go",
+      "enabled" => true,
+      "schedule" => %{"type" => "once", "runAt" => "2026-06-01T00:02:00.000Z"},
+      "projectId" => "p1"
+    }
+
+    {:ok, _} = ScheduledTasks.upsert(task)
+    schedule = schedule_node("t1")
+
+    Streams.transact(Flows.stream_id("t1"), :flow, fn state ->
+      node = Flows.graph(state).nodes[schedule["id"]]
+      next = put_in(node, ["config", "runAt"], "2026-06-01T00:02Z")
+      {[{"flowNode", node["id"], HalC2.Patch.diff(node, next)}], :ok}
+    end)
+
+    :persistent_term.put(clock, ~U[2026-06-01 00:03:00.000Z])
+
+    assert {:ok, %{"task" => %{"prompt" => "go on"}}} =
+             ScheduledTasks.upsert(%{task | "prompt" => "go on"})
+
+    # Aimed anew at a time already past, it is still refused.
+    assert {:error, _} =
+             ScheduledTasks.upsert(
+               put_in(task, ["schedule", "runAt"], "2026-06-01T00:01:00.000Z")
+             )
+  end
+
   # Every list the watchers were told, oldest first, without waiting.
   defp told_tasks do
     receive do

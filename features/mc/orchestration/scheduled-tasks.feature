@@ -66,10 +66,10 @@ Feature: Scheduled tasks
       | 10:00 | Friday    | 9:00  | Mondays only     | next Monday at 09:00   |
 
   @mc
-  Scenario: Tasks are listed oldest first
+  Scenario: Tasks are listed newest first
     Given tasks "a" then "b" were created
     When a client lists the tasks
-    Then it receives "a" then "b"
+    Then it receives "b" then "a"
 
   @mc
   Scenario: Editing a task that was deleted meanwhile fails

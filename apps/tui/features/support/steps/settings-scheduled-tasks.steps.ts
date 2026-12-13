@@ -5,7 +5,7 @@ import { expect } from "bun:test";
 import type { ScheduledTask } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
-import { toggleDay } from "../../../src/host/sections/scheduledTasks.ts";
+import { localDateTime, toggleDay } from "../../../src/host/sections/scheduledTasks.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
@@ -664,7 +664,8 @@ step("the user changes that task's prompt and saves it", async (ctx: TasksWorld)
   await chooseRow(ctx, "Release notes");
   const page = words(pageText(ctx));
   expect(page).toContain("Schedule Once, at a date and time");
-  expect(page).toContain("Runs at 2099-06-01");
+  // The editor shows the run in this machine's time, which is not 2099-06-01 everywhere.
+  expect(page).toContain(`Runs at ${localDateTime(new Date("2099-06-01T09:00:30.000Z"))}`);
   expect(page).not.toContain("Monday");
   await chooseRow(ctx, "Prompt");
   await fillField(ctx, "Draft the release notes");

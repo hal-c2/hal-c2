@@ -63,7 +63,7 @@ const pad = (value: number) => String(value).padStart(2, "0");
 
 /** An instant as the editor shows it: local "YYYY-MM-DD HH:MM". */
 export function localDateTime(at: Date): string {
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  return `${String(at.getFullYear()).padStart(4, "0")}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
 /** The instant a local "YYYY-MM-DD HH:MM" names, or null when it names none. */
@@ -77,9 +77,19 @@ export function parseLocalDateTime(text: string): Date | null {
     number,
     number,
   ];
-  const at = new Date(year, month - 1, day, hours, minutes);
-  // new Date rolls 2026-02-30 over into March; that is not the date the user typed.
-  return at.getMonth() === month - 1 && at.getDate() === day ? at : null;
+  // The Date constructor reads years 0-99 as 1900-1999; setFullYear does not.
+  const at = new Date(2000, 0, 1);
+  at.setFullYear(year, month - 1, day);
+  at.setHours(hours, minutes, 0, 0);
+  // Dates roll 2026-02-30 over into March, and a time a clock change skips
+  // (02:30 on a spring-forward night) on to 03:30: neither is what was typed.
+  return at.getFullYear() === year &&
+    at.getMonth() === month - 1 &&
+    at.getDate() === day &&
+    at.getHours() === hours &&
+    at.getMinutes() === minutes
+    ? at
+    : null;
 }
 
 /** Tomorrow at 09:00, where a new one-time run starts. */
@@ -793,7 +803,9 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       run: () =>
         change({
           scheduleMode:
-            SCHEDULE_ORDER[(SCHEDULE_ORDER.indexOf(draft.scheduleMode) + 1) % SCHEDULE_ORDER.length]!,
+            SCHEDULE_ORDER[
+              (SCHEDULE_ORDER.indexOf(draft.scheduleMode) + 1) % SCHEDULE_ORDER.length
+            ]!,
         }),
     });
     if (draft.scheduleMode === "fixed") {

@@ -944,6 +944,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   def flows_bounce(moment, delta) do
     flush()
     sup = Process.get({HalC2.Prop, :services})
+    # The gate goes up before the clock moves, so a tick of the service's own
+    # that lands between them cannot start a run past it.
+    if moment == :during, do: :persistent_term.put(@gate, self())
     :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
 
     case moment do
@@ -953,11 +956,10 @@ defmodule HalC2.ScheduledTasksPropTest do
         :sys.get_state(ScheduledTasks)
 
       :during ->
-        :persistent_term.put(@gate, self())
         send(ScheduledTasks, :tick)
         # The tick has started every due run once the service answers.
         gated = map_size(:sys.get_state(ScheduledTasks).runs)
-        pids = for _ <- 1..gated//1, do: receive(do: ({:at_gate, pid} -> pid))
+        pids = for _ <- 1..gated//1, do: at_gate(gated)
         :persistent_term.erase(@gate)
         :ok = Supervisor.terminate_child(sup, HalC2.Flows.Supervisor)
         for pid <- pids, do: send(pid, :go)
@@ -976,6 +978,14 @@ defmodule HalC2.ScheduledTasksPropTest do
     :ok = await_boot()
     {:ok, tasks, fired} = tick_and_settle()
     {{:flows_bounce, held, fired_down}, tasks, fired}
+  end
+
+  defp at_gate(gated) do
+    receive do
+      {:at_gate, pid} -> pid
+    after
+      30_000 -> raise "#{gated} runs were started but not all of them reached the gate"
+    end
   end
 
   # `HalC2.Flows.Boot` runs the boot in its `handle_continue/2` and answers a system

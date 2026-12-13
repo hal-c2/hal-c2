@@ -114,7 +114,22 @@ defmodule HalC2.Flows.Nodes.Schedule do
         %{"type" => "fixed_time", "timeOfDay" => time, "weekdays" => weekdays(config)}
 
       {run_at, _time} ->
-        %{"type" => "once", "runAt" => run_at}
+        %{"type" => "once", "runAt" => canonical_run_at(run_at)}
+    end
+  end
+
+  @doc """
+  A run time as the MC keeps it, in UTC with milliseconds like
+  `Date#toISOString` (`2026-11-03T09:00:00.000Z`), the one form every client's
+  contract reads; a value `run_at/1` cannot read comes back as it was.
+  """
+  def canonical_run_at(value) do
+    case run_at(value) do
+      %DateTime{microsecond: {us, _}} = at ->
+        DateTime.to_iso8601(%{at | microsecond: {div(us, 1000) * 1000, 3}})
+
+      nil ->
+        value
     end
   end
 

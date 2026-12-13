@@ -1217,7 +1217,19 @@ defmodule HalC2.Flows do
   # reads back). An edit that sets only the minutes the editor exposes must
   # not leave the stale millisecond count in charge, and one that sets only
   # milliseconds refreshes the minutes beside it, as a task save writes them.
+  # A run time is kept in the one form the RPC path stores and every client's
+  # contract reads (`canonical_run_at/1`): Elixir also reads `2099-06-01
+  # 09:00:00Z`, which the clients would not.
   defp edited_schedule(config, "trigger.schedule", changes) do
+    config =
+      case config["runAt"] do
+        run_at when is_binary(run_at) ->
+          Map.put(config, "runAt", HalC2.Flows.Nodes.Schedule.canonical_run_at(run_at))
+
+        _ ->
+          config
+      end
+
     cond do
       changes["everyMinutes"] != nil and changes["everyMs"] == nil ->
         Map.delete(config, "everyMs")
