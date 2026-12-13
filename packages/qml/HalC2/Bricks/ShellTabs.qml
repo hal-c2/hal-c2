@@ -63,8 +63,8 @@ Rectangle {
                 readonly property bool active: strip.selected === modelData.key
 
                 objectName: "tab:" + modelData.key
-                Layout.preferredWidth: row.implicitWidth + 2 * Theme.space.sm
-                Layout.preferredHeight: Theme.control.md
+                implicitWidth: row.implicitWidth + 2 * Theme.space.sm
+                implicitHeight: Theme.control.md
                 Layout.alignment: Qt.AlignVCenter
                 hoverEnabled: true
                 Accessible.role: Accessible.PageTab
@@ -81,7 +81,7 @@ Rectangle {
                     border.color: Theme.palette.color("focus", "#3b82f6")
                 }
 
-                Row {
+                RowLayout {
                     id: row
 
                     anchors.centerIn: parent
@@ -92,14 +92,14 @@ Rectangle {
                         name: tab.modelData.icon ?? ""
                         size: Theme.icon.sm
                         color: tab.active ? strip.foreground : strip.muted
-                        anchors.verticalCenter: parent.verticalCenter
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
                     Text {
                         text: tab.modelData.title
                         color: tab.active ? strip.foreground : strip.muted
                         font.pixelSize: Theme.type.meta.size
-                        anchors.verticalCenter: parent.verticalCenter
+                        Layout.alignment: Qt.AlignVCenter
                     }
                 }
             }

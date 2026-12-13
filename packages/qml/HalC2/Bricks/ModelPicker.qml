@@ -56,8 +56,8 @@ AbstractButton {
     // the tooltip follows the button.
     readonly property string triggerFullTitle: multiple === null && noProviderText.length === 0 && activeModel ? Picker.displayName(activeModel, false, activeInstance) + (activeModel.isUnavailable ? qsTr(" (Unavailable)") : "") : triggerTitle
 
-    function inMultiple(instanceId, model) {
-        return multiple !== null && multiple.some(entry => entry.instanceId === instanceId && entry.model === model);
+    function inMultiple(instanceId, modelSlug) {
+        return multiple !== null && multiple.some(entry => entry.instanceId === instanceId && entry.model === modelSlug);
     }
     readonly property string triggerLabel: activeModel && activeModel.isUnavailable ? triggerTitle + qsTr(" (Unavailable)") : triggerTitle
     readonly property bool mac: Qt.platform.os === "osx" || Qt.platform.os === "macos"
@@ -300,22 +300,22 @@ AbstractButton {
     }
 
     // A model that says why it cannot be used is never sent.
-    function choose(instanceId, model) {
-        const entry = Picker.findModel(Picker.findInstance(instances, instanceId), model);
+    function choose(instanceId, modelSlug) {
+        const entry = Picker.findModel(Picker.findInstance(instances, instanceId), modelSlug);
         if (!entry || entry.disabledReason !== null)
             return;
         if (onlyInstances !== null) {
-            chosen(instanceId, model);
+            chosen(instanceId, modelSlug);
             popup.close();
             return;
         }
         Shell.dispatch("composer.model.select", {
             instanceId: instanceId,
-            model: model
+            model: modelSlug
         });
         // In the model control, a model with an effort stays open on it.
         if (controlDocked && entry.hasEffort === true) {
-            pendingEffortFor = instanceId + "\n" + model;
+            pendingEffortFor = instanceId + "\n" + modelSlug;
             Qt.callLater(focusPendingEffort);
             return;
         }
@@ -339,10 +339,10 @@ AbstractButton {
         expandedLegacy = next;
     }
 
-    function toggleFavorite(instanceId, model) {
+    function toggleFavorite(instanceId, modelSlug) {
         Shell.dispatch("composer.model.favorite.toggle", {
             instanceId: instanceId,
-            model: model
+            model: modelSlug
         });
     }
 
@@ -431,11 +431,11 @@ AbstractButton {
         id: triggerBackground
 
         readonly property color labelColor: control.hovered || control.pressed || popup.visible ? control.foreground : Theme.palette.color("inkSecondary", "#b8bdc7")
-        readonly property color fill: Theme.palette.color("surfaceRaised", "#1c1f24")
+        readonly property color hoverFill: Theme.palette.color("surfaceRaised", "#1c1f24")
 
         // The composer's ghost chip: no fill at rest, the raised surface under the pointer.
         radius: Theme.radiusMd
-        color: control.pressed || control.hovered || popup.visible ? fill : "transparent"
+        color: control.pressed || control.hovered || popup.visible ? hoverFill : "transparent"
         // Borderless like the composer's other pickers, so the keyboard's
         // arrival is the ring; pointer focus stays quiet.
         border.color: control.visualFocus ? Theme.palette.color("focus", "#3b82f6") : "transparent"
@@ -483,7 +483,7 @@ AbstractButton {
         Text {
             objectName: "modelPickerEffort"
             visible: text.length > 0
-            Layout.maximumWidth: Theme.control.md * 3
+            implicitWidth: Math.min(contentWidth, Theme.control.md * 3)
             text: control.triggerEffort
             font: control.font
             color: control.muted
@@ -511,7 +511,7 @@ AbstractButton {
         Text {
             objectName: "modelPickerContextWindow"
             visible: text.length > 0
-            Layout.maximumWidth: Theme.control.md * 3
+            implicitWidth: Math.min(contentWidth, Theme.control.md * 3)
             text: control.triggerContextWindow
             font.family: control.fontFamily
             font.pixelSize: Theme.type.meta.size
@@ -851,7 +851,7 @@ AbstractButton {
                             font.pixelSize: Theme.type.body.size
                         }
 
-                        Column {
+                        ColumnLayout {
                             anchors.centerIn: parent
                             width: parent.width - Theme.space.lg * 2
                             visible: control.setupInstance !== null
@@ -859,7 +859,7 @@ AbstractButton {
 
                             Text {
                                 objectName: "modelPickerSetupReason"
-                                width: parent.width
+                                Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WordWrap
                                 text: control.setupInstance ? (control.setupInstance.unavailableReason ?? "") : ""
@@ -870,7 +870,7 @@ AbstractButton {
 
                             ShellButton {
                                 objectName: "modelPickerSetup"
-                                anchors.horizontalCenter: parent.horizontalCenter
+                                Layout.alignment: Qt.AlignHCenter
                                 text: qsTr("Open provider setup")
                                 Accessible.name: qsTr("Open provider setup")
                                 onClicked: {
@@ -933,7 +933,7 @@ AbstractButton {
                         font.pixelSize: Theme.type.meta.size
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
-                        Layout.maximumWidth: parent.width / 2
+                        implicitWidth: Math.min(contentWidth, parent.width / 2)
                     }
                 }
 
@@ -998,7 +998,6 @@ AbstractButton {
 
                         Rectangle {
                             visible: control.effortOption !== null && control.columnOptions.length > 0
-                            x: 4
                             width: parent.width - 8
                             height: 1
                             color: control.divider
@@ -1158,7 +1157,6 @@ AbstractButton {
         property bool switchRow: false
 
         width: parent ? parent.width - 8 : 0
-        x: 4
         implicitHeight: detail.length > 0 ? 40 : 30
         focusPolicy: Qt.StrongFocus
         hoverEnabled: true
@@ -1191,26 +1189,35 @@ AbstractButton {
                 Layout.leftMargin: 6
                 spacing: 0
 
-                RowLayout {
+                Item {
                     Layout.fillWidth: true
-                    spacing: Theme.space.xs
+                    implicitHeight: Math.max(rowLabel.implicitHeight, columnRow.isDefault ? defaultLabel.implicitHeight : 0)
 
                     Text {
+                        id: rowLabel
+
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: columnRow.isDefault ? Math.min(implicitWidth, Math.max(0, parent.width - defaultLabel.implicitWidth - Theme.space.xs)) : parent.width
                         text: columnRow.text
                         color: control.foreground
                         font.family: control.fontFamily
                         font.pixelSize: Theme.type.body.size
                         elide: Text.ElideRight
-                        Layout.fillWidth: !columnRow.isDefault
                     }
 
                     Text {
+                        id: defaultLabel
+
                         visible: columnRow.isDefault
+                        anchors.left: rowLabel.right
+                        anchors.leftMargin: Theme.space.xs
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("Default")
                         color: control.muted
                         font.family: control.fontFamily
                         font.pixelSize: Theme.type.meta.size
-                        Layout.fillWidth: true
                     }
                 }
 
@@ -1326,14 +1333,17 @@ AbstractButton {
                     Layout.fillWidth: true
                     spacing: 4
 
-                    RowLayout {
+                    Item {
                         Layout.fillWidth: true
-                        spacing: 8
+                        readonly property real badgesWidth: (newBadge.visible ? newBadge.implicitWidth + 8 : 0) + (unavailableBadge.visible ? unavailableBadge.implicitWidth + 8 : 0)
+                        implicitHeight: Math.max(modelNameText.implicitHeight, newBadge.visible ? newBadge.implicitHeight : 0, unavailableBadge.visible ? unavailableBadge.implicitHeight : 0)
 
                         Text {
-                            Layout.fillWidth: implicitWidth > width
-                            Layout.maximumWidth: implicitWidth
-                            Layout.fillHeight: false
+                            id: modelNameText
+
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, Math.max(0, parent.width - parent.badgesWidth))
                             text: row.model ? Picker.displayName(row.model, false, row.instance) : ""
                             color: control.foreground
                             font.family: control.fontFamily
@@ -1343,7 +1353,12 @@ AbstractButton {
                         }
 
                         Rectangle {
+                            id: newBadge
+
                             visible: row.model !== null && row.model.isNew
+                            anchors.left: modelNameText.right
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
                             implicitWidth: newText.implicitWidth + 6
                             implicitHeight: newText.implicitHeight + 2
                             radius: Theme.radiusXs
@@ -1364,12 +1379,13 @@ AbstractButton {
                         }
 
                         Badge {
-                            visible: row.model !== null && row.model.isUnavailable
-                            text: qsTr("Unavailable")
-                        }
+                            id: unavailableBadge
 
-                        Item {
-                            Layout.fillWidth: true
+                            visible: row.model !== null && row.model.isUnavailable
+                            anchors.left: newBadge.visible ? newBadge.right : modelNameText.right
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Unavailable")
                         }
                     }
 

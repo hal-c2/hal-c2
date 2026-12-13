@@ -24,7 +24,7 @@ ColumnLayout {
     signal actionTriggered
     signal secondaryActionTriggered
 
-    spacing: Theme.space.sm
+    spacing: 0
     width: Math.min(implicitWidth, 360)
 
     Rectangle {
@@ -50,6 +50,7 @@ ColumnLayout {
         objectName: "emptyStateTitle"
         visible: text.length > 0
         Layout.alignment: Qt.AlignHCenter
+        Layout.topMargin: Theme.space.sm
         Layout.maximumWidth: 360
         text: root.title
         color: Theme.palette.color("ink", "#f2f3f5")
@@ -65,6 +66,7 @@ ColumnLayout {
         objectName: "emptyStateDescription"
         visible: text.length > 0
         Layout.alignment: Qt.AlignHCenter
+        Layout.topMargin: Theme.space.sm
         Layout.maximumWidth: 360
         Layout.fillWidth: true
         text: root.description
@@ -81,7 +83,7 @@ ColumnLayout {
     RowLayout {
         visible: root.actionText.length > 0 || root.secondaryActionText.length > 0
         Layout.alignment: Qt.AlignHCenter
-        Layout.topMargin: Theme.space.xs
+        Layout.topMargin: Theme.space.sm + Theme.space.xs
         spacing: Theme.space.sm
 
         ShellButton {
@@ -98,5 +100,9 @@ ColumnLayout {
             text: root.actionText
             onClicked: root.actionTriggered()
         }
+    }
+
+    Item {
+        Layout.fillHeight: true
     }
 }

@@ -18,17 +18,7 @@ RowLayout {
 
     objectName: "serverUpdateAction"
     visible: offered
-    spacing: 8
-
-    Label {
-        objectName: "serverUpdateManual"
-        Layout.fillWidth: true
-        visible: action.offered && action.machine.path === "desktop-manual"
-        text: qsTr("Update the desktop app on that machine to update this server.")
-        color: Theme.palette.color("textMuted", "#a1a1aa")
-        font.pixelSize: Theme.type.meta.size
-        wrapMode: Text.Wrap
-    }
+    spacing: 0
 
     ShellButton {
         objectName: "serverUpdateButton"
@@ -40,5 +30,25 @@ RowLayout {
         onClicked: Shell.dispatch(action.machine.path === "command" ? "serverUpdates.copyCommand" : "serverUpdates.update", {
             environmentId: action.environmentId
         })
+    }
+
+    Item {
+        Layout.fillWidth: true
+        implicitWidth: manualLabel.visible ? manualLabel.implicitWidth : 0
+        implicitHeight: manualLabel.visible ? manualLabel.implicitHeight : 0
+
+        Label {
+            id: manualLabel
+
+            objectName: "serverUpdateManual"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: action.offered && action.machine.path === "desktop-manual"
+            text: qsTr("Update the desktop app on that machine to update this server.")
+            color: Theme.palette.color("textMuted", "#a1a1aa")
+            font.pixelSize: Theme.type.meta.size
+            wrapMode: Text.Wrap
+        }
     }
 }

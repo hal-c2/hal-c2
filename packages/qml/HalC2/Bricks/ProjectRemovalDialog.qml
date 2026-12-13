@@ -39,72 +39,80 @@ Dialog {
         color: Theme.palette.color("text", "#e4e4e7")
         elide: Text.ElideRight
     }
-    contentItem: ColumnLayout {
-        spacing: 12
-        Label {
-            objectName: "projectRemovalThreads"
-            Layout.fillWidth: true
-            text: {
-                const count = dialog.removal?.threadCount ?? 0;
-                if (count === 0)
-                    return qsTr("It has no threads.");
-                if (count === 1)
-                    return qsTr("Its %n thread and its conversation history will be cleared permanently.", "", count);
-                return qsTr("Its %n threads and their conversation history will be cleared permanently.", "", count);
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
+
+        ColumnLayout {
+            id: content
+
+            width: parent.width
+            spacing: 12
+            Label {
+                objectName: "projectRemovalThreads"
+                Layout.fillWidth: true
+                text: {
+                    const count = dialog.removal?.threadCount ?? 0;
+                    if (count === 0)
+                        return qsTr("It has no threads.");
+                    if (count === 1)
+                        return qsTr("Its %n thread and its conversation history will be cleared permanently.", "", count);
+                    return qsTr("Its %n threads and their conversation history will be cleared permanently.", "", count);
+                }
+                color: Theme.palette.color("text", "#e4e4e7")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
             }
-            color: Theme.palette.color("text", "#e4e4e7")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        Label {
-            objectName: "projectRemovalEntries"
-            Layout.fillWidth: true
-            visible: (dialog.removal?.count ?? 1) > 1
-            text: qsTr("This removes %1 grouped project entries.").arg(dialog.removal?.count ?? 1)
-            color: Theme.palette.color("text", "#e4e4e7")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("The files on disk are kept.")
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        Label {
-            objectName: "projectRemovalEnvironment"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: (dialog.removal?.environment ?? "") !== "" ? qsTr("Environment: %1").arg(dialog.removal.environment) : ""
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: dialog.removal?.workspaceRoot ?? ""
-            font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-            font.pixelSize: Theme.type.caption.size
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            wrapMode: Text.WrapAnywhere
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
-            Item { Layout.fillWidth: true }
-            ShellButton {
-                objectName: "projectRemovalCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
+            Label {
+                objectName: "projectRemovalEntries"
+                Layout.fillWidth: true
+                visible: (dialog.removal?.count ?? 1) > 1
+                text: qsTr("This removes %1 grouped project entries.").arg(dialog.removal?.count ?? 1)
+                color: Theme.palette.color("text", "#e4e4e7")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
             }
-            ShellButton {
-                objectName: "projectRemovalConfirm"
-                text: dialog.checkout ? qsTr("Remove checkout") : qsTr("Remove project")
-                tint: Theme.palette.color("errorForeground", "#ef4444")
-                onClicked: Shell.dispatch("project.remove.confirm")
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("The files on disk are kept.")
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
+            }
+            Label {
+                objectName: "projectRemovalEnvironment"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: (dialog.removal?.environment ?? "") !== "" ? qsTr("Environment: %1").arg(dialog.removal.environment) : ""
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: dialog.removal?.workspaceRoot ?? ""
+                font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                font.pixelSize: Theme.type.caption.size
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                wrapMode: Text.WrapAnywhere
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                ShellButton {
+                    objectName: "projectRemovalCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "projectRemovalConfirm"
+                    text: dialog.checkout ? qsTr("Remove checkout") : qsTr("Remove project")
+                    tint: Theme.palette.color("errorForeground", "#ef4444")
+                    onClicked: Shell.dispatch("project.remove.confirm")
+                }
             }
         }
     }

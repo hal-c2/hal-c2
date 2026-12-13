@@ -342,7 +342,7 @@ Item {
                             rightPadding: 0
                             text: "✕"
                             tint: Theme.palette.color("textMuted", "#8b8b93")
-                            font.pixelSize: Theme.type.caption.size
+                            fontPixelSize: Theme.type.caption.size
                             objectName: "notificationDismiss-" + card.toastId
                             Accessible.name: qsTr("Dismiss")
                             onClicked: Shell.dispatch("notification.dismiss", {
