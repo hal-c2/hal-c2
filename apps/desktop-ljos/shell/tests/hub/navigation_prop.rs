@@ -440,6 +440,11 @@ proptest! {
                 Json::Bool(!model.back.is_empty()),
                 "canGoBack mismatch: {shown}"
             );
+            assert_eq!(
+                shown["canGoForward"],
+                Json::Bool(!model.forward.is_empty()),
+                "canGoForward mismatch: {shown}"
+            );
         }
     }
 }

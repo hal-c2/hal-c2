@@ -393,13 +393,19 @@ impl Navigation {
         true
     }
 
+    /// Back with nothing behind leaves a thread or a page for a draft (by
+    /// way of home); from a draft or home it stays put, so forward does not
+    /// fill with drafts no one went back from.
     pub fn back(&mut self, engine: &Engine) {
         let from = self.route.clone();
-        let to = take_reachable(engine, &mut self.back_stack, &self.route).unwrap_or_default();
+        let to = match take_reachable(engine, &mut self.back_stack, &self.route) {
+            Some(to) => to,
+            None if matches!(from, Route::Home | Route::Draft(_)) => return,
+            None => Route::Home,
+        };
+        // Before going, so the route published shows forward.
+        self.forward_stack.push(from);
         self.go(engine, to, true);
-        if self.route != from {
-            self.forward_stack.push(from);
-        }
     }
 
     /// Where back left, as a browser's forward: gone once the user goes
@@ -409,6 +415,8 @@ impl Navigation {
         if let Some(to) = take_reachable(engine, &mut rest, &self.route) {
             self.go(engine, to, false);
             self.forward_stack = rest;
+            // Going cleared forward and published that; show what is left.
+            self.publish(engine);
         }
     }
 
@@ -702,6 +710,7 @@ impl Navigation {
             "tab": self.tab,
             "plugin": plugin,
             "canGoBack": !self.back_stack.is_empty(),
+            "canGoForward": !self.forward_stack.is_empty(),
             "target": self.target,
             "targetSeq": self.target_seq,
             "search": self.search,

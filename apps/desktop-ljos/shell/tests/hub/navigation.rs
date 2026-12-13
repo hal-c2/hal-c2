@@ -563,3 +563,23 @@ fn navigation_reads_back_what_it_shows() {
         assert_eq!(n.tab(), "threads");
     });
 }
+
+#[test]
+fn back_shows_forward_and_stays_put_with_nothing_behind_a_draft() {
+    let hub = hub_with(plain(), &[("t1", "One")]);
+    open(&hub, "env-1:t1");
+    run(&hub, "navigation.back");
+    assert_eq!(kind(&hub), "draft");
+    assert_eq!(route(&hub)["canGoForward"], true);
+    let draft = route(&hub)["draftId"].clone();
+    run(&hub, "navigation.back");
+    assert_eq!(kind(&hub), "draft");
+    assert_eq!(route(&hub)["draftId"], draft, "the same draft");
+    run(&hub, "navigation.forward");
+    assert_eq!(
+        route(&hub)["threadKey"],
+        "env-1:t1",
+        "forward still goes to the thread"
+    );
+    assert_eq!(route(&hub)["canGoForward"], false);
+}
