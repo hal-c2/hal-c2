@@ -86,6 +86,9 @@ ShellWindow {
         Layout.fillHeight: true
         Layout.preferredWidth: label.implicitWidth + 24
         color: root.yellow
+        // Read as the block, once: its label is not read again.
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
 
         Segment {
             id: label
@@ -94,6 +97,7 @@ ShellWindow {
             horizontalAlignment: Text.AlignHCenter
             color: root.chrome
             font.bold: true
+            Accessible.ignored: true
         }
     }
 
@@ -272,7 +276,6 @@ ShellWindow {
                 Block {
                     visible: root.showClock
                     text: Qt.formatDateTime(root.now, "HH:mm:ss")
-                    Accessible.role: Accessible.StaticText
                     Accessible.name: Qt.formatTime(root.now, "HH:mm")
                 }
 
