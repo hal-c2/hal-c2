@@ -367,6 +367,72 @@ defmodule HalC2.PullRequestSyncTest do
              pull_requests(id)
   end
 
+  test "a host whose read exits does not stop the other hosts' syncs", %{dir: dir} do
+    a = thread!("t-up")
+    {:ok, _} = link(a, 5, "manual")
+    b = thread!("t-down")
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.pull-request.link",
+        "threadId" => b,
+        "host" => "ghe.example.com",
+        "repository" => "corp/api",
+        "number" => 7,
+        "url" => "https://ghe.example.com/corp/api/pull/7",
+        "source" => "manual"
+      })
+
+    # Both links must be projected before the sweep, or the exiting host is never read.
+    await_row(a, &match?([_], &1["pullRequests"]))
+    await_row(b, &match?([_], &1["pullRequests"]))
+    rules!(dir, [summary_rule("OPEN", nil), stack_rule(404)])
+
+    # The up host's read is held until the down host has announced its exit, so the
+    # exit always lands while the up host's sync is still to come.
+    test_pid = self()
+
+    gate =
+      spawn_link(fn ->
+        receive do
+          {:up, up} ->
+            receive do
+              :down_exiting -> send(up, :go)
+            end
+        end
+      end)
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      case Enum.map(refs, & &1["host"]) do
+        ["ghe.example.com"] ->
+          send(gate, :down_exiting)
+          exit({:noproc, {GenServer, :call, [:down, :read, 5_000]}})
+
+        ["github.com"] ->
+          send(gate, {:up, self()})
+
+          receive do
+            :go -> :ok
+          after
+            5_000 -> send(test_pid, :gate_timeout)
+          end
+
+          HalC2.PullRequests.summaries(refs)
+      end
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    sync = start_supervised!({Sync, interval: nil})
+
+    :ok = Sync.sweep()
+    refute_received :gate_timeout
+    # The exiting host did not take the sweep down with it, and its read is left for the next.
+    assert Process.alive?(sync)
+    # The sweep's own return already carries the up host's sync.
+    assert [%{"snapshot" => %{"state" => "open"}}] = thread(a)["pullRequests"]
+    assert [%{"snapshot" => nil}] = thread(b)["pullRequests"]
+  end
+
   test "a merged pull request settles its thread", %{dir: dir} do
     id = thread!("t-merged")
     {:ok, _} = link(id, 5, "manual")

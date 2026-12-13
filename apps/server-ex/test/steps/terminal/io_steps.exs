@@ -1,4 +1,5 @@
 defmodule HalC2.Steps.Terminal.Io do
+  import HalC2.Test.Shell, only: [sh: 1]
   @moduledoc "Steps for `features/terminal/io.feature`."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -200,7 +201,7 @@ defmodule HalC2.Steps.Terminal.Io do
         File.mkdir_p!(Path.dirname(path))
         File.write!(path, "#!/bin/sh\nread _\n")
         File.chmod!(path, 0o755)
-        ~s("#{path}")
+        sh(path)
       else
         command
       end

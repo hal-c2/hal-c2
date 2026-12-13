@@ -247,7 +247,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     Map.put(context, :pages, pages)
   end
 
-  step ~r/^the pages read (?<pages>.+)$/, %{args: [pages]} = context do
+  step ~r/^the pages read (?<pages>".+)$/, %{args: [pages]} = context do
     expected = Regex.scan(~r/"([^"]*)"/, pages, capture: :all_but_first) |> List.flatten()
     assert context.pages == expected
     context
@@ -1929,21 +1929,6 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     assert length(StreamState.list(World.state(context, "t2"), "message")) ==
              context.messages_before
 
-    context
-  end
-
-  step "a thread has an active run", context do
-    start_waiting(context, "t2")
-  end
-
-  step "an agent asks to settle the thread", context do
-    Map.put(context, :mcp_result, organize(context, "caller", "t2", "settle"))
-  end
-
-  step "the refusal carries the reason the MC gave, up to 1000 characters", context do
-    assert {:error, "orchestration_error", reason} = context.mcp_result
-    assert reason =~ "has active or blocked work and cannot be settled"
-    assert String.length(reason) <= 1000
     context
   end
 

@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Providers.Pi do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/providers/pi.feature`. The MC runs Pi in its own RPC mode
   (`HalC2.Pi`, `HalC2.Pi.ThreadRuntime`); the scripted fake Pi (`fake_pi_rpc.py`, through
@@ -5047,8 +5049,8 @@ defmodule HalC2.Steps.Providers.Pi do
 
     File.write!(npm, """
     #!/bin/sh
-    echo "$@" >> '#{Path.join(prefix, "npm.log")}'
-    python3 -c 'import json,os,sys; p=sys.argv[1]; c=json.load(open(p)); c["version"]="#{@pi_latest}"; f=open(p+".new","w"); json.dump(c,f); f.close(); os.replace(p+".new",p)' '#{config}'
+    echo "$@" >> #{sh(Path.join(prefix, "npm.log"))}
+    python3 -c 'import json,os,sys; p=sys.argv[1]; c=json.load(open(p)); c["version"]="#{@pi_latest}"; f=open(p+".new","w"); json.dump(c,f); f.close(); os.replace(p+".new",p)' #{sh(config)}
     """)
 
     File.chmod!(npm, 0o755)

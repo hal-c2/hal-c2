@@ -59,7 +59,7 @@ Feature: A thread hears when a pull request it owns needs attention
       | it leaves the merge queue because its checks failed there | It left the merge queue: its checks failed there. | acme/app#12: left merge queue |
 
   # Upstream #24781: agents woken by a watch re-linked or re-watched the pull request.
-  @backlog @mc
+  @mc
   Scenario: A wake says the pull request stays linked and watched
     When its checks start failing and the MC reads "acme/app#12" again
     Then the message to the agent of "t1" says "acme/app#12" stays linked and watched
@@ -67,7 +67,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #29767: a push that left the branch conflicting was not news, so the agent never
   # learned its fix did not work.
-  @backlog @mc
+  @mc
   Scenario Outline: A push that leaves the branch conflicting wakes the thread again
     Given the agent of "t1" was woken because "acme/app#12" conflicts with its base branch
     When <what> and the MC reads "acme/app#12" again
@@ -209,7 +209,7 @@ Feature: A thread hears when a pull request it owns needs attention
     And the message says "New comment from owner-1."
 
   # Upstream #21314: a wake queued before another provider took over ran on the old provider.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A wake queued before a provider takeover runs on the provider that took over
     Given a wake about "acme/app#12" is queued for "t1" while it works on Codex
     When Claude takes over "t1" before the wake is delivered
@@ -350,7 +350,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #21155: a watch that ends keeps the check and conflict state it reported, so
   # watching the pull request again does not repeat news the thread already got.
-  @mc @backlog
+  @mc
   Scenario Outline: A thread brought back is not told again what it heard before
     Given the agent of "t1" was woken because the checks of "acme/app#12" passed
     And thread "t1" is <put away>
@@ -440,7 +440,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #29450: a watch stopped after eight failed reads, so a long outage cut off every later
   # check and review update.
-  @backlog @mc
+  @mc
   Scenario: A watch outlasts a long outage of its host
     Given "t1" watches "acme/app#12"
     And the host cannot be reached for 30 minutes
@@ -458,7 +458,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #30291: one sweep read no pull request until every host had answered, so one slow
   # host held back every other watched pull request's wake.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A slow host does not hold back wakes from other hosts
     Given "t1" watches "acme/app#12" on github.com and "t2" watches "corp/api#7" on a GitHub Enterprise host
     And the GitHub Enterprise host is taking many seconds to answer
@@ -474,7 +474,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #26183: required-check globs became backtracking regexes, and a pattern with many
   # stars blocked the server for every client.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A Forgejo required-check pattern with many wildcards does not stall the MC
     Given a thread watches the checks of a Forgejo pull request whose branch requires "*a*a*a*a*a*a*a*a*a*a*a*a*b"
     When the MC compares it with check names 200 characters long

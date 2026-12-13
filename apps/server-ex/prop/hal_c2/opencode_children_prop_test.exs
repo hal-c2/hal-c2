@@ -1,4 +1,6 @@
 defmodule HalC2.OpencodeChildrenPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine over one OpenCode 2 thread (`HalC2.Acp.ThreadRuntime`) whose turns start
   background subagents: a turn starts a child in the background, or steers a child (a
@@ -359,8 +361,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}'
-    exec python3 -u '#{@fake_acp}' "$@"
+    export FAKE_DIR=#{sh(dir)}
+    exec python3 -u #{sh(@fake_acp)} "$@"
     """)
 
     File.chmod!(bin, 0o755)

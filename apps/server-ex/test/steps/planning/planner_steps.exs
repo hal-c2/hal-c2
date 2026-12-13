@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Planning.Planner do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/planning/planner.feature`, run against the real package in the
   repository's `plugins/planner`, copied into the MC's plugins directory as a user
@@ -2349,7 +2351,7 @@ defmodule HalC2.Steps.Planning.Planner do
     end
 
     context
-    |> World.cli_rules([rename.(late, "cat '#{gate}' > /dev/null; "), rename.(soon, "")])
+    |> World.cli_rules([rename.(late, "cat #{sh(gate)} > /dev/null; "), rename.(soon, "")])
     |> Map.merge(%{gh_gate: gate, gh_names: names})
   end
 
@@ -2374,10 +2376,10 @@ defmodule HalC2.Steps.Planning.Planner do
 
     context
     |> World.cli_rules([
-      rename.(first, "echo '#{first}' >> '#{names}'; cat '#{gate}' > /dev/null"),
+      rename.(first, "echo #{sh(first)} >> #{sh(names)}; cat #{sh(gate)} > /dev/null"),
       rename.(
         second,
-        "echo '#{second}' >> '#{names}'; echo > '#{started}'; cat '#{chained}' > /dev/null"
+        "echo #{sh(second)} >> #{sh(names)}; echo > #{sh(started)}; cat #{sh(chained)} > /dev/null"
       )
     ])
     |> Map.merge(%{gh_gate: gate, gh_started: started, gh_chained: chained, gh_names: names})
@@ -2542,7 +2544,7 @@ defmodule HalC2.Steps.Planning.Planner do
     # answers the rename.
     gate = Path.join(context.mc.home, "look-gate")
     {_, 0} = System.cmd("mkfifo", [gate])
-    wait = "if [ -p '#{gate}' ]; then cat '#{gate}' > /dev/null; rm -f '#{gate}'; fi"
+    wait = "if [ -p #{sh(gate)} ]; then cat #{sh(gate)} > /dev/null; rm -f #{sh(gate)}; fi"
     listing = Map.put(listed(context, number, second), "run", wait)
     context = World.cli_rules(context, [listing])
     {_, context} = World.call!(context, "plugins.restart", %{"id" => id})
@@ -2804,8 +2806,8 @@ defmodule HalC2.Steps.Planning.Planner do
   step "GitHub takes moving \#{int} to {string} late and to {string} at once, but refuses the second move to it",
        %{args: [number, late, soon]} = context do
     count = Path.join(context.mc.home, "gh-asked")
-    n = "$(cat '#{count}' 2>/dev/null || echo 0)"
-    refuse = "n=#{n}; echo $((n + 1)) > '#{count}'; [ \"$n\" -ne 1 ] || exit 1; "
+    n = "$(cat #{sh(count)} 2>/dev/null || echo 0)"
+    refuse = "n=#{n}; echo $((n + 1)) > #{sh(count)}; [ \"$n\" -ne 1 ] || exit 1; "
     late_and_soon(context, number, late, soon, refuse)
   end
 
@@ -2820,13 +2822,13 @@ defmodule HalC2.Steps.Planning.Planner do
       %{
         "args" => ["--method PATCH", "repos/#{context.repository}/issues/#{number} "],
         "stdin" => [~s("milestone":#{milestone})],
-        "run" => wait <> "echo '#{milestone}' >> '#{taken}'",
+        "run" => wait <> "echo #{sh(milestone)} >> #{sh(taken)}",
         "stdout" => %{"number" => number}
       }
     end
 
     context
-    |> World.cli_rules([move.(late, "cat '#{gate}' > /dev/null; "), move.(soon, check)])
+    |> World.cli_rules([move.(late, "cat #{sh(gate)} > /dev/null; "), move.(soon, check)])
     |> Map.merge(%{gh_gate: gate, gh_milestones: taken})
   end
 
@@ -2849,7 +2851,7 @@ defmodule HalC2.Steps.Planning.Planner do
       }
     end
 
-    note = fn milestone -> "echo '#{milestone}' >> '#{taken}'" end
+    note = fn milestone -> "echo #{sh(milestone)} >> #{sh(taken)}" end
     first = context.milestones[refused]
 
     others =
@@ -2859,8 +2861,12 @@ defmodule HalC2.Steps.Planning.Planner do
 
     context
     |> World.cli_rules([
-      patch.(number, first, "[ -e '#{asked}' ] || { : > '#{asked}'; exit 1; }; " <> note.(first)),
-      patch.(other, context.milestones[title], "cat '#{gate}' > /dev/null")
+      patch.(
+        number,
+        first,
+        "[ -e #{sh(asked)} ] || { : > #{sh(asked)}; exit 1; }; " <> note.(first)
+      ),
+      patch.(other, context.milestones[title], "cat #{sh(gate)} > /dev/null")
       | others
     ])
     |> Map.merge(%{gh_gate: gate, gh_milestones: taken})
@@ -2989,7 +2995,7 @@ defmodule HalC2.Steps.Planning.Planner do
       %{
         "args" => ["--method PATCH", "repos/#{context.repository}/issues/#{number} "],
         "stdin" => [~s("milestone":null)],
-        "run" => "[ -e '#{asked}' ] || { touch '#{asked}'; exit 1; }",
+        "run" => "[ -e #{sh(asked)} ] || { touch #{sh(asked)}; exit 1; }",
         "stdout" => %{"number" => number}
       }
     ])
@@ -3014,7 +3020,7 @@ defmodule HalC2.Steps.Planning.Planner do
       %{
         "args" => ["--method PATCH", "repos/#{context.repository}/issues/#{number} "],
         "stdin" => [~s("milestone":null)],
-        "run" => "cat '#{gate}' > /dev/null",
+        "run" => "cat #{sh(gate)} > /dev/null",
         "stdout" => %{"number" => number}
       }
     ])
@@ -3032,7 +3038,7 @@ defmodule HalC2.Steps.Planning.Planner do
       %{
         "args" => ["--method PATCH", "repos/#{context.repository}/issues/#{number} "],
         "stdin" => [~s("milestone":#{context.milestones[title]})],
-        "run" => "cat '#{gate}' > /dev/null",
+        "run" => "cat #{sh(gate)} > /dev/null",
         "stdout" => %{"number" => number}
       }
     ])
@@ -3343,7 +3349,7 @@ defmodule HalC2.Steps.Planning.Planner do
     started = Path.join(context.mc.home, "gh-started")
     gate = Path.join(context.mc.home, "gh-gate-chained")
     for fifo <- [started, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
-    wait = "echo > '#{started}'; cat '#{gate}' > /dev/null"
+    wait = "echo > #{sh(started)}; cat #{sh(gate)} > /dev/null"
     context = World.cli_rules(context, [Map.put(rename.(second), "run", wait)])
 
     {changing, context} = change_late(context, task, %{"title" => first, "due" => due})
@@ -3612,8 +3618,8 @@ defmodule HalC2.Steps.Planning.Planner do
 
     File.write!(script, """
     #!/bin/sh
-    case " $* " in *" remote -v "*) mkdir '#{dir}/held' 2>/dev/null && read _ < '#{gate}';; esac
-    exec '#{System.find_executable("git")}' "$@"
+    case " $* " in *" remote -v "*) mkdir #{sh(dir <> "/held")} 2>/dev/null && read _ < #{sh(gate)};; esac
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)
@@ -4277,7 +4283,7 @@ defmodule HalC2.Steps.Planning.Planner do
   defp late(context, rule) do
     gate = Path.join(context.mc.home, "gh-gate")
     {_, 0} = System.cmd("mkfifo", [gate])
-    wait = "if [ -p '#{gate}' ]; then cat '#{gate}' > /dev/null; rm -f '#{gate}'; fi"
+    wait = "if [ -p #{sh(gate)} ]; then cat #{sh(gate)} > /dev/null; rm -f #{sh(gate)}; fi"
     context |> World.cli_rules([Map.put(rule, "run", wait)]) |> Map.put(:gh_gate, gate)
   end
 
@@ -4347,7 +4353,7 @@ defmodule HalC2.Steps.Planning.Planner do
         "args" => ["--method PATCH", "repos/#{context.repository}/issues/#{number} "],
         "stdin" => [JSON.encode!(%{"title" => title})],
         "run" =>
-          "if [ -p '#{gate}' ]; then cat '#{gate}' > /dev/null; rm -f '#{gate}';#{refuse} fi"
+          "if [ -p #{sh(gate)} ]; then cat #{sh(gate)} > /dev/null; rm -f #{sh(gate)};#{refuse} fi"
       })
 
     context |> World.cli_rules([rule]) |> Map.put(:gh_gate, gate)
