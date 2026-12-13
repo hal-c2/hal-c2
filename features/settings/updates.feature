@@ -814,6 +814,12 @@ Feature: Updating the server, the desktop app and providers
       And it answers that the app is up to date only after that check
 
     @desktop
+    Scenario: A requested update is acknowledged before any step finishes
+      Given the app is checking for an update
+      When a server asks the desktop app to update
+      Then the app acknowledges the request at once, with no outcome
+
+    @desktop
     Scenario: A requested update gives up after three failed downloads
       Given an update is available
       When a server asks the desktop app to update and the download fails three times
