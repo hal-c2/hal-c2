@@ -70,6 +70,8 @@ defmodule HalC2.ThreadFilesProofTest do
         "copies an MCP app's document or a tool output's image into a fork, which drops the item's reference when the copy fails, so the fork names no file of its source; the model's files are a message's and a question answer's",
       "HalC2.Orchestration.Fork.merge_back/1" =>
         "queues a fork's work for its parent; it copies no message and no file",
+      "HalC2.Orchestration.Fork.refusal/3" =>
+        "decides whether a parent takes a merge-back; it touches no message and no file",
       "HalC2.ThreadArchive.checkpoints_note/3" => @archive,
       "HalC2.ThreadArchive.stays/1" =>
         "refuses to take a thread its plugin keeps on this machine before any archive is built; the model's threads are all free to move",

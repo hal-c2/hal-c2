@@ -318,6 +318,106 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     context
   end
 
+  # A parent that is busy, each way a run can stand between being asked for and settled.
+  # Preparing and starting last only moments in a real turn, so those runs are recorded.
+  step "{string} has a run being prepared", %{args: [thread]} = context do
+    busy_run(context, thread, "preparing")
+  end
+
+  step "{string} has a run starting", %{args: [thread]} = context do
+    busy_run(context, thread, "starting")
+  end
+
+  step "{string} has a run running", %{args: [thread]} = context do
+    World.send_turn(context, thread, "wait for it")
+    World.await_state(context, thread, &(run(&1, 3)["status"] == "running"))
+    context
+  end
+
+  step "{string} has a run waiting on the user", %{args: [thread]} = context do
+    asking(context, thread)
+  end
+
+  # Queued with nothing running: the queue is held and the run it waited behind stopped.
+  step "{string} has a queued message", %{args: [thread]} = context do
+    World.send_turn(context, thread, "wait for it")
+    World.await_state(context, thread, &(run(&1, 3)["status"] == "running"))
+
+    World.send_turn(context, thread, "Later", %{
+      "dispatchMode" => %{"type" => "queue_after_active"}
+    })
+
+    queued = World.await_state(context, thread, &(run(&1, 4)["status"] == "queued"))
+    id = World.thread_id(context, thread)
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"run", run(queued, 4)["id"], %{"s" => %{"queueHeld" => true}}}
+      ])
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => id,
+        "runId" => run(queued, 3)["id"]
+      })
+
+    World.await_state(context, thread, &(run(&1, 3)["status"] == "interrupted"))
+
+    assert [%{"status" => "queued"}] =
+             Enum.filter(World.runs(context, thread), &(&1["ordinal"] > 3))
+
+    context
+  end
+
+  step "merging {string} back into the busy {string} was refused",
+       %{args: [fork, parent]} = context do
+    context =
+      context
+      |> fork!(parent, fork, {:run, 2})
+      |> complete_through(fork, 3)
+      |> asking(parent)
+      |> merge_back(fork, parent, :latest)
+
+    assert {:error, message, _} = context.reply
+    assert message =~ "must be idle"
+    context
+  end
+
+  step "the title of {string} is still being generated", %{args: [thread]} = context do
+    at = World.iso_from_now(0)
+
+    World.patch_thread(context, thread, %{
+      "titleRegeneration" => %{"requestId" => "cmd-source-title", "startedAt" => at}
+    })
+  end
+
+  step "a thread is linked to a pull request it watches", context do
+    id = World.thread_id(context, "t1")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.pull-request.link",
+        "threadId" => id,
+        "host" => "github.com",
+        "repository" => "acme/shop",
+        "number" => 5,
+        "url" => "https://github.com/acme/shop/pull/5",
+        "source" => "manual"
+      })
+
+    assert [link] = pull_requests(context, "t1")
+    assert HalC2.PullRequests.Wakes.subscribed(link) == HalC2.PullRequests.Wakes.events()
+    context
+  end
+
+  step "{string} is running when {string} first runs", %{args: [source, _fork]} = context do
+    n = length(World.runs(context, source)) + 1
+    World.send_turn(context, source, "wait for it")
+    World.await_state(context, source, &(run(&1, n)["status"] == "running"))
+    context
+  end
+
   # --- actions -------------------------------------------------------------------
 
   step "the user forks {string} at run {int} as {string}", %{args: [source, n, fork]} = context do
@@ -386,6 +486,21 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     |> merge_back(fork, "t1", :latest)
   end
 
+  step "the user queues a message in {string}", %{args: [thread]} = context do
+    World.send_turn(context, thread, "write later.txt", %{
+      "dispatchMode" => %{"type" => "queue_after_active"}
+    })
+
+    Map.put(context, :queued_in, thread)
+  end
+
+  step "{string} finishes and its queue is empty", %{args: [thread]} = context do
+    {:ok, _} = World.answer_questions(context, thread, %{"answers" => ["Red"]}).reply
+    finished(context, thread)
+    refute Enum.any?(World.runs(context, thread), &(&1["status"] == "queued"))
+    context
+  end
+
   # --- outcomes: forking ---------------------------------------------------------
 
   step "thread {string} exists titled {string}", %{args: [thread, title]} = context do
@@ -421,6 +536,54 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
 
   step "{string} does not have run {int}", %{args: [fork, n]} = context do
     refute run(World.state(context, fork), n)
+    context
+  end
+
+  step "{string} is not marked as regenerating its title", %{args: [fork]} = context do
+    assert {:ok, _} = context.reply
+    assert World.thread(context, fork)["titleRegeneration"] == nil
+    assert World.thread(context, "t1")["titleRegeneration"]["requestId"] == "cmd-source-title"
+    context
+  end
+
+  step "the user can regenerate the title of {string}", %{args: [fork]} = context do
+    context = World.text_writers(context, [:codex], %{"title" => "Fork's own title"})
+    id = World.thread_id(context, fork)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-fork-title",
+        "threadId" => id,
+        "regenerateTitle" => true
+      })
+
+    World.await_state(context, fork, fn state ->
+      thread = StreamState.get(state, "thread")[id]
+      thread["title"] == "Fork's own title" and thread["titleRegeneration"] == nil
+    end)
+
+    # The source's own request still stands, untouched by the fork's.
+    assert World.thread(context, "t1")["titleRegeneration"]["requestId"] == "cmd-source-title"
+    assert World.thread(context, "t1")["title"] == "Parser"
+    context
+  end
+
+  step "the fork is linked to the pull request", context do
+    assert {:ok, _} = context.reply
+
+    assert [%{"repository" => "acme/shop", "number" => 5}] =
+             pull_requests(context, context.run_title)
+
+    context
+  end
+
+  step "the fork does not watch it", context do
+    assert [link] = pull_requests(context, context.run_title)
+    assert HalC2.PullRequests.Wakes.subscribed(link) == []
+    # The source still does.
+    assert [source] = pull_requests(context, "t1")
+    assert HalC2.PullRequests.Wakes.subscribed(source) == HalC2.PullRequests.Wakes.events()
     context
   end
 
@@ -578,6 +741,15 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     # An ACP session's first prompt wraps the request after HAL-C2's instructions.
     message = message |> String.trim() |> String.trim_trailing("</user_request>") |> String.trim()
     assert message == last_user_text(context, thread)
+    context
+  end
+
+  # Consumed as context, with no native fork asked of the provider.
+  step "the fork transfer is consumed as portable context", context do
+    assert %{"status" => "consumed", "resolution" => %{"strategy" => "portable_context"}} =
+             transfer(context, context.run_title, "fork")
+
+    refute "thread/fork" in World.codex_methods(context)
     context
   end
 
@@ -779,6 +951,66 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     context
   end
 
+  step "the command fails saying {string} must be idle with an empty queue",
+       %{args: [parent]} = context do
+    assert {:error, message, _} = context.reply
+
+    assert message ==
+             "Thread #{World.thread_id(context, parent)} must be idle with an empty queue before a fork is merged back into it."
+
+    context
+  end
+
+  step "nothing is handed to {string}", %{args: [parent]} = context do
+    assert merge_backs(context, parent) == []
+    context
+  end
+
+  step "the command fails saying {string} already has pending context from another fork",
+       %{args: [parent]} = context do
+    assert {:error, message, _} = context.reply
+
+    assert message ==
+             "Thread #{World.thread_id(context, parent)} already has pending context from another fork."
+
+    context
+  end
+
+  step "only the merge from {string} reaches the parent's next run", %{args: [fork]} = context do
+    fork_id = World.thread_id(context, fork)
+    assert [%{"sourceThreadId" => ^fork_id}] = merge_backs(context, "t1")
+    context = finish(context, "t1", "Continue")
+    assert [%{"status" => "consumed", "sourceThreadId" => ^fork_id}] = merge_backs(context, "t1")
+    prompt = last_prompt(context, "t1")
+    assert prompt =~ "User: write #{fork}-work-1.txt"
+    other = if fork == "f1", do: "f2", else: "f1"
+    refute prompt =~ "write #{other}-work-1.txt"
+    assert length(String.split(prompt, "From the fork")) == 2
+    context
+  end
+
+  step "the message is queued", context do
+    thread = context.queued_in
+
+    assert [%{"status" => "queued"}] =
+             Enum.filter(World.runs(context, thread), &(&1["ordinal"] > 3))
+
+    context
+  end
+
+  step "the fork's work is queued for {string}'s next run", %{args: [parent]} = context do
+    assert {:ok, _} = context.reply
+    fork_id = World.thread_id(context, "f1")
+
+    assert [%{"status" => "pending", "sourceThreadId" => ^fork_id}] =
+             merge_backs(context, parent)
+
+    context = finish(context, parent, "Continue")
+    assert [%{"status" => "consumed"}] = merge_backs(context, parent)
+    assert last_prompt(context, parent) =~ "User: write f1-work-1.txt"
+    context
+  end
+
   step "the command fails saying only finished runs can be used", context do
     assert {:error, message, _} = context.reply
     assert message =~ "only finished runs can be used."
@@ -815,6 +1047,43 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
       assert %{"status" => "completed"} = World.finish_turn(context, thread, "write #{name}")
       context
     end)
+  end
+
+  defp pull_requests(context, thread),
+    do:
+      HalC2.Projection.PullRequests.visible(
+        HalC2.Projection.PullRequests.of(World.thread(context, thread))
+      )
+
+  # The thread a fork step names by itself: this feature's own source thread.
+  def fork_the_thread(context), do: fork(context, "t1", "f1", :latest)
+
+  # A run of `thread` recorded with `status`, numbered after its last.
+  defp busy_run(context, thread, status) do
+    ordinal = length(World.runs(context, thread)) + 1
+    id = "run-busy-#{System.unique_integer([:positive])}"
+
+    World.put_entity(context, thread, "run", id, %{
+      "s" => %{
+        "id" => id,
+        "threadId" => World.thread_id(context, thread),
+        "ordinal" => ordinal,
+        "providerInstanceId" => "codex",
+        "status" => status,
+        "queuePosition" => nil
+      }
+    })
+  end
+
+  # Starts a run that asks the user a question and waits for the answer.
+  defp asking(context, thread) do
+    World.send_turn(context, thread, "ask me")
+
+    World.await_state(context, thread, fn state ->
+      Enum.any?(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+    end)
+
+    context
   end
 
   defp point(_state, :latest), do: %{"type" => "latest_stable"}
