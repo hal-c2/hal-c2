@@ -60,6 +60,13 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     "claude-work" => "claudeAgent"
   }
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(
+      codex_command: ["python3", @fake_codex],
+      claude_command: ["python3", @fake_claude]
+    )
+  end
+
   # The failed-check marker over any run of turn readings and checks, through the pure
   # `merge/3` and `after_probe/2` the service publishes with: a failed check with no
   # earlier reading is marked, a turn's reading shows its window yet leaves the mark, and
@@ -183,8 +190,6 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
 
   defp teardown do
     HalC2.Prop.stop_services()
-    Application.delete_env(:hal_c2, :codex_command)
-    Application.delete_env(:hal_c2, :claude_command)
 
     for var <-
           ~w(FAKE_CODEX_ACCOUNT FAKE_CODEX_CONSUME_OUTCOME FAKE_CODEX_CONSUME_LOG FAKE_CODEX_CONSUME_FAIL),

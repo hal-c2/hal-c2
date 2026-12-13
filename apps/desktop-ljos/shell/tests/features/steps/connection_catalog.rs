@@ -1,7 +1,9 @@
 //! Saved environments (the `savedEnvironments` controller and its
 //! EnvironmentCatalog) in features/connections/connection-health.feature,
 //! after desktop-qt's ConnectionCatalogSteps: records and credentials that
-//! have gone, a damaged record file, and a keyring that refuses.
+//! have gone, a damaged record file, and a keyring that refuses. And a
+//! saved environment that is also a member of the shell's own MC's cluster
+//! (features/connections/cluster.feature, #1756).
 //!
 //! The saved environment is "studio", served by a FakeMc of its own
 //! (World::other_mc); the World's keyring is a MemorySecretStore
@@ -15,6 +17,7 @@ use std::sync::Arc;
 use hal_c2_mc::Phase;
 use hal_c2_mc::pairing::{Outcome as Paid, Pairing};
 use hal_c2_shell::controllers::saved_environments::SavedEnvironments;
+use hal_c2_shell::controllers::threads::ThreadStore;
 use hal_c2_shell::saved_environments::SavedEnvironment;
 use serde_json::{Map, Value, json};
 
@@ -210,7 +213,167 @@ fn pair_studio(world: &mut World) -> Outcome {
     )
 }
 
+/// Studio's threads, as both its own MC and the cluster list them.
+const STUDIO_THREADS: &[(&str, &str)] = &[("t-sketches", "Sketches"), ("t-plans", "Plans")];
+
+fn studio_thread(id: &str, title: &str, updated: &str) -> Value {
+    json!({"id": id, "title": title, "projectId": "p-studio",
+           "createdAt": "2026-09-23T09:00:00Z", "updatedAt": updated})
+}
+
+/// The threads of studio the sidebar lists.
+fn studio_listed(world: &World) -> Vec<String> {
+    let sidebar = world.state("sidebar");
+    let mut listed: Vec<String> = ["pinned", "active", "snoozed", "settled"]
+        .iter()
+        .flat_map(|section| sidebar[*section].as_array().cloned().unwrap_or_default())
+        .filter(|row| row["environmentId"] == json!(STUDIO))
+        .filter_map(|row| row["title"].as_str().map(str::to_owned))
+        .collect();
+    listed.sort();
+    listed
+}
+
+/// The open timeline's row count when the message was sent.
+#[derive(Default)]
+struct RowsBeforeMessage(usize);
+
+fn both_studio_threads_listed(world: &mut World) -> Outcome {
+    world.sync()?;
+    world.wait_for_with(
+        |w| studio_listed(w) == ["Plans", "Sketches"],
+        |w| {
+            format!(
+                "both of Studio's threads; the sidebar lists {:?}",
+                studio_listed(w)
+            )
+        },
+    )
+}
+
 pub fn register(steps: &mut Steps) {
+    // connections/cluster.feature (#1756): Studio is a member of the shell's
+    // own MC's cluster and a saved environment of its own.
+    steps.step(
+        &format!("the app's MC lists the cluster member {Q} with two threads"),
+        |world, _, _| {
+            let studio = studio(world);
+            for (id, title) in STUDIO_THREADS {
+                studio.threads.insert(
+                    (*id).into(),
+                    studio_thread(id, title, "2026-09-23T09:00:00Z"),
+                );
+            }
+            if world.mc.connections.is_empty() {
+                world.connect()?;
+            }
+            for (id, title) in STUDIO_THREADS {
+                world.mc.send_peer_row(
+                    STUDIO,
+                    id,
+                    &studio_thread(id, title, "2026-09-23T09:00:00Z"),
+                );
+            }
+            world.mc.peer_labels.insert(STUDIO.into(), "Studio".into());
+            world.mc.join("mc-studio", STUDIO);
+            both_studio_threads_listed(world)
+        },
+    );
+    steps.step(
+        &format!("{Q} is also saved as an environment of its own, which spoke for it last"),
+        |world, _, _| {
+            save_studio(world)?;
+            world.wait_for_with(
+                |w| {
+                    w.with::<SavedEnvironments, _>(|_, engine| {
+                        hal_c2_shell::store::with(engine, |s| s.link_of("mc-studio"))
+                    })
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                        == Some(STUDIO)
+                },
+                |w| {
+                    format!(
+                        "Studio's link to speak for it; saved environments are {}",
+                        describe(w)
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the user removes the saved environment {Q}"),
+        |world, _, _| {
+            world.with::<SavedEnvironments, _>(|c, engine| c.remove(engine, STUDIO))?;
+            world.pump()
+        },
+    );
+    steps.step(
+        &format!("the user has Studio's thread {Q} open"),
+        |world, c, _| {
+            let key = format!("{STUDIO}:{}", c[0]);
+            world.with::<ThreadStore, _>(move |s, engine| s.open(engine, &key))?;
+            world.wait_for("the thread to be followed on Studio's link", |w| {
+                w.others.iter().any(|mc| {
+                    mc.name == "mc-studio" && !crate::steps::stream::followers(mc, &c[0]).is_empty()
+                })
+            })
+        },
+    );
+    // Its subscription was bound to the closed link: the timeline would go
+    // silent while the sidebar still lists the thread.
+    steps.step(
+        &format!("the open thread {Q} is followed through the app's MC"),
+        |world, c, _| {
+            let thread = c[0].clone();
+            world.wait_for("the app's MC to follow the open thread", |w| {
+                !crate::steps::stream::followers(&w.mc, &thread).is_empty()
+            })
+        },
+    );
+    // The stream the app's MC answered after the removal carries the
+    // thread's next change to the open timeline.
+    steps.step(
+        &format!("a message arrives on the open thread {Q} through the app's MC"),
+        |world, c, _| {
+            // The thread may already show rows: remember how many, so the
+            // next step waits for the message's own row.
+            let before = crate::steps::stream::row_count(world).unwrap_or(0);
+            world.part::<RowsBeforeMessage>().0 = before;
+            world.mc.part::<crate::steps::stream::FakeStreams>().thread = c[0].clone();
+            crate::steps::stream::start_running(world).map(|_| ())
+        },
+    );
+    steps.step("the open timeline shows the message", |world, _, _| {
+        let before = world.part::<RowsBeforeMessage>().0;
+        world.wait_for_with(
+            move |w| crate::steps::stream::row_count(w).is_ok_and(|n| n > before),
+            move |w| {
+                format!(
+                    "the open timeline to grow past its {before} rows with the message; {}",
+                    crate::steps::stream::describe(w)
+                )
+            },
+        )
+    });
+    steps.step(
+        "both of Studio's threads are still listed",
+        |world, _, _| both_studio_threads_listed(world),
+    );
+    steps.step(
+        "one of Studio's threads changes through the app's MC",
+        |world, _, _| {
+            let (id, title) = STUDIO_THREADS[0];
+            world.mc.send_peer_row(
+                STUDIO,
+                id,
+                &studio_thread(id, title, "2026-09-23T10:00:00Z"),
+            );
+            world.sync()
+        },
+    );
+
     // Only the environment with the bad credential stops.
     steps.step("two paired environments", |world, _, _| {
         world.wait_for("the first environment to be connected", |w| {

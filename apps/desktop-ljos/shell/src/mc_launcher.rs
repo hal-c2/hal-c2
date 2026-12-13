@@ -1091,9 +1091,10 @@ pub struct Live {
     /// Whether a runtime record's pid is a live process: the
     /// [`Resolution::is_alive`] every lookup here is decided with.
     pub is_alive: Arc<dyn Fn(i64) -> bool + Send + Sync>,
-    /// Whether a port can be bound: [`port_is_free`] in production.
-    /// A test whose fake MC never listens says `|_| true`, so a
-    /// parallel test taking its port cannot fail the launch.
+    /// Whether a port is free for the MC to take: the
+    /// [`Resolution::is_free`] its port is chosen with. A test whose
+    /// fake MC never listens says `|_| true`, so a parallel test taking
+    /// its port cannot fail the launch.
     pub is_free: Arc<dyn Fn(u16) -> bool + Send + Sync>,
     /// The process group of an MC this launch started, from its
     /// spawn until it exits or is handed over: how a quit during
@@ -1756,11 +1757,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let port = TcpListener::bind((MC_HOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = 38_035;
         let vars: Vec<(String, String)> = vec![
             (
                 "HAL_C2_MC_RELEASE".into(),
@@ -1777,7 +1774,8 @@ mod tests {
             node: "node".into(),
             timeout,
             is_alive,
-            // The fake MC never listens, so the port need not stay free.
+            // The fake MC never listens, so its port need not be free;
+            // a real check races every other socket on the machine.
             is_free: Arc::new(|_| true),
             started_pgid: Arc::new(AtomicI32::new(0)),
             spawn_permit: SpawnPermit::unconditional(),

@@ -451,6 +451,7 @@ connections/cluster.feature: A user removes a member from the desktop
 connections/cluster.feature: A user sends this machine's version to the other machines from the desktop
 connections/cluster.feature: Another settings section takes the cluster page's place
 connections/cluster.feature: Back leaves the desktop's cluster page
+connections/cluster.feature: Removing a saved environment keeps a cluster member the shell's own MC still lists
 connections/cluster.feature: The desktop says when only this machine can open an invite
 connections/cluster.feature: The desktop's settings show this machine's cluster
 connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
@@ -3135,6 +3136,8 @@ space/page-history.feature: Restoring a version makes the page look like it agai
 space/page-history.feature: The history lists a page's versions, newest first
 space/page-history.feature: The history of a page in the trash can be read but not restored
 space/page-history.feature: The user closes a version they were reading
+space/page-history.feature: The user opens the open page's history from the command palette
+space/page-history.feature: The user opens the open page's history with its keybinding
 space/page-history.feature: What a run writes is a version by the page's update
 space/pages.feature: A Space needs a name
 space/pages.feature: A Space with pages cannot be deleted
@@ -3261,7 +3264,13 @@ space/search-and-links.feature: A wikilink inside code is not drawn as a link
 space/search-and-links.feature: The links of the open page list its backlinks and the Space's dead links
 space/search-and-links.feature: The open links view refreshes when the Space changes elsewhere
 space/search-and-links.feature: The user opens a page from the Space's search
+space/search-and-links.feature: The user opens the open page's links from the command palette
+space/search-and-links.feature: The user opens the open page's links with its keybinding
 space/search-and-links.feature: The user opens the page a wikilink names
+space/search-and-links.feature: The user starts a search from a thread with its keybinding
+space/search-and-links.feature: The user starts a search from a thread with the command palette
+space/search-and-links.feature: The user starts a search from the command palette
+space/search-and-links.feature: The user starts a search with its keybinding
 space/self-updating-pages.feature: A failed run leaves the page as it was and says so
 space/self-updating-pages.feature: The generated part cannot be edited by hand
 space/self-updating-pages.feature: The user changes the instruction and the cadence
@@ -3360,8 +3369,8 @@ terminal/drawer.feature: Opening the drawer starts the thread's first terminal i
 terminal/drawer.feature: Output reaches the terminal
 terminal/drawer.feature: The drawer follows the user's own terminal chords
 terminal/drawer.feature: The drawer shows the terminals the thread already has
-terminal/drawer.feature: The drawer's buttons and its list of terminals are inside the window [in the built-in layout]
-terminal/drawer.feature: The drawer's buttons and its list of terminals are inside the window [under its thread in a column of its own]
+terminal/drawer.feature: The drawer's buttons and its tabs are inside the window [in the built-in layout]
+terminal/drawer.feature: The drawer's buttons and its tabs are inside the window [under its thread in a column of its own]
 terminal/drawer.feature: The drawer's height and open terminals survive a restart
 terminal/errors.feature: A failed terminal action is written into the terminal [clearing from the keyboard, , Failed to clear terminal]
 terminal/errors.feature: A failed terminal action is written into the terminal [copying a link from the terminal's menu, , Unable to copy link]
@@ -3484,7 +3493,7 @@ terminal/sessions.feature: The desktop terminal keeps a sensible height [900, 75
 terminal/sessions.feature: The terminal toggle is only offered where a terminal can run
 terminal/sessions.feature: The user shows and hides the terminal on desktop
 terminal/tabs.feature: A new terminal is not dropped while the MC's list catches up
-terminal/tabs.feature: A single terminal shows its actions without a terminal list
+terminal/tabs.feature: A single terminal shows its actions without tabs
 terminal/tabs.feature: A split group holds at most four terminals
 terminal/tabs.feature: A terminal tab runs its own terminal beside the drawer's
 terminal/tabs.feature: A terminal the user just closed does not come back from a late list
@@ -3496,7 +3505,8 @@ terminal/tabs.feature: Closing several terminals asks once for all of them
 terminal/tabs.feature: Closing the right-most active terminal activates the one before it
 terminal/tabs.feature: Declining the close confirmation keeps the terminal
 terminal/tabs.feature: Recently visited threads keep their terminals ready
-terminal/tabs.feature: The terminal list names each group and how many terminals it holds
+terminal/tabs.feature: Tabs that outgrow the drawer scroll sideways to the active one
+terminal/tabs.feature: The drawer's tabs run along its top, one per group
 terminal/tabs.feature: The user splits a terminal tab [horizontally, side by side]
 terminal/tabs.feature: The user splits a terminal tab [vertically, stacked]
 terminal/tabs.feature: The user splits the terminal [horizontally, side by side]
@@ -3862,6 +3872,7 @@ timeline/approvals-and-questions.feature: A failed answer is reported and can be
 timeline/approvals-and-questions.feature: A half-written answer survives leaving the thread
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
+timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [a permission for an app, App permission approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [access for an app, App access approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to change a file, File change approval]
@@ -3869,6 +3880,10 @@ timeline/approvals-and-questions.feature: A request says what kind of permission
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to run a command, Command approval]
 timeline/approvals-and-questions.feature: A request whose agent is gone cannot be answered
 timeline/approvals-and-questions.feature: An answer waiting on the MC is not sent twice
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [apply_patch_approval, change files]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [exec_command_approval, run a command]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]

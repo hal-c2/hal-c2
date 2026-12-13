@@ -27,6 +27,7 @@ composer/queue-and-steer.feature: An unchanged edit whose message starts running
 composer/queue-and-steer.feature: Deleting a thread ends its queued edit
 composer/queue-and-steer.feature: Leaving the thread keeps the edit
 composer/queue-and-steer.feature: The phone sends a follow-up the other way than its setting
+connections/cluster.feature: Removing a saved environment keeps a cluster member the shell's own MC still lists
 connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
 connections/connection-health.feature: A change to a repository's branches drops every kept branch list for it
 connections/connection-health.feature: A client opened without a network waits for it
@@ -182,6 +183,9 @@ mobile/composer.feature: A message sent while the agent works can restart the tu
 mobile/composer.feature: A message sent while the agent works can run later, steer or restart [run after the current turn, the message waits until the current turn ends]
 mobile/composer.feature: A message sent while the agent works can run later, steer or restart [steer now, the agent receives the message during the turn]
 mobile/composer.feature: A message the MC rejects says why in the thread
+mobile/composer.feature: A message whose context is too large is not sent
+mobile/composer.feature: A message with more attachments than one message can carry is not sent
+mobile/composer.feature: A model that has not been set up cannot be sent to
 mobile/composer.feature: A queue held after a restart is resumed from the queued messages
 mobile/composer.feature: A queue held with only the agent's own wakes can be resumed on the phone
 mobile/composer.feature: A queued message cannot be saved empty
@@ -371,6 +375,7 @@ mobile/pairing-and-environments.feature: The user removes one of two environment
 mobile/pairing-and-environments.feature: The user tries a camera that stopped again without leaving the scanner
 mobile/pairing-and-environments.feature: Turning down a pairing link opened from outside the app keeps the current environment
 mobile/review-and-diffs.feature: A diff cut short by the server is shown as partial and keeps whole-file counts
+mobile/review-and-diffs.feature: A diff seen before is shown while offline
 mobile/review-and-diffs.feature: A diff that could not be loaded names the file and can be retried
 mobile/review-and-diffs.feature: A file that is no longer in the diff is no longer selected
 mobile/review-and-diffs.feature: A large file's diff is held back until the user asks for it
@@ -379,6 +384,7 @@ mobile/review-and-diffs.feature: A range cannot be carried into another file
 mobile/review-and-diffs.feature: A renamed file's header shows where it came from
 mobile/review-and-diffs.feature: A review comment names what it is about [line 10, Line 10]
 mobile/review-and-diffs.feature: A review comment names what it is about [lines 10 to 14, Lines 10-14]
+mobile/review-and-diffs.feature: A review that cannot be loaded says why above whatever is cached
 mobile/review-and-diffs.feature: A thread with nothing to review says so
 mobile/review-and-diffs.feature: An empty diff says so
 mobile/review-and-diffs.feature: Android offers to refresh the current diff from the menu
@@ -395,8 +401,10 @@ mobile/review-and-diffs.feature: The user chooses which changes to review [worki
 mobile/review-and-diffs.feature: The user collapses and expands a file's diff
 mobile/review-and-diffs.feature: The user comments on a range of lines
 mobile/review-and-diffs.feature: The user discards a review comment
+mobile/review-and-diffs.feature: The user marks a file as viewed and unmarks it
 mobile/review-and-diffs.feature: Touching and holding a line then tapping another comments on the range
 mobile/review-and-diffs.feature: Turns are offered newest first and the newest is the latest turn
+mobile/review-and-diffs.feature: Viewed files are remembered per diff source
 mobile/spaces.feature: A page that opened in the wide layout is not awaited on the phone
 mobile/spaces.feature: A phone unfolded and folded again is back on the page it showed
 mobile/spaces.feature: Browsing Spaces while a page is written opens the written page
@@ -527,6 +535,27 @@ mobile/terminal.feature: Too much terminal context is refused
 mobile/terminal.feature: Touching the terminal brings up the keyboard
 mobile/terminal.feature: Two quick pastes arrive one after the other
 providers/codex.feature: A plan Codex marked finished can still be implemented
+settings/licenses.feature: Each notice names its version, license and where it is used
+settings/licenses.feature: Opening an entry shows its full notice text
+settings/scheduled-tasks.feature: A link to a task that is gone says so
+settings/scheduled-tasks.feature: A slow save does not close a task opened after it
+settings/scheduled-tasks.feature: A task resumed whose flow cannot start says why until it starts
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
+settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses a specific checkout with no path, Checkout path is required]
+settings/scheduled-tasks.feature: An incomplete task cannot be saved [without a prompt, Scheduled task is incomplete]
+settings/scheduled-tasks.feature: An open editor says when its task was deleted elsewhere
+settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
+settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
+settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
+settings/scheduled-tasks.feature: The base branch is picked from the project's branches
+settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off
+settings/scheduled-tasks.feature: The list follows the settings scope
+settings/scheduled-tasks.feature: The user creates a task with the defaults
+settings/scheduled-tasks.feature: The user deletes a task
 settings/updates.feature: A desktop app's install that fails is shown and can be tried again
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated
@@ -844,6 +873,7 @@ threads/sidebar-list.feature: The user can list settled plugin threads in the se
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
+timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [a permission for an app, App permission approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [access for an app, App access approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to change a file, File change approval]
@@ -851,6 +881,10 @@ timeline/approvals-and-questions.feature: A request says what kind of permission
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to run a command, Command approval]
 timeline/approvals-and-questions.feature: A request that was settled stays settled whatever order the news arrived in
 timeline/approvals-and-questions.feature: A request whose agent is gone cannot be answered
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [apply_patch_approval, change files]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [exec_command_approval, run a command]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]

@@ -368,6 +368,9 @@ defmodule HalC2.StoreTest do
       DROP INDEX messages_typed;
       DROP INDEX messages_untyped;
       ALTER TABLE messages DROP COLUMN typed;
+      DROP TRIGGER messages_refold;
+      DROP INDEX messages_unfolded;
+      ALTER TABLE messages DROP COLUMN folded;
       INSERT INTO messages (stream, id, role, text, created_at)
         SELECT key, 'm1', 'user', 'old', '2026-01-01T09:00:00Z' FROM streams;
       """)
@@ -383,6 +386,82 @@ defmodule HalC2.StoreTest do
     _ = :sys.get_state(Store)
     assert Store.typed_messages_since(path, "2026-01-01") == [{"t1", "2026-01-01", 1}]
     refute Store.untyped_messages?(path)
+  end
+
+  test "a store that had no folded text gains it from the text", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    :ok = stop_supervised(Store)
+
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      DROP TRIGGER messages_refold;
+      DROP INDEX messages_unfolded;
+      ALTER TABLE messages DROP COLUMN folded;
+      INSERT INTO messages (stream, id, role, text, created_at, typed)
+        SELECT key, 'm1', 'user', 'École fermée, don’t', '2026-01-01T09:00:00Z', 1 FROM streams;
+      """)
+
+    :ok = Sqlite3.close(db)
+    start_supervised!({Store, path: path})
+
+    assert [{"t1", "user", "École fermée, don’t", _}] =
+             Store.search_messages(path, ["%ecole%", "%don't%"], 10)
+
+    assert Store.search_messages(path, ["%ecole%", "%absent%"], 10) == []
+  end
+
+  test "an open cut short in filling the folded text leaves the rest for the next", %{
+    path: path
+  } do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    :ok = stop_supervised(Store)
+
+    # Half filled: the column is there, one row has its folded text and the other none.
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      INSERT INTO messages (stream, id, role, text, created_at, typed, folded)
+        SELECT key, 'm1', 'user', 'Café ouvert', '2026-01-01T09:00:00Z', 1, 'cafe ouvert'
+        FROM streams;
+      INSERT INTO messages (stream, id, role, text, created_at, typed)
+        SELECT key, 'm2', 'user', 'Café fermé', '2026-01-01T10:00:00Z', 1 FROM streams;
+      """)
+
+    :ok = Sqlite3.close(db)
+    start_supervised!({Store, path: path})
+
+    assert [{"t1", "user", "Café fermé", _}, {"t1", "user", "Café ouvert", _}] =
+             Store.search_messages(path, ["%cafe%"], 10)
+
+    assert unfolded(path) == 0
+  end
+
+  test "an older MC's change to a text is folded again at the next open", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    Store.index_messages("t1", [{"m1", "user", "Café ouvert", "2026-01-01T09:00:00Z", true}])
+    _ = :sys.get_state(Store)
+    :ok = stop_supervised(Store)
+
+    # An older MC's upsert names neither `typed` nor `folded`.
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "UPDATE messages SET text = 'Thé fermé'")
+    :ok = Sqlite3.close(db)
+    start_supervised!({Store, path: path})
+
+    assert Store.search_messages(path, ["%cafe%"], 10) == []
+    assert [{"t1", "user", "Thé fermé", _}] = Store.search_messages(path, ["%the%"], 10)
+  end
+
+  defp unfolded(path) do
+    {:ok, db} = Sqlite3.open(path)
+    {:ok, stmt} = Sqlite3.prepare(db, "SELECT count(*) FROM messages WHERE folded IS NULL")
+    {:row, [count]} = Sqlite3.step(db, stmt)
+    :ok = Sqlite3.release(db, stmt)
+    :ok = Sqlite3.close(db)
+    count
   end
 
   test "the meta entries under a prefix are read in one go, and only those", %{path: path} do
