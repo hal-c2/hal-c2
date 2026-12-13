@@ -20,7 +20,7 @@ defmodule HalC2.MergeBackRefusalPropTest do
   alias HalC2.StreamState
 
   @going ~w(queued preparing starting running waiting)
-  @settled ~w(completed failed interrupted rolled_back)
+  @settled ~w(completed failed interrupted cancelled rolled_back)
 
   property "a merge-back is refused exactly while the parent is gone, busy, or holds another fork's merge",
     numtests: HalC2.Prop.numtests(300) do
