@@ -1039,11 +1039,36 @@ defmodule HalC2.Terminal do
 
   # An older layout kept one log per thread, which is the default terminal's history.
   defp adopt_thread_log(thread_id, @default_terminal_id, path) do
-    safe_thread_id = String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_")
-    File.rename(Path.join(Path.dirname(path), "#{safe_thread_id}.log"), path) == :ok
+    case legacy_log(thread_id) do
+      nil -> false
+      legacy -> File.rename(legacy, path) == :ok
+    end
   end
 
   defp adopt_thread_log(_thread_id, _terminal_id, _path), do: false
+
+  @uuid "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+  @word "[a-zA-Z0-9.-]+"
+  @owns_legacy_log ~r/\A(?:#{@word}|(?:#{@word}[^a-zA-Z0-9.-])?#{@uuid}(?:[^a-zA-Z0-9.-]#{@word})?)\z/
+
+  # The older layout's `terminals/<name>.log`, when it can only be this thread's. That
+  # layout wrote no `.id` beside its logs, and the name is the thread id with every
+  # character outside `[a-zA-Z0-9._-]` made `_`, so ids that differ only where the name
+  # has `_` share it. Reading adopts the log, and cleanup removes it, only when the
+  # name is the thread's alone, which takes one of two shapes of id:
+  # - no `_` and nothing the naming replaced (a bare UUID, `thread-1`): the name is
+  #   the id itself, and every other id maps to another name;
+  # - a UUID with at most one word before and after it, each set off by one character
+  #   (`thread:<uuid>`, `mcp:<uuid>`, `mcp:<uuid>:fork`): another id with that name
+  #   differs only in those separators, so it carries the same 128-bit UUID, and
+  #   nothing mints a second id from one UUID with other separators.
+  # Any other log may be another thread's, and stays where it is. Ids that put a
+  # caller's text beside a parent's UUID (`thread:mcp:<parent>:launch:<key>`) are of
+  # that kind; only the MC mints them, and it never wrote this layout.
+  defp legacy_log(thread_id) do
+    if thread_id =~ @owns_legacy_log,
+      do: terminals_path(String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_") <> ".log")
+  end
 
   @doc """
   A thread's saved scrollback as `[{terminal_id, text}]`, read from disk so it works
@@ -1089,14 +1114,13 @@ defmodule HalC2.Terminal do
     end
   end
 
-  # The default terminal's log from the older layout, unless a read adopted it. Its name
-  # maps every character outside `[a-zA-Z0-9._-]` to `_`, so only a name without `_`
-  # has one thread id that maps to it: a log under any other name may be another
-  # thread's, and stays.
+  # The default terminal's log from the older layout, unless a read adopted it, when
+  # it can only be this thread's (see `legacy_log/1`).
   defp remove_legacy_log(thread_id, @default_terminal_id) do
-    if thread_id =~ ~r/^[a-zA-Z0-9.-]+$/,
-      do: remove(terminals_path("#{thread_id}.log")),
-      else: :ok
+    case legacy_log(thread_id) do
+      nil -> :ok
+      legacy -> remove(legacy)
+    end
   end
 
   defp remove_legacy_log(_thread_id, _terminal_id), do: :ok
