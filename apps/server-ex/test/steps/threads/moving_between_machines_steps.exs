@@ -972,9 +972,16 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
     context
   end
 
+  # Also provider-handoff.feature's: a thread a queued switch could not move stays on
+  # its provider instance (the scenario named its queued runs, `context.named`).
   step "{string} stays on {string}", %{args: [title, machine]} = context do
-    assert Machines.machine(context, machine) == :local
-    not_moved!(context, title)
+    if Map.has_key?(context, :named) do
+      assert %{"modelSelection" => %{"instanceId" => ^machine}} = World.thread(context, title)
+      context
+    else
+      assert Machines.machine(context, machine) == :local
+      not_moved!(context, title)
+    end
   end
 
   step "the agent {string} runs on is not signed in on {string}",

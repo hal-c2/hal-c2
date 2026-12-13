@@ -192,6 +192,59 @@ defmodule HalC2.ProviderHandoffPropTest do
     end
   end
 
+  # Upstream #23198: the thread has one runtime per provider, so a run on another
+  # instance of a provider ends whatever the instance it leaves still runs. Conversations
+  # of other instances, of the run's provider or another, each did or did not leave
+  # background work running (a subagent, which always holds); the run's plan is refused
+  # as busy exactly when one of its own provider's does, whatever other providers run.
+  property "a run never leaves background work of its provider's other instances behind",
+    numtests: HalC2.Prop.numtests(300) do
+    forall others <- list({oneof(["claudeAgent", "codex"]), boolean()}) do
+      threads =
+        others
+        |> Enum.with_index(2)
+        |> Enum.flat_map(fn {{driver, background?}, ordinal} ->
+          pt = "pt-#{ordinal}"
+
+          [
+            {"provider-thread",
+             %{"id" => pt, "driver" => driver, "providerInstanceId" => "#{driver}-#{ordinal}"}},
+            {"run",
+             %{
+               "id" => "run-#{ordinal}",
+               "ordinal" => ordinal,
+               "providerThreadId" => pt,
+               "status" => "completed",
+               "startedAt" => "2026-10-01T10:00:00Z"
+             }},
+            background? &&
+              {"turn-item",
+               %{
+                 "id" => "item-#{ordinal}",
+                 "runId" => "run-#{ordinal}",
+                 "providerThreadId" => pt,
+                 "ordinal" => ordinal,
+                 "type" => "subagent",
+                 "status" => "running"
+               }}
+          ]
+        end)
+        |> Enum.filter(& &1)
+
+      state =
+        apply_all([{"provider-thread", %{"id" => "pt", "driver" => "claudeAgent"}} | threads])
+
+      next = length(others) + 2
+      ids = %{driver: "claudeAgent", run: "run-#{next}", thread: "t", provider_thread: "pt"}
+      plan = Handoff.plan(state, nil, ids, next, "2026-10-01T11:00:00Z", @next)
+      busy? = Enum.any?(others, &(&1 == {"claudeAgent", true}))
+
+      (match?(%{"code" => "conversation_busy", "retryable" => true}, plan.refusal) == busy? and
+         (busy? or plan.refusal == nil))
+      |> when_fail(IO.puts("others #{inspect(others)}: refusal #{inspect(plan.refusal)}"))
+    end
+  end
+
   defp marked_run,
     do: {oneof(["pt", "po"]), oneof(["completed", "failed", "interrupted", "rolled_back"])}
 

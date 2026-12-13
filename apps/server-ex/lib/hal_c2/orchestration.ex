@@ -1921,6 +1921,7 @@ defmodule HalC2.Orchestration do
         # (busy after all) keeps its work, and the run fails saying so.
         with :ok <- leave_conversation(thread_id, turn),
              :ok <- reseat(thread_id, turn) do
+          :ok = leave_others(thread_id, turn)
           :ok = start_turn(thread_id, turn)
         else
           {:error, why} ->
@@ -1993,6 +1994,36 @@ defmodule HalC2.Orchestration do
   end
 
   defp leave_conversation(_thread_id, _turn), do: :ok
+
+  # A run on another provider leaves the one the thread ran on: its idle runtime stops,
+  # unless work it started still runs in the background, which it is left to finish.
+  # The run's own provider's runtime (another instance's included) takes the turn.
+  defp leave_others(thread_id, turn) do
+    own = session_registry(runtime(turn.ids.instance))
+    state = HalC2.Streams.state(thread_id)
+
+    {busy, idle} =
+      state
+      |> StreamState.list("provider-thread")
+      |> Enum.map(fn provider_thread ->
+        instance = provider_thread["providerInstanceId"] || provider_thread["driver"]
+
+        {session_registry(runtime(instance)),
+         HalC2.Orchestration.Handoff.background?(state, provider_thread, turn.ids.run)}
+      end)
+      |> Enum.reject(&(elem(&1, 0) in [nil, own]))
+      |> Enum.split_with(&elem(&1, 1))
+
+    busy = Enum.map(busy, &elem(&1, 0))
+
+    for {registry, _} <- Enum.uniq(idle),
+        registry not in busy,
+        Process.whereis(registry) != nil,
+        {pid, _} <- Registry.lookup(registry, thread_id),
+        do: release(pid)
+
+    :ok
+  end
 
   # The bundled Codex and Claude plugins drive the built-in runtimes.
   defp session_registry(HalC2.Plugins.Bundled.Codex), do: HalC2.Codex.Registry
@@ -5165,16 +5196,27 @@ defmodule HalC2.Orchestration do
          false <- Enum.any?(runs, &(&1["status"] in @active_statuses)),
          %{} = next <- Enum.find(queued_runs(state), pick),
          %{} = message <- StreamState.get(state, "message")[next["userMessageId"]] do
-      {changes, result} = new_run(state, thread, runs, message, next)
-      # The started run leaves the queue; the rest move up.
-      rest = queued_runs(state) |> Enum.reject(&(&1["id"] == next["id"]))
+      case new_run(state, thread, runs, message, next) do
+        # Starting it would end work still running in the background (`Handoff.plan/6`):
+        # the queue waits, held, until the user resumes it once that work is done.
+        {_changes, {:ok, %{refusal: %{"code" => "conversation_busy"}}}} when run_id == nil ->
+          {for(
+             run <- queued_runs(state),
+             do: upsert(state, "run", run["id"], &Map.put(&1, "queueHeld", true))
+           ), :idle}
 
-      positions =
-        for {run, position} <- Enum.with_index(rest, 1),
-            change = upsert(state, "run", run["id"], &Map.put(&1, "queuePosition", position)),
-            do: change
+        {changes, result} ->
+          # The started run leaves the queue; the rest move up.
+          rest = queued_runs(state) |> Enum.reject(&(&1["id"] == next["id"]))
 
-      {changes ++ positions, result}
+          positions =
+            for {run, position} <- Enum.with_index(rest, 1),
+                change =
+                  upsert(state, "run", run["id"], &Map.put(&1, "queuePosition", position)),
+                do: change
+
+          {changes ++ positions, result}
+      end
     else
       _ -> {[], :idle}
     end
@@ -5494,16 +5536,38 @@ defmodule HalC2.Orchestration do
   end
 
   # A message naming another provider instance hands the conversation over as
-  # context at its turn; one that cannot receive a handoff refuses the message.
+  # context at its turn; one that cannot receive a handoff refuses the message. One
+  # that waits behind an active run is judged when it starts (`unhanded/3`): the
+  # thread may be on that instance by then.
   defp handoff_refusal(state, thread, command) do
     target = get_in(command, ["modelSelection", "instanceId"])
+
+    if is_binary(target) and
+         not Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)) do
+      case unhanded(state, thread, target) do
+        nil -> nil
+        failure -> failure["message"]
+      end
+    end
+  end
+
+  # Why a run on `instance` cannot start, as the failure it ends with: the thread has
+  # a conversation on another instance, which this one cannot be handed. Nil when it can.
+  defp unhanded(state, thread, instance) do
     current = thread["providerInstanceId"] || get_in(thread, ["modelSelection", "instanceId"])
 
-    if is_binary(target) and target != current and
-         StreamState.get(state, "provider-thread") != %{} do
-      case HalC2.Orchestration.CommandPolicy.ensure(target, :context_handoff) do
-        :ok -> nil
-        {:error, message} -> message
+    if instance != current and StreamState.get(state, "provider-thread") != %{} do
+      case HalC2.Orchestration.CommandPolicy.ensure(instance, :context_handoff) do
+        :ok ->
+          nil
+
+        {:error, message} ->
+          %{
+            "class" => "validation_error",
+            "code" => "context_handoff_unsupported",
+            "retryable" => false,
+            "message" => message
+          }
       end
     end
   end
@@ -6010,6 +6074,15 @@ defmodule HalC2.Orchestration do
             attachments: attachments
           })
 
+    # A queued message for an instance that cannot be handed the conversation fails
+    # as it starts, and the thread stays where it is (`handoff_refusal/3`).
+    unhanded = if queued, do: unhanded(state, thread, instance)
+
+    handoff =
+      if unhanded,
+        do: %{handoff | context: nil, new_conversation: false, refusal: unhanded},
+        else: handoff
+
     # Its earlier runs' native turns are in the native thread it no longer has
     # (`HalC2.Orchestration.Fork`), and what that thread's session could do is not
     # known of the new one until it opens. The conversation it carries on keeps the
@@ -6122,7 +6195,7 @@ defmodule HalC2.Orchestration do
         else: is_map(command["modelSelection"])
 
     switch_change =
-      if not agent_message?(command) and
+      if not agent_message?(command) and unhanded == nil and
            (instance != message_instance(thread, %{}) or
               (picked? and not Selection.same_selection?(selection, thread["modelSelection"]))),
          do:

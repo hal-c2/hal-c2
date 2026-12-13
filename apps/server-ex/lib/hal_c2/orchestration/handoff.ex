@@ -205,8 +205,16 @@ defmodule HalC2.Orchestration.Handoff do
         # the provider named. What its attachments take is an estimate.
         room.reported and room.text + room.reserve > room.window -> too_big(room)
         conversation == :full -> busy()
+        left_busy?(state, ids) -> left_busy()
         true -> nil
       end
+
+    # The history a new conversation takes is a handoff of its own, in the timeline
+    # just before the run that takes it.
+    summary_changes =
+      if new? and history not in [nil, ""],
+        do: [summary(state, ids, ordinal, history, at)],
+        else: []
 
     %{
       fork: fork,
@@ -232,7 +240,9 @@ defmodule HalC2.Orchestration.Handoff do
       changes:
         Enum.reject(
           fork_changes ++
-            delta_changes ++ merge_changes ++ moved_changes ++ restart_changes ++ legacy_changes,
+            delta_changes ++
+            summary_changes ++
+            merge_changes ++ moved_changes ++ restart_changes ++ legacy_changes,
           &is_nil/1
         )
     }
@@ -392,7 +402,11 @@ defmodule HalC2.Orchestration.Handoff do
   # conversation, which a new conversation would cut off. A rewind leaves the runs it
   # dropped behind the conversation, and the work they started abandoned, but not
   # what earlier runs started.
-  defp background?(state, provider_thread, run_id) do
+  @doc """
+  Whether work the provider started in `provider_thread`'s conversation still runs in
+  the background, for a run `run_id` about to start (which is no foreground run).
+  """
+  def background?(state, provider_thread, run_id) do
     own = provider_thread["id"]
 
     runs =
@@ -410,6 +424,30 @@ defmodule HalC2.Orchestration.Handoff do
         state |> StreamState.list("turn-item") |> Enum.filter(&(&1["providerThreadId"] == own)),
       runs: runs
     ) != []
+  end
+
+  # Another instance of the run's provider, whose conversation the thread leaves for
+  # this one's, still runs work in the background: the thread's one runtime for the
+  # provider would end it as it starts this run's (upstream #23198).
+  defp left_busy?(state, ids) do
+    state
+    |> StreamState.list("provider-thread")
+    |> Enum.any?(
+      &(&1["id"] != ids.provider_thread and &1["driver"] == ids.driver and
+          background?(state, &1, ids.run))
+    )
+  end
+
+  defp left_busy do
+    %{
+      "class" => "validation_error",
+      "code" => "conversation_busy",
+      "retryable" => true,
+      "message" =>
+        "Work the agent started on the account this thread leaves still runs in the " <>
+          "background, and moving the conversation would end it. " <>
+          "Send again once that work has finished, or stop it."
+    }
   end
 
   defp too_big(room) do
@@ -844,6 +882,37 @@ defmodule HalC2.Orchestration.Handoff do
        changes ++ [settled, handoff]}
     end)
     |> then(fn {texts, changes} -> {Enum.join(texts, "\n\n"), changes} end)
+  end
+
+  # The whole thread before run `ordinal`, as a new conversation takes it, from the
+  # provider threads that ran it.
+  defp summary(state, ids, ordinal, text, at) do
+    id = "context-handoff:#{ids.run}"
+
+    from =
+      state
+      |> StreamState.list("run")
+      |> Enum.filter(&(&1["ordinal"] < ordinal and &1["status"] in @finished))
+      |> Enum.map(& &1["providerThreadId"])
+      |> Enum.reject(&(&1 in [nil, ids.provider_thread]))
+      |> Enum.uniq()
+
+    Orchestration.create("context-handoff", id, %{
+      "id" => id,
+      "transferId" => nil,
+      "threadId" => ids.thread,
+      "targetRunId" => ids.run,
+      "fromProviderThreadIds" => from,
+      "toProviderThreadId" => ids.provider_thread,
+      "coveredRunOrdinals" => %{"from" => 1, "to" => max(ordinal - 1, 1)},
+      "strategy" => "full_thread_summary",
+      "status" => "ready",
+      "summaryMessageId" => nil,
+      "summaryText" => text,
+      "createdByProviderInstanceId" => nil,
+      "createdAt" => at,
+      "updatedAt" => at
+    })
   end
 
   defp handoff(id, transfer, ids, {from, to}, strategy, text, at) do
