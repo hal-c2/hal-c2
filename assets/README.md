@@ -1,6 +1,6 @@
 # Brand
 
-`brand/hal-c2-avatar.svg` is the HAL-C2 mark and `brand/hal-c2-logotype.svg` the "HAL-C2" logotype: "HAL-" in `#fba919` and "C2" in `#768efb`, set in the [HAL C2 font](https://github.com/hal-c2/hal-c2-font) and outlined so nothing needs the font installed. The desktop's `HalC2Wordmark.qml` and the marketing site carry copies of these outlines; update them together.
+`brand/hal-c2-avatar.svg` is the HAL-C2 mark and `brand/hal-c2-logotype.svg` the "HAL-C2" logotype: "HAL-" in `#fba919` and "C2" in `#768efb`, set in the [HAL C2 font](https://github.com/hal-c2/hal-c2-font) and outlined so nothing needs the font installed. The desktop's `HalC2Wordmark.qml` and the site (`hal-c2/hal-c2-site`) carry copies of these outlines; update them together.
 
 ## App icons
 

@@ -37,6 +37,8 @@ mod DELEGATION is
   --- The delegate call to come, with the wake it asks for, and a cancel call to come.
   op call : Wake -> Item [ctor] .
   op cancel-call : -> Item [ctor] .
+  --- The user's Stop on the parent to come, and the stop it marks on the task in the store.
+  ops stop-call stop-req : -> Item [ctor] .
   --- The caller's wait for the task.
   op wait : Wait -> Item [ctor] .
   --- The report of the end of a child's run: its number and the retries left.
@@ -165,13 +167,23 @@ mod DELEGATION is
   --- cancel/2 -------------------------------------------------------------------------
 
   --- The task is cancelled before run.interrupt; the interrupted run then reports.
+  --- Either way the Stop's mark, if any, is done with.
   rl [cancel] :
     { cancel-call mc(up) child(true, N, K) task(running, D, W) settles(S) C }
     => { mc(up) child(true, N, N) task(cancelled, disposed, W) settles(s S)
-         (if K < N then rep(N, attempts) else empty fi) unbg(C) } .
+         (if K < N then rep(N, attempts) else empty fi) unstop(unbg(C)) } .
   crl [cancel-refused] :
-    cancel-call mc(up) child(true, N, K) task(T, D, W) => mc(up) child(true, N, K) task(T, D, W)
+    { cancel-call mc(up) child(true, N, K) task(T, D, W) C }
+    => { mc(up) child(true, N, K) task(T, D, W) unstop(C) }
     if T =/= running .
+
+  --- stop_delegated/1 ------------------------------------------------------------------
+
+  --- The Stop marks the task, then cancels it with cancel/3 in a process of its own: a
+  --- crash between leaves the mark for the boot to finish.
+  rl [stop-mark] :
+    stop-call mc(up) task(running, D, W) => mc(up) task(running, D, W) stop-req cancel-call .
+  crl [stop-mark] : stop-call mc(up) task(T, D, W) => mc(up) task(T, D, W) if T =/= running .
 
   --- recovery -------------------------------------------------------------------------
 
@@ -204,14 +216,32 @@ mod DELEGATION is
   op idle-parent : Conf -> Conf .
   eq idle-parent(parent(B) C) = parent(idle) C .
   eq idle-parent(C) = C [owise] .
+  op unstop : Conf -> Conf .
+  eq unstop(stop-req C) = C .
+  eq unstop(C) = C [owise] .
   op uncut : Conf -> Conf .
   eq uncut(cut C) = C .
   eq uncut(C) = C [owise] .
 
   --- Recovery.continue/0: a run the restart cut off continues as a new run, or does not.
-  crl [continue] : mc(b3) cut child(true, N, N) => mc(b4) child(true, s N, N) if N < 3 .
+  --- A child whose caller the user stopped is not continued.
+  crl [continue] : { mc(b3) cut child(true, N, N) C } => { mc(b4) child(true, s N, N) C }
+    if N < 3 /\ not stop-asked(C) .
   rl [skip-continue] : { mc(b3) C } => { mc(b4) uncut(C) } .
-  rl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(C) } .
+  --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/2 does,
+  --- or left as it ended, and the mark cleared, so no later boot finishes it again.
+  rl [finish-stop] : { mc(b4) stop-req task(running, D, W) settles(S) C }
+    => { mc(b4) task(cancelled, disposed, W) settles(s S) C } .
+  crl [finish-stop] : { mc(b4) stop-req task(T, D, W) C } => { mc(b4) task(T, D, W) C }
+    if T =/= running .
+  crl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(C) } if not stop-due(C) .
+
+  op stop-asked : Conf -> Bool .
+  eq stop-asked(stop-req C) = true .
+  eq stop-asked(C) = false [owise] .
+  op stop-due : Conf -> Bool .
+  eq stop-due(stop-req C) = true .
+  eq stop-due(C) = false [owise] .
 
   --- environment ----------------------------------------------------------------------
 
@@ -225,6 +255,7 @@ mod DELEGATION is
   eq kill(starting C) = kill(C) .
   eq kill(call(W) C) = kill(C) .
   eq kill(cancel-call C) = kill(C) .
+  eq kill(stop-call C) = kill(C) .
   eq kill(wake-due C) = kill(C) .
   eq kill(chk C) = kill(C) .
   eq kill(wait(waiting) C) = wait(dead) kill(C) .
@@ -241,6 +272,12 @@ mod DELEGATION is
   eq async-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
                            wakes(0) child(false, 0, 0) wait(nowait) call(always)
                            cancel-call faults(F) prov(P) bgs(1) } .
+
+  --- As async-start, with the user's Stop on the parent to come in place of a cancel.
+  op stopped-start : Nat Prov -> Sys .
+  eq stopped-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                             wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                             stop-call faults(F) prov(P) bgs(1) } .
 
   --- No task is left running.
   op resting : Sys -> Bool .
@@ -269,6 +306,16 @@ mod DELEGATION is
   eq owing-settled({ task(ended, D, W) bg C }) = true .
   eq owing-settled({ C }) = false [owise] .
 
+  --- The Stop's mark outlives the Stop: the task ended, nothing is left to cancel it,
+  --- and the MC is up, so only a later boot would see the mark, and finish it again.
+  op stale-stop : Sys -> Bool .
+  ceq stale-stop({ mc(up) stop-req task(T, D, W) C }) = true
+    if T =/= running /\ not cancelling(C) .
+  eq stale-stop({ C }) = false [owise] .
+  op cancelling : Conf -> Bool .
+  eq cancelling(cancel-call C) = true .
+  eq cancelling(C) = false [owise] .
+
   --- Ended (not cancelled) while a command of the child runs.
   eq bg-settled({ task(ended, D, W) bg C }) = true .
   eq bg-settled({ C }) = false [owise] .
@@ -283,7 +330,8 @@ mod DELEGATION-PROPS is
   --- stopped after a run with no command running and no wake to come, or was never
   --- launched.
   --- The task settled.
-  ops stopped over : -> Prop [ctor] .
+  --- The user stopped the parent while the task ran.
+  ops stopped over asked : -> Prop [ctor] .
   var D : Delivery .
   var W : Wake .
   var T : Status .
@@ -302,4 +350,6 @@ mod DELEGATION-PROPS is
   eq { C } |= stopped = false [owise] .
   ceq { task(T, D, W) C } |= over = true if T =/= running /\ T =/= unrecorded .
   eq { C } |= over = false [owise] .
+  eq { stop-req C } |= asked = true .
+  eq { C } |= asked = false [owise] .
 endm

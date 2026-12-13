@@ -61,12 +61,12 @@ defmodule HalC2.CodeReviewTest do
     ssh = Path.join(dir, "fake-ssh")
 
     # Serves `git@github.com:acme/api.git` from `remotes/`; while `fetch.hold` exists a
-    # fetch waits, and says so in `fetch.held`.
+    # fetch waits, and says so in `fetch.held`, which names the waiting process.
     File.write!(ssh, """
     #!/bin/sh
     for last; do :; done
     if [ -e '#{dir}/fetch.hold' ]; then
-      touch '#{dir}/fetch.held'
+      echo $$ > '#{dir}/fetch.held.tmp' && mv '#{dir}/fetch.held.tmp' '#{dir}/fetch.held'
       while [ -e '#{dir}/fetch.hold' ]; do sleep 0.05; done
     fi
     cd '#{dir}/remotes' && exec sh -c "$last"
@@ -553,6 +553,38 @@ defmodule HalC2.CodeReviewTest do
     settle()
     assert %{"status" => "running", "checkout" => checkout} = review()
     assert File.dir?(checkout)
+  end
+
+  # #1855: Stop failed the review but left its fetch running to its deadline, writing
+  # a pull request's objects no review wanted. It ends the run checking out, and the
+  # programs its git started and the repository its fetch wrote into go with it.
+  test "stopping a review while its checkout is fetched ends the fetch", context do
+    hold = Path.join(context.dir, "fetch.hold")
+    File.write!(hold, "")
+    on_exit(fn -> File.rm(hold) end)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    held = Path.join(context.dir, "fetch.held")
+    await_file(held)
+    fetching = held |> File.read!() |> String.trim()
+    thread_id = review()["threadId"]
+    data = HalC2.Plugins.Host.data_dir("code-review")
+    incoming = Path.join(data, "repos/*/acme/api.git/hal-c2-incoming/*")
+    assert [_] = Path.wildcard(incoming)
+
+    [run] =
+      for {pid, %{review: %{"threadId" => ^thread_id}}} <- :sys.get_state(@server).runs,
+          do: pid
+
+    ref = Process.monitor(run)
+    {:ok, _} = call("stop", %{"key" => @key})
+    assert_receive {:DOWN, ^ref, :process, _, _}, 15_000
+    settle()
+
+    assert %{"status" => "failed", "error" => "Stopped."} = review()
+    refute alive?(fetching)
+    assert Path.wildcard(Path.join(data, "checkouts/*/pr-1/*")) == []
+    # What the fetch wrote went with it, not at the next fetch of the clone.
+    assert Path.wildcard(incoming) == []
   end
 
   # A run that has its claim, here where no sandbox is made, began: its deadline,
@@ -4335,6 +4367,46 @@ defmodule HalC2.CodeReviewTest do
     _ = context
   end
 
+  # The pause is the account's that hit the limit (#1686).
+  test "another account signing in to the instance reviews run on ends a usage-limit pause" do
+    review = start_review()
+    reset = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
+
+    :ok =
+      apply(@server, :handle_event, [
+        %{
+          "type" => "turn.finished",
+          "threadId" => review["threadId"],
+          "status" => "failed",
+          "errorClass" => "usage_limit",
+          "error" => "Subscription quota exhausted.",
+          "resetAt" => reset
+        },
+        %{}
+      ])
+
+    settle()
+    assert %{"status" => "queued"} = review()
+    assert GenServer.call(@server, :snapshot)["pausedUntil"]
+
+    # Another instance's account is not the one that hit the limit.
+    apply(@server, :handle_event, [
+      %{"type" => "provider.account", "instanceId" => "claudeAgent"},
+      %{}
+    ])
+
+    settle()
+    assert %{"status" => "queued"} = review()
+    assert GenServer.call(@server, :snapshot)["problem"] =~ "usage limit"
+
+    apply(@server, :handle_event, [%{"type" => "provider.account", "instanceId" => "codex"}, %{}])
+    settle()
+    snapshot = GenServer.call(@server, :snapshot)
+    assert snapshot["pausedUntil"] == nil
+    refute (snapshot["problem"] || "") =~ "usage limit"
+    assert %{"status" => "running"} = review()
+  end
+
   test "a review under way keeps running through a settings save", context do
     review = start_review()
     pid = Process.whereis(@server)
@@ -6297,6 +6369,14 @@ defmodule HalC2.CodeReviewTest do
   defp await_file_call(fs) do
     assert_receive {:trace, ^fs, :receive, {:"$gen_call", {from, _}, _}}, Wait.ms()
     if from != Process.whereis(@server), do: await_file_call(fs)
+  end
+
+  # Whether process `pid` runs: a zombie, which only waits to be reaped, does not.
+  defp alive?(pid) do
+    case File.read("/proc/#{pid}/stat") do
+      {:ok, stat} -> not (stat |> String.split(") ", parts: 2) |> List.last() =~ ~r/^Z/)
+      _ -> false
+    end
   end
 
   # Waits for a fake's subprocess to say it is held by writing `path`: a file is the only

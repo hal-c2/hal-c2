@@ -1,4 +1,5 @@
 defmodule HalC2.Acp.ThreadRuntimeTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # Regressions from the review of hal-c2/hal-c2#1265: a prompt error whose JSON-RPC
   # `data` is not a map crashed the runtime in the OpenCode usage-limit check, and
   # the workers-only OpenCode config dropped the user's own config when it came
@@ -26,8 +27,8 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     File.write!(wrapper, """
     #!/bin/sh
-    printf '%s %s\n' "$$" "$OPENCODE_CONFIG_CONTENT" >> '#{config_log}'
-    FAKE_ACP_TRACE='#{trace}' exec python3 -u '#{@fake_acp}' "$@"
+    printf '%s %s\n' "$$" "$OPENCODE_CONFIG_CONTENT" >> #{sh(config_log)}
+    FAKE_ACP_TRACE=#{sh(trace)} exec python3 -u #{sh(@fake_acp)} "$@"
     """)
 
     File.chmod!(wrapper, 0o755)
@@ -304,10 +305,10 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       [:global]
     )
 
-    :erlang.trace(:new_processes, true, [:call, {:tracer, self()}])
+    :erlang.trace(:all, true, [:call, {:tracer, self()}])
 
     on_exit(fn ->
-      :erlang.trace(:new_processes, false, [:call])
+      :erlang.trace(:all, false, [:call])
       :erlang.trace_pattern({HalC2.JsonRpc.Connection, :ask, 4}, false, [:global])
     end)
 
@@ -326,6 +327,78 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     assert %{replaying: false} = :sys.get_state(runtime, 5_000)
     await_statuses(thread_id, ["completed", "failed"])
     refute_received {:DOWN, ^ref, :process, ^runtime, _}
+  end
+
+  # hal-c2#1737: a stop that came while the session opened waited behind the opening,
+  # and the agent got the prompt and then a cancel.
+  for instance <- @instances do
+    test "a #{instance} turn stopped while its session opens never sends the prompt",
+         %{work: work, dir: dir} do
+      hold = Path.join(dir, "hold-open")
+      File.write!(hold, "")
+      System.put_env("FAKE_ACP_HOLD_OPEN", hold)
+      on_exit(fn -> System.delete_env("FAKE_ACP_HOLD_OPEN") end)
+
+      thread_id = create_thread(work, unquote(instance), "default")
+      trace = Path.join(dir, "#{unquote(instance)}.log")
+
+      :erlang.trace_pattern(
+        {HalC2.JsonRpc.Connection, :call, 4},
+        [{[:_, "session/new", :_, :_], [], []}],
+        [:global]
+      )
+
+      :erlang.trace(:all, true, [:call, {:tracer, self()}])
+
+      on_exit(fn ->
+        :erlang.trace(:all, false, [:call])
+        :erlang.trace_pattern({HalC2.JsonRpc.Connection, :call, 4}, false, [:global])
+      end)
+
+      # Starting the turn waits on the opening the fake holds, so it runs aside.
+      sending = Task.async(fn -> send_message(thread_id, "m1", "never sent") end)
+      assert_receive {:trace, _runtime, :call, {_, :call, [_, "session/new", _, _]}}, 10_000
+
+      stop =
+        Task.async(fn ->
+          Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+        end)
+
+      await_interrupt_request(thread_id)
+      File.rm!(hold)
+
+      assert {:ok, _} = Task.await(sending, 10_000)
+      assert {:ok, _} = Task.await(stop, 10_000)
+      await_statuses(thread_id, ["interrupted"])
+
+      methods =
+        for line <- String.split(File.read!(trace), "\n", trim: true),
+            do: get_in(JSON.decode!(line), ["in", "method"])
+
+      assert "session/new" in methods
+      refute "session/prompt" in methods
+      refute "session/cancel" in methods
+
+      # The session it opened takes the next turn.
+      {:ok, _} = send_message(thread_id, "m2", "say done")
+      await_statuses(thread_id, ["interrupted", "completed"])
+    end
+  end
+
+  defp await_interrupt_request(thread_id) do
+    requested =
+      thread_id
+      |> current()
+      |> StreamState.list("turn-item")
+      |> Enum.any?(&(&1["type"] == "run_interrupt_request"))
+
+    unless requested do
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> await_interrupt_request(thread_id)
+      after
+        10_000 -> flunk("the stop was never recorded")
+      end
+    end
   end
 
   # The config the thread's own OpenCode process (its connection's pid) started with.

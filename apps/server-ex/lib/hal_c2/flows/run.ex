@@ -301,6 +301,10 @@ defmodule HalC2.Flows.Run do
     end)
   end
 
+  # A plugin's pure type whose sandbox could not boot says why (`HalC2.Plugins.why_missing/1`).
+  defp missing(type),
+    do: HalC2.Plugins.why_missing(type) || "There is no node type #{type} on this MC."
+
   defp step(flow_id, run_id, graph, node, {fired, payload}, acc) do
     id = node["id"]
     spec = NodeTypes.spec(node["type"])
@@ -319,7 +323,7 @@ defmodule HalC2.Flows.Run do
         skip(flow_id, run_id, id, acc)
 
       spec == nil ->
-        fail(flow_id, run_id, node, "There is no node type #{node["type"]} on this MC.", acc)
+        fail(flow_id, run_id, node, missing(node["type"]), acc)
 
       missing = Enum.find(required, &(not fed?(edges, &1["id"]))) ->
         fail(flow_id, run_id, node, "Nothing is connected to #{missing["label"]}.", acc)

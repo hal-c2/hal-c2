@@ -7,6 +7,8 @@
 #   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex, apps/server-ex/lib/hal_c2/acp/thread_runtime.ex
 #   apps/server-ex/lib/hal_c2/pi/thread_runtime.ex, apps/server-ex/lib/hal_c2/muse/thread_runtime.ex
 #   https://github.com/hal-c2/hal-c2/issues/254 (a resume beside a program still working)
+#   apps/server-ex/lib/hal_c2/subprocess/durable.ex, https://github.com/hal-c2/hal-c2/issues/2111
+#     (a revocation the program's files refused is kept in the MC's own data)
 #
 # A program started without durability, as every scenario of
 # recovery-and-idle-sessions.feature's is, still dies at the next boot.
@@ -85,12 +87,6 @@ Feature: Reattaching to provider programs after a restart
         | codex       |
         | claudeAgent |
         | grok        |
-
-      # The MC does not list Antigravity's background commands yet
-      # (features/providers/antigravity.feature, "Stop ends a command Antigravity left running").
-      @backlog @priority-high
-      Examples:
-        | provider    |
         | antigravity |
 
     Scenario: A Claude background subagent goes on through a restart
@@ -254,6 +250,21 @@ Feature: Reattaching to provider programs after a restart
       Then the other program is still running
       And the run of "t1" is interrupted
 
+    # Windows has no named pipe that outlives its owner this way, and tracks no programs.
+    @priority-low
+    Scenario: On Windows a restart still interrupts the turn
+      Given the MC runs on Windows
+      And thread "t1" has a running turn on "codex"
+      When the MC restarts
+      Then the run of "t1" is interrupted
+
+    # The shim gives an MC ten minutes (HalC2.Subprocess.Durable), read from when its
+    # helper last touched the program's dir.
+    Scenario: A program whose MC never came back ends itself
+      Given thread "t1" has a running turn on "codex"
+      When the MC dies and does not start again within ten minutes
+      Then no program of "t1" is left running
+
   Rule: What a restart must not repeat or forget
 
     Scenario: Text streamed before a pause is not written again after a restart
@@ -367,6 +378,20 @@ Feature: Reattaching to provider programs after a restart
         | muse        |
         | acpRegistry |
 
+    # A full or read-only disk refuses the program's record of the revocation; the MC
+    # keeps it in its own data until the program's next save can take it.
+    Scenario: A credential revoked while the program's files could not be written stays revoked
+      Given the MC offers its agents the HAL-C2 MCP server
+      And thread "t1" has a running turn on "codex"
+      And the program of "t1" has saved the credential of its agent
+      And the files of the program of "t1" cannot be written
+      When the credential of "t1" is revoked
+      And the MC dies
+      And the files of the program of "t1" can be written again
+      And the MC restarts
+      Then the provider process of "t1" is the one that was running
+      And a call with that credential is refused with "invalid_mcp_credential"
+
   Rule: Still to come
 
     @backlog @priority-high
@@ -388,19 +413,3 @@ Feature: Reattaching to provider programs after a restart
         | pi          |
         | muse        |
         | acpRegistry |
-
-    # Windows has no named pipe that outlives its owner this way, and tracks no programs.
-    @backlog @priority-low
-    Scenario: On Windows a restart still interrupts the turn
-      Given the MC runs on Windows
-      And thread "t1" has a running turn on "codex"
-      When the MC restarts
-      Then the run of "t1" is interrupted
-
-    # The shim gives an MC ten minutes (HalC2.Subprocess.Durable). What runs here is the
-    # program going on in the meantime; waiting that out is not a test worth its time.
-    @backlog
-    Scenario: A program whose MC never came back ends itself
-      Given thread "t1" has a running turn on "codex"
-      When the MC dies and does not start again within ten minutes
-      Then no program of "t1" is left running
