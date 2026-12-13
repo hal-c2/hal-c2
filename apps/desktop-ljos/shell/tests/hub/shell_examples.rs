@@ -491,7 +491,11 @@ fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
         .unwrap();
     example.advance(16);
     assert_eq!(slot(&example), 0.0, "the sidebar snaps shut");
-    assert_eq!(number(&engine, drawer, "opacity"), 1.0, "the drawer is there");
+    assert_eq!(
+        number(&engine, drawer, "opacity"),
+        1.0,
+        "the drawer is there"
+    );
     example.toggle_sidebar();
     engine
         .write_by_name(root, "drawerOpen", Value::Bool(false))
