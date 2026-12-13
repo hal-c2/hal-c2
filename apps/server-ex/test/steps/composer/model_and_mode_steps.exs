@@ -163,7 +163,7 @@ defmodule HalC2.Steps.Composer.ModelAndMode do
     context
   end
 
-  step ~r/^its turn runs on "(?<model>[^"]+)"$/,
+  step ~r/^(?:its turn|the queued message) runs on "(?<model>[^"]+)"$/,
        %{args: [model]} = context do
     started = context[:turns_before] || 0
 

@@ -228,7 +228,7 @@ Feature: Changing model and provider mid-thread
 
     Examples:
       | target                                 | outcome                                                                     |
-      | "codex"                                | the queued message runs on "codex"                                          |
+      | "codex"                                | the queued message runs on the "codex" instance                             |
       | another account of "claudeAgent"       | the queue is held, and resuming it once the work has ended runs the message |
 
   # Upstream #25610: a handoff too big even for a fresh conversation still fails.
