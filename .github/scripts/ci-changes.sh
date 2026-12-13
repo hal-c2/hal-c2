@@ -24,8 +24,8 @@
 # thought of runs everything.
 set -euo pipefail
 
-not_mc='^(docs/|apps/(tui|mobile|marketing)/|assets/|[^/]*\.md$|(.*/)?README\.md$)'
-not_tui='^(docs/|apps/(server-ex|mobile|marketing)/|native/|assets/|[^/]*\.md$)'
+not_mc='^(docs/|apps/(tui|mobile)/|assets/|[^/]*\.md$|(.*/)?README\.md$)'
+not_tui='^(docs/|apps/(server-ex|mobile)/|native/|assets/|[^/]*\.md$)'
 # test/support is shared by every tier, so it is in none of these. Unit tests read neither
 # features/ nor test/steps/, which only scenarios_test.exs loads.
 not_unit='^(features/|apps/server-ex/(prop|proof|test/steps)/)'

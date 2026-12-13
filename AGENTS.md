@@ -138,7 +138,7 @@ Full glossary with file links: `docs/internals/glossary.md`
 
 - `apps/server-ex` - the MC (Elixir/OTP): run and test with `mise exec -- mix ...`; read its README first.
 - `apps/desktop` - the desktop: a Ljós Rust shell with its QML bricks in `packages/qml`. `apps/mobile` - the phone: the desktop's shell with the phone's own controllers and its root, `HalC2.Mobile` in `packages/qml`; read `docs/internals/mobile.md` first. `apps/tui` - the QML TUI on opentui-qml; its scenarios run with `TUI_FEATURES="<globs>.feature" bun test ./features/runner.ts`.
-- `apps/marketing` is the site. `plugins/` holds the plugins. `native/` holds native helpers such as the SnapShot capture helpers and libghostty-vt.
+- The site lives in the `hal-c2/hal-c2-site` repo. `plugins/` holds the plugins. `native/` holds native helpers such as the SnapShot capture helpers and libghostty-vt.
 - `features/` - the Gherkin behaviour ledger; see `features/README.md`.
 - `packages/contracts` - Effect/Schema contracts plus small derived helpers. No heavy runtime logic.
 - `packages/shared` - shared runtime utils, subpath exports, no barrel.

@@ -1092,7 +1092,9 @@ pub struct Live {
     /// [`Resolution::is_alive`] every lookup here is decided with.
     pub is_alive: Arc<dyn Fn(i64) -> bool + Send + Sync>,
     /// Whether a port is free for the MC to take: the
-    /// [`Resolution::is_free`] its port is chosen with.
+    /// [`Resolution::is_free`] its port is chosen with. A test whose
+    /// fake MC never listens says `|_| true`, so a parallel test taking
+    /// its port cannot fail the launch.
     pub is_free: Arc<dyn Fn(u16) -> bool + Send + Sync>,
     /// The process group of an MC this launch started, from its
     /// spawn until it exits or is handed over: how a quit during
@@ -1574,7 +1576,7 @@ mod tests {
             node: "node".into(),
             timeout: Duration::from_secs(5),
             is_alive: Arc::new(process_is_alive),
-            is_free: Arc::new(port_is_free),
+            is_free: Arc::new(|_| true),
             started_pgid: Arc::new(AtomicI32::new(0)),
             spawn_permit: SpawnPermit::unconditional(),
         };

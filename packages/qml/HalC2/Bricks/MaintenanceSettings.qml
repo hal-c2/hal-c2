@@ -192,6 +192,16 @@ SettingsPage {
                     wrapMode: Text.Wrap
                 }
 
+                Label {
+                    objectName: "maintenanceServerUpdateBlocked-" + machine.environmentId
+                    Layout.fillWidth: true
+                    visible: machine.may && machine.modelData.target.length > 0 && (machine.modelData.serverUpdateBlocked || "").length > 0
+                    text: machine.modelData.serverUpdateBlocked || ""
+                    color: page.muted
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+
                 Flow {
                     Layout.fillWidth: true
                     spacing: Theme.space.sm
@@ -207,7 +217,7 @@ SettingsPage {
                     ShellButton {
                         objectName: "maintenanceUpdate-" + machine.environmentId
                         visible: machine.modelData.target.length > 0 && (machine.modelData.path === "update" || machine.modelData.path === "desktop")
-                        enabled: !machine.modelData.updating
+                        enabled: !machine.modelData.updating && !(machine.modelData.serverUpdateBlocked || "")
                         primary: true
                         text: machine.modelData.updating ? qsTr("Updating…")
                               : machine.modelData.path === "desktop" ? qsTr("Update the desktop app to %1").arg(machine.modelData.target)

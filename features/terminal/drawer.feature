@@ -214,9 +214,9 @@ Feature: The desktop's terminal drawer
   Rule: The drawer has its own room under the thread
 
     # On macOS the desktop drawer ran past the window's right edge: its buttons were
-    # gone and its list showed only icons.
+    # gone and its tabs showed only icons.
     @desktop
-    Scenario Outline: The drawer's buttons and its list of terminals are inside the window
+    Scenario Outline: The drawer's buttons and its tabs are inside the window
       Given the MC runs these terminals for "t1":
         | terminal | label      |
         | term-1   | Terminal 1 |
@@ -224,7 +224,7 @@ Feature: The desktop's terminal drawer
       And the user's shell has the drawer <where>
       When the user toggles the terminal drawer
       Then the drawer's buttons are inside the window
-      And the drawer's list names "Terminal 1" and "Terminal 2" under "Single (1)" inside the window
+      And the drawer's tabs name "Terminal 1" and "Terminal 2" inside the window
 
       Examples:
         | where                                    |

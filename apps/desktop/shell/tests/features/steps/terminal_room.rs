@@ -131,18 +131,18 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
-        &format!("the drawer's list names {Q} and {Q} under {Q} inside the window"),
+        &format!("the drawer's tabs name {Q} and {Q} inside the window"),
         |world, c, _| {
             let brick = brick::shown(world)?;
             let wanted = [c[0].clone(), c[1].clone()];
-            world.wait_for("the drawer's list", move |w| {
+            world.wait_for("the drawer's tabs", move |w| {
                 shown_named(w, &brick, "terminalTab").is_ok_and(|tabs| tabs.len() == wanted.len())
             })?;
             let tabs = shown_named(world, &brick, "terminalTab")?;
             let names: Vec<String> = tabs.iter().map(|t| text(world, &brick, *t)).collect();
             expect!(
                 names == [c[0].clone(), c[1].clone()],
-                "the list names {names:?}"
+                "the tabs name {names:?}"
             );
             for tab in &tabs {
                 expect!(
@@ -156,21 +156,6 @@ pub fn register(steps: &mut Steps) {
                     brick.shows_under(world, *tab, &text(world, &brick, *tab))?,
                     "{} draws no label",
                     text(world, &brick, *tab)
-                );
-            }
-            let groups = shown_named(world, &brick, "terminalGroupLabel")?;
-            expect!(
-                groups.len() == tabs.len(),
-                "{} group labels for {} terminals",
-                groups.len(),
-                tabs.len()
-            );
-            for group in groups {
-                expect!(
-                    text(world, &brick, group) == c[2] && inside(world, &brick, group)?,
-                    "a group label says {:?} at {:?}",
-                    text(world, &brick, group),
-                    rect(world, &brick, group)?
                 );
             }
             Ok(())

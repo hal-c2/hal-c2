@@ -2009,6 +2009,10 @@ defmodule HalC2.Claude.ThreadRuntime do
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
       tools: if(Map.get(turn, :read_only), do: ["Read", "Glob", "Grep"]),
       mcp: turn.launch.mcp,
+      # The sections of HAL-C2's instructions follow what the credential may reach.
+      capabilities:
+        HalC2.Mcp.capabilities(state.thread_id, Entities.instance(turn.ids)) ||
+          HalC2.Mcp.agent_access(state.thread_id),
       mcp_connectors: connectors,
       mcp_allowed:
         if(Map.get(turn, :read_only) and turn.launch.mcp,

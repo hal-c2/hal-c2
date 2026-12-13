@@ -1883,6 +1883,44 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
+        &format!("the sandbox of {Q} cannot start because {Q}"),
+        |world, c, _| {
+            let id = c[0].clone();
+            let reason = c[1].clone();
+            change(world, &id, |entry| {
+                entry["sandboxed"] = json!(true);
+                entry["sandboxError"] = json!(reason);
+            })?;
+            world.wait_for_with(
+                |w| listed(w, &id, "")["sandboxError"] == json!(reason),
+                |_| format!("{id} is not listed with its sandbox error"),
+            )
+        },
+    );
+    steps.step(
+        &format!("the card of {Q} says of its sandbox {Q}"),
+        |world, c, _| {
+            let list = show_plugin_list(world)?;
+            let brick = shell(world)?;
+            let says = |w: &World| {
+                card(w, &brick, list, &c[0])
+                    .and_then(|card| {
+                        brick
+                            .find_under(w, card, "mcPluginSandboxError")
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|label| brick.flag(w, *label, "visible"))
+                    .map(|label| brick.text_of(w, label, "text"))
+                    .unwrap_or_default()
+            };
+            world.wait_for_with(
+                |w| says(w) == c[1],
+                |w| format!("the card says \"{}\" of its sandbox", says(w)),
+            )
+        },
+    );
+    steps.step(
         &format!("the card of {Q} offers no compile check"),
         |world, c, _| {
             let list = show_plugin_list(world)?;

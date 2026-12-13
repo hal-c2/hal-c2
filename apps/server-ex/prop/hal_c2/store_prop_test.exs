@@ -116,6 +116,7 @@ defmodule HalC2.StorePropTest do
             {1, {:call, __MODULE__, :restart, []}},
             {1, {:call, __MODULE__, :stalled_append, [batches(state), at()]}},
             {1, {:call, __MODULE__, :locked_append, [batches(state), at()]}},
+            {1, {:call, __MODULE__, :briefly_locked_append, [batches(state), at()]}},
             {1,
              {:call, __MODULE__, :locked_put_snapshot,
               [stream_id(), integer(0, max(state.seq, 1)), json_value()]}},
@@ -223,8 +224,9 @@ defmodule HalC2.StorePropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, result, {:call, mod, :stalled_append, args}),
-    do: next_state(state, result, {:call, mod, :append, args})
+  def next_state(state, result, {:call, mod, call, args})
+      when call in [:stalled_append, :briefly_locked_append],
+      do: next_state(state, result, {:call, mod, :append, args})
 
   def next_state(state, _result, {:call, _, :append, [batches, at]}) do
     Enum.reduce(batches, state, fn {kind, id, changes}, state ->
@@ -404,6 +406,11 @@ defmodule HalC2.StorePropTest do
     # The last seq written, or the end of the log when nothing was.
     result == {:ok, state.seq + written}
   end
+
+  # A lock held past one try's wait is waited out: the store tries again, once the
+  # other writer lets go, and the append lands as any other does.
+  def postcondition(state, {:call, mod, :briefly_locked_append, args}, {result, retried}),
+    do: retried == 1 and postcondition(state, {:call, mod, :append, args}, result)
 
   def postcondition(_state, {:call, _, :append_failing, _}, result),
     do: match?({:error, _}, result)
@@ -614,6 +621,28 @@ defmodule HalC2.StorePropTest do
   def locked_append(batches, at), do: under_lock(fn -> append(batches, at) end)
 
   def locked_put_snapshot(id, seq, value), do: under_lock(fn -> put_snapshot(id, seq, value) end)
+
+  # Another writer holds the lock past the store's first try and lets go as the store
+  # says it will try again (`HalC2.Test.StoreLock`). Answers the append's result and
+  # how many retries the store logged.
+  def briefly_locked_append(batches, at) do
+    lock = HalC2.Test.StoreLock.hold_once(Store, Store.home_path())
+
+    try do
+      result = append(batches, at)
+      {result, count_retries(lock.ref, 0)}
+    after
+      HalC2.Test.StoreLock.release(lock)
+    end
+  end
+
+  defp count_retries(ref, n) do
+    receive do
+      {:store_retried, ^ref} -> count_retries(ref, n + 1)
+    after
+      0 -> n
+    end
+  end
 
   def locked_put_cold(id, reset?) do
     rows = [{"turn-item", "locked-i", "r0", 0, 1, %{"id" => "locked-i"}}]
