@@ -601,14 +601,25 @@ defmodule HalC2.Vcs do
   end
 
   # Branch name to the worktree it is checked out in, for worktrees still on disk.
+  # `-z` keeps paths with newlines whole, but git before 2.36 lacks it; there the
+  # newline-separated list is read instead.
   defp worktree_branches(cwd) do
-    case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
-      {:ok, out} ->
-        out
-        |> String.split(<<0, 0>>, trim: true)
-        |> Enum.flat_map(fn entry ->
-          fields = String.split(entry, <<0>>, trim: true)
+    listed =
+      case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
+        {:ok, out} ->
+          {:ok, out |> String.split(<<0, 0>>, trim: true) |> Enum.map(&String.split(&1, <<0>>))}
 
+        _ ->
+          with {:ok, out} <- Git.ok(cwd, ~w(worktree list --porcelain)),
+               do:
+                 {:ok,
+                  out |> String.split("\n\n", trim: true) |> Enum.map(&String.split(&1, "\n"))}
+      end
+
+    case listed do
+      {:ok, entries} ->
+        entries
+        |> Enum.flat_map(fn fields ->
           path =
             Enum.find_value(
               fields,
@@ -767,6 +778,11 @@ defmodule HalC2.Vcs do
 
   # --- worktrees ------------------------------------------------------------------
 
+  # Git for Windows refuses paths past 260 characters unless `core.longpaths` is on;
+  # worktrees get it for themselves, leaving the user's configuration as it was.
+  # Other gits ignore the setting.
+  @long_paths ~w(-c core.longpaths=true)
+
   @doc """
   `vcs.createWorktree`: checks out `refName` (or a new branch from it) in a new
   worktree, by default `<home>/worktrees/<repo>/<branch>`, with its submodules. A new
@@ -780,8 +796,9 @@ defmodule HalC2.Vcs do
     args =
       if input["newRefName"],
         # No upstream yet: a new branch started from `origin/dev` must not push to `dev`.
-        do: ["worktree", "add", "--no-track", "-b", input["newRefName"], path, ref],
-        else: ["worktree", "add", path, ref]
+        do:
+          @long_paths ++ ["worktree", "add", "--no-track", "-b", input["newRefName"], path, ref],
+        else: @long_paths ++ ["worktree", "add", path, ref]
 
     fresh = not File.exists?(path)
     new_branch = input["newRefName"] && not branch?(cwd, input["newRefName"])
@@ -859,7 +876,11 @@ defmodule HalC2.Vcs do
   """
   def clear_worktree(cwd, path, branch) do
     Git.run(cwd, ["worktree", "unlock", path])
-    Git.run(cwd, ["worktree", "remove", "--force", path], timeout: worktree_timeout())
+
+    Git.run(cwd, @long_paths ++ ["worktree", "remove", "--force", path],
+      timeout: worktree_timeout()
+    )
+
     File.rm_rf(path)
     Git.run(cwd, ["worktree", "prune"])
     for name <- List.wrap(branch), do: Git.run(cwd, ["branch", "-D", "--", name])
@@ -1088,7 +1109,10 @@ defmodule HalC2.Vcs do
   @doc "`vcs.removeWorktree`; a worktree that is already gone is pruned instead."
   def remove_worktree(%{"cwd" => cwd, "path" => path} = input) do
     path = Path.expand(path, cwd)
-    args = ["worktree", "remove"] ++ if(input["force"], do: ["--force"], else: []) ++ [path]
+
+    args =
+      @long_paths ++
+        ["worktree", "remove"] ++ if(input["force"], do: ["--force"], else: []) ++ [path]
 
     case Git.run(cwd, args, timeout: worktree_timeout()) do
       {:ok, %{status: 0}} ->
