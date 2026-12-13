@@ -1580,6 +1580,8 @@ Item {
                             preview: entry.preview ?? "",
                             // The run a plugin's notice offers to stop while it works; empty when none.
                             interrupt: entry.interrupt ?? "",
+                            // The host the agent sandbox refused, which the notice offers to allow; empty when none.
+                            allowHost: entry.allowHost ?? "",
                             // Work a fork carried over: "Inherited", and the thread it came from.
                             visibility: entry.visibility ?? "",
                             source: entry.source ?? "",
@@ -1846,6 +1848,8 @@ Item {
                                                 return;
                                             if (stopLink.visible && stopLink.contains(stopLink.mapFromItem(callLine, position)))
                                                 return;
+                                            if (allowLink.visible && allowLink.contains(allowLink.mapFromItem(callLine, position)))
+                                                return;
                                             const next = Object.assign({}, row.openCalls);
                                             next[call.modelData.id] = !call.open;
                                             row.openCalls = next;
@@ -1867,6 +1871,17 @@ Item {
                                             Accessible.name: qsTr("Stop the agent")
                                             onClicked: Shell.dispatch("composer.interrupt", {
                                                 runId: call.modelData.interrupt
+                                            })
+                                        }
+                                        ActionLink {
+                                            id: allowLink
+                                            objectName: "noticeAllowHost"
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: call.modelData.allowHost.length > 0
+                                            text: qsTr("Allow %1").arg(call.modelData.allowHost)
+                                            Accessible.name: qsTr("Allow the project's agents to reach %1").arg(call.modelData.allowHost)
+                                            onClicked: Shell.dispatch("composer.allowSandboxHost", {
+                                                itemId: call.modelData.id
                                             })
                                         }
                                         RowText {

@@ -2,8 +2,9 @@ import OpenTUI
 
 // The offer to update a server that is behind this app
 // (`Shell.state.updateNotice`, null when there is none), over the
-// conversation. [Update] opens the Updates page, × dismisses the notice for
-// that version; both are palette commands too.
+// conversation. [Update] opens the Updates page (hidden when the session lacks
+// server-update scopes, in which case `text` says why), × dismisses the notice
+// for that version; both are palette commands too.
 Item {
     id: notice
     objectName: "updateNotice"
@@ -24,6 +25,7 @@ Item {
     Text {
         objectName: "updateNoticeAction"
         flexShrink: 0
+        visible: notice.offer !== null && !notice.offer.blockedReason
         text: " [Update]"
         color: Theme.colors.accent
         onMouseDown: Shell.dispatch("section.open", { id: "updates" })

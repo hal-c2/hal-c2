@@ -256,6 +256,9 @@ pub struct World {
     /// What someone watching the shell's queues saw, once a step started
     /// watching.
     pub queues: Option<QueueWatch>,
+    /// The next start has no MC to pair with at all, as a first launch has
+    /// none (see [`World::start_unpaired`]).
+    unpaired: bool,
 }
 
 /// The shell's side streams as someone watching the app sees them (Ljós's
@@ -340,6 +343,7 @@ impl World {
             secrets: Rc::default(),
             frames_held: false,
             queues: None,
+            unpaired: false,
         };
         world.start();
         world
@@ -388,7 +392,7 @@ impl World {
             // desktop-qt's NativeShell has its store from the start and
             // activates on the MC's first snapshot, once `connect` opens it;
             // a shell started with no origin would be active at once.
-            mc_origin: Some(self.mc.origin()),
+            mc_origin: (!self.unpaired).then(|| self.mc.origin()),
             cache_dir: Some(home.join("cache")),
             data_dir: Some(home.join("data")),
             state_dir: Some(home.join("state")),
@@ -485,6 +489,11 @@ impl World {
         self.shell
             .as_ref()
             .is_some_and(|shell| shell.connection.client().is_ready())
+    }
+
+    /// The shell started with no MC to pair with ([`World::start_unpaired`]).
+    pub fn unpaired(&self) -> bool {
+        self.unpaired
     }
 
     /// The shell has started over its MC (NativeShell::isActive).
@@ -683,6 +692,19 @@ impl World {
 
     pub fn launch(&mut self) {
         self.start();
+    }
+
+    /// The desktop starts again with no environment at all: no MC paired and
+    /// nothing kept of the one it had. That is not the connection dropping
+    /// (the environment stays, offline); the shell knows no environment.
+    pub fn start_unpaired(&mut self) -> Outcome {
+        self.quit()?;
+        let cache = self.home.path().join("cache");
+        std::fs::remove_dir_all(&cache).map_err(|e| Failure(format!("clearing the cache: {e}")))?;
+        std::fs::create_dir_all(&cache).map_err(|e| Failure(format!("the cache: {e}")))?;
+        self.unpaired = true;
+        self.launch();
+        Ok(())
     }
 
     /// Dispatches `thread.new`; the draft it opens (if any) becomes draft_id.

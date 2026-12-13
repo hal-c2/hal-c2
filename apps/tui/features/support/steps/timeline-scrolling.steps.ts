@@ -20,6 +20,8 @@ import {
   type ThreadWorld,
 } from "../threadWorld.ts";
 import { findObject, pressKey, snapshot } from "../world.ts";
+import { synced, type SyncWorld } from "../streamSyncWorld.ts";
+import { addCommand, startRun } from "../turnWorld.ts";
 
 interface ScrollWorld extends ThreadWorld {
   /** The offset the view was at when a step noted it. */
@@ -402,3 +404,100 @@ step("the newest rows are shown at the end", async (ctx: ScrollWorld) => {
 step('"Scroll to end" is no longer offered', async (ctx: ScrollWorld) => {
   expect(await snapshot(ctx)).not.toContain("Scroll to end");
 });
+
+// --- the newest turns ------------------------------------------------------------------
+
+// A client's window holds the newest runs with about 200 turn items between them
+// (client-runtime's THREAD_WINDOW_ITEMS): fifteen runs of twenty commands are more.
+const RUNS = 15;
+const COMMANDS_PER_RUN = 20;
+const WINDOW_ITEMS = 200;
+
+step("the thread has more turns than a client loads at once", async (ctx: SyncWorld) => {
+  for (let run = 0; run < RUNS; run += 1) {
+    await startRun(ctx, (RUNS - run) * 60, "completed");
+    for (let n = 0; n < COMMANDS_PER_RUN; n += 1) await addCommand(ctx, run * 100 + n);
+  }
+});
+
+step("the user opens it again", async (ctx: SyncWorld) => {
+  await synced(ctx);
+});
+
+step("the client asks its MC for the newest turns only", (ctx: SyncWorld) => {
+  const asked = ctx.synced!.mc.subs.at(-1)!;
+  expect(asked.window).toEqual({ items: WINDOW_ITEMS });
+});
+
+step("only those turns are sent and shown", (ctx: SyncWorld) => {
+  const asked = ctx.synced!.mc.subs.at(-1)!;
+  // Ten runs of twenty make the 200 items; the five before them stay with the MC.
+  expect(asked.floor).toBe(RUNS - WINDOW_ITEMS / COMMANDS_PER_RUN + 1);
+  const sent = asked.rows!.filter((row) => row.startsWith("turn-item:"));
+  expect(sent).toHaveLength(WINDOW_ITEMS);
+  expect(sent).toContain(`turn-item:call-${(RUNS - 1) * 100}`);
+  expect(sent).not.toContain("turn-item:call-0");
+  expect(asked.rows).not.toContain("message:message:run-1");
+  expect(ctx.page?.hasMore).toBe(true);
+});
+
+// --- a tall reply that arrived while the user was away ---------------------------------
+
+const TALL_PARAGRAPHS = 80;
+const TALL_END = `The end of the tall reply.`;
+
+step(
+  "{string} got a long reply while the user was in another thread",
+  async (ctx: ScrollWorld, title: string) => {
+    // The thread the user is looking at is "Fix checkout"; they leave it for another.
+    const current = ctx.fake!.latestShell();
+    ctx.fake!.emitShell({
+      ...current,
+      threads: current.threads.map((row, i) => (i === 0 ? { ...row, title } : row)),
+    });
+    await updateThread(ctx, () => ({ title, messages: replies(LONG, "Tax") }));
+    const held = ctx.thread as OrchestrationThread;
+    ctx.fake!.emitThread(detailOf("t2", "Docs", replies(3, "Docs")));
+    await open(ctx, addThread(ctx, "t2", "Docs"));
+    await render(ctx);
+    // The reply lands on the thread the user is not looking at.
+    const tall = Array.from({ length: TALL_PARAGRAPHS }, (_, i) => `Paragraph ${i} of the reply.`);
+    ctx.fake!.emitThread({
+      ...held,
+      messages: [
+        ...held.messages,
+        message("m-tall", "assistant", [...tall, TALL_END].join("\n\n"), 99),
+      ],
+    });
+    await render(ctx);
+  },
+);
+
+step("the user switches to {string}", async (ctx: ScrollWorld, _title: string) => {
+  await open(ctx, threadKey("t1" as never));
+  await render(ctx);
+});
+
+step("the user presses {string} in {string}", async (ctx: ScrollWorld, _label: string) => {
+  await open(ctx, threadKey("t1" as never));
+  await render(ctx);
+  await scrollUp(ctx, 3);
+  expect(await snapshot(ctx)).toContain("Scroll to end");
+  ctx.host!.dispatch("timeline.showEnd");
+  await settle();
+  await render(ctx);
+});
+
+step(
+  "the end of the reply is in view, with no {string} left to press",
+  async (ctx: ScrollWorld, label: string) => {
+    const screen = await snapshot(ctx);
+    // The reply is taller than the view, so only its real end shows it.
+    expect(Number(timelineView(ctx).get("contentHeight"))).toBeGreaterThan(
+      Number(timelineView(ctx).get("layoutHeight")) * 2,
+    );
+    expect(screen).toContain(TALL_END);
+    expect(screen).not.toContain(label);
+    expect(atEnd(ctx)).toBe(true);
+  },
+);

@@ -132,9 +132,14 @@ Feature: Runs, interruptions and the queue
     When the user's message was <how>
     Then the message is marked "<marker>"
 
+    # The terminal client already follows the replacement below.
+    @backlog-tui
+    Examples:
+      | how                           | marker                        |
+      | queued behind the active turn | Queued behind the active turn |
+
     Examples:
       | how                                  | marker                                                    |
-      | queued behind the active turn        | Queued behind the active turn                             |
       | sent as a steer                      | Steered the active turn                                   |
       | queued and later promoted to a steer | Originally queued, then promoted to steer the active turn |
 
@@ -146,7 +151,8 @@ Feature: Runs, interruptions and the queue
     When the user's message was <how>
     Then the message is <marked>
 
-    @backlog
+    # The desktop and the phone still mark a queued message.
+    @backlog-desktop @backlog-mobile
     Examples:
       | how                           | marked     |
       | queued behind the active turn | not marked |
