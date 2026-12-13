@@ -184,21 +184,29 @@ Feature: Terminal tabs and splits
         | 1      | 3    |
 
 
+    # The drawer's tabs once sat in a list down its right side; terminal tabs belong on top.
     @desktop
-    Scenario: The terminal list names each group and how many terminals it holds
+    Scenario: The drawer's tabs run along its top, one per group
       Given the thread has one terminal on its own, a group of two side by side, and a stacked group of three
-      When the user looks at the terminal list
-      Then the groups are labelled "Single", "Side by side" and "Stacked"
-      And each label shows how many terminals the group holds
-      And choosing a group's label makes that group's terminal active
+      When the user looks at the drawer's tabs
+      Then the tabs read "Terminal 1", "Terminal 2 +1" and "Terminal 4 +2" from left to right above the terminals
+      And the tabs say their groups are "Single", "Side by side" and "Stacked"
+      And choosing a tab makes that group's terminal active
 
     @desktop
-    Scenario: A single terminal shows its actions without a terminal list
+    Scenario: A single terminal shows its actions without tabs
       Given the thread has one terminal
       Then the terminal offers split, new and close actions above its own corner
-      And no terminal list is shown
+      And the drawer shows no tabs
       When the user opens a second terminal
-      Then the terminal list appears beside the terminals with the same actions
+      Then the drawer's tabs appear along its top beside the same actions
+      And the terminals keep the drawer's full width
+
+    @desktop
+    Scenario: Tabs that outgrow the drawer scroll sideways to the active one
+      Given a drawer too narrow for its tabs holds six terminals
+      Then the tabs stay on one row along the top
+      And the active tab is scrolled into view
 
     @desktop
     Scenario: Clicking a terminal in a split makes it the active one

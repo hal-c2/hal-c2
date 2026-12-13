@@ -1,14 +1,16 @@
 defmodule HalC2.WebSocketProvidersPropTest do
   @moduledoc """
   Provider status changes on one client socket's config subscriptions, against what
-  the socket promises: a burst of changes that reaches it while it is busy is answered
+  the socket promises: tellings of a change that queue up while it is busy are answered
   with one `config.providers` per subscription, holding the list as it is now, never
-  one per change.
+  one per telling. `HalC2.Settings` gathers a burst of changes into one telling
+  (`notify_providers/0`), so the property tells the socket as Settings does once each
+  burst has passed.
 
   A small pool of config subscription ids on one socket (id 0 always held, so the
   socket stays a settings watcher). Commands subscribe an id, unsubscribe it, and
-  hold the socket busy (`:sys.suspend/1`) while `n` provider changes reach it
-  (`burst`). After every step the socket must answer a ping with nothing else pending,
+  hold the socket busy (`:sys.suspend/1`) while `n` tellings of a provider change reach
+  it (`burst`). After every step the socket must answer a ping with nothing else pending,
   and after a burst every held subscription must have received exactly one update.
   """
 
@@ -138,13 +140,16 @@ defmodule HalC2.WebSocketProvidersPropTest do
     end
   end
 
-  # `n` provider changes reach the socket while it takes nothing; `ids` are the config
-  # subscriptions it holds. Each must get one `config.providers`, nothing more.
+  # `n` tellings of a provider change reach the socket while it takes nothing, each as
+  # Settings sends it to its watchers; `ids` are the config subscriptions it holds.
+  # Each must get one `config.providers`, nothing more.
   def burst(ids, n) do
     :ok = :sys.suspend(get(:socket))
-    for _ <- 1..n, do: HalC2.Settings.notify_providers()
-    # Settings has sent every change to the socket once it answers.
-    _ = :sys.get_state(HalC2.Settings)
+    watchers = :sys.get_state(HalC2.Settings).watchers
+
+    for _ <- 1..n,
+        do: HalC2.Watchers.notify(watchers, {:hal_c2_providers_changed, node()})
+
     :ok = :sys.resume(get(:socket))
 
     frames = until_pong()

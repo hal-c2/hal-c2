@@ -325,6 +325,23 @@ pub fn find_model(instance: &Instance, model: &str) -> Obj {
         .unwrap_or_default()
 }
 
+/// Whether `selection` targets an Antigravity model its environment has not
+/// set up: either the provider is not ready, or a named model is absent from
+/// its catalog (Antigravity's default sentinel rides through when ready).
+pub fn antigravity_unavailable(instance: Option<&Instance>, selection: &Obj) -> bool {
+    let Some(instance) = instance else {
+        return false;
+    };
+    if instance.driver != "antigravity" {
+        return false;
+    }
+    if !instance.ready() {
+        return true;
+    }
+    let model = text(selection, "model");
+    !model.is_empty() && model != ANTIGRAVITY_DEFAULT && find_model(instance, model).is_empty()
+}
+
 /// The model another account of the same provider runs for `model`: the
 /// same slug, else a built-in named so or aliased so (a custom model of the
 /// same name is the user's own, not this one); empty when it has none.

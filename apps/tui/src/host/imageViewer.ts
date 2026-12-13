@@ -2,7 +2,7 @@ import type { ImagePreview } from "@hal-c2/opentui-image";
 
 import { clip } from "../format.ts";
 import type { TuiSize } from "./layoutState.ts";
-import { FALLBACK_CELL_PIXELS, type CellPixels } from "./timelineState.ts";
+import { attachmentSize, FALLBACK_CELL_PIXELS, type CellPixels } from "./timelineState.ts";
 
 /**
  * Published under `imageViewer` (null when closed): an image attachment open
@@ -68,12 +68,11 @@ export function buildImageViewerState(input: {
     cellWidth: cell.width,
     cellHeight: cell.height,
   });
-  const sizeKb = Math.max(1, Math.round(input.attachment.sizeBytes / 1024));
   const hint = input.size.columns >= 48 ? "Esc / click to close" : "Esc close";
   const metadataWidth = Math.max(4, input.size.columns - hint.length - 9);
   return {
     id: input.attachment.id,
-    title: `${clip(input.attachment.name, metadataWidth)} · ${sizeKb} KB`,
+    title: `${clip(input.attachment.name, metadataWidth)} · ${attachmentSize(Math.max(1024, input.attachment.sizeBytes))}`,
     hint,
     source: input.image.source,
     ...fitted,

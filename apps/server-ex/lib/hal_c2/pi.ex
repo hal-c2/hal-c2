@@ -113,7 +113,8 @@ defmodule HalC2.Pi do
   `--approve` and Pi's own remembered trust), and `:extra` (arguments after HAL-C2's own).
   """
   def launch(instance, opts \\ []) do
-    with {:ok, args} <- resolve_launch_args(HalC2.Acp.setting(instance, "launchArgs")) do
+    with {:ok, args} <- resolve_launch_args(HalC2.Acp.setting(instance, "launchArgs")),
+         :ok <- if(opts[:trusted] == false, do: HalC2.Acp.pi_floor(instance), else: :ok) do
       bare = Keyword.get(opts, :bare, false)
       ephemeral = Keyword.get(opts, :ephemeral, false)
       extension = not bare and not ephemeral

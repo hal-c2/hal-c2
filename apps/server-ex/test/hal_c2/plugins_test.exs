@@ -423,6 +423,61 @@ defmodule HalC2.PluginsTest do
     assert {:ok, "swap"} = call("runner", "swap", :all)
   end
 
+  # The host decides on the manifest it holds whether a call needs the shell's scope,
+  # and the caller then runs the module loaded when it dispatches (hal-c2/hal-c2#1817).
+  # The host is suspended while the caller's request reaches it, so the caller can be
+  # held between the reply and the dispatch while a version that marks the call exec is
+  # installed: that version must not load under the call, nor run it.
+  test "a reload between a call's reply and its dispatch cannot run a method it newly marks exec" do
+    reclassified_package("swapper", "1", [])
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "swapper", "acceptPermissions" => []})
+
+    host = Process.whereis(Plugins)
+    :ok = :sys.suspend(host)
+    :erlang.trace(host, true, [:receive])
+    me = self()
+    caller = spawn(fn -> send(me, {:answered, call("swapper", "swap", @operator)}) end)
+
+    assert_receive {:trace, ^host, :receive,
+                    {:"$gen_call", {^caller, _}, {:context, "swapper", "swap", false}}}
+
+    :erlang.trace(host, false, [:receive])
+    true = :erlang.suspend_process(caller)
+    :ok = :sys.resume(host)
+
+    # Taken after the caller's request, so the host has replied to it by now.
+    reclassified_package("swapper", "2", ["swap"])
+    Plugins.handle("rescan", %{})
+    true = :erlang.resume_process(caller)
+    assert_receive {:answered, {:ok, "swap 1"}}
+    assert %{"version" => "1", "reloadError" => error} = listed("swapper")
+    assert error =~ "swap is running for a session without terminal:operate"
+
+    # Once the call ended, the version loads, and the call needs the scope.
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "2", "reloadError" => nil} = listed("swapper")
+
+    assert {:error, %{"_tag" => "EnvironmentScopeRequiredError"}} =
+             call("swapper", "swap", @operator)
+
+    assert {:ok, "swap 2"} = call("swapper", "swap", @operator ++ ["terminal:operate"])
+  end
+
+  test "a call made with the shell's scope does not hold back a version that marks it exec" do
+    reclassified_package("swapper", "1", [])
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "swapper", "acceptPermissions" => []})
+
+    assert {:ok, module, context, nil} =
+             GenServer.call(Plugins, {:context, "swapper", "swap", true})
+
+    reclassified_package("swapper", "2", ["swap"])
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "2", "reloadError" => nil} = listed("swapper")
+    assert {:ok, "swap 2"} = module.call("swap", nil, context)
+  end
+
   test "a client's settings write cannot change whether a plugin is on, what it was granted or its settings" do
     package("notes", "1", ["slack:read"])
     Plugins.handle("rescan", %{})
@@ -572,6 +627,97 @@ defmodule HalC2.PluginsTest do
     assert GenServer.call(pid, :settings) == %{"count" => 5}
     refute_received {:changed, _, _, _}
     refute_received {:started, _, _}
+  end
+
+  # hal-c2/hal-c2#1674: an off package that never ran has no code to check a save with.
+  test "a package is not turned on with settings its code refuses, saved while it was off" do
+    Process.register(self(), :plugins_test)
+
+    code_package("off", "1", [{"worker.ex", worker_source("off", :live)}], [
+      %{"key" => "count", "label" => "Count", "type" => "number", "default" => 1}
+    ])
+
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = save("off", %{"count" => 500})
+
+    assert {:error, %{"_tag" => "PluginSettingsInvalid", "message" => message}} =
+             Plugins.handle("enable", %{"id" => "off", "acceptPermissions" => []})
+
+    assert message =~ "count: too many"
+    refute_received {:started, _, _}
+    assert %{sup: nil} = plugin("off")
+    assert get_in(HalC2.Settings.settings(), ["plugins", "off", "enabled"]) == false
+
+    # Its code now checks a save while it is off, as it does while it runs.
+    assert {:error, %{"_tag" => "PluginSettingsInvalid", "message" => "count: too many"}} =
+             save("off", %{"count" => 600})
+
+    assert stored("off") == %{"count" => 500}
+    assert {:ok, _} = save("off", %{"count" => 5})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "off", "acceptPermissions" => []})
+    assert_receive {:started, _, %{"count" => 5}}
+  end
+
+  test "a plugin does not start on settings its code refuses, written to the settings document" do
+    Process.register(self(), :plugins_test)
+
+    code_package("hand", "1", [{"worker.ex", worker_source("hand", :live)}], [
+      %{"key" => "count", "label" => "Count", "type" => "number", "default" => 1}
+    ])
+
+    {settings, version} = HalC2.Settings.get()
+
+    plugins =
+      Map.put(settings["plugins"] || %{}, "hand", %{
+        "enabled" => true,
+        "granted" => [],
+        "settings" => %{"count" => 500}
+      })
+
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+    Plugins.handle("rescan", %{})
+
+    refute_received {:started, _, _}
+    assert %{sup: nil, failed: true, last_error: error} = plugin("hand")
+    assert error =~ "count: too many"
+  end
+
+  # A `validate_settings/1` that answers neither `:ok` nor `{:error, _}` refuses the
+  # plugin, with the host still up, when it starts and when it is turned on.
+  test "a plugin whose validate_settings answers neither :ok nor an error is refused, the host stays up" do
+    Process.register(self(), :plugins_test)
+
+    code_package("odd", "1", [{"worker.ex", worker_source("odd", :odd)}], [
+      %{"key" => "count", "label" => "Count", "type" => "number", "default" => 1}
+    ])
+
+    Plugins.handle("rescan", %{})
+
+    assert {:error, %{"_tag" => "PluginSettingsInvalid", "message" => message}} =
+             Plugins.handle("enable", %{"id" => "odd", "acceptPermissions" => []})
+
+    assert message =~ "validate_settings/1 answered :error."
+    refute_received {:started, _, _}
+    assert %{sup: nil} = plugin("odd")
+    assert get_in(HalC2.Settings.settings(), ["plugins", "odd", "enabled"]) == false
+
+    # Written to the settings document by hand, it does not start either.
+    {settings, version} = HalC2.Settings.get()
+
+    plugins =
+      Map.put(settings["plugins"] || %{}, "odd", %{
+        "enabled" => true,
+        "granted" => [],
+        "settings" => %{}
+      })
+
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+    Plugins.handle("rescan", %{})
+
+    refute_received {:started, _, _}
+    assert %{sup: nil, failed: true, last_error: error} = plugin("odd")
+    assert error =~ "validate_settings/1 answered :error."
+    assert Process.alive?(Process.whereis(HalC2.Plugins))
   end
 
   test "a plugin restarted after a crash runs with the settings saved last" do
@@ -1097,6 +1243,23 @@ defmodule HalC2.PluginsTest do
     assert %{restarts: 0, last_error: nil} = plugin("notes")
   end
 
+  # Plugins that start agents on provider instances hear of it; a plugin that asked only
+  # for Slack does not.
+  test "another account signing in to a provider instance reaches the plugins that run agents" do
+    listener("slacker")
+    listener("runner", "threads:create")
+
+    Plugins.provider_account("codex-work")
+    assert_receive {:heard, "runner", %{"type" => "provider.account"} = event, runner}
+    assert event == %{"type" => "provider.account", "instanceId" => "codex-work"}
+
+    # Every delivery started as the host handled the cast; the runner's has ended.
+    :sys.get_state(Plugins)
+    await_down(runner)
+    refute_received {:heard, "slacker", _, _}
+    refute_received {:heard, "runner", _, _}
+  end
+
   test "a Slack event waiting behind a slow handler is dropped when the plugin is turned off" do
     {first, waiting, _previous} = queued_behind_slow_handler()
 
@@ -1253,6 +1416,33 @@ defmodule HalC2.PluginsTest do
     Plugins.handle("rescan", %{})
   end
 
+  # A package whose manifest marks `exec` the calls it is given; its MC part answers
+  # `swap` with its version.
+  defp reclassified_package(id, version, exec) do
+    dir = Path.join(plugins_dir(), id)
+    File.rm_rf!(dir)
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => id,
+        "name" => id,
+        "version" => version,
+        "description" => "A package whose update marks a call exec.",
+        "apiVersion" => 1,
+        "execCalls" => exec
+      })
+    )
+
+    File.write!(Path.join([dir, "mc", "swapper.ex"]), """
+    defmodule HalC2PluginsTest.Reclassified#{Macro.camelize(id)} do
+      @behaviour HalC2.Plugins.Extension
+      def call("swap", _input, _context), do: {:ok, "swap #{version}"}
+    end
+    """)
+  end
+
   # A package with MC sources `[{name, source}]`, replacing what the directory held.
   defp code_package(id, version, sources, settings \\ []) do
     dir = Path.join(plugins_dir(), id)
@@ -1303,6 +1493,22 @@ defmodule HalC2.PluginsTest do
 
         :refuse ->
           "def settings_changed(pid, settings, old), do: GenServer.call(pid, {:refuse, settings, old})"
+
+        :odd ->
+          ""
+      end
+
+    # `:odd` answers `validate_settings/1` with neither `:ok` nor `{:error, _}`.
+    validate =
+      case live do
+        :odd ->
+          "def validate_settings(_settings), do: :error"
+
+        _ ->
+          """
+          def validate_settings(%{"count" => count}) when count > 100, do: {:error, "count: too many"}
+          def validate_settings(_settings), do: :ok
+          """
       end
 
     """
@@ -1311,8 +1517,7 @@ defmodule HalC2.PluginsTest do
       use GenServer
 
       def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
-      def validate_settings(%{"count" => count}) when count > 100, do: {:error, "count: too many"}
-      def validate_settings(_settings), do: :ok
+      #{validate}
       #{changed}
       def call(method, _input, _context), do: {:error, "no method " <> method}
 
@@ -1381,10 +1586,12 @@ defmodule HalC2.PluginsTest do
   defp enable_listener,
     do: Plugins.handle("enable", %{"id" => "listener", "acceptPermissions" => ["slack:read"]})
 
-  # A package granted `slack:read` whose `handle_event` tells the test process what it
+  # A package granted `permission` whose `handle_event` tells the test process what it
   # heard, and holds an event marked `hold` until sent `:go`.
-  defp listener(id) do
-    Process.register(self(), :hal_c2_plugins_test)
+  defp listener(id, permission \\ "slack:read") do
+    unless Process.whereis(:hal_c2_plugins_test),
+      do: Process.register(self(), :hal_c2_plugins_test)
+
     dir = Path.join(plugins_dir(), id)
     File.mkdir_p!(Path.join(dir, "mc"))
 
@@ -1396,12 +1603,12 @@ defmodule HalC2.PluginsTest do
         "version" => "1",
         "description" => "Hears Slack.",
         "apiVersion" => 1,
-        "permissions" => [%{"id" => "slack:read", "reason" => "The test."}]
+        "permissions" => [%{"id" => permission, "reason" => "The test."}]
       })
     )
 
     File.write!(Path.join(dir, "mc/listener.ex"), """
-    defmodule HalC2PluginsTest.Listener do
+    defmodule HalC2PluginsTest.#{Macro.camelize(id)} do
       @behaviour HalC2.Plugins.Extension
 
       @impl true
@@ -1417,7 +1624,9 @@ defmodule HalC2.PluginsTest do
     """)
 
     Plugins.handle("rescan", %{})
-    assert {:ok, %{"status" => "running"}} = enable_listener()
+
+    assert {:ok, %{"status" => "running"}} =
+             Plugins.handle("enable", %{"id" => id, "acceptPermissions" => [permission]})
   end
 
   defp monitors do

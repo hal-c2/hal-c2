@@ -490,7 +490,7 @@ fn dispatch(world: &mut World, action: &str, name: &str) -> Outcome {
 }
 
 fn open_panel(world: &mut World) -> Outcome {
-    if world.shell_subscriptions() == 0 {
+    if world.shell_subscriptions() == 0 && !world.unpaired() {
         world.connect()?;
         world.sync()?;
     }
@@ -923,6 +923,12 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
+    steps.step("the user opens the Providers settings", |world, _, _| {
+        // What the page says in place of the providers.
+        world.told_in_place = Some(Rc::new(|w: &World| vec![text(&panel(w)["description"])]));
+        open_panel(world)
+    });
+
     steps.step(&format!("{Q} reconnects"), |world, c, _| {
         world.mc.set_online(&c[0], true);
         Ok(())
@@ -1128,6 +1134,30 @@ pub fn register(steps: &mut Steps) {
                 "the saved instance is {}, the wizard {}",
                 show(&saved),
                 show(&panel(world)["wizard"])
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("another client adds the instance {Q} while the user adds one"),
+        |world, c, _| {
+            open_panel(world)?;
+            fake_config(&mut world.mc).add_on_read = Some((
+                c[0].clone(),
+                json!({"driver": "claudeAgent", "enabled": true, "displayName": "Theirs"}),
+            ));
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the instance {Q} is still the other client's"),
+        |world, c, _| {
+            let saved = saved_instance(world, &c[0]);
+            expect!(
+                saved["displayName"] == json!("Theirs") && !wizard_closed(world),
+                "the saved instance is {}, the wizard {}",
+                show(&saved),
+                show(&wizard(world))
             );
             Ok(())
         },

@@ -18,8 +18,10 @@ defmodule HalC2.SettingsPropTest do
   stamped, and members' records arrive in any order, from clocks behind or ahead of
   this one, and win only when newer; a keybinding edit queued behind them is made on
   top of them. While the document cannot be read the shared keys stand in for it,
-  so a write then resets none it left alone. A second property races writers on one
-  version.
+  so a write then resets none it left alone. Providers that change together are told
+  to a watcher once. A second property races writers on one version, and clients
+  adding the same provider instance: an add never writes over an instance, so of two
+  adding one id only one is told it was added (#2272).
   """
 
   use ExUnit.Case, async: false
@@ -119,6 +121,8 @@ defmodule HalC2.SettingsPropTest do
     frequency(
       [
         {6, {:call, __MODULE__, :put_retry, [doc()]}},
+        {4,
+         {:call, __MODULE__, :add_instance, [oneof(["codex_work", "fresh"]), oneof(["a", "b"])]}},
         {1, {:call, __MODULE__, :put_queued_before_upgrade, [doc()]}},
         {3, {:call, __MODULE__, :put_stale, [stale_version(state), doc()]}},
         {2, {:call, __MODULE__, :put_invalid, [doc()]}},
@@ -139,6 +143,7 @@ defmodule HalC2.SettingsPropTest do
             {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
             {2, {:call, __MODULE__, :saved, []}},
             {2, {:call, __MODULE__, :watch, []}},
+            {2, {:call, __MODULE__, :providers_burst, [range(1, 6)]}},
             {1, {:call, __MODULE__, :unwatch, []}},
             {4, {:call, __MODULE__, :drain, []}},
             {2, {:call, __MODULE__, :restart, []}},
@@ -234,12 +239,15 @@ defmodule HalC2.SettingsPropTest do
 
   def precondition(state, {:call, _, :put_over_hand_edit, _}), do: state.file != :garbage
 
-  def precondition(state, {:call, _, op, _}) when op in [:put_on_read, :put_provider_changed],
-    do: state.file != :garbage and not state.held
+  def precondition(state, {:call, _, op, _})
+      when op in [:put_on_read, :put_provider_changed, :add_instance],
+      do: state.file != :garbage and not state.held
 
   # A shrunk sequence can leave a version that is no longer stale.
   def precondition(%{parallel: false} = state, {:call, _, :put_stale, [version, _]}),
     do: version != state.version
+
+  def precondition(state, {:call, _, :providers_burst, _}), do: state.watching
 
   def precondition(_state, _call), do: true
 
@@ -252,6 +260,20 @@ defmodule HalC2.SettingsPropTest do
   def next_state(state, _result, {:call, _, op, [doc]})
       when op in [:put_retry, :put_queued_before_upgrade],
       do: accepted(state, doc)
+
+  def next_state(state, _result, {:call, _, :add_instance, [id, name]}) do
+    if Map.has_key?(instances(state.doc), id),
+      do: state,
+      else:
+        accepted(
+          state,
+          Map.put(
+            state.doc,
+            "providerInstances",
+            Map.put(instances(state.doc), id, instance(name))
+          )
+        )
+  end
 
   def next_state(state, _result, {:call, _, op, [patch]}) when op in [:merge, :put_on_read],
     do: accepted(state, Map.merge(state.doc, patch))
@@ -500,6 +522,12 @@ defmodule HalC2.SettingsPropTest do
       when op in [:put_retry, :put_queued_before_upgrade],
       do: result == {:ok, state.version + 1}
 
+  # Added only while the id was free; told it is taken otherwise.
+  def postcondition(state, {:call, _, :add_instance, [id, _]}, result),
+    do:
+      result ==
+        if(Map.has_key?(instances(state.doc), id), do: :taken, else: {:ok, state.version + 1})
+
   def postcondition(state, {:call, _, :put_over_hand_edit, _}, result),
     do: result == {:ok, state.version + 2}
 
@@ -508,6 +536,9 @@ defmodule HalC2.SettingsPropTest do
 
   def postcondition(_state, {:call, _, :put_provider_changed, _}, result),
     do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
+
+  # However many providers change at once, a watcher is told once.
+  def postcondition(_state, {:call, _, :providers_burst, _}, result), do: result == 1
 
   def postcondition(_state, {:call, _, :put_stale, _}, result),
     do: result == {:error, :stale}
@@ -594,6 +625,33 @@ defmodule HalC2.SettingsPropTest do
       {:error, %{"_tag" => "ServerSettingsError"}} = refused -> refused
     end
   end
+
+  # What a client's add-provider wizard does: read, refuse an id the document already
+  # has, else add it and write at the version read; a stale write reads and checks again.
+  def add_instance(id, name) do
+    {doc, version} = Settings.get()
+
+    if Map.has_key?(instances(doc), id) do
+      :taken
+    else
+      next = Map.put(doc, "providerInstances", Map.put(instances(doc), id, instance(name)))
+
+      case write(next, version) do
+        {:ok, %{"version" => version}} -> {:ok, version}
+        {:error, %{"_tag" => "StaleSettings"}} -> add_instance(id, name)
+        {:error, _} = refused -> refused
+      end
+    end
+  end
+
+  defp instances(doc) do
+    case doc["providerInstances"] do
+      %{} = instances -> instances
+      _ -> %{}
+    end
+  end
+
+  defp instance(name), do: %{"driver" => "codex", "enabled" => true, "displayName" => name}
 
   # The same writer, as the release before writers were named sent it, still queued when
   # an in-place upgrade loads this one.
@@ -716,6 +774,30 @@ defmodule HalC2.SettingsPropTest do
     Settings.unwatch(self())
     :sys.get_state(Settings)
     :ok
+  end
+
+  # `n` providers change while the server is busy, so their notices wait together;
+  # the tellings the watcher gets, counted once the server has sent them all.
+  def providers_burst(n) do
+    :ok = :sys.suspend(Settings)
+    for _ <- 1..n, do: Settings.notify_providers()
+    :ok = :sys.resume(Settings)
+
+    receive do
+      {:hal_c2_providers_changed, _node} ->
+        :sys.get_state(Settings)
+        1 + providers_told()
+    after
+      10_000 -> 0
+    end
+  end
+
+  defp providers_told do
+    receive do
+      {:hal_c2_providers_changed, _node} -> 1 + providers_told()
+    after
+      0 -> 0
+    end
   end
 
   def drain, do: drain([])
