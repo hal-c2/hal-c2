@@ -187,7 +187,7 @@ fn name_of(engine: &Engine, item: ObjectId) -> String {
         .to_string()
 }
 
-fn root(engine: &Engine) -> Option<ObjectId> {
+pub(crate) fn root(engine: &Engine) -> Option<ObjectId> {
     engine.extension::<Root>().0.get()
 }
 
