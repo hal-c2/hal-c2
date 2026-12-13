@@ -9,8 +9,9 @@ defmodule HalC2.PullRequests.Sync do
   in one batch per host (`HalC2.PullRequests.summaries/1`), and only for links that are
   due: unsynced, open on an unsettled thread, or closed less than a day ago and last
   read 15 minutes ago. Merged ones, a settled thread's and long-closed ones are left
-  alone. The stack is read only when the snapshot changed. A newly linked pull request
-  and `request/1` (after an action or a refresh) sync at once. `sweep/0` runs a sweep
+  alone. The stack is read only when the snapshot changed. A newly linked pull request,
+  `request/1` (after an action or a refresh) and a read anywhere that saw a state the
+  link does not show (`seen/1`) sync at once. `sweep/0` runs a sweep
   now and returns when it is done. An MC without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) does not poll: its timer sweeps nothing, and only
   what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
@@ -40,6 +41,14 @@ defmodule HalC2.PullRequests.Sync do
   """
   def request(ref),
     do: GenServer.cast(__MODULE__, {:request, HalC2.PullRequests.sync_key(ref) || ref})
+
+  @doc """
+  What a read of the host saw of pull requests (`%{"repository", "number", "state"}`,
+  with `"host"` when known): a link whose snapshot says otherwise is synced now rather
+  than at its next sweep.
+  """
+  def seen([]), do: :ok
+  def seen(pulls), do: GenServer.cast(__MODULE__, {:seen, pulls})
 
   @impl true
   def init(opts) do
@@ -72,6 +81,26 @@ defmodule HalC2.PullRequests.Sync do
           %{"host" => link_host, "repository" => ^repository, "number" => number} <-
             [Links.normalize(link)],
           number == ref["number"] and host in [nil, link_host],
+          uniq: true,
+          do: Links.key(link)
+
+    {:noreply, request_keys(state, keys), :hibernate}
+  end
+
+  def handle_cast({:seen, pulls}, state) do
+    seen =
+      Map.new(pulls, fn pull ->
+        {{String.downcase(pull["repository"]), pull["number"]},
+         {pull["host"] && String.downcase(pull["host"]), pull["state"]}}
+      end)
+
+    keys =
+      for row <- threads(),
+          link <- Links.visible(row["pullRequests"] || []),
+          %{"state" => known} <- [link["snapshot"]],
+          %{"host" => link_host} = normalized = Links.normalize(link),
+          {host, read} <- [seen[{normalized["repository"], normalized["number"]}]],
+          host in [nil, link_host] and read != known,
           uniq: true,
           do: Links.key(link)
 

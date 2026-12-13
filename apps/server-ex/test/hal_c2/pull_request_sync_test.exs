@@ -81,6 +81,18 @@ defmodule HalC2.PullRequestSyncTest do
     assert [5, 6] == Enum.map(pull_requests(id), & &1["number"])
   end
 
+  test "a read that started before the merge leaves a merged link merged" do
+    id = thread!("t-unmerge")
+    {:ok, _} = link(id, 5, "manual")
+    merged = %{"state" => "merged", "title" => "PR 5", "syncedAt" => Entities.now()}
+    {:ok, _} = sync_link(id, 5, merged, nil)
+    before = current(id).seq
+
+    {:ok, _} = sync_link(id, 5, %{"state" => "open", "title" => "PR 5"}, nil)
+    assert current(id).seq == before
+    assert [%{"snapshot" => ^merged}] = pull_requests(id)
+  end
+
   test "a branch pull request is kept only while what it was found from holds", %{root: root} do
     id = thread!("t-branch", %{"branch" => "feature-5"})
     before = current(id)

@@ -995,6 +995,15 @@ defmodule HalC2.PullRequests do
         )
 
       with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
+        HalC2.PullRequests.Sync.seen([
+          %{
+            "host" => project.host,
+            "repository" => project.repository,
+            "number" => ctx.number,
+            "state" => detail["state"]
+          }
+        ])
+
         {:ok,
          detail
          |> Map.merge(%{

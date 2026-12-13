@@ -14,7 +14,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     left alone, and a pull request nobody links is never asked about;
   - a newly linked pull request and `request/1` read at once, whatever the thread or
     the pull request shows, and a read starts the 15 minutes over;
-  - settling a thread and unsettling it brings its links back to the sweep.
+  - settling a thread and unsettling it brings its links back to the sweep;
+  - a read elsewhere that saw a linked pull request in another state than its link
+    shows (`seen/1`) reads it at once, and one that saw what the link shows does not;
+  - a merged pull request stays merged, whatever a later read answers.
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -88,6 +91,7 @@ defmodule HalC2.PullRequestSyncPropTest do
        {:call, __MODULE__, :host_says,
         [oneof(@numbers), oneof([:open, :open, :merged, :closed, :old_closed])]}},
       {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
+      {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
       {3, {:call, __MODULE__, :minutes_pass, []}},
       {2, {:call, __MODULE__, :restart, []}},
       {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
@@ -117,6 +121,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :request, [n]}),
     do: if(Map.has_key?(state.linked, n), do: read(state, n), else: state)
 
+  def next_state(state, _result, {:call, _, :seen, [n, seen]}),
+    do: if(seen_differs?(state, n, seen), do: read(state, n), else: state)
+
   def next_state(state, _result, {:call, _, :minutes_pass, []}),
     do: %{state | read: Map.new(state.read, fn {n, _} -> {n, :stale} end)}
 
@@ -135,12 +142,32 @@ defmodule HalC2.PullRequestSyncPropTest do
   def postcondition(state, {:call, _, :request, [n]}, asked),
     do: asked == if(Map.has_key?(state.linked, n), do: [n], else: [])
 
+  def postcondition(state, {:call, _, :seen, [n, seen]}, asked),
+    do: asked == if(seen_differs?(state, n, seen), do: [n], else: [])
+
   def postcondition(_state, _call, asked), do: asked == []
+
+  # Whether a linked pull request's link shows another state than a read saw.
+  defp seen_differs?(state, n, seen) do
+    shown =
+      case state.shown[n] do
+        :old_closed -> "closed"
+        nil -> nil
+        shown -> Atom.to_string(shown)
+      end
+
+    Map.has_key?(state.linked, n) and shown != nil and shown != seen
+  end
 
   defp read(state, n),
     do: %{
       state
-      | shown: Map.put(state.shown, n, state.host[n]),
+      | shown:
+          Map.put(
+            state.shown,
+            n,
+            if(state.shown[n] == :merged, do: :merged, else: state.host[n])
+          ),
         read: Map.put(state.read, n, :fresh)
     }
 
@@ -192,6 +219,18 @@ defmodule HalC2.PullRequestSyncPropTest do
         "repository" => "acme/app",
         "number" => n
       })
+
+      flush_sync()
+    end)
+  end
+
+  def seen(n, seen) do
+    settle()
+
+    asked(fn ->
+      HalC2.PullRequests.Sync.seen([
+        %{"host" => "github.com", "repository" => "acme/app", "number" => n, "state" => seen}
+      ])
 
       flush_sync()
     end)

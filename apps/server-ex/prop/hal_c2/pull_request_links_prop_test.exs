@@ -19,6 +19,12 @@ defmodule HalC2.PullRequestLinksPropTest do
   shown link outright, but never a tombstone or a link written since. After every command
   the test compares the thread's links with the model and checks that a command the
   model says changes nothing appended no event.
+
+  The model also keeps the state of each link's last read (`thread.pull-request-link.sync`
+  from `HalC2.PullRequests.Sync`): a read of a link the thread carries, tombstones
+  included, records its state, except that a merged pull request stays merged, since a
+  read that says otherwise started before the merge. A tombstone keeps its read; a link
+  dropped outright loses it.
   """
 
   use ExUnit.Case, async: false
@@ -70,6 +76,7 @@ defmodule HalC2.PullRequestLinksPropTest do
   # --- model ----------------------------------------------------------------------
 
   # number -> {:shown, source} | :tombstone; absent numbers are not linked.
+  # {:snapshot, number} -> the state the link's last read said; absent when unread.
   def initial_state, do: %{}
 
   def command(_links) do
@@ -83,6 +90,7 @@ defmodule HalC2.PullRequestLinksPropTest do
       {2, {:call, __MODULE__, :handed_in, [n, oneof(@sources)]}},
       {2, {:call, __MODULE__, :hand_over, [n]}},
       {2, {:call, __MODULE__, :roll_back, [n, boolean()]}},
+      {3, {:call, __MODULE__, :sync, [n, oneof(~w(open closed merged))]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -100,7 +108,7 @@ defmodule HalC2.PullRequestLinksPropTest do
   def next_state(links, _result, {:call, _, :unlink, [n]}) do
     case links[n] do
       {:shown, "created"} -> Map.put(links, n, :tombstone)
-      {:shown, _} -> Map.delete(links, n)
+      {:shown, _} -> Map.drop(links, [n, {:snapshot, n}])
       _ -> links
     end
   end
@@ -121,8 +129,16 @@ defmodule HalC2.PullRequestLinksPropTest do
   # `current?`: the rollback names the link's linkedAt as it is now, else an older one.
   def next_state(links, _result, {:call, _, :roll_back, [n, current?]}) do
     case links[n] do
-      {:shown, _} when current? -> Map.delete(links, n)
+      {:shown, _} when current? -> Map.drop(links, [n, {:snapshot, n}])
       _ -> links
+    end
+  end
+
+  def next_state(links, _result, {:call, _, :sync, [n, state]}) do
+    cond do
+      links[n] == nil -> links
+      links[{:snapshot, n}] == "merged" and state != "merged" -> links
+      true -> Map.put(links, {:snapshot, n}, state)
     end
   end
 
@@ -220,6 +236,19 @@ defmodule HalC2.PullRequestLinksPropTest do
     end)
   end
 
+  # A host read of the link, as `HalC2.PullRequests.Sync` records it.
+  def sync(n, state) do
+    observe(fn ->
+      Orchestration.dispatch(
+        Map.merge(key(n), %{
+          "type" => "thread.pull-request-link.sync",
+          "snapshot" => %{"state" => state},
+          "stack" => nil
+        })
+      )
+    end)
+  end
+
   def restart do
     observe(fn ->
       HalC2.Prop.restart_service(HalC2.Streams)
@@ -240,10 +269,18 @@ defmodule HalC2.PullRequestLinksPropTest do
     do: Links.of(StreamState.get(HalC2.Streams.state(@thread), "thread")[@thread])
 
   defp links do
-    Map.new(thread_links(), fn link ->
-      {link["number"],
-       if(link["source"] == "stack-dismissed", do: :tombstone, else: {:shown, link["source"]})}
-    end)
+    Map.new(
+      Enum.flat_map(thread_links(), fn link ->
+        shown =
+          {link["number"],
+           if(link["source"] == "stack-dismissed", do: :tombstone, else: {:shown, link["source"]})}
+
+        case link["snapshot"] do
+          %{"state" => state} -> [shown, {{:snapshot, link["number"]}, state}]
+          _ -> [shown]
+        end
+      end)
+    )
   end
 
   defp key(n),
