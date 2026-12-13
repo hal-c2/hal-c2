@@ -249,6 +249,115 @@ defmodule HalC2.Steps.Terminal.Reconnect do
     context
   end
 
+  # 2,200 numbered lines of 1 KiB, under the 5,000 lines a history keeps. Its shell
+  # exited, and the MC then let the ended terminal go, as it does past its limit of
+  # ended terminals (`HalC2.Terminal.Hub`): opened again, it starts from disk.
+  step "a terminal that printed 2 MiB before its shell exited", context do
+    {_, context} = Terminal.open!(context, %{}, "ctl")
+    {_, context} = Terminal.attach!(context, "default", attach_input(context))
+
+    print =
+      ~s|awk 'BEGIN { s = sprintf("%1000s", ""); for (i = 1; i <= 2200; i++) printf "%05d%s\\n", i, s }'|
+
+    context = Terminal.write(context, "default", "#{print}; exit 0\n")
+    {_, context} = Terminal.await_event(context, "default", &(&1["type"] == "exited"), 30_000)
+
+    pid = Terminal.session(context.terminal)
+    ref = Process.monitor(pid)
+    send(pid, :evict)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+
+    saved = File.read!(Terminal.history_file(context, context.terminal))
+    assert byte_size(saved) >= 2 * 1024 * 1024
+    assert saved =~ line("02200" <> String.duplicate(" ", 1000))
+    Map.put(context, :saved, saved)
+  end
+
+  step "the new shell's history holds the newest 512 KiB of that output", context do
+    history = context.snapshot["history"]
+    assert byte_size(history) in (512 * 1024 - 3)..(512 * 1024)
+    assert String.ends_with?(context.saved, history)
+    context
+  end
+
+  # The busy terminals' output comes from a stand-in for their shells, gated on their
+  # saves: each save of a busy terminal is answered with more output, so none goes quiet,
+  # and nothing prints in between. The feeder also traces every save it sees, with
+  # its time.
+  step "four terminals that never stop printing", context do
+    busy =
+      for n <- 1..4 do
+        {_, context} = Terminal.open!(context, %{"terminalId" => "busy-#{n}"}, "ctl")
+        Terminal.session(context.terminal)
+      end
+
+    test = self()
+    ref = make_ref()
+    feeder = spawn_link(fn -> feed(test, ref) end)
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(feeder, :kill) end)
+
+    for pid <- busy do
+      :erlang.trace(pid, true, [:receive, :monotonic_timestamp, {:tracer, feeder}])
+      send(feeder, {:busy, pid, :sys.get_state(pid).os_pid})
+    end
+
+    Map.merge(context, %{busy: busy, feeder: feeder, feed_ref: ref})
+  end
+
+  step "a fifth terminal whose output has just gone quiet", context do
+    {_, context} = Terminal.open!(context, %{"terminalId" => "quiet"}, "ctl")
+    pid = Terminal.session(context.terminal)
+    :erlang.trace(pid, true, [:receive, :monotonic_timestamp, {:tracer, context.feeder}])
+    send(pid, {:stdout, :sys.get_state(pid).os_pid, "quiet-output\r\n"})
+    # Taken in by now, its save is due at most half a second from here.
+    :sys.get_state(pid)
+    Map.merge(context, %{quiet: pid, quiet_at: :erlang.monotonic_time()})
+  end
+
+  step "the MC next saves terminal history", context do
+    ref = context.feed_ref
+    quiet = context.quiet
+    assert_receive {^ref, :saved, ^quiet, quiet_saved}, 5_000
+    Map.put(context, :quiet_saved, quiet_saved)
+  end
+
+  step "the fifth terminal's history is saved after at most one batch of the busy terminals",
+       context do
+    ref = context.feed_ref
+    send(context.feeder, {:report, self()})
+    assert_receive {^ref, :saves, saves}, 5_000
+
+    busy_saves =
+      for {pid, at} <- saves,
+          pid in context.busy,
+          at > context.quiet_at and at < context.quiet_saved,
+          do: pid
+
+    assert busy_saves == Enum.uniq(busy_saves), "a busy terminal saved twice first"
+    assert File.read!(Terminal.history_file(context, context.terminal)) =~ "quiet-output"
+    context
+  end
+
+  defp feed(test, ref, busy \\ %{}, saves \\ []) do
+    receive do
+      {:busy, pid, os_pid} ->
+        send(pid, {:stdout, os_pid, "busy\r\n"})
+        feed(test, ref, Map.put(busy, pid, os_pid), saves)
+
+      {:trace_ts, pid, :receive, :persist, at} ->
+        if os_pid = busy[pid], do: send(pid, {:stdout, os_pid, "busy\r\n"})
+        unless busy[pid], do: send(test, {ref, :saved, pid, at})
+        feed(test, ref, busy, [{pid, at} | saves])
+
+      {:report, to} ->
+        send(to, {ref, :saves, Enum.reverse(saves)})
+        feed(test, ref, busy, saves)
+
+      _trace ->
+        feed(test, ref, busy, saves)
+    end
+  end
+
   step "a terminal whose id is 200 characters long that has printed {string}",
        %{args: [text]} = context do
     {_, context} = Terminal.open!(context, %{"terminalId" => String.duplicate("x", 200)}, "ctl")
@@ -581,6 +690,105 @@ defmodule HalC2.Steps.Terminal.Reconnect do
 
   step "the subscription fails with {string}", %{args: [reason]} = context do
     assert %{"t" => "error", "reason" => ^reason} = context.frame
+    context
+  end
+
+  # --- a shared terminal's size -----------------------------------------------------
+
+  step "a desktop with room for {int} columns and {int} rows is attached to a terminal",
+       %{args: [cols, rows]} = context do
+    {_snapshot, context} = Terminal.open!(context, %{}, "ctl")
+    input = Map.merge(attach_input(context), %{"cols" => cols, "rows" => rows})
+    {snapshot, context} = Terminal.attach!(context, "desktop", input)
+    Map.merge(context, %{sized: %{"desktop" => snapshot}, size_client: "desktop"})
+  end
+
+  step "a phone with room for {int} columns and {int} rows attaches to it",
+       %{args: [cols, rows]} = context do
+    input = Map.merge(attach_input(context), %{"cols" => cols, "rows" => rows})
+    {snapshot, context} = Terminal.attach!(context, "phone", input)
+
+    # The program is asked from the phone, so what the desktop is told stays unread.
+    context
+    |> Map.update!(:sized, &Map.put(&1, "phone", snapshot))
+    |> Map.put(:size_client, "phone")
+  end
+
+  step "both clients are told the terminal is {int} columns and {int} rows",
+       %{args: [cols, rows]} = context do
+    assert %{"cols" => ^cols, "rows" => ^rows} = context.sized["phone"]
+
+    {_event, context} =
+      Terminal.await_event(
+        context,
+        "desktop",
+        &(&1["type"] == "activity" and {&1["cols"], &1["rows"]} == {cols, rows})
+      )
+
+    context
+  end
+
+  # Done once the desktop is told the terminal grew back to its own size.
+  step "the phone leaves", context do
+    client = Mc.unsub(World.client(context, "phone"), context.terminal_subs["phone"])
+    client = WsClient.send_json(client, %{"t" => "ping"})
+    {_pong, client} = Mc.await(client, &(&1["t"] == "pong"), 5_000)
+    %{"cols" => cols, "rows" => rows} = context.sized["desktop"]
+
+    {_event, context} =
+      context
+      |> World.put_client("phone", client)
+      |> Map.update!(:terminal_subs, &Map.delete(&1, "phone"))
+      |> Map.put(:size_client, "desktop")
+      |> Terminal.await_event(
+        "desktop",
+        &(&1["type"] == "activity" and {&1["cols"], &1["rows"]} == {cols, rows})
+      )
+
+    context
+  end
+
+  # --- resuming an attach after a reconnect -------------------------------------------
+
+  step "a client attached to {string}", %{args: [terminal]} = context do
+    {_snapshot, context} = Terminal.open!(context, %{"terminalId" => terminal}, "ctl")
+    {_snapshot, context} = Terminal.attach!(context, "viewer", attach_input(context))
+    context
+  end
+
+  step "the user closed {string}", %{args: [terminal]} = context do
+    input = Map.put(session(context), "terminalId", terminal)
+    {nil, context} = World.call!(context, "terminal.close", input, "ctl")
+    context
+  end
+
+  # The client attaches again as it did before the connection dropped, cwd and all.
+  step "the client reconnects and resumes its attach to {string}",
+       %{args: [terminal]} = context do
+    Mint.HTTP.close(World.client(context, "viewer").conn)
+
+    input =
+      context.terminal
+      |> Map.merge(%{"terminalId" => terminal, "resume" => true, "restartIfNotRunning" => true})
+
+    {frame, context} =
+      context
+      |> Map.update!(:clients, &Map.delete(&1, "viewer"))
+      |> Map.update!(:terminal_subs, &Map.delete(&1, "viewer"))
+      |> Terminal.attach("viewer", input)
+
+    Map.put(context, :frame, frame)
+  end
+
+  step "the client is told {string} is closed", %{args: [terminal]} = context do
+    assert %{"t" => "terminal", "event" => %{"type" => "closed", "terminalId" => ^terminal}} =
+             context.frame
+
+    context
+  end
+
+  step "no shell starts for {string}", %{args: [terminal]} = context do
+    refute_running(Map.put(context.terminal, "terminalId", terminal))
     context
   end
 

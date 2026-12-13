@@ -148,6 +148,21 @@ defmodule HalC2.SubprocessDurableTest do
     assert {:ok, 3} = Subprocess.stop(sub)
   end
 
+  test "an agent run durably starts at nice 10 above an MC raised to -4" do
+    Application.put_env(:hal_c2, :agent_nice_probe, "echo -4")
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_nice_probe) end)
+    own = ["sh", "-c", "ps -o nice= -p $$"]
+    {plain, 0} = System.cmd("sh", ["-c", "ps -o nice= -p $$"])
+
+    {:ok, sub} = Subprocess.start(own, durable: "t1")
+    assert {[nice], _} = lines(sub, 1)
+
+    assert String.to_integer(String.trim(nice)) ==
+             min(String.to_integer(String.trim(plain)) + 14, 19)
+
+    Subprocess.stop(sub)
+  end
+
   test "a program starts with no signal ignored, and leads its group" do
     script = ~S"""
     import signal, os

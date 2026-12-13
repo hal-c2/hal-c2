@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Orchestration.LaunchingThreads do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for features/mc/orchestration/launching-threads.feature.
 
@@ -880,14 +882,14 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
       File.write!(Path.join(dir, "#{name}.sh"), """
       #{if name == :setup, do: "echo 'setting up'", else: ""}
       i=0
-      while [ ! -f '#{gate}' ] && [ -d '#{dir}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
-      exit $(cat '#{gate}' 2>/dev/null || echo 1)
+      while [ ! -f #{sh(gate)} ] && [ -d #{sh(dir)} ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
+      exit $(cat #{sh(gate)} 2>/dev/null || echo 1)
       """)
     end
 
     hook = Path.join([root, ".git", "hooks", "post-checkout"])
     File.mkdir_p!(Path.dirname(hook))
-    File.write!(hook, "#!/bin/sh\nexec sh '#{Path.join(dir, "checkout.sh")}'\n")
+    File.write!(hook, "#!/bin/sh\nexec sh #{sh(Path.join(dir, "checkout.sh"))}\n")
     File.chmod!(hook, 0o755)
 
     ExUnit.Callbacks.on_exit(fn ->
@@ -902,7 +904,7 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
           %{
             "id" => "setup",
             "name" => "Setup",
-            "command" => "sh '#{Path.join(dir, "setup.sh")}'",
+            "command" => "sh #{sh(Path.join(dir, "setup.sh"))}",
             "icon" => "configure",
             "runOnWorktreeCreate" => true,
             "async" => false

@@ -2053,6 +2053,14 @@ impl Workspace {
                 json!({
                     "isRepo": is_repo(&git.local),
                     "hasWorkingTreeChanges": flag(&git.local, "hasWorkingTreeChanges"),
+                    // How many files the working tree changes, for a count
+                    // beside the mark that it does.
+                    "changedFiles": git
+                        .local
+                        .get("workingTree")
+                        .and_then(|tree| tree.get("files"))
+                        .and_then(Json::as_array)
+                        .map_or(0, Vec::len),
                     "aheadCount": count("aheadCount"),
                     "behindCount": count("behindCount"),
                     "hasUpstream": flag(&git.remote, "hasUpstream"),

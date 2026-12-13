@@ -5,7 +5,7 @@ import { expect } from "bun:test";
 import type { ScheduledTask } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
-import { toggleDay } from "../../../src/host/sections/scheduledTasks.ts";
+import { localDateTime, toggleDay } from "../../../src/host/sections/scheduledTasks.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
@@ -647,6 +647,35 @@ step("saving it runs every minute", async (ctx: TasksWorld) => {
   await save(ctx);
   expect(savedTask(ctx).schedule).toEqual({ type: "interval", everyMs: 60_000 });
   expect(words(pageText(ctx))).toContain("Every 1 min");
+});
+
+step('a task "Release notes" saved to run once at 2099-06-01T09:00:30Z', (ctx: TasksWorld) => {
+  seed(
+    ctx,
+    task("task-once", "Release notes", "api", {
+      schedule: { type: "once", runAt: "2099-06-01T09:00:30.000Z" },
+    }),
+  );
+});
+
+step("the user changes that task's prompt and saves it", async (ctx: TasksWorld) => {
+  await openTasks(ctx);
+  expect(words(pageText(ctx))).toContain("Once,");
+  await chooseRow(ctx, "Release notes");
+  const page = words(pageText(ctx));
+  expect(page).toContain("Schedule Once, at a date and time");
+  // The editor shows the run in this machine's time, which is not 2099-06-01 everywhere.
+  expect(page).toContain(`Runs at ${localDateTime(new Date("2099-06-01T09:00:30.000Z"))}`);
+  expect(page).not.toContain("Monday");
+  await chooseRow(ctx, "Prompt");
+  await fillField(ctx, "Draft the release notes");
+  await save(ctx);
+});
+
+step("the task still runs once at 2099-06-01T09:00:30Z", (ctx: TasksWorld) => {
+  const saved = savedTask(ctx);
+  expect(saved.prompt).toBe("Draft the release notes");
+  expect(saved.schedule).toEqual({ type: "once", runAt: "2099-06-01T09:00:30.000Z" });
 });
 
 step("the user edits the task and another client deletes it", async (ctx: TasksWorld) => {
