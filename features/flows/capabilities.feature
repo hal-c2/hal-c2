@@ -178,7 +178,7 @@ Feature: What a flow's nodes may do
       Then the flow "AWS costs" is no longer held
 
     # The MC sends it as the need's `limit`; the clients are hal-c2/hal-c2#2298.
-    @backlog-desktop
+    @backlog-desktop @backlog-mobile
     Scenario: The editor shows a paid node's limit beside its consent
       Given the flow "AWS costs" held for its aws.billing node reading with "Prod keys"
       When the user opens the flow "AWS costs"

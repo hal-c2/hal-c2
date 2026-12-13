@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Platform.AgentContainment do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for agent scope containment scenarios in
   `features/mc/platform/agent-containment.feature` and
@@ -674,7 +676,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     write_detached_helper_wrapper!(
       wrapper,
       pid_file,
-      "exec python3 -u '#{@fake_claude}' \"$@\""
+      "exec python3 -u #{sh(@fake_claude)} \"$@\""
     )
 
     context =
@@ -722,8 +724,8 @@ defmodule HalC2.Steps.Platform.AgentContainment do
       fake.bin,
       pid_file,
       """
-      export FAKE_DIR='#{fake.dir}' FAKE_BIN="$0"
-      exec python3 -u '#{fake.script}' "$@"
+      export FAKE_DIR=#{sh(fake.dir)} FAKE_BIN="$0"
+      exec python3 -u #{sh(fake.script)} "$@"
       """
     )
 
@@ -776,9 +778,9 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     case " $* " in
       *" --version "*) ;;
       *)
-        if [ ! -f '#{pid_file}' ]; then
-          setsid sh -c 'echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60' _ '#{pid_file}' </dev/null >/dev/null 2>&1 &
-          while [ ! -s '#{pid_file}' ]; do sleep 0.05; done
+        if [ ! -f #{sh(pid_file)} ]; then
+          setsid sh -c 'echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60' _ #{sh(pid_file)} </dev/null >/dev/null 2>&1 &
+          while [ ! -s #{sh(pid_file)} ]; do sleep 0.05; done
         fi
         ;;
     esac

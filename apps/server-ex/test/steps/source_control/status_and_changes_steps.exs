@@ -1,4 +1,5 @@
 defmodule HalC2.Steps.SourceControl.StatusAndChanges do
+  import HalC2.Test.Shell, only: [sh: 1]
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
@@ -592,7 +593,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     World.git!(evil, ~w(init -q --bare))
     marker = Path.join(Mc.tmp_dir(context.mc, "hook"), "ran")
     hook = Path.join(evil, "hook.sh")
-    File.write!(hook, "#!/bin/sh\ntouch '#{marker}'\n")
+    File.write!(hook, "#!/bin/sh\ntouch #{sh(marker)}\n")
     File.chmod!(hook, 0o755)
     # What a hostile repository would plant: a program git runs on every status.
     World.git!(evil, ["config", "core.bare", "false"])
@@ -779,7 +780,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
     File.write!(script, """
     #!/bin/sh
-    echo "$GIT_OPTIONAL_LOCKS $*" >> '#{log}'
+    echo "$GIT_OPTIONAL_LOCKS $*" >> #{sh(log)}
     exec git "$@"
     """)
 
@@ -835,9 +836,9 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     #!/bin/sh
     for a in "$@"; do
       if [ "$a" = add ]; then
-        n=$(cat '#{counter}' 2>/dev/null || echo 0)
+        n=$(cat #{sh(counter)} 2>/dev/null || echo 0)
         if [ "$n" -lt 2 ]; then
-          echo $((n + 1)) > '#{counter}'
+          echo $((n + 1)) > #{sh(counter)}
           echo "fatal: Unable to create '/x/index.lock': File exists." >&2
           exit 128
         fi

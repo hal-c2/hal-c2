@@ -1,4 +1,6 @@
 defmodule HalC2.PlannerPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine model of the planner plugin's MC process (`plugins/planner/mc`),
   loaded and enabled through `HalC2.Plugins` as a user installs it, with the fake
@@ -2981,7 +2983,7 @@ defmodule HalC2.PlannerPropTest do
     n = System.unique_integer([:positive])
     gate = Path.join(Process.get(:pl_gh), "look-#{n}")
     {_, 0} = System.cmd("mkfifo", [gate])
-    hold = "if mkdir '#{gate}.held' 2>/dev/null; then read _ < '#{gate}' || :; fi"
+    hold = "if mkdir #{sh(gate <> ".held")} 2>/dev/null; then read _ < #{sh(gate)} || :; fi"
     gh_rule(Map.put(listing(), "run", hold))
     case_pid = self()
 
@@ -3211,7 +3213,7 @@ defmodule HalC2.PlannerPropTest do
       end)
 
     Process.put({:pl_holder, push}, holder)
-    "if mkdir '#{gate}.held' 2>/dev/null; then read _ < '#{gate}' || :; fi; "
+    "if mkdir #{sh(gate <> ".held")} 2>/dev/null; then read _ < #{sh(gate)} || :; fi; "
   end
 
   # As `answer/1`, but GitHub holds the push the caller chains, which sends the name of
@@ -3305,7 +3307,7 @@ defmodule HalC2.PlannerPropTest do
 
     took =
       if outcome == :ok,
-        do: "echo '#{number} #{title}' >> '#{Path.join(Process.get(:pl_gh), "named")}'",
+        do: "echo '#{number} #{title}' >> #{sh(Path.join(Process.get(:pl_gh), "named"))}",
         else: ":"
 
     rule = %{
@@ -3334,7 +3336,7 @@ defmodule HalC2.PlannerPropTest do
           ] do
         Map.merge(rule, %{
           "stdin" => Map.get(rule, "stdin", []) ++ stdin,
-          "run" => rule["run"] <> "; echo '#{number} #{state}' >> '#{states}'"
+          "run" => rule["run"] <> "; echo '#{number} #{state}' >> #{sh(states)}"
         })
       end
 
