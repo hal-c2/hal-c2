@@ -701,6 +701,378 @@ fn a_send_names_the_carried_thread_in_its_context() {
     );
 }
 
+fn publish_providers(hub: &Hub, providers: Vec<Json>) {
+    hub.mc.frame(
+        &hub.engine,
+        "config",
+        "",
+        json!({"t": "config", "config": {
+            "availableEditors": [],
+            "keybindingRules": [],
+            "providers": providers,
+        }}),
+    );
+}
+
+fn attach_photos(hub: &Hub, count: usize) {
+    let files: Vec<Json> = (0..count)
+        .map(|i| {
+            json!({
+                "name": format!("p{i}.png"),
+                "mimeType": "image/png",
+                "base64": "AQID",
+            })
+        })
+        .collect();
+    hub.dispatch("composer.attach", json!({"files": files}));
+}
+
+fn add_terminal_contexts(hub: &Hub, count: usize, text: &str) {
+    for i in 0..count {
+        hub.dispatch(
+            "composer.terminalContext.add",
+            json!({
+                "terminalId": "term-1",
+                "terminalLabel": "Shell",
+                "lineStart": i + 1,
+                "lineEnd": i + 1,
+                "text": text,
+            }),
+        );
+    }
+}
+
+#[test]
+fn a_message_with_more_than_100_attachments_is_not_sent() {
+    let hub = on_threads(&["t1"]);
+    attach_photos(&hub, 101);
+    send(&hub, "too many");
+    assert!(commands(&hub).is_empty(), "nothing should be dispatched");
+    assert_eq!(draft(&hub, "t1"), "too many");
+    assert_eq!(
+        hub.published("composer")["attachments"]
+            .as_array()
+            .map(Vec::len),
+        Some(101)
+    );
+    assert_eq!(
+        toasts(&hub)[0],
+        (
+            "Message not sent".into(),
+            "Remove attachments until there are at most 100.".into(),
+        )
+    );
+    // Dropping one attachment brings it to the 100 limit and lets it send.
+    let first_id = hub.published("composer")["attachments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    hub.dispatch("composer.attachment.remove", json!({"id": first_id}));
+    hub.dispatch("composer.submit", json!({}));
+    hub.mc.answer(
+        &hub.engine,
+        "assets.persistChatAttachments",
+        Ok(json!({"attachments": []})),
+    );
+    assert_eq!(commands(&hub).len(), 1);
+    assert_eq!(commands(&hub)[0]["type"], "message.dispatch");
+    assert_eq!(draft(&hub, "t1"), "");
+}
+
+#[test]
+fn a_message_with_more_than_200_context_items_is_not_sent() {
+    let hub = on_threads(&["t1"]);
+    add_terminal_contexts(&hub, 201, "line");
+    send(&hub, "too much context");
+    assert!(commands(&hub).is_empty(), "nothing should be dispatched");
+    assert_eq!(draft(&hub, "t1"), "too much context");
+    assert_eq!(
+        hub.published("composer")["terminalContexts"]
+            .as_array()
+            .map(Vec::len),
+        Some(201)
+    );
+    assert_eq!(
+        toasts(&hub)[0],
+        (
+            "Message not sent".into(),
+            "Remove context items until there are at most 200.".into(),
+        )
+    );
+    // Removing one brings it to 200 and lets it send.
+    let first_id = hub.published("composer")["terminalContexts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    hub.dispatch("composer.terminalContext.remove", json!({"id": first_id}));
+    hub.dispatch("composer.submit", json!({}));
+    assert_eq!(commands(&hub).len(), 1);
+    assert_eq!(commands(&hub)[0]["type"], "message.dispatch");
+}
+
+#[test]
+fn a_message_whose_context_exceeds_the_character_limit_is_not_sent() {
+    let hub = on_threads(&["t1"]);
+    // 17 excerpts x 1,000,000 chars > 16,000,000 chars while well under 200 items.
+    let big = "a".repeat(1_000_000);
+    add_terminal_contexts(&hub, 17, &big);
+    send(&hub, "huge context");
+    assert!(commands(&hub).is_empty(), "nothing should be dispatched");
+    assert_eq!(draft(&hub, "t1"), "huge context");
+    assert_eq!(
+        toasts(&hub)[0],
+        (
+            "Message not sent".into(),
+            "This draft has too much context to send. Remove some context items and try again."
+                .into(),
+        )
+    );
+}
+
+#[test]
+fn an_unready_antigravity_model_cannot_be_sent_to() {
+    let hub = clustered(hal_c2_shell::Launch::default());
+    hub.mc.set_ready(&hub.engine, true);
+    let mut row = thread_row("t1");
+    row[3]["modelSelection"] = json!({"instanceId": "antigravity", "model": "gemini-3"});
+    shell(&hub, vec![project(json!({})), row]);
+    open(&hub, "t1");
+    publish_providers(
+        &hub,
+        vec![
+            json!({
+                "instanceId": "antigravity",
+                "driver": "antigravity",
+                "displayName": "Antigravity",
+                "enabled": true,
+                "installed": false,
+                "status": "error",
+                "models": [{"slug": "gemini-3", "name": "Gemini 3"}],
+            }),
+            json!({
+                "instanceId": "codex",
+                "driver": "codex",
+                "enabled": true,
+                "installed": true,
+                "status": "ready",
+                "models": [{"slug": "gpt-a", "name": "gpt-a", "isDefault": true}],
+            }),
+        ],
+    );
+
+    send(&hub, "Fix the tests");
+    assert!(commands(&hub).is_empty(), "nothing should be dispatched");
+    assert_eq!(draft(&hub, "t1"), "Fix the tests");
+    assert_eq!(
+        toasts(&hub)[0],
+        (
+            "Antigravity model unavailable".into(),
+            "Set up Antigravity on the desktop, or choose another model.".into(),
+        )
+    );
+
+    // Switching to another ready model lets the kept draft send.
+    hub.dispatch(
+        "composer.model.select",
+        json!({"instanceId": "codex", "model": "gpt-a"}),
+    );
+    hub.dispatch("composer.submit", json!({}));
+    let sent = commands(&hub);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["type"], "provider.switch");
+    hub.mc.answer(&hub.engine, DISPATCH, Ok(json!({})));
+    let sent = commands(&hub);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["type"], "message.dispatch");
+    assert_eq!(sent[1]["text"], "Fix the tests");
+}
+
+#[test]
+fn a_ready_antigravity_provider_refuses_an_unlisted_model_but_allows_a_listed_one() {
+    let hub = clustered(hal_c2_shell::Launch::default());
+    hub.mc.set_ready(&hub.engine, true);
+    let mut row = thread_row("t1");
+    row[3]["modelSelection"] = json!({"instanceId": "antigravity", "model": "gemini-old"});
+    shell(&hub, vec![project(json!({})), row]);
+    open(&hub, "t1");
+    publish_providers(
+        &hub,
+        vec![json!({
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "displayName": "Antigravity",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [{"slug": "gemini-3", "name": "Gemini 3"}],
+        })],
+    );
+
+    send(&hub, "hello");
+    assert!(commands(&hub).is_empty());
+    assert_eq!(draft(&hub, "t1"), "hello");
+    assert_eq!(toasts(&hub)[0].0, "Antigravity model unavailable");
+
+    hub.dispatch(
+        "composer.model.select",
+        json!({"instanceId": "antigravity", "model": "gemini-3"}),
+    );
+    hub.dispatch("composer.submit", json!({}));
+    // The pick persists on the thread first; the message follows once the
+    // MC takes it.
+    assert_eq!(commands(&hub)[0]["type"], "thread.model-selection.set");
+    hub.mc.answer(&hub.engine, DISPATCH, Ok(json!({})));
+    assert_eq!(commands(&hub)[1]["type"], "message.dispatch");
+}
+
+#[test]
+fn a_new_thread_draft_also_refuses_excess_attachments_context_and_unready_antigravity() {
+    let (hub, id) = on_draft();
+    attach_photos(&hub, 101);
+    send(&hub, "too many on draft");
+    assert_eq!(
+        hub.mc
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, m, _)| m == LAUNCH)
+            .count(),
+        0
+    );
+    assert_eq!(composer::draft(&hub.engine, &id), "too many on draft");
+    assert_eq!(
+        toasts(&hub)[0],
+        (
+            "Message not sent".into(),
+            "Remove attachments until there are at most 100.".into(),
+        )
+    );
+
+    // Clear attachments, add 201 contexts -> refused for context count.
+    let ids: Vec<String> = hub.published("composer")["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_owned())
+        .collect();
+    for att_id in ids {
+        hub.dispatch("composer.attachment.remove", json!({"id": att_id}));
+    }
+    add_terminal_contexts(&hub, 201, "line");
+    hub.dispatch("composer.submit", json!({}));
+    assert_eq!(
+        hub.mc
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, m, _)| m == LAUNCH)
+            .count(),
+        0
+    );
+    assert_eq!(
+        toasts(&hub)[0],
+        (
+            "Message not sent".into(),
+            "Remove context items until there are at most 200.".into(),
+        )
+    );
+
+    // Clear contexts, leave only an unready Antigravity provider -> refused for Antigravity.
+    let ctx_ids: Vec<String> = hub.published("composer")["terminalContexts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_owned())
+        .collect();
+    for ctx_id in ctx_ids {
+        hub.dispatch("composer.terminalContext.remove", json!({"id": ctx_id}));
+    }
+    // The picker only offers a ready provider's models, so the pick is made
+    // while Antigravity is ready and its setup is then lost.
+    let antigravity = |status: &str| {
+        vec![json!({
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "displayName": "Antigravity",
+            "enabled": true,
+            "installed": status == "ready",
+            "status": status,
+            "models": [{"slug": "gemini-3", "name": "Gemini 3"}],
+        })]
+    };
+    publish_providers(&hub, antigravity("ready"));
+    hub.dispatch(
+        "composer.model.select",
+        json!({"instanceId": "antigravity", "model": "gemini-3"}),
+    );
+    publish_providers(&hub, antigravity("error"));
+    hub.dispatch("composer.submit", json!({}));
+    assert_eq!(
+        hub.mc
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, m, _)| m == LAUNCH)
+            .count(),
+        0
+    );
+    assert_eq!(toasts(&hub)[0].0, "Antigravity model unavailable");
+}
+
+#[test]
+fn a_multi_model_draft_with_an_unready_antigravity_model_is_refused_before_launching() {
+    let (hub, _id) = on_draft();
+    // Multiple models each start in a worktree off the checkout's branch.
+    crate::workspace::snapshot(&hub, "main", json!(null));
+    let providers = |antigravity: &str| {
+        vec![
+            json!({
+                "instanceId": "codex",
+                "driver": "codex",
+                "enabled": true,
+                "installed": true,
+                "status": "ready",
+                "models": [{"slug": "gpt-a", "name": "gpt-a", "isDefault": true}],
+            }),
+            json!({
+                "instanceId": "antigravity",
+                "driver": "antigravity",
+                "displayName": "Antigravity",
+                "enabled": true,
+                "installed": antigravity == "ready",
+                "status": antigravity,
+                "models": [{"slug": "gemini-3", "name": "Gemini 3"}],
+            }),
+        ]
+    };
+    publish_providers(&hub, providers("ready"));
+    hub.dispatch(
+        "composer.model.select",
+        json!({"instanceId": "codex", "model": "gpt-a"}),
+    );
+    hub.dispatch(
+        "composer.model.multiple.toggle",
+        json!({"instanceId": "antigravity", "model": "gemini-3"}),
+    );
+    publish_providers(&hub, providers("error"));
+    send(&hub, "two models");
+    let launches = |hub: &Hub| {
+        hub.mc
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, m, _)| m == LAUNCH)
+            .count()
+    };
+    assert_eq!(launches(&hub), 0, "neither model's thread launches");
+    assert_eq!(toasts(&hub)[0].0, "Antigravity model unavailable");
+
+    // Antigravity set up again: both threads launch.
+    publish_providers(&hub, providers("ready"));
+    hub.dispatch("composer.submit", json!({}));
+    assert_eq!(launches(&hub), 2);
+}
+
 #[test]
 fn legacy_approval_request_types_show_their_own_titles() {
     let hub = on_threads(&["t1"]);

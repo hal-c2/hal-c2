@@ -267,6 +267,11 @@ defmodule HalC2.Subprocess do
         if scope, do: Scopes.stop(scope)
         :ok
 
+      # Exile's spawner never handed the program over: nothing ran to track or stop.
+      {:spawn_failed, message} ->
+        if scope, do: Scopes.stop(scope)
+        {:error, {:spawn_failed, message}}
+
       # Not provably gone, and no pid to record it under: stop it, as a
       # failed record stops it, rather than let it run untracked.
       {:error, reason} ->
@@ -278,8 +283,10 @@ defmodule HalC2.Subprocess do
   # Only the documented gone signals read as gone: Exile answering a bare
   # `:undefined` (not an error tuple) once the port is closed, which a
   # program that exits at once can reach before this call, and a `:noproc`
-  # exit once its Exile process has ended. Anything else — another return, a
-  # timeout exit — leaves the program possibly alive with no pid read.
+  # exit once its Exile process has ended, unless that process ended on a failed
+  # spawner handshake, which reads as a failed spawn (see `ended/2`). Anything
+  # else — another return, a timeout exit — leaves the program possibly alive
+  # with no pid read.
   defp os_pid_of(proc) do
     case Proc.os_pid(proc) do
       {:ok, os_pid} -> {:ok, os_pid}
@@ -287,8 +294,30 @@ defmodule HalC2.Subprocess do
       other -> {:error, {:os_pid, other}}
     end
   catch
-    :exit, {:noproc, _} -> :gone
-    :exit, reason -> {:error, {:os_pid, {:exit, reason}}}
+    :exit, reason -> ended(proc, reason)
+  end
+
+  # Exile's process ended before it answered. One whose spawner handshake failed
+  # (`startup failed during accept`, #1682) ended before it ran anything: the exit
+  # says so when it ended during the call, its `:DOWN` when it had already ended,
+  # since that was sent before the `:noproc` the call saw.
+  defp ended(proc, reason) do
+    case reason do
+      {{%Exile.Process.Error{} = error, _}, _call} ->
+        {:spawn_failed, Exception.message(error)}
+
+      {:noproc, _} ->
+        receive do
+          {:DOWN, ref, :process, _, {%Exile.Process.Error{} = error, _}}
+          when ref == proc.monitor_ref ->
+            {:spawn_failed, Exception.message(error)}
+        after
+          0 -> :gone
+        end
+
+      reason ->
+        {:error, {:os_pid, {:exit, reason}}}
+    end
   end
 
   defp track_pid(proc, os_pid, mark, scope) do

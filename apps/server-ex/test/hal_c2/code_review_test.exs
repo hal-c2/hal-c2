@@ -3517,6 +3517,94 @@ defmodule HalC2.CodeReviewTest do
     assert status != "running"
   end
 
+  # The `reviews` list goes whole to every client following it on each change, so it
+  # leaves the findings out (#1687): with 1,000 reviews kept, a dismissed comment sent
+  # megabytes. The page reads the open review's findings by the `review` call.
+  test "a change sends the reviews list without findings, and the review call has them" do
+    first = start_review()
+
+    arguments = %{
+      "verdict" => "comment",
+      "summary" => "Two things.",
+      "comments" => [
+        %{"path" => "src/limits.ts", "line" => 1, "body" => "One."},
+        %{"path" => "src/limits.ts", "line" => 1, "body" => "Two."}
+      ]
+    }
+
+    {:ok, _} = HalC2.Plugins.call_tool("code_review_report", arguments, first["threadId"])
+    settle()
+
+    # 1,000 reviews kept besides, each with a summary, findings and checks the size of
+    # an agent's: about 6 KB a review, as the reviews.json of a user's MC has them.
+    :sys.replace_state(@server, fn state ->
+      %{"report" => report} = done = state.reviews[@key]
+
+      kept =
+        Map.new(2..1_001, fn number ->
+          key = "acme/api##{number}"
+
+          {key,
+           Map.merge(done, %{
+             "key" => key,
+             "number" => number,
+             "title" => "Change #{number}",
+             "status" => "published",
+             "threadId" => "thread-#{number}",
+             "checkout" => nil,
+             "report" => report,
+             "summary" => String.duplicate("The change reads well overall. ", 50),
+             "comments" =>
+               for i <- 1..6 do
+                 %{
+                   "id" => "c#{i}",
+                   "path" => "src/file_#{i}.ts",
+                   "line" => i * 10,
+                   "side" => "new",
+                   "severity" => "medium",
+                   "body" => String.duplicate("This path misses a case. ", 30)
+                 }
+               end,
+             "validation" => %{
+               "ran" => [%{"command" => "mix test", "result" => "412 tests, 0 failures"}]
+             }
+           })}
+        end)
+
+      %{state | reviews: Map.merge(state.reviews, kept)}
+    end)
+
+    {:ok, _} = HalC2.Plugins.subscribe_topic(self(), "code-review", "reviews")
+    {:ok, _} = call("dismiss", %{"key" => @key, "commentId" => "c1"})
+    settle()
+
+    assert_receive {:hal_c2_plugin_topic, _, "code-review", "reviews", %{"reviews" => sent}},
+                   5_000
+
+    assert length(sent) == 1_001
+
+    for listed <- sent,
+        field <- ~w(summary comments general validation report trust),
+        do: refute(Map.has_key?(listed, field), "#{listed["key"]} is sent with #{field}")
+
+    # What a status flip of one review sends every client: a few hundred bytes a review.
+    bytes = byte_size(JSON.encode!(%{"reviews" => sent}))
+    assert bytes < 1_001 * 1_536, "one change sent #{bytes} bytes"
+
+    listed = Enum.find(sent, &(&1["key"] == @key))
+    assert %{"status" => "waiting", "verdict" => "comment", "headline" => headline} = listed
+    assert headline =~ "1 finding"
+
+    # The review opened has its findings, of the version the list names.
+    assert {:ok, opened} = call("review", %{"key" => @key})
+    assert opened["version"] == listed["version"]
+    assert opened["summary"] == "Two things."
+    refute Map.has_key?(opened, "report")
+    refute Map.has_key?(opened, "trust")
+    assert [%{"id" => "c1", "dismissed" => true}, %{"id" => "c2"}] = opened["comments"]
+    assert {:error, _} = call("review", %{"key" => "acme/api#999999"})
+  end
+
   # A run reads where other machines have its head when it steps back, so a run the
   # limit held back, back at a head it never reviewed, showed it was limited while the
   # laptop had that head published.
@@ -5925,9 +6013,20 @@ defmodule HalC2.CodeReviewTest do
     settle()
   end
 
+  # The review of @key as the Reviews page shows it when the user opens it.
   defp review do
-    GenServer.call(@server, :snapshot, Wait.ms())["reviews"]
-    |> Enum.find(&(&1["key"] == @key))
+    case call("review", %{"key" => @key}) do
+      # `report` and `trust` are the server's, so the call leaves them out; they are
+      # read where the server keeps them.
+      {:ok, review} ->
+        Map.merge(
+          review,
+          Map.take(:sys.get_state(@server, Wait.ms()).reviews[@key], ~w(report trust))
+        )
+
+      {:error, _} ->
+        nil
+    end
   end
 
   # The review as the user sees it, to publish: its key and the version of its findings.

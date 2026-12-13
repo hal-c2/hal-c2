@@ -50,6 +50,9 @@ app=(--application-id io.github.halc2.mobile --label HAL-C2)
 # and the package over 3 GB, more than a phone takes in reasonable time.
 export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
 
+# The Open source licenses page's manifest, which build.rs compiles in.
+mise run -q mobile-ljos:licenses
+
 adb=$sdk/platform-tools/adb
 if [[ -z ${ANDROID_SERIAL:-} && " $* " != *" --device"* && $("$adb" devices | grep -c 'device$') != 1 ]]; then
   ljos android bundle "$PWD" "${app[@]}" "$@"
