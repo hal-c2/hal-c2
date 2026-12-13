@@ -14,6 +14,11 @@ ShellWindow {
 
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
+    // macOS frames the window with its own title bar and traffic lights; the
+    // title bar below is for the other platforms' frameless windows.
+    readonly property bool ownTitleBar: Theme.frameless && Qt.platform.os !== "osx"
+
+    flags: root.ownTitleBar ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
 
     ColumnLayout {
         anchors.fill: parent
@@ -43,7 +48,10 @@ ShellWindow {
                 showBrand: true
                 window: root
 
+                // Snaps when the system or the "Reduce motion" setting asks for less motion.
                 Behavior on Layout.preferredWidth {
+                    enabled: !Terminals.reduceMotion
+
                     NumberAnimation {
                         duration: 220
                         easing.type: Easing.OutCubic
@@ -122,14 +130,14 @@ ShellWindow {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
-            visible: Theme.frameless
+            visible: root.ownTitleBar
             color: Theme.palette.color("border", "#ffffff14")
         }
 
         // Title bar at the bottom instead of the top.
         TitleBar {
             Layout.fillWidth: true
-            visible: Theme.frameless
+            visible: root.ownTitleBar
             window: root
         }
     }

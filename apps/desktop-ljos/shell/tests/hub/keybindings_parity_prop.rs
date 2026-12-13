@@ -20,8 +20,8 @@ use hal_c2_shell::controllers::keybindings::{
 };
 use hal_c2_shell::json::{self, Json};
 use hal_c2_shell::keybindings::{
-    self as kb, Binding, Rule, Shortcut, When, default_bindings, evaluate, is_command, key_text,
-    parse_shortcut, parse_when, qt, recorded_key, sequence, when_text,
+    self as kb, Binding, Rule, Shortcut, When, default_bindings_for, evaluate, is_command,
+    key_text, parse_shortcut, parse_when, qt, recorded_key, sequence, when_text,
 };
 use hal_c2_shell::mc::McError;
 use proptest::prelude::*;
@@ -448,7 +448,7 @@ impl Bound {
 
 /// The merge: the user's rules that parse and name a command, over the
 /// defaults of every command they do not bind.
-fn effective(rules: &[Json]) -> Vec<Bound> {
+fn effective(rules: &[Json], mac: bool) -> Vec<Bound> {
     let custom: Vec<Bound> = rules
         .iter()
         .filter_map(|value| {
@@ -462,7 +462,7 @@ fn effective(rules: &[Json]) -> Vec<Bound> {
             })
         })
         .collect();
-    let mut bound: Vec<Bound> = default_bindings()
+    let mut bound: Vec<Bound> = default_bindings_for(mac)
         .iter()
         .filter(|binding| {
             !custom
@@ -523,7 +523,7 @@ struct Model {
 
 impl Model {
     fn bound(&self) -> Vec<Bound> {
-        effective(&self.rules)
+        effective(&self.rules, self.mac)
     }
 
     fn call(&mut self, call: Call) {
@@ -984,7 +984,7 @@ impl World {
                     let mut standard = None;
                     let mut same_when = None;
                     let mut fallback = None;
-                    for entry in default_bindings() {
+                    for entry in default_bindings_for(model.mac) {
                         if entry.command != target.binding.command {
                             continue;
                         }

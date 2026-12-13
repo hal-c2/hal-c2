@@ -184,6 +184,70 @@ defmodule HalC2.Steps.Orchestration.Commands do
     context
   end
 
+  # Both have read that the id has no receipt before either commits: each holds at
+  # its first call to its thread's stream (`:streams_hook`) until both are there.
+  def hold_first_call(test, :ensured, _stream_id) do
+    if Process.delete(:hold_first_call) do
+      send(test, {:holding, self()})
+
+      receive do
+        :go -> :ok
+      end
+    end
+  end
+
+  def hold_first_call(_test, _stage, _stream_id), do: :ok
+
+  step "a client dispatches a command to {string} and a command to {string} at the same moment, both with id {string}",
+       %{args: [first, second, id]} = context do
+    context = World.create_thread(context, second, "demo")
+    threads = [first, second]
+    before = Map.new(threads, &{&1, World.thread(context, &1)})
+    test = self()
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_first_call, [test]})
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+    tasks =
+      for thread <- threads do
+        command = %{
+          "type" => "thread.pin",
+          "commandId" => id,
+          "threadId" => World.thread_id(context, thread)
+        }
+
+        Task.async(fn ->
+          Process.put(:hold_first_call, true)
+          HalC2.Orchestration.dispatch_once(command)
+        end)
+      end
+
+    held =
+      for _ <- tasks do
+        assert_receive {:holding, pid}, 5_000
+        pid
+      end
+
+    Application.delete_env(:hal_c2, :streams_hook)
+    for pid <- held, do: send(pid, :go)
+    replies = Enum.zip(threads, Task.await_many(tasks))
+    Map.merge(context, %{replies: replies, before_threads: before})
+  end
+
+  step "exactly one of them succeeds and changes its thread", context do
+    assert [{thread, {:ok, _}}] = for({_, {:ok, _}} = ok <- context.replies, do: ok)
+    assert World.thread(context, thread)["pinnedAt"] != nil
+    context
+  end
+
+  step "the other fails as a command id conflict and changes nothing", context do
+    assert [{thread, {:error, message}}] =
+             for({_, {:error, _}} = error <- context.replies, do: error)
+
+    assert message =~ "already handled for thread"
+    assert World.thread(context, thread) == context.before_threads[thread]
+    context
+  end
+
   # Pinning a thread that does not exist yet is refused; once it exists the same
   # command would pass, so a second refusal shows the first outcome was kept.
   step "a command with id {string} was rejected", %{args: [id]} = context do

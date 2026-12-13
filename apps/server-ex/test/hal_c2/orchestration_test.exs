@@ -1936,7 +1936,7 @@ defmodule HalC2.OrchestrationTest do
     # The run has sent its dispatch to the held stream.
     assert_receive {:ensured_stream, ^thread_id}, 5_000
 
-    assert_receive {:trace, _run, :send, {:"$gen_call", _, {:transact, _, _}}, ^server}, 5_000
+    assert_receive {:trace, _run, :send, {:"$gen_call", _, {:transact, _, _, _}}, ^server}, 5_000
     Application.delete_env(:hal_c2, :streams_hook)
 
     assert {:ok, %{"id" => _}} = HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
@@ -5218,6 +5218,17 @@ defmodule HalC2.OrchestrationTest do
 
       assert [%{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}}] =
                StreamState.list(state, "context-transfer")
+    end
+
+    test "a fork's first turn does not replace the reply it inherited" do
+      source_id = launch("say source answer")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "msg-fork-say", "say fork answer")
+      state = await_statuses(fork_id, ["completed", "completed"])
+
+      assert ["source answer", "fork answer"] = Enum.filter(replies(state), &(&1 =~ "answer"))
     end
 
     # An MCP app's document is an attachment of its thread, removed with it.

@@ -1328,7 +1328,14 @@ navigation/keybindings.feature: Opening a thread after going back leaves nothing
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+esc, Ctrl+Esc]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+shift+k, Ctrl+Shift+K]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Windows, ctrl+alt+shift+meta+space, Ctrl+Alt+Shift+Meta+Space]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, ctrl+`, ⌃`]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, ctrl+alt+up, ⌃⌥Up]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+,, ⌘,]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+., ⌘.]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+alt+i, ⌥⌘I]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+alt+shift+s, ⌥⇧⌘S]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+ctrl+alt+shift+x, ⌃⌥⇧⌘X]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+ctrl+s, ⌃⌘S]
 navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+shift+k, ⇧⌘K]
 navigation/keybindings.feature: Steering the first queued message
 navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [mod+d, a second terminal opens side by side]
@@ -1349,6 +1356,24 @@ navigation/keybindings.feature: There is no thread past either end of the sideba
 navigation/keybindings.feature: Undo expires after 5 seconds
 navigation/keybindings.feature: Undo leaves text fields alone
 navigation/keybindings.feature: Undo reverses the last sidebar action
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [composer.branch, mod+shift+b, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [composer.stash, mod+alt+s, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [diff.toggle, mod+shift+d, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [editor.openFavorite, mod+alt+o, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [filePicker.toggle, mod+shift+o, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [rightPanel.toggle, mod+alt+i, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [settings.open, mod+,, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [sidebar.toggle, mod+ctrl+s, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [stage.moveTab, mod+ctrl+m, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [tabs.next, mod+shift+], outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [tabs.previous, mod+shift+[, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [terminal.toggle, ctrl+`, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.copyReference, mod+alt+c, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.next, mod+alt+arrowdown, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.pin, mod+ctrl+p, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.previous, mod+alt+arrowup, anywhere]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.settle, mod+alt+shift+s, outside a terminal]
+navigation/keybindings.feature: macOS uses Mac-standard default bindings [thread.stop, mod+., outside a terminal]
 navigation/keybindings.feature: mod means the platform's primary modifier [Linux, Ctrl]
 navigation/keybindings.feature: mod means the platform's primary modifier [Windows, Ctrl]
 navigation/keybindings.feature: mod means the platform's primary modifier [macOS, Command]
@@ -1987,6 +2012,7 @@ providers/provider-instances.feature: Provider status headlines [not checked yet
 providers/provider-instances.feature: Provider status headlines [not installed, Not found]
 providers/provider-instances.feature: Provider status headlines [signed in, Authenticated]
 providers/provider-instances.feature: Provider status headlines [signed out, Not authenticated]
+providers/provider-instances.feature: Two clients adding the same instance: the second is told the name is taken
 providers/provider-setup.feature: Signing out asks for confirmation and keeps history
 providers/usage-limits.feature: A Grok account with no metered usage yet stays in Limits
 providers/usage-limits.feature: An account named by its email is hidden in the /usage-limits answer until asked for
@@ -2289,6 +2315,7 @@ settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses 
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [without a prompt, Scheduled task is incomplete]
 settings/scheduled-tasks.feature: An open editor says when its task was deleted elsewhere
 settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
+settings/scheduled-tasks.feature: Editing a one-time task keeps it one-time
 settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
 settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
 settings/scheduled-tasks.feature: Scheduled tasks that are closed are never shown again

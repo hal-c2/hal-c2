@@ -166,7 +166,7 @@ Feature: Attaching images and files to a message
       | file  | 51 MB | 50    |
 
   # Upstream #29165: a size of 1,047,553 to 1,048,575 bytes read "1024 KB".
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: An attachment's size is shown in the unit it rounds to
     Given an attachment of <bytes> bytes
     Then its size reads "<size>"
