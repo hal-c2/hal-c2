@@ -377,7 +377,7 @@ mod TURNS is
     => { timer(ready) abandon(R, failed, rt(none) run(R, running, H, G) C) }
     if not claimed?(R, C) .
 
-  --- release_idle/0: release_session/1 of a runtime's thread with no active run, which
+  --- release_idle/0: release_session/2 of a runtime's thread with no active run, which
   --- marks its sessions stopped, then asks its runtimes to release themselves.
   crl [release-session] :
     { timer(ready) rt(X) C } => { timer(busy) stopper(true) rt(X) C }

@@ -53,8 +53,8 @@ defmodule HalC2.TurnsProofTest do
         ~w(begin-turn retry start-failed interrupt-any interrupt-undriven dispatch),
       "HalC2.Orchestration.start_next/1" =>
         ~w(start-next decideNext begin-turn retry start-failed),
-      "HalC2.Orchestration.release_session/1" => ~w(release-session release-idle keep-turn),
-      # cancel_queued/1, an interrupt of each active run, then release_session/1 once none is
+      "HalC2.Orchestration.release_session/2" => ~w(release-session release-idle keep-turn),
+      # cancel_queued/1, an interrupt of each active run, then release_session/2 once none is
       # left and the queue is empty.
       "HalC2.Orchestration.stop_plugin_thread/3" =>
         ~w(interrupt-any interrupt-undriven release-session release-idle keep-turn),

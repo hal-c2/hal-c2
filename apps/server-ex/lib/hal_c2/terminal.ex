@@ -122,10 +122,17 @@ defmodule HalC2.Terminal do
   def close(%{"threadId" => thread_id} = input) do
     delete = input["deleteHistory"] == true
 
+    # Without the terminal services nothing runs, but saved output can still go.
     pids =
-      case input["terminalId"] do
-        nil -> Registry.select(@registry, [{{{thread_id, :_}, :"$1", :_}, [], [:"$1"]}])
-        terminal_id -> List.wrap(lookup(thread_id, terminal_id))
+      cond do
+        Process.whereis(@registry) == nil ->
+          []
+
+        input["terminalId"] == nil ->
+          Registry.select(@registry, [{{{thread_id, :_}, :"$1", :_}, [], [:"$1"]}])
+
+        true ->
+          List.wrap(lookup(thread_id, input["terminalId"]))
       end
 
     Enum.each(pids, &close_and_wait(&1, delete))

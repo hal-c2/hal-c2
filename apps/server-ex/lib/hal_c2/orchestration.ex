@@ -798,6 +798,14 @@ defmodule HalC2.Orchestration do
       # (`stop_session/1` below).
       if type == "thread.archive", do: HalC2.Mcp.revoke(thread_id)
 
+      # An archived thread keeps nothing running: its terminals close with their saved
+      # output, and an idle session stops, ending the background work it left (a
+      # running turn keeps its session until it ends).
+      if type == "thread.archive" do
+        HalC2.Orchestration.Effects.enqueue(thread_id, "terminal.cleanup", %{})
+        release_session(thread_id, "Thread archived.")
+      end
+
       if type == "thread.runtime-mode.set",
         do: runtime_mode_changed(thread_id, command["runtimeMode"])
 
@@ -1551,7 +1559,7 @@ defmodule HalC2.Orchestration do
   next run starts them again and resumes the provider's thread. Refused while a
   run is active, and by a runtime that took a turn since.
   """
-  def release_session(thread_id) do
+  def release_session(thread_id, reason \\ nil) do
     released =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)) do
@@ -1567,7 +1575,11 @@ defmodule HalC2.Orchestration do
                     state,
                     "provider-session",
                     session["id"],
-                    &Map.merge(&1, %{"status" => "stopped", "updatedAt" => at})
+                    &Map.merge(&1, %{
+                      "status" => "stopped",
+                      "updatedAt" => at,
+                      "stopReason" => reason
+                    })
                   )
 
           {changes, :ok}
@@ -3353,10 +3365,9 @@ defmodule HalC2.Orchestration do
 
         {:ok, checkpoint}
 
+      # The terminals close and their saved output goes, running or not.
       "terminal.cleanup" ->
-        if Process.whereis(HalC2.Terminal.Registry),
-          do: HalC2.Terminal.close(%{"threadId" => thread_id})
-
+        HalC2.Terminal.close(%{"threadId" => thread_id, "deleteHistory" => true})
         :ok
 
       "attachment.cleanup" ->
@@ -4672,6 +4683,21 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # A visit time must be a timestamp: the read watermark compares them as text.
+  defp refusal("thread.visit", command, _thread, _state) do
+    case DateTime.from_iso8601(to_string(command["visitedAt"])) do
+      {:ok, _, _} -> nil
+      _ -> {:error, "The visit time #{inspect(command["visitedAt"])} is not a valid timestamp."}
+    end
+  end
+
+  # A workspace change decided while the thread was empty does not land once a message
+  # has reached it.
+  defp refusal("thread.metadata.update", %{"expectedEmpty" => true} = command, _thread, state) do
+    if StreamState.list(state, "message") != [],
+      do: {:error, "Thread #{command["threadId"]} is no longer empty."}
+  end
+
   defp refusal(_type, _command, _thread, _state), do: nil
 
   defp link_reply("thread.pull-request.link", command, thread, [], _at) do
@@ -4773,7 +4799,14 @@ defmodule HalC2.Orchestration do
               state,
               "runtime-request",
               request["id"],
-              &Map.merge(&1, %{"status" => "cancelled", "resolvedAt" => at})
+              &Map.merge(&1, %{
+                "status" => "cancelled",
+                "resolvedAt" => at,
+                "responseCapability" => %{
+                  "type" => "not_resumable",
+                  "reason" => "The thread was deleted."
+                }
+              })
             )
 
     # The active runs' work ends with them: their running items, and the provider
@@ -5955,6 +5988,7 @@ defmodule HalC2.Orchestration do
             &Map.merge(&1, %{
               "capabilities" => fresh_session["capabilities"],
               "status" => "ready",
+              "stopReason" => nil,
               "cwd" => cwd,
               "providerInstanceId" => instance
             })

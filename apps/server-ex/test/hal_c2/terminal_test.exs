@@ -43,6 +43,27 @@ defmodule HalC2.TerminalTest do
     end
   end
 
+  describe "without the terminal services" do
+    @describetag :tmp_dir
+
+    # A thread deleted while no terminal runs (or on an MC with none started) still
+    # loses its saved output: closing used to need the registry, and the cleanup
+    # effect skipped the close without it.
+    test "closing a thread's terminals deletes their saved output", %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      refute Process.whereis(HalC2.Terminal.Registry)
+
+      Terminal.put_scrollback("thread-1", "a", "one")
+      Terminal.put_scrollback("thread-1", "b", "two")
+      Terminal.put_scrollback("thread-2", "a", "kept")
+
+      assert {:ok, nil} = Terminal.close(%{"threadId" => "thread-1", "deleteHistory" => true})
+      assert Terminal.saved_scrollback("thread-1") == []
+      assert Terminal.saved_scrollback("thread-2") == [{"a", "kept"}]
+    end
+  end
+
   describe "sessions" do
     @describetag :tmp_dir
 
