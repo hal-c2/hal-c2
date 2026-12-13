@@ -118,6 +118,30 @@ defmodule HalC2.BackgroundPolicyTest do
     assert %{"hostPower" => %{"locked" => "true"}} = BackgroundPolicy.snapshot()
   end
 
+  # Upstream #13253: coming back to the window reads a watched checkout's local status
+  # again (the test stands in for its watcher), and only on the way to the front.
+  test "a client coming to the front has the checkouts it shows read again" do
+    start_supervised!({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    {:ok, _} = Registry.register(HalC2.Vcs.Registry, "/repo", nil)
+
+    report(self(), %{"focused" => false})
+    BackgroundPolicy.snapshot()
+    refute_received {:"$gen_cast", :refresh}
+
+    report(self(), %{})
+    BackgroundPolicy.snapshot()
+    assert_received {:"$gen_cast", :refresh}
+
+    report(self(), %{})
+    BackgroundPolicy.snapshot()
+    refute_received {:"$gen_cast", :refresh}
+
+    report(self(), %{"focused" => false})
+    report(self(), %{"recentlyInteracted" => true, "focused" => false})
+    BackgroundPolicy.snapshot()
+    assert_received {:"$gen_cast", :refresh}
+  end
+
   test "the battery saver profile turns automatic fetches off" do
     {_, version} = HalC2.Settings.get()
 

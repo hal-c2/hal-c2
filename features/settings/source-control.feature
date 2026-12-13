@@ -108,7 +108,7 @@ Feature: Source Control settings
     Then Git never fetches in the background
 
   # Upstream #13253: a zero fetch interval also stops the fetch and pull on window focus.
-  @backlog @mc @desktop
+  @mc @desktop @backlog-desktop
   Scenario: With fetching off, coming back to the window neither fetches nor pulls
     Given the automatic Git fetch interval is 0 seconds
     And the default branch is clean and was behind its remote when last fetched
@@ -151,7 +151,7 @@ Feature: Source Control settings
     And the other tools are listed as usual
 
   # Upstream #27102
-  @backlog @mc
+  @mc
   Scenario: A host with no credential is not contacted by the scan
     Given no Bitbucket credential is saved
     When the user rescans Git and hosting integrations
@@ -184,7 +184,7 @@ Feature: Source Control settings
 
   # Upstream #21606: on an Apple Silicon Mac without Rosetta, an Intel-only gh read as not
   # installed and the user was told to install what they had.
-  @backlog @mc @desktop @priority-low
+  @mc @desktop @backlog-desktop @priority-low
   Scenario: A tool built for another processor says which file to replace
     Given the first "gh" on the server's path is "/usr/local/bin/gh", built only for Intel
     And the server is an Apple Silicon Mac that cannot run it
@@ -304,7 +304,7 @@ Feature: Source Control settings
       | Bitbucket |
 
   # Upstream #31646: only a field left empty uses the environment or command-line login.
-  @backlog @mc
+  @mc
   Scenario: An empty source control credential uses the environment's login
     Given no GitHub token is saved in Settings
     And "GH_TOKEN" is set for the MC

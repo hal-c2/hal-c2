@@ -46,6 +46,15 @@ defmodule HalC2.Vcs.Watch do
   end
 
   @doc """
+  A client came back to a window showing `cwd` (`HalC2.BackgroundPolicy`): its local
+  status is read again if anyone watches it. Nothing is fetched or pulled.
+  """
+  def came_back(cwd) do
+    if watch = lookup(cwd), do: GenServer.cast(watch, :refresh)
+    :ok
+  end
+
+  @doc """
   A turn in `cwd` ended: like `refresh/1`, and the branch's pull request is looked up
   again at once (someone may have opened one meanwhile), unless the checkout is on no
   branch or background work is paused for it.

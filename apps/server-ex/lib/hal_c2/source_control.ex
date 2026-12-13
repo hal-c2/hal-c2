@@ -158,13 +158,34 @@ defmodule HalC2.SourceControl do
         })
 
       {:error, reason} ->
-        Map.merge(base, %{
-          "status" => "missing",
-          "version" => option(nil),
-          "detail" => option(reason)
-        })
+        missing =
+          Map.merge(base, %{
+            "status" => "missing",
+            "version" => option(nil),
+            "detail" => option(reason)
+          })
+
+        # Upstream #21606: a tool the machine cannot run (an Intel-only `gh` on an Apple
+        # Silicon Mac without Rosetta) is there, so installing it is the wrong advice.
+        case other_processor(exe, reason) do
+          nil -> missing
+          path -> Map.put(missing, "installHint", other_processor_hint(label, path))
+        end
     end
   end
+
+  @cannot_run ~r/cannot execute binary file|exec format error|bad cpu type|enoexec|ebadarch/i
+
+  # The path of `exe` when it was found but is built for another processor, else nil.
+  defp other_processor(exe, reason) do
+    if reason =~ @cannot_run,
+      do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
+  end
+
+  defp other_processor_hint(label, path),
+    do:
+      "#{path} is built for another processor and cannot run on this machine. " <>
+        "Remove it, or replace it with a #{label} build for this machine."
 
   defp auth("github", {:ok, out, _}) do
     accounts =

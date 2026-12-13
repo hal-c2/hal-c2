@@ -178,6 +178,7 @@ defmodule HalC2.BackgroundPolicy do
       })
 
     key = {pid, input["clientId"]}
+    came_back(state.leases[key], lease, now)
 
     leases =
       state.leases
@@ -301,6 +302,19 @@ defmodule HalC2.BackgroundPolicy do
     else
       _ -> nil
     end
+  end
+
+  # A client come back to its window (upstream #13253) has the local status of the
+  # checkouts it shows read again; the remote is only fetched on the fetch interval,
+  # so a zero interval neither fetches nor pulls.
+  defp came_back(previous, lease, now) do
+    if foreground?(lease, now) and not (is_map(previous) and foreground?(previous, now)) do
+      for %{"type" => "vcs-status", "cwd" => cwd} when is_binary(cwd) <-
+            List.wrap(lease["scopes"]),
+          do: HalC2.Vcs.Watch.came_back(cwd)
+    end
+
+    :ok
   end
 
   # A client connection keeps at most 16 leases; the oldest goes first.
