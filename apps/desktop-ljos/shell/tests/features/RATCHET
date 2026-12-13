@@ -3135,6 +3135,8 @@ space/page-history.feature: Restoring a version makes the page look like it agai
 space/page-history.feature: The history lists a page's versions, newest first
 space/page-history.feature: The history of a page in the trash can be read but not restored
 space/page-history.feature: The user closes a version they were reading
+space/page-history.feature: The user opens the open page's history from the command palette
+space/page-history.feature: The user opens the open page's history with its keybinding
 space/page-history.feature: What a run writes is a version by the page's update
 space/pages.feature: A Space needs a name
 space/pages.feature: A Space with pages cannot be deleted
@@ -3261,7 +3263,13 @@ space/search-and-links.feature: A wikilink inside code is not drawn as a link
 space/search-and-links.feature: The links of the open page list its backlinks and the Space's dead links
 space/search-and-links.feature: The open links view refreshes when the Space changes elsewhere
 space/search-and-links.feature: The user opens a page from the Space's search
+space/search-and-links.feature: The user opens the open page's links from the command palette
+space/search-and-links.feature: The user opens the open page's links with its keybinding
 space/search-and-links.feature: The user opens the page a wikilink names
+space/search-and-links.feature: The user starts a search from a thread with its keybinding
+space/search-and-links.feature: The user starts a search from a thread with the command palette
+space/search-and-links.feature: The user starts a search from the command palette
+space/search-and-links.feature: The user starts a search with its keybinding
 space/self-updating-pages.feature: A failed run leaves the page as it was and says so
 space/self-updating-pages.feature: The generated part cannot be edited by hand
 space/self-updating-pages.feature: The user changes the instruction and the cadence
