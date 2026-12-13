@@ -14,9 +14,6 @@ Rectangle {
     // A rice that puts project scope and the app's places elsewhere (an icon
     // rail, say) turns these off so the brick is just the thread list.
     property bool showScope: true
-    // Legacy footer toggle; critical controls live in menus/toolbars
-    // rather than pinned at the bottom of the sidebar.
-    property bool showFooter: false
     // The brand band ("HAL-C2" plus the collapse toggle) is shown above the
     // sidebar; a rice with its own title bar leaves it off.
     // When frameless it doubles as the window's drag handle.
@@ -1381,7 +1378,7 @@ Rectangle {
         // menu/toolbar instead of pinned to the sidebar footer.
         RowLayout {
             readonly property var desktopUpdate: Shell.state.desktopUpdate ?? null
-            readonly property bool hasPendingUpdate: desktopUpdate !== null && desktopUpdate.shown === true && ((desktopUpdate.action ?? "none") !== "none" || desktopUpdate.status === "downloading")
+            readonly property bool hasPendingUpdate: desktopUpdate !== null && desktopUpdate.shown === true && desktopUpdate.details === true
 
             objectName: "sidebarFooterRow"
             Layout.fillWidth: true
