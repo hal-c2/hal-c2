@@ -34,6 +34,12 @@ defmodule HalC2.VcsTest do
       assert {:error, %{"_tag" => "GitCommandError"}} =
                Vcs.create_ref(%{"cwd" => repo, "refName" => ref}),
              ref
+
+      for input <- [%{"refName" => ref}, %{"refName" => "main", "newRefName" => ref}] do
+        assert {:error, %{"_tag" => "GitCommandError"}} =
+                 Vcs.create_worktree(Map.put(input, "cwd", repo)),
+               inspect(input)
+      end
     end
 
     # The checkout is untouched: still on main, no new branches.
@@ -41,6 +47,8 @@ defmodule HalC2.VcsTest do
 
     assert git!(repo, ["branch", "--format=%(refname:short)"]) |> String.split("\n", trim: true) ==
              ["main"]
+
+    assert [_only] = Regex.scan(~r/^worktree /m, git!(repo, ~w(worktree list --porcelain)))
   end
 
   # `tmp` sits inside the checkout: without `GIT_CEILING_DIRECTORIES` (test_helper.exs) git

@@ -8,6 +8,8 @@ defmodule HalC2.VcsWatchPropTest do
     could give, and a read refused for the index lock leaves the last one standing;
   - the branch its pull request was looked up for follows the checkout, so a pull
     request found for one branch is never held for another;
+  - opening the branch list (`vcs.listRefs` with no search) reads the checkout like a
+    refresh, so a branch switched in a terminal shows; searching it reads nothing;
   - the background fetch timer firing (with no client in front, so nothing is fetched or
     pulled) leaves the status as it was.
   """
@@ -58,6 +60,8 @@ defmodule HalC2.VcsWatchPropTest do
       [
         {3, {:call, __MODULE__, :refresh, []}},
         {2, {:call, __MODULE__, :turn_ended, []}},
+        {2, {:call, __MODULE__, :open_branch_list, []}},
+        {1, {:call, __MODULE__, :search_branch_list, [oneof(["feat", "main"])]}},
         {1, {:call, __MODULE__, :fetch_tick, []}},
         {1, {:call, __MODULE__, :lock, []}},
         {1, {:call, __MODULE__, :unlock, []}}
@@ -75,17 +79,22 @@ defmodule HalC2.VcsWatchPropTest do
   def next_state(s, _res, {:call, _, :lock, _}), do: %{s | locked: true}
   def next_state(s, _res, {:call, _, :unlock, _}), do: %{s | locked: false}
   def next_state(s, _res, {:call, _, :fetch_tick, _}), do: s
+  def next_state(s, _res, {:call, _, :search_branch_list, _}), do: s
 
-  def next_state(s, _res, {:call, _, read, _}) when read in [:refresh, :turn_ended],
-    do: if(s.locked, do: s, else: %{s | shown: s.branch})
+  def next_state(s, _res, {:call, _, read, _})
+      when read in [:refresh, :turn_ended, :open_branch_list],
+      do: if(s.locked, do: s, else: %{s | shown: s.branch})
 
   def postcondition(s, {:call, _, read, _}, {shown, pr_branch})
-      when read in [:refresh, :turn_ended] do
+      when read in [:refresh, :turn_ended, :open_branch_list] do
     shown == if(s.locked, do: s.shown, else: s.branch) and pr_branch == s.branch
   end
 
   def postcondition(s, {:call, _, :fetch_tick, _}, {shown, pr_branch}),
     do: shown == s.shown and pr_branch == s.branch
+
+  def postcondition(s, {:call, _, :search_branch_list, _}, {shown, _pr_branch}),
+    do: shown == s.shown
 
   def postcondition(_s, _call, _result), do: true
 
@@ -94,6 +103,8 @@ defmodule HalC2.VcsWatchPropTest do
   def unlock, do: File.rm!(Path.join(Process.get(:cwd), ".git/index.lock"))
   def refresh, do: read(&HalC2.Vcs.Watch.refresh/1)
   def turn_ended, do: read(&HalC2.Vcs.Watch.turn_ended/1)
+  def open_branch_list, do: read(&list_refs(%{"cwd" => &1}))
+  def search_branch_list(query), do: read(&list_refs(%{"cwd" => &1, "query" => query}))
 
   # The fetch timer fires; the watcher has handled it once it answers.
   def fetch_tick do
@@ -112,6 +123,8 @@ defmodule HalC2.VcsWatchPropTest do
     state = :sys.get_state(pid)
     {state.local["refName"], state.pr_branch}
   end
+
+  defp list_refs(input), do: {:ok, _} = HalC2.Rpc.handle("vcs.listRefs", input)
 
   defp git(cwd, args), do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
 end

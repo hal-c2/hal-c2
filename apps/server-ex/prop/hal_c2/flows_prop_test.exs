@@ -61,6 +61,13 @@ defmodule HalC2.FlowsPropTest do
   no loop of waits ever forms. Two runs taking keys at the same moment come to what
   one of them taking its key after the other would: of two closing a loop at once,
   exactly one is refused, and the other waits.
+
+  The eighth is a paid node's floor (`HalC2.Flows.Meter`), over runs fired by a
+  schedule, by hand and by an agent's tool, each asking to bill a few requests, the
+  clock moving on, and the flows' processes and streams restarting: in no window are
+  more requests billed than the budget; a run nobody asked for first bills no sooner
+  than the interval after the node last began billing; and each run bills exactly as
+  many requests as a model of the floor allows.
   """
 
   use ExUnit.Case, async: false
@@ -370,18 +377,27 @@ defmodule HalC2.FlowsPropTest do
         HalC2.Prop.put_env(:flow_test_hold, self())
 
         try do
-          {flow_id, sources} = held_flow()
-          model = %{running: nil, queue: [], runs: %{}, orphans: []}
+          HalC2.Prop.explain(
+            fn ->
+              {flow_id, sources} = held_flow()
+              model = %{running: nil, queue: [], runs: %{}, orphans: []}
 
-          {_model, failures} =
-            Enum.reduce(steps, {model, []}, fn step, {model, failures} ->
-              {model, broke} = crash_step(step, model, flow_id, sources)
-              {model, failures ++ Enum.map(broke ++ crash_check(model, flow_id), &{step, &1})}
-            end)
+              {_model, failures} =
+                Enum.reduce(steps, {model, []}, fn step, {model, failures} ->
+                  {model, broke} = crash_step(step, model, flow_id, sources)
+                  step_done(step, model)
 
-          (failures == [])
-          |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
+                  {model, failures ++ Enum.map(broke ++ crash_check(model, flow_id), &{step, &1})}
+                end)
+
+              report = failures != [] && flow_report(steps)
+
+              (failures == [])
+              |> when_fail(IO.inspect(%{failures: failures, report: report}, limit: :infinity))
+              |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
+            end,
+            fn -> flow_report(steps) end
+          )
         after
           HalC2.Prop.stop_services()
         end
@@ -404,6 +420,7 @@ defmodule HalC2.FlowsPropTest do
   # A flow that is on, whose two sources each feed a step that holds until let go.
   defp held_flow do
     {:ok, %{"id" => flow_id}} = Flows.create("Held")
+    Process.put({__MODULE__, :flow}, flow_id)
 
     [a, b, hold] =
       for {type, y} <- [{"trigger.manual", 0}, {"trigger.manual", 100}, {"test.hold", 200}] do
@@ -559,7 +576,97 @@ defmodule HalC2.FlowsPropTest do
       {:flow_held, ^run_id, task} ->
         {%{model | running: {run_id, task}, runs: Map.put(model.runs, run_id, :going)}, broke}
     after
-      @wait -> {model, [{:did_not_start, run_id} | broke]}
+      @wait ->
+        ran_out({:start, run_id})
+        {model, [{:did_not_start, run_id} | broke]}
+    end
+  end
+
+  # --- what a failing case prints ---------------------------------------------------
+
+  # A step the case took, and what it left (the model, or the decision so far).
+  defp step_done(step, left),
+    do: Process.put({__MODULE__, :done}, [{step, left} | Process.get({__MODULE__, :done}, [])])
+
+  # A wait that ran out: what it waited on, and when, by the steps taken before it.
+  defp ran_out(what) do
+    done = length(Process.get({__MODULE__, :done}, []))
+    Process.put({__MODULE__, :ran_out}, [{done, what} | Process.get({__MODULE__, :ran_out}, [])])
+  end
+
+  # Where a failing case stood: the steps drawn and those taken, each with what it left;
+  # each wait that ran out; the flow's Live and its state; the run tasks registered for
+  # the flow, alive or not, and where each stands; who holds each lock's key and who
+  # waits; and each run's receipt.
+  defp flow_report(steps) do
+    flow_id = Process.get({__MODULE__, :flow})
+
+    %{
+      steps: steps,
+      done: Enum.reverse(Process.get({__MODULE__, :done}, [])),
+      ran_out: Enum.reverse(Process.get({__MODULE__, :ran_out}, [])),
+      live: safely(fn -> live_report(flow_id) end),
+      run_tasks: safely(fn -> run_tasks(flow_id) end),
+      locks: safely(fn -> locks_report() end),
+      runs: safely(fn -> runs_report(flow_id) end)
+    }
+  end
+
+  defp safely(fun) do
+    fun.()
+  catch
+    kind, reason -> {:unreadable, kind, reason}
+  end
+
+  defp live_report(flow_id) do
+    case live(flow_id) do
+      nil ->
+        nil
+
+      pid ->
+        state =
+          try do
+            :sys.get_state(pid, 1_000)
+          catch
+            :exit, _ -> {:no_answer, where(pid)}
+          end
+
+        %{pid: pid, alive: Process.alive?(pid), state: state}
+    end
+  end
+
+  defp run_tasks(flow_id) do
+    for {pid, run_id} <- Registry.lookup(HalC2.Flows.Registry, {:run, flow_id}),
+        do: %{run: run_id, pid: pid, alive: Process.alive?(pid), at: where(pid)}
+  end
+
+  defp locks_report do
+    HalC2.Flows.Locks
+    |> Registry.select([{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
+    |> Enum.map(fn {key, pid, value} -> {key, pid, Process.alive?(pid), value} end)
+  end
+
+  defp runs_report(flow_id) do
+    Streams.state(Flows.stream_id(flow_id))
+    |> HalC2.StreamState.get("flowRun")
+    |> Map.new(fn {id, run} -> {id, run_summary(run)} end)
+  end
+
+  defp run_summary(nil), do: nil
+
+  defp run_summary(run) do
+    nodes =
+      Map.new(run["nodes"] || %{}, fn {id, node} ->
+        {id, Map.take(node, ~w(status decision error))}
+      end)
+
+    run |> Map.take(~w(status error)) |> Map.put("nodes", nodes)
+  end
+
+  defp where(pid) do
+    case Process.info(pid, [:current_stacktrace, :message_queue_len]) do
+      nil -> :gone
+      info -> info
     end
   end
 
@@ -582,7 +689,9 @@ defmodule HalC2.FlowsPropTest do
     receive do
       {:DOWN, ^ref, :process, _, _} -> []
     after
-      @wait -> [:still_running]
+      @wait ->
+        ran_out({:down, ref})
+        [:still_running]
     end
   end
 
@@ -676,71 +785,78 @@ defmodule HalC2.FlowsPropTest do
         HalC2.Prop.put_env(:flow_test_probe, self())
 
         try do
-          {flow, run_id} = proposal_run()
-
-          # `lost`: a resume could not take the second lock's key again before the
-          # person decided.
-          {decision, lost, broke} =
-            Enum.reduce(steps, {nil, false, []}, fn step, {decision, lost, broke} ->
-              lost = lost or (step == :lose and decision == nil)
-              {decision, more} = proposal_step(step, decision, flow, run_id)
-              {decision, lost, broke ++ Enum.map(more, &{step, &1})}
-            end)
-
-          # Nobody decided along the way: the person decides last. A cancelled run is
-          # restarted around once more, and a decision on it refused.
-          {decision, broke} =
-            case decision do
-              nil ->
-                {decision, more} = proposal_step({:decide, "approved"}, nil, flow, run_id)
-                {decision, broke ++ more}
-
-              :cancelled ->
-                {_, more} = proposal_step(:restart, decision, flow, run_id)
-                {_, refused} = proposal_step({:decide, "approved"}, decision, flow, run_id)
-                {decision, broke ++ more ++ refused}
-
-              _ ->
-                {decision, broke}
-            end
-
-          ran = ran()
-          run = receipt(flow.id, run_id)
-
-          {status, decided, expected} =
-            cond do
-              decision == :cancelled ->
-                {"cancelled", nil, []}
-
-              lost ->
-                {"failed", decision, [{decision, @event}, {"beside", "Beside 12"}]}
-
-              true ->
-                {"completed", decision,
-                 [{decision, @event}, {"below", "Fix 12"}, {"beside", "Beside 12"}]}
-            end
-
-          broke =
-            broke ++
-              if(ran == expected, do: [], else: [{:ran, Enum.map(ran, &elem(&1, 0))}]) ++
-              if(run["status"] == status, do: [], else: [{:run, run["status"]}]) ++
-              if(run["nodes"][flow.proposal]["decision"] == decided,
-                do: [],
-                else: [{:decision, run["nodes"][flow.proposal]["decision"]}]
-              ) ++
-              if(run["nodes"][flow.template]["status"] == "completed",
-                do: [],
-                else: [{:template, run["nodes"][flow.template]["status"]}]
-              )
-
-          (broke == [])
-          |> when_fail(IO.inspect(%{steps: steps, broke: broke, run: Map.drop(run, ["trigger"])}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
+          HalC2.Prop.explain(fn -> proposal_case(steps) end, fn -> flow_report(steps) end)
         after
           HalC2.Prop.stop_services()
         end
       end
     end
+  end
+
+  defp proposal_case(steps) do
+    {flow, run_id} = proposal_run()
+
+    # `lost`: a resume could not take the second lock's key again before the
+    # person decided.
+    {decision, lost, broke} =
+      Enum.reduce(steps, {nil, false, []}, fn step, {decision, lost, broke} ->
+        lost = lost or (step == :lose and decision == nil)
+        {decision, more} = proposal_step(step, decision, flow, run_id)
+        step_done(step, decision)
+        {decision, lost, broke ++ Enum.map(more, &{step, &1})}
+      end)
+
+    # Nobody decided along the way: the person decides last. A cancelled run is
+    # restarted around once more, and a decision on it refused.
+    {decision, broke} =
+      case decision do
+        nil ->
+          {decision, more} = proposal_step({:decide, "approved"}, nil, flow, run_id)
+          {decision, broke ++ more}
+
+        :cancelled ->
+          {_, more} = proposal_step(:restart, decision, flow, run_id)
+          {_, refused} = proposal_step({:decide, "approved"}, decision, flow, run_id)
+          {decision, broke ++ more ++ refused}
+
+        _ ->
+          {decision, broke}
+      end
+
+    ran = ran()
+    run = receipt(flow.id, run_id)
+
+    {status, decided, expected} =
+      cond do
+        decision == :cancelled ->
+          {"cancelled", nil, []}
+
+        lost ->
+          {"failed", decision, [{decision, @event}, {"beside", "Beside 12"}]}
+
+        true ->
+          {"completed", decision,
+           [{decision, @event}, {"below", "Fix 12"}, {"beside", "Beside 12"}]}
+      end
+
+    broke =
+      broke ++
+        if(ran == expected, do: [], else: [{:ran, Enum.map(ran, &elem(&1, 0))}]) ++
+        if(run["status"] == status, do: [], else: [{:run, run["status"]}]) ++
+        if(run["nodes"][flow.proposal]["decision"] == decided,
+          do: [],
+          else: [{:decision, run["nodes"][flow.proposal]["decision"]}]
+        ) ++
+        if(run["nodes"][flow.template]["status"] == "completed",
+          do: [],
+          else: [{:template, run["nodes"][flow.template]["status"]}]
+        )
+
+    report = broke != [] && flow_report(steps)
+
+    (broke == [])
+    |> when_fail(IO.inspect(%{broke: broke, report: report}, limit: :infinity))
+    |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
   end
 
   # A flow that is on: a manual trigger feeds a proposal whose "approved" and "rejected"
@@ -752,6 +868,7 @@ defmodule HalC2.FlowsPropTest do
   # the run's order goes by place.
   defp proposal_run do
     {:ok, %{"id" => flow_id}} = Flows.create("Proposal")
+    Process.put({__MODULE__, :flow}, flow_id)
 
     add = fn type, config, y ->
       {:ok, node} =
@@ -873,9 +990,9 @@ defmodule HalC2.FlowsPropTest do
           []
 
         live ->
-          ref = Process.monitor(live)
+          refs = monitor_live(live)
           Process.exit(live, :kill)
-          await_down(ref)
+          Enum.flat_map(refs, &await_down/1)
       end
 
     giver = holding("prop-first-12")
@@ -917,9 +1034,10 @@ defmodule HalC2.FlowsPropTest do
         {decision, []}
 
       live ->
-        ref = Process.monitor(live)
+        refs = monitor_live(live)
         catch_exit(GenServer.call(live, :no_such_call))
-        {decision, await_down(ref) ++ elem(still_waits(decision, flow, run_id), 1)}
+        downs = Enum.flat_map(refs, &await_down/1)
+        {decision, downs ++ elem(still_waits(decision, flow, run_id), 1)}
     end
   end
 
@@ -929,10 +1047,28 @@ defmodule HalC2.FlowsPropTest do
         {decision, []}
 
       live ->
-        ref = Process.monitor(live)
+        refs = monitor_live(live)
         Process.exit(live, :kill)
-        {decision, await_down(ref) ++ elem(still_waits(decision, flow, run_id), 1)}
+        downs = Enum.flat_map(refs, &await_down/1)
+        {decision, downs ++ elem(still_waits(decision, flow, run_id), 1)}
     end
+  end
+
+  # Monitors on the Live and on its run tasks, the one going and those parked on a
+  # proposal, taken before the Live goes. A Live that goes takes its tasks with it, a
+  # killed one through their links a moment after it, so a step waits for all of them:
+  # nothing after it meets a task still on its way out. A Live already gone (the
+  # registry still names it) has nothing to say: its tasks went with it.
+  defp monitor_live(live) do
+    tasks =
+      try do
+        %{running: running, parked: parked} = :sys.get_state(live)
+        for %{pid: pid} <- [running | Map.values(parked)], do: pid
+      catch
+        :exit, _ -> []
+      end
+
+    Enum.map([live | tasks], &Process.monitor/1)
   end
 
   # A process standing in for another run: it holds `key`, takes the key it is sent
@@ -968,7 +1104,9 @@ defmodule HalC2.FlowsPropTest do
     receive do
       ^message -> true
     after
-      @wait -> false
+      @wait ->
+        ran_out({:message, message})
+        false
     end
   end
 
@@ -1010,7 +1148,9 @@ defmodule HalC2.FlowsPropTest do
       receive do
         {:hal_c2_stream, ^stream, _} -> await_receipt(stream, flow_id, run_id, done?, deadline)
       after
-        max(deadline - System.monotonic_time(:millisecond), 0) -> false
+        max(deadline - System.monotonic_time(:millisecond), 0) ->
+          ran_out({:receipt, run_id, run_summary(run)})
+          false
       end
     end
   end
@@ -1048,47 +1188,7 @@ defmodule HalC2.FlowsPropTest do
         HalC2.Prop.put_env(:flow_test_probe, self())
 
         try do
-          flow = proposals_flow()
-
-          # waiting: run ids fired and not decided, oldest first; decided: run id to
-          # its decision.
-          {model, broke} =
-            Enum.reduce(steps, {%{waiting: [], decided: %{}, n: 0}, []}, fn step,
-                                                                            {model, broke} ->
-              {model, more} = waiting_step(step, model, flow)
-              more = more ++ all_wait(model, flow)
-              {model, broke ++ Enum.map(more, &{step, &1})}
-            end)
-
-          # Whatever still waits is decided last.
-          {model, broke} =
-            Enum.reduce(model.waiting, {model, broke}, fn _, {model, broke} ->
-              {model, more} = waiting_step({:decide, 0, "approved"}, model, flow)
-              {model, broke ++ more}
-            end)
-
-          ran = ran() |> Enum.map(fn {branch, %{"n" => n}} -> {n, branch} end) |> Enum.sort()
-
-          expected =
-            model.decided
-            |> Enum.map(fn {run_id, decision} -> {model.ns[run_id], decision} end)
-            |> Enum.sort()
-
-          runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
-
-          broke =
-            broke ++
-              if(ran == expected, do: [], else: [{:ran, ran, expected}]) ++
-              for(
-                {run_id, decision} <- model.decided,
-                runs[run_id]["status"] != "completed" or
-                  runs[run_id]["nodes"][flow.proposal]["decision"] != decision,
-                do: {:run, run_id, Map.take(runs[run_id] || %{}, ~w(status error))}
-              )
-
-          (broke == [])
-          |> when_fail(IO.inspect(%{steps: steps, broke: broke}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
+          HalC2.Prop.explain(fn -> waiting_case(steps) end, fn -> flow_report(steps) end)
         after
           HalC2.Prop.stop_services()
         end
@@ -1096,10 +1196,57 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  defp waiting_case(steps) do
+    flow = proposals_flow()
+
+    # waiting: run ids fired and not decided, oldest first; decided: run id to
+    # its decision.
+    {model, broke} =
+      Enum.reduce(steps, {%{waiting: [], decided: %{}, n: 0}, []}, fn step, {model, broke} ->
+        {model, more} = waiting_step(step, model, flow)
+        step_done(step, model)
+        more = more ++ all_wait(model, flow)
+        {model, broke ++ Enum.map(more, &{step, &1})}
+      end)
+
+    # Whatever still waits is decided last.
+    {model, broke} =
+      Enum.reduce(model.waiting, {model, broke}, fn _, {model, broke} ->
+        {model, more} = waiting_step({:decide, 0, "approved"}, model, flow)
+        {model, broke ++ more}
+      end)
+
+    ran = ran() |> Enum.map(fn {branch, %{"n" => n}} -> {n, branch} end) |> Enum.sort()
+
+    expected =
+      model.decided
+      |> Enum.map(fn {run_id, decision} -> {model.ns[run_id], decision} end)
+      |> Enum.sort()
+
+    runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
+
+    broke =
+      broke ++
+        if(ran == expected, do: [], else: [{:ran, ran, expected}]) ++
+        for(
+          {run_id, decision} <- model.decided,
+          runs[run_id]["status"] != "completed" or
+            runs[run_id]["nodes"][flow.proposal]["decision"] != decision,
+          do: {:run, run_id, Map.take(runs[run_id] || %{}, ~w(status error))}
+        )
+
+    report = broke != [] && flow_report(steps)
+
+    (broke == [])
+    |> when_fail(IO.inspect(%{broke: broke, report: report}, limit: :infinity))
+    |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
+  end
+
   # A flow that is off, run by hand: a manual trigger feeds a proposal whose "approved"
   # and "rejected" outputs each feed a probe.
   defp proposals_flow do
     {:ok, %{"id" => flow_id}} = Flows.create("Proposals")
+    Process.put({__MODULE__, :flow}, flow_id)
 
     add = fn type, config ->
       {:ok, node} =
@@ -1184,13 +1331,13 @@ defmodule HalC2.FlowsPropTest do
         {model, []}
 
       live ->
-        ref = Process.monitor(live)
+        refs = monitor_live(live)
 
         if how == :crash,
           do: catch_exit(GenServer.call(live, :no_such_call)),
           else: Process.exit(live, :kill)
 
-        {model, await_down(ref)}
+        {model, Enum.flat_map(refs, &await_down/1)}
     end
   end
 
@@ -1615,6 +1762,222 @@ defmodule HalC2.FlowsPropTest do
 
       Map.put(acc, i, entry)
     end)
+  end
+
+  # A node that bills `n` requests (`n` from its trigger's payload), at most 4 an hour
+  # and on its own at most once every 30 minutes; it tells the case each one billed.
+  defmodule Paid do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @limits %{
+      "billed" => ["bill"],
+      "requests" => 4,
+      "windowMinutes" => 60,
+      "minIntervalMinutes" => 30
+    }
+
+    def limits, do: @limits
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "prop.paid",
+        "label" => "Paid",
+        "description" => "Bills by the request.",
+        "category" => "integration",
+        "role" => "step",
+        "inputs" => [input("value", "Value", "any")],
+        "outputs" => [output("value", "Value", "any")],
+        "limits" => @limits
+      })
+    end
+
+    @impl true
+    def run(inputs, _config, ctx) do
+      case_pid = Application.get_env(:hal_c2, :prop_paid_case)
+      n = (inputs["value"] || %{})["n"] || 0
+
+      Enum.reduce_while(1..n//1, {:ok, %{"value" => n}}, fn _, ok ->
+        case ctx.bill.("bill") do
+          :ok ->
+            send(case_pid, {:billed, ctx.run_id, HalC2.Flows.Meter.now()})
+            {:cont, ok}
+
+          {:error, why} ->
+            {:halt, {:error, why}}
+        end
+      end)
+    end
+  end
+
+  @paid_start 1_800_000_000_000
+
+  property "a paid node never bills past its floor, across runs, triggers and restarts",
+    numtests: HalC2.Prop.numtests(40) do
+    forall steps <-
+             resize(
+               20,
+               list(
+                 frequency([
+                   {5, {:fire, oneof([:schedule, :hand, :agent]), choose(1, 3)}},
+                   {2, {:later, oneof([5, 10, 30, 45, 60])}},
+                   {1, :restart}
+                 ])
+               )
+             ) do
+      # More restarts than `HalC2.Flows.Supervisor`'s intensity end it.
+      steps = at_most(steps, :restart, 3)
+
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, [Paid])
+        HalC2.Prop.put_env(:prop_paid_case, self())
+        clock = :counters.new(1, [])
+        HalC2.Prop.put_env(:flow_meter_clock, fn -> @paid_start + :counters.get(clock, 1) end)
+
+        try do
+          {flow_id, sources} = paid_flow()
+
+          {_model, billed, failures} =
+            Enum.reduce(steps, {nil, [], []}, fn
+              {:later, minutes}, acc ->
+                :counters.add(clock, 1, minutes * 60_000)
+                acc
+
+              :restart, acc ->
+                :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+                :ok = HalC2.Prop.restart_service(HalC2.Streams)
+                acc
+
+              {:fire, how, n}, {model, billed, failures} ->
+                {run_id, got} = paid_fire(flow_id, sources, how, n)
+                now = @paid_start + :counters.get(clock, 1)
+                {model, expected} = paid_model(model, run_id, now, how != :schedule, n)
+                broke = if got == expected, do: [], else: [{:bills, run_id, got, expected}]
+                times = List.duplicate({now, run_id, how}, got)
+                {model, billed ++ times, failures ++ broke}
+            end)
+
+          failures = failures ++ paid_floor(billed)
+
+          (failures == [])
+          |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
+          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # A flow that is on: a schedule-like manual trigger and an agent's tool, both feeding
+  # one paid node.
+  defp paid_flow do
+    {:ok, %{"id" => flow_id}} = Flows.create("Paid")
+
+    [manual, tool, paid] =
+      for {type, y, config} <- [
+            {"trigger.manual", 0, %{}},
+            {"trigger.mcpTool", 100, %{"name" => "paid"}},
+            {"prop.paid", 200, %{}}
+          ] do
+        {:ok, node} =
+          Flows.add_node(%{
+            "flowId" => flow_id,
+            "type" => type,
+            "position" => %{"x" => 0, "y" => y},
+            "config" => config
+          })
+
+        node["id"]
+      end
+
+    for {source, port} <- [{manual, "event"}, {tool, "arguments"}] do
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow_id,
+          "from" => %{"nodeId" => source, "port" => port},
+          "to" => %{"nodeId" => paid, "port" => "value"}
+        })
+    end
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    {flow_id, %{manual: manual, tool: tool}}
+  end
+
+  # Fires the flow as `how` would and answers the run and how many requests it billed.
+  defp paid_fire(flow_id, sources, how, n) do
+    {node_id, by_hand} =
+      case how do
+        :schedule -> {sources.manual, false}
+        :hand -> {sources.manual, true}
+        :agent -> {sources.tool, false}
+      end
+
+    {:ok, run, _} =
+      Live.call(flow_id, %{
+        node_id: node_id,
+        payload: %{"n" => n},
+        key: "#{how}:" <> HalC2.Environment.uuid4(),
+        summary: "Prop",
+        coalesce: false,
+        by_hand: by_hand
+      })
+
+    {run["id"], paid_billed(run["id"], 0)}
+  end
+
+  defp paid_billed(run_id, seen) do
+    receive do
+      {:billed, ^run_id, _at} -> paid_billed(run_id, seen + 1)
+    after
+      0 -> seen
+    end
+  end
+
+  # The floor as the model keeps it: the times billed in the window and when the last
+  # run that billed began. Answers the model after a run asking `n`, and how many it bills.
+  defp paid_model(model, _run_id, now, asked?, n) do
+    %{"requests" => budget, "windowMinutes" => window, "minIntervalMinutes" => interval} =
+      Paid.limits()
+
+    {at, last} = model || {[], nil}
+    at = Enum.filter(at, &(&1 > now - window * 60_000))
+    waits? = not asked? and last != nil and now - last < interval * 60_000
+    bills = if waits?, do: 0, else: min(n, budget - length(at))
+
+    case bills do
+      0 -> {{at, last}, 0}
+      bills -> {{at ++ List.duplicate(now, bills), now}, bills}
+    end
+  end
+
+  # What the floor promises of everything billed, whatever the model says.
+  defp paid_floor(billed) do
+    %{"requests" => budget, "windowMinutes" => window, "minIntervalMinutes" => interval} =
+      Paid.limits()
+
+    over =
+      for {t, _, _} <- billed,
+          count = Enum.count(billed, fn {u, _, _} -> u > t - window * 60_000 and u <= t end),
+          count > budget,
+          uniq: true,
+          do: {:over_budget, t, count}
+
+    starts =
+      billed
+      |> Enum.uniq_by(fn {_, run, _} -> run end)
+
+    soon =
+      for {{t, run, :schedule}, i} <- Enum.with_index(starts),
+          i > 0,
+          {prev, _, _} = Enum.at(starts, i - 1),
+          t - prev < interval * 60_000,
+          do: {:too_soon, run, t - prev}
+
+    over ++ soon
   end
 
   defp start do

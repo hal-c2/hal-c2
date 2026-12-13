@@ -9,7 +9,8 @@ defmodule HalC2Plugins.CodeReview do
   A review is `ready` (not started), `queued`, `running`, `failed`, `waiting` (to be
   published), `kept` (in HAL-C2 only) or `published`. Reviews are kept in
   `reviews.json` in the plugin's data directory and published for the UI parts: all
-  of them on the `reviews` topic, and each review thread's review on `threads`.
+  of them, without their findings, on the `reviews` topic, each with its findings by
+  the `review` call, and each review thread's review on `threads`.
 
   A new push that only rebases the change last reviewed (the same `git patch-id` of
   the diff from its merge base) is not reviewed again: the review keeps the thread,
@@ -234,6 +235,10 @@ defmodule HalC2Plugins.CodeReview do
 
   @impl HalC2.Plugins.Extension
   def call("reviews", _input, _context), do: {:ok, server(:snapshot)}
+
+  # One review with its findings, which the `reviews` list leaves out: the page reads
+  # it for the review it opens, and again when the list says that review changed.
+  def call("review", %{"key" => key}, _context) when is_binary(key), do: server({:review, key})
 
   # What the settings page offers: the agents and models, and the repositories of
   # this MC's projects on the host.
@@ -716,6 +721,15 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   def handle_call(:snapshot, _from, state), do: {:reply, snapshot(state), state}
+
+  def handle_call({:review, key}, _from, state) do
+    case state.reviews[key] do
+      nil -> {:reply, {:error, "There is no review of #{key}."}, state}
+      # The server-only `report` and `trust` stay with the MC: the page reads the
+      # computed `untrusted` and `limited`.
+      review -> {:reply, {:ok, review |> shown(state) |> Map.drop(~w(report trust))}, state}
+    end
+  end
 
   def handle_call(:resume, _from, state),
     do:
@@ -3978,10 +3992,12 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
+  # A peer's error is told apart first: it names the machine, and a name such as
+  # `laptop429` reads as a rate limit, which would retry it at every look, unbounded.
   defp republishable?(state, review, error) do
-    rate_limited?(error) or
-      (peer_unsure?(error) and publish_retries(review) < @peer_publish_retries and
-         retry_due?(state, review))
+    if peer_unsure?(error),
+      do: publish_retries(review) < @peer_publish_retries and retry_due?(state, review),
+      else: rate_limited?(error)
   end
 
   # Whether a poll interval has passed since the last retry of `review`'s post; the
@@ -4337,9 +4353,11 @@ defmodule HalC2Plugins.CodeReview do
 
   # What clients follow: `reviews` for the Reviews page, and `threads` for each
   # review thread's mark and header, by thread id, without the findings. Each is
-  # sent only when it changed: `reviews` holds every review's findings, and a
-  # client makes a script value of every value it is sent. A machine coming or
-  # going sends `reviews` regardless (`:always`): what it shows reads the cluster.
+  # sent only when it changed: `reviews` lists every review, and a client makes a
+  # script value of every value it is sent. A review's findings change its `version`
+  # and `headline`, so the page reads the open review again when they do. A machine
+  # coming or going sends `reviews` regardless (`:always`): what it shows reads the
+  # cluster.
   defp announce(state, reviews \\ :changed) do
     share_claims(state)
     put_starts(state)
@@ -4533,6 +4551,33 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   @order ~w(running queued publishing waiting failed kept ready published)
+  # What the `reviews` list leaves out of each review: its findings, which the page
+  # reads by the `review` call for the one review it opens, and what only this server
+  # reads. The list is sent whole on every change, to every client following it.
+  @details ~w(summary comments general validation report trust)
+
+  # `review` as the page shows it, findings included: made safe, with whether its
+  # machine is in reach, its headline and the version a publish is checked against.
+  defp shown(review, state) do
+    review = review |> safe() |> Map.drop(["root", "replaced", "previous"])
+
+    review =
+      if review["elsewhere"],
+        do: put_in(review["elsewhere"]["away"], out_of_reach?(review["elsewhere"])),
+        else: review
+
+    review =
+      if review["verdict"],
+        do:
+          Map.merge(review, %{
+            "headline" => headline(review),
+            "version" => version(review, state.settings)
+          }),
+        else: review
+
+    review = Map.put(review, "untrusted", untrusted(state.settings, review))
+    if held_back?(review), do: review, else: Map.put(review, "limited", nil)
+  end
 
   defp snapshot(state) do
     %{
@@ -4543,26 +4588,7 @@ defmodule HalC2Plugins.CodeReview do
           &{Enum.find_index(@order, fn s -> s == &1["status"] end), &1["repository"],
            -&1["number"]}
         )
-        |> Enum.map(fn review ->
-          review = review |> safe() |> Map.drop(["root", "replaced", "previous"])
-
-          review =
-            if review["elsewhere"],
-              do: put_in(review["elsewhere"]["away"], out_of_reach?(review["elsewhere"])),
-              else: review
-
-          review =
-            if review["verdict"],
-              do:
-                Map.merge(review, %{
-                  "headline" => headline(review),
-                  "version" => version(review, state.settings)
-                }),
-              else: review
-
-          review = Map.put(review, "untrusted", untrusted(state.settings, review))
-          if held_back?(review), do: review, else: Map.put(review, "limited", nil)
-        end),
+        |> Enum.map(&(&1 |> shown(state) |> Map.drop(@details))),
       "problem" =>
         case Enum.reject(
                [state.problem, paused?(state) && state.paused_reason],

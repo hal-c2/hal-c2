@@ -2066,6 +2066,30 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the reviews list shows \#{int} waiting without its summary or comments",
+       %{args: [number]} = context do
+    {_, context} = await_review(context, number, &(&1["status"] == "waiting"))
+    listed = review(context.reviews_last, number)
+    assert %{"status" => "waiting", "verdict" => "request-changes"} = listed
+    assert is_binary(listed["version"]) and listed["headline"] =~ "2"
+
+    for field <- ~w(summary comments general validation),
+        do: refute(Map.has_key?(listed, field), "the list has #{field}: #{inspect(listed)}")
+
+    context
+  end
+
+  step "opening the review of \#{int} reads its verdict, summary and comments",
+       %{args: [number]} = context do
+    {reply, context} = plugin(context, "review", %{"key" => key(context, number)})
+    assert {:ok, review} = reply
+    assert %{"verdict" => "request-changes", "status" => "waiting"} = review
+    assert review["summary"] == "The limits are never enforced."
+    assert [%{"line" => 1}, %{"line" => 4}] = review["comments"]
+    assert review["version"] == review(context.reviews_last, number)["version"]
+    context
+  end
+
   # A stand-in for git that writes each command line to `context.git_log`.
   step "the MC's git notes which commands it runs", context do
     dir = Mc.tmp_dir(context.mc, "git-log")
@@ -3742,6 +3766,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     found = fn value ->
       with %{} <- value,
            %{} = review <- review(value, number),
+           review = opened(review),
            true <- !!fun.(review),
            do: review,
            else: (_ -> nil)
@@ -3763,6 +3788,19 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
 
       {found.(frame["value"]), context}
+    end
+  end
+
+  # `review` from the `reviews` list with its findings, which the list leaves out, read
+  # by the `review` call as the Reviews page reads the review it opens.
+  defp opened(review) do
+    case HalC2Plugins.CodeReview.call("review", %{"key" => review["key"]}, %{}) do
+      {:ok, full} ->
+        full = full |> JSON.encode!() |> JSON.decode!()
+        Map.merge(review, Map.take(full, ~w(summary comments general validation)))
+
+      _ ->
+        review
     end
   end
 
