@@ -441,7 +441,7 @@ Feature: Connection health
   # DefaultShell, the examples and a shell that places no status of its own by
   # shell_examples.rs's the_connection_chip_sits_in_each_shells_status_area, not yet by
   # a step.
-  @desktop @backlog-desktop
+  @backlog @desktop
   Scenario: The window's status never hides what the user is working with
     Given the client is connected to the MC
     When 20 requests to the MC are not answered for 15 seconds
@@ -453,7 +453,7 @@ Feature: Connection health
   # for DefaultShell, the minimal example and a shell with no title band of its own by
   # shell_examples.rs's the_connection_chip_has_a_place_without_a_thread, not yet by a
   # step.
-  @desktop @backlog-desktop
+  @backlog @desktop
   Scenario: With no thread open, the window's status still never hides what the user is working with
     Given the client is connected to the MC
     And the user is on the home page, Settings, the pull requests, usage or a Space
