@@ -3,8 +3,10 @@ defmodule HalC2.Redact do
   Credentials that ride in a request's address, replaced by `[REDACTED]` before the MC writes
   them anywhere: the socket ticket (`wsTicket`), the DPoP proof (`dpop`), pairing tokens and
   invites, OAuth codes, states and challenges, anything named like a token, secret or
-  password, a URL's user info, and the token in a signed URL's path (assets, uploads,
-  upgrade bundles, published sites).
+  password, a URL's user info, the token in a signed URL's path (assets, uploads,
+  upgrade bundles, published sites), and the token after `Bearer`. A conn's
+  credential headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `dpop`
+  and any header named like a credential) and its cookies are replaced too.
 
   Each sink calls it once, where everything it writes passes: `HalC2.Traces` for trace
   records and the spans it hands to exporters, the primary logger filter (`install/0`) for
@@ -23,6 +25,11 @@ defmodule HalC2.Redact do
   @userinfo ~r{(://)[^/\s@"'<>]+@}
   # A signed URL is its own credential, in its path.
   @signed_path ~r{(/api/assets/|/api/upgrade/|/api/attachments/upload/|/sites/[^/\s?#"']+/)[^/\s?#"'<>]+}
+  # A bearer token written out, a JWT without padding included. (`Basic` is left to the
+  # header redaction: in prose it is a word.)
+  @scheme ~r{\b(Bearer)(\s+)[A-Za-z0-9._~+/=-]+}i
+  @schemes ["Bearer", "bearer", "BEARER"]
+  @headers ~w(authorization proxy-authorization cookie set-cookie dpop)
 
   @doc "Whether a query or form parameter's name says it carries a credential."
   def credential_name?(name) when is_binary(name) do
@@ -32,10 +39,11 @@ defmodule HalC2.Redact do
 
   def credential_name?(_name), do: false
 
-  @doc "`text` with every credential in an address it holds replaced by `[REDACTED]`."
+  @doc "`text` with every credential in an address, and every bearer token, it holds replaced by `[REDACTED]`."
   def text(text) when is_binary(text) do
-    if String.contains?(text, ["=", "@", "/api/", "/sites/"]) do
+    if String.contains?(text, ["=", "@", "/api/", "/sites/" | @schemes]) do
       text
+      |> then(&Regex.replace(@scheme, &1, "\\1\\2#{@marker}"))
       |> then(&Regex.replace(@userinfo, &1, "\\1#{@marker}@"))
       |> then(&Regex.replace(@signed_path, &1, "\\1#{@marker}"))
       |> then(
@@ -72,9 +80,27 @@ defmodule HalC2.Redact do
         query_string: text(conn.query_string),
         query_params: params(conn.query_params),
         params: params(conn.params),
-        path_params: params(conn.path_params)
+        path_params: params(conn.path_params),
+        req_headers: headers(conn.req_headers),
+        resp_headers: headers(conn.resp_headers),
+        req_cookies: cookies(conn.req_cookies),
+        cookies: cookies(conn.cookies),
+        resp_cookies: cookies(conn.resp_cookies)
     }
   end
+
+  defp headers(headers) do
+    Enum.map(headers, fn {name, value} ->
+      if String.downcase(name) in @headers or credential_name?(name),
+        do: {name, @marker},
+        else: {name, text(value)}
+    end)
+  end
+
+  # Every cookie is a credential as far as a log can tell.
+  defp cookies(%Plug.Conn.Unfetched{} = unfetched), do: unfetched
+  defp cookies(cookies) when is_map(cookies), do: Map.new(cookies, &{elem(&1, 0), @marker})
+  defp cookies(cookies), do: cookies
 
   # A request's parameters, by name: these keys are the address's own.
   defp params(%Plug.Conn.Unfetched{} = unfetched), do: unfetched

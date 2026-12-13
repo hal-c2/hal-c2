@@ -1239,6 +1239,66 @@ defmodule HalC2.Steps.Platform.Diagnostics do
   end
 
   # The next log event that names `path`, as the handlers see it.
+  # --- signed URLs -------------------------------------------------------------------
+
+  # A signed URL the MC issues, and the request a client makes with it: `{method, url, opts}`.
+  defp signed_request(context, "a signed asset URL") do
+    # A folder outside the MC's home: files under it are never served.
+    cwd = Path.join(System.tmp_dir!(), "signed-asset-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(cwd)
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(cwd) end)
+    File.write!(Path.join(cwd, "notes.txt"), "hello")
+    resource = %{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => "notes.txt"}
+
+    {%{"relativeUrl" => url}, _context} =
+      rpc!(context, "assets.createUrl", %{"resource" => resource})
+
+    {:get, url, []}
+  end
+
+  defp signed_request(context, "an attachment upload URL") do
+    input = %{
+      "type" => "file",
+      "name" => "notes.txt",
+      "mimeType" => "text/plain",
+      "sizeBytes" => 5
+    }
+
+    {%{"relativeUrl" => url}, _context} = rpc!(context, "attachments.createUploadUrl", input)
+    {:post, url, [body: "hello"]}
+  end
+
+  step ~r/^a client uses (?<url>a signed asset URL|an attachment upload URL)$/,
+       %{args: [url]} = context do
+    {method, url, opts} = signed_request(context, url)
+    [_, token] = Regex.run(~r{^/api/(?:assets|attachments/upload)/([^/]+)}, url)
+    span = "http.server #{method |> Atom.to_string() |> String.upcase()}"
+    :ok = HalC2.Traces.subscribe(span)
+
+    {status, _, _} = Mc.request(context.mc, method, url, opts)
+    assert status in [200, 204], "the signed URL answered #{status}"
+    assert_receive {:hal_c2_span, ^span, _}, 5_000
+    Map.merge(context, %{signed_token: token, signed_span: span})
+  end
+
+  step "no recorded trace holds that URL's token", context do
+    {traces, _context} = rpc!(context, "server.getTraceDiagnostics")
+    records = read_records()
+
+    for {sink, text} <- [trace_file: JSON.encode!(records), diagnostics: JSON.encode!(traces)] do
+      refute text =~ context.signed_token, "#{sink} holds the signed URL's token"
+    end
+
+    # The request is traced, with its token replaced.
+    assert Enum.any?(
+             records,
+             &(&1["name"] == context.signed_span and
+                 &1["attributes"]["url.path"] =~ ~r{^/api/[a-z/]+/\[REDACTED\]})
+           )
+
+    context
+  end
+
   defp logged_about(path) do
     receive do
       {:logged, event} ->

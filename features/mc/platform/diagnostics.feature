@@ -456,7 +456,8 @@ Feature: MC diagnostics
     And they hold no environment values and no credential for the "hal-c2" server
 
   # Upstream #24556: signed asset and upload URLs carry their token in the path, so they get no HTTP span.
-  @backlog @mc @priority-high
+  # The MC traces them with the token replaced by a redaction marker instead.
+  @mc @priority-high
   Scenario Outline: Traces never record a signed URL's token
     Given tracing is enabled on the MC
     When a client uses <url>
@@ -466,7 +467,12 @@ Feature: MC diagnostics
       | url                      |
       | a signed asset URL       |
       | an attachment upload URL |
-      | a webhook URL            |
+
+    # The MC has no webhook route yet.
+    @backlog
+    Examples:
+      | url           |
+      | a webhook URL |
 
   # The triage command is run by an operator next to an installed HAL-C2, with or without an
   # MC running.

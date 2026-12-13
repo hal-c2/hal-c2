@@ -2,7 +2,8 @@ defmodule HalC2.RedactPropTest do
   @moduledoc """
   The laws of `HalC2.Redact`: whatever an address carries as a credential (a query or
   fragment parameter, user info, a signed path) never survives `text/1`, `term/1` at any depth
-  or the log filter; parameters that are not credentials pass through untouched; and
+  or the log filter; neither does a bearer token, nor a failed request's credential header or
+  cookie; parameters and headers that are not credentials pass through untouched; and
   redacting twice changes nothing.
   """
   use ExUnit.Case, async: true
@@ -92,6 +93,48 @@ defmodule HalC2.RedactPropTest do
               let(chars <- non_empty(list(range(?a, ?z))), do: List.to_string(chars))} do
       line = "http://mc.example/x?#{name}=#{value}"
       Redact.text(line) == line
+    end
+  end
+
+  property "a failed request's conn keeps no credential header, cookie or bearer token" do
+    forall {secret, where, header} <-
+             let(
+               s <- secret(),
+               do:
+                 {s, elements([:header, :bearer, :cookie, :resp_cookie]),
+                  elements(~w(authorization proxy-authorization cookie dpop x-api-key
+                              x-auth-token X-Hal-Ticket))}
+             ) do
+      conn =
+        Plug.Test.conn(:get, "/api/x?keep=visible")
+        |> Plug.Conn.put_req_header("accept", "text/plain")
+
+      conn =
+        case where do
+          :header ->
+            Plug.Conn.put_req_header(conn, String.downcase(header), secret)
+
+          :bearer ->
+            Plug.Conn.put_req_header(conn, "authorization", "Bearer " <> secret)
+
+          :cookie ->
+            conn
+            |> Plug.Conn.put_req_header("cookie", "s=" <> secret)
+            |> Plug.Conn.fetch_cookies()
+
+          :resp_cookie ->
+            Plug.Conn.put_resp_cookie(conn, "s", secret)
+        end
+
+      %{meta: %{conn: redacted}} =
+        Redact.log_filter(%{level: :error, msg: {:string, "boom"}, meta: %{conn: conn}}, nil)
+
+      line = "upstream said: Bearer " <> secret
+
+      not String.contains?(inspect(redacted, limit: :infinity), secret) and
+        {"accept", "text/plain"} in redacted.req_headers and
+        not String.contains?(Redact.text(line), secret) and
+        Redact.text(Redact.text(line)) == Redact.text(line)
     end
   end
 end

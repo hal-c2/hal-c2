@@ -19,4 +19,43 @@ defmodule HalC2.RedactTest do
     refute inspect(redacted, limit: :infinity) =~ "s3cret"
     assert redacted.query_params == %{"dpop" => "[REDACTED]", "keep" => "visible"}
   end
+
+  # Found by review on #2392: only the address was scrubbed, so a request that raised in Plug
+  # logged its bearer token, cookies and DPoP proof with the conn.
+  test "a failed request's conn in log metadata keeps no credential header or cookie" do
+    jwt = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+
+    conn =
+      Plug.Test.conn(:get, "/api/orchestration/snapshot")
+      |> Plug.Conn.put_req_header("authorization", "Bearer " <> jwt)
+      |> Plug.Conn.put_req_header("proxy-authorization", "Basic dXNlcjpzM2NyM3Q")
+      |> Plug.Conn.put_req_header("cookie", "session=s3cret-cookie")
+      |> Plug.Conn.put_req_header("dpop", "s3cret-proof")
+      |> Plug.Conn.put_req_header("x-api-key", "s3cret-key")
+      |> Plug.Conn.put_req_header("referer", "http://mc.example/ws?wsTicket=s3cret-ticket")
+      |> Plug.Conn.put_req_header("accept", "application/json")
+      |> Plug.Conn.fetch_cookies()
+      |> Plug.Conn.put_resp_cookie("session", "s3cret-new")
+      |> Plug.Conn.put_resp_header("set-cookie", "other=s3cret-set")
+
+    event = %{level: :error, msg: {:string, "boom"}, meta: %{conn: conn}}
+    %{meta: %{conn: redacted}} = Redact.log_filter(event, nil)
+
+    text = inspect(redacted, limit: :infinity)
+    refute text =~ jwt
+    refute text =~ "s3cret"
+    refute text =~ "dXNlcjpzM2NyM3Q"
+    assert {"accept", "application/json"} in redacted.req_headers
+    assert {"authorization", "[REDACTED]"} in redacted.req_headers
+    assert redacted.req_cookies == %{"session" => "[REDACTED]"}
+  end
+
+  test "a bearer token written out is redacted, a JWT without padding included" do
+    jwt = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+
+    assert Redact.text("curl -H 'Authorization: Bearer #{jwt}' https://mc.example") ==
+             "curl -H 'Authorization: Bearer [REDACTED]' https://mc.example"
+
+    assert Redact.text("Basic usage is fine") == "Basic usage is fine"
+  end
 end
