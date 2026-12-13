@@ -334,6 +334,9 @@ defmodule HalC2.AgentSessions do
 
   # Only a regular file is opened: a FIFO, a socket or a device at `.git/config`
   # would block the scan on its open.
+  # `path` is a git file (`.git`, `commondir`, `config`) of a folder a session on this
+  # machine ran in, only ever read.
+  # sobelow_skip ["Traversal.FileModule"]
   defp read_regular(path) do
     case File.stat(path) do
       {:ok, %{type: :regular}} -> File.read(path)
