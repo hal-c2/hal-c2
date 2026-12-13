@@ -19,7 +19,8 @@ defmodule HalC2.CodeReviewPropTest do
   dismiss, discard and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
   until the limit resets, restarts included, unless the user asks for a review, looks,
-  resumes the queue or picks another model; a limit a run of the old model hits after
+  resumes the queue, picks another model or signs in to another account of the instance
+  reviews run on; a limit a run of the old model hits after
   that only queues it; a queued review the user asks to start now starts next),
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, and
@@ -37,7 +38,8 @@ defmodule HalC2.CodeReviewPropTest do
   - a report with nothing to post goes back to the agent as an error, and one posted
     automatically is answered once GitHub has, with how the post went;
   - a review stopped while its checkout is fetched, or once claimed as it reads the
-    pull request, gets no thread and keeps no checkout, nor does one whose thread
+    pull request, gets no thread and keeps no checkout, and its fetch ends with the
+    Stop, nor does one whose thread
     Codex, turned off, refused, and one stopped later keeps
     its thread but not its checkout nor a turn running, and its agent's report is
     refused;
@@ -368,6 +370,22 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
   end
 
+  # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
+  test "a run held at its fetch that is stopped ends its fetch" do
+    replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
+  end
+
+  # A run behind another on its clone's fetch lock holds no fetch: stopping it leaves
+  # the other's fetch held.
+  test "a run stopped behind another's held fetch leaves that fetch" do
+    replay([
+      {:hold, [true]},
+      {:start, ["acme/api#1"]},
+      {:start, ["acme/api#2"]},
+      {:stop, ["acme/api#2"]}
+    ])
+  end
+
   # hal-c2/hal-c2#2139: a run killed while the server held its claim was taken for one
   # that began, and its review stayed running with no agent.
   test "a run killed inside the lock of its claim fails its review" do
@@ -662,6 +680,8 @@ defmodule HalC2.CodeReviewPropTest do
         {5, {:call, __MODULE__, :start, [key]}},
         {2, {:call, __MODULE__, :retry, [key]}},
         {if(m.paused, do: 3, else: 1), {:call, __MODULE__, :resume, []}},
+        {if(m.paused, do: 2, else: 1),
+         {:call, __MODULE__, :account_changed, [oneof(~w(codex claudeAgent))]}},
         {2, {:call, __MODULE__, :approve, [key, frequency([{4, true}, {1, false}])]}},
         {1, {:call, __MODULE__, :unapprove, [key]}},
         {2, {:call, __MODULE__, :dismiss, [commented, oneof([1, 2]), boolean()]}},
@@ -761,7 +781,7 @@ defmodule HalC2.CodeReviewPropTest do
   # everything a review owns or a run is preparing, planted or not.
   @swept %{orphan: false, empty: false, owned: [], preparing: []}
 
-  @plugin_commands ~w(refresh poll start start_stop end_start retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
+  @plugin_commands ~w(refresh poll start start_stop end_start retry resume account_changed approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
 
   def precondition(m, call), do: allowed?(m, call) and not contested?(m, call)
 
@@ -1108,6 +1128,13 @@ defmodule HalC2.CodeReviewPropTest do
 
   # The user ends a pause now, whatever set it.
   defp step(m, {:call, _, :resume, []}), do: {%{unpause(m) | failures: 0} |> pump(), :ok}
+
+  # Another account signed in to the instance reviews run on (codex) ends a pause, as
+  # the pause was the account's that hit the limit; another instance's changes nothing.
+  defp step(%{paused: true} = m, {:call, _, :account_changed, ["codex"]}),
+    do: {%{unpause(m) | failures: 0} |> pump(), nil}
+
+  defp step(m, {:call, _, :account_changed, _}), do: {m, nil}
 
   defp step(m, {:call, _, :late_published, _}), do: {m, :ok}
 
@@ -2013,7 +2040,41 @@ defmodule HalC2.CodeReviewPropTest do
 
   def discard(key), do: observe(discarding(key))
 
-  def stop(key), do: observe(call("stop", %{"key" => key}))
+  # A run held at its fetch is ended by the Stop (#1855): it goes, and its held git
+  # with it, rather than fetching on to its deadline. Every run the server still tracks
+  # once the plugin settled is one held at its fetch or one behind it on the clone's
+  # fetch lock, which holds no git: only the first takes a marker with it.
+  def stop(key) do
+    server = Process.whereis(@server)
+
+    {fetching, refs, holders} =
+      with true <- is_pid(server),
+           %{reviews: reviews, runs: runs} <- :sys.get_state(server),
+           thread when is_binary(thread) <- get_in(reviews, [key, "threadId"]) do
+        held = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+        pids = for {pid, %{review: %{"threadId" => ^thread}}} <- runs, do: pid
+        {held, Enum.map(pids, &Process.monitor/1), Enum.count(pids, &holds_a_fetch?/1)}
+      else
+        _ -> {[], [], 0}
+      end
+
+    reply = call("stop", %{"key" => key})
+
+    for ref <- refs do
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        @settle_ms -> problem("the run of #{key} held at its fetch outlived its Stop")
+      end
+    end
+
+    left = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+
+    if length(left) > length(fetching) - holders,
+      do: problem("the fetch of #{key} outlived its Stop: #{inspect(left)}")
+
+    observe(reply)
+  end
 
   # Starts `key` with its run held at the fetch, then at its read of the pull request
   # once it claimed the commit, stops the review there and lets the read go: Stop
@@ -2320,6 +2381,12 @@ defmodule HalC2.CodeReviewPropTest do
     observe(nil)
   end
 
+  def account_changed(instance) do
+    event = %{"type" => "provider.account", "instanceId" => instance}
+    apply(@server, :handle_event, [event, %{}])
+    observe(nil)
+  end
+
   def late_published({key, k}),
     do: observe(reply(GenServer.call(@server, {:published, key, tid(key, k), nil})))
 
@@ -2607,8 +2674,17 @@ defmodule HalC2.CodeReviewPropTest do
         snapshot = GenServer.call(@server, :snapshot)
         if snapshot["problem"], do: problem("code-review reports: #{snapshot["problem"]}")
 
-        # No findings are shown as an agent wrote them, however old the draft they are in.
+        # The list every client follows leaves the findings out (#1687); the review a
+        # user opens is read whole by the `review` call.
         for r <- snapshot["reviews"],
+            field <- ~w(summary comments general validation report trust),
+            Map.has_key?(r, field),
+            do: problem("#{r["key"]} lists its #{field}")
+
+        opened = Enum.map(snapshot["reviews"], &opened/1)
+
+        # No findings are shown as an agent wrote them, however old the draft they are in.
+        for r <- opened,
             text <- [r["summary"] | Enum.map(r["comments"] || [], & &1["body"])],
             is_binary(text) and (text =~ ~r/(?<![\w@])@(?=[\w-])/u or text =~ ~r/!\[|<[A-Za-z]/),
             do: problem("#{r["key"]} shows findings not made safe: #{inspect(text)}")
@@ -2618,7 +2694,7 @@ defmodule HalC2.CodeReviewPropTest do
         if Process.get(:cr_topic) != published,
           do: problem("the reviews topic is behind: #{inspect(Process.get(:cr_topic))}")
 
-        {Enum.map(snapshot["reviews"], &review_view/1), listing(snapshot)}
+        {Enum.map(opened, &review_view/1), listing(snapshot)}
       else
         {:off, :off}
       end
@@ -2686,6 +2762,18 @@ defmodule HalC2.CodeReviewPropTest do
           &(&1["status"] in ~w(preparing starting running waiting))
         ),
         do: tid
+  end
+
+  # A listed review as the page reads it once opened: the `review` call's whole record,
+  # at the version the list shows.
+  defp opened(%{"key" => key} = listed) do
+    {:ok, review} = HalC2Plugins.CodeReview.call("review", %{"key" => key}, %{})
+    review = review |> JSON.encode!() |> JSON.decode!()
+
+    if review["version"] != listed["version"],
+      do: problem("#{key} opens at #{review["version"]}, listed at #{listed["version"]}")
+
+    review
   end
 
   defp review_view(r) do
@@ -2943,6 +3031,19 @@ defmodule HalC2.CodeReviewPropTest do
     case Process.info(pid, :current_stacktrace) do
       {:current_stacktrace, [{:global, :random_sleep, 1, _} | frames]} ->
         Enum.any?(frames, &match?({HalC2Plugins.CodeReview.Checkout, :prepare_attempt, 8, _}, &1))
+
+      _ ->
+        false
+    end
+  end
+
+  # Whether run `pid` holds its clone's fetch: it waits on its git inside the fetch
+  # lock, where a run behind it waits for the lock and has no git yet.
+  defp holds_a_fetch?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, frames} ->
+        Enum.any?(frames, &match?({HalC2.Git, _, _, _}, &1)) and
+          Enum.any?(frames, &match?({:global, :trans, _, _}, &1))
 
       _ ->
         false

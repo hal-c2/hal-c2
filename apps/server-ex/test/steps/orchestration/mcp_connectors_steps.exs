@@ -72,7 +72,94 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     context
   end
 
+  # --- a project's .mcp.json ----------------------------------------------------------
+
+  step "project {string} has a .mcp.json with a stdio server {string} running {string}",
+       %{args: [project, name, command]} = context do
+    project_server(context, project, name, %{"command" => command})
+  end
+
+  step "project {string} has a .mcp.json server {string} whose environment asks for {string} and {string}",
+       %{args: [project, name, first, second]} = context do
+    project_server(context, project, name, %{
+      "command" => "#{name}-mcp",
+      "env" => %{"FIRST" => first, "SECOND" => second}
+    })
+  end
+
+  step "project {string} has a .mcp.json server {string} whose environment asks for {string}",
+       %{args: [project, name, value]} = context do
+    project_server(context, project, name, %{
+      "command" => "#{name}-mcp",
+      "env" => %{"VALUE" => value}
+    })
+  end
+
+  step "project {string} has a .mcp.json with an HTTP server {string} at {string}",
+       %{args: [project, name, url]} = context do
+    project_server(context, project, name, %{"type" => "http", "url" => url})
+  end
+
+  step "project {string} has a .mcp.json that is not valid JSON", %{args: [project]} = context do
+    File.write!(mcp_json(context, project), "{\"mcpServers\": {")
+    context
+  end
+
+  step "the MC lists the server {string} of project {string} as loaded from {string}",
+       %{args: [name, project, source]} = context do
+    {config, context} = project_config(context, project)
+    assert %{"state" => "loaded", "source" => ^source, "errors" => []} = config
+    assert [%{"name" => ^name, "overriddenBy" => nil}] = config["servers"]
+    context
+  end
+
+  step "the MC lists the .mcp.json of project {string} as not loaded because the project is untrusted",
+       %{args: [project]} = context do
+    {config, context} = project_config(context, project)
+    assert %{"state" => "untrusted", "servers" => []} = config
+    context
+  end
+
+  step "the MC lists the server {string} of project {string} as overridden by the user's connector",
+       %{args: [name, project]} = context do
+    {config, context} = project_config(context, project)
+    assert [%{"name" => ^name, "overriddenBy" => "connector"}] = config["servers"]
+    context
+  end
+
+  step "the MC lists the .mcp.json of project {string} with the error {string}",
+       %{args: [project, message]} = context do
+    {config, context} = project_config(context, project)
+    assert %{"state" => "error", "errors" => [error]} = config
+    assert error =~ message
+    context
+  end
+
   # --- what a session was given ---------------------------------------------------
+
+  step "the agent is given the connector {string} as the command {string}",
+       %{args: [name, command]} = context do
+    assert codex_server(context, name)["command"] == command
+    context
+  end
+
+  step "the agent is given the connector {string} with {string} in its environment",
+       %{args: [name, value]} = context do
+    assert codex_server(context, name)["env"] == %{"VALUE" => value}
+    context
+  end
+
+  step "the ACP agent is given the connector {string} as the command {string}",
+       %{args: [name, command]} = context do
+    assert [%{"command" => ^command}] = acp_servers(context, name)
+    context
+  end
+
+  step "the Claude agent is given no connector {string}", %{args: [name]} = context do
+    assert [_ | _] = starts = World.claude_mcp_servers(context)
+    refute Map.has_key?(List.last(starts), name)
+    context
+  end
 
   step "the agent is given the connector {string} as the command {string} with its token in its environment",
        %{args: [name, command]} = context do
@@ -267,6 +354,31 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     connectors = edit.(settings["mcpConnectors"] || [])
     {:ok, _} = HalC2.Settings.put(Map.put(settings, "mcpConnectors", connectors), version)
     context
+  end
+
+  defp mcp_json(context, project),
+    do: Path.join(World.project(context, project).root, HalC2.Mcp.ProjectConfig.file_name())
+
+  # Adds one server to the project's .mcp.json, keeping the ones already there.
+  defp project_server(context, project, name, server) do
+    path = mcp_json(context, project)
+
+    servers =
+      case File.read(path) do
+        {:ok, text} -> Jason.decode!(text)["mcpServers"]
+        {:error, :enoent} -> %{}
+      end
+
+    File.write!(path, Jason.encode!(%{"mcpServers" => Map.put(servers, name, server)}))
+    context
+  end
+
+  # The project's row in what Settings reads over the socket.
+  defp project_config(context, project) do
+    id = World.project(context, project).id
+    {%{"projects" => projects}, context} = World.call!(context, "mcpConnectors.projectConfigs")
+    assert [config] = Enum.filter(projects, &(&1["projectId"] == id))
+    {config, context}
   end
 
   defp stored_settings(_context) do

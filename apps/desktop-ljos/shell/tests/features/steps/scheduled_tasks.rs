@@ -634,12 +634,7 @@ pub fn register(steps: &mut Steps) {
             let (title, says, why) = (c[0].clone(), c[1] == "says", c[2].clone());
             let id = text(&row(world, &title)?["id"]);
             // The page on screen, for what it tells the user.
-            crate::brick::Brick::show(
-                world,
-                "import QtQuick\nimport HalC2.Bricks\nScheduledTasksSettings {}\n",
-                800.0,
-                1200.0,
-            )?;
+            crate::surface::scheduled_tasks_page(world)?;
             let brick = crate::brick::shown(world)?;
             world.wait_for_with(
                 |w| {
@@ -648,8 +643,12 @@ pub fn register(steps: &mut Steps) {
                         .ok()
                         .flatten()
                         .and_then(|row| brick.find_under(w, row, "triggerError").ok().flatten());
+                    // And in words a user can read: not squeezed to a few
+                    // letters by the row's actions beside them.
                     let shown = label.is_some_and(|label| {
-                        brick.flag(w, label, "visible") && brick.text_of(w, label, "text") == why
+                        brick.flag(w, label, "visible")
+                            && brick.text_of(w, label, "text") == why
+                            && brick.text_of(w, label, "width").parse().unwrap_or(0.0) >= 200.0
                     });
                     shown == says
                 },
@@ -1152,6 +1151,65 @@ pub fn register(steps: &mut Steps) {
                     "api",
                     json!({"schedule": {"type": "interval", "everyMs": 10000}}),
                 ),
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "a task \"Release notes\" saved to run once at 2099-06-01T09:00:30Z",
+        |world, _, _| {
+            providers_here(world);
+            seed(
+                world,
+                task(
+                    "task-once",
+                    "Release notes",
+                    "api",
+                    json!({"schedule": {"type": "once", "runAt": "2099-06-01T09:00:30.000Z"}}),
+                ),
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user changes that task's prompt and saves it",
+        |world, _, _| {
+            open_tasks(world)?;
+            world.wait_for_with(
+                |w| {
+                    let own = w.mc.environment_id.clone();
+                    environment(w, &own)["tasks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|task| text(&task["schedule"]).starts_with("Once, "))
+                },
+                |w| format!("the task to be listed as once; it is {}", show(&section(w))),
+            )?;
+            let environment_id = world.mc.environment_id.clone();
+            world.dispatch(
+                "scheduledTasks.edit",
+                json!({"environmentId": environment_id, "id": "task-once"}),
+            )?;
+            world.wait_for_with(
+                |w| editor(w)["draft"]["scheduleMode"] == "once",
+                |w| format!("a one-time editor; the editor is {}", show(&editor(w))),
+            )?;
+            let mut draft = editor(world)["draft"].clone();
+            draft["prompt"] = json!("Draft the release notes");
+            save(world, &draft)
+        },
+    );
+    steps.step(
+        "the task still runs once at 2099-06-01T09:00:30Z",
+        |world, _, _| {
+            let saved = saved_task(world)?;
+            expect!(
+                saved["prompt"] == "Draft the release notes"
+                    && saved["schedule"]
+                        == json!({"type": "once", "runAt": "2099-06-01T09:00:30.000Z"}),
+                "the task is {}",
+                show(&saved)
             );
             Ok(())
         },

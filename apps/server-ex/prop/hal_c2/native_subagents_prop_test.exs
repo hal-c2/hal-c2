@@ -39,6 +39,13 @@ defmodule HalC2.NativeSubagentsPropTest do
   @off %{"multi_agent" => false, "multi_agent_v2" => false}
   @wait_ms 10_000
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(
+      codex_command: ["python3", "-u", @fake_codex],
+      claude_command: ["python3", "-u", @fake_claude]
+    )
+  end
+
   property "agents are kept to HAL-C2's workers as the setting said when their session began",
     numtests: HalC2.Prop.numtests(20),
     max_size: 20 do
@@ -47,8 +54,6 @@ defmodule HalC2.NativeSubagentsPropTest do
         start()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :codex_command)
-        Application.delete_env(:hal_c2, :claude_command)
         Application.delete_env(:hal_c2, :acp_commands)
         HalC2.Acp.forget("kimi")
 

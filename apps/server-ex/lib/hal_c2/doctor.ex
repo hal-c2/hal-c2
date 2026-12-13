@@ -6,7 +6,9 @@ defmodule HalC2.Doctor do
   shrinks the store, switching one made before the MC could give space back while
   running to do so from now on.
 
-  It changes nothing while anything has the store open: it takes the home's lock
+  To repair, it stops this home's background service (`HalC2.Service.paused/1`) and
+  starts it again afterwards. It changes nothing while anything else has the store
+  open: it takes the home's lock
   (`HalC2.HomeLock`), so no MC starts on it meanwhile, and refuses if another
   connection to the store is open, an MC on the same files included.
 
@@ -55,7 +57,10 @@ defmodule HalC2.Doctor do
 
     with {:ok, mode} <- mode(args, Keyword.get(opts, :tty?, false)),
          true <- File.exists?(path) || {:ok, "No store at #{path}"} do
-      case HomeLock.with_lock(lock, fn -> doctor(path, mode, opts) end) do
+      # A repair stops this home's background service for as long as it runs.
+      pause = if mode == :list, do: & &1.(), else: &HalC2.Service.paused/1
+
+      case pause.(fn -> HomeLock.with_lock(lock, fn -> doctor(path, mode, opts) end) end) do
         {:error, :held} -> {:error, open(path)}
         result -> result
       end

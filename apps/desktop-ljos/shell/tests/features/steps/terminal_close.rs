@@ -112,12 +112,19 @@ fn answer(world: &mut World, accepted: bool) -> Outcome {
 
 /// The drawer under a thread, in a 900 by 700 window.
 fn drawer(world: &mut World) -> Outcome<Brick> {
+    drawer_at(world, 900.0)
+}
+
+/// The drawer alone, `width` wide.
+fn drawer_at(world: &mut World, width: f64) -> Outcome<Brick> {
     Brick::new(
         world,
-        "import QtQuick\nimport HalC2.Bricks\n\
-         Item { width: 900; height: 700; TerminalDrawer { anchors.left: parent.left; \
-         anchors.right: parent.right; anchors.bottom: parent.bottom } }\n",
-        900.0,
+        &format!(
+            "import QtQuick\nimport HalC2.Bricks\n\
+             Item {{ width: {width}; height: 700; TerminalDrawer {{ anchors.left: parent.left; \
+             anchors.right: parent.right; anchors.bottom: parent.bottom }} }}\n"
+        ),
+        width,
         700.0,
     )
 }
@@ -314,8 +321,8 @@ const ACTIONS: [&str; 4] = [
     "terminalClose",
 ];
 
-/// The terminal list's groups and rows, and the terminals the MC's late
-/// lists would bring back (terminal/tabs.feature).
+/// The drawer's tabs, one per group, and the terminals the MC's late lists
+/// would bring back (terminal/tabs.feature).
 fn register_list(steps: &mut Steps) {
     steps.step(
         "the thread has one terminal on its own, a group of two side by side, and a stacked group of three",
@@ -336,64 +343,140 @@ fn register_list(steps: &mut Steps) {
             world.sync()
         },
     );
-    steps.step("the user looks at the terminal list", |world, _, _| {
+    steps.step("the user looks at the drawer's tabs", |world, _, _| {
         let brick = shown_drawer(world)?;
         world.wait_for_with(
-            move |w| visible_items(w, &brick, "terminalGroupLabel").is_ok_and(|l| l.len() == 3),
+            move |w| visible_items(w, &brick, "terminalTab").is_ok_and(|t| t.len() == 3),
             move |w| {
                 format!(
-                    "three groups; {} show",
-                    visible_items(w, &brick, "terminalGroupLabel").map_or(0, |l| l.len())
+                    "three tabs; {} show",
+                    visible_items(w, &brick, "terminalTab").map_or(0, |t| t.len())
                 )
             },
         )
     });
     steps.step(
-        &format!("the groups are labelled {Q}, {Q} and {Q}"),
+        &format!("the tabs read {Q}, {Q} and {Q} from left to right above the terminals"),
         |world, c, _| {
             let brick = shown(world)?;
-            let labels = visible_items(world, &brick, "terminalGroupLabel")?;
-            expect!(labels.len() == 3, "{} groups show", labels.len());
-            for (n, label) in labels.iter().enumerate() {
-                let said = brick.text_of(world, *label, "text");
-                expect!(said.starts_with(&c[n]), "group {} says \"{said}\"", n + 1);
-            }
-            Ok(())
-        },
-    );
-    steps.step(
-        "each label shows how many terminals the group holds",
-        |world, _, _| {
-            let brick = shown(world)?;
-            for (n, label) in visible_items(world, &brick, "terminalGroupLabel")?
-                .iter()
-                .enumerate()
-            {
-                let said = brick.text_of(world, *label, "text");
+            let tabs = visible_items(world, &brick, "terminalTab")?;
+            expect!(tabs.len() == 3, "{} tabs show", tabs.len());
+            let splits = brick.item(world, "terminalDrawerSplits")?;
+            let (_, splits_top, _, _) = scene_box(world, &brick, splits)?;
+            let mut last_right = f64::NEG_INFINITY;
+            let mut first_top = None;
+            for (n, tab) in tabs.iter().enumerate() {
+                let said = brick.text_of(world, *tab, "text");
+                expect!(said == c[n], "tab {} says \"{said}\"", n + 1);
+                let (left, top, right, bottom) = scene_box(world, &brick, *tab)?;
                 expect!(
-                    said.contains(&format!("({})", n + 1)),
-                    "group {} says \"{said}\"",
+                    left >= last_right - 0.5,
+                    "tab {} starts at {left}, left of the one before it ending at {last_right}",
                     n + 1
                 );
+                let row = *first_top.get_or_insert(top);
+                expect!(
+                    (top - row).abs() < 0.5,
+                    "tab {} is at {top}, not in a row at {row}",
+                    n + 1
+                );
+                expect!(
+                    bottom <= splits_top + 0.5,
+                    "tab {} runs down to {bottom}, over the terminals from {splits_top}",
+                    n + 1
+                );
+                last_right = right;
             }
             Ok(())
         },
     );
     steps.step(
-        "choosing a group's label makes that group's terminal active",
+        &format!("the tabs say their groups are {Q}, {Q} and {Q}"),
+        |world, c, _| {
+            let brick = shown(world)?;
+            let tabs = visible_items(world, &brick, "terminalTab")?;
+            expect!(tabs.len() == 3, "{} tabs show", tabs.len());
+            for (n, tab) in tabs.iter().enumerate() {
+                let said = brick.text_of(world, *tab, "arrangement");
+                expect!(said == c[n], "tab {} says its group is \"{said}\"", n + 1);
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "choosing a tab makes that group's terminal active",
         |world, _, _| {
             let brick = shown(world)?;
-            let Some(single) = visible_items(world, &brick, "terminalGroupLabel")?
+            let Some(single) = visible_items(world, &brick, "terminalTab")?
                 .first()
                 .copied()
             else {
-                fail!("no group label shows");
+                fail!("no tab shows");
             };
             let (x, y) = brick.at(world, single, 0.5, 0.5)?;
             world.click_at(x, y)?;
             expect_active(world, "1")
         },
     );
+
+    steps.step(
+        "a drawer too narrow for its tabs holds six terminals",
+        |world, _, _| {
+            let brick = drawer_at(world, 420.0)?;
+            world.part::<Shown>().0 = Some(brick);
+            open_terminals(world, 6)
+        },
+    );
+    steps.step("the tabs stay on one row along the top", |world, _, _| {
+        let brick = shown_drawer(world)?;
+        world.wait_for_with(
+            move |w| visible_items(w, &brick, "terminalTab").is_ok_and(|t| t.len() == 6),
+            describe_rows,
+        )?;
+        let strip = brick.item(world, "terminalTabs")?;
+        let (_, strip_top, _, strip_bottom) = scene_box(world, &brick, strip)?;
+        for (n, tab) in visible_items(world, &brick, "terminalTab")?
+            .iter()
+            .enumerate()
+        {
+            let (_, top, _, bottom) = scene_box(world, &brick, *tab)?;
+            expect!(
+                top >= strip_top - 0.5 && bottom <= strip_bottom + 0.5,
+                "tab {} spans {top}..{bottom}, off the strip at {strip_top}..{strip_bottom}",
+                n + 1
+            );
+        }
+        let (content, width) = (
+            brick
+                .text_of(world, strip, "contentWidth")
+                .parse::<f64>()
+                .unwrap_or(0.0),
+            brick
+                .text_of(world, strip, "width")
+                .parse::<f64>()
+                .unwrap_or(0.0),
+        );
+        expect!(content > width, "the tabs fit: {content} in {width}");
+        Ok(())
+    });
+    steps.step("the active tab is scrolled into view", |world, _, _| {
+        let brick = shown_drawer(world)?;
+        let in_view = move |w: &World| -> Outcome<bool> {
+            let strip = brick.item(w, "terminalTabs")?;
+            let (left, _, right, _) = scene_box(w, &brick, strip)?;
+            for tab in visible_items(w, &brick, "terminalTab")? {
+                if brick.flag(w, tab, "checked") {
+                    let (tleft, _, tright, _) = scene_box(w, &brick, tab)?;
+                    return Ok(tleft >= left - 0.5 && tright <= right + 0.5);
+                }
+            }
+            Ok(false)
+        };
+        world.wait_for_with(
+            move |w| in_view(w).unwrap_or(false),
+            |w| format!("the active tab out of view; {}", describe_rows(w)),
+        )
+    });
 
     steps.step("the thread has one terminal", |world, _, _| {
         open_terminals(world, 1)?;
@@ -425,10 +508,10 @@ fn register_list(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("no terminal list is shown", |world, _, _| {
+    steps.step("the drawer shows no tabs", |world, _, _| {
         let brick = shown(world)?;
-        let list = brick.item(world, "terminalList")?;
-        expect!(!brick.flag(world, list, "visible"), "the list shows");
+        let tabs = brick.item(world, "terminalTabs")?;
+        expect!(!brick.flag(world, tabs, "visible"), "the tabs show");
         Ok(())
     });
     steps.step("the user opens a second terminal", |world, _, _| {
@@ -437,27 +520,44 @@ fn register_list(steps: &mut Steps) {
         world.sync()
     });
     steps.step(
-        "the terminal list appears beside the terminals with the same actions",
+        "the drawer's tabs appear along its top beside the same actions",
         |world, _, _| {
             let brick = shown(world)?;
-            let list = brick.item(world, "terminalList")?;
-            world.wait_for("the terminal list", move |w| brick.flag(w, list, "visible"))?;
-            let Some(terminal) = visible_items(world, &brick, "HalC2Terminal")?
-                .first()
-                .copied()
-            else {
-                fail!("no terminal shows");
-            };
-            let (_, _, right, _) = scene_box(world, &brick, terminal)?;
-            let (list_left, _, _, _) = scene_box(world, &brick, list)?;
+            let tabs = brick.item(world, "terminalTabs")?;
+            world.wait_for("the drawer's tabs", move |w| brick.flag(w, tabs, "visible"))?;
+            let splits = brick.item(world, "terminalDrawerSplits")?;
+            let (_, splits_top, _, _) = scene_box(world, &brick, splits)?;
+            let (_, tabs_top, tabs_right, tabs_bottom) = scene_box(world, &brick, tabs)?;
             expect!(
-                right <= list_left + 0.5,
-                "the terminal runs to {right}, under the list from {list_left}"
+                tabs_bottom <= splits_top + 0.5,
+                "the tabs run down to {tabs_bottom}, over the terminals from {splits_top}"
             );
             for name in ACTIONS {
                 let action = brick.item(world, name)?;
-                expect!(brick.flag(world, action, "visible"), "{name} is hidden");
+                let (aleft, atop, _, abottom) = scene_box(world, &brick, action)?;
+                expect!(
+                    brick.flag(world, action, "visible")
+                        && aleft >= tabs_right - 0.5
+                        && atop < tabs_bottom
+                        && abottom > tabs_top,
+                    "{name} is at {aleft},{atop}..{abottom}, not beside the tabs ending at {tabs_right}"
+                );
             }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the terminals keep the drawer's full width",
+        |world, _, _| {
+            let brick = shown(world)?;
+            let splits = brick.item(world, "terminalDrawerSplits")?;
+            // The drawer spans the brick's window.
+            let (width, _) = brick.size(world);
+            let (left, _, right, _) = scene_box(world, &brick, splits)?;
+            expect!(
+                left < 1.0 && width - right < 1.0,
+                "the terminals span {left}..{right} of a drawer {width} wide"
+            );
             Ok(())
         },
     );

@@ -85,12 +85,22 @@ defmodule HalC2.ShellProjectionPropTest do
 
   defp bounded?({"thread", row}, state) do
     all = HalC2.Projection.PullRequests.of(StreamState.get(state, "thread")[@thread])
-    finished = Enum.filter(row["pullRequests"], &(&1["snapshot"]["state"] in ~w(merged closed)))
-    unfinished = Enum.reject(all, &(&1["snapshot"]["state"] in ~w(merged closed)))
 
-    length(finished) <= 20 and not Enum.any?(finished, &(&1["source"] == "stack-dismissed")) and
-      Enum.all?(unfinished, &(&1 in row["pullRequests"])) and
-      (row["pullRequestsOmitted"] || 0) == length(all) - length(row["pullRequests"])
+    if is_list(all) and Enum.all?(all, &is_map/1) do
+      finished =
+        Enum.filter(row["pullRequests"], &(&1["snapshot"]["state"] in ~w(merged closed)))
+
+      unfinished = Enum.reject(all, &(&1["snapshot"]["state"] in ~w(merged closed)))
+
+      length(finished) <= 20 and not Enum.any?(finished, &(&1["source"] == "stack-dismissed")) and
+        Enum.all?(unfinished, &(&1 in row["pullRequests"])) and
+        (row["pullRequestsOmitted"] || 0) == length(all) - length(row["pullRequests"])
+    else
+      # A malformed stored value or link: the row carries no links but says it left one
+      # out, so readers that need every link read the thread instead of trusting
+      # an empty row.
+      row["pullRequests"] == [] and (row["pullRequestsOmitted"] || 0) == 1
+    end
   end
 
   defp fold(state, events, seq) do
@@ -202,7 +212,8 @@ defmodule HalC2.ShellProjectionPropTest do
          [],
          [%{"url" => "https://example.com/a/b/pull/1"}],
          list(link()),
-         let(n <- integer(20, 60), do: vector(n, link()))
+         let(n <- integer(20, 60), do: vector(n, link())),
+         oneof(["unreadable", 7, %{"number" => 1}, ["unreadable"], [%{}, 7]])
        ])},
       {"historyOrigin", maybe("v1_import")},
       {"moving", maybe(%{"to" => "env-b"})},

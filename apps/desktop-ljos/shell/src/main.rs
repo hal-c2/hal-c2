@@ -1185,8 +1185,8 @@ enum Message {
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     Activated(String),
     /// What the desktop host said: the MC it found or started, or why it
-    /// has none.
-    Host(desktop_host::Event),
+    /// has none, from the run that said it.
+    Host(desktop_host::Told),
     /// The folders a later launch handed over (src/single_instance.rs).
     Folders(Vec<String>),
     /// The updater's quit, queued as main.cpp's is: not inside the call
@@ -1261,13 +1261,24 @@ fn run(app: App, options: Options) -> Result<(), String> {
         if listener.is_none() {
             eprintln!("[shell] later launches cannot reach this window");
         }
+        let heard_slot = host_slot.clone();
         setup.on_message(move |engine: &Engine, message| match message {
             Message::Activated(key) => {
                 controller::with::<AlertController, _>(engine, |alerts, engine| {
                     alerts.open_thread(engine, &key)
                 });
             }
-            Message::Host(event) => hosted_said(engine, event),
+            Message::Host(told) => {
+                // Dropped if a later start or stop superseded its run
+                // while it waited in the inbox (#1830).
+                let event = heard_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(|host| host.heard(told));
+                if let Some(event) = event {
+                    hosted_said(engine, event);
+                }
+            }
             Message::Folders(folders) => {
                 // Kept for as long as messages come: the socket closes
                 // with it.

@@ -761,13 +761,13 @@ Feature: Agents working with threads through MCP tools
     Then the answer's status is no_active_run
     And the new turn of "t2" was not interrupted
 
-  @backlog @mc
+  @mc
   Scenario: A tool that fails as declared is marked as an error
     When an agent asks to read a thread that does not exist
     Then the tool call is marked as an error
     And it carries the failure code "thread_not_found"
 
-  @backlog @mc
+  @mc
   Scenario: A refused thread command says why
     Given a thread has an active run
     When an agent asks to settle the thread

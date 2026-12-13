@@ -370,7 +370,7 @@ Feature: Approvals, questions and plans
     Then "t1" has an active to-do plan
     And the plan completes when every step is done
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A to-do step records how long it took
     Given the provider reported a to-do list whose first step is in progress
     When the provider reports that step done

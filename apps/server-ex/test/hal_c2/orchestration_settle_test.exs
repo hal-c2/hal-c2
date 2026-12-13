@@ -65,11 +65,10 @@ defmodule HalC2.OrchestrationSettleTest do
            } = thread(thread_id)
   end
 
-  # The stream commits before the receipt is saved, so an MC that stops in between
-  # decides a retried command again.
-  test "a snooze retried before its receipt was saved keeps when it was snoozed", %{
-    thread_id: thread_id
-  } do
+  # The receipt is committed with the snooze (hal-c2/hal-c2#1743): an MC that stops
+  # after the commit and before the outcome is recorded still answers the retry.
+  test "a snooze retried after a stop between its commit and its outcome keeps when it was snoozed",
+       %{thread_id: thread_id} do
     command = %{
       "type" => "thread.snooze",
       "commandId" => "snooze-#{thread_id}",
@@ -77,18 +76,64 @@ defmodule HalC2.OrchestrationSettleTest do
       "snoozedUntil" => thread(thread_id)["snoozedUntil"]
     }
 
-    {:ok, _} = Orchestration.dispatch_once(command)
-    :ok = HalC2.Store.delete_meta("command-receipt:" <> command["commandId"])
-    old = "2020-01-01T00:00:00.000Z"
+    :crashed = dispatch_and_stop(thread_id, command)
+    stamped = thread(thread_id)["snoozedAt"]
 
-    {:ok, _} =
-      HalC2.Streams.commit(thread_id, :thread, [
-        {"thread", thread_id, %{"s" => %{"snoozedAt" => old}}}
-      ])
-
-    {:ok, _} = Orchestration.dispatch_once(command)
-    assert thread(thread_id)["snoozedAt"] == old
+    assert {:ok, %{"sequence" => _}} = Orchestration.dispatch_once(command)
+    assert thread(thread_id)["snoozedAt"] == stamped
   end
+
+  test "a snooze retried after a stop and an unsnooze does not snooze again", %{
+    thread_id: thread_id
+  } do
+    command = %{
+      "type" => "thread.snooze",
+      "commandId" => "snooze-#{thread_id}",
+      "threadId" => thread_id,
+      "snoozedUntil" => "#{Date.add(Date.utc_today(), 7)}T09:00:00.000Z"
+    }
+
+    :crashed = dispatch_and_stop(thread_id, command)
+    assert thread(thread_id)["snoozedUntil"] == command["snoozedUntil"]
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+    assert {:ok, _} = Orchestration.dispatch_once(command)
+    assert %{"snoozedUntil" => nil, "snoozedAt" => nil} = thread(thread_id)
+  end
+
+  # Dispatches `command` in a process that is killed once the store is writing its
+  # commit to `thread_id`, before it hears back: what an MC that stops between the
+  # stream's commit and the outcome's receipt leaves behind.
+  defp dispatch_and_stop(thread_id, command) do
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :hold_append, [thread_id, self()]})
+    {pid, ref} = spawn_monitor(fn -> exit({:done, Orchestration.dispatch_once(command)}) end)
+
+    receive do
+      {:appending, store} ->
+        Process.exit(pid, :kill)
+        assert_receive {:DOWN, ^ref, _, _, :killed}
+        Application.delete_env(:hal_c2, :store_hook)
+        send(store, :go)
+        # The stream has applied the commit once it answers.
+        _ = stream(thread_id)
+        :crashed
+
+      {:DOWN, ^ref, _, _, {:done, reply}} ->
+        Application.delete_env(:hal_c2, :store_hook)
+        reply
+    end
+  end
+
+  @doc false
+  def hold_append(thread_id, test, :append_change, thread_id) do
+    send(test, {:appending, self()})
+
+    receive do
+      :go -> :ok
+    end
+  end
+
+  def hold_append(_thread_id, _test, _stage, _stream), do: :ok
 
   defp auto_settle(thread_id),
     do:

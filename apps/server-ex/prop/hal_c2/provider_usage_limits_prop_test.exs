@@ -14,6 +14,10 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   A sandboxed review's agent (#1412) runs on its sandbox's API key: what its runtime
   hears of its quota, in a turn or between turns, changes no instance's windows.
 
+  Plugins hear once each time another account signs in to an instance, never on a
+  sign-out, the same account's plan changing, or the first account seen since the
+  service started (restarts included).
+
   A redemption runs against its own instance's CLI: a failed one keeps that
   instance's idempotency key for its retry, whatever the other instance does
   meanwhile, a finished one starts the next attempt on a new key, and only a
@@ -35,6 +39,16 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   @codex ~w(codex codex-work)
   @claude ~w(claudeAgent claude-work)
   @instances @codex ++ @claude
+
+  # An instance no probe reads, for the accounts `account/1` says a probe saw.
+  @other "codex-other"
+  @accounts %{
+    a: %{"type" => "chatgpt", "email" => "a@example.com"},
+    a_pro: %{"type" => "chatgpt", "email" => "a@example.com", "label" => "Pro"},
+    b: %{"type" => "chatgpt", "email" => "b@example.com"},
+    api_key: %{"type" => "apiKey", "label" => "OpenAI API Key"},
+    signed_out: %{"status" => "unauthenticated", "message" => "Sign in."}
+  }
 
   @epoch "2026-09-21T14:13:20.000Z"
 
@@ -59,6 +73,13 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     "claudeAgent" => "claudeAgent",
     "claude-work" => "claudeAgent"
   }
+
+  setup_all do
+    HalC2.Prop.trap_real_clis(
+      codex_command: ["python3", @fake_codex],
+      claude_command: ["python3", @fake_claude]
+    )
+  end
 
   # The failed-check marker over any run of turn readings and checks, through the pure
   # `merge/3` and `after_probe/2` the service publishes with: a failed check with no
@@ -182,9 +203,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   end
 
   defp teardown do
+    if Process.whereis(HalC2.Plugins) == self(), do: Process.unregister(HalC2.Plugins)
     HalC2.Prop.stop_services()
-    Application.delete_env(:hal_c2, :codex_command)
-    Application.delete_env(:hal_c2, :claude_command)
 
     for var <-
           ~w(FAKE_CODEX_ACCOUNT FAKE_CODEX_CONSUME_OUTCOME FAKE_CODEX_CONSUME_LOG FAKE_CODEX_CONSUME_FAIL),
@@ -202,7 +222,10 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       windows: Map.new(@instances, fn instance -> {instance, @baseline[@driver[instance]]} end),
       names: %{"claudeAgent" => "Fable 1", "claude-work" => "Opus 2"},
       frozen: MapSet.new(),
-      pending: MapSet.new()
+      pending: MapSet.new(),
+      # The last account signed in to @other since the service started, as plugins
+      # compare the next one with (`HalC2.Plugins.provider_account/1`).
+      signed_in: nil
     }
   end
 
@@ -227,7 +250,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       {1, {:call, __MODULE__, :code_change_old, []}},
       {2,
        {:call, __MODULE__, :sandboxed_report, [oneof(@instances), integer(0, 100), boolean()]}},
-      {4, {:call, __MODULE__, :read, []}}
+      {4, {:call, __MODULE__, :read, []}},
+      {4, {:call, __MODULE__, :account, [oneof(Map.keys(@accounts))]}},
+      {1, {:call, __MODULE__, :restart, []}}
     ])
   end
 
@@ -286,6 +311,17 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
         pending: MapSet.intersection(state.pending, MapSet.new(["codex"]))
     }
 
+  # Plugins hear of another account, never of a sign-out or the first one seen.
+  def next_state(state, _result, {:call, _, :account, [name]}),
+    do: %{state | signed_in: identity(name) || state.signed_in}
+
+  # A restart probes every instance again and forgets the accounts and the keys of
+  # failed redemptions with the rest of its state.
+  def next_state(state, _result, {:call, _, :restart, []}) do
+    probed = Enum.reduce(@instances, state, &probed(&2, &1))
+    %{probed | pending: MapSet.new(), signed_in: nil}
+  end
+
   def next_state(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :read, _}, view), do: view == state.windows
@@ -306,7 +342,17 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       )
   end
 
+  def postcondition(state, {:call, _, :account, [name]}, heard) do
+    who = identity(name)
+    heard == if(who != nil and state.signed_in not in [nil, who], do: 1, else: 0)
+  end
+
   def postcondition(_state, _call, result), do: result == :ok
+
+  defp identity(:signed_out), do: nil
+  defp identity(:api_key), do: :api_key
+  defp identity(name) when name in [:a, :a_pro], do: "a@example.com"
+  defp identity(:b), do: "b@example.com"
 
   defp probed(state, instance) do
     state
@@ -419,6 +465,30 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   end
 
   def probe(instance), do: Limits.refresh([instance])
+
+  # An account a probe saw for @other, which no probe reads; answers how many times
+  # plugins heard of it. The test process stands in for the plugin host, so every cast
+  # to it is here once the service answers `:sys.get_state/1`.
+  def account(name) do
+    unless Process.whereis(HalC2.Plugins), do: Process.register(self(), HalC2.Plugins)
+    Limits.remember_account(@other, @accounts[name])
+    :sys.get_state(Limits)
+    heard(0)
+  end
+
+  defp heard(count) do
+    receive do
+      {:"$gen_cast", {:provider_account, @other}} -> heard(count + 1)
+      {:"$gen_cast", {:provider_account, _}} -> heard(count)
+    after
+      0 -> count
+    end
+  end
+
+  def restart do
+    HalC2.Prop.restart_service(Limits)
+    Limits.refresh(nil)
+  end
 
   def unsupported_probe do
     System.put_env("FAKE_CODEX_ACCOUNT", "apiKey")

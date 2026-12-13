@@ -12,6 +12,7 @@
 #   apps/server-ex/lib/hal_c2/upgrade/source.ex (cache, cluster peer, release URL, SHA-256, release signature, size caps)
 #   apps/server-ex/lib/hal_c2/minisign.ex (minisign verification, release/minisign.pub)
 #   apps/server-ex/lib/hal_c2/upgrade/code.ex (a code-only version's release, on the running runtime)
+#   apps/server-ex/lib/hal_c2/desktop_update.ex (the desktop app as the MC's launcher: acknowledgement deadline, disconnect)
 #   apps/server-ex/lib/mix/tasks/hal_c2.upgrade.ex, hal_c2.bundle.ex
 #   apps/server-ex/lib/hal_c2/web/router.ex (GET /api/upgrade/:token, POST /api/dev/reload)
 #   mise-tasks/mc/reload
@@ -537,10 +538,10 @@ Feature: MC self-update and release upgrades
     When the service starts
     Then it refuses the state rather than guessing a version
 
-  # This scenario and the two after it test upstream's Node service launcher, which handed
-  # the server startup context and an IPC channel and answered its update requests. The MC
-  # runs under bin/hal-c2-service and the OS service manager, with no launcher IPC: it
-  # updates itself through release_handler and restarts by exiting; proposed for @dropped.
+  # This scenario tests upstream's Node service launcher, which handed the server startup
+  # context and an IPC channel. The MC runs under bin/hal-c2-service and the OS service
+  # manager, with no launcher IPC: it updates itself through release_handler and restarts
+  # by exiting; proposed for @dropped.
   @backlog @mc
   Scenario Outline: An MC refuses to start under a launcher it cannot trust
     Given the service launcher started the MC and <problem>
@@ -553,14 +554,16 @@ Feature: MC self-update and release upgrades
       | started a different version than the MC  | The service launcher started a different hal-c2 version. |
       | left it with no channel back             | The service launcher IPC channel is unavailable.         |
 
-  @backlog @mc
+  # The one launcher the MC asks to update it is the desktop app that started it
+  # (`HalC2.DesktopUpdate`): it acknowledges a request with its first report on it.
+  @mc
   Scenario: A service that never answers an update request fails the update
     Given the service launcher is not answering
     When a client asks the MC to update
     Then the update fails after thirty seconds saying the launcher did not respond
     And the running MC keeps serving
 
-  @backlog @mc
+  @mc
   Scenario: A service that goes away mid-request fails the update at once
     Given an update request is waiting on the service launcher
     When the service launcher disconnects

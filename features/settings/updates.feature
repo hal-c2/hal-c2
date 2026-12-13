@@ -288,6 +288,35 @@ Feature: Updating the server, the desktop app and providers
       When the user updates "workstation" and its desktop app relaunches on "1.4.0"
       Then the user is told "workstation" was updated and the desktop app relaunched on "1.4.0"
 
+    # https://github.com/hal-c2/hal-c2/issues/2080: server.updateServer and the
+    # serverUpdate shape need both access:write and terminal:operate.
+    @shared
+    Scenario Outline: A session without server-update access sees why it cannot update
+      Given the user's session is missing <scope>
+      And "server" is behind the app
+      When the user looks at the update offer for "server"
+      Then the server update cannot be started and the user is told it needs <scope>
+
+      Examples:
+        | scope            |
+        | access:write     |
+        | terminal:operate |
+
+    # A server another client serves is called over its own link, so that
+    # link's session decides whether it can be updated, not only this one's.
+    @shared
+    Scenario Outline: A server reached over a link missing <scope> says why it cannot update
+      Given "server" is behind the app
+      And another machine "workstation" is behind the app and its link's session is missing <scope>
+      When the user looks at the update offer for "workstation"
+      Then updating "workstation" is refused and the user is told it needs <scope>
+      And "server" can still be updated
+
+      Examples:
+        | scope            |
+        | access:write     |
+        | terminal:operate |
+
   Rule: Updating the desktop app
 
     @desktop
@@ -812,6 +841,12 @@ Feature: Updating the server, the desktop app and providers
       When a server asks the desktop app to update
       Then the app checks again before answering
       And it answers that the app is up to date only after that check
+
+    @desktop
+    Scenario: A requested update is acknowledged before any step finishes
+      Given the app is checking for an update
+      When a server asks the desktop app to update
+      Then the app acknowledges the request at once, with no outcome
 
     @desktop
     Scenario: A requested update gives up after three failed downloads

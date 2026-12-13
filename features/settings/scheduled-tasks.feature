@@ -86,7 +86,7 @@ Feature: Scheduled tasks
       And its next run moves to the next 09:00
 
     # Upstream #28104: a task can run once at a date and time, then has no next run.
-    @backlog @mc
+    @mc
     Scenario: A one-time task runs once at its date and time
       Given a task "Release notes" that runs once on Friday at 15:00
       When Friday 15:00 passes
@@ -94,7 +94,7 @@ Feature: Scheduled tasks
       And it has no next run
 
     # Upstream #28104: a one-time run missed while the MC was off runs when it is back, like intervals.
-    @backlog @mc
+    @mc
     Scenario: A one-time run missed while the machine was off runs when the MC starts
       Given a task that runs once on Friday at 15:00
       And the machine was off from 14:00 until 16:00
@@ -103,10 +103,10 @@ Feature: Scheduled tasks
       And it has no next run
 
     # Upstream #28104
-    @backlog @mc
+    @mc
     Scenario Outline: A one-time task cannot be aimed at the past
       Given it is Friday 16:00
-      When the user <action> a task that runs once on Friday at 15:00
+      When the user <action> task that runs once on Friday at 15:00
       Then it fails with "The run time has passed. Pick a time in the future."
 
       Examples:
@@ -115,7 +115,7 @@ Feature: Scheduled tasks
         | resumes a paused        |
 
     # Upstream #28104: editing the title or prompt of a task that already ran neither fails nor runs it again.
-    @backlog @mc
+    @mc
     Scenario: Editing a one-time task that already ran does not run it again
       Given a task that ran once on Friday at 15:00
       When the user changes its prompt on Saturday
@@ -123,7 +123,7 @@ Feature: Scheduled tasks
       And it does not run again
 
     # Upstream #28104: a save racing a finishing run keeps the run's next time.
-    @backlog @mc
+    @mc
     Scenario: A one-time task saved while its run finishes runs only once
       Given a task that runs once is running
       When the user saves a new prompt for it before the run finishes
@@ -239,7 +239,7 @@ Feature: Scheduled tasks
 
     # Upstream #22899: the task list sorts by creation, newest first, so a toggle,
     # run or edit no longer moves a task to the top under the user's pointer.
-    @mc @backlog @priority-low
+    @mc @priority-low
     Scenario: Tasks list newest first and keep their place when toggled
       Given the user created "Check Sentry" and then "Nightly report"
       Then the task list shows "Nightly report" above "Check Sentry"
@@ -283,14 +283,14 @@ Feature: Scheduled tasks
 
   Rule: The scheduled tasks settings
 
-    @shared @backlog-mobile
+    @shared
     Scenario: The user creates a task with the defaults
       When the user starts a new task
       Then it starts in a new worktree from "main" fetched from origin
       And it runs at 09:00 on weekdays with full access
       And its model is the project's default model
 
-    @shared @backlog-mobile
+    @shared
     Scenario Outline: A task runs in the workspace the user chose
       When the user creates a task that uses <workspace>
       Then each run works in <place>
@@ -301,7 +301,7 @@ Feature: Scheduled tasks
         | the project checkout       | the project root               |
         | a specific checkout        | the chosen checkout path       |
 
-    @shared @backlog-mobile
+    @shared
     Scenario Outline: An incomplete task cannot be saved
       When the user saves a task <problem>
       Then the user is told "<message>"
@@ -313,7 +313,7 @@ Feature: Scheduled tasks
         | that uses a specific checkout with no path  | Checkout path is required                |
         | on an environment that is disconnected      | Reconnect this environment before saving |
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Each task shows when it runs next and how it last went
       Given a paused task and a task that failed its last run
       When the user opens scheduled tasks
@@ -325,7 +325,7 @@ Feature: Scheduled tasks
     # #2142: a task whose flow cannot start stays on and its task view carries
     # `triggerError` until the flow starts (#2135). The MC's half is the ExUnit test of this
     # name in apps/server-ex/test/hal_c2/scheduled_tasks_flows_test.exs.
-    @shared @backlog-mobile
+    @shared
     Scenario: A task resumed whose flow cannot start says why until it starts
       Given a paused task "Check Sentry" whose flow cannot start because "The flow could not start: its stream is not there"
       When the user opens scheduled tasks
@@ -361,24 +361,31 @@ Feature: Scheduled tasks
       When the user opens scheduled tasks with no environment
       Then the user is told no environments are available
 
-    @shared @backlog-mobile
+    @shared
     Scenario: The base branch is picked from the project's branches
       Given the project "api" has the branches "main, release/2.0, feature/login"
       When the user starts a new task and types "rel" as its base branch
       Then the base branches offered are "release/2.0"
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: The last weekday of a task cannot be turned off
       Given a new task that runs only on Wednesday
       When the user turns Wednesday off and saves it
       Then the task still runs on Wednesday
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: Editing a task with a sub-minute interval says saving raises it
       Given a task saved by an older version that runs every 10 seconds
       When the user edits it
       Then the editor says saving raises the interval to a minute
       And saving it runs every minute
+
+    # #2385: the editors read a one-time task as a daily one and saved it as one.
+    @shared @backlog-mobile @priority-low
+    Scenario: Editing a one-time task keeps it one-time
+      Given a task "Release notes" saved to run once at 2099-06-01T09:00:30Z
+      When the user changes that task's prompt and saves it
+      Then the task still runs once at 2099-06-01T09:00:30Z
 
     # Upstream #26658: the editor kept a task's destination thread without ever showing it.
     @backlog @shared @priority-low
@@ -392,35 +399,35 @@ Feature: Scheduled tasks
         | is bound to "Triage"             | its runs go to "Triage"      |
         | starts a new thread for each run | each run starts a new thread |
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: An open editor says when its task was deleted elsewhere
       Given a task "Check Sentry"
       When the user edits the task and another client deletes it
       Then the editor says the task no longer exists
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: A slow save does not close a task opened after it
       When the user saves a task and starts another before the save is answered
       Then the first task is saved and the new task stays open
 
-    @shared @backlog-mobile
+    @shared
     Scenario: The list follows the settings scope
       Given tasks in projects "api" and "web"
       When the user views scheduled tasks for project "api"
       Then only the tasks for "api" are listed
 
-    @shared @backlog-mobile
+    @shared
     Scenario: The user deletes a task
       Given a task "Check Sentry"
       When the user deletes the task
       Then it no longer runs and is no longer listed
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: A link to a task that is gone says so
       When the user follows a link to a task that was deleted
       Then the user is told the task is unavailable
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Scheduled tasks on a disconnected environment offer to reconnect
       Given the environment "laptop" is disconnected
       When the user opens scheduled tasks for "laptop"
