@@ -344,3 +344,250 @@ fn a_row_whose_entry_turns_into_a_divider_goes_quietly() {
         "the row read the divider's item: {undefined:?}"
     );
 }
+
+
+const SELECTION_PROBE: &str = r##"
+import QtQuick
+import HalC2.Shell
+import HalC2.Bricks
+
+Item {
+    width: 300
+    height: 160
+    property alias row: row
+    readonly property color selectedFill: Theme.palette.color("selectedContentBackground", "#346bf1")
+    readonly property color unemphasizedFill: Theme.palette.color("unemphasizedSelectedContentBackground", "#2a2a30")
+    readonly property color selectedInk: Theme.palette.color("selectedText", "#ffffff")
+    readonly property color normalInk: Theme.palette.color("ink", "#e4e4e7")
+
+    SidebarThreadRow {
+        id: row
+        width: 280
+        height: implicitHeight
+        active: true
+        slim: true
+        projectName: "project"
+        section: "active"
+        item: ({
+            threadId: "t1",
+            title: "Selected thread",
+            branch: "main",
+            updatedAt: "2026-01-01T00:00:00Z",
+            wokeAt: null
+        })
+    }
+}
+"##;
+
+const PROJECT_ICON_PROBE: &str = r##"
+import QtQuick
+import HalC2.Shell
+import HalC2.Bricks
+
+Item {
+    width: 300
+    height: 120
+    property alias plainHeader: plainHeader
+    property alias customHeader: customHeader
+    readonly property color accentColor: Theme.palette.color("accent", "#346bf1")
+
+    SidebarProjectHeader {
+        id: plainHeader
+        width: 280
+        height: implicitHeight
+        project: ({ key: "p1", displayName: "Alpha", expanded: true, draggable: false })
+        projectIcon: ({ kind: "lucide", name: "folder" })
+    }
+
+    SidebarProjectHeader {
+        id: customHeader
+        y: 40
+        width: 280
+        height: implicitHeight
+        project: ({ key: "p2", displayName: "Beta", expanded: false, draggable: false })
+        projectIcon: ({ kind: "lucide", name: "folder", tint: "#e11d48" })
+    }
+}
+"##;
+
+const SIDEBAR_CONVENTIONS_PROBE: &str = r##"
+import QtQuick
+import HalC2.Shell
+import HalC2.Bricks
+
+Item {
+    width: 280
+    height: 500
+    property alias sidebar: sidebar
+    readonly property color accentColor: Theme.palette.color("accent", "#346bf1")
+    readonly property real captionSize: Theme.type.caption.size
+
+    Sidebar {
+        id: sidebar
+        anchors.fill: parent
+        model: ({
+            mode: "list",
+            scopeProjectKey: null,
+            projects: [],
+            drafts: [],
+            pinned: [],
+            active: [],
+            working: [],
+            snoozed: [
+                {
+                    key: "t-snoozed",
+                    threadId: "t-snoozed",
+                    title: "Snoozed thread",
+                    updatedAt: "2026-01-01T00:00:00Z"
+                }
+            ],
+            settled: []
+        })
+    }
+}
+"##;
+
+fn compile_with_bricks(name: &str, qml: &str) -> ljos::MapSource {
+    let dir = tempfile::tempdir().expect("a directory for the probe");
+    std::fs::write(dir.path().join(format!("{name}.qml")), qml).expect("the probe");
+    let mut dirs = Roots::checkout().dirs().expect("the roots are there");
+    dirs.push(dir.path().to_path_buf());
+    let snapshot = ljos::engine();
+    hal_c2_shell::register(&snapshot);
+    let paths: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
+    ljos::dev::compile_quiet(&paths, Some(&snapshot))
+        .expect("the bricks compile")
+        .source
+}
+
+fn color_rgba8(hub: &Hub, obj: ObjectId, prop: &str) -> [u8; 4] {
+    match hub.engine.read_by_name(obj, prop) {
+        Value::Color(c) => c.to_rgba8(),
+        other => panic!("expected color for {prop}, got {other:?}"),
+    }
+}
+
+/// Selected sidebar rows switch between `selectedContentBackground` (with
+/// `selectedText`) when the window is key and `unemphasizedSelectedContentBackground`
+/// (with normal sidebar ink) when the window loses key focus; slim rows keep
+/// Finder's 28px height (`Theme.control.md`) and 6px corner radius.
+#[test]
+fn a_selected_sidebar_row_follows_window_active_and_finder_geometry() {
+    let hub = Hub::new();
+    let source = compile_with_bricks("SelectionProbe", SELECTION_PROBE);
+    let root = hal_c2_shell::bridge::Bridge::main(&hub.engine)
+        .in_scope(&hub.engine, || ljos::create_root(&hub.engine, source, "SelectionProbe"))
+        .expect("the probe root");
+    let mut scene = ljos_quick::QuickScene::new(ljos::item::kurbo::Size::new(300.0, 160.0));
+    scene.set_root(&hub.engine, root).expect("set_root");
+    let row = row_of(&hub, root);
+    let bg = named(&hub, row, "rowBackground").expect("rowBackground");
+    let title = named(&hub, row, "cardTitle").expect("cardTitle");
+
+    assert_eq!(hub.engine.read_by_name(row, "implicitHeight").to_number(), 28.0);
+    assert_eq!(hub.engine.read_by_name(bg, "radius").to_number(), 6.0);
+
+    let selected_fill = color_rgba8(&hub, root, "selectedFill");
+    let unemphasized_fill = color_rgba8(&hub, root, "unemphasizedFill");
+    let selected_ink = color_rgba8(&hub, root, "selectedInk");
+    let normal_ink = color_rgba8(&hub, root, "normalInk");
+    assert_ne!(selected_fill, unemphasized_fill);
+    assert_ne!(selected_ink, normal_ink);
+
+    // Key window: emphasized accent fill + selectedText foreground.
+    scene.set_window_active(&hub.engine, true);
+    assert_eq!(color_rgba8(&hub, bg, "color"), selected_fill);
+    assert_eq!(color_rgba8(&hub, title, "color"), selected_ink);
+
+    // Inactive window: neutral unemphasized fill + normal ink.
+    scene.set_window_active(&hub.engine, false);
+    assert_eq!(color_rgba8(&hub, bg, "color"), unemphasized_fill);
+    assert_eq!(color_rgba8(&hub, title, "color"), normal_ink);
+
+    // Regaining key status restores the emphasized selection immediately.
+    scene.set_window_active(&hub.engine, true);
+    assert_eq!(color_rgba8(&hub, bg, "color"), selected_fill);
+    assert_eq!(color_rgba8(&hub, title, "color"), selected_ink);
+}
+
+/// Sidebar project headers use the theme's accent tint for project icons unless
+/// the project defines its own custom icon colour, and sit at 28px height with
+/// a 6px hover radius.
+#[test]
+fn sidebar_icons_use_accent_unless_project_sets_its_own_tint() {
+    let hub = Hub::new();
+    let source = compile_with_bricks("ProjectIconProbe", PROJECT_ICON_PROBE);
+    let (root, _window) = hub.show(source, "ProjectIconProbe");
+    hub.advance(0);
+
+    let plain = match hub.engine.read_by_name(root, "plainHeader") {
+        Value::Object(o) => o,
+        other => panic!("plainHeader: {other:?}"),
+    };
+    let custom = match hub.engine.read_by_name(root, "customHeader") {
+        Value::Object(o) => o,
+        other => panic!("customHeader: {other:?}"),
+    };
+    assert_eq!(hub.engine.read_by_name(plain, "implicitHeight").to_number(), 28.0);
+
+    let plain_symbol = named(&hub, plain, "projectIconSymbol").expect("plain symbol");
+    let custom_symbol = named(&hub, custom, "projectIconSymbol").expect("custom symbol");
+    assert_eq!(
+        color_rgba8(&hub, plain_symbol, "color"),
+        color_rgba8(&hub, root, "accentColor"),
+        "project without custom tint inherits accent"
+    );
+    assert_eq!(
+        color_rgba8(&hub, custom_symbol, "color"),
+        [0xe1, 0x1d, 0x48, 0xff],
+        "project with custom tint keeps its own icon colour"
+    );
+}
+
+/// Sidebar section headers use sentence-case `Theme.type.caption`, sidebar icons
+/// are accent-tinted, the list keeps Finder's 8px horizontal inset, and no
+/// critical controls are pinned to the bottom footer when idle (while preserving
+/// the `sidebar.footer` plugin slot).
+#[test]
+fn sidebar_headers_are_caption_and_no_bottom_controls_pinned() {
+    let hub = Hub::new();
+    let source = compile_with_bricks("SidebarConventionsProbe", SIDEBAR_CONVENTIONS_PROBE);
+    let (root, _window) = hub.show(source, "SidebarConventionsProbe");
+    hub.advance(0);
+
+    let sidebar = match hub.engine.read_by_name(root, "sidebar") {
+        Value::Object(o) => o,
+        other => panic!("sidebar: {other:?}"),
+    };
+    assert_eq!(
+        color_rgba8(&hub, sidebar, "iconColor"),
+        color_rgba8(&hub, root, "accentColor")
+    );
+
+    let list = named(&hub, sidebar, "list").expect("sidebar list");
+    assert_eq!(hub.engine.read_by_name(list, "x").to_number(), 8.0);
+
+    let header_label = named(&hub, sidebar, "headerLabel").expect("headerLabel");
+    let caption_size = hub.engine.read_by_name(root, "captionSize").to_number();
+    assert_eq!(
+        hub.engine.read_by_name(header_label, "text"),
+        Value::from("Snoozed")
+    );
+    let font = match hub.engine.read_by_name(header_label, "font") {
+        Value::Font(f) => f,
+        other => panic!("font: {other:?}"),
+    };
+    assert_eq!(f64::from(font.pixel_size), caption_size);
+    // Font.MixedCase == 0 (uppercase off).
+    assert_eq!(font.capitalization, 0);
+
+    // Top menu button provides navigation/settings without pinning controls at the bottom.
+    assert!(named(&hub, sidebar, "sidebarMenuButton").is_some());
+    assert!(named(&hub, sidebar, "spaceButton").is_none());
+    assert!(named(&hub, sidebar, "flowsButton").is_none());
+
+    // Plugin footer slot remains mounted but its container collapses when empty.
+    let footer_slot = named(&hub, sidebar, "sidebarFooterSlot").expect("sidebarFooterSlot");
+    let footer_row = hub.engine.owner(footer_slot).expect("footer row");
+    assert!(!shows(&hub, footer_row), "empty footer row stays hidden");
+}
