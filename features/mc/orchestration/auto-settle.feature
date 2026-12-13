@@ -93,24 +93,16 @@ Feature: Threads settle on their own
     Then thread "t1" is not settled
 
   # Upstream #18232: a pull request already finished when it was linked does not settle the thread.
-  @backlog @mc
+  @mc
   Scenario: A pull request that was already finished when linked does not settle the thread
     Given thread "t1" is working
     When a pull request that merged an hour ago is linked to "t1"
     And the MC sweeps for threads to settle
     Then thread "t1" is not settled
 
-  @mc
-  Scenario: An open pull request keeps the thread active
-    Given thread "t1" links an open pull request
-    And thread "t1" finished its last turn 10 days ago
-    When the MC sweeps for threads to settle
-    Then thread "t1" is not settled
-
   # Upstream #24617: a linked open pull request skipped the inactivity rule, whatever
-  # "Keep threads with a PR" said.
-  # Replaces the scenario above once the MC carries it.
-  @backlog @mc
+  # "Keep threads with a PR" (`sidebarAutoSettleKeepPullRequests`, off unless turned on) said.
+  @mc
   Scenario Outline: An open pull request keeps a quiet thread active only when the user keeps such threads
     Given the MC settles threads after 3 days of inactivity
     And "Keep threads with a PR" is <keep>
@@ -314,16 +306,18 @@ Feature: Threads settle on their own
     When the MC sweeps for threads to settle
     Then thread "t1" is settled
 
-  # Upstream #15355: Stop ends a dev server left running before a provider switch
-  @backlog @mc
+  # Upstream #15355: Stop ends a dev server left running before a provider switch. Upstream
+  # #27468 later made a monitor hold only when the agent marked it as work it waits on
+  # (hal_c2_background_wait), as a command does.
+  @mc @plugin-codex
   Scenario: Stop ends a dev server left by another provider
     Given a thread moved from one provider to another left a dev server running
     When the user stops the running command
     Then every provider session of the thread holding background work is interrupted
-    And a command left running no longer keeps the thread from settling, though subagents and monitors do
+    And a command left running no longer keeps the thread from settling, though subagents and the monitors the agent waits on do
 
   # Upstream #15388: merged threads settle even after the agent wakes on its own
-  @backlog @mc
+  @mc
   Scenario: An agent waking on its own does not undo a merge settle
     Given a thread's pull request merged and later an agent notification started a turn
     When settle on merge is evaluated

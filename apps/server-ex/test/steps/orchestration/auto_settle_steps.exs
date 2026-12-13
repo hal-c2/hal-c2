@@ -506,6 +506,133 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     context |> link(thread) |> sync(thread, "merged", 0)
   end
 
+  # --- what settling measures against -----------------------------------------------------
+
+  # Between turns of work the user asked for: they wrote two hours ago and its turn ended.
+  step "thread {string} is working", %{args: [thread]} = context do
+    finished(context, thread, -2 * @hour)
+  end
+
+  # Linked now, by hand or by the agent, after it merged.
+  step "a pull request that merged an hour ago is linked to {string}",
+       %{args: [thread]} = context do
+    context |> link_now(thread) |> sync(thread, "merged", -@hour)
+  end
+
+  step "the MC settles threads after {int} days of inactivity", %{args: [days]} = context do
+    write_settings(context, %{"sidebarAutoSettleAfterDays" => days})
+  end
+
+  step "\"Keep threads with a PR\" is {word}", %{args: [keep]} = context do
+    write_settings(context, %{"sidebarAutoSettleKeepPullRequests" => keep == "on"})
+  end
+
+  # The user wrote two hours ago, the pull request merged an hour ago, and half an hour ago
+  # a background command ending woke the agent for a turn of its own.
+  step "a thread's pull request merged and later an agent notification started a turn",
+       context do
+    context
+    |> merged_then_woken("t1")
+    |> Map.put(:thread, "t1")
+  end
+
+  step "settle on merge is evaluated", context do
+    Mc.ensure({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    context
+  end
+
+  step "it compares against the last message the user wrote, so the thread settles", context do
+    assert World.thread(context, "t1")["settledOverride"] == "settled"
+    row = World.await_row(World.thread_id(context, "t1"), &(&1["settledOverride"] == "settled"))
+
+    assert HalC2.Projection.JS.epoch_ms(row["latestUserAuthoredMessageAt"]) <
+             HalC2.Projection.JS.epoch_ms(row["latestRunRequestedAt"])
+
+    context
+  end
+
+  # The same thread, but the user wrote again after the merge.
+  step "a message the user writes after the merge keeps it active", context do
+    context =
+      context
+      |> merged_then_woken("t2")
+      |> World.add_message("t2", "user", "One more change", World.iso_from_now(-20 * 60_000))
+      |> World.add_run("t2", "completed", World.iso_from_now(-20 * 60_000))
+
+    :ok = Settlement.sweep()
+    assert World.row(context, "t2")["settledOverride"] != "settled"
+    assert World.thread(context, "t2")["settledOverride"] != "settled"
+    context
+  end
+
+  # --- background work a provider switch left ---------------------------------------------
+
+  # Codex left "npm run dev" running in the background (`test/support/fake_codex.py`); the
+  # thread then moved to Claude, whose turn ended.
+  step "a thread moved from one provider to another left a dev server running", context do
+    context =
+      HalC2.Steps.Orchestration.RecoveryAndIdleSessions.codex_command_left(context, "t1")
+
+    claude = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}}
+    context = World.dispatch_message(context, "t1", "Hi", claude)
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_run(context, "t1", &(&1["ordinal"] == 3 and &1["status"] == "completed"))
+
+    row =
+      World.await_row(
+        World.thread_id(context, "t1"),
+        &(&1["activeRunId"] == nil and
+            match?([%{"taskType" => "command_execution"}], &1["runningBackgroundTasks"]))
+      )
+
+    Map.put(context, :left_running, row)
+  end
+
+  # The stop the "Running:" banner sends: no run named, between turns.
+  step "the user stops the running command", context do
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "t1")
+      })
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "every provider session of the thread holding background work is interrupted",
+       context do
+    World.await_state(context, "t1", fn state ->
+      Enum.any?(
+        Map.values(state.entities["turn-item"] || %{}),
+        &(&1["nativeItemRef"]["nativeId"] == "cmd-bg" and &1["status"] == "interrupted")
+      )
+    end)
+
+    assert [%{"processId" => "4275"}] =
+             World.codex_requests(context, "thread/backgroundTerminals/terminate")
+
+    context
+  end
+
+  step "a command left running no longer keeps the thread from settling, though subagents and the monitors the agent waits on do",
+       context do
+    row = context.left_running
+    assert row["pendingBackgroundTasks"] == []
+    assert Settlement.blocker(row, System.system_time(:millisecond)) == nil
+
+    held = fn task ->
+      HalC2.Projection.BackgroundWork.holding([Map.put(task, "taskId", "x")]) != []
+    end
+
+    assert held.(%{"taskType" => "subagent"})
+    assert held.(%{"taskType" => "monitor", "awaited" => true})
+    refute held.(%{"taskType" => "monitor"})
+    refute held.(%{"taskType" => "command_execution"})
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   defp set_auto_settle(context, thread, enabled, done) do
@@ -615,6 +742,28 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     |> World.add_run(thread, status, World.iso_from_now(-div(@hour, 2)))
   end
 
+  # The user wrote two hours ago, the linked pull request merged an hour ago, and half an
+  # hour ago an agent notification (a background command ending) started a turn that ended.
+  defp merged_then_woken(context, thread) do
+    at = World.iso_from_now(-div(@hour, 2))
+
+    context
+    |> worked(thread, -2 * @hour)
+    |> link(thread)
+    |> sync(thread, "merged", -@hour)
+    |> World.add_message(thread, "user", "Background command completed (exit 0)", at, %{
+      "createdBy" => "agent",
+      "creationSource" => "provider",
+      "notification" => %{
+        "source" => %{"kind" => "background_command"},
+        "outcome" => "completed",
+        "summary" => "Background command finished",
+        "detail" => "npm run dev"
+      }
+    })
+    |> World.add_run(thread, "completed", at)
+  end
+
   defp ensure_thread(context, thread) do
     if context.threads[thread], do: context, else: World.create_thread(context, thread, "demo")
   end
@@ -667,7 +816,22 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     do:
       Map.merge(a, b, fn _, x, y -> if is_map(x) and is_map(y), do: deep_merge(x, y), else: y end)
 
+  # Links pull request `number` as it was when the thread's work began, so a merge synced
+  # afterwards with an earlier time is still the thread's own work shipping, not a record.
   defp link(context, thread, number \\ 5) do
+    context = link_now(context, thread, number)
+    began = World.thread(context, thread)["createdAt"]
+
+    links =
+      for link <- HalC2.Projection.PullRequests.of(World.thread(context, thread)) do
+        if link["number"] == number, do: Map.put(link, "linkedAt", began), else: link
+      end
+
+    World.patch_thread(context, thread, %{"pullRequests" => links})
+  end
+
+  # Links pull request `number` now, as the user or the agent does.
+  defp link_now(context, thread, number \\ 5) do
     id = World.thread_id(context, thread)
 
     {:ok, _} =

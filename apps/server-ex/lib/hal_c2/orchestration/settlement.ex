@@ -8,7 +8,9 @@ defmodule HalC2.Orchestration.Settlement do
   and the thread is checked again as it settles, so anything newer wins.
 
   Linked pull requests decide from their synced snapshots (`HalC2.PullRequests.Sync`); one
-  open among them keeps the thread active, else the one that finished last decides. A
+  open among them holds back settling on a merge or close, else the one that finished last
+  decides, measured against the last message the user wrote. A link made after its pull
+  request finished is only a record and decides nothing. A
   thread with none uses the pull request it recorded (`HalC2.PullRequests.Discovery`), read
   in one batch per host, or else asks its branch, from its worktree or, once that is gone,
   the project folder. A finished pull request that would settle the thread is checked
@@ -34,6 +36,7 @@ defmodule HalC2.Orchestration.Settlement do
   @day 24 * 60 * 60 * 1_000
   @queued_turn_grace 2 * 60 * 1_000
   @default_after_days 3
+  @rule_keys ~w(sidebarAutoSettleOnMerge sidebarAutoSettleAfterDays sidebarAutoSettleKeepPullRequests)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -201,10 +204,8 @@ defmodule HalC2.Orchestration.Settlement do
   # is trusted; anything else is asked fresh, once, as the thread is about to settle.
   defp reused_branch(%{"state" => state} = finished, row, checkout, settings, now)
        when state != "open" do
-    {on_merge, after_days} = resolved(settings, row["projectId"])
-
     with true <- row["branch"] != nil,
-         true <- settled_at(row, finished, now, after_days, on_merge) != nil,
+         true <- settled_at(row, finished, now, resolved(settings, row["projectId"])) != nil,
          %{"state" => "open"} = open <-
            open_or_nil(branch_pull_request(row, checkout, [])) ||
              branch_pull_request(row, checkout, fresh: true) do
@@ -262,9 +263,7 @@ defmodule HalC2.Orchestration.Settlement do
   end
 
   defp settle(row, pull_request, settings, now) do
-    {on_merge, after_days} = resolved(settings, row["projectId"])
-
-    case settled_at(row, pull_request, now, after_days, on_merge) do
+    case settled_at(row, pull_request, now, resolved(settings, row["projectId"])) do
       nil ->
         false
 
@@ -293,28 +292,38 @@ defmodule HalC2.Orchestration.Settlement do
   settings, from its synced links; a thread without links is not looked up.
   """
   def settles_now?(row) do
-    {on_merge, after_days} = resolved(HalC2.Settings.settings(), row["projectId"])
-    settled_at(row, nil, System.system_time(:millisecond), after_days, on_merge) != nil
+    rules = resolved(HalC2.Settings.settings(), row["projectId"])
+    settled_at(row, nil, System.system_time(:millisecond), rules) != nil
   end
 
   @doc """
-  When a thread settles, as an ISO time, or nil (`resolveAutoSettlementAt`).
-  `pull_request` (`%{"state", "mergedAt", "closedAt"}`) stands in for a thread
-  without visible links; linked threads decide from their snapshots.
+  When a thread settles, as an ISO time, or nil (`resolveAutoSettlementAt`), by `rules`
+  (`%{on_merge, after_days, keep}`, see `resolved/2`). `pull_request`
+  (`%{"state", "mergedAt", "closedAt"}`) stands in for a thread without visible links;
+  linked threads decide from their snapshots. A link not synced yet holds the thread; an
+  open one holds back settling on a merge or close, and inactivity too while the user
+  keeps threads with a pull request (`sidebarAutoSettleKeepPullRequests`, upstream #24617).
   """
-  def settled_at(row, pull_request, now, after_days, on_merge) do
-    links = Links.visible(row["pullRequests"] || [])
+  def settled_at(row, pull_request, now, rules) do
+    visible = Links.visible(row["pullRequests"] || [])
+    links = Enum.reject(visible, &record?/1)
 
-    if Enum.any?(links, &(&1["snapshot"] == nil or &1["snapshot"]["state"] == "open")) do
+    if Enum.any?(links, &(&1["snapshot"] == nil)) do
       nil
     else
       pull_request =
-        if links == [],
-          do: pull_request,
-          else:
+        cond do
+          Enum.any?(links, &(&1["snapshot"]["state"] == "open")) ->
+            nil
+
+          links == [] ->
+            pull_request
+
+          true ->
             links
             |> Enum.reduce(&if(terminal_at(&1) > terminal_at(&2), do: &1, else: &2))
             |> Map.get("snapshot")
+        end
 
       # A thread nobody wrote in is as quiet as it has been since it was made.
       activity =
@@ -327,13 +336,16 @@ defmodule HalC2.Orchestration.Settlement do
         not candidate?(row, now) ->
           nil
 
-        pull_request && settles?(row, pull_request, on_merge) ->
+        pull_request && settles?(row, pull_request, rules.on_merge) ->
           (activity && iso(activity)) || row["createdAt"]
 
-        after_days == nil or activity == nil ->
+        rules.after_days == nil or activity == nil ->
           nil
 
-        activity < now - after_days * @day ->
+        rules.keep and pull_request?(row, visible) ->
+          nil
+
+        activity < now - rules.after_days * @day ->
           iso(activity)
 
         true ->
@@ -341,6 +353,21 @@ defmodule HalC2.Orchestration.Settlement do
       end
     end
   end
+
+  # A link made after its pull request merged or closed records work the thread did
+  # (an agent linking the pull requests it merged), not the thread's own work shipping,
+  # so it does not settle it (upstream #18232). One the thread opened itself is its
+  # work, however late discovery linked it.
+  defp record?(link) do
+    snapshot = link["snapshot"] || %{}
+    linked_at = epoch_ms(link["linkedAt"])
+
+    link["source"] != "created" and snapshot["state"] in ["merged", "closed"] and
+      linked_at != nil and terminal_at(link) in 0..(linked_at - 1)//1
+  end
+
+  defp pull_request?(row, links),
+    do: links != [] or row["branchPullRequest"] != nil or row["linkedPullRequest"] != nil
 
   # A link's merge or close time; one without sorts first.
   defp terminal_at(link) do
@@ -352,7 +379,9 @@ defmodule HalC2.Orchestration.Settlement do
   defp settles?(row, pull_request, on_merge) do
     state = pull_request["state"]
     at = if state == "merged", do: pull_request["mergedAt"], else: pull_request["closedAt"]
-    anchor = latest(~w(createdAt latestUserMessageAt latestRunRequestedAt), row)
+    # The last message the user wrote: a turn an agent's wake started (a background
+    # command ending, a pull request's news) is not the user coming back (upstream #15388).
+    anchor = latest(~w(createdAt latestUserAuthoredMessageAt), row)
     closed_at = epoch_ms(at)
 
     (state == "closed" or (state == "merged" and on_merge)) and closed_at != nil and
@@ -431,29 +460,22 @@ defmodule HalC2.Orchestration.Settlement do
     end
   end
 
-  # `{on merge?, after days or nil}` for a project, its overrides winning when set.
+  # The settling rules for a project, its overrides winning when set: `on_merge`,
+  # `after_days` (nil for never) and `keep`, whether inactivity spares a thread with a
+  # pull request.
   defp resolved(settings, project_id) do
     override = get_in(settings, ["projectSettingsOverrides", project_id]) || %{}
+    value = &Map.get(override, &1, Map.get(settings, &1, &2))
 
-    on_merge =
-      Map.get(
-        override,
-        "sidebarAutoSettleOnMerge",
-        Map.get(settings, "sidebarAutoSettleOnMerge", true)
-      )
-
-    after_days =
-      Map.get(
-        override,
-        "sidebarAutoSettleAfterDays",
-        Map.get(settings, "sidebarAutoSettleAfterDays", @default_after_days)
-      )
-
-    {on_merge != false, after_days}
+    %{
+      on_merge: value.("sidebarAutoSettleOnMerge", true) != false,
+      after_days: value.("sidebarAutoSettleAfterDays", @default_after_days),
+      keep: value.("sidebarAutoSettleKeepPullRequests", false) == true
+    }
   end
 
   defp configured?(settings) do
-    {on_merge, after_days} = resolved(settings, nil)
+    %{on_merge: on_merge, after_days: after_days} = resolved(settings, nil)
 
     on_merge or after_days != nil or
       Enum.any?(Map.values(settings["projectSettingsOverrides"] || %{}), fn entry ->
@@ -465,11 +487,10 @@ defmodule HalC2.Orchestration.Settlement do
   defp settings_key(settings) do
     overrides =
       for {project, entry} <- settings["projectSettingsOverrides"] || %{},
-          touched = Map.take(entry, ~w(sidebarAutoSettleOnMerge sidebarAutoSettleAfterDays)),
+          touched = Map.take(entry, @rule_keys),
           touched != %{},
           do: {project, touched}
 
-    {settings["sidebarAutoSettleOnMerge"], settings["sidebarAutoSettleAfterDays"],
-     Enum.sort(overrides)}
+    {Map.take(settings, @rule_keys), Enum.sort(overrides)}
   end
 end

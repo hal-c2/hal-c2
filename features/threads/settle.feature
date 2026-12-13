@@ -139,8 +139,8 @@ Feature: Settling threads
     When the settle sweep runs
     Then "Ship checkout" is settled automatically
 
-  # A pull request the user linked by hand keeps the thread active while it is open;
-  # one only discovered from the branch does not.
+  # An open pull request, linked or found on the branch, holds off inactive settling only
+  # while "Keep threads with a PR" is on (upstream #24617), which it is not by default.
   @mc
   Scenario: An open pull request found on the branch does not keep a quiet thread active
     Given "Ship checkout" is on a branch with an open pull request

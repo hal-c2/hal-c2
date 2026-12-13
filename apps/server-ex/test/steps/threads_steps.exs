@@ -114,7 +114,14 @@ defmodule HalC2.Steps.Threads do
        %{args: [thread]} = context do
     context = link(context, thread, 5)
 
-    sync(context, thread, 5, %{
+    # Linked while it was open, before it merged: a link made after is only a record.
+    links =
+      for link <- HalC2.Projection.PullRequests.of(World.thread(context, thread)),
+          do: Map.put(link, "linkedAt", World.iso_from_now(-World.days(8)))
+
+    context
+    |> World.patch_thread(thread, %{"pullRequests" => links})
+    |> sync(thread, 5, %{
       "state" => "merged",
       "mergedAt" => World.iso_from_now(-World.days(7))
     })
