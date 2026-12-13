@@ -194,6 +194,10 @@ defmodule HalC2.PairTest do
         else: Application.delete_env(:hal_c2, :tailscale_command)
     end)
 
+    # The interpreter the fake Tailscale runs under, found before HOME moves: a
+    # version manager's shim (mise's) refuses to run under a home it doesn't trust.
+    {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable)"])
+
     for name <- vars -- ["HOME"], do: System.delete_env(name)
     System.put_env("HOME", Path.join(dir, "user"))
     Application.put_env(:hal_c2, :home, :dev)
@@ -228,6 +232,7 @@ defmodule HalC2.PairTest do
     Application.put_env(:hal_c2, :tailscale_command, [
       "env",
       "FAKE_TAILSCALE_STATE=#{state}",
+      String.trim(python),
       Path.expand("../support/fake_tailscale.py", __DIR__)
     ])
 
