@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.SourceControl.AgentCodeReview do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/source-control/agent-code-review.feature`, run against the real
   package in the repository's `plugins/code-review`, copied into the MC's plugins
@@ -1276,6 +1278,45 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The fake GitHub's SSH, wrapped: each fetch says so in `held`, naming its process, and
+  # waits there for as long as the directory lasts.
+  step "the fetches of a review's checkout wait until they are let go", context do
+    dir = Mc.tmp_dir(context.mc, "held-fetch")
+    ssh = Path.join(dir, "ssh")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
+    while [ -d '#{dir}' ]; do sleep 0.05; done
+    """)
+
+    File.chmod!(ssh, 0o755)
+    World.put_env("GIT_SSH_COMMAND", ssh)
+    Map.put(context, :held_fetch, dir)
+  end
+
+  step "the checkout of \#{int} is being fetched", context do
+    held = Path.join(context.held_fetch, "held")
+
+    {_, 0} =
+      System.cmd("timeout", ["15", "sh", "-c", "until [ -e '#{held}' ]; do sleep 0.05; done"])
+
+    Map.put(context, :fetching, held |> File.read!() |> String.trim())
+  end
+
+  # The fetch's process is gone, or only waits to be reaped. Stop ends the run with an
+  # exit signal and returns before the run has gone, so this waits for it first.
+  step "nothing fetches \#{int} any more", context do
+    drain_plugin()
+
+    case File.read("/proc/#{context.fetching}/stat") do
+      {:ok, stat} -> assert stat |> String.split(") ", parts: 2) |> List.last() =~ ~r/^Z/
+      _ -> :ok
+    end
+
+    context
+  end
+
   step "the user's own checkout of {string} is not touched", context do
     assert checkout_state(context.root) == context.untouched
     context
@@ -2066,13 +2107,37 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the reviews list shows \#{int} waiting without its summary or comments",
+       %{args: [number]} = context do
+    {_, context} = await_review(context, number, &(&1["status"] == "waiting"))
+    listed = review(context.reviews_last, number)
+    assert %{"status" => "waiting", "verdict" => "request-changes"} = listed
+    assert is_binary(listed["version"]) and listed["headline"] =~ "2"
+
+    for field <- ~w(summary comments general validation),
+        do: refute(Map.has_key?(listed, field), "the list has #{field}: #{inspect(listed)}")
+
+    context
+  end
+
+  step "opening the review of \#{int} reads its verdict, summary and comments",
+       %{args: [number]} = context do
+    {reply, context} = plugin(context, "review", %{"key" => key(context, number)})
+    assert {:ok, review} = reply
+    assert %{"verdict" => "request-changes", "status" => "waiting"} = review
+    assert review["summary"] == "The limits are never enforced."
+    assert [%{"line" => 1}, %{"line" => 4}] = review["comments"]
+    assert review["version"] == review(context.reviews_last, number)["version"]
+    context
+  end
+
   # A stand-in for git that writes each command line to `context.git_log`.
   step "the MC's git notes which commands it runs", context do
     dir = Mc.tmp_dir(context.mc, "git-log")
     log = Path.join(dir, "commands")
     git = Path.join(dir, "git")
     real = System.find_executable("git")
-    File.write!(git, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '#{log}'\nexec '#{real}' \"$@\"\n")
+    File.write!(git, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> #{sh(log)}\nexec #{sh(real)} \"$@\"\n")
     File.chmod!(git, 0o755)
     World.put_app_env(:git_command, git)
     Map.put(context, :git_log, log)
@@ -2139,6 +2204,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     apply(HalC2Plugins.CodeReview, :handle_event, [event, %{}])
     context
+  end
+
+  # The account a probe of the instance reviews run on saw; plugins hear of another one
+  # through the host (`HalC2.Plugins.provider_account/1`).
+  step "the agent's provider is signed in as {string}", %{args: [email]} = context do
+    signed_in(context, email)
+  end
+
+  step "the agent's provider is signed in as {string} instead", %{args: [email]} = context do
+    signed_in(context, email)
   end
 
   step "the review of \#{int} waits in the queue", %{args: [number]} = context do
@@ -2941,7 +3016,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       %{
         "args" => ["--method POST", "pulls/12/reviews"],
         "run" =>
-          "echo $PPID > '#{gate}.pid'; while [ ! -e '#{gate}' ] && [ -d '#{context.mc.home}' ]; do sleep 0.05; done",
+          "echo $PPID > #{sh(gate <> ".pid")}; while [ ! -e #{sh(gate)} ] && [ -d #{sh(context.mc.home)} ]; do sleep 0.05; done",
         "stdout" => "{}"
       }
     ])
@@ -3030,7 +3105,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     pid = context.github_gate <> ".pid"
 
     assert {_, 0} =
-             System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{pid}' ]; do sleep 0.05; done"])
+             System.cmd("timeout", [
+               "5",
+               "sh",
+               "-c",
+               "until [ -s #{sh(pid)} ]; do sleep 0.05; done"
+             ])
 
     {_, context} = World.call!(context, "plugins.disable", %{"id" => @id})
     context
@@ -3256,8 +3336,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     # The first read on this machine only: the peer's own reads go by. Bounded, so a
     # scenario that never lets it go fails rather than hangs.
     hold =
-      ~s([ "$HAL_C2_LABEL" = desk ] && mkdir "#{dir}/taken" 2>/dev/null && ) <>
-        ~s(timeout 30 sh -c 'echo held > "$1"; cat "$2" > /dev/null' _ "#{held}" "#{release}"; true)
+      ~s([ "$HAL_C2_LABEL" = desk ] && mkdir #{sh(dir)}/taken 2>/dev/null && ) <>
+        ~s(timeout 30 sh -c 'echo held > "$1"; cat "$2" > /dev/null' _ #{sh(held)} #{sh(release)}; true)
 
     context
     |> World.cli_rules([Map.put(detail_rule(context.prs[number]), "run", hold)])
@@ -3577,6 +3657,15 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   # Saves `patch` over the plugin's settings; the running plugin takes them.
+  defp signed_in(context, email) do
+    Mc.ensure(HalC2.ProviderUsageLimits)
+    # The boot probe, which records the fake CLI's own account, has finished.
+    :ok = HalC2.ProviderUsageLimits.refresh([])
+    HalC2.ProviderUsageLimits.remember_account("codex", %{"type" => "chatgpt", "email" => email})
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    context
+  end
+
   defp save(context, patch) do
     {_, context} =
       World.call!(context, "plugins.saveSettings", %{"id" => @id, "settings" => patch})
@@ -3742,6 +3831,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     found = fn value ->
       with %{} <- value,
            %{} = review <- review(value, number),
+           review = opened(review),
            true <- !!fun.(review),
            do: review,
            else: (_ -> nil)
@@ -3763,6 +3853,19 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
 
       {found.(frame["value"]), context}
+    end
+  end
+
+  # `review` from the `reviews` list with its findings, which the list leaves out, read
+  # by the `review` call as the Reviews page reads the review it opens.
+  defp opened(review) do
+    case HalC2Plugins.CodeReview.call("review", %{"key" => review["key"]}, %{}) do
+      {:ok, full} ->
+        full = full |> JSON.encode!() |> JSON.decode!()
+        Map.merge(review, Map.take(full, ~w(summary comments general validation)))
+
+      _ ->
+        review
     end
   end
 

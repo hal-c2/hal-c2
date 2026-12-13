@@ -17,6 +17,9 @@
 #     space.files.scan, the index's projectSpace)
 #   packages/contracts/src/halC2ProjectFile.ts (the spaces section)
 #   apps/server-ex/priv/mcp_tools.json (hal_c2_page_open_file, hal_c2_space_files_scan)
+#   https://github.com/hal-c2/hal-c2/issues/1992 (an agent writing a page's file directly
+#     merges like a page-tool edit), features/space/co-editing.feature,
+#     apps/server-ex/lib/hal_c2/space/merge.ex
 #   features/space/pages.feature (Markdown), features/space/page-history.feature,
 #     features/files/file-viewer-and-editing.feature ("An open file follows the agent's changes")
 #   ~/dev/pos-ecs docs/json-diff-spec.md and docs/python-async.md, copied in as test fixtures
@@ -36,7 +39,9 @@ Feature: Project files edited as pages
   which the MC makes the first time a file is opened and no client shows as a Space. A
   page follows the file in the project's own folder, whatever is checked out there, never
   a thread's worktree. One file is behind at most one page. When the page and the file
-  both change, the file wins, and what the page lost is a version in its history. What a
+  both change, as when an agent writes the file while the user edits its page, they merge
+  as two edits to one block do: words only one changed both survive. Where both changed
+  the same words the file wins, and what the page lost is a version in its history. What a
   file cannot hold stays on the page: comments, presence, the page's agent, its history
   and its trash.
 
@@ -467,12 +472,36 @@ Feature: Project files edited as pages
       Given "shop" has the file "docs/guide.md" reading "# Guide\n\nInstall it."
       And the user has opened "docs/guide.md" of "shop"
 
-    Scenario: The file wins over an edit made after it changed
+    Scenario: The file wins over an edit to the same words made after it changed
       Given "docs/guide.md" of "shop" was rewritten outside HAL-C2 to "# Guide\n\nThe agent's way."
       When the user changes the block "Install it." to "My way."
       Then the page "Guide" shows "The agent's way."
       And "docs/guide.md" of "shop" reads "# Guide\n\nThe agent's way."
       And the page "Guide" says the file changed under the user's edit
+
+    Scenario: An agent's write to the file merges with the user's edit made after it
+      Given "docs/guide.md" of "shop" was rewritten outside HAL-C2 to "# Guide\n\nInstall it.\n\nThen run it."
+      When the user changes the block "Install it." to "Install it twice."
+      Then the page "Guide" shows "Install it twice.\n\nThen run it."
+      And "docs/guide.md" of "shop" reads "# Guide\n\nInstall it twice.\n\nThen run it."
+      And the page "Guide" no longer says the file changed under the user's edit
+
+    Scenario: An agent's page edit made before another agent wrote the file merges with its words
+      Given a thread "Work" in "shop"
+      And the user and the agent in "Work" have both read the block "Install it."
+      When an agent in "shop" rewrites "docs/guide.md" to "# Guide\n\nInstall it now." and its turn ends
+      And the agent in "Work" changes what it read to "Please install it.", summarised as "Asked nicely"
+      Then the page "Guide" shows "Please install it now."
+      And "docs/guide.md" of "shop" reads "# Guide\n\nPlease install it now."
+      And the block "Please install it now." says its last edit was an agent's, summarised as "Asked nicely"
+
+    Scenario: A page edit naming only the revision it was made from does not overwrite the file's change
+      Given a thread "Work" in "shop"
+      And the user and the agent in "Work" have both read the block "Install it."
+      When an agent in "shop" rewrites "docs/guide.md" to "# Guide\n\nInstall it now." and its turn ends
+      And the agent in "Work" changes what it read to "Something else entirely" without the words it read
+      Then the agent is told of a conflict it must not retry
+      And "docs/guide.md" of "shop" reads "# Guide\n\nInstall it now."
 
     Scenario: The edit the file won over is a version the user can restore
       Given "docs/guide.md" of "shop" was rewritten outside HAL-C2 to "# Guide\n\nThe agent's way."

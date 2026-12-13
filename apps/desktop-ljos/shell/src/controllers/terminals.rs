@@ -1451,12 +1451,21 @@ impl Controller for Terminals {
             let _ = cx.set(TerminalsObject::GROUP_SIZES, json!({}).to_value());
             let _ = cx.set(TerminalsObject::REDUCE_MOTION, reduce_motion(engine));
         }
-        Settings::of(engine).on_device_changed(|engine| {
+        let republish = |engine: &Engine| {
             if let Ok(obj) = Bridge::of(engine).singleton::<TerminalsObject>(engine) {
                 let _ =
                     Cx::new(engine, obj).set(TerminalsObject::REDUCE_MOTION, reduce_motion(engine));
             }
-        });
+        };
+        Settings::of(engine).on_device_changed(republish);
+        // And as the system's own preference changes while the shell runs
+        // (`Qt.styleHints.accessibility.motionPreference`).
+        if let Some(hints) = ljos::style_hints(engine)
+            && let Value::Object(a11y) = engine.read_by_name(hints, "accessibility")
+            && let Some(motion) = engine.find_property(a11y, "motionPreference")
+        {
+            let _ = engine.watch(a11y, motion, move |engine, _| republish(engine));
+        }
         let mut terminals = Terminals {
             bridge: init.bridge,
             mc: init.mc,

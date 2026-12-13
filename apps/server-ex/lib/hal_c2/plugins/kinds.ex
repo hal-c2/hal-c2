@@ -456,6 +456,8 @@ defmodule HalC2.Plugins.Extension do
       "userName", "channel", "responseUrl"}` and `%{"type" => "slack.status",
       "connected"}`. Each runs in a process of its own, so it may take its time;
       `slack.status` events reach a plugin one at a time, in the order they happened.
+      With `threads:create`, `%{"type" => "provider.account", "instanceId"}` when
+      another account signs in to a provider instance (`HalC2.Plugins.provider_account/1`).
     * `agent_tools(context)` and `call_agent_tool(name, arguments, context)`: tools
       offered to agents in HAL-C2's MCP server, as an MCP tool pack's are (errors
       included), when the plugin was granted `agentTools`. The context names the thread whose agent is

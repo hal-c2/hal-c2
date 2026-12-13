@@ -206,7 +206,12 @@ step("Codex limits count one account", async (ctx: SettingsWorld) => {
 });
 
 step("usage says {string}", async (ctx: SettingsWorld, notice: string) => {
-  expect(sectionState(ctx).lines.map((line) => line.trim())).toContain(notice);
+  // A long notice wraps across lines of the page.
+  expect(
+    sectionState(ctx)
+      .lines.map((line) => line.trim())
+      .join(" "),
+  ).toContain(notice);
   expect(await paneWords(ctx)).toContain(notice);
 });
 
@@ -275,6 +280,10 @@ step("Codex could not read its limits", (ctx: SettingsWorld) => {
       unavailable: { reason: "probeFailed" },
     }),
   ]);
+});
+
+step("no provider reports limits", (ctx: SettingsWorld) => {
+  setProviders(ctx, []);
 });
 
 step("the user leaves usage", async (ctx: SettingsWorld) => {

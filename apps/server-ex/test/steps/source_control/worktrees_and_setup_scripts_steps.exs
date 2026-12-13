@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/source-control/worktrees-and-setup-scripts.feature`: new
   threads prepared in their own worktree (`HalC2.WorktreeSetup`, launched with
@@ -454,9 +456,9 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
       git "$@"
       while [ "$1" != "-b" ]; do shift; done
       path=$3
-      echo "$path" > "#{writer}.path"
+      echo "$path" > #{sh(writer <> ".path")}
       (i=0; while [ $i -lt 600 ]; do mkdir -p "$path"; : > "$path/late"; sleep 0.05; i=$((i + 1)); done) &
-      echo $! > "#{writer}.pid"
+      echo $! > #{sh(writer <> ".pid")}
       exec sleep 120;;
     esac
     exec git "$@"
@@ -517,7 +519,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(git, """
     #!/bin/sh
-    case "$*" in *"branch -m"*) git "$@"; echo > "#{renamed}"; exec sleep 600;; esac
+    case "$*" in *"branch -m"*) git "$@"; echo > #{sh(renamed)}; exec sleep 600;; esac
     exec git "$@"
     """)
 
@@ -555,6 +557,109 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
   step "the branch {string} is not left in {string}", %{args: [branch, title]} = context do
     refute World.git!(World.project(context, title).root, ~w(branch --list)) =~ branch
+    context
+  end
+
+  # The worktree's branch is named up front, so its folder is known before the launch.
+  step "the folder for the new worktree of {string} already exists", %{args: [title]} = context do
+    root = World.project(context, title).root
+    branch = "feature/again"
+    path = HalC2.Vcs.worktree_path(root, branch)
+    File.mkdir_p!(path)
+    File.write!(Path.join(path, "notes.txt"), "mine\n")
+
+    context
+    |> Map.put(:strategy, Map.put(context[:strategy] || %{}, "branch", branch))
+    |> Map.merge(%{taken_folder: path, retry_branch: branch})
+  end
+
+  step "the setup fails with git's own error", context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "failed", inspect(snapshot)
+    assert snapshot["error"] =~ "already exists", snapshot["error"]
+    assert File.read!(Path.join(context.taken_folder, "notes.txt")) == "mine\n"
+    context
+  end
+
+  step "the new branch is not left in {string}", %{args: [title]} = context do
+    root = World.project(context, title).root
+    assert World.git!(root, ["branch", "--list", context.retry_branch]) == ""
+    context
+  end
+
+  step "trying again with the same branch name is not refused for the branch", context do
+    File.rm_rf!(context.taken_folder)
+    context = launch(context, "list the files")
+
+    {_, context} =
+      World.await_setup(
+        context,
+        &(World.setup_stage(&1, "checkout") == "done" or &1["phase"] != "running")
+      )
+
+    root = World.project(context).root
+    assert World.git!(root, ["branch", "--list", context.retry_branch]) != ""
+    assert File.dir?(context.taken_folder)
+    context
+  end
+
+  # --- long paths on Windows ---------------------------------------------------------------
+
+  # Git for Windows as far as worktrees go: adding or removing one that holds a path past
+  # 260 characters fails with git's "Filename too long" unless the command itself turns
+  # `core.longpaths` on. The user's own setting is left unset or recorded off.
+  step ~r/^the MC runs on Windows and Git's long-path setting is (?<setting>not set|set to false)$/,
+       %{args: [setting]} = context do
+    root = World.project(context).root
+    if setting == "set to false", do: World.git!(root, ~w(config core.longpaths false))
+    script = Path.join(Mc.tmp_dir(context.mc, "windows-git"), "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in
+      *" worktree add "*|*" worktree remove "*)
+        case " $* " in
+          *" core.longpaths=true "*) ;;
+          *) echo "error: unable to create file: Filename too long" >&2; exit 128 ;;
+        esac ;;
+    esac
+    exec '#{System.find_executable("git")}' "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    Map.put(context, :git_config, git_config(root))
+  end
+
+  # Committed on main, with a worktree of it to remove (made outside the MC).
+  step "{string} tracks a file whose path in the worktree is longer than 260 characters",
+       %{args: [title]} = context do
+    root = World.project(context, title).root
+
+    long =
+      Enum.map_join(1..10, "/", fn i -> "directory-number-#{i}-with-a-long-name" end) <>
+        "/a-file-with-a-rather-long-name.txt"
+
+    assert String.length(long) > 260
+    World.commit!(root, %{long => "long\n"}, "Add a long path")
+    context |> add_worktree("feature/long") |> Map.put(:long_path, long)
+  end
+
+  step "it succeeds", context do
+    if context[:setup_thread] do
+      {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+      assert snapshot["phase"] == "done", inspect(snapshot)
+      assert File.read!(Path.join(snapshot["worktreePath"], context.long_path)) == "long\n"
+      context
+    else
+      assert {:ok, _} = context.reply
+      refute File.exists?(context.worktree.path)
+      context
+    end
+  end
+
+  step "the user's Git configuration is unchanged", context do
+    assert git_config(World.project(context).root) == context.git_config
     context
   end
 
@@ -690,7 +795,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     # What the script's terminal tells the tools in it comes back beside its folder.
     command =
-      ~s(pwd > '#{log}'; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > '#{log}.env')
+      ~s(pwd -P > #{sh(log)}; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > #{sh(log <> ".env")})
 
     context |> put_setup(title, command, false) |> Map.put(:setup_log, log)
   end
@@ -702,7 +807,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     assert %{"terminalId" => ^terminal} = snapshot["setupScript"]
     assert World.setup_stage(snapshot, "setup-script") == "done"
     # The script succeeded, so its idle terminal is closed by now (upstream #13673).
-    assert String.trim(File.read!(context.setup_log)) == path
+    assert World.logical(String.trim(File.read!(context.setup_log))) == path
     context
   end
 
@@ -1339,7 +1444,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
 
     context
-    |> put_setup(title, "pwd > '#{log}'; echo \"setup done $((6*7))\"", false)
+    |> put_setup(title, "pwd -P > #{sh(log)}; echo \"setup done $((6*7))\"", false)
     |> World.create_thread("Work", title)
     |> agent_running()
     |> Map.put(:setup_log, log)
@@ -1350,7 +1455,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     World.worktree_services()
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     root = World.project(context, title).root
-    commit_setup_file(root, "pwd > '#{log}'; echo \"setup done $((6*7))\"")
+    commit_setup_file(root, "pwd -P > #{sh(log)}; echo \"setup done $((6*7))\"")
 
     context
     |> World.create_thread("Work", title)
@@ -1416,7 +1521,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     # Only the shell running the line prints "setup done 42": the terminal's echo of it
     # has `$((6*7))`, and the log's path, which it also echoes, holds no space.
     await_output({key["threadId"], "setup"}, "setup done 42", terminal["history"] || "")
-    assert String.trim(File.read!(context.setup_log)) == path
+    assert World.logical(String.trim(File.read!(context.setup_log))) == path
     context
   end
 
@@ -1582,8 +1687,8 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(script, """
     #!/bin/sh
-    echo fetch >> '#{count}'
-    [ "$(wc -l < '#{count}')" -ge 2 ] && rm -f '#{lock}'
+    echo fetch >> #{sh(count)}
+    [ "$(wc -l < #{sh(count)})" -ge 2 ] && rm -f #{sh(lock)}
     exec git-upload-pack "$@"
     """)
 
@@ -1987,7 +2092,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     pipe = Path.join(Mc.tmp_dir(context.mc, "hook"), "checkout")
     {_, 0} = System.cmd("mkfifo", [pipe])
     hook = Path.join(root, ".git/hooks/post-checkout")
-    File.write!(hook, "#!/bin/sh\necho \"$$ $(pwd)\" > '#{pipe}'\nexec sleep 600\n")
+    File.write!(hook, "#!/bin/sh\necho \"$$ $(pwd)\" > #{sh(pipe)}\nexec sleep 600\n")
     File.chmod!(hook, 0o755)
     {Task.async(fn -> Fifo.read!(pipe, 15_000) end), pipe}
   end
@@ -2086,6 +2191,12 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     assert {:ok, %{"worktree" => %{"path" => path, "refName" => ^branch}}} = reply
     Map.put(context, :worktree, %{path: path, root: root, branch: branch})
+  end
+
+  # The long-path setting in every file git reads for the checkout, the user's included.
+  defp git_config(root) do
+    {out, _} = System.cmd("git", ~w(config --show-origin --get-all core.longpaths), cd: root)
+    out
   end
 
   defp add_worktree(context, branch) do

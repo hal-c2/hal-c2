@@ -8,7 +8,7 @@ defmodule HalC2.Steps.Platform.EventStore do
   alias HalC2.{Doctor, Store, StreamState, Streams}
   alias HalC2.Projection.Check
   alias HalC2.Store.{Compaction, Compactor}
-  alias HalC2.Test.{Mc, WsClient}
+  alias HalC2.Test.{Mc, Storage, WsClient}
   alias HalC2.Test.Mc.World
 
   # --- offsets --------------------------------------------------------------------------
@@ -330,6 +330,70 @@ defmodule HalC2.Steps.Platform.EventStore do
   defp resume_store do
     Application.delete_env(:hal_c2, :store_slow_write_ms)
     :ok = :sys.resume(Store)
+  end
+
+  # --- a brief lock ---------------------------------------------------------------------
+
+  # Released from inside the store's warning that it will try again (`HalC2.Test.StoreLock`).
+  step "another writer holds the database lock past its timeout once", context do
+    # The sidebar row the turn's start scheduled is written first, so the next write
+    # the store takes is the agent's.
+    HalC2.Streams.flush_shell(World.thread_id(context, "main"))
+    lock = HalC2.Test.StoreLock.hold_once(Store, context.mc.store)
+    ExUnit.Callbacks.on_exit(fn -> HalC2.Test.StoreLock.release(lock) end)
+    Map.put(context, :lock, lock)
+  end
+
+  step "the agent reports an event", context do
+    {_pid, runtime} = World.codex_runtime(context, "main")
+    item = %{"type" => "agentMessage", "id" => "msg-after-lock", "text" => ""}
+    ctx = %{"turnId" => runtime.turn.native_turn_id}
+
+    context
+    |> World.codex_notify("main", "item/started", Map.put(ctx, "item", item))
+    |> World.codex_notify(
+      "main",
+      "item/completed",
+      Map.put(ctx, "item", %{item | "text" => "Stored on a later try."})
+    )
+  end
+
+  step "the event is stored on a later try and the turn goes on", context do
+    ref = context.lock.ref
+    assert_receive {:store_retried, ^ref}, 5_000
+
+    World.await_state(context, "main", fn state ->
+      state
+      |> StreamState.list("message")
+      |> Enum.any?(&(&1["text"] == "Stored on a later try."))
+    end)
+
+    World.await_runs(context, "main", ["running"])
+
+    assert [{runtime, _}] =
+             Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, "main"))
+
+    assert Process.alive?(runtime)
+    context
+  end
+
+  # A transaction already open on the store's connection fails `BEGIN IMMEDIATE` for a
+  # reason other than a lock. A store of its own, so the MC's writes go on meanwhile.
+  step "a write that fails for any other reason fails at once", context do
+    path = Path.join(Mc.tmp_dir(context.mc, "other-store"), "store.sqlite")
+    {:ok, store} = Store.start_link(path: path, name: nil)
+    HalC2.Test.LogTap.attach()
+    batch = [{:thread, "t", [{"thread", "t", %{"s" => %{"title" => "x"}}}]}]
+    on_store_db(store, "BEGIN")
+
+    assert {:error, reason} = Store.append(store, batch)
+    assert reason =~ "within a transaction"
+    refute_received {:logged, :warning, "the store found the database locked" <> _}
+
+    on_store_db(store, "ROLLBACK")
+    assert {:ok, _} = Store.append(store, batch)
+    :ok = GenServer.stop(store)
+    context
   end
 
   # --- snapshots ------------------------------------------------------------------------
@@ -1139,16 +1203,44 @@ defmodule HalC2.Steps.Platform.EventStore do
     Map.put(context, :whole, whole)
   end
 
+  step "a client last read a thread at an offset the log no longer holds", context do
+    id = World.thread_id(context, "main")
+    client = sub(World.client(context), 1, id)
+    {live, _, client} = WsClient.recv_until(client, &(&1["t"] == "live" and &1["id"] == 1))
+    Mc.unsub(client, 1)
+
+    # More deletions than the stream remembers, and more events than a replay
+    # carries: what changed before the client's offset is no longer known.
+    ids = for n <- 1..1_100, do: "gone-#{n}"
+    commit(context, for(m <- ids, do: {"message", m, %{"s" => %{"id" => m, "text" => m}}}))
+    commit(context, for(m <- ids, do: {"message", m, %{"d" => true}}))
+    assert thread_state(context).since > live["offset"]
+
+    context
+    |> World.put_client(client)
+    |> Map.merge(%{offset: live["offset"], forgotten: true})
+  end
+
   step "the client resumes from its offset", context do
     id = World.thread_id(context, "main")
     client = sub(World.client(context, "resuming"), 2, id, context.offset)
     {_live, frames, client} = WsClient.recv_until(client, &(&1["t"] == "live" and &1["id"] == 2))
-    refute Enum.any?(frames, &(&1["t"] == "snapshot" and &1["id"] == 2))
+    snapshot = for %{"t" => "snapshot", "id" => 2, "rows" => rows} <- frames, row <- rows, do: row
+
+    if context[:forgotten] do
+      assert Enum.any?(frames, &(&1["t"] == "snapshot" and &1["id"] == 2))
+      refute Enum.any?(frames, &(&1["t"] == "events" and &1["id"] == 2))
+    else
+      assert snapshot == []
+    end
+
+    offsets = for %{"t" => "snapshot", "id" => 2, "offset" => o} <- frames, do: o
+    context = Map.merge(context, %{snapshot: snapshot, snapshot_offset: List.first(offsets)})
 
     resumed =
       for %{"t" => "events", "id" => 2, "events" => events} <- frames,
           [seq, kind, entity, patch, at] <- events,
-          reduce: context.known,
+          reduce: Map.get(context, :known, StreamState.new()),
           do: (state ->
                  StreamState.apply_event(state, %{
                    seq: seq,
@@ -1159,6 +1251,48 @@ defmodule HalC2.Steps.Platform.EventStore do
                  }))
 
     context |> World.put_client("resuming", client) |> Map.put(:resumed, resumed)
+  end
+
+  step "it receives a snapshot of the thread and follows on from there", context do
+    stream_message(context, "after-snapshot", 1, 10)
+    seq = thread_state(context).seq
+    done? = &(&1["t"] == "events" and &1["id"] == 2 and hd(List.last(&1["events"])) == seq)
+    {last, frames, client} = WsClient.recv_until(World.client(context, "resuming"), done?)
+
+    followed =
+      for %{"t" => "events", "id" => 2, "events" => events} <- frames ++ [last],
+          event <- events,
+          do: event
+
+    context |> World.put_client("resuming", client) |> Map.put(:followed, followed)
+  end
+
+  step "it ends in the same state as a client that stayed connected", context do
+    whole = log(context, World.thread_id(context, "main"))
+    {before, since} = Enum.split_with(whole, &(&1.seq <= context.snapshot_offset))
+
+    assert context.snapshot ==
+             for(
+               {kind, id, entity} <- StreamState.rows(fold(before)),
+               do: [kind, id, HalC2.Web.Wire.entity(kind, entity)]
+             )
+
+    # The events that followed bring it to what a client that read every event holds.
+    followed =
+      for [seq, kind, entity, patch, at] <- context.followed,
+          reduce: fold(before),
+          do: (state ->
+                 StreamState.apply_event(state, %{
+                   seq: seq,
+                   kind: kind,
+                   entity: entity,
+                   patch: patch,
+                   at: at
+                 }))
+
+    assert since != []
+    assert Enum.to_list(StreamState.rows(followed)) == Enum.to_list(StreamState.rows(fold(whole)))
+    context
   end
 
   step "it ends with the same threads and messages, in the same order, as a client that read every event",
@@ -1298,6 +1432,71 @@ defmodule HalC2.Steps.Platform.EventStore do
     Map.merge(context, %{reader: db, unchanged: unchanged(context)})
   end
 
+  step "the MC runs as a background service for this home", context do
+    context = Storage.user(context)
+    log = Storage.service_manager(context)
+    unit = &"[Service]\nStandardOutput=append:#{&1}/logs/boot-service.log\n"
+
+    # This home's unit, and one from before the rename that runs another home. Both
+    # are running and neither starts at login.
+    for {name, state} <- [
+          {"hal-c2.service", HalC2.Paths.state_dir()},
+          {"t3code.service", Mc.tmp_dir(context.mc, "other-home")}
+        ] do
+      path = Storage.unit_path(context, :systemd, name)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, unit.(state))
+    end
+
+    Storage.service_state(log, "active", true)
+    stream_message(context, "m-big", 20, 100)
+    # The MC the service runs stops when the service does.
+    context |> stopped() |> Map.put(:service_tools, log)
+  end
+
+  step "the service is stopped for the repair and started again afterwards, even when the repair fails",
+       context do
+    paused = ["systemctl --user stop hal-c2.service", "systemctl --user start hal-c2.service"]
+    assert {:ok, text} = context.doctor
+    assert text =~ "Compacted the log"
+    assert Storage.service_calls(context.service_tools) == paused
+
+    # A store the repair cannot read.
+    broken = Path.join(Mc.tmp_dir(context.mc, "broken"), "hal-c2.sqlite")
+    File.write!(broken, String.duplicate("not a database ", 100))
+
+    assert_raise RuntimeError, ~r/not a database/, fn ->
+      Doctor.command(["--fix"], path: broken)
+    end
+
+    assert Storage.service_calls(context.service_tools) == paused ++ paused
+
+    # A restart that fails after a failed repair is logged, under the repair's raise.
+    Storage.service_state(context.service_tools, "start-fails", true)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert_raise RuntimeError, ~r/not a database/, fn ->
+          Doctor.command(["--fix"], path: broken)
+        end
+      end)
+
+    assert log =~ "The service did not start again"
+    Storage.service_state(context.service_tools, "start-fails", false)
+    context
+  end
+
+  step "a service that was disabled is not enabled", context do
+    refute Enum.any?(Storage.service_calls(context.service_tools), &(&1 =~ "enable"))
+    refute File.exists?(Path.join(Path.dirname(context.service_tools), "enabled"))
+    context
+  end
+
+  step "services for other homes are left alone", context do
+    refute Enum.any?(Storage.service_calls(context.service_tools), &(&1 =~ "t3code"))
+    context
+  end
+
   step "the user runs the MC's doctor command with {string}", %{args: [flag]} = context do
     run_doctor(context, [flag])
   end
@@ -1384,6 +1583,13 @@ defmodule HalC2.Steps.Platform.EventStore do
   end
 
   # --- helpers --------------------------------------------------------------------------
+
+  defp on_store_db(store, sql) do
+    :sys.replace_state(store, fn state ->
+      :ok = Sqlite3.execute(state.db, sql)
+      state
+    end)
+  end
 
   defp dispatch(command),
     do:

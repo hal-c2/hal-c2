@@ -1082,6 +1082,10 @@ defmodule HalC2.Codex.ThreadRuntime do
         finish(state, "failed", message)
         %{state | turn: nil}
 
+      {:error, :stopped, state} ->
+        finish(state, "interrupted", nil)
+        %{state | turn: nil}
+
       {:error, %{"message" => "Codex App Server process exited" <> _} = exit, state} ->
         Logger.warning("codex turn failed to start: the app-server exited\n#{exit["stderr"]}")
         finish(state, "failed", stopped_while_starting(exit))
@@ -1145,9 +1149,15 @@ defmodule HalC2.Codex.ThreadRuntime do
     with {:ok, state} <- version_gate(state, turn),
          {:ok, state} <- connect(state, turn),
          {:ok, state, turn} <- open_thread(state, turn),
+         :ok <- unstopped(state, turn),
          {:ok, native_turn, state, turn} <- send_turn(state, turn) do
       native_turn_started(state, turn, native_turn)
     end
+  end
+
+  # A stop that came while the thread opened keeps the prompt from Codex (#1737).
+  defp unstopped(state, turn) do
+    if stop_requested?(%{state | turn: turn}), do: {:error, :stopped, state}, else: :ok
   end
 
   # The run is Codex's turn `native_turn` from here.
@@ -2403,6 +2413,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
 
+  # The app-server can carry conversations besides the thread's own (a reviewer's, or
+  # another subagent's than this thread's): nothing one of them reports, its output
+  # least of all, is this thread's.
+  defp notification(_method, %{"threadId" => thread}, %{native_thread_id: own} = state)
+       when is_binary(thread) and is_binary(own) and thread != own,
+       do: state
+
   defp notification(
          "item/" <> event,
          %{"item" => %{"type" => "collabAgentToolCall"} = item} = params,
@@ -3167,6 +3184,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          {:ok, state} <- version_gate(state, turn),
          {:ok, state} <- connect(state, turn),
          {:ok, state, turn} <- open_thread(state, turn),
+         :ok <- unstopped(state, turn),
          {:ok, got} <- goal_call(state, "thread/goal/get", %{}) do
       run_goal(state, turn, command, Goals.from_codex(got["goal"]))
     end

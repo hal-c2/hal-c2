@@ -284,6 +284,8 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   state: PullRequestState,
   title: TrimmedNonEmptyString,
   headBranch: TrimmedNonEmptyString,
+  // The head commit the host reported, so a push that still conflicts is news again.
+  headSha: Schema.optional(Schema.NullOr(Schema.String)),
   baseBranch: TrimmedNonEmptyString,
   isDraft: Schema.Boolean,
   updatedAt: Schema.NullOr(IsoDateTime),
@@ -393,6 +395,8 @@ export const ThreadPullRequestLink = Schema.Struct({
       commentActivityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       commentEditAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       mergeQueueRemovalAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+      // The head the heard conflict was on, while it is heard as conflicting.
+      conflictHead: Schema.optional(Schema.String),
     }),
   ),
   // The kinds of news that wake the thread (subscribe_pull_request); absent is every
