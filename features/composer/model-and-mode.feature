@@ -415,7 +415,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #21404: the phone could inherit new-worktree mode for a plain folder and then
   # refuse to start on a branch that cannot exist. The TUI half is #1345.
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: A project that is not a Git repository starts its thread in its folder
     Given the project is a plain folder with no Git repository
     And the last thread was started in a new worktree, or a saved draft asked for one
