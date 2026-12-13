@@ -4,32 +4,37 @@ name: desktop-ljos
 # QML bricks (packages/qml) unchanged. It builds and tests from its own
 # Cargo workspace.
 #
-# On a pull request a newer push cancels the older run, and the first failure stops the run:
-# each job ends with a step that, after a failed step, cancels the whole run (`gh run
-# cancel`), and the shards fail fast. So no runner keeps working on a run already lost while
-# the organisation's 20 runners have hundreds of jobs queued. A push to main and a dispatch
-# run every job to its end, one run at a time; a newer one waits and replaces any already
-# waiting.
+# A pull request runs the quick tier, cheapest first: Format, then Clippy, the QML compile
+# check and the unit and hub tests, and the macOS check when the Rust or its toolchain
+# changed. The first failure stops the run: each job ends with a
+# step that, after a failed step, cancels the whole run (`gh run cancel`), and a newer push
+# cancels the older run. So no runner keeps working on a run already lost while the
+# organisation's two free runners have hundreds of jobs queued.
+#
+# The scenarios (`features`, five shards) run only in ci.yml's main check, which calls this
+# workflow whole on what changed since `verified` every few hours and on everything nightly,
+# and files the `main-check` issue when a job fails. That run is also the one on main, so it
+# saves the caches pull requests restore. A dispatch runs every job.
 
 on:
-  push:
-    branches:
-      - main
-    paths: &paths
+  # What the shell builds from: the shell, the bricks and themes it loads (packages/qml),
+  # the MC's version, the plugins' files and the code colouring crate (native/syntax).
+  # Scenarios (features/) and the plugins' MC code (`mc/`) do not start it: nearly every MC
+  # pull request edits features/, the Ledger check in ci.yml fails one that renames or
+  # retags a scenario this shell's RATCHET holds, and the main check runs the rest.
+  pull_request:
+    paths:
       - "apps/desktop-ljos/**"
-      # What the shell loads or embeds at build and test time: the bricks and
-      # themes (packages/qml), the MC's version, the plugins' files, and the
-      # code colouring crate (native/syntax).
       - "packages/qml/**"
       - "apps/server-ex/VERSION"
-      - "features/**"
       - "plugins/**"
+      - "!plugins/*/mc/**"
       - "native/syntax/**"
       - "mise-tasks/desktop-ljos/audit"
       - ".github/workflows/desktop-ljos.yml"
       - ".github/scripts/desktop-ljos-changes.sh"
-  pull_request:
-    paths: *paths
+  # ci.yml's main check.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -77,7 +82,7 @@ jobs:
         # Naming the shell turns on pipefail. Without it a failed script is tee's success:
         # no outputs, conditional jobs skipped, and a run that skipped them looks clean.
         shell: bash
-        run: .github/scripts/desktop-ljos-changes.sh ${{ github.event_name == 'workflow_dispatch' && 'all' || 'diff' }} | tee -a "$GITHUB_OUTPUT"
+        run: .github/scripts/desktop-ljos-changes.sh ${{ github.event_name == 'pull_request' && 'diff' || 'all' }} | tee -a "$GITHUB_OUTPUT"
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
@@ -128,6 +133,7 @@ jobs:
 
   clippy:
     name: Clippy
+    needs: [fmt]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -334,6 +340,7 @@ jobs:
 
   check:
     name: QML compile check
+    needs: [fmt]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -400,6 +407,7 @@ jobs:
 
   test:
     name: Unit and hub tests
+    needs: [fmt]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -450,19 +458,20 @@ jobs:
 
   features:
     name: Features (${{ matrix.shard.name }})
-    # Two shards at a time, after the bricks compile: the shards are the
-    # workflow's longest jobs and would otherwise hold every runner the
-    # repository has. On main one shard failing does not cancel the rest, so
-    # a stalled apt mirror in one costs a rerun of that shard, not of all
-    # five; on a pull request it stops the run (the header).
+    # Only in the main check (the header). Two shards at a time, after the
+    # bricks compile: the shards are the workflow's longest jobs and would
+    # otherwise hold every runner the repository has. One shard failing does
+    # not cancel the rest, so a stalled apt mirror in one costs a rerun of
+    # that shard, not of all five, and the `main-check` issue names every
+    # shard that fails.
     needs: [check]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     strategy:
-      fail-fast: ${{ github.event_name == 'pull_request' }}
+      fail-fast: false
       max-parallel: 2
       matrix:
         # The desktop scenarios, by domain (features/), about 400 to 550
@@ -510,14 +519,3 @@ jobs:
 
       - *cef-strip
       - *cef-save
-
-      # Fail fast (the header): on a pull request the run's other jobs stop and their
-      # runners go back to the queue. From the workspace, so it runs when checkout failed.
-      - name: Fail fast
-        if: failure() && github.event_name == 'pull_request'
-        working-directory: ${{ github.workspace }}
-        run: gh run cancel "$RUN" -R "$REPO"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ github.run_id }}
-          REPO: ${{ github.repository }}

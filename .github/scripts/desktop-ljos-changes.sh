@@ -3,11 +3,12 @@
 # lines for $GITHUB_OUTPUT:
 #   macos    "true" or "false" — run the macOS compile check
 #
-# Run with HEAD a pull request's merge commit or a push to main, so HEAD^1..HEAD
-# is the whole change (same convention as ci-changes.sh). The argument says how
-# to decide:
-#   all      every conditional job (workflow_dispatch)
-#   diff     only what the change touches (pull_request, push to main)
+# Run with HEAD a pull request's merge commit, so HEAD^1..HEAD is the whole
+# change (same convention as ci-changes.sh). The argument says how to decide:
+#   all      every conditional job (ci.yml's main check, which calls the
+#            workflow only when the desktop changed since `verified`, and a
+#            dispatch)
+#   diff     only what the change touches (pull_request)
 #
 # Set CI_CHANGED_FILES (newline-separated paths) to test without git.
 set -euo pipefail
