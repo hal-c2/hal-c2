@@ -12,7 +12,8 @@
 //!     with the focused control.
 //!   - In a terminal, only a sequence that resolves to a native command with
 //!     terminalFocus set is taken (mod+j, mod+d, mod+shift+d, mod+n, mod+w
-//!     by default); every other chord reaches the terminal.
+//!     by default on Linux and Windows; macOS moves some, see `MAC_DEFAULTS`);
+//!     every other chord reaches the terminal.
 //!   - Unmodified keys are never registered.
 //!   - The application menu's accelerators (mod+, for settings, the app
 //!     zoom) come after every keymap binding, and are not rows in Settings.
