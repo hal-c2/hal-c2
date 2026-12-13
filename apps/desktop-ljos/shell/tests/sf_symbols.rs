@@ -2,9 +2,10 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{compile_roots, read, text};
+use common::{call, compile_roots, read};
 use hal_c2_shell::Launch;
 use hal_c2_shell::mc::Disconnected;
 use hal_c2_shell::qml::Roots;
@@ -161,81 +162,58 @@ fn every_mapped_sf_symbol_has_a_lucide_fallback() {
     );
 }
 
-/// `ShellIcon` uses Lucide off-Mac, resolves SF Symbol names when system
-/// symbols are enabled, and keeps Lucide visible whenever the platform icon
-/// theme does not supply the symbol.
+/// A PNG `side` pixels square in one colour: what a theme draws.
+fn square_png(side: u32) -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(side, side, image::Rgba([0, 0, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("a PNG");
+    png.into_inner()
+}
+
+/// `ShellIcon` draws the platform's SF Symbol when the icon theme has it,
+/// the `.fill` one for a filled icon, and the Lucide path for a name with
+/// no mapping, a symbol the theme lacks, or with system symbols off. The
+/// theme here stands in for macOS's: it draws `sidebar.left` and
+/// `star.fill` and nothing else.
 #[test]
-fn shell_icon_uses_lucide_fallback_when_system_symbol_is_unavailable() {
+fn shell_icon_shows_the_themes_sf_symbol_or_falls_back_to_lucide() {
     let harness = r#"
 import QtQuick
 import HalC2.Bricks
 
 Item {
     id: root
-    width: 120
+    width: 160
     height: 32
 
-    ShellIcon {
-        id: offMac
-        objectName: "offMac"
-        name: "panel-left"
-        size: 16
-    }
+    ShellIcon { objectName: "mapped"; name: "panel-left"; size: 16; preferSystemSymbols: true }
+    ShellIcon { objectName: "filled"; x: 24; name: "star"; filled: true; size: 16; preferSystemSymbols: true }
+    ShellIcon { objectName: "unmapped"; x: 48; name: "bot"; size: 16; preferSystemSymbols: true }
+    ShellIcon { objectName: "lacking"; x: 72; name: "star"; size: 16; preferSystemSymbols: true }
+    ShellIcon { objectName: "off"; x: 96; name: "panel-left"; size: 16; preferSystemSymbols: false }
+    ShellIcon { objectName: "platform"; x: 120; name: "panel-left"; size: 16 }
 
-    ShellIcon {
-        id: macMapped
-        objectName: "macMapped"
-        x: 24
-        name: "panel-left"
-        size: 16
-        preferSystemSymbols: true
-    }
-
-    ShellIcon {
-        id: macFilled
-        objectName: "macFilled"
-        x: 48
-        name: "star"
-        size: 16
-        filled: true
-        preferSystemSymbols: true
-    }
-
-    ShellIcon {
-        id: macUnmapped
-        objectName: "macUnmapped"
-        x: 72
-        name: "bot"
-        size: 16
-        preferSystemSymbols: true
-    }
-
-    readonly property bool offMacPrefers: offMac.preferSystemSymbols
-    readonly property string offMacSymbol: offMac.systemSymbol
-    readonly property bool offMacUsesSf: offMac.useSystemSymbol
-
-    readonly property string macMappedSymbol: macMapped.systemSymbol
-    readonly property bool macMappedUsesSf: macMapped.useSystemSymbol
-
-    readonly property string macFilledSymbol: macFilled.systemSymbol
-    readonly property bool macFilledUsesSf: macFilled.useSystemSymbol
-
-    readonly property string macUnmappedSymbol: macUnmapped.systemSymbol
-    readonly property bool macUnmappedUsesSf: macUnmapped.useSystemSymbol
-
-    function findChild(parentItem, targetName) {
-        for (var i = 0; i < parentItem.children.length; i++) {
-            if (parentItem.children[i].objectName === targetName) {
-                return parentItem.children[i];
-            }
+    function child(item, name) {
+        for (var i = 0; i < item.children.length; i++) {
+            if (item.children[i].objectName === name)
+                return item.children[i];
         }
         return null;
     }
 
-    readonly property bool offMacFallbackVisible: findChild(offMac, "lucideFallback").visible
-    readonly property bool macMappedFallbackVisible: findChild(macMapped, "lucideFallback").visible
-    readonly property bool macMappedSfVisible: findChild(macMapped, "sfSymbolImage").visible
-    readonly property string macMappedSfName: findChild(macMapped, "sfSymbolImage").name
+    // What one icon shows: its SF name, whether it uses it, and which
+    // of its two pictures is visible.
+    function describe(iconName) {
+        var icon = child(root, iconName);
+        return "symbol=" + icon.systemSymbol
+            + " sf=" + icon.useSystemSymbol
+            + " image=" + child(icon, "sfSymbolImage").visible
+            + " lucide=" + child(icon, "lucideFallback").visible;
+    }
+
+    readonly property bool platformPrefers: child(root, "platform").preferSystemSymbols
 }
 "#;
     let compiled = compile_with_probe("IconHarness.qml", harness);
@@ -245,48 +223,67 @@ Item {
         .register(hal_c2_shell::register)
         .source(compiled.source)
         .build_engine();
-    let picture = Picture::new(120, 32).settle(50);
+    let picture = Picture::new(160, 32).settle(50);
     picture.install(&engine);
     hal_c2_shell::start(
         &engine,
         &Launch::default(),
         Rc::new(Disconnected::default()),
     );
+    // The theme is the engine's own, so it reaches no other test.
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = asked.clone();
+    ljos_controls::set_icon_theme(&engine, move |name, side| {
+        log.borrow_mut().push(name.to_owned());
+        matches!(name, "sidebar.left" | "star.fill").then(|| square_png(side))
+    });
 
     let root = engine
         .create_from_url("IconHarness", None, Vec::new())
         .expect("IconHarness is made");
-
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    {
-        assert_eq!(read(&engine, root, "offMacPrefers"), Value::Bool(false));
-        assert_eq!(text(&engine, root, "offMacSymbol"), "");
-        assert_eq!(read(&engine, root, "offMacUsesSf"), Value::Bool(false));
-        assert_eq!(
-            read(&engine, root, "offMacFallbackVisible"),
-            Value::Bool(true)
-        );
-    }
-
-    assert_eq!(text(&engine, root, "macMappedSymbol"), "sidebar.left");
-    assert_eq!(text(&engine, root, "macMappedSfName"), "sidebar.left");
-    assert_eq!(text(&engine, root, "macFilledSymbol"), "star.fill");
-    assert_eq!(text(&engine, root, "macUnmappedSymbol"), "");
-
-    // Headless test has no AppKit SF Symbol theme installed, so every icon
-    // cleanly falls back to the Lucide Shape.
-    assert_eq!(read(&engine, root, "macMappedUsesSf"), Value::Bool(false));
-    assert_eq!(read(&engine, root, "macFilledUsesSf"), Value::Bool(false));
-    assert_eq!(read(&engine, root, "macUnmappedUsesSf"), Value::Bool(false));
-    assert_eq!(
-        read(&engine, root, "macMappedFallbackVisible"),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        read(&engine, root, "macMappedSfVisible"),
-        Value::Bool(false)
-    );
-
     let png = picture.png(&engine, root).expect("renders icons cleanly");
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+
+    let describe = |name: &str| {
+        engine
+            .to_js_string(&call(
+                &engine,
+                root,
+                "describe",
+                &[Value::String(name.into())],
+            ))
+            .to_string()
+    };
+    let sf = |symbol: &str| format!("symbol={symbol} sf=true image=true lucide=false");
+    let lucide = |symbol: &str| format!("symbol={symbol} sf=false image=false lucide=true");
+
+    // A mapped name the theme draws is the SF Symbol.
+    assert_eq!(describe("mapped"), sf("sidebar.left"));
+    // A filled icon asks for, and shows, the `.fill` symbol.
+    assert_eq!(describe("filled"), sf("star.fill"));
+    // No mapping: Lucide, and the theme is not asked.
+    assert_eq!(describe("unmapped"), lucide(""));
+    // Mapped, but the theme lacks the symbol: Lucide.
+    assert_eq!(describe("lacking"), lucide("star"));
+    // System symbols off: Lucide, though the theme has the symbol.
+    assert_eq!(describe("off"), lucide(""));
+
+    let asked = asked.borrow();
+    for name in ["sidebar.left", "star.fill", "star"] {
+        assert!(asked.iter().any(|n| n == name), "{name} asked: {asked:?}");
+    }
+    assert!(
+        asked.iter().all(|n| n.contains('.') || n == "star"),
+        "only SF names are asked: {asked:?}"
+    );
+
+    // Off Apple platforms the default is Lucide whatever the theme has.
+    let platform = cfg!(any(target_os = "macos", target_os = "ios"));
+    assert_eq!(
+        read(&engine, root, "platformPrefers"),
+        Value::Bool(platform)
+    );
+    if !platform {
+        assert_eq!(describe("platform"), lucide(""));
+    }
 }
