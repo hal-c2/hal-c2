@@ -743,6 +743,10 @@ defmodule HalC2.Web.Socket do
         method == "mermaid.render" ->
           {HalC2.Mermaid, :handle, [payload || %{}, socket]}
 
+        # A shared terminal is as large as its smallest client, this socket one of them.
+        method == "terminal.resize" ->
+          {HalC2.Terminal, :resize, [payload || %{}, socket]}
+
         true ->
           {HalC2.Rpc, :handle, [method, payload || %{}]}
       end
@@ -946,6 +950,18 @@ defmodule HalC2.Web.Socket do
 
         {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => frame}),
          watch_terminal(state, mc, key)}
+
+      # A resumed attach to a terminal the user closed: the subscription stays, and is
+      # sent the snapshot of the terminal's next process should it open again.
+      {:ok, {:closed, event}} ->
+        state = %{
+          state
+          | terminal_windows: Map.delete(state.terminal_windows, id),
+            subs: Map.put(state.subs, id, {:terminal, mc, key}),
+            by_terminal: Map.update(state.by_terminal, key, %{id => nil}, &Map.put(&1, id, nil))
+        }
+
+        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => event}), state}
 
       {:ok, {:error, %{} = error}} ->
         {:push, Protocol.encode(error_frame(id, error)), state}

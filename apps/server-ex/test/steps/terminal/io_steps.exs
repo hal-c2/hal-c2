@@ -76,8 +76,11 @@ defmodule HalC2.Steps.Terminal.Io do
     |> elem(1)
   end
 
+  # Asked from `context.size_client` when a step names one (`reconnect_steps.exs`).
   step "the running program sees {int} columns and {int} rows", %{args: [cols, rows]} = context do
-    {output, context} = Terminal.run(context, "default", "stty size")
+    {output, context} =
+      Terminal.run(context, Map.get(context, :size_client, "default"), "stty size")
+
     assert output =~ ~r/(^|[\r\n])#{rows} #{cols}\r?\n/
     context
   end
