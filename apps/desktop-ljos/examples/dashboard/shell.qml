@@ -32,6 +32,9 @@ ShellWindow {
     readonly property int threadMinimum: 360
     property real sidebarSlot: sidebarCollapsed || crowded ? 0 : 272
     property bool drawerOpen: false
+    // The cards rise into place the first time the drawer opens, and are in
+    // place from then on: opening it again moves nothing.
+    property bool cardsLanded: false
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
     property date now: new Date()
@@ -59,8 +62,17 @@ ShellWindow {
     readonly property bool reduceMotion: Terminals.reduceMotion
     readonly property var sheetCurve: [0.32, 0.72, 0, 1, 1, 1]
 
+    // On macOS the content reaches under the title bar and AppKit keeps the
+    // traffic lights in its strip at the window's top left: the strip stays
+    // the canvas's, a handle to move the window by, and the cards start
+    // below it.
+    readonly property real titleStrip: backdrop.SafeArea.margins.top
+
     width: 1400
     height: 880
+    flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Theme.frameless ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
+    // AppKit would draw the title in the strip (hal-c2/ljos-ui#1285).
+    title: titleStrip > 0 ? "" : route !== null && route.title ? qsTr("%1 — %2").arg(route.title).arg(appName) : appName
     color: canvas
 
     function isoWeek(date) {
@@ -93,7 +105,7 @@ ShellWindow {
     }
 
     onDrawerOpenChanged: if (drawerOpen)
-        now = new Date()
+        cardsLanded = true
 
     Behavior on sidebarSlot {
         enabled: !root.reduceMotion
@@ -105,10 +117,15 @@ ShellWindow {
         }
     }
 
+    // The drawer shows hours and minutes, so the clock wakes at each
+    // minute's turn, and only while the drawer is open and the window can be
+    // seen; it catches up as it starts.
     Timer {
-        interval: 1000
-        running: root.drawerOpen
+        objectName: "drawerClock"
+        running: root.drawerOpen && root.visible && root.visibility !== Window.Minimized
+        interval: 60000 - root.now.getTime() % 60000
         repeat: true
+        triggeredOnStart: true
         onTriggered: root.now = new Date()
     }
 
@@ -178,8 +195,8 @@ ShellWindow {
         ToolTip.text: text
     }
 
-    // A drawer widget. Cards arrive a beat apart when the drawer opens and
-    // leave together with it.
+    // A drawer widget. Cards arrive a beat apart the first time the drawer
+    // opens, and stay in place after.
     component DashCard: ShellCard {
         id: dash
 
@@ -189,18 +206,18 @@ ShellWindow {
         radius: 18
 
         transform: Translate {
-            y: root.drawerOpen ? 0 : 18
+            y: root.cardsLanded ? 0 : 18
 
             Behavior on y {
                 enabled: !root.reduceMotion
 
                 SequentialAnimation {
                     PauseAnimation {
-                        duration: root.drawerOpen ? dash.order * 35 : 0
+                        duration: dash.order * 35
                     }
 
                     NumberAnimation {
-                        duration: root.drawerOpen ? 300 : 160
+                        duration: 300
                         easing.type: Easing.OutQuint
                     }
                 }
@@ -266,9 +283,9 @@ ShellWindow {
         property color tint: root.accent
         property string label
 
-        // Bars rise once their card has landed, one after another, and drop
-        // back with the drawer so the next opening rises again.
-        readonly property real fill: root.drawerOpen ? value / Math.max(1, peak) : 0
+        // Bars stand at their value, and move only when it changes: opening
+        // the drawer again does not raise them anew.
+        readonly property real fill: value / Math.max(1, peak)
 
         spacing: 6
 
@@ -291,18 +308,15 @@ ShellWindow {
                 radius: 6
                 color: meter.value > 0 ? meter.tint : root.line
 
+                // Only while the drawer shows: the bars follow the MC's
+                // numbers while it is closed too, and a hidden bar has nothing
+                // to animate for.
                 Behavior on height {
-                    enabled: !root.reduceMotion
+                    enabled: root.drawerOpen && !root.reduceMotion
 
-                    SequentialAnimation {
-                        PauseAnimation {
-                            duration: root.drawerOpen ? 160 + meter.order * 50 : 0
-                        }
-
-                        NumberAnimation {
-                            duration: root.drawerOpen ? 460 : 160
-                            easing.type: Easing.OutQuint
-                        }
+                    NumberAnimation {
+                        duration: 460
+                        easing.type: Easing.OutQuint
                     }
                 }
 
@@ -337,6 +351,8 @@ ShellWindow {
     }
 
     Rectangle {
+        id: backdrop
+
         anchors.fill: parent
 
         gradient: Gradient {
@@ -352,9 +368,30 @@ ShellWindow {
         }
     }
 
+    // The title strip on macOS moves the window, as the brand pill does.
+    Item {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: root.titleStrip
+        visible: root.titleStrip > 0
+
+        DragHandler {
+            target: null
+            onActiveChanged: if (active)
+                root.startSystemMove()
+        }
+
+        TapHandler {
+            // TODO(hal-c2/ljos-ui#1288): what the user set for a title
+            // bar's double-click.
+            onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 14
+        anchors.topMargin: Math.max(14, root.titleStrip)
         spacing: 12
 
         // Top strip: the title pill spans the rail and sidebar columns and
@@ -365,8 +402,8 @@ ShellWindow {
             Layout.preferredHeight: 44
             spacing: 12
 
-            // The brand pill: traffic lights, the wordmark and the build's
-            // stage. It drags the window; the thread's title is the
+            // The brand pill: traffic lights (drawn ones off macOS), the
+            // wordmark and the build's stage. It drags the window; the thread's title is the
             // workspace strip's. Never narrower than what it holds.
             ShellCard {
                 id: brandCard
@@ -381,6 +418,8 @@ ShellWindow {
                 }
 
                 TapHandler {
+                    // TODO(hal-c2/ljos-ui#1288): on macOS, what the user set for a
+                    // title bar's double-click.
                     onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
                 }
 
@@ -1040,8 +1079,9 @@ ShellWindow {
                                         anchors.fill: parent
                                         spacing: 6
 
-                                        // The cat at play while the drawer is up; the agent's
-                                        // initial when Qt Lottie is not installed.
+                                        // The cat plays once as the drawer opens and again on a
+                                        // click; the agent's initial when Qt Lottie is not
+                                        // installed.
                                         Item {
                                             id: mascot
 
@@ -1055,6 +1095,11 @@ ShellWindow {
                                                 anchors.fill: parent
                                                 active: drawer.visible
                                                 source: "CatPlaying.qml"
+                                            }
+
+                                            TapHandler {
+                                                enabled: cat.status === Loader.Ready
+                                                onTapped: cat.item.replay()
                                             }
 
                                             Item {
