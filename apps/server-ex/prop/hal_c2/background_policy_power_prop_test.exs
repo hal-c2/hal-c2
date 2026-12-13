@@ -5,9 +5,11 @@ defmodule HalC2.BackgroundPolicyPowerPropTest do
   client report always replaces the MC's own reading (the `unknown` placeholder or a
   `node-linux` probe), whatever its stamp. Between two client reports, which share
   the client's clock, an older one is dropped. A probe never replaces a client report,
-  and a restart forgets it. The MC stamps when it received the report it holds by its own
-  clock, and the age it gives is that stamp's, whatever the client's stamp: an accepted report
-  renews it, a dropped one does not.
+  and a restart forgets it. A report may name one of the MC's own sources (`unknown`); it is held
+  like the MC's reading, so any report and the next probe replace it. The MC stamps when it
+  received the report it holds by its own clock, and the age it gives is that stamp's, whatever
+  the client's stamp: an accepted report renews it, a dropped one does not, and the MC's own
+  reading has none.
   """
 
   use ExUnit.Case, async: false
@@ -44,13 +46,14 @@ defmodule HalC2.BackgroundPolicyPowerPropTest do
     end
   end
 
-  # `held` is `:mc` or the skew (minutes from the base) of the client report held; `aged`
-  # whether the MC received it longer ago than the reporting interval plus grace.
+  # `held` is `:mc` or the client report held as `{source, skew}` (minutes from the base);
+  # `aged` whether the MC received it longer ago than the reporting interval plus grace.
   def initial_state, do: %{held: :mc, aged: false}
 
   def command(_state) do
     frequency([
       {5, {:call, __MODULE__, :client_report, [integer(-5, 5)]}},
+      {1, {:call, __MODULE__, :unknown_report, [integer(-5, 5)]}},
       {2, {:call, __MODULE__, :probe, []}},
       {1, {:call, __MODULE__, :age, []}},
       {1, {:call, __MODULE__, :restart, []}}
@@ -59,11 +62,18 @@ defmodule HalC2.BackgroundPolicyPowerPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(%{held: held} = state, _result, {:call, _, :client_report, [skew]})
-      when held == :mc or skew >= held,
-      do: %{state | held: skew, aged: false}
+  def next_state(state, _result, {:call, _, op, [skew]})
+      when op in [:client_report, :unknown_report] do
+    source = if op == :client_report, do: "electron-main", else: "unknown"
 
-  def next_state(state, _result, {:call, _, :client_report, [_]}), do: state
+    case state.held do
+      {"electron-main", held} when skew < held -> state
+      _ -> %{state | held: {source, skew}, aged: false}
+    end
+  end
+
+  def next_state(%{held: {"unknown", _}} = state, _result, {:call, _, :probe, []}),
+    do: %{state | held: :mc, aged: false}
 
   def next_state(%{held: held} = state, _result, {:call, _, :age, []}) when held != :mc,
     do: %{state | aged: true}
@@ -78,15 +88,18 @@ defmodule HalC2.BackgroundPolicyPowerPropTest do
       :mc ->
         power["source"] in ["unknown", "node-linux"] and age == nil
 
-      skew ->
-        power["source"] == "electron-main" and power["updatedAt"] == stamp(skew) and
+      {source, skew} ->
+        power["source"] == source and power["updatedAt"] == stamp(skew) and
           age > 150_000 == model.aged
     end
   end
 
-  def client_report(skew) do
+  def client_report(skew), do: report("electron-main", skew)
+  def unknown_report(skew), do: report("unknown", skew)
+
+  defp report(source, skew) do
     BackgroundPolicy.report_host_power(%{
-      "source" => "electron-main",
+      "source" => source,
       "stale" => false,
       "suspended" => false,
       "locked" => "false",

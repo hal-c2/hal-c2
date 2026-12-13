@@ -144,7 +144,7 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
     context
   end
 
-  step "the monitor shows the host power as stale rather than current", context do
+  step "the MC's resource snapshots give the host power as stale rather than current", context do
     Mc.ensure(HalC2.Diagnostics)
     {:ok, %{"snapshot" => %{"power" => power}}} = HalC2.Diagnostics.retry()
     assert %{"source" => "electron-main", "stale" => true} = power

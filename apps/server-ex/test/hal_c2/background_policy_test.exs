@@ -138,6 +138,29 @@ defmodule HalC2.BackgroundPolicyTest do
     end
   end
 
+  # A report may carry the MC's own sources; the probe then replaces it, and the reading it
+  # holds is the MC's, with no receive age.
+  test "a probe that replaces a reported reading gives it no receive age", %{tmp_dir: dir} do
+    power(%{"source" => "unknown"})
+    assert {%{"source" => "unknown"}, age} = BackgroundPolicy.host_power()
+    assert is_integer(age)
+
+    supply = Path.join(dir, "power_supply/AC")
+    File.mkdir_p!(supply)
+    File.write!(Path.join(supply, "type"), "Mains\n")
+    File.write!(Path.join(supply, "online"), "1\n")
+    Application.put_env(:hal_c2, :power_supply_dir, Path.dirname(supply))
+    Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :power_supply_dir)
+      Application.delete_env(:hal_c2, :os_type)
+    end)
+
+    send(BackgroundPolicy, :probe_power)
+    assert {%{"source" => "node-linux"}, nil} = BackgroundPolicy.host_power()
+  end
+
   test "the battery saver profile turns automatic fetches off" do
     {_, version} = HalC2.Settings.get()
 

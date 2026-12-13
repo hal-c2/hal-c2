@@ -276,7 +276,8 @@ defmodule HalC2.BackgroundPolicy do
     state = %{state | power_timer: Process.send_after(self(), :probe_power, @power_every)}
 
     case state.power["source"] in ["unknown", "node-linux"] && os_power() do
-      %{} = power -> {:noreply, notify(state, %{state | power: power})}
+      # The MC's own reading has no receive age (`host_power/0`).
+      %{} = power -> {:noreply, notify(state, %{state | power: power, power_received: nil})}
       _ -> {:noreply, state}
     end
   end

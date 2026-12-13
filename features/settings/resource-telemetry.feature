@@ -59,9 +59,17 @@ Feature: Resource monitor
     Then host power state is shown as unavailable
 
   @mc @priority-high
-  Scenario: Host power that stops being reported is shown as stale
+  Scenario: Host power that stops being reported reads as stale
     Given a client reported the host's power state to the MC
     When no newer report arrives for longer than the reporting interval plus a grace period
+    Then the MC's resource snapshots give the host power as stale rather than current
+
+  # The monitor page (the observability plugin's) and the terminal's resource monitor section
+  # show no host power yet.
+  @backlog @desktop @mobile @tui
+  Scenario: The monitor shows host power the MC gives as stale
+    Given the MC gives the host power as stale
+    When the user watches the resource monitor
     Then the monitor shows the host power as stale rather than current
 
   @mc
