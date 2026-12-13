@@ -491,7 +491,11 @@ fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
         .unwrap();
     example.advance(16);
     assert_eq!(slot(&example), 0.0, "the sidebar snaps shut");
-    assert_eq!(number(&engine, drawer, "opacity"), 1.0, "the drawer is there");
+    assert_eq!(
+        number(&engine, drawer, "opacity"),
+        1.0,
+        "the drawer is there"
+    );
     example.toggle_sidebar();
     engine
         .write_by_name(root, "drawerOpen", Value::Bool(false))
@@ -503,7 +507,10 @@ fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
 
 /// The dashboard's cat, from its loader.
 fn cat(example: &Example) -> ObjectId {
-    let Value::Object(cat) = example.engine.read_by_name(example.item("mascotCat"), "item") else {
+    let Value::Object(cat) = example
+        .engine
+        .read_by_name(example.item("mascotCat"), "item")
+    else {
         panic!("the cat's loader has an item");
     };
     cat
@@ -512,7 +519,10 @@ fn cat(example: &Example) -> ObjectId {
 /// What the dashboard's cat painted last.
 macro_rules! cat_painting {
     ($example:expr) => {
-        $example.window.painted(cat(&$example)).expect("the cat paints")
+        $example
+            .window
+            .painted(cat(&$example))
+            .expect("the cat paints")
     };
 }
 
@@ -565,7 +575,10 @@ fn the_dashboard_drawer_paints_nothing_once_it_has_settled() {
     open(&mut example, false);
     example.advance(1_000);
     let again = open(&mut example, true);
-    assert!(again < first, "{again} animations on reopening, {first} on the first");
+    assert!(
+        again < first,
+        "{again} animations on reopening, {first} on the first"
+    );
     example.advance(5_000);
 
     // A hidden window keeps no clock, and catches up when shown.
@@ -580,7 +593,11 @@ fn the_dashboard_drawer_paints_nothing_once_it_has_settled() {
         .unwrap();
     example.advance(16);
     assert!(clock_runs(&example));
-    assert_ne!(example.texts(example.item("clockCard")), clock, "the clock caught up");
+    assert_ne!(
+        example.texts(example.item("clockCard")),
+        clock,
+        "the clock caught up"
+    );
 }
 
 #[test]
