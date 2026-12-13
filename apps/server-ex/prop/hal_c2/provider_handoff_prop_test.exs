@@ -39,6 +39,7 @@ defmodule HalC2.ProviderHandoffPropTest do
   @own "pthread-1"
   @other "pthread-2"
   @next %{text: "next", attachments: []}
+  @drivers ~w(claudeAgent codex cursor opencode grok antigravity acpRegistry pi muse)
 
   property "the room never takes a conversation to be emptier than it is",
     numtests: HalC2.Prop.numtests(300) do
@@ -193,13 +194,15 @@ defmodule HalC2.ProviderHandoffPropTest do
   end
 
   # Upstream #23198: the thread has one runtime per provider, so a run on another
-  # instance of a provider ends whatever the instance it leaves still runs. Conversations
-  # of other instances, of the run's provider or another, each did or did not leave
-  # background work running (a subagent, which always holds); the run's plan is refused
-  # as busy exactly when one of its own provider's does, whatever other providers run.
+  # instance of a provider ends whatever the instance it leaves still runs, and every
+  # agent the core runs over ACP (all but Pi and Muse) shares one runtime whatever its
+  # driver. Conversations of other instances, sharing the run's runtime or not, each
+  # did or did not leave background work running (a subagent, which always holds); the
+  # run's plan is refused as busy exactly when one sharing its runtime does, whatever
+  # the others run.
   property "a run never leaves background work of its provider's other instances behind",
     numtests: HalC2.Prop.numtests(300) do
-    forall others <- list({oneof(["claudeAgent", "codex"]), boolean()}) do
+    forall {driver, others} <- {oneof(@drivers), list({oneof(@drivers), boolean()})} do
       threads =
         others
         |> Enum.with_index(2)
@@ -232,18 +235,32 @@ defmodule HalC2.ProviderHandoffPropTest do
         |> Enum.filter(& &1)
 
       state =
-        apply_all([{"provider-thread", %{"id" => "pt", "driver" => "claudeAgent"}} | threads])
+        apply_all([{"provider-thread", %{"id" => "pt", "driver" => driver}} | threads])
 
       next = length(others) + 2
-      ids = %{driver: "claudeAgent", run: "run-#{next}", thread: "t", provider_thread: "pt"}
+
+      ids = %{
+        driver: driver,
+        instance: driver,
+        run: "run-#{next}",
+        thread: "t",
+        provider_thread: "pt"
+      }
+
       plan = Handoff.plan(state, nil, ids, next, "2026-10-01T11:00:00Z", @next)
-      busy? = Enum.any?(others, &(&1 == {"claudeAgent", true}))
+      busy? = Enum.any?(others, fn {other, bg?} -> bg? and runtime(other) == runtime(driver) end)
 
       (match?(%{"code" => "conversation_busy", "retryable" => true}, plan.refusal) == busy? and
          (busy? or plan.refusal == nil))
-      |> when_fail(IO.puts("others #{inspect(others)}: refusal #{inspect(plan.refusal)}"))
+      |> when_fail(
+        IO.puts("#{driver} after #{inspect(others)}: refusal #{inspect(plan.refusal)}")
+      )
     end
   end
+
+  # The runtime a driver's runs take in a thread, as the core runs them.
+  defp runtime(driver) when driver in ~w(cursor opencode grok antigravity acpRegistry), do: :acp
+  defp runtime(driver), do: driver
 
   defp marked_run,
     do: {oneof(["pt", "po"]), oneof(["completed", "failed", "interrupted", "rolled_back"])}

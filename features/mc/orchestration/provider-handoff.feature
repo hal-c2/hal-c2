@@ -203,9 +203,22 @@ Feature: Changing model and provider mid-thread
     Then the background command keeps running
     And the run says the conversation cannot be replaced while that work runs
 
+  # Only work the thread leaves holds a queue: a queued message whose own full conversation cannot
+  # be replaced while work runs in it fails as a message sent at once does, and the queue goes on.
+  @mc
+  Scenario: A queued message that cannot replace a conversation busy with background work fails
+    Given the "codex" conversation of "t1" has no room left for the incoming handoff
+    And a background command started in that conversation is still running
+    And "t1" is in the middle of a turn on "claudeAgent"
+    And the user queues "Back to codex" for "codex"
+    And the user queues "Stay on Claude" for "claudeAgent"
+    When the current run finishes
+    Then the run for "Back to codex" fails with the code "conversation_busy"
+    And the run for "Stay on Claude" completes on "claudeAgent"
+
   # Upstream #30401: a queued message that switched provider ended background agents and commands
   # that a message sent at once would have waited for.
-  @backlog @mc
+  @mc
   Scenario Outline: A queued provider switch leaves background work running
     Given "t1" has a background command running in its "claudeAgent" conversation
     And a message queued behind the current run switches "t1" to <target>

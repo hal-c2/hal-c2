@@ -1017,4 +1017,56 @@ defmodule HalC2.Orchestration.HandoffTest do
     refute (plan(state(thread.(0) ++ run.(1, "completed")), "message:user-2").context || "") =~
              "message 1"
   end
+
+  # The core runs every ACP agent but Pi and Muse in one runtime per thread, whatever
+  # its driver: a run on OpenCode stops the agent process Cursor left its subagent in.
+  test "a run on one ACP agent waits for background work another ACP agent left" do
+    left = fn driver ->
+      state([
+        {"provider-thread", %{"id" => "pt", "driver" => "opencode"}},
+        {"provider-thread", %{"id" => "po", "driver" => driver, "providerInstanceId" => driver}},
+        {"run",
+         %{
+           "id" => "run-1",
+           "ordinal" => 1,
+           "providerThreadId" => "po",
+           "status" => "completed",
+           "startedAt" => "2026-10-01T10:00:00Z"
+         }},
+        {"turn-item",
+         %{
+           "id" => "item-1",
+           "runId" => "run-1",
+           "providerThreadId" => "po",
+           "ordinal" => 1,
+           "type" => "subagent",
+           "status" => "running"
+         }}
+      ])
+    end
+
+    plan = fn state ->
+      ids = %{
+        driver: "opencode",
+        instance: "opencode",
+        run: "run-2",
+        thread: "t",
+        provider_thread: "pt"
+      }
+
+      pt = HalC2.StreamState.get(state, "provider-thread")["pt"]
+      Handoff.plan(state, pt, ids, 2, "2026-10-01T11:00:00Z", %{text: "next", attachments: []})
+    end
+
+    for driver <- ["cursor", "grok", "antigravity", "acpRegistry"] do
+      assert %{"code" => "conversation_busy", "retryable" => true} =
+               plan.(left.(driver)).refusal,
+             driver
+    end
+
+    # Pi, Muse and the other providers each run in a runtime of their own.
+    for driver <- ["pi", "muse", "claudeAgent", "codex"] do
+      assert plan.(left.(driver)).refusal == nil, driver
+    end
+  end
 end

@@ -199,14 +199,15 @@ defmodule HalC2.Orchestration.Handoff do
 
     context = wrap(history, merged, moved, legacy, restart)
 
-    refusal =
+    # Only the work of a conversation the thread leaves holds a queue behind the run:
+    # a full one the run cannot replace fails it, and the queue goes on.
+    {refusal, hold} =
       cond do
         # Only what surely cannot fit is refused: the text of a message, in a window
         # the provider named. What its attachments take is an estimate.
-        room.reported and room.text + room.reserve > room.window -> too_big(room)
-        conversation == :full -> busy()
-        left_busy?(state, ids) -> left_busy()
-        true -> nil
+        room.reported and room.text + room.reserve > room.window -> {too_big(room), false}
+        conversation == :full -> {busy(), false}
+        true -> left_busy(state, ids) |> then(&{&1, &1 != nil})
       end
 
     # The history a new conversation takes is a handoff of its own, in the timeline
@@ -236,6 +237,8 @@ defmodule HalC2.Orchestration.Handoff do
           _ -> 0
         end,
       refusal: refusal,
+      # The refusal is that of `left_busy/2`: a queued run holds the queue for it.
+      hold: hold,
       sent_tokens: tokens(context) + room.message,
       changes:
         Enum.reject(
@@ -426,25 +429,41 @@ defmodule HalC2.Orchestration.Handoff do
     ) != []
   end
 
-  # Another instance of the run's provider, whose conversation the thread leaves for
-  # this one's, still runs work in the background: the thread's one runtime for the
-  # provider would end it as it starts this run's (upstream #23198).
-  defp left_busy?(state, ids) do
-    state
-    |> StreamState.list("provider-thread")
-    |> Enum.any?(
-      &(&1["id"] != ids.provider_thread and &1["driver"] == ids.driver and
-          background?(state, &1, ids.run))
-    )
+  @doc """
+  The `conversation_busy` refusal of run `ids.run` when another provider thread that
+  shares its runtime still runs work in the background, or nil. Another instance of
+  the run's provider, whose conversation the thread leaves for this one's, would have
+  that work ended by the thread's one runtime for the provider as it starts this run's
+  (upstream #23198). A wake or provider command is refused too: it starts the runtime.
+  """
+  def left_busy(state, ids) do
+    if state
+       |> StreamState.list("provider-thread")
+       |> Enum.any?(
+         &(&1["id"] != ids.provider_thread and same_runtime?(&1, ids) and
+             background?(state, &1, ids.run))
+       ),
+       do: left_busy_refusal()
   end
 
-  defp left_busy do
+  # The instances of one driver share the thread's runtime for it, and every agent the
+  # core runs over ACP shares one, whatever its driver (`HalC2.Acp.shared_runtime?/1`):
+  # a switch from Cursor to OpenCode stops Cursor's agent process.
+  defp same_runtime?(provider_thread, ids) do
+    driver = Orchestration.Entities.driver(ids)
+
+    provider_thread["driver"] == driver or
+      (HalC2.Acp.shared_runtime?(driver) and
+         HalC2.Acp.shared_runtime?(provider_thread["driver"]))
+  end
+
+  defp left_busy_refusal do
     %{
       "class" => "validation_error",
       "code" => "conversation_busy",
       "retryable" => true,
       "message" =>
-        "Work the agent started on the account this thread leaves still runs in the " <>
+        "Work started by the account or agent this thread leaves still runs in the " <>
           "background, and moving the conversation would end it. " <>
           "Send again once that work has finished, or stop it."
     }

@@ -5197,9 +5197,10 @@ defmodule HalC2.Orchestration do
          %{} = next <- Enum.find(queued_runs(state), pick),
          %{} = message <- StreamState.get(state, "message")[next["userMessageId"]] do
       case new_run(state, thread, runs, message, next) do
-        # Starting it would end work still running in the background (`Handoff.plan/6`):
-        # the queue waits, held, until the user resumes it once that work is done.
-        {_changes, {:ok, %{refusal: %{"code" => "conversation_busy"}}}} when run_id == nil ->
+        # Starting it would end work another instance still runs in the background
+        # (`Handoff.plan/6`'s hold): the queue waits, held, until the user resumes it
+        # once that work is done. Its other refusals fail the run and the queue goes on.
+        {_changes, {:ok, %{hold: true}}} when run_id == nil ->
           {for(
              run <- queued_runs(state),
              do: upsert(state, "run", run["id"], &Map.put(&1, "queueHeld", true))
@@ -6055,6 +6056,9 @@ defmodule HalC2.Orchestration do
            (get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil or
               (provider_thread == nil and not foreign)))
 
+    # A quiet run still starts the runtime its provider shares with others.
+    left_busy = if quiet?, do: HalC2.Orchestration.Handoff.left_busy(state, ids)
+
     handoff =
       if quiet?,
         do: %{
@@ -6064,7 +6068,8 @@ defmodule HalC2.Orchestration do
           fallback: %{thread: ids.thread, ordinal: ordinal, merged: nil, moved: nil, restart: nil},
           context: nil,
           new_conversation: false,
-          refusal: nil,
+          refusal: left_busy,
+          hold: left_busy != nil,
           sent_tokens: 0,
           changes: []
         },
@@ -6080,7 +6085,7 @@ defmodule HalC2.Orchestration do
 
     handoff =
       if unhanded,
-        do: %{handoff | context: nil, new_conversation: false, refusal: unhanded},
+        do: %{handoff | context: nil, new_conversation: false, refusal: unhanded, hold: false},
         else: handoff
 
     # Its earlier runs' native turns are in the native thread it no longer has
@@ -6356,8 +6361,10 @@ defmodule HalC2.Orchestration do
       # The provider's live session leaves the conversation it holds for a new one
       # (`start_turn_now/2`).
       new_conversation: handoff.new_conversation,
-      # Why the run fails before it reaches the provider (`begin_turn_now/2`).
-      refusal: handoff.refusal
+      # Why the run fails before it reaches the provider (`begin_turn_now/2`), and
+      # whether, queued, it holds the queue instead (`Handoff.plan/6`).
+      refusal: handoff.refusal,
+      hold: handoff.hold
     }
 
     turn = HalC2.Orchestration.Handoff.ahead(turn, handoff.context)

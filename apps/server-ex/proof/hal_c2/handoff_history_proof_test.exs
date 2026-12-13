@@ -46,6 +46,7 @@ defmodule HalC2.HandoffHistoryProofTest do
       "HalC2.Orchestration.Handoff.room/3" => @provider_handoff,
       "HalC2.Orchestration.Handoff.fresh_start/2" => @provider_handoff,
       "HalC2.Orchestration.Handoff.background?/3" => @provider_handoff,
+      "HalC2.Orchestration.Handoff.left_busy/2" => @provider_handoff,
       "HalC2.Orchestration.Handoff.transcript/5" =>
         "gathers a thread's runs for history/2 and wraps what it gives",
       "HalC2.Orchestration.Handoff.prompt/2" =>
