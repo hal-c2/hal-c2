@@ -19,6 +19,7 @@ defmodule HalC2.Mcp.Tools.Threads do
       message_run: 2,
       mode: 3,
       no_escalation: 2,
+      offered: 3,
       orchestration: 1,
       project_row: 1,
       project_thread: 2,
@@ -52,7 +53,10 @@ defmodule HalC2.Mcp.Tools.Threads do
                 "A new thread accepts only pending attachment uploads."}
            ),
          %{} <-
-           project_row(project_id) || {:error, "invalid_request", "The project was not found."} do
+           project_row(project_id) || {:error, "invalid_request", "The project was not found."},
+         selection = args["modelSelection"] || me["modelSelection"],
+         {:ok, runtime_mode} <-
+           offered(args["runtimeMode"] || me["runtimeMode"], args["runtimeMode"], selection) do
       # A request key names the thread, so a retry after a lost reply finds it.
       id =
         if key = args["clientRequestId"],
@@ -64,8 +68,8 @@ defmodule HalC2.Mcp.Tools.Threads do
         "threadId" => id,
         "projectId" => project_id,
         "title" => args["title"],
-        "modelSelection" => args["modelSelection"] || me["modelSelection"],
-        "runtimeMode" => args["runtimeMode"] || me["runtimeMode"],
+        "modelSelection" => selection,
+        "runtimeMode" => runtime_mode,
         "interactionMode" => args["interactionMode"] || me["interactionMode"],
         "workspaceStrategy" => args["workspaceStrategy"] || %{"type" => "root"},
         "createdBy" => "agent",
@@ -421,6 +425,7 @@ defmodule HalC2.Mcp.Tools.Threads do
   defp create_thread(parent, providers, key, request, index) do
     with {:ok, selection} <- target(parent, providers, request["target"]),
          {:ok, runtime_mode} <- mode(:runtime, parent, request["runtimeMode"]),
+         {:ok, runtime_mode} <- offered(runtime_mode, request["runtimeMode"], selection),
          {:ok, interaction_mode} <- mode(:interaction, parent, request["interactionMode"]) do
       thread_id = "thread:mcp:#{parent["id"]}:#{key}:#{index}"
       prompt = request["prompt"]

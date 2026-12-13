@@ -244,7 +244,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #26682: thread launch, and delegation to a linked environment that launches through
   # it, stored a mode the provider lacked, and the thread ran supervised.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A thread launched with an access mode its provider lacks steps down too
     Given "parent" is in auto
     When <how> on Pi without naming an access mode
@@ -254,6 +254,11 @@ Feature: Delegating tasks to subagents
     Examples:
       | how                                                    |
       | the agent in "parent" launches a thread                |
+
+    # The MC does not delegate to another MC's environment yet.
+    @backlog
+    Examples:
+      | how                                                    |
       | the agent in "parent" delegates a task to another MC   |
 
   @mc
@@ -424,7 +429,7 @@ Feature: Delegating tasks to subagents
     And the tools Claude has pending keep running
 
   # Upstream #29909: a question notice whose steer missed the turn's end was lost on the retry.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A question notice that misses the end of the parent's turn is queued
     Given a subagent's question notice is being steered into the turn of "parent"
     When that turn ends before the notice lands
@@ -1077,7 +1082,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #28204: interrupting a completion wake disposed the undelivered results of sibling
   # tasks it never carried, so they never woke the caller.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: Interrupting a completion wake keeps the sibling results it did not carry
     Given the agent in "parent" delegated tasks "one", "two" and "three" without waiting
     And "parent" is in the wake turn for the completion of "one"
@@ -1092,7 +1097,7 @@ Feature: Delegating tasks to subagents
       | finishes after the interrupt          |
 
   # Upstream #28204: Stop, unlike an interrupt, still ends every task of the cohort.
-  @mc @backlog
+  @mc
   Scenario: Stopping a completion wake still stops its sibling deliveries
     Given "parent" is in the wake turn for the completion of "one" while "two" still works
     When the user stops "parent"
@@ -1122,7 +1127,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #15331: stopping a wake turn left the tasks it delegated able to wake the caller again;
   # both sets are stopped now.
-  @mc @backlog
+  @mc
   Scenario: Stopping a wake turn also keeps the tasks it delegated from waking the caller
     Given "parent" was woken to hear that task "one" finished
     And during that wake it delegated task "two" without waiting

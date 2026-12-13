@@ -470,7 +470,9 @@ defmodule HalC2.Orchestration do
         end)
 
       # Stopping a turn also stops its delegated tasks from waking it later.
-      HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"])
+      HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"],
+        stop: command["stopDelegated"] == true
+      )
 
       if command["stopDelegated"] == true,
         do: HalC2.Orchestration.Delegation.stop_delegated(thread_id)

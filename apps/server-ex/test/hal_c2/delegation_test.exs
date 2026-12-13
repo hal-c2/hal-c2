@@ -1716,6 +1716,30 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert task()["completionDelivery"]["state"] == "delivered"
       assert woken?()
     end
+
+    # Upstream #28204: interrupting a sibling's wake disposed this result too.
+    test "still wakes the caller when the wake it waited on is interrupted", %{wake: wake} do
+      {:ok, _} = HalC2.Streams.commit("p", :thread, wake.("w3", 4, "running"))
+      Delegation.finished("c", "cr", "completed")
+
+      :ok = Delegation.stop_wakes("p", "w3")
+      assert task()["completionDelivery"]["state"] == "pending"
+
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [run("w3", 4, "interrupted")])
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [run("u", 5, "running")])
+      Delegation.finished("p", "w3", "interrupted")
+
+      assert task()["completionDelivery"]["state"] == "delivered"
+      assert woken?()
+    end
+
+    test "is not woken for once the user's Stop ends the wake it waited on", %{wake: wake} do
+      {:ok, _} = HalC2.Streams.commit("p", :thread, wake.("w3", 4, "running"))
+      Delegation.finished("c", "cr", "completed")
+
+      :ok = Delegation.stop_wakes("p", "w3", stop: true)
+      assert task()["completionDelivery"]["state"] == "disposed"
+    end
   end
 
   describe "a task whose result is delivered with a title that would break the envelope" do
