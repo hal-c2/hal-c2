@@ -4,7 +4,8 @@ defmodule HalC2.RpcScopesTest do
   alias HalC2.Rpc
 
   test "plugin code and self-update need the admin pair" do
-    for method <- ~w(plugins.rescan plugins.enable plugins.disable plugins.restart plugins.compile
+    for method <-
+          ~w(plugins.rescan plugins.enable plugins.disable plugins.restart plugins.compile plugins.install
                      server.updateServer server.updateServerWithProgress) do
       assert Rpc.required_scopes(method, %{}) == ["access:write", "terminal:operate"],
              method

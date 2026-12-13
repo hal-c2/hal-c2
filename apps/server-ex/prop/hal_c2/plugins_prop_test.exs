@@ -9,7 +9,9 @@ defmodule HalC2.PluginsPropTest do
   whose code does not compile, updates that ask for more or fewer permissions), rescan,
   install one while a process is parked in the code now loaded (an update the host
   refuses must leave that version loaded), install one the cache cannot copy (a later
-  scan must load it), enable with whatever a client sends as accepted permissions, disable, restart, save
+  scan must load it), install one from an uploaded zip (`plugins.install`: a zip of one
+  package is the same install, and one with an entry outside its folder, a link, two
+  folders or no manifest is refused with the plugins directory and the host unchanged), enable with whatever a client sends as accepted permissions, disable, restart, save
   settings, or fill them (`fillMissing`: only the keys nothing is saved for; every
   accepted save moves the plugin's `settingsRevision` on) (version 2 of a package takes them live, so its process stays; version 1
   is restarted with them), call the running plugin (whose process must run with the
@@ -175,6 +177,7 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :write, [id(), desc()]}},
         {5, {:call, __MODULE__, :install, [id(), desc()]}},
         {2, {:call, __MODULE__, :install_busy, [id(), desc()]}},
+        {3, {:call, __MODULE__, :install_zip, [id(), desc(), zip_how()]}},
         {1, {:call, __MODULE__, :remove, [id()]}},
         {4, {:call, __MODULE__, :rescan, []}},
         {6, let(id <- held, do: {:call, __MODULE__, :enable, [id, consent(state, id)]})},
@@ -241,6 +244,18 @@ defmodule HalC2.PluginsPropTest do
   end
 
   defp id, do: frequency([{5, "alpha"}, {4, "beta"}, {1, "Gamma"}])
+
+  # The zip a client uploads: the package alone, or with what makes it not one package.
+  defp zip_how,
+    do:
+      frequency([
+        {6, :ok},
+        {1, :escape},
+        {1, :absolute},
+        {1, :symlink},
+        {1, :two},
+        {1, :no_manifest}
+      ])
 
   # How a plugin asked to shape a run can fail.
   defp failure, do: oneof([:raise, :linked_exit, :not_json])
@@ -588,6 +603,14 @@ defmodule HalC2.PluginsPropTest do
   # The same: a process in the loaded version's code only changes how the host loads.
   defp act(s, {:call, _, :install_busy, [id, desc]}),
     do: act(s, {:call, nil, :install, [id, desc]})
+
+  # A zip of one package the host can read installs as writing it and scanning does;
+  # any other zip is refused before the plugins directory changes.
+  defp act(s, {:call, _, :install_zip, [id, desc, how]}) do
+    if how == :ok and valid?(id, desc),
+      do: act(s, {:call, nil, :install, [id, desc]}),
+      else: {s, {:tag, "PluginInstallError"}}
+  end
 
   # A restarted host remembers nothing it held, only the document and the disk. What
   # its last scan found (stays, node types, flows) is still read while it is down.
@@ -1154,6 +1177,60 @@ defmodule HalC2.PluginsPropTest do
   def install(id, desc) do
     put_package(id, desc)
     {Plugins.handle("rescan", %{}), observe()}
+  end
+
+  # The package zipped, as a client uploads it (`attachments.createUploadUrl`), then
+  # `plugins.install`. Its links are files in the zip (a zip of links is refused), except
+  # the one `:symlink` keeps. Nothing the install staged may be left in the data dir.
+  def install_zip(id, desc, how) do
+    {marks, _seen} = Process.get({__MODULE__, :marks})
+    stage = Path.join(HalC2.Paths.data_dir(), "zip-source")
+    Packages.write(Path.join(stage, id), id, desc, marks)
+    files = Map.delete(HalC2.Test.PluginZips.files(Path.join(stage, id)), "#{id}/link.txt")
+    File.rm_rf!(stage)
+
+    zip =
+      case how do
+        :ok ->
+          HalC2.Test.PluginZips.zip(files)
+
+        :escape ->
+          HalC2.Test.PluginZips.zip(Map.put(files, "#{id}/../../escaped.txt", "out"))
+
+        # `:zip` strips a leading slash, so the name is set in the zip's bytes.
+        :absolute ->
+          files
+          |> Map.put("Xprop-escaped.txt", "out")
+          |> HalC2.Test.PluginZips.zip()
+          |> :binary.replace("Xprop-escaped.txt", "/prop-escaped.txt", [:global])
+
+        :symlink ->
+          HalC2.Test.PluginZips.zip(files, %{"#{id}/link.txt" => "../../outside.txt"})
+
+        :two ->
+          HalC2.Test.PluginZips.zip(Map.put(files, "other/plugin.json", "{}"))
+
+        :no_manifest ->
+          HalC2.Test.PluginZips.zip(Map.delete(files, "#{id}/plugin.json"))
+      end
+
+    {:ok, %{"attachmentId" => upload, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "file",
+        "name" => "plugin.zip",
+        "mimeType" => "application/zip",
+        "sizeBytes" => byte_size(zip)
+      })
+
+    :ok = HalC2.Attachments.store(token, zip)
+    reply = Plugins.handle("install", %{"attachmentId" => upload})
+
+    left =
+      Path.wildcard(Path.join(HalC2.Paths.data_dir(), ".plugin-*"), match_dot: true) ++
+        Path.wildcard(Path.join(HalC2.Paths.data_dir(), "*escaped.txt")) ++
+        List.wrap(HalC2.Attachments.path(%{"id" => upload}))
+
+    {if(left == [], do: reply, else: {:left_behind, left}), observe()}
   end
 
   # An install while a process is parked in the code now loaded for the package, so that

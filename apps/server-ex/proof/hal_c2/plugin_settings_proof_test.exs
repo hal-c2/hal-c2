@@ -34,6 +34,7 @@ defmodule HalC2.PluginSettingsProofTest do
       "HalC2.Plugins handle_call {:set_enabled, _, _, _}" => @lifecycle,
       "HalC2.Plugins handle_call {:restart, _}" => @lifecycle,
       "HalC2.Plugins handle_call :rescan" => @lifecycle,
+      "HalC2.Plugins handle_call {:install, _}" => @lifecycle,
       "HalC2.Plugins handle_call {:subscribe, _, _}" =>
         "a client following the list; the model's clients follow it from the start",
       "HalC2.Plugins handle_cast {:worker, _, _, _}" => @lifecycle,

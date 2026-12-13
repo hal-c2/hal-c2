@@ -583,6 +583,11 @@ export const PLUGIN_METHODS = {
    * and starting nothing, and answers a `PluginCompileCheck`.
    */
   compile: "plugins.compile",
+  /**
+   * Installs a package from a zip (`PluginInstallInput`), replacing the installed
+   * version and keeping its settings; answers `PluginInstallResult`.
+   */
+  install: "plugins.install",
 } as const;
 
 export const PluginEnableInput = Schema.Struct({
@@ -592,6 +597,19 @@ export const PluginEnableInput = Schema.Struct({
 });
 
 export const PluginIdInput = Schema.Struct({ id: TrimmedNonEmptyString });
+
+/**
+ * A zip of one package: an upload (`attachments.createUploadUrl` with type `file`),
+ * or an address the MC downloads. An address is refused as `PluginUnsigned` until the
+ * user accepts an unsigned plugin (`acceptUnsigned`).
+ */
+export const PluginInstallInput = Schema.Union([
+  Schema.Struct({ attachmentId: TrimmedNonEmptyString }),
+  Schema.Struct({ url: TrimmedNonEmptyString, acceptUnsigned: Schema.optionalKey(Schema.Boolean) }),
+]);
+
+/** The installed plugin, listed as `plugins.list` lists it. */
+export const PluginInstallResult = Schema.Struct({ plugin: PluginEntry });
 
 export const PluginSaveSettingsInput = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -667,6 +685,8 @@ export const PluginError = Schema.Struct({
     "PluginConsentRequired",
     "PluginCallFailed",
     "PluginFileNotFound",
+    "PluginInstallError",
+    "PluginUnsigned",
   ]),
   message: Schema.String,
 });
