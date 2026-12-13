@@ -54,6 +54,9 @@ ShellWindow {
     readonly property color leaf: Theme.palette.color("update", "#6f9a6a")
 
     // Sheet-style deceleration for surfaces that slide into place.
+    // Nothing slides, fades, rises or sinks when the system or the "Reduce
+    // motion" setting asks for less motion: each change lands at once.
+    readonly property bool reduceMotion: Terminals.reduceMotion
     readonly property var sheetCurve: [0.32, 0.72, 0, 1, 1, 1]
 
     width: 1400
@@ -93,6 +96,8 @@ ShellWindow {
         now = new Date()
 
     Behavior on sidebarSlot {
+        enabled: !root.reduceMotion
+
         NumberAnimation {
             duration: 240
             easing.type: Easing.BezierSpline
@@ -140,6 +145,8 @@ ShellWindow {
             }
 
             Behavior on scale {
+                enabled: !root.reduceMotion
+
                 NumberAnimation {
                     duration: button.down ? 60 : 140
                     easing.type: Easing.OutQuint
@@ -185,6 +192,8 @@ ShellWindow {
             y: root.drawerOpen ? 0 : 18
 
             Behavior on y {
+                enabled: !root.reduceMotion
+
                 SequentialAnimation {
                     PauseAnimation {
                         duration: root.drawerOpen ? dash.order * 35 : 0
@@ -283,6 +292,8 @@ ShellWindow {
                 color: meter.value > 0 ? meter.tint : root.line
 
                 Behavior on height {
+                    enabled: !root.reduceMotion
+
                     SequentialAnimation {
                         PauseAnimation {
                             duration: root.drawerOpen ? 160 + meter.order * 50 : 0
@@ -627,6 +638,8 @@ ShellWindow {
                         color: Qt.rgba(root.canvas.r, root.canvas.g, root.canvas.b, 0.5)
 
                         Behavior on opacity {
+                            enabled: !root.reduceMotion
+
                             OpacityAnimator {
                                 duration: root.drawerOpen ? 200 : 140
                             }
@@ -654,6 +667,8 @@ ShellWindow {
                         opacity: root.drawerOpen ? 1 : 0
 
                         Behavior on opacity {
+                            enabled: !root.reduceMotion
+
                             OpacityAnimator {
                                 duration: root.drawerOpen ? 200 : 140
                             }
@@ -667,6 +682,8 @@ ShellWindow {
                                 yScale: xScale
 
                                 Behavior on xScale {
+                                    enabled: !root.reduceMotion
+
                                     NumberAnimation {
                                         duration: root.drawerOpen ? 320 : 200
                                         easing.type: Easing.BezierSpline
@@ -678,6 +695,8 @@ ShellWindow {
                                 y: root.drawerOpen ? 0 : -20
 
                                 Behavior on y {
+                                    enabled: !root.reduceMotion
+
                                     NumberAnimation {
                                         duration: root.drawerOpen ? 320 : 200
                                         easing.type: Easing.BezierSpline

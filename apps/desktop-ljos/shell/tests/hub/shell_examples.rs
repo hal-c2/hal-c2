@@ -196,6 +196,27 @@ impl Example {
     fn advance(&mut self, ms: u64) {
         self.window.advance(ms).unwrap();
     }
+
+    /// The system asks for less motion, or no longer does, while the shell
+    /// runs.
+    fn reduce_motion(&mut self, reduced: bool) {
+        ljos::testing::update_system_prefs(&self.engine, |p| p.reduced_motion = reduced);
+        self.window.settle().unwrap();
+    }
+
+    /// The thread list: the Sidebar brick, found by what only it has.
+    fn sidebar(&self) -> ObjectId {
+        find_where(&self.engine, self.root, &|obj| {
+            self.engine.find_property(obj, "showBrand").is_some()
+                && self.engine.find_property(obj, "showStage").is_some()
+        })
+        .expect("the shell has a Sidebar")
+    }
+
+    fn toggle_sidebar(&mut self) {
+        Bridge::of(&self.engine).dispatch(&self.engine, "sidebar.toggle", Json::Null);
+        self.window.settle().unwrap();
+    }
 }
 
 fn examples() -> PathBuf {
@@ -399,4 +420,83 @@ fn the_glass_example_keeps_its_sidebar_beside_an_opaque_centre() {
             );
         }
     }
+}
+
+#[test]
+fn the_examples_sidebars_snap_under_reduce_motion() {
+    for name in ["minimal", "terminal"] {
+        let mut example = Example::install(name, 1400.0);
+        let sidebar = example.sidebar();
+        let open = example.width(sidebar);
+        assert!(open > 0.0, "{name}'s sidebar shows");
+
+        // Moving: a frame into the slide, the list is part way closed.
+        example.toggle_sidebar();
+        example.advance(16);
+        let sliding = example.width(sidebar);
+        assert!(
+            sliding > 0.0 && sliding < open,
+            "{name}'s sidebar slides: {sliding} of {open}"
+        );
+        example.advance(1_000);
+        example.toggle_sidebar();
+        example.advance(1_000);
+        assert_eq!(example.width(sidebar), open);
+
+        // Less motion, asked for while the shell runs: the first frame has
+        // it closed, and the next open has it whole.
+        example.reduce_motion(true);
+        example.toggle_sidebar();
+        example.advance(16);
+        assert_eq!(example.width(sidebar), 0.0, "{name}'s sidebar snaps shut");
+        example.toggle_sidebar();
+        example.advance(16);
+        assert_eq!(example.width(sidebar), open, "{name}'s sidebar snaps open");
+    }
+}
+
+#[test]
+fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
+    let mut example = Example::install("dashboard", 1400.0);
+    let engine = example.engine.clone();
+    let root = example.root;
+    let drawer = example.item("drawer");
+    let slot = |example: &Example| number(&example.engine, example.root, "sidebarSlot");
+    let open = slot(&example);
+    assert!(open > 0.0);
+
+    // Moving: a frame in, the sidebar is part way and the drawer not yet
+    // all there.
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.advance(16);
+    assert!(slot(&example) > 0.0 && slot(&example) < open);
+    assert!(number(&engine, drawer, "opacity") < 1.0);
+    example.advance(1_000);
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(false))
+        .unwrap();
+    example.advance(1_000);
+    assert_eq!(slot(&example), open);
+    assert!(!example.shown(drawer));
+
+    // Less motion: both land on the first frame, each way.
+    example.reduce_motion(true);
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.advance(16);
+    assert_eq!(slot(&example), 0.0, "the sidebar snaps shut");
+    assert_eq!(number(&engine, drawer, "opacity"), 1.0, "the drawer is there");
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(false))
+        .unwrap();
+    example.advance(16);
+    assert_eq!(slot(&example), open, "the sidebar snaps open");
+    assert!(!example.shown(drawer), "the drawer is gone");
 }
