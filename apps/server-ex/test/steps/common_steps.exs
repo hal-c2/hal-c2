@@ -689,7 +689,9 @@ defmodule HalC2.Steps.Common do
   step "the worktree is kept", context do
     path = context.worktree.path
     assert File.dir?(path), "the worktree #{path} was removed"
-    assert path in worktrees(context.worktree.root)
+    # Git lists real paths; a scratch home may be reached through a link.
+    {:ok, real} = HalC2.Paths.real(path)
+    assert real in worktrees(context.worktree.root)
     if control = context[:control], do: refute(File.exists?(control), "the sweep did not run")
 
     # A scenario that knows why the sweep keeps it checks the sweep's own report.
