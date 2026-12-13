@@ -50,8 +50,11 @@ defmodule HalC2.Orchestration.Fork do
           "pinnedAt" => nil,
           "autoSettleDisabledAt" => nil,
           "lastVisitedAt" => nil,
-          "deletedAt" => nil
+          "deletedAt" => nil,
+          # The source's title request lands on the source alone (upstream #24014).
+          "titleRegeneration" => nil
         })
+        |> unwatched()
 
       transfer =
         transfer(command, "fork", source_id, target_id, point(source, run), nil, run, at)
@@ -91,6 +94,13 @@ defmodule HalC2.Orchestration.Fork do
       end
     end
   end
+
+  # A fork keeps its source's pull request links, but their news wakes the source
+  # only (upstream #16623): each copy is subscribed to nothing until the fork asks.
+  defp unwatched(%{"pullRequests" => links} = thread) when is_list(links),
+    do: %{thread | "pullRequests" => Enum.map(links, &Map.put(&1, "notify", []))}
+
+  defp unwatched(thread), do: thread
 
   # A fork usually starts from a transcript where the provider cannot fork its
   # own conversation. A caller that requires a native fork (`forkStrategy:
@@ -157,14 +167,56 @@ defmodule HalC2.Orchestration.Fork do
                   })
                 end)
 
-        if live(state, parent_id),
-          do: {superseded ++ [create("context-transfer", transfer["id"], transfer)], :ok},
-          else: {[], {:error, "Thread #{parent_id} was not found."}}
+        case refusal(state, parent_id, fork_id) do
+          nil -> {superseded ++ [create("context-transfer", transfer["id"], transfer)], :ok}
+          message -> {[], {:error, message}}
+        end
       end)
     end
   end
 
   defp state(thread_id), do: HalC2.Streams.state(thread_id)
+
+  @doc """
+  Why the parent `state` refuses a merge-back from `fork_id` right now, or nil when it
+  takes it.
+  """
+  @spec refusal(StreamState.t(), String.t(), String.t()) :: String.t() | nil
+  def refusal(state, parent_id, fork_id) do
+    cond do
+      !live(state, parent_id) ->
+        "Thread #{parent_id} was not found."
+
+      busy?(state) ->
+        "Thread #{parent_id} must be idle with an empty queue before a fork is merged back into it."
+
+      other_fork?(state, fork_id) ->
+        "Thread #{parent_id} already has pending context from another fork."
+
+      true ->
+        nil
+    end
+  end
+
+  # A merge-back goes to the parent's next run, so it waits for a parent with no run
+  # going and none queued: a run already on its way, or a queued message, would take
+  # or miss work handed to it after it was decided (upstream #23554, #26901).
+  defp busy?(state),
+    do:
+      Enum.any?(
+        StreamState.list(state, "run"),
+        &(&1["status"] in ~w(queued preparing starting running waiting))
+      )
+
+  # Another fork's merge the parent has not used yet holds its next run; a newer merge
+  # from the same fork supersedes its own instead.
+  defp other_fork?(state, fork_id),
+    do:
+      Enum.any?(
+        StreamState.list(state, "context-transfer"),
+        &(&1["type"] == "merge_back" and &1["status"] == "pending" and
+            &1["sourceThreadId"] != fork_id)
+      )
 
   # A deleted thread is gone as far as forking and merging go.
   defp live(state, thread_id) do
