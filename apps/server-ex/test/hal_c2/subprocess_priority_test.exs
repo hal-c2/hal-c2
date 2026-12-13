@@ -40,6 +40,15 @@ defmodule HalC2.Subprocess.PriorityTest do
     assert wrapped == min(plain + 10, 19)
   end
 
+  @tag :tmp_dir
+  test "an agent still starts when nice is not on PATH", %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :agent_nice_probe, "echo -4")
+    File.ln_s!(System.find_executable("sh"), Path.join(dir, "sh"))
+    [cmd | args] = Priority.wrap(["sh", "-c", "echo started"])
+
+    assert {"started\n", 0} = System.cmd(cmd, args, env: [{"PATH", dir}])
+  end
+
   test "the program keeps the pid it was started with" do
     {out, 0} =
       System.cmd("sh", [

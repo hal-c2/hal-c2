@@ -9,7 +9,8 @@ defmodule HalC2.Subprocess.Priority do
   current nice, since a renice reaches only the threads it names. `wrap/1` puts a `sh`
   in front of the program that reads its inherited nice with `ps` and execs `nice` by
   the difference, so the program keeps the pid it was started with. A nice already at
-  or past #{10} is left alone; one `ps` cannot read counts as 0.
+  or past #{10} is left alone; one `ps` cannot read counts as 0, and with no `nice` on
+  `PATH` the program starts at the inherited nice rather than not at all.
 
   `config :hal_c2, :agent_nice_probe` replaces the `ps` call (tests: a fixed inherited
   nice, as an MC raised above the test runner's own would have).
@@ -35,10 +36,10 @@ defmodule HalC2.Subprocess.Priority do
     probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
 
     """
-    n=$(#{probe} 2>/dev/null | tr -d ' ')
+    n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
     case $n in ''|-|*[!0-9-]*) n=0 ;; esac
     d=$((#{@agent_nice} - n))
-    if [ "$d" -gt 0 ]; then exec nice -n "$d" "$@"; fi
+    if [ "$d" -gt 0 ] && command -v nice >/dev/null 2>&1; then exec nice -n "$d" "$@"; fi
     exec "$@"
     """
   end
