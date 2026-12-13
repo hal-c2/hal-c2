@@ -460,7 +460,10 @@ fn the_connection_chip_sits_in_each_shells_status_area() {
     let unplaced = |shell: String| {
         shell
             .replace("connectionNotice: false", "connectionNotice: true")
-            .replace("flat: true", "flat: true\n                    visible: false")
+            .replace(
+                "flat: true",
+                "flat: true\n                    visible: false",
+            )
     };
     let shells: [(&str, Area, &dyn Fn(String) -> String); 7] = [
         ("glass", Area::Named("glassTitleBand"), &placed),
@@ -602,8 +605,9 @@ fn the_connection_chip_sits_in_each_shells_status_area() {
             let (cx, cy) = example.at(notice);
             let (cw, ch) = (example.width(notice), number(&engine, notice, "height"));
             let holder = match area {
-                Area::Named(area) => lineage(&engine, notice)
-                    .find(|&at| text(&engine, at, "objectName") == area),
+                Area::Named(area) => {
+                    lineage(&engine, notice).find(|&at| text(&engine, at, "objectName") == area)
+                }
                 Area::Header => match engine.read_by_name(example.root, "connectionHeader") {
                     Value::Object(header) if lineage(&engine, notice).any(|at| at == header) => {
                         Some(header)
