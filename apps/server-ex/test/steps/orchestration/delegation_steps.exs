@@ -1767,6 +1767,54 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     Map.merge(context, %{launched: id, launch_caller: caller})
   end
 
+  # `hal_c2_thread_launch` needs a full-access caller, so what it inherits is full access:
+  # the step-down is only seen on a provider that lacks that, here a plugin's.
+  step "the agent in {string} launches a project thread on a provider that offers no full access without naming an access mode",
+       %{args: [caller]} = context do
+    context =
+      context
+      |> HalC2.Steps.Plugins.Turns.providers()
+      |> HalC2.Steps.Plugins.Fixtures.install(
+        "acme",
+        HalC2.Steps.Plugins.Fixtures.provider("acme",
+          runtime_modes: ~w(approval-required auto-accept-edits)
+        )
+      )
+      |> HalC2.Steps.Plugins.Fixtures.enable("acme")
+
+    assert {:ok, %{"threadId" => id}} = launch_project(context, caller, "acme", %{})
+    Map.put(context, :launched, id)
+  end
+
+  step "the project thread runs in auto-accept edits, the broadest mode that provider offers",
+       context do
+    thread = HalC2.Mcp.Tools.thread(context.launched)
+    assert thread["runtimeMode"] == "auto-accept-edits"
+    assert thread["modelSelection"]["instanceId"] == "acme"
+    context
+  end
+
+  step "the agent in {string} launches a project thread on Muse Code asking for auto-accept edits",
+       %{args: [caller]} = context do
+    context = with_muse(context)
+
+    Map.put(
+      context,
+      :mcp_result,
+      launch_project(context, caller, "muse", %{"runtimeMode" => "auto-accept-edits"})
+    )
+  end
+
+  step "the launch fails listing the access modes Muse Code offers and starts no thread",
+       context do
+    assert {:error, "runtime_mode_unsupported", message} = context.mcp_result
+    assert message =~ "approval-required, full-access"
+
+    id = "thread:mcp:#{World.thread_id(context, "parent")}:launch:launch-muse"
+    assert HalC2.Mcp.Tools.thread(id) == nil
+    context
+  end
+
   step "the new thread runs in auto-accept edits, the broadest mode Pi offers that does not exceed auto",
        context do
     thread = HalC2.Mcp.Tools.thread(context.launched)
@@ -1781,6 +1829,26 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     assert message =~ "approval-required, auto-accept-edits, full-access"
     context
+  end
+
+  defp launch_project(context, caller, instance, fields) do
+    provider = HalC2.Test.FakeAcp.find(HalC2.Environment.providers(), instance)
+
+    World.mcp_tool(
+      context,
+      caller,
+      "hal_c2_thread_launch",
+      Map.merge(
+        %{
+          "clientRequestId" => "launch-#{instance}",
+          "modelSelection" => %{
+            "instanceId" => instance,
+            "model" => hd(provider["models"])["slug"]
+          }
+        },
+        fields
+      )
+    )
   end
 
   defp launch_on_pi(context, caller, fields) do

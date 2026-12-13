@@ -261,6 +261,19 @@ Feature: Delegating tasks to subagents
       | how                                                    |
       | the agent in "parent" delegates a task to another MC   |
 
+  # `hal_c2_thread_launch` runs the same check as `create_threads`.
+  @mc
+  Scenario: A project thread launched with an access mode its provider lacks steps down
+    Given "parent" is in full access
+    When the agent in "parent" launches a project thread on a provider that offers no full access without naming an access mode
+    Then the project thread runs in auto-accept edits, the broadest mode that provider offers
+
+  @mc
+  Scenario: A project launch asking for an access mode its provider lacks is refused
+    Given "parent" is in full access
+    When the agent in "parent" launches a project thread on Muse Code asking for auto-accept edits
+    Then the launch fails listing the access modes Muse Code offers and starts no thread
+
   @mc
   Scenario: The orchestrator's capabilities list each provider's access modes
     When an agent asks for the orchestrator's capabilities
