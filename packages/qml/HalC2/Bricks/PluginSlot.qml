@@ -95,11 +95,14 @@ Item {
         visible: slot.fill
     }
 
-    Row {
+    Grid {
         id: rowContent
 
         visible: !slot.fill && !slot.vertical
-        spacing: slot.spacing
+        rows: 1
+        columnSpacing: slot.spacing
+        rowSpacing: 0
+        verticalItemAlignment: Grid.AlignVCenter
     }
 
     Column {
