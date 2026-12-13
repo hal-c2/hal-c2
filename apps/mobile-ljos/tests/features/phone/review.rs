@@ -625,10 +625,7 @@ fn touch_viewed(world: &mut World, path: &str) -> Outcome {
     let header = world.item(&header_name)?;
     let button = world
         .find_under(header, |engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                == "diffViewed"
+            engine.to_js_string(&engine.read_by_name(item, "objectName")) == "diffViewed"
                 && matches!(engine.read_by_name(item, "visible"), Js::Bool(true))
         })
         .ok_or_else(|| {
