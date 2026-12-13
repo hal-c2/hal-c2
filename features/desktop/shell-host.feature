@@ -184,17 +184,6 @@ Feature: The desktop app runs its own MC
       And no second app or MC is started
       And a link the second start was given is handled by the running app
 
-    # Mac convention: closing the last window leaves HAL-C2 running in the Dock
-    # while the MC keeps working, and the Dock icon or ⌘N reopens the window.
-    @backlog @desktop
-    Scenario: Closing the last window on macOS keeps the app running until reopened or quit
-      Given the desktop app is running on macOS with one window open
-      When the user closes the window
-      Then the desktop app keeps running and its MC stays running
-      When the user activates the app from the Dock or opens a new window
-      Then the window is shown again and brought forward
-      And no second app or MC is started
-
     # At login the app can start before the background service's MC has said where it
     # listens; the MC that gets the files first keeps them (mc-startup.feature).
     @desktop @backlog-desktop
