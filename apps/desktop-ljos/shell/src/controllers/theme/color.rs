@@ -435,7 +435,10 @@ pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
             .and_then(Json::as_str)
             .and_then(canonical_color)
     };
-    let owned: Vec<String> = [own("accent"), own("focus")].into_iter().flatten().collect();
+    let owned: Vec<String> = [own("accent"), own("focus")]
+        .into_iter()
+        .flatten()
+        .collect();
     if owned.is_empty() {
         return;
     }
@@ -449,7 +452,10 @@ pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
             *value = name.clone();
         }
     }
-    colors.insert("accentForeground".into(), Json::from(readable_on(accent).name()));
+    colors.insert(
+        "accentForeground".into(),
+        Json::from(readable_on(accent).name()),
+    );
 }
 
 /// The editor's groups of `roles` (the web's ThemeEditorPanel): each role
