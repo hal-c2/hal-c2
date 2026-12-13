@@ -340,9 +340,17 @@ defmodule HalC2.AgentSandboxTest do
 
       {:ok, agent} = :gen_tcp.listen(0, [{:ifaddr, {:local, sock}}])
 
+      # The proxy command names socat wherever it is; this machine need not have it.
+      paths = Application.get_env(:hal_c2, :bwrap_paths)
+      Application.put_env(:hal_c2, :bwrap_paths, %{"socat" => "/usr/bin/socat"})
+
       on_exit(fn ->
         :gen_tcp.close(agent)
         File.rm(sock)
+
+        if paths,
+          do: Application.put_env(:hal_c2, :bwrap_paths, paths),
+          else: Application.delete_env(:hal_c2, :bwrap_paths)
       end)
 
       %{env: [{"HOME", home}, {"SSH_AUTH_SOCK", sock}], home: home, sock: sock}
