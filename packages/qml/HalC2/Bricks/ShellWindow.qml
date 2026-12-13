@@ -22,9 +22,10 @@ Window {
     // buttons are then its own to draw (the layout, and the wizard over it). A
     // root whose system frames the window (Android) turns it off.
     property bool framesWindow: true
-    // The window's own ConnectionNotice at its top edge. A root that has the
-    // notice elsewhere turns it off: DefaultLayout then shows it in a strip of
-    // its own, and the phone places it clear of the status bar.
+    // The window's own ConnectionNotice, in a strip of its own at the window's
+    // foot that the body ends above, so it never covers a shell's controls. A
+    // root that has the notice elsewhere turns it off: DefaultLayout then shows
+    // it in a strip of its own, and the phone places it clear of the status bar.
     property bool connectionNotice: true
     // The shell's menus (`menu`) as a popup where they were asked for. A
     // layout that draws them itself (the phone's sheet) turns it off.
@@ -113,7 +114,7 @@ Window {
         // controls would still take Tab and be read out from under it.
         visible: !welcomeWizard.visible
         width: root.width / root.zoom
-        height: root.height / root.zoom
+        height: (root.height - noticeStrip.height) / root.zoom
         scale: root.zoom
         transformOrigin: Item.TopLeft
     }
@@ -199,10 +200,22 @@ Window {
         anchors.fill: parent
     }
 
-    ConnectionNotice {
-        id: windowNotice
+    // The window's connection, while it is not live: the one place that says
+    // so, below the body.
+    Item {
+        id: noticeStrip
 
+        objectName: "connectionNoticeStrip"
         visible: root.connectionNotice && windowNotice.shown
+        y: root.height - height
+        width: root.width
+        height: visible ? windowNotice.height + 16 : 0
+
+        ConnectionNotice {
+            id: windowNotice
+
+            y: 8
+        }
     }
 
     // One window shortcut per sequence the keymap (Keybindings) binds. A key

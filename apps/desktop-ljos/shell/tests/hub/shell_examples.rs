@@ -400,3 +400,123 @@ fn the_glass_example_keeps_its_sidebar_beside_an_opaque_centre() {
         }
     }
 }
+
+/// A press target: a MouseArea, a button, anything with `pressed`.
+fn presses(engine: &Engine, item: ObjectId) -> bool {
+    engine.find_property(item, "pressed").is_some()
+}
+
+/// `item` and the items it is in, up to the window's.
+fn lineage(engine: &Engine, item: ObjectId) -> impl Iterator<Item = ObjectId> + '_ {
+    std::iter::successors(Some(item), |&at| parent(engine, at))
+}
+
+/// The window's status chip ("20 slow requests") never lies over a shell's
+/// controls: it has a strip of its own, ShellWindow's at the window's foot,
+/// which the shell's body ends above, or DefaultLayout's, a row of its own;
+/// no control of the shell's is under that strip.
+#[test]
+fn the_connection_chip_has_a_strip_of_its_own_in_every_example() {
+    let requests: Vec<Json> = (0..20)
+        .map(|i| {
+            serde_json::json!({
+                "id": i.to_string(),
+                "method": "orchestration.dispatchCommand",
+                "environment": "This computer",
+                "started": "12:00:00",
+            })
+        })
+        .collect();
+    for name in ["glass", "terminal", "minimal", "folders", "dashboard"] {
+        for width in [900.0, 1360.0] {
+            let mut example = Example::install(name, width);
+            let engine = &example.engine;
+            // Connected (the test's MC never is), with the MC slow to answer.
+            Bridge::of(engine).publish(
+                engine,
+                "connection",
+                serde_json::json!({
+                    "phase": "connected",
+                    "state": "connected",
+                    "status": "Connected",
+                    "title": "",
+                    "detail": "",
+                    "settling": false,
+                    "traceId": "",
+                    "canRetry": false,
+                    "needsPairing": false,
+                    "pairing": null,
+                    "pairingError": null,
+                    "versionWarning": null,
+                }),
+            );
+            Bridge::of(engine).publish(
+                engine,
+                "slowRequests",
+                serde_json::json!({
+                    "title": "Some requests are slow",
+                    "description": "The MC has not answered these yet.",
+                    "requests": requests,
+                }),
+            );
+            example.advance(50);
+            let engine = &example.engine;
+            let notice = find_where(engine, example.root, &|obj| {
+                text(engine, obj, "objectName") == "connectionNotice" && example.shown(obj)
+            })
+            .unwrap_or_else(|| panic!("{name} shows the chip at {width}"));
+            let says = example.texts(notice);
+            assert!(
+                says.iter().any(|t| t == "20 slow requests"),
+                "{name}'s chip says {says:?}"
+            );
+            let strip = lineage(engine, notice)
+                .find(|&at| text(engine, at, "objectName") == "connectionNoticeStrip")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name} at {width}: the chip at {:?} is in no strip of its own",
+                        example.at(notice)
+                    )
+                });
+            let (sx, sy) = example.at(strip);
+            let (sw, sh) = (example.width(strip), number(engine, strip, "height"));
+            assert!(
+                sy + sh <= HEIGHT,
+                "{name}'s strip is in the window at {width}"
+            );
+            let body = example.item("shellBody");
+            if !lineage(engine, strip).any(|at| at == body) {
+                let bottom = number(engine, body, "height") * number(engine, body, "scale");
+                assert!(
+                    bottom <= sy,
+                    "{name} at {width}: the shell's body ends at {bottom}, under the strip at {sy}"
+                );
+            }
+            let mut under = Vec::new();
+            let mut stack = vec![example.root];
+            while let Some(item) = stack.pop() {
+                stack.extend(engine.children(item));
+                let mut up = lineage(engine, item);
+                if !presses(engine, item)
+                    || !example.shown(item)
+                    || !lineage(engine, item).any(|at| at == body)
+                    || up.any(|at| at == strip)
+                {
+                    continue;
+                }
+                let (x, y) = example.at(item);
+                let (w, h) = (example.width(item), number(engine, item, "height"));
+                if x < sx + sw && sx < x + w && y < sy + sh && sy < y + h {
+                    under.push(format!(
+                        "{} at ({x}, {y}) {w}x{h}",
+                        text(engine, item, "objectName")
+                    ));
+                }
+            }
+            assert!(
+                under.is_empty(),
+                "{name} at {width}: the chip's strip at ({sx}, {sy}) {sw}x{sh} covers {under:?}"
+            );
+        }
+    }
+}

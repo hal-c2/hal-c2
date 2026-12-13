@@ -437,6 +437,17 @@ Feature: Connection health
     Then the warning lists each request by its method and environment
     And says when each request started
 
+  # The chip floated over the shell's toolbar, on "Open in…" and "Commit". Proved for
+  # DefaultLayout, the examples and any shell on ShellWindow by shell_examples.rs's
+  # the_connection_chip_has_a_strip_of_its_own_in_every_example, not yet by a step.
+  @desktop @backlog-desktop
+  Scenario: The window's status has a strip of its own and never covers the shell's controls
+    Given the client is connected to the MC
+    When 20 requests to the MC are not answered for 15 seconds
+    Then the window's status shows "20 slow requests" in a strip of its own
+    And the shell's body ends above that strip
+    And no control of the shell lies under it
+
   # Upstream #22212: the slow-request warning named the environment by its id.
   @backlog @desktop
   Scenario: The slow-request warning names the environment, not its id
