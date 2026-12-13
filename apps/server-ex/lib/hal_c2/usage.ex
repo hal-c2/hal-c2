@@ -424,12 +424,14 @@ defmodule HalC2.Usage do
           not MapSet.member?(live_set, path) and within?(path, dir),
           do: path
 
-    {scanned, skipped, sessions, aggregator} =
-      Enum.reduce(live ++ retained, {0, 0, MapSet.new(), aggregator}, fn path, acc ->
-        add_file(files[path], provider, acc)
-      end)
+    # A transcript unreadable on its first read has no entry; `source.unreadable`
+    # reports it.
+    entries = for path <- live ++ retained, entry = files[path], entry != nil, do: entry
 
-    malformed = Enum.sum(for path <- live ++ retained, entry = files[path], do: entry.malformed)
+    {scanned, skipped, sessions, aggregator} =
+      Enum.reduce(entries, {0, 0, MapSet.new(), aggregator}, &add_file(&1, provider, &2))
+
+    malformed = Enum.sum(for entry <- entries, do: entry.malformed)
 
     # Usage is incomplete while a transcript could not be read (its saved parse, if
     # any, still counts) or records inside one could not be understood.

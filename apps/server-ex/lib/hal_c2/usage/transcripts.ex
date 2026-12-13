@@ -174,7 +174,8 @@ defmodule HalC2.Usage.Transcripts do
   end
 
   # `offset` is where the line being assembled starts; `pending` is its bytes so far,
-  # or `{:skip, bytes, usage?}` for one past the limit, which is passed over.
+  # or `{:skip, bytes, usage?, tail}` for one past the limit, which is passed over;
+  # `tail` is the end of what was passed over, so a marker split across chunks is seen.
   defp lines(reader, provider, offset, codex) do
     read = %{
       provider: provider,
@@ -226,13 +227,12 @@ defmodule HalC2.Usage.Transcripts do
 
         read =
           case read.pending do
-            {:skip, bytes, usage?} ->
-              skip(read, bytes + at, usage? or carries_usage?(part, read.provider))
+            {:skip, bytes, usage?, tail} ->
+              {usage?, _} = scan(usage?, tail, part, read.provider)
+              skip(read, bytes + at, usage?)
 
             pending when byte_size(pending) + at > read.limit ->
-              usage? =
-                carries_usage?(pending, read.provider) or carries_usage?(part, read.provider)
-
+              {usage?, _} = scan(false, "", [pending, part], read.provider)
               skip(read, byte_size(pending) + at, usage?)
 
             pending ->
@@ -253,16 +253,13 @@ defmodule HalC2.Usage.Transcripts do
 
       :nomatch ->
         case read.pending do
-          {:skip, bytes, usage?} ->
-            %{
-              read
-              | pending:
-                  {:skip, bytes + byte_size(data), usage? or carries_usage?(data, read.provider)}
-            }
+          {:skip, bytes, usage?, tail} ->
+            {usage?, tail} = scan(usage?, tail, data, read.provider)
+            %{read | pending: {:skip, bytes + byte_size(data), usage?, tail}}
 
           pending when byte_size(pending) + byte_size(data) > read.limit ->
-            usage? = carries_usage?(pending, read.provider) or carries_usage?(data, read.provider)
-            %{read | pending: {:skip, byte_size(pending) + byte_size(data), usage?}}
+            {usage?, tail} = scan(false, "", [pending, data], read.provider)
+            %{read | pending: {:skip, byte_size(pending) + byte_size(data), usage?, tail}}
 
           pending ->
             %{read | pending: pending <> data}
@@ -270,11 +267,27 @@ defmodule HalC2.Usage.Transcripts do
     end
   end
 
-  defp carries_usage?(bytes, provider), do: String.contains?(bytes, marker(provider))
+  # Whether `pieces`, read after `tail`, carry the provider's usage marker, and the new
+  # tail: the last bytes, one short of the marker, that a marker could start in.
+  defp scan(usage?, tail, pieces, provider) do
+    marker = marker(provider)
+    keep = byte_size(marker) - 1
 
-  defp marker("claude"), do: [~s("usage")]
-  defp marker("grok"), do: [~s("turn_completed")]
-  defp marker("codex"), do: [~s("token_count")]
+    Enum.reduce(List.wrap(pieces), {usage?, tail}, fn piece, {usage?, tail} ->
+      edge = tail <> binary_part(piece, 0, min(keep, byte_size(piece)))
+      usage? = usage? or String.contains?(edge, marker) or String.contains?(piece, marker)
+      {usage?, last(if(byte_size(piece) >= keep, do: piece, else: tail <> piece), keep)}
+    end)
+  end
+
+  defp last(bytes, n) do
+    n = min(n, byte_size(bytes))
+    binary_part(bytes, byte_size(bytes) - n, n)
+  end
+
+  defp marker("claude"), do: ~s("usage")
+  defp marker("grok"), do: ~s("turn_completed")
+  defp marker("codex"), do: ~s("token_count")
 
   defp strip(line) do
     if line != "" and :binary.last(line) == ?\r,

@@ -11,7 +11,8 @@ defmodule HalC2.UsagePropTest do
 
   Scanning: requests that wait on a scan under way are answered once each, by a scan
   of their own window under their own settings; identical ones share one scan, and a
-  caller that leaves stops no one else's reply.
+  caller that leaves stops no one else's reply. A history holding a rollout that cannot
+  be read on its first read still answers, marked incomplete.
   """
 
   use ExUnit.Case, async: false
@@ -183,12 +184,13 @@ defmodule HalC2.UsagePropTest do
 
   property "every request waiting on a scan is answered once by a scan of its own",
     numtests: HalC2.Prop.numtests(30) do
-    forall requests <-
-             resize(8, non_empty(list({oneof([:week, :day]), oneof([1, 2]), boolean()}))) do
+    forall {requests, broken?} <-
+             {resize(8, non_empty(list({oneof([:week, :day]), oneof([1, 2]), boolean()}))),
+              boolean()} do
       trap_exit do
         home = HalC2.Prop.scratch_home("usage-scan")
         codex = Path.join(home, "codex")
-        write_history(codex)
+        write_history(codex, broken?)
         rates = Path.join(home, "rates.json")
         File.write!(rates, JSON.encode!(%{"openai/gpt-prop" => price(1)}))
         HalC2.Prop.put_env(:usage_rates_url, rates)
@@ -235,14 +237,18 @@ defmodule HalC2.UsagePropTest do
           Enum.all?(Enum.with_index(requests), fn {{window, price, leaves?}, i} ->
             case replies[i] do
               :left -> leaves?
-              {:ok, summary} -> answers?(summary, window, price)
+              {:ok, summary} -> answers?(summary, window, price, broken?)
               _ -> false
             end
           end)
 
         (scans == distinct and answered?)
         |> when_fail(
-          IO.puts("Requests: #{inspect(requests)}\nScans: #{scans}\nReplies: #{inspect(replies)}")
+          IO.puts("""
+          Requests: #{inspect(requests)} (broken: #{broken?})
+          Scans: #{scans}
+          Replies: #{inspect(replies)}
+          """)
         )
       end
     end
@@ -305,20 +311,24 @@ defmodule HalC2.UsagePropTest do
     )
   end
 
-  defp answers?(summary, window, price) do
+  defp answers?(summary, window, price, broken?) do
     since = if window == :week, do: Date.add(Date.utc_today(), -6), else: Date.utc_today()
+    [codex] = Enum.filter(summary["sources"], &(&1["fingerprint"]["provider"] == "codex"))
 
     summary["sinceDay"] == Date.to_iso8601(since) and
+      codex["status"] == if(broken?, do: "partial", else: "ok") and
       Enum.all?(summary["buckets"], &(abs(&1["costUsd"] - 10 * price / 1_000_000) < 1.0e-12))
   end
 
-  defp write_history(codex) do
+  # `broken?` adds a rollout that is not zstd, so no read of it ever succeeds.
+  defp write_history(codex, broken?) do
     path = Path.join([codex, "sessions", "rollout-scan.jsonl"])
     File.mkdir_p!(Path.dirname(path))
     at = System.system_time(:millisecond) - 60_000
     meta = %{"type" => "session_meta", "payload" => %{"id" => "scan"}}
     turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-prop"}}
     File.write!(path, Enum.map_join([meta, turn, count(at, 0, 10, 10)], &line_bytes/1))
+    if broken?, do: File.write!(Path.join(Path.dirname(path), "rollout-broken.jsonl.zst"), "x")
   end
 
   defp price(per_million),

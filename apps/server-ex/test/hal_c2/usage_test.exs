@@ -418,6 +418,47 @@ defmodule HalC2.UsageTest do
     assert Enum.all?(summary["sources"], &(&1["malformedRecords"] == 0))
   end
 
+  test "a transcript unreadable on its first read leaves the scan incomplete, not failed",
+       ctx do
+    File.write!(Path.join(ctx.codex, "r.jsonl"), codex_lines("s", [9]))
+    # Not zstd at all, as a rollout cut short or corrupted on disk reads.
+    File.write!(Path.join(ctx.codex, "broken.jsonl.zst"), "not zstd")
+    start(ctx.home, ctx.settings)
+
+    summary = summary()
+    assert output_tokens(summary) == 9
+
+    # Reported as unread, not also as a transcript without usage.
+    assert [
+             %{
+               "status" => "partial",
+               "scannedFiles" => 1,
+               "skippedFiles" => 0,
+               "message" => message
+             }
+           ] =
+             Enum.filter(summary["sources"], &(&1["fingerprint"]["provider"] == "codex"))
+
+    assert message =~ "1 transcript could not be read"
+  end
+
+  test "an over-long line is counted malformed when its usage marker straddles a chunk",
+       ctx do
+    Application.put_env(:hal_c2, :usage_max_line_bytes, 600)
+    on_exit(fn -> Application.delete_env(:hal_c2, :usage_max_line_bytes) end)
+
+    # Reads are 64 KiB; the marker starts four bytes before the boundary.
+    prefix = ~s({"payload":{"output":")
+    suffix = ~s(","type":"token_count"}})
+    filler = 65_536 - 4 - byte_size(prefix) - byte_size(~s(","type":))
+    line = prefix <> String.duplicate("x", filler) <> suffix
+    path = Path.join(ctx.codex, "split.jsonl")
+    File.write!(path, line <> "\n")
+
+    assert :binary.match(line, ~s("token_count")) == {65_536 - 4, 13}
+    assert %{malformed: 1, records: []} = HalC2.Usage.Transcripts.read(path, "codex")
+  end
+
   test "the host id is kept in the home and an operator's id wins", ctx do
     previous = System.get_env("HAL_C2_HOST_ID")
     System.delete_env("HAL_C2_HOST_ID")
