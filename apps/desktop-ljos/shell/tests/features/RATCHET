@@ -2012,6 +2012,7 @@ providers/provider-instances.feature: Provider status headlines [not checked yet
 providers/provider-instances.feature: Provider status headlines [not installed, Not found]
 providers/provider-instances.feature: Provider status headlines [signed in, Authenticated]
 providers/provider-instances.feature: Provider status headlines [signed out, Not authenticated]
+providers/provider-instances.feature: Two clients adding the same instance: the second is told the name is taken
 providers/provider-setup.feature: Signing out asks for confirmation and keeps history
 providers/usage-limits.feature: A Grok account with no metered usage yet stays in Limits
 providers/usage-limits.feature: An account named by its email is hidden in the /usage-limits answer until asked for
