@@ -74,7 +74,16 @@ Feature: The example shells behave as the built-in one does
         | shell     |
         | terminal  |
         | dashboard |
-        | minimal   |
+
+    # The minimal shell asks macOS for a plain framed window: its own title bar, at the bottom,
+    # is for the other platforms' frameless windows and stays hidden here.
+    @desktop @backlog-desktop
+    Scenario: The minimal shell on macOS keeps the system's title bar
+      Given the desktop runs on macOS
+      When the window is drawn by the minimal example shell
+      Then the system's title bar shows the traffic lights and the window's title
+      And the shell's own title bar is not shown
+      And no drawn window buttons are shown
 
   Rule: The terminal example's status line reads out
 
