@@ -143,7 +143,7 @@ Feature: What the engine projects for clients
 
   # Upstream #24614: a provider whose event stream failed showed its formatted internal error,
   # stack trace and nested cause as the session error.
-  @mc @backlog
+  @mc
   Scenario: A provider session that breaks shows a readable error, not its stack trace
     Given the provider session of "t1" fails with an error carrying a stack trace and a nested cause
     Then the shell row of "t1" shows the same short, redacted message a failed turn would
@@ -229,7 +229,9 @@ Feature: What the engine projects for clients
       | the phone sends a message queued for "t1-child"     | the message is sent once its family is read, not dropped  |
       | the user deletes a thread that shares the worktree  | the MC is asked which threads use the worktree first      |
   # Upstream #25696: at 32,767 threads the shell snapshot hit SQLite's variable limit, so no
-  # client got a thread list and startup could fail.
+  # client got a thread list and startup could fail. The MC's shell reads bind no variable per
+  # thread, which test/hal_c2/store_test.exs shows at 32,768; running this scenario itself
+  # would mean that many threads in a running MC.
   @backlog @mc @priority-low
   Scenario: The shell snapshot loads with more than 32,767 threads
     Given the environment holds 32,767 active threads
@@ -409,10 +411,9 @@ Feature: What the engine projects for clients
       | a file change                         | the before and after text and the diff | the file and its change counts                 |
       | a handoff to another provider         | the handoff summary                    | the providers and models it went between       |
 
-  # The MC keeps a provider-defined tool's output up to 16,384 bytes on the wire, and the
-  # clients show it (TimelineModel.cpp, the TUI's toolSummary); dropping it for the ids it
-  # named and whether it failed needs the clients to stop reading `output` first.
-  @mc @backlog @priority-high
+  # The clients read a tool's output only for its tool summaries (the desktop's summary.rs,
+  # the TUI's halC2Tools.ts): the ids it named and whether it failed, which is what is sent.
+  @mc @priority-high
   Scenario: A provider-defined tool's raw output is left out of what a subscriber is sent
     Given "t1" has a call to a tool the provider defined
     When a client reads or follows "t1"
@@ -472,21 +473,21 @@ Feature: What the engine projects for clients
     Then it receives the full diff
     And the stored command outputs, tool results and handoff transcripts are unchanged
 
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: The first shell snapshot does not wait for repository lookups
     Given project "demo" has a repository whose identity is not resolved yet
     When a client subscribes to the shell
     Then it receives every project and thread row at once
     And the repository details of "demo" follow as an update that carries no thread rows
 
-  @mc @backlog
+  @mc
   Scenario: A client that already holds a shell snapshot is not sent the rows again
     Given a client loaded the shell snapshot before connecting
     When it subscribes to the shell after that snapshot's sequence
     Then it receives only what changed since and the repository details that have resolved
     And it is not sent the full list of rows again
 
-  @mc @backlog
+  @mc
   Scenario: An unchanged repository refresh is not sent twice
     Given a client is subscribed to the shell
     When the repository details of "demo" are refreshed and nothing changed

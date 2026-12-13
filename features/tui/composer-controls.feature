@@ -270,8 +270,9 @@ Feature: Composer controls and new-thread drafts in the terminal
     And "access ▸ " is in the accent colour and "↑/↓ or click · Enter apply · Esc cancel" in the dim colour
     And the prompt is still shown under the picker
 
-  @tui @backlog @priority-low
+  @tui @priority-low
   Scenario: Each picker option is its name over its description
+    Given the terminal is 120 columns wide
     When the user opens the runtime access picker
     Then the picker's rows read:
       | row                                                                |
@@ -299,14 +300,21 @@ Feature: Composer controls and new-thread drafts in the terminal
       | fails to load    | failed to load    | error  |
       | is empty         | nothing to choose | dim    |
 
-  @tui @backlog
+  @tui
   Scenario: Adding a project opens above the prompt with its sources listed
+    Given the terminal is 120 columns wide
     When the user chooses "Add project" from the command palette
     Then the add-project box has a rounded border in the accent colour
     And the prompt is still shown under the add-project box
     And the add-project box's first row reads "＋ Search project sources…" with "Select" at its right end in the accent colour
     And the add-project box's second row reads "New project · Source ▸ ↑/↓ navigate · Enter select · Tab edit · Esc back"
     And the add-project box's next rows read "▸ Local folder" and "    Browse a folder on disk"
+
+  @tui
+  Scenario: A narrow add-project box wraps its keys instead of clipping them
+    Given the terminal is 100 columns wide
+    When the user chooses "Add project" from the command palette
+    Then the add-project box's second and third rows together read "New project · Source ▸ ↑/↓ navigate · Enter select · Tab edit · Esc back"
 
   @tui
   Scenario: A source that needs setup says so in the warning colour
@@ -323,8 +331,9 @@ Feature: Composer controls and new-thread drafts in the terminal
     When the user presses "Tab"
     Then the add-project list has the keys again
 
-  @tui @backlog
+  @tui
   Scenario: Browsing a local folder names the path and its action
+    Given the terminal is 120 columns wide
     When the user chooses "Add project" from the command palette
     And the user chooses the "Local folder" source
     Then the add-project box's first row ends with "Add" in the accent colour

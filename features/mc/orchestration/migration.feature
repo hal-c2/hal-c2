@@ -114,7 +114,7 @@ Feature: Bringing history over from the Node server
     Then the threads are migrated with their transcripts, pull request links and attachments
     And clients see migration progress with the number of threads while it runs
 
-  # The scenarios below describe how the Node server migrates version 1 threads as it
+  # The next four scenarios describe how the Node server migrates version 1 threads as it
   # starts. They share the keep-or-drop decision of the scenario above.
   @mc @backlog
   Scenario: Version 1 threads are listed before their transcripts are migrated
@@ -146,7 +146,7 @@ Feature: Bringing history over from the Node server
     And they are told it is complete once the last transcript is in
     And a start with nothing left to migrate announces no migration
 
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A version 1 thread with unusable details is migrated with defaults
     Given a version 1 thread has <detail>
     When the thread is migrated
@@ -166,27 +166,28 @@ Feature: Bringing history over from the Node server
 
   # Upstream #15920: a message whose optional context could not be read stopped startup; the
   # migration now drops that context and keeps the message.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A version 1 message with an unreadable context keeps its text
     Given a version 1 message carries one context that can be read and one that cannot
     When the thread is migrated
     Then the message keeps its text and the readable context
     And the migration goes on to the next thread
 
-  @mc @backlog
+  @mc
   Scenario: A linked pull request of a version 1 thread joins its pull request list once
     Given a version 1 thread has a linked pull request that is also in its list of pull requests
     When the thread is migrated
     Then the pull request appears once in the thread's pull requests
 
-  @mc @backlog
+  # The Node server repairs these as it starts; the MC brings them over when it imports.
+  @mc
   Scenario: Threads migrated by an earlier version gain the details added since
     Given a version 1 thread was migrated before pins, snoozes and pull request lists were carried over
-    When the MC starts
+    When the MC imports that database
     Then the thread gains its pin, snooze, unsettle time, pull requests and place in the active order from the version 1 data
     And a detail the user has changed since the migration is left as it is
 
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: A deleted version 1 thread stays deleted after migration
     Given a version 1 thread was deleted before the migration
     When the thread is migrated

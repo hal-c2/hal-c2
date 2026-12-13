@@ -85,7 +85,6 @@ fn flag(hub: &Hub, root: ObjectId, name: &str) -> bool {
 /// the composer's bindings hear of it. Once the app has had time to catch
 /// up, the composer is there for the thread the window shows.
 #[test]
-#[ignore = "passes once the Ljós pin carries hal-c2/ljos-ui#1073"]
 fn a_thread_opened_by_a_tap_that_ran_out_of_time_still_has_its_composer() {
     let hub = on_threads(&["t1", "t2"]);
     let (root, _window) = probe(&hub);
