@@ -41,7 +41,7 @@ Item {
                 y: toY(column.values[index] ?? 0)
             })));
             return {
-                color: entry.color,
+                tint: UsageChartMath.seriesColor(entry),
                 total: columns.reduce((sum, column) => sum + (column.values[index] ?? 0), 0),
                 line: line,
                 area: line === "" ? "" : line + " L" + plot.width.toFixed(2) + "," + plot.height + " L0," + plot.height + " Z"
@@ -120,7 +120,7 @@ Item {
 
                 ShapePath {
                     strokeColor: "transparent"
-                    fillColor: fill.entry ? Qt.alpha(fill.entry.color, 0.12) : "transparent"
+                    fillColor: fill.entry ? Qt.alpha(fill.entry.tint, 0.12) : "transparent"
 
                     PathSvg {
                         path: fill.entry ? fill.entry.area : ""
@@ -141,7 +141,7 @@ Item {
                 preferredRendererType: Shape.CurveRenderer
 
                 ShapePath {
-                    strokeColor: stroke.entry ? stroke.entry.color : "transparent"
+                    strokeColor: stroke.entry ? stroke.entry.tint : "transparent"
                     strokeWidth: 2
                     fillColor: "transparent"
                     capStyle: ShapePath.RoundCap
@@ -193,11 +193,12 @@ Item {
             ColumnLayout {
                 id: readoutRows
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.leftMargin: Theme.space.sm
                 anchors.rightMargin: 10
                 anchors.topMargin: 8
-                anchors.bottomMargin: 8
                 spacing: 2
 
                 Label {
@@ -211,34 +212,42 @@ Item {
                 Repeater {
                     model: chart.series
 
-                    delegate: RowLayout {
+                    delegate: Item {
                         id: part
 
                         required property var modelData
                         required property int index
 
                         Layout.fillWidth: true
-                        spacing: Theme.space.sm
+                        implicitWidth: partRow.implicitWidth
+                        implicitHeight: partRow.implicitHeight
 
-                        ProviderIcon {
-                            driverKind: part.modelData.driverKind
-                            size: 12
-                        }
+                        RowLayout {
+                            id: partRow
 
-                        Label {
-                            Layout.fillWidth: true
-                            Layout.rightMargin: Theme.space.sm
-                            text: part.modelData.label
-                            color: chart.muted
-                            font.pixelSize: Theme.type.meta.size
-                            elide: Text.ElideRight
-                        }
+                            width: parent.width
+                            spacing: Theme.space.sm
 
-                        ChartLabel {
-                            objectName: "usageChartValue_" + part.index
-                            text: readout.column ? chart.format(readout.column.values[part.index] ?? 0) : ""
-                            color: chart.foreground
-                            font.pixelSize: Theme.type.meta.size
+                            ProviderIcon {
+                                driverKind: part.modelData.driverKind
+                                size: 12
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: Theme.space.sm
+                                text: part.modelData.label
+                                color: chart.muted
+                                font.pixelSize: Theme.type.meta.size
+                                elide: Text.ElideRight
+                            }
+
+                            ChartLabel {
+                                objectName: "usageChartValue_" + part.index
+                                text: readout.column ? chart.format(readout.column.values[part.index] ?? 0) : ""
+                                color: chart.foreground
+                                font.pixelSize: Theme.type.meta.size
+                            }
                         }
                     }
                 }

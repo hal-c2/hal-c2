@@ -68,10 +68,13 @@ Item {
         slot.shown = shown;
     }
 
+    readonly property Item content: slot.vertical ? columnContent : rowContent
+
     implicitWidth: slot.fill ? 0 : content.implicitWidth
     implicitHeight: slot.fill ? 0 : content.implicitHeight
     onModeChanged: rebuild()
     onFillChanged: rebuild()
+    onVerticalChanged: rebuild()
     Component.onCompleted: {
         PluginRegistry.mount(slot.name, 1);
         rebuild();
@@ -92,22 +95,26 @@ Item {
         visible: slot.fill
     }
 
-    Grid {
-        id: content
+    Row {
+        id: rowContent
 
-        visible: !slot.fill
-
-        rows: slot.vertical ? -1 : 1
-        columns: slot.vertical ? 1 : -1
+        visible: !slot.fill && !slot.vertical
         spacing: slot.spacing
-        verticalItemAlignment: Grid.AlignVCenter
+    }
 
-        Item {
-            id: fallback
+    Column {
+        id: columnContent
 
-            visible: slot.builtInVisible && children.length > 0
-            implicitWidth: childrenRect.width
-            implicitHeight: childrenRect.height
-        }
+        visible: !slot.fill && slot.vertical
+        spacing: slot.spacing
+    }
+
+    Item {
+        id: fallback
+
+        parent: slot.content
+        visible: slot.builtInVisible && children.length > 0
+        implicitWidth: childrenRect.width
+        implicitHeight: childrenRect.height
     }
 }

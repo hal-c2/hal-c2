@@ -23,10 +23,58 @@ Loader {
     readonly property bool titleBar: status === Loader.Ready && item?.titleBar === true
 
     active: brick.length > 0
-    source: active ? Qt.resolvedUrl(brick + ".qml") : ""
+    sourceComponent: {
+        switch (brick) {
+        case "ThreadView":
+            return threadViewComponent;
+        case "PullRequestsPage":
+            return pullRequestsPageComponent;
+        case "HomePage":
+            return homePageComponent;
+        case "UsagePage":
+            return usagePageComponent;
+        case "SpaceWorkspace":
+            return spaceWorkspaceComponent;
+        case "FlowsPage":
+            return flowsPageComponent;
+        default:
+            return null;
+        }
+    }
     onLoaded: {
         item.radius = Qt.binding(() => host.radius);
         if ("touch" in item)
             item.touch = Qt.binding(() => host.touch);
+    }
+
+    Component {
+        id: threadViewComponent
+
+        ThreadView {}
+    }
+    Component {
+        id: pullRequestsPageComponent
+
+        PullRequestsPage {}
+    }
+    Component {
+        id: homePageComponent
+
+        HomePage {}
+    }
+    Component {
+        id: usagePageComponent
+
+        UsagePage {}
+    }
+    Component {
+        id: spaceWorkspaceComponent
+
+        SpaceWorkspace {}
+    }
+    Component {
+        id: flowsPageComponent
+
+        FlowsPage {}
     }
 }
