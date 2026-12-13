@@ -166,7 +166,8 @@ defmodule HalC2.Search do
   end
 
   defp matches(query, limit) do
-    pattern = "%" <> String.replace(query, ~r/[!%_]/, "!\\0") <> "%"
+    patterns =
+      for word <- words(query), do: "%" <> String.replace(word, ~r/[!%_]/, "!\\0") <> "%"
 
     active =
       for {{_mc, id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
@@ -175,7 +176,7 @@ defmodule HalC2.Search do
           do: {id, row}
 
     Store.path()
-    |> Store.search_messages(pattern, 2_000)
+    |> Store.search_messages(patterns, 2_000)
     |> Enum.filter(fn {thread_id, _, _, _} -> Map.has_key?(active, thread_id) end)
     |> Enum.group_by(&elem(&1, 0))
     |> Enum.map(fn {thread_id, found} ->
@@ -197,6 +198,10 @@ defmodule HalC2.Search do
     |> Enum.map(fn {_, text, match} -> Map.put(match, "snippet", snippet(text, query)) end)
   end
 
+  # The words of a query, folded: a message matches when it holds every one, in any order,
+  # so a short word such as "в" is checked on its own and not as part of the whole phrase.
+  defp words(query), do: query |> HalC2.TextFold.fold() |> String.split()
+
   # The text around the first match, cut to fit, without the markup HAL-C2
   # wraps around what it hands an agent (a delegated task's result, with its
   # task and thread ids), so a reader sees words, never ids.
@@ -207,11 +212,18 @@ defmodule HalC2.Search do
       text
     else
       body = @snippet - 4
-      index = text |> String.downcase() |> :binary.match(String.downcase(query))
+      folded = HalC2.TextFold.fold(text)
+      # The whole phrase if it is there as written, else its longest word.
+      needle =
+        if :binary.match(folded, HalC2.TextFold.fold(query)) != :nomatch,
+          do: HalC2.TextFold.fold(query),
+          else: query |> words() |> Enum.max_by(&String.length/1)
+
+      index = :binary.match(folded, needle)
 
       match =
         case index do
-          {byte, _} -> text |> binary_part(0, byte) |> String.length()
+          {byte, _} -> folded |> binary_part(0, byte) |> String.length()
           :nomatch -> 0
         end
 

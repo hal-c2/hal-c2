@@ -125,6 +125,7 @@ defmodule HalC2.Store do
       text TEXT NOT NULL,
       created_at TEXT,
       typed INTEGER,
+      folded TEXT,
       PRIMARY KEY (stream, id)
     )
     """
@@ -354,17 +355,26 @@ defmodule HalC2.Store do
     do: GenServer.cast(store, {:index_messages, stream_id, messages})
 
   @doc """
-  Indexed messages whose text contains `pattern` (a `LIKE` pattern escaped with
-  `!`), newest first, as `{stream_id, role, text, created_at}`.
+  Indexed messages whose folded text (`HalC2.TextFold`) contains `pattern` (a `LIKE`
+  patterns, one per word of a folded query, escaped with `!`; a message must match all), newest first, as `{stream_id, role, text, created_at}`.
   """
-  def search_messages(path, pattern, limit) do
+  def search_messages(path, patterns, limit) do
+    patterns = List.wrap(patterns)
+
+    where =
+      patterns
+      |> Enum.with_index(1)
+      |> Enum.map_join(" AND ", fn {_, i} -> "m.folded LIKE ?#{i} ESCAPE '!'" end)
+
+    n = length(patterns) + 1
+
     sql = """
     SELECT s.id, m.role, m.text, m.created_at FROM messages m
     JOIN streams s ON s.key = m.stream
-    WHERE m.text LIKE ?1 ESCAPE '!' ORDER BY m.created_at DESC LIMIT ?2
+    WHERE #{where} ORDER BY m.created_at DESC LIMIT ?#{n}
     """
 
-    with_query(path, sql, [pattern, limit], fn db, stmt ->
+    with_query(path, sql, patterns ++ [limit], fn db, stmt ->
       db
       |> step_reduce(stmt, [], fn [id, role, text, at], acc -> [{id, role, text, at} | acc] end)
       |> Enum.reverse()
@@ -874,6 +884,7 @@ defmodule HalC2.Store do
   defp open(path, db) do
     Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
     add_typed(db)
+    add_folded(db)
 
     :ok =
       Sqlite3.execute(
@@ -998,6 +1009,38 @@ defmodule HalC2.Store do
         db,
         "CREATE INDEX IF NOT EXISTS messages_untyped ON messages(stream) WHERE typed IS NULL"
       )
+  end
+
+  # The text search compares (`HalC2.TextFold`), added beside `text`. A store that lacks the
+  # column has it filled once, from the text, before anything searches.
+  defp add_folded(db) do
+    {:ok, stmt} =
+      Sqlite3.prepare(db, "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'folded'")
+
+    missing? = Sqlite3.step(db, stmt) == :done
+    :ok = Sqlite3.release(db, stmt)
+
+    if missing? do
+      :ok = Sqlite3.execute(db, "ALTER TABLE messages ADD COLUMN folded TEXT")
+      {:ok, read} = Sqlite3.prepare(db, "SELECT rowid, text FROM messages")
+      rows = read_rows(db, read, [])
+      :ok = Sqlite3.release(db, read)
+
+      for {rowid, text} <- rows,
+          do:
+            :ok =
+              exec(db, "UPDATE messages SET folded = ?1 WHERE rowid = ?2", [
+                HalC2.TextFold.fold(text),
+                rowid
+              ])
+    end
+  end
+
+  defp read_rows(db, stmt, acc) do
+    case Sqlite3.step(db, stmt) do
+      {:row, [rowid, text]} -> read_rows(db, stmt, [{rowid, text} | acc])
+      :done -> acc
+    end
   end
 
   # The schema version a store was written with, or 0 for a new file.
@@ -1288,8 +1331,8 @@ defmodule HalC2.Store do
   defp index_message(db, key, {id, role, text, created_at, typed?}) do
     exec(
       db,
-      "INSERT INTO messages (stream, id, role, text, created_at, typed) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(stream, id) DO UPDATE SET role = excluded.role, text = excluded.text, created_at = excluded.created_at, typed = excluded.typed",
-      [key, id, role, text, created_at, if(typed?, do: 1, else: 0)]
+      "INSERT INTO messages (stream, id, role, text, created_at, typed, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(stream, id) DO UPDATE SET role = excluded.role, text = excluded.text, created_at = excluded.created_at, typed = excluded.typed, folded = excluded.folded",
+      [key, id, role, text, created_at, if(typed?, do: 1, else: 0), HalC2.TextFold.fold(text)]
     )
   end
 

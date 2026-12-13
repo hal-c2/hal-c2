@@ -368,6 +368,7 @@ defmodule HalC2.StoreTest do
       DROP INDEX messages_typed;
       DROP INDEX messages_untyped;
       ALTER TABLE messages DROP COLUMN typed;
+      ALTER TABLE messages DROP COLUMN folded;
       INSERT INTO messages (stream, id, role, text, created_at)
         SELECT key, 'm1', 'user', 'old', '2026-01-01T09:00:00Z' FROM streams;
       """)
@@ -383,6 +384,28 @@ defmodule HalC2.StoreTest do
     _ = :sys.get_state(Store)
     assert Store.typed_messages_since(path, "2026-01-01") == [{"t1", "2026-01-01", 1}]
     refute Store.untyped_messages?(path)
+  end
+
+  test "a store that had no folded text gains it from the text", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    :ok = stop_supervised(Store)
+
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      ALTER TABLE messages DROP COLUMN folded;
+      INSERT INTO messages (stream, id, role, text, created_at, typed)
+        SELECT key, 'm1', 'user', 'École fermée, don’t', '2026-01-01T09:00:00Z', 1 FROM streams;
+      """)
+
+    :ok = Sqlite3.close(db)
+    start_supervised!({Store, path: path})
+
+    assert [{"t1", "user", "École fermée, don’t", _}] =
+             Store.search_messages(path, ["%ecole%", "%don't%"], 10)
+
+    assert Store.search_messages(path, ["%ecole%", "%absent%"], 10) == []
   end
 
   test "the meta entries under a prefix are read in one go, and only those", %{path: path} do

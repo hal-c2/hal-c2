@@ -28,7 +28,7 @@ Feature: Searching threads by what was said
 
   # Upstream #30332: a query word under three letters was checked with a lower-casing that folds only
   # ASCII, so a short non-Latin word in another case or without its accent dropped the thread.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A short word matches in any case or accent, whatever its script
     Given thread "t1" has a user message "<message>"
     When a client searches for "<query>"

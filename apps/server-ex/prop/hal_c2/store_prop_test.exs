@@ -178,7 +178,7 @@ defmodule HalC2.StorePropTest do
   @stored_at 1_750_000_000_000
 
   # Texts are built from words that exercise LIKE's wildcards and escape, and mixed case.
-  @words ["alpha", "Beta", "a%b", "c_d", "bang!", " "]
+  @words ["alpha", "Beta", "a%b", "c_d", "bang!", " ", "Éclair", "naïve", "don’t", "ОШИБКА"]
   defp messages do
     resize(
       3,
@@ -197,7 +197,25 @@ defmodule HalC2.StorePropTest do
   defp message_ids, do: let(ids <- resize(3, list(oneof(@message_ids))), do: Enum.uniq(ids))
 
   defp text, do: let(words <- resize(3, list(oneof(@words))), do: Enum.join(words))
-  defp needle, do: oneof(["alpha", "beta", "BETA", "a%b", "c_d", "d!", "a", " ", "x"])
+
+  defp needle,
+    do:
+      oneof([
+        "alpha",
+        "beta",
+        "BETA",
+        "a%b",
+        "c_d",
+        "d!",
+        "a",
+        " ",
+        "x",
+        "eclair",
+        "ÉCLAIR",
+        "naive",
+        "don't",
+        "ошибка"
+      ])
 
   def precondition(_state, _call), do: true
 
@@ -383,14 +401,15 @@ defmodule HalC2.StorePropTest do
     Enum.sort(result) == Enum.sort(expected)
   end
 
-  # Search finds exactly the indexed texts that contain the needle, newest first.
+  # Search finds exactly the indexed texts that contain the needle, newest first, whatever
+  # their case, accents or apostrophes.
   def postcondition(state, {:call, _, :search_messages, [needle, limit]}, result) do
-    needle = String.downcase(needle)
+    needle = HalC2.TextFold.fold(needle)
 
     expected =
       for {id, messages} <- state.messages,
           {_, {role, text, created_at, _typed?}} <- messages,
-          String.contains?(String.downcase(text), needle),
+          String.contains?(HalC2.TextFold.fold(text), needle),
           do: {id, role, text, created_at}
 
     result == expected |> Enum.sort_by(&elem(&1, 3), :desc) |> Enum.take(limit)
@@ -634,7 +653,7 @@ defmodule HalC2.StorePropTest do
   end
 
   def search_messages(needle, limit) do
-    escaped = String.replace(needle, ["!", "%", "_"], &("!" <> &1))
+    escaped = String.replace(HalC2.TextFold.fold(needle), ["!", "%", "_"], &("!" <> &1))
     Store.search_messages(Store.home_path(), "%" <> escaped <> "%", limit)
   end
 
