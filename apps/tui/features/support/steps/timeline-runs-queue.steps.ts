@@ -178,7 +178,13 @@ step("an attachment of {int} bytes", async (ctx: ThreadWorld, bytes: number) => 
     messages: [
       message("m-1", "user", "Here they are", 1, {
         attachments: [
-          { type: "file", id: "att-f", name: "a.pdf", mimeType: "application/pdf", sizeBytes: bytes },
+          {
+            type: "file",
+            id: "att-f",
+            name: "a.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: bytes,
+          },
           { type: "image", id: "att-i", name: "a.png", mimeType: "image/png", sizeBytes: bytes },
         ],
       } as never),
