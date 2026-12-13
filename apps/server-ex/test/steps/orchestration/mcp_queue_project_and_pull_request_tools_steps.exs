@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/mc/orchestration/mcp-queue-project-and-pull-request-tools.feature`:
   the MCP tools for queued messages, pending questions, projects, worktree handoffs
@@ -819,7 +821,12 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     [started, release] = for name <- ["started", "release"], do: Path.join(dir, name)
     for fifo <- [started, release], do: {_, 0} = System.cmd("mkfifo", [fifo])
     hook = Path.join([root, ".git", "hooks", "post-checkout"])
-    File.write!(hook, "#!/bin/sh\necho started > '#{started}'\ncat '#{release}' > /dev/null\n")
+
+    File.write!(
+      hook,
+      "#!/bin/sh\necho started > #{sh(started)}\ncat #{sh(release)} > /dev/null\n"
+    )
+
     File.chmod!(hook, 0o755)
 
     task =
@@ -835,7 +842,7 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   end
 
   step "the handoff tries to point {string} at the new worktree", %{args: [thread]} = context do
-    {_, 0} = System.cmd("sh", ["-c", "echo go > '#{context.release}'"])
+    {_, 0} = System.cmd("sh", ["-c", "echo go > #{sh(context.release)}"])
     result = Task.await(context.handoff, 30_000)
     assert World.row(context, thread)["branch"] == "elsewhere"
     Map.put(context, :mcp_result, result)
