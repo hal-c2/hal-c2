@@ -231,6 +231,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.history/3" => @host,
       "HalC2.Plugins.Host.project_threads/2" => @host,
       "HalC2.Plugins.Host.thread_project/2" => @host,
+      "HalC2.Plugins.Host.delegated_by/2" => @host,
       "HalC2.Plugins.Host.feed_backlog/1" => @host,
       "HalC2.Plugins.Host.await_feed/2" => @host,
       "HalC2.Plugins.Host.run_active?/3" => @host,
