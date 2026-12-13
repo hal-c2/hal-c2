@@ -461,7 +461,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let spaceError: string | null = null;
   let unsubscribeSpace: (() => void) | null = null;
   let pageId: string | null = null;
-  let pendingReveal: { readonly pageId: string; readonly blockId: string } | null = null;
+  let pendingReveal: {
+    readonly pageId: string;
+    readonly blockId: string;
+    readonly title: string;
+  } | null = null;
   let highlightedBlockId: string | null = null;
   let centerReveal = false;
   let viewersPage: string | null = null;
@@ -1524,6 +1528,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       return;
     }
     const target = pendingReveal.blockId;
+    // A deferred link can settle on a page trashed in the meantime: say so, mark nothing.
+    const opened = pageById(pageId);
+    if (opened && !isLive(opened)) {
+      const label = pendingReveal.title.trim() || opened.title.trim();
+      pendingReveal = null;
+      options.status(
+        label ? `"${label}" is in the trash.` : "Linked page is in the trash.",
+        "info",
+      );
+      return;
+    }
     if (blocksOf(pageId).some((block) => block.id === target)) {
       pendingReveal = null;
       selected.page = `block:${target}`;
@@ -1817,11 +1832,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /** Opens a page; `key` is its row in the tree (a trashed page's is `trash:<id>`). */
-  const openPage = (id: string, key = `page:${id}`, blockId: string | null = null) => {
+  const openPage = (
+    id: string,
+    key = `page:${id}`,
+    blockId: string | null = null,
+    title = "",
+    resetSelection = false,
+  ) => {
     generation += 1;
     clearHighlight();
-    pendingReveal = blockId && blockId.length > 0 ? { pageId: id, blockId } : null;
-    if (pageId !== id) {
+    pendingReveal = blockId && blockId.length > 0 ? { pageId: id, blockId, title } : null;
+    // A search hit without a block lands at the page top even when that page is already open.
+    if (pageId !== id || (resetSelection && !pendingReveal)) {
       selected.page = null;
       selectedIndex.page = 0;
       nextKind = "paragraph";
@@ -2239,16 +2261,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     title?: string,
     beforeOpen?: () => void,
     blockId?: string | null,
+    fromSearch = false,
   ) => {
     const target = pageById(targetPageId ?? null);
     if (target && isLive(target)) {
       beforeOpen?.();
-      openPage(target.id, `page:${target.id}`, blockId ?? null);
+      openPage(target.id, `page:${target.id}`, blockId ?? null, title ?? "", fromSearch);
       return;
     }
     if (!target && !space.ready && targetPageId) {
       beforeOpen?.();
-      openPage(targetPageId, `page:${targetPageId}`, blockId ?? null);
+      openPage(targetPageId, `page:${targetPageId}`, blockId ?? null, title ?? "", fromSearch);
       return;
     }
     if (target) {
@@ -2432,7 +2455,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (view === "search") {
       if (entry?.kind === "searchHit") {
         const hit = searchState?.results.find((item) => item.pageId === entry.id);
-        openLinkedPage(entry.id, hit?.title, closeSearch, hit?.blockId ?? null);
+        openLinkedPage(entry.id, hit?.title, closeSearch, hit?.blockId ?? null, true);
       }
       return;
     }
@@ -3819,6 +3842,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const keys = entryKeys(allRows());
     const index = keys.indexOf(key);
     if (index < 0) return;
+    if (key !== selected[view]) clearHighlight();
     selected[view] = key;
     selectedIndex[view] = index;
     publish();

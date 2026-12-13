@@ -1855,4 +1855,78 @@ describe("Space search hit scroll and highlight", () => {
     expect(target?.highlighted).toBe(true);
     t.controller.dispose();
   });
+
+  const hit = (blockId: string | null, matchedIn = blockId ? "body" : "title") => ({
+    results: [{ pageId: "p1", title: "Runbook", snippet: "", matchedIn, blockId }],
+  });
+
+  test("a title-only hit on the page already open goes to its top and drops the old mark", async () => {
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", hit("b28"));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().rows.find((row) => row.key === "block:b28")?.highlighted).toBe(true);
+
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Runbook");
+    t.reply("space.search", hit(null));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    expect(t.view().rows[0]?.key).toBe("block:b1");
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    expect(t.view().rows.find((row) => row.selected)?.key).toBe("block:b1");
+    t.controller.dispose();
+  });
+
+  test("selecting another key drops the mark; selecting the marked key again keeps it", async () => {
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", hit("b28"));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    t.select("block:b28");
+    expect(t.view().rows.find((row) => row.key === "block:b28")?.highlighted).toBe(true);
+    t.select("block:b27");
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    t.controller.dispose();
+  });
+
+  test("a deferred hit that settles on a trashed page says so and marks nothing", async () => {
+    const t = setup(undefined, { height: () => 12 });
+    t.controller.dispatch("space.open", {});
+    t.send("spaces", snapshot(1, [space("s1", "Research")]));
+    t.select("space:s1");
+    t.controller.dispatch("space.activate", {});
+    t.send("space:s1", { type: "snapshot", part: 0, done: false, offset: 0, rows: [] });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", hit("b28"));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    t.send("space:s1", {
+      type: "snapshot",
+      part: 1,
+      done: true,
+      offset: 0,
+      rows: [page("p1", "Runbook", { trashedAt: at }), ...manyBlocks("p1", 30)],
+    });
+
+    expect(t.statuses.some((text) => text.includes("is in the trash"))).toBe(true);
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    t.controller.dispose();
+  });
 });

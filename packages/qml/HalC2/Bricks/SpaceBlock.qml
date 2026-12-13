@@ -224,18 +224,6 @@ Item {
         id: hover
     }
 
-    // Brief highlight when jumped to from Space search.
-    Rectangle {
-        objectName: "spaceBlockHighlight"
-        anchors.fill: parent
-        anchors.topMargin: 1
-        anchors.bottomMargin: 1
-        radius: Theme.radiusMd
-        visible: block.highlighted
-        color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), Theme.appearance === "dark" ? 0.22 : 0.14)
-        border.color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), 0.55)
-    }
-
     Rectangle {
         anchors.fill: parent
         anchors.topMargin: 1
@@ -254,6 +242,18 @@ Item {
         visible: block.raw && !block.diagramShown
         color: Theme.palette.color("codeBackground", "#111111")
         border.color: Theme.palette.color("border", "#191919")
+    }
+
+    // The mark a Space search hit leaves: above the block's own backgrounds, below its content.
+    Rectangle {
+        objectName: "spaceBlockHighlight"
+        anchors.fill: parent
+        anchors.topMargin: 1
+        anchors.bottomMargin: 1
+        radius: Theme.radiusMd
+        visible: block.highlighted
+        color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), Theme.appearance === "dark" ? 0.22 : 0.14)
+        border.color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), 0.55)
     }
 
     SpaceBlockImage {

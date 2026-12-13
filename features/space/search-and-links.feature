@@ -118,6 +118,15 @@ Feature: Searching a Space and following its links
       And the user opens the search result "Runbook"
       Then the page "Runbook" is open at the top without a marked block
 
+    Scenario: A hit with no block on the page already open takes the mark off and goes to the top
+      Given the page "Runbook" has 30 paragraphs and then reads "Unique sentinel block at the bottom."
+      When the user searches the Space for "sentinel"
+      And the user opens the search result "Runbook"
+      Then the block "Unique sentinel block at the bottom." is in view and marked
+      When the user searches the Space for "Runbook"
+      And the user opens the search result "Runbook"
+      Then the page "Runbook" is open at the top without a marked block
+
     Scenario: The user opens the page a wikilink names
       Given the page "Roadmap"
       And the page "Hub" reads "Read [[Roadmap]] first."

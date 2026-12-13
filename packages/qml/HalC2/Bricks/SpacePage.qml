@@ -61,6 +61,17 @@ Rectangle {
         });
     }
 
+    // A hit on this page with no block to show (its title, or a block since deleted) takes the mark
+    // off and goes to the top; pageId does not change then, so it is read from the reveal ending.
+    function revealChanged() {
+        if (Spaces.revealBlockId === "" && highlightedBlockId !== "") {
+            highlightedBlockId = "";
+            blocks.positionViewAtBeginning();
+            return;
+        }
+        applyReveal();
+    }
+
     onVisibleChanged: if (visible) applyReveal()
     Component.onCompleted: applyReveal()
 
@@ -72,7 +83,7 @@ Rectangle {
             page.applyReveal();
         }
         function onRevealSeqChanged() { page.applyReveal(); }
-        function onRevealBlockIdChanged() { page.applyReveal(); }
+        function onRevealBlockIdChanged() { page.revealChanged(); }
     }
 
     Connections {
