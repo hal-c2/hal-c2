@@ -9,6 +9,11 @@ defmodule HalC2.Git do
   # The process asking whether SSH answers for GitHub (`use_gh_for_github/0`).
   @asking HalC2.Git.GitHubSsh
 
+  # How long a caller waits on its run's guard or watcher, which answer at once unless
+  # the file system or the scheduler has stalled. A bound keeps the wait out of
+  # `HalC2.Credo.WaitsInChangingCode`'s way; a helper past it is killed.
+  @helper_wait 60_000
+
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
   @doc """
@@ -135,7 +140,14 @@ defmodule HalC2.Git do
           # once this returns.
           ref = Process.monitor(watcher)
           send(watcher, :stop)
-          receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+
+          receive do
+            {:DOWN, ^ref, :process, _, _} -> :ok
+          after
+            @helper_wait ->
+              Process.exit(watcher, :kill)
+              Process.demonitor(ref, [:flush])
+          end
 
           if :atomics.get(flag, 1) == 1 or watched_bytes(watch) - before > max_write,
             do:
@@ -267,6 +279,11 @@ defmodule HalC2.Git do
 
       {__MODULE__, :guarding, ^guard, {:error, reason}} ->
         raise File.Error, reason: reason, action: "create run file", path: file
+    after
+      @helper_wait ->
+        Process.exit(guard, :kill)
+        File.rm(file)
+        raise File.Error, reason: :etimedout, action: "create run file", path: file
     end
 
     result =
