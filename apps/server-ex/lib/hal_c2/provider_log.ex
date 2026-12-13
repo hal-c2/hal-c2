@@ -101,20 +101,21 @@ defmodule HalC2.ProviderLog do
     path = path(thread_id)
     line = ["[", at, "] NTIVE: ", payload, ?\n]
 
-    # Noted first, so a retention check under way spares the file this writes.
-    HalC2.ProviderLog.Retention.written(path)
-    File.mkdir_p!(Path.dirname(path))
-    HalC2.Traces.rotate(path, @max_bytes, @backups)
+    # Counted in as the file's writer, so no retention check removes it under the write.
+    HalC2.ProviderLog.Retention.writing(path, fn ->
+      File.mkdir_p!(Path.dirname(path))
+      HalC2.Traces.rotate(path, @max_bytes, @backups)
 
-    # Provider logs hold terminal content: a log this MC creates is its owner's alone.
-    HalC2.Paths.create_private!(path)
+      # Provider logs hold terminal content: a log this MC creates is its owner's alone.
+      HalC2.Paths.create_private!(path)
 
-    HalC2.Diagnostics.Attribution.write(
-      "provider-event-log",
-      "native.append",
-      IO.iodata_length(line),
-      fn -> File.write!(path, line, [:append]) end
-    )
+      HalC2.Diagnostics.Attribution.write(
+        "provider-event-log",
+        "native.append",
+        IO.iodata_length(line),
+        fn -> File.write!(path, line, [:append]) end
+      )
+    end)
   end
 
   @doc """

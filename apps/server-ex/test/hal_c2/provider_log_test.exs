@@ -82,6 +82,36 @@ defmodule HalC2.ProviderLogTest do
       assert second =~ "after"
     end
 
+    # Found by review on #2392: a write between the check's last look at a file and its
+    # removal appended to a file that was then removed. A check now claims the file first,
+    # and the write waits out the removal, then starts the log again.
+    test "a write during a removal waits for it and starts the log again" do
+      :ok = ProviderLog.native("thread-old", ~s({"type":"before"}))
+      path = ProviderLog.path("thread-old")
+      test = self()
+
+      removing = fn ^path ->
+        writer =
+          spawn(fn ->
+            :ok = ProviderLog.native("thread-old", ~s({"type":"after"}))
+            send(test, :written)
+          end)
+
+        # Held by the claim: it cannot have written before the removal.
+        assert_held(writer)
+        refute_received :written
+        :ok
+      end
+
+      File.touch!(path, System.os_time(:second) - 15 * 86_400)
+      # Written before the service started, so counted nowhere: the first check removes it.
+      start_supervised!({ProviderLog.Retention, removing: removing})
+
+      assert_receive :written
+      assert [only] = String.split(File.read!(path), "\n", trim: true)
+      assert only =~ "after"
+    end
+
     # Round 3 ran every write in the retention service: a busy or stuck check held up every
     # provider's stream handling, and a timed-out call exited the session.
     test "a write never waits on the retention service" do
@@ -124,5 +154,19 @@ defmodule HalC2.ProviderLogTest do
 
     assert redacted["start"] == "[REDACTED]"
     assert ProviderLog.redact(redacted) == redacted
+  end
+
+  defp assert_held(writer) do
+    stack =
+      case Process.info(writer, :current_stacktrace) do
+        {:current_stacktrace, stack} -> stack
+        nil -> flunk("the write finished before the check removed the file")
+      end
+
+    unless Enum.any?(stack, &match?({ProviderLog.Retention, :count_in, _, _}, &1)) or
+             Enum.any?(stack, &match?({ProviderLog.Retention, :claimed, _, _}, &1)) do
+      :erlang.yield()
+      assert_held(writer)
+    end
   end
 end
