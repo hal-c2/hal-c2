@@ -325,9 +325,16 @@ defmodule HalC2.Steps.Platform.StorageLayout do
     Storage.pair_from_release(context)
   end
 
+  # A chosen home is named, so the start command it suggests pairs with what it starts;
+  # with none chosen it is the installed MC.
   step ~r/^the (?:developer|operator) is told the installed server is not running$/, context do
     assert {:error, message} = context.pair_output
-    assert message =~ "The installed MC is not running"
+
+    case System.get_env("HAL_C2_MC_HOME") || System.get_env("HAL_C2_HOME") do
+      nil -> assert message =~ "The installed MC is not running"
+      home -> assert message =~ "No running server was found for the HAL-C2 home #{home}."
+    end
+
     context
   end
 

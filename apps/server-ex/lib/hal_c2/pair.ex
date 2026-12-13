@@ -345,12 +345,25 @@ defmodule HalC2.Pair do
     do:
       "The installed MC is not running at the home HAL_C2_HOME or HAL_C2_MC_HOME names. Start it, then run `#{command_name()}` again."
 
-  # A path as one shell word.
+  # A path as one shell word that names the same bytes: quoted as it is while it prints
+  # as it is, else `$'...'` with every other byte escaped, so a control or format
+  # character in a home neither reaches the terminal nor names another directory (as
+  # `printable/1`'s `?` would).
   defp shell_word(text) do
-    if text =~ ~r{\A[A-Za-z0-9_@%+=:,./-]+\z},
-      do: text,
-      else: "'" <> String.replace(printable(text), "'", "'\\''") <> "'"
+    cond do
+      text =~ ~r{\A[A-Za-z0-9_@%+=:,./-]+\z} ->
+        text
+
+      String.valid?(text) and not (text =~ ~r/\p{C}/u) ->
+        "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+      true ->
+        "$'" <> for(<<byte <- text>>, into: "", do: escaped(byte)) <> "'"
+    end
   end
+
+  defp escaped(byte) when byte in 0x20..0x7E and byte not in [?', ?\\], do: <<byte>>
+  defp escaped(byte), do: "\\x" <> Base.encode16(<<byte>>, case: :lower)
 
   defp base(true, port, serve_port, _rest, running, dirs),
     do: HalC2.TailscaleServe.publish(port, serve_port, located_id(dirs, running), command_name())

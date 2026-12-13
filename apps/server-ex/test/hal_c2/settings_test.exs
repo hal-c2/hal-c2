@@ -50,6 +50,55 @@ defmodule HalC2.SettingsTest do
     assert File.ls!(dotfiles) == ["settings.json"]
   end
 
+  # The system reads `hop/..` as the parent of where `hop` leads, not of `hop`, so a save
+  # through a link whose target goes back up past another link lands where reads find it.
+  test "a save through a link whose target climbs out of another link writes what is read",
+       %{tmp_dir: dir, path: path} do
+    File.mkdir_p!(Path.join([dir, "dotfiles", "subdir"]))
+    target = Path.join([dir, "dotfiles", "actual.json"])
+    File.write!(target, "{}")
+    File.ln_s!("dotfiles/subdir", Path.join(dir, "hop"))
+    File.ln_s!("hop/../actual.json", path)
+
+    assert {:ok, 1} = Settings.put(%{"a" => 1}, 0)
+
+    assert {:ok, %{type: :symlink}} = File.lstat(path)
+    assert %{"a" => 1} = JSON.decode!(File.read!(path))
+    assert %{"a" => 1} = JSON.decode!(File.read!(target))
+    refute File.exists?(Path.join(dir, "actual.json"))
+  end
+
+  # A member's records the MC cannot write (the rules file's temporary name is taken by
+  # a folder) are not merged, and the failure removes only what it wrote: a `.tmp`
+  # beside the settings link's target is the user's own until the MC stages one there.
+  test "a merge that fails before staging settings leaves the user's file beside the target",
+       %{tmp_dir: dir, path: path} do
+    dotfiles = Path.join(dir, "dotfiles")
+    File.mkdir_p!(dotfiles)
+    target = Path.join(dotfiles, "prefs.json")
+    File.write!(target, "{}")
+    File.ln_s!(target, path)
+    theirs = Path.join(dotfiles, "prefs.json.tmp")
+    File.write!(theirs, "the user's")
+    File.mkdir_p!(HalC2.Keybindings.path() <> ".tmp")
+
+    at = System.os_time(:millisecond)
+    rule = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      Settings.merge_shared(%{
+        "keybindings" => %{"at" => at, "by" => "zz", "value" => [rule]},
+        "defaultRuntimeMode" => %{"at" => at, "by" => "zz", "value" => "full-access"}
+      })
+
+      :sys.get_state(Settings)
+    end)
+
+    assert File.read!(theirs) == "the user's"
+    assert File.read!(target) == "{}"
+    assert {%{}, 0} = Settings.get()
+  end
+
   # Linux follows 40 links in one path and refuses the 41st (ELOOP); so does a save.
   test "a save follows as many links as the system does", %{tmp_dir: tmp, path: path} do
     # The system counts every link in the whole path, so a scratch folder that sits under

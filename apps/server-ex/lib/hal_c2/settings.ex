@@ -1363,16 +1363,43 @@ defmodule HalC2.Settings do
   end
 
   # Each of `files` written beside itself, then all moved into place in order, so one
-  # that cannot be written moves none. Whatever fails, nothing is left beside them.
+  # that cannot be written moves none. Whatever fails, nothing this call wrote is left
+  # beside them, and nothing it did not write is removed: a link's target can sit in a
+  # dotfiles folder whose `.tmp` files are the user's.
   # `files` are this MC's own: the settings, shared settings and keybindings files.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp write_all!(files) do
-    files |> Enum.map(fn {path, data} -> stage!(path, data) end) |> Enum.each(&commit!/1)
-  rescue
-    exception ->
-      for {path, _} <- files, do: File.rm((HalC2.Paths.canonical(path, 40) || path) <> ".tmp")
-      reraise exception, __STACKTRACE__
+  defp write_all!(files), do: files |> stage_all!([]) |> commit_all!()
+
+  defp stage_all!([], staged), do: Enum.reverse(staged)
+
+  defp stage_all!([{path, data} | rest], staged) do
+    moves =
+      try do
+        [stage!(path, data) | staged]
+      rescue
+        exception ->
+          unstage(staged)
+          reraise exception, __STACKTRACE__
+      end
+
+    stage_all!(rest, moves)
   end
+
+  defp commit_all!([]), do: :ok
+
+  defp commit_all!([move | rest] = left) do
+    try do
+      commit!(move)
+    rescue
+      exception ->
+        unstage(left)
+        reraise exception, __STACKTRACE__
+    end
+
+    commit_all!(rest)
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp unstage(moves), do: for({tmp, _path} <- moves, do: File.rm(tmp))
 
   defp commit!({tmp, path}), do: File.rename!(tmp, path)
 end

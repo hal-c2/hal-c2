@@ -362,20 +362,24 @@ defmodule HalC2.Paths do
   `{:error, reason}`. For containment checks: compare real paths, never the
   requested ones.
   """
-  def real(path), do: resolve(Path.split(Path.expand(path)), "/", 0)
+  def real(path), do: resolve(Path.split(from_root(path)), "/", 0)
 
   @doc """
   `path` with every symlink in it resolved, existing or not: the longest prefix
   that exists is resolved and the rest is kept as written. nil past `max_links` links
   (a loop, or more than the system follows; Linux follows 40, pass that to read a path as
   it does). For a path's identity, where two spellings of one directory must agree.
+  A `..` leaves what the parts before it resolved to, as the system reads it, so
+  `link/..` is the link target's parent, not the link's.
   """
   def canonical(path, max_links \\ 39),
-    do: canonical(Path.split(Path.expand(path)), "/", 0, max_links)
+    do: canonical(Path.split(from_root(path)), "/", 0, max_links)
 
   defp canonical(_parts, _at, depth, max) when depth > max, do: nil
   defp canonical([], at, _depth, _max), do: at
   defp canonical(["/" | rest], _at, depth, max), do: canonical(rest, "/", depth, max)
+  defp canonical(["." | rest], at, depth, max), do: canonical(rest, at, depth, max)
+  defp canonical([".." | rest], at, depth, max), do: canonical(rest, Path.dirname(at), depth, max)
 
   defp canonical([part | rest], at, depth, max) do
     next = Path.join(at, part)
@@ -384,8 +388,7 @@ defmodule HalC2.Paths do
       {:ok, %{type: :symlink}} ->
         case :file.read_link_all(next) do
           {:ok, target} ->
-            target = Path.expand(to_string(target), at)
-            canonical(Path.split(target) ++ rest, "/", depth + 1, max)
+            canonical(Path.split(to_string(target)) ++ rest, at, depth + 1, max)
 
           _ ->
             nil
@@ -394,8 +397,9 @@ defmodule HalC2.Paths do
       {:ok, _} ->
         canonical(rest, next, depth, max)
 
+      # Nothing past here exists, so no link can change what its `..` names.
       {:error, _} ->
-        Path.join([next | rest])
+        Path.expand(Path.join([next | rest]))
     end
   end
 
@@ -405,20 +409,31 @@ defmodule HalC2.Paths do
     if File.exists?(acc), do: {:ok, acc}, else: {:error, :enoent}
   end
 
-  defp resolve(["/" | rest], acc, links), do: resolve(rest, acc, links)
+  defp resolve(["/" | rest], _acc, links), do: resolve(rest, "/", links)
+  defp resolve(["." | rest], acc, links), do: resolve(rest, acc, links)
+  defp resolve([".." | rest], acc, links), do: resolve(rest, Path.dirname(acc), links)
 
   defp resolve([part | rest], acc, links) do
     next = Path.join(acc, part)
 
     case :file.read_link_all(next) do
       {:ok, target} ->
-        resolve(Path.split(Path.expand(to_string(target), acc)) ++ rest, "/", links + 1)
+        resolve(Path.split(to_string(target)) ++ rest, acc, links + 1)
 
       {:error, :einval} ->
         resolve(rest, next, links)
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # `path` made absolute, `~` expanded, with its `.` and `..` left for the walk to
+  # resolve after the links before them (`Path.expand/1` would drop `link/..` first).
+  defp from_root(path) do
+    case Path.split(path) do
+      ["~" | rest] -> Path.join([System.user_home!() | rest])
+      _ -> Path.absname(path)
     end
   end
 end

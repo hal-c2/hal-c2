@@ -143,7 +143,7 @@ defmodule HalC2.SettingsPropTest do
             {1, {:call, __MODULE__, :put_provider_changed, []}},
             {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
             {2, {:call, __MODULE__, :saved, []}},
-            {1, {:call, __MODULE__, :link_settings, []}},
+            {1, {:call, __MODULE__, :link_settings, [oneof([:direct, :climbing])]}},
             {3, {:call, __MODULE__, :link_intact, []}},
             {2, {:call, __MODULE__, :watch, []}},
             {2, {:call, __MODULE__, :providers_burst, [range(1, 6)]}},
@@ -627,6 +627,15 @@ defmodule HalC2.SettingsPropTest do
       rules == if(watching_after_crash(state.watching, mode), do: [state.rules], else: [])
   end
 
+  # A merge that failed on the rules wrote nothing beside the settings, so a file the
+  # user had there stays; one whose rules were unchanged staged the settings over it.
+  def postcondition(state, {:call, _, :gossip_unwritable, [file, incoming]}, {result, kept?}) do
+    result == :ok and
+      (kept? or
+         (file == "keybindings.json" and not state.held and
+            gossiped(state, incoming).rules == state.rules))
+  end
+
   # The link is still there, and the file it leads to holds what the model says.
   def postcondition(state, {:call, _, :link_intact, _}, result),
     do: result == {true, state.file}
@@ -752,13 +761,27 @@ defmodule HalC2.SettingsPropTest do
 
   def saved, do: Settings.saved()
 
-  # The file moves into a dotfiles folder and settings.json becomes a link to it.
-  def link_settings do
-    path = Path.join(HalC2.Paths.config_dir(), "settings.json")
-    target = Path.join([HalC2.Paths.config_dir(), "dotfiles", "settings.json"])
-    File.mkdir_p!(Path.dirname(target))
+  # The file moves into a dotfiles folder and settings.json becomes a link to it: by
+  # its full path, or climbing out of another link (`hop/../settings.json`, `hop` leading
+  # to a folder inside dotfiles), which the system reads as dotfiles/settings.json, not
+  # as the settings.json the link itself is.
+  def link_settings(how) do
+    config = HalC2.Paths.config_dir()
+    path = Path.join(config, "settings.json")
+    target = Path.join([config, "dotfiles", "settings.json"])
+    File.mkdir_p!(Path.join([config, "dotfiles", "sub"]))
     File.rename!(path, target)
-    File.ln_s!(target, path)
+
+    case how do
+      :direct ->
+        File.ln_s!(target, path)
+
+      :climbing ->
+        File.rm(Path.join(config, "hop"))
+        File.ln_s!("dotfiles/sub", Path.join(config, "hop"))
+        File.ln_s!("hop/../settings.json", path)
+    end
+
     :ok
   end
 
@@ -934,14 +957,19 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # A member's records arriving when one of the files a merge writes cannot be written:
-  # `<file>.tmp` is a directory.
+  # `<file>.tmp` is a directory. When that is the rules, which are staged first, a file
+  # of the user's already beside the settings (a dotfiles folder's) is there too, and
+  # says whether the failed merge left it: it never staged the settings over it.
   def gossip_unwritable(file, records) do
     tmp = tmp_beside(file)
     File.mkdir_p!(tmp)
+    theirs = if file == "keybindings.json", do: tmp_beside("settings.json")
+    if theirs, do: File.write!(theirs, "the user's")
     {result, _log} = ExUnit.CaptureLog.with_log(fn -> gossip(records) end)
-    result
+    {result, theirs == nil or File.read(theirs) == {:ok, "the user's"}}
   after
     File.rm_rf!(tmp_beside(file))
+    if file == "keybindings.json", do: File.rm(tmp_beside("settings.json"))
   end
 
   # A save writes beside the file it replaces, and settings.json may be a link to another.

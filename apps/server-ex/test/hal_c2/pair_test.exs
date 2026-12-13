@@ -170,6 +170,26 @@ defmodule HalC2.PairTest do
     end
   end
 
+  # The command names the home's own bytes, whatever they are: quoted while they print,
+  # escaped byte by byte when one would not, never the `?` the message shows.
+  test "the start command names a home that needs quoting exactly", %{tmp_dir: dir} do
+    for {name, word} <- [
+          {"équipe d'été", "'#{dir}/équipe d'\\''été'"},
+          {"a\ebad", "$'#{dir}/a\\x1bbad'"},
+          {<<"bad", 0xFF>>, "$'#{dir}/bad\\xff'"}
+        ] do
+      chosen = Path.join(dir, name)
+      Application.put_env(:hal_c2, :home, {:mc, chosen})
+
+      assert {:error, message} = HalC2.Pair.command(["--release"])
+      assert [_, command] = Regex.run(~r/Start one with `([^`]+)`/, message)
+      assert command == "HAL_C2_MC_HOME=#{word} hal-c2-service"
+      refute message =~ "\e"
+      # The shell reads the word back as the home itself.
+      assert {^chosen, 0} = System.cmd("bash", ["-c", "printf %s " <> word])
+    end
+  end
+
   test "a mapping is not blessed when neither side has an identity to check", %{tmp_dir: dir} do
     # The installed MC's identity file is empty and it answers "" at its
     # origin, as does the mapping's target: "" must not match "".
