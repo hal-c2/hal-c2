@@ -12,6 +12,8 @@ Loader {
     // The loaded page's corner radius, for layouts that round the centre.
     property real radius: 0
 
+    // Keep this switch in sync with `sections[].brick` in js/settingsPages.js
+    // (checked by shell_tree::settings_host_matches_settings_pages_js).
     active: brick.length > 0
     sourceComponent: {
         switch (brick) {

@@ -111,3 +111,57 @@ fn same_value(warning: &str) -> bool {
         .and_then(|(_, rest)| rest.split_once("; dynamic gave "))
         .is_some_and(|(compiled, dynamic)| dynamic.starts_with(&format!("{compiled};")))
 }
+
+/// `SettingsHost.qml` replaces dynamic `Qt.resolvedUrl(brick + ".qml")` with a
+/// static `Component` switch so `ljos migrate` can lower it. Every `brick` in
+/// `js/settingsPages.js` must have a matching `case` + `Component` in
+/// `SettingsHost.qml`, and vice versa.
+#[test]
+fn settings_host_matches_settings_pages_js() {
+    use std::collections::BTreeSet;
+
+    let bricks_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../packages/qml/HalC2/Bricks");
+    let pages_js = std::fs::read_to_string(bricks_dir.join("js/settingsPages.js"))
+        .expect("settingsPages.js is readable");
+    let host_qml = std::fs::read_to_string(bricks_dir.join("SettingsHost.qml"))
+        .expect("SettingsHost.qml is readable");
+
+    let js_bricks: BTreeSet<String> = pages_js
+        .lines()
+        .filter_map(|line| {
+            let after = line.split_once("brick: \"")?.1;
+            let name = after.split_once('"')?.0;
+            Some(name.to_owned())
+        })
+        .collect();
+    assert!(
+        !js_bricks.is_empty(),
+        "parsed at least one brick from js/settingsPages.js"
+    );
+
+    let host_cases: BTreeSet<String> = host_qml
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            let after = trimmed.strip_prefix("case \"")?;
+            let name = after.split_once("\":")?.0;
+            Some(name.to_owned())
+        })
+        .collect();
+
+    let missing_in_host: Vec<&String> = js_bricks.difference(&host_cases).collect();
+    let extra_in_host: Vec<&String> = host_cases.difference(&js_bricks).collect();
+    assert!(
+        missing_in_host.is_empty() && extra_in_host.is_empty(),
+        "SettingsHost.qml switch and js/settingsPages.js brick list diverged:\n  missing in SettingsHost.qml: {missing_in_host:?}\n  extra in SettingsHost.qml:   {extra_in_host:?}"
+    );
+
+    for brick in &js_bricks {
+        let needle = format!("{brick} {{}}");
+        assert!(
+            host_qml.contains(&needle),
+            "SettingsHost.qml is missing a Component instantiating `{needle}`"
+        );
+    }
+}
