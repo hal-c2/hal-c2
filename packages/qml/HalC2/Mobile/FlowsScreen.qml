@@ -30,6 +30,11 @@ Item {
                 nodeId: id,
                 text: run.nodes[id].proposal
             })) : []
+    readonly property string pluginId: flow && flow.owner && flow.owner.type === "plugin" ? flow.owner.pluginId : ""
+    readonly property var held: flow ? flow.held : null
+    // The node a held flow names: the one an override conflicts on, or the first a grant is missing for.
+    readonly property string heldNodeId: !held ? "" : held.nodeId ? held.nodeId : held.code === "awaitingGrant" && (held.missing ?? []).length > 0 ? held.missing[0].nodeId : ""
+    readonly property var heldNode: heldNodeId.length > 0 ? (nodes.find(node => node.id === heldNodeId) ?? null) : null
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     // The node whose inspector is up, by id, so it follows the stream.
     property string inspectedId: ""
@@ -62,17 +67,30 @@ Item {
             { id: "run", label: qsTr("Run now"), icon: "play" },
             { id: "enabled", label: flow.enabled ? qsTr("Turn off") : qsTr("Turn on"), icon: flow.enabled ? "pause" : "play" },
             { id: "rename", label: qsTr("Rename"), icon: "pencil" },
+            { id: "duplicate", label: qsTr("Duplicate…"), icon: "copy" }
+        ].concat(flow.owner && flow.owner.type === "plugin" ? [{ id: "reset", label: qsTr("Reset to the plugin's"), icon: "rotate-ccw" }] : []).concat([
             { id: "delete", label: qsTr("Delete"), icon: "trash", destructive: true }
-        ], choice => {
+        ]), choice => {
             if (choice === "run")
                 Shell.dispatch("flow.runNow", { flowId: flow.id });
             else if (choice === "enabled")
                 Shell.dispatch("flow.setEnabled", { flowId: flow.id, enabled: !flow.enabled });
             else if (choice === "rename")
                 text.ask({ title: qsTr("Rename flow"), placeholder: qsTr("Name"), text: flow.name, action: qsTr("Rename") }, name => Shell.dispatch("flow.rename", { flowId: flow.id, name: name }));
+            else if (choice === "duplicate")
+                text.ask({ title: qsTr("Duplicate flow"), placeholder: qsTr("Name"), text: qsTr("%1 copy").arg(flow.name), action: qsTr("Duplicate") }, name => Shell.dispatch("flow.duplicate", { flowId: flow.id, name: name }));
+            else if (choice === "reset")
+                confirmReset(flow);
             else
                 confirmDelete(flow);
         });
+    }
+
+    function confirmReset(flow) {
+        sheet.ask([
+            { id: "", label: qsTr("Reset “%1” to the plugin's? Your changes and the nodes you added go.").arg(flow.name), enabled: false },
+            { id: "reset", label: qsTr("Reset"), icon: "rotate-ccw", destructive: true }
+        ], () => Shell.dispatch("flow.reset", { flowId: flow.id }));
     }
 
     function confirmDelete(flow) {
@@ -320,6 +338,42 @@ Item {
             }
         }
 
+        // Why the flow is held, and what unblocks it: putting back the node an
+        // override conflicts on, or showing the node a grant is missing for.
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.bottomMargin: 8
+            visible: screen.held !== null
+            spacing: 8
+
+            Label {
+                objectName: "flowHeld"
+                Layout.fillWidth: true
+                text: screen.held ? screen.held.reason : ""
+                color: Theme.palette.color("warningForeground", "#f59e0b")
+                wrapMode: Text.Wrap
+                font.pixelSize: Math.round(13 * Theme.fontScale)
+            }
+
+            Button {
+                objectName: "flowHeldResetNode"
+                visible: screen.held !== null && screen.held.code === "overrideConflict" && screen.heldNode !== null
+                text: screen.heldNode ? qsTr("Reset %1").arg(screen.heldNode.label || screen.heldNode.id) : ""
+                Accessible.name: qsTr("Reset the node it names to the plugin's")
+                onClicked: Shell.dispatch("flow.node.reset", { flowId: screen.openFlowId, nodeIds: [screen.heldNodeId] })
+            }
+
+            Button {
+                objectName: "flowHeldShowNode"
+                visible: screen.held !== null && screen.held.code === "awaitingGrant" && screen.heldNode !== null
+                text: qsTr("Review")
+                Accessible.name: qsTr("Show the node waiting for a grant")
+                onClicked: screen.inspectedId = screen.heldNodeId
+            }
+        }
+
         // What the run waits for a person to approve or reject.
         Repeater {
             model: screen.proposals
@@ -377,6 +431,7 @@ Item {
             edges: screen.edges
             nodeTypes: screen.nodeTypes
             run: screen.run
+            pluginId: screen.pluginId
             onInspectRequested: node => screen.inspectedId = node.id
             onConnectRequested: node => screen.askConnect(node)
             onMenuRequested: node => screen.nodeMenu(node)
@@ -426,6 +481,9 @@ Item {
             nodeTypes: screen.nodeTypes
             run: screen.run
             value: screen.model ? screen.model.value : null
+            pluginId: screen.pluginId
+            held: screen.held
+            grants: screen.model ? (screen.model.grants ?? []) : []
             onEdited: (node, changes) => Shell.dispatch("flow.node.update", Object.assign({ nodeId: node.id }, changes))
         }
     }

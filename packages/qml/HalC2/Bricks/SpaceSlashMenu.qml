@@ -50,66 +50,74 @@ Popup {
 
     background: ShellPopoverSurface {}
 
-    contentItem: ColumnLayout {
-        spacing: 0
+    contentItem: Item {
+        implicitWidth: menuColumn.implicitWidth
+        implicitHeight: menuColumn.implicitHeight
 
-        Text {
-            Layout.margins: 8
-            visible: menu.shown.length === 0
-            text: qsTr("No block kind matches")
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.type.body.size
-        }
+        ColumnLayout {
+            id: menuColumn
 
-        Repeater {
-            model: menu.shown
+            width: parent.width
+            spacing: 0
 
-            delegate: Rectangle {
-                id: entry
+            Text {
+                Layout.margins: 8
+                visible: menu.shown.length === 0
+                text: qsTr("No block kind matches")
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Theme.type.body.size
+            }
 
-                required property var modelData
-                required property int index
+            Repeater {
+                model: menu.shown
 
-                objectName: "spaceSlash:" + modelData.kind
-                Accessible.role: Accessible.MenuItem
-                Accessible.name: modelData.label
-                Accessible.focused: index === menu.current
-                Accessible.onPressAction: {
-                    menu.current = entry.index;
-                    menu.choose();
-                }
-                Layout.fillWidth: true
-                implicitHeight: 30
-                radius: Theme.radiusSm
-                color: index === menu.current ? Theme.palette.color("accentSurface", "#27272a") : "transparent"
+                delegate: Rectangle {
+                    id: entry
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    spacing: 8
+                    required property var modelData
+                    required property int index
 
-                    ShellIcon {
-                        name: entry.modelData.icon
-                        size: 14
-                        color: Theme.palette.color("iconMuted", "#a1a1aa")
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: entry.modelData.label
-                        color: Theme.palette.color("text", "#e4e4e7")
-                        font.pixelSize: Theme.type.body.size
-                    }
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onEntered: menu.current = entry.index
-                    onClicked: {
+                    objectName: "spaceSlash:" + modelData.kind
+                    Accessible.role: Accessible.MenuItem
+                    Accessible.name: modelData.label
+                    Accessible.focused: index === menu.current
+                    Accessible.onPressAction: {
                         menu.current = entry.index;
                         menu.choose();
+                    }
+                    Layout.fillWidth: true
+                    implicitHeight: 30
+                    radius: Theme.radiusSm
+                    color: index === menu.current ? Theme.palette.color("accentSurface", "#27272a") : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        ShellIcon {
+                            name: entry.modelData.icon
+                            size: 14
+                            color: Theme.palette.color("iconMuted", "#a1a1aa")
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: entry.modelData.label
+                            color: Theme.palette.color("text", "#e4e4e7")
+                            font.pixelSize: Theme.type.body.size
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onEntered: menu.current = entry.index
+                        onClicked: {
+                            menu.current = entry.index;
+                            menu.choose();
+                        }
                     }
                 }
             }

@@ -1,4 +1,5 @@
 defmodule HalC2.Steps.Threads do
+  import HalC2.Test.Shell, only: [sh: 1]
   @moduledoc "Steps for `features/threads/`."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -3455,7 +3456,7 @@ defmodule HalC2.Steps.Threads do
     gate = Path.join(dir, "gate")
     {_, 0} = System.cmd("mkfifo", [gate])
     pack = Path.join(dir, "upload-pack.sh")
-    File.write!(pack, "#!/bin/sh\nread _ < '#{gate}'\nexec git-upload-pack \"$@\"\n")
+    File.write!(pack, "#!/bin/sh\nread _ < #{sh(gate)}\nexec git-upload-pack \"$@\"\n")
     File.chmod!(pack, 0o755)
     World.git!(root, ["config", "remote.origin.uploadpack", pack])
 
