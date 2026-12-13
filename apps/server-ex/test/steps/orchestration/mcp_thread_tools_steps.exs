@@ -208,6 +208,51 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  step "a message of {string} reads {string}", %{args: [thread, text]} = context do
+    assert %{"status" => "completed"} = World.finish_turn(context, thread, text)
+    Map.merge(context, %{long_thread: thread, long_text: text})
+  end
+
+  # Reads the long message's pages one after another, each from where the last ended,
+  # counted as the tool counts: in UTF-16 code units.
+  step "the agent of {string} reads it with a limit of {int} characters",
+       %{args: [caller, limit]} = context do
+    id = World.thread_id(context, context.long_thread)
+
+    assert {:ok, %{"items" => items}} =
+             World.mcp_tool(context, caller, "hal_c2_thread_read", %{"threadId" => id})
+
+    # The long message is the thread's newest user message; an idle thread has older ones.
+    item = items |> Enum.filter(&(&1["type"] == "user_message")) |> List.last()
+    item = item["itemId"]
+
+    pages =
+      Stream.unfold(0, fn
+        nil ->
+          nil
+
+        offset ->
+          assert {:ok, %{"items" => [%{"text" => text, "truncated" => more?}]}} =
+                   World.mcp_tool(context, caller, "hal_c2_thread_read", %{
+                     "threadId" => id,
+                     "itemId" => item,
+                     "maxCharsPerItem" => limit,
+                     "textOffset" => offset
+                   })
+
+          {text, if(more?, do: offset + div(byte_size(utf16(text)), 2))}
+      end)
+      |> Enum.take(10)
+
+    Map.put(context, :pages, pages)
+  end
+
+  step ~r/^the pages read (?<pages>.+)$/, %{args: [pages]} = context do
+    expected = Regex.scan(~r/"([^"]*)"/, pages, capture: :all_but_first) |> List.flatten()
+    assert context.pages == expected
+    context
+  end
+
   step "a message of {string} is 30,000 characters long", %{args: [thread]} = context do
     text = String.duplicate("x", 30_000)
     assert %{"status" => "completed"} = World.finish_turn(context, thread, text)
@@ -791,6 +836,147 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  # A launch in a new worktree on "feature/base", which the project's repository has.
+  step "the agent of {string} launched a thread in {string} with request key {string}",
+       %{args: [caller, project, key]} = context do
+    root = World.project(context, project).root
+    World.git!(root, ~w(branch feature/base))
+
+    args = %{
+      "projectId" => World.project(context, project).id,
+      "title" => "Release notes",
+      "clientRequestId" => key,
+      "workspaceStrategy" => %{
+        "type" => "worktree",
+        "baseRef" => "feature/base",
+        "startFromOrigin" => false
+      }
+    }
+
+    result = World.mcp_tool(context, caller, "hal_c2_thread_launch", args)
+    assert {:ok, %{"threadId" => id}} = result
+    World.await_row(id, & &1)
+
+    context
+    |> Map.merge(%{launch_args: args, launch_caller: caller, first_launch: result})
+    |> put_in([:threads, "launched"], id)
+  end
+
+  step ~s("demo" no longer has a default model), context do
+    id = World.project(context, "demo").id
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => id,
+        "defaultModelSelection" => nil
+      })
+
+    World.await_row(id, &(&1["defaultModelSelection"] == nil))
+    context
+  end
+
+  step "the base branch of the launch's worktree is gone", context do
+    root = World.project(context, "demo").root
+    World.git!(root, ~w(branch -D feature/base))
+
+    # A new launch onto it is refused now.
+    args = Map.delete(context.launch_args, "clientRequestId")
+
+    assert {:error, "invalid_request", _} =
+             World.mcp_tool(context, context.launch_caller, "hal_c2_thread_launch", args)
+
+    context
+  end
+
+  step "the agent of {string} launches a thread in a new worktree from the base ref {string}",
+       %{args: [caller, base]} = context do
+    worktree_launch(context, caller, nil, base, false)
+  end
+
+  step "the agent of {string} launches a thread in {string} in a new worktree based on {string} without starting from origin",
+       %{args: [caller, project, base]} = context do
+    worktree_launch(context, caller, project, base, false)
+  end
+
+  step "the agent of {string} launches a thread in {string} in a new worktree based on {string}",
+       %{args: [caller, project, base]} = context do
+    context = worktree_launch(context, caller, project, base, context[:from_origin] == true)
+    assert {:ok, %{"threadId" => id}} = context.mcp_result
+    put_in(context, [:threads, "new"], id)
+  end
+
+  step "the launch is refused naming the ref", context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message =~ ~s("#{context.launch_base}")
+    context
+  end
+
+  step "it fails with code {string} naming {string}, the project and its folder",
+       %{args: [code, base]} = context do
+    assert {:error, ^code, message} = context.mcp_result
+    %{root: root} = World.project(context, "demo")
+    assert message =~ base
+    assert message =~ "demo"
+    assert message =~ root
+    context
+  end
+
+  step ~r/^no thread (?:or worktree|or run) is created$/, context do
+    assert project_thread_ids(context) == context.threads_before
+    # The project's checkout is its only worktree.
+    root = World.project(context, "demo").root
+    worktrees = World.git!(root, ~w(worktree list --porcelain))
+    assert length(Regex.scan(~r/^worktree /m, worktrees)) == 1
+    context
+  end
+
+  step ~s("demo" has no branch, tag or commit named {string} in any namespace),
+       %{args: [base]} = context do
+    root = World.project(context, "demo").root
+    assert {_, status} = System.cmd("git", ["rev-parse", "--verify", "--quiet", base], cd: root)
+    assert status != 0
+
+    assert World.git!(root, ["for-each-ref", "--format=%(refname)"])
+           |> String.split("\n")
+           |> Enum.all?(&(not String.ends_with?(&1, "/" <> base)))
+
+    context
+  end
+
+  step "{string} exists only as {string}", %{args: [branch, remote]} = context do
+    root = World.project(context, "demo").root
+    World.git!(root, ["update-ref", "refs/remotes/#{remote}", "HEAD"])
+    assert World.git!(root, ["branch", "--list", branch]) == ""
+    context
+  end
+
+  step ~s(the launch starts from origin and "demo" has an origin remote), context do
+    root = World.project(context, "demo").root
+    origin = HalC2.Test.Mc.tmp_dir(context.mc, "origin")
+    World.git!(origin, ~w(init -q --bare))
+    World.git!(root, ["remote", "add", "origin", origin])
+    Map.put(context, :from_origin, true)
+  end
+
+  step ~s("demo" is a repository with no commit yet), context do
+    root = World.project(context, "demo").root
+    File.rm_rf!(Path.join(root, ".git"))
+    World.git!(root, ~w(init -q -b main))
+    context
+  end
+
+  step ~s("demo"'s folder is not a repository), context do
+    root = World.project(context, "demo").root
+    File.rm_rf!(Path.join(root, ".git"))
+
+    assert {_, status} =
+             System.cmd("git", ~w(rev-parse --git-dir), cd: root, stderr_to_stdout: true)
+
+    assert status != 0
+    context
+  end
+
   step "the agent of {string} launched a thread in {string} with request key {string} and message {string}",
        %{args: [caller, project, key, text]} = context do
     args = %{
@@ -862,13 +1048,70 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     Map.put(context, :batch_caller, caller)
   end
 
+  step "the agent of {string} created threads on {string} with request key {string}",
+       %{args: [caller, instance, key]} = context do
+    context =
+      World.update_settings(context, %{
+        "providerInstances" => %{instance => %{"driver" => "codex"}}
+      })
+
+    # No model: the new instance runs its own default.
+    target = %{"providerInstanceId" => instance}
+
+    threads = [
+      %{"prompt" => "say one", "target" => target},
+      %{"prompt" => "say two", "target" => target}
+    ]
+
+    context = create_threads(context, caller, threads, key)
+
+    assert {:ok, %{"threads" => [_, _] = created}} = context.mcp_result
+    for %{"threadId" => id} <- created, do: World.await_row(id, & &1)
+
+    Map.merge(context, %{batch_caller: caller, batch_threads: threads, first_batch: created})
+  end
+
+  step "the project then turned {string} off", %{args: [instance]} = context do
+    id = World.project(context, "demo").id
+
+    World.update_settings(context, %{
+      "projectSettingsOverrides" => %{
+        id => %{"providerInstances" => %{instance => %{"enabled" => false}}}
+      }
+    })
+  end
+
+  step "it is answered with the threads the first request created", context do
+    ids = for thread <- context.first_batch, do: thread["threadId"]
+    assert {:ok, %{"threads" => threads}} = context.mcp_result
+    assert Enum.map(threads, & &1["threadId"]) == ids
+    context
+  end
+
+  step "a new batch on {string} is refused because the provider is off for the project",
+       %{args: [instance]} = context do
+    target = %{"providerInstanceId" => instance}
+
+    context =
+      create_threads(
+        context,
+        context.batch_caller,
+        [%{"prompt" => "say three", "target" => target}],
+        "k2"
+      )
+
+    assert {:error, "provider_unavailable", message} = context.mcp_result
+    assert message =~ "turned off for this project"
+    context
+  end
+
   step "it repeats the request with request key {string}", %{args: [key]} = context do
     # A thread batch here, a delegated task in the delegation scenarios.
     if context[:batch_caller] do
       create_threads(
         context,
         context.batch_caller,
-        [%{"prompt" => "say one"}, %{"prompt" => "say two"}],
+        context[:batch_threads] || [%{"prompt" => "say one"}, %{"prompt" => "say two"}],
         key
       )
     else
@@ -881,13 +1124,6 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
 
       Map.put(context, :mcp_result, result)
     end
-  end
-
-  step "it fails because the threads already exist", context do
-    assert {:error, "orchestration_error", message} = context.mcp_result
-    assert message =~ "Unable to create thread 1"
-    assert message =~ "already exists"
-    context
   end
 
   step "no extra threads are created", context do
@@ -914,6 +1150,25 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context = create_threads(context, caller, threads, "titles")
     assert {:ok, %{"threads" => created}} = context.mcp_result
     Map.put(context, :titled, Enum.at(created, pick)["threadId"])
+  end
+
+  step "the agent of {string} creates a thread with no title and a prompt whose 77th character is an emoji",
+       %{args: [caller]} = context do
+    context =
+      create_threads(
+        context,
+        caller,
+        [%{"prompt" => String.duplicate("a", 76) <> "😀 and more work."}],
+        "emoji-title"
+      )
+
+    assert {:ok, %{"threads" => [%{"threadId" => id}]}} = context.mcp_result
+    Map.put(context, :titled, id)
+  end
+
+  step ~s(its title is cut before the emoji, not through it, and followed by "..."), context do
+    assert World.await_row(context.titled, & &1)["title"] == String.duplicate("a", 76) <> "..."
+    context
   end
 
   step ~r/^its title is (?<title>the .+)$/, %{args: [title]} = context do
@@ -1677,6 +1932,21 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  step "a thread has an active run", context do
+    start_waiting(context, "t2")
+  end
+
+  step "an agent asks to settle the thread", context do
+    Map.put(context, :mcp_result, organize(context, "caller", "t2", "settle"))
+  end
+
+  step "the refusal carries the reason the MC gave, up to 1000 characters", context do
+    assert {:error, "orchestration_error", reason} = context.mcp_result
+    assert reason =~ "has active or blocked work and cannot be settled"
+    assert String.length(reason) <= 1000
+    context
+  end
+
   step "thread {string} has a settlement decision", %{args: [thread]} = context do
     id = World.thread_id(context, thread)
 
@@ -2354,6 +2624,29 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
       )
 
     Map.put(context, :mcp_result, result)
+  end
+
+  defp utf16(text), do: :unicode.characters_to_binary(text, :utf8, {:utf16, :big})
+
+  # A launch in a new worktree on `base`, counting the project's threads first.
+  defp worktree_launch(context, caller, project, base, from_origin?) do
+    context =
+      Map.merge(context, %{threads_before: project_thread_ids(context), launch_base: base})
+
+    args =
+      %{
+        "title" => "Demo",
+        "workspaceStrategy" => %{
+          "type" => "worktree",
+          "baseRef" => base,
+          "startFromOrigin" => from_origin?
+        }
+      }
+      |> then(
+        &if(project, do: Map.put(&1, "projectId", World.project(context, project).id), else: &1)
+      )
+
+    Map.put(context, :mcp_result, World.mcp_tool(context, caller, "hal_c2_thread_launch", args))
   end
 
   defp create_threads(context, caller, threads, key) do

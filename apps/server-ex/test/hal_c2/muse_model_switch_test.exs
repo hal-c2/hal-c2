@@ -1,4 +1,5 @@
 defmodule HalC2.MuseModelSwitchTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # A session Muse lost is handed the thread by the first turn that reaches Muse, not
   # by one whose model switch failed (HalC2.AcpModelSwitchPropTest found it in ACP).
   use ExUnit.Case, async: false
@@ -49,7 +50,12 @@ defmodule HalC2.MuseModelSwitchTest do
     )
 
     bin = Path.join([fake, "bin", "muse"])
-    File.write!(bin, "#!/bin/sh\nexport FAKE_DIR='#{fake}'\nexec python3 -u '#{@fake}' \"$@\"\n")
+
+    File.write!(
+      bin,
+      "#!/bin/sh\nexport FAKE_DIR=#{sh(fake)}\nexec python3 -u #{sh(@fake)} \"$@\"\n"
+    )
+
     File.chmod!(bin, 0o755)
 
     {:ok, _} =

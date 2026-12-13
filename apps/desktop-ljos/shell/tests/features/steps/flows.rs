@@ -617,11 +617,11 @@ pub fn editor_wires(world: &mut World, count: usize) -> Outcome {
 
 /// The flow a plugin's scenario is about, for the steps that say "it".
 #[derive(Default)]
-struct PluginFlow(String);
+pub struct PluginFlow(pub String);
 
 /// Lists the plugin's flow `id` with a node of the user's own beside the
 /// plugin's, and returns its name.
-fn plugin_flow(world: &mut World, id: &str) -> Outcome<String> {
+pub fn plugin_flow(world: &mut World, id: &str) -> Outcome<String> {
     expect!(id == fake::SHIPPER_FLOW, "the fake MC ships no flow {id}");
     connected(world)?;
     fake::put_shipper_flow(&mut world.mc);

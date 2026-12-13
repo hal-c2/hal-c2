@@ -46,7 +46,7 @@ Feature: Reattaching to terminals
 
     # Upstream #24352: a desktop and a phone of different sizes resized one shared terminal without
     # telling each other, clipping a full-screen program on one of them.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A shared terminal is as large as its smallest attached client
       Given a desktop with room for 130 columns and 40 rows is attached to a terminal
       When a phone with room for 50 columns and 15 rows attaches to it
@@ -133,7 +133,7 @@ Feature: Reattaching to terminals
 
     # Upstream #18444: a resumed attach reports a closed terminal as closed instead of reopening it;
     # a terminal the MC lost in a restart is still opened again.
-    @backlog @mc
+    @mc
     Scenario: Reconnecting does not reopen a terminal the user closed
       Given a client attached to "term-1"
       And the user closed "term-1"
@@ -179,7 +179,7 @@ Feature: Reattaching to terminals
       And keys and the mouse reach the new shell as ordinary input
 
     # Upstream #9221: a reopened terminal keeps at most the 512 KiB a client replays.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A reopened terminal keeps only as much history as a client replays
       Given a terminal that printed 2 MiB before its shell exited
       When a client opens the terminal again
@@ -221,7 +221,7 @@ Feature: Reattaching to terminals
       Then the history is written to the MC's terminal store
 
     # Upstream #17181: a terminal that never went quiet kept the history writer to itself.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A busy terminal does not hold up saving another terminal's history
       Given four terminals that never stop printing
       And a fifth terminal whose output has just gone quiet
