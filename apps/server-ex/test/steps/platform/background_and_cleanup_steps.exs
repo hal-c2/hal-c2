@@ -1,4 +1,5 @@
 defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
+  import HalC2.Test.Shell, only: [sh: 1]
   @moduledoc "Steps for features/mc/platform/background-and-cleanup.feature."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -831,7 +832,7 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
 
     File.write!(Path.join(bin, "git"), """
     #!/bin/bash
-    if [[ " $* " == *" ls-files "* ]] && [[ " $* " == *" --ignored "* ]] && [ "$(pwd -P)" = "#{String.trim(real_path)}" ] && mkdir "#{bin}/paused" 2>/dev/null; then
+    if [[ " $* " == *" ls-files "* ]] && [[ " $* " == *" --ignored "* ]] && [ "$(pwd -P)" = #{sh(String.trim(real_path))} ] && mkdir #{sh(bin)}/paused 2>/dev/null; then
       exec 3<>/dev/tcp/127.0.0.1/#{port}
       echo paused >&3
       read -r _ <&3

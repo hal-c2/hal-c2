@@ -2067,7 +2067,21 @@ defmodule HalC2.Test.Mc.World do
   @doc "The paths of the worktrees git lists for the checkout at `root`."
   def worktrees(root) do
     for "worktree " <> path <- String.split(git!(root, ~w(worktree list --porcelain)), "\n"),
-        do: path
+        do: logical(path)
+  end
+
+  @doc """
+  `path` as the MC and the steps spell it. git and `pwd -P` print real paths, and a
+  symlinked TMPDIR (kept short for unix sockets) differs from its real path.
+  """
+  def logical(path) do
+    tmp = System.tmp_dir!()
+    {real, 0} = System.cmd("pwd", ["-P"], cd: tmp)
+
+    case Path.relative_to(path, String.trim(real)) do
+      ^path -> path
+      rest -> Path.join(tmp, rest)
+    end
   end
 
   # --- agents (added by W1) ------------------------------------------------------------

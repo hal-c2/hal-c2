@@ -1,4 +1,5 @@
 defmodule HalC2.Subprocess.OrphansTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # hal-c2/hal-c2#254: an MC that died left its provider CLIs running, and the next
   # turn resumed their sessions in second ones.
   use ExUnit.Case, async: false
@@ -37,7 +38,7 @@ defmodule HalC2.Subprocess.OrphansTest do
   # A stand-in hal-c2-pid-kill that says how it was run, then runs `script`.
   defp pid_kill_stub(dir, script) do
     {stub, args} = {Path.join(dir, "pid-kill"), Path.join(dir, "pid-kill-args")}
-    File.write!(stub, ~s(#!/bin/sh\necho "$@" >> '#{args}'\n#{script}\n))
+    File.write!(stub, ~s(#!/bin/sh\necho "$@" >> #{sh(args)}\n#{script}\n))
     File.chmod!(stub, 0o755)
     Application.put_env(:hal_c2, :pid_kill_helper, stub)
     args
@@ -486,7 +487,7 @@ defmodule HalC2.Subprocess.OrphansTest do
     on_exit(fn -> File.rm(ran) end)
 
     assert {:error, {:untracked, :no_records_dir}} =
-             Subprocess.start(["sh", "-c", "echo ran > '#{ran}'; " <> @echo])
+             Subprocess.start(["sh", "-c", "echo ran > #{sh(ran)}; " <> @echo])
 
     refute File.exists?(ran)
 
