@@ -1351,6 +1351,44 @@ fn the_message_action_follows_the_accent_whole() {
     }
 }
 
+// The model picker's NEW badge is accent text on the accent faded to 15%
+// (ModelPicker.qml), not text on a solid fill: it follows the accent's hue
+// and reads on the badge over the canvas and over the popover it sits in.
+#[test]
+fn the_new_badge_reads_in_the_system_accent() {
+    use hal_c2_shell::controllers::theme::color::{Rgb, contrast};
+    let rgb = |hex: String| Rgb::parse(&hex).expect("a colour");
+    let faded = |under: Rgb, over: Rgb| {
+        let (u, o) = (under.f(), over.f());
+        let at = |i: usize| u[i] + (o[i] - u[i]) * 0.15;
+        Rgb::from_f(at(0), at(1), at(2))
+    };
+    let (hub, _dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    for accent in ["#ff9500/#ff9f0a", "#ffcc00/#ffd60a"] {
+        system_accent(&hub, Some(accent));
+        for (dark, named) in [(false, &accent[..7]), (true, &accent[8..])] {
+            system_dark(&hub, dark);
+            assert_eq!(color(&hub, "update"), named, "{named}");
+            let text = color(&hub, "updateForeground");
+            if dark {
+                assert_ne!(text, "#111111", "{named}");
+            }
+            for under in ["canvas", "surfaceOverlay"] {
+                let badge = faded(rgb(color(&hub, under)), rgb(named.into()));
+                let ratio = contrast(rgb(text.clone()), badge);
+                assert!(ratio >= 4.5, "{named}: {text} on {under} at {ratio:.2}");
+            }
+            // The accent's hue: warm, not the standard look's blue or grey.
+            let [r, g, b] = rgb(text.clone()).f();
+            assert!(
+                r > b + 0.15 && g >= b,
+                "{named}: {text} is not the accent's hue"
+            );
+        }
+    }
+}
+
 // A theme the user chose, or a theme.json naming an accent, pins its own.
 #[test]
 fn a_theme_pins_its_own_accent() {

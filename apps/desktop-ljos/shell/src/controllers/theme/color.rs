@@ -423,10 +423,12 @@ pub fn derive(
 }
 
 /// `colors` in the system's `accent`: every role drawn in the palette's
-/// own accent or focus colour takes it, and the companions of each such
-/// role (`<role>Foreground`, `<role>Hover`) that did not are solved for it
-/// as [`derive`] solves them: text by contrast, the hover a step away from
-/// the canvas. Nothing changes when `accent` is not a colour.
+/// own accent or focus colour takes it. The companions of each solid fill
+/// among them ([`SOLID_FILLS`]: `<role>Foreground`, `<role>Hover`) are
+/// solved for it as [`derive`] solves them: text by contrast, the hover a
+/// step away from the canvas. The NEW badge's text keeps the accent's hue,
+/// solved to read on its faded fill. Nothing changes when `accent` is not
+/// a colour.
 pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
     let Some(accent) = canonical_color(accent).and_then(|c| Rgb::parse(&c)) else {
         return;
@@ -464,7 +466,9 @@ pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
             swept.push(role.clone());
         }
     }
-    for role in &swept {
+    // The fills drawn solid under text: black or white text, a hover a
+    // step away from the canvas. Other roles in the accent are not fills.
+    for role in SOLID_FILLS.iter().filter(|r| swept.iter().any(|s| s == *r)) {
         for (suffix, color) in [("Foreground", readable_on(accent)), ("Hover", hover)] {
             let companion = format!("{role}{suffix}");
             if colors.contains_key(&companion) && !swept.contains(&companion) {
@@ -472,7 +476,39 @@ pub fn with_accent(colors: &mut Map<String, Json>, accent: &str) {
             }
         }
     }
+    // The NEW badge (ModelPicker.qml) is `update` faded to 15% with
+    // `updateForeground` text on it, over the canvas or a popover: the
+    // accent's hue, lighter or darker until it reads on both.
+    if swept.iter().any(|s| s == "update") && colors.contains_key("updateForeground") {
+        let surface = |role: &str| {
+            [role, "canvas"]
+                .into_iter()
+                .find_map(|r| {
+                    colors
+                        .get(r)
+                        .and_then(Json::as_str)
+                        .and_then(canonical_color)
+                })
+                .and_then(|c| Rgb::parse(&c))
+        };
+        let badge = |under: Rgb| {
+            let (u, a) = (under.f(), accent.f());
+            let at = |i: usize| u[i] + (a[i] - u[i]) * 0.15;
+            Rgb::from_f(at(0), at(1), at(2))
+        };
+        let text = [surface("canvas"), surface("surfaceOverlay")]
+            .into_iter()
+            .flatten()
+            .fold(accent, |text, under| {
+                solve(to_oklch(text), badge(under), 4.5, dark)
+            });
+        colors.insert("updateForeground".into(), Json::from(text.name()));
+    }
 }
+
+/// The accent roles drawn as solid fills under their `<role>Foreground`
+/// text, with a `<role>Hover` fill.
+const SOLID_FILLS: [&str; 2] = ["accent", "messageAction"];
 
 /// The editor's groups of `roles` (the web's ThemeEditorPanel): each role
 /// in the first family one of its prefixes starts, else Foundation.
