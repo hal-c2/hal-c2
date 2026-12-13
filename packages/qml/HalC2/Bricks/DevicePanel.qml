@@ -65,9 +65,10 @@ Rectangle {
     }
 
     component Note: Text {
-        x: 12
-        width: root.width - 24
+        width: root.width
         height: visible ? implicitHeight + 12 : 0
+        leftPadding: 12
+        rightPadding: 12
         topPadding: Theme.space.sm
         bottomPadding: Theme.space.sm
         visible: text.length > 0
@@ -93,13 +94,21 @@ Rectangle {
             font.pixelSize: Theme.type.meta.size
         }
 
-        ShellButton {
-            objectName: "deviceOpenSettings"
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("Open Integrations settings")
-            onClicked: Shell.dispatch("settings.navigate", {
-                to: "/settings/integrations"
-            })
+        Item {
+            width: parent.width
+            implicitHeight: openSettingsBtn.implicitHeight
+            height: implicitHeight
+
+            ShellButton {
+                id: openSettingsBtn
+
+                objectName: "deviceOpenSettings"
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Open Integrations settings")
+                onClicked: Shell.dispatch("settings.navigate", {
+                    to: "/settings/integrations"
+                })
+            }
         }
 
         DeviceBanners {
@@ -258,11 +267,19 @@ Rectangle {
             objectName: "deviceHostDetail"
             text: root.view ? root.view.hostDetail : ""
         }
-        DeviceBanners {
-            x: 12
-            width: root.width - 24
+        Item {
+            width: parent.width
             visible: root.view !== null && root.view.banners.length > 0
-            source: root.source
+            implicitHeight: topBanners.implicitHeight
+            height: implicitHeight
+
+            DeviceBanners {
+                id: topBanners
+
+                x: 12
+                width: root.width - 24
+                source: root.source
+            }
         }
         Note {
             objectName: "deviceStarting"
@@ -496,17 +513,26 @@ Rectangle {
                     font.pixelSize: Theme.type.meta.size
                 }
 
-                ShellButton {
-                    objectName: "deviceReconnect"
-                    anchors.horizontalCenter: parent.horizontalCenter
+                Item {
+                    width: parent.width
                     visible: root.stream !== null && root.stream.status === "error"
-                    text: qsTr("Reconnect")
-                    onClicked: root.stream.reconnect()
+                    implicitHeight: reconnectBtn.implicitHeight
+                    height: implicitHeight
+
+                    ShellButton {
+                        id: reconnectBtn
+
+                        objectName: "deviceReconnect"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: qsTr("Reconnect")
+                        onClicked: root.stream.reconnect()
+                    }
                 }
 
                 Text {
                     objectName: "deviceProgress"
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
                     visible: root.stream !== null && root.stream.status === "connecting"
                     text: qsTr("Step 2 of 2: connect video")
                     color: root.muted
@@ -559,7 +585,8 @@ Rectangle {
             }
             Text {
                 objectName: "deviceOpeningProgress"
-                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
                 visible: root.view !== null && root.view.pendingKey.length > 0
                 text: qsTr("Step 1 of 2: open device")
                 color: root.muted
@@ -609,16 +636,25 @@ Rectangle {
                         width: list.width
                         spacing: Theme.space.sm
 
-                        Row {
-                            spacing: 8
+                        Item {
+                            implicitWidth: groupIcon.width + 8 + groupTitle.implicitWidth
+                            width: implicitWidth
+                            implicitHeight: Math.max(groupIcon.height, groupTitle.implicitHeight)
+                            height: implicitHeight
 
                             ShellIcon {
+                                id: groupIcon
+
+                                x: 0
                                 name: "smartphone"
                                 size: 14
                                 color: root.muted
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
+                                id: groupTitle
+
+                                x: groupIcon.width + 8
                                 text: group.modelData.title
                                 color: root.muted
                                 font.pixelSize: Theme.type.meta.size
@@ -689,13 +725,21 @@ Rectangle {
                     font.pixelSize: Theme.type.caption.size
                 }
 
-                ShellButton {
-                    objectName: "deviceRefresh"
+                Item {
+                    width: parent.width
                     visible: root.view !== null && root.view.canRefresh
-                    anchors.horizontalCenter: root.view && root.view.groups.length > 0 ? undefined : parent.horizontalCenter
-                    subtle: root.view !== null && root.view.groups.length > 0
-                    text: qsTr("Refresh devices")
-                    onClicked: root.source.refresh()
+                    implicitHeight: refreshBtn.implicitHeight
+                    height: implicitHeight
+
+                    ShellButton {
+                        id: refreshBtn
+
+                        objectName: "deviceRefresh"
+                        anchors.horizontalCenter: root.view && root.view.groups.length > 0 ? undefined : parent.horizontalCenter
+                        subtle: root.view !== null && root.view.groups.length > 0
+                        text: qsTr("Refresh devices")
+                        onClicked: root.source.refresh()
+                    }
                 }
             }
         }

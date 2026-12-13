@@ -527,75 +527,93 @@ Rectangle {
                         Repeater {
                             model: root.source?.reviewThreads ?? []
 
-                            delegate: Rectangle {
-                                id: reviewThread
+                            delegate: Item {
+                                id: reviewThreadWrap
 
                                 required property var modelData
 
-                                objectName: "reviewThread-" + modelData.id
-                                x: 12
-                                width: parent.width - 24
-                                height: threadColumn.implicitHeight + 16
-                                radius: Theme.radiusSm
-                                color: "transparent"
-                                border.color: root.borderColor
+                                width: parent.width
+                                implicitHeight: reviewThread.height
+                                height: implicitHeight
 
-                                ColumnLayout {
-                                    id: threadColumn
+                                Rectangle {
+                                    id: reviewThread
+                                    readonly property var modelData: reviewThreadWrap.modelData
 
-                                    x: 8
-                                    y: 8
-                                    width: parent.width - 16
-                                    spacing: 4
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
+                                    objectName: "reviewThread-" + modelData.id
+                                    x: 12
+                                    width: parent.width - 24
+                                    height: threadColumn.implicitHeight + 16
+                                    radius: Theme.radiusSm
+                                    color: "transparent"
+                                    border.color: root.borderColor
 
-                                        Text {
+                                    ColumnLayout {
+                                        id: threadColumn
+
+                                        x: 8
+                                        y: 8
+                                        width: parent.width - 16
+                                        spacing: 4
+
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            textFormat: Text.PlainText
-                                            text: reviewThread.modelData.path + (reviewThread.modelData.line > 0 ? ":" + reviewThread.modelData.line : "") + (reviewThread.modelData.outdated ? qsTr(" · outdated") : "") + (reviewThread.modelData.resolved ? qsTr(" · resolved") : "")
-                                            elide: Text.ElideMiddle
-                                            color: root.muted
-                                            font.pixelSize: Theme.type.caption.size
-                                        }
-                                        ShellButton {
-                                            objectName: "reviewThreadResolve"
-                                            subtle: true
-                                            text: reviewThread.modelData.resolved ? qsTr("Unresolve") : qsTr("Resolve")
-                                            enabled: root.online && !root.source.busy
-                                            onClicked: root.source.setThreadResolved(reviewThread.modelData.id, !reviewThread.modelData.resolved)
-                                        }
-                                    }
-                                    Repeater {
-                                        model: reviewThread.modelData.resolved ? [] : reviewThread.modelData.comments
-
-                                        delegate: ColumnLayout {
-                                            id: threadComment
-
-                                            required property var modelData
-
-                                            objectName: "reviewThreadComment"
-                                            Layout.fillWidth: true
-                                            spacing: 2
 
                                             Text {
                                                 Layout.fillWidth: true
-                                                text: threadComment.modelData.author
                                                 textFormat: Text.PlainText
-                                                elide: Text.ElideRight
-                                                color: root.foreground
-                                                font.pixelSize: Theme.type.meta.size
-                                                font.weight: Font.DemiBold
+                                                text: reviewThread.modelData.path + (reviewThread.modelData.line > 0 ? ":" + reviewThread.modelData.line : "") + (reviewThread.modelData.outdated ? qsTr(" · outdated") : "") + (reviewThread.modelData.resolved ? qsTr(" · resolved") : "")
+                                                elide: Text.ElideMiddle
+                                                color: root.muted
+                                                font.pixelSize: Theme.type.caption.size
                                             }
-                                            Markdown {
+                                            ShellButton {
+                                                objectName: "reviewThreadResolve"
+                                                subtle: true
+                                                text: reviewThread.modelData.resolved ? qsTr("Unresolve") : qsTr("Resolve")
+                                                enabled: root.online && !root.source.busy
+                                                onClicked: root.source.setThreadResolved(reviewThread.modelData.id, !reviewThread.modelData.resolved)
+                                            }
+                                        }
+                                        Repeater {
+                                            model: reviewThread.modelData.resolved ? [] : reviewThread.modelData.comments
+
+                                            delegate: Item {
+                                                id: threadComment
+
+                                                required property var modelData
+
+                                                objectName: "reviewThreadComment"
                                                 Layout.fillWidth: true
-                                                visible: threadComment.modelData.body.length > 0
-                                                text: threadComment.modelData.body
-                                                textColor: root.foreground
-                                                fontSize: Theme.type.meta.size
-                                                webLinksOnly: true
-                                                onLinkActivated: link => Shell.openWebLink(link)
+                                                implicitWidth: threadCommentCol.implicitWidth
+                                                implicitHeight: threadCommentCol.implicitHeight
+
+                                                ColumnLayout {
+                                                    id: threadCommentCol
+
+                                                    width: parent.width
+                                                    spacing: 2
+
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        text: threadComment.modelData.author
+                                                        textFormat: Text.PlainText
+                                                        elide: Text.ElideRight
+                                                        color: root.foreground
+                                                        font.pixelSize: Theme.type.meta.size
+                                                        font.weight: Font.DemiBold
+                                                    }
+                                                    Markdown {
+                                                        Layout.fillWidth: true
+                                                        visible: threadComment.modelData.body.length > 0
+                                                        text: threadComment.modelData.body
+                                                        textColor: root.foreground
+                                                        fontSize: Theme.type.meta.size
+                                                        webLinksOnly: true
+                                                        onLinkActivated: link => Shell.openWebLink(link)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -604,32 +622,40 @@ Rectangle {
                         }
                     }
 
-                    delegate: ColumnLayout {
+                    delegate: Item {
                         id: comment
 
                         required property var modelData
 
                         x: 12
                         width: ListView.view.width - 24
-                        spacing: 2
+                        implicitWidth: commentCol.implicitWidth
+                        implicitHeight: commentCol.implicitHeight
 
-                        Text {
-                            Layout.fillWidth: true
-                            textFormat: Text.PlainText
-                            text: [comment.modelData.author, comment.modelData.reviewState.length > 0 ? comment.modelData.reviewState.toLowerCase().replace("_", " ") : "", comment.modelData.path].filter(part => part.length > 0).join(" · ")
-                            elide: Text.ElideRight
-                            color: root.muted
-                            font.pixelSize: Theme.type.caption.size
-                        }
-                        Markdown {
-                            objectName: "reviewConversationBody"
-                            Layout.fillWidth: true
-                            visible: comment.modelData.body.length > 0
-                            text: comment.modelData.body
-                            textColor: root.foreground
-                            fontSize: Theme.type.meta.size
-                            webLinksOnly: true
-                            onLinkActivated: link => Shell.openWebLink(link)
+                        ColumnLayout {
+                            id: commentCol
+
+                            width: parent.width
+                            spacing: 2
+
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: [comment.modelData.author, comment.modelData.reviewState.length > 0 ? comment.modelData.reviewState.toLowerCase().replace("_", " ") : "", comment.modelData.path].filter(part => part.length > 0).join(" · ")
+                                elide: Text.ElideRight
+                                color: root.muted
+                                font.pixelSize: Theme.type.caption.size
+                            }
+                            Markdown {
+                                objectName: "reviewConversationBody"
+                                Layout.fillWidth: true
+                                visible: comment.modelData.body.length > 0
+                                text: comment.modelData.body
+                                textColor: root.foreground
+                                fontSize: Theme.type.meta.size
+                                webLinksOnly: true
+                                onLinkActivated: link => Shell.openWebLink(link)
+                            }
                         }
                     }
                 }
@@ -650,7 +676,8 @@ Rectangle {
 
                         objectName: "reviewReply"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(Math.max(implicitHeight, 56), 160)
+                        Layout.minimumHeight: 56
+                        Layout.maximumHeight: 160
                         enabled: root.online
                         wrapMode: TextEdit.Wrap
                         placeholderText: qsTr("Leave a comment")
@@ -754,45 +781,53 @@ Rectangle {
 
         Overlay.modal: ShellScrim {}
         background: ShellPopoverSurface {}
-        contentItem: ColumnLayout {
-            spacing: 12
+        contentItem: Item {
+            implicitWidth: stackConfirmCol.implicitWidth
+            implicitHeight: stackConfirmCol.implicitHeight
 
-            Label {
-                objectName: "reviewStackConfirmTitle"
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: stackConfirm.question.title ?? ""
-                color: root.foreground
-                font.pixelSize: Theme.type.title.size
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-            }
-            Label {
-                objectName: "reviewStackConfirmDescription"
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: stackConfirm.question.description ?? ""
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Theme.type.body.size
-                wrapMode: Text.Wrap
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+            ColumnLayout {
+                id: stackConfirmCol
 
-                Item {
+                width: parent.width
+                spacing: 12
+
+                Label {
+                    objectName: "reviewStackConfirmTitle"
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: stackConfirm.question.title ?? ""
+                    color: root.foreground
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
                 }
-                ShellButton {
-                    objectName: "reviewStackConfirmCancel"
-                    text: qsTr("Cancel")
-                    onClicked: stackConfirm.reject()
+                Label {
+                    objectName: "reviewStackConfirmDescription"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: stackConfirm.question.description ?? ""
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.Wrap
                 }
-                ShellButton {
-                    objectName: "reviewStackConfirmAccept"
-                    primary: true
-                    text: stackConfirm.question.confirmLabel ?? qsTr("Confirm")
-                    onClicked: root.source.confirmStack()
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+                    ShellButton {
+                        objectName: "reviewStackConfirmCancel"
+                        text: qsTr("Cancel")
+                        onClicked: stackConfirm.reject()
+                    }
+                    ShellButton {
+                        objectName: "reviewStackConfirmAccept"
+                        primary: true
+                        text: stackConfirm.question.confirmLabel ?? qsTr("Confirm")
+                        onClicked: root.source.confirmStack()
+                    }
                 }
             }
         }
@@ -817,96 +852,104 @@ Rectangle {
 
         Overlay.modal: ShellScrim {}
         background: ShellPopoverSurface {}
-        contentItem: ColumnLayout {
-            spacing: Theme.space.sm
+        contentItem: Item {
+            implicitWidth: threadPickerCol.implicitWidth
+            implicitHeight: threadPickerCol.implicitHeight
 
-            ShellTextField {
-                id: threadSearch
+            ColumnLayout {
+                id: threadPickerCol
 
-                objectName: "reviewThreadSearch"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Search threads or projects...")
-                text: root.threads?.query ?? ""
-                enabled: !(root.threads?.pending ?? false)
-                onTextEdited: root.threads.query = text
-            }
-            Text {
-                objectName: "reviewThreadPickerEmpty"
-                Layout.fillWidth: true
-                Layout.topMargin: 16
-                Layout.bottomMargin: 16
-                visible: threadList.count === 0
-                horizontalAlignment: Text.AlignHCenter
-                text: qsTr("No active threads found.")
-                color: root.muted
-                font.pixelSize: Theme.type.meta.size
-            }
-            ListView {
-                id: threadList
+                width: parent.width
+                spacing: Theme.space.sm
 
-                objectName: "reviewThreadList"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, 320)
-                visible: count > 0
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: root.threads?.candidates ?? []
+                ShellTextField {
+                    id: threadSearch
 
-                delegate: ItemDelegate {
-                    id: candidate
+                    objectName: "reviewThreadSearch"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Search threads or projects...")
+                    text: root.threads?.query ?? ""
+                    enabled: !(root.threads?.pending ?? false)
+                    onTextEdited: root.threads.query = text
+                }
+                Text {
+                    objectName: "reviewThreadPickerEmpty"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 16
+                    Layout.bottomMargin: 16
+                    visible: threadList.count === 0
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("No active threads found.")
+                    color: root.muted
+                    font.pixelSize: Theme.type.meta.size
+                }
+                ListView {
+                    id: threadList
 
-                    required property var modelData
+                    objectName: "reviewThreadList"
+                    Layout.fillWidth: true
+                    implicitHeight: Math.min(contentHeight, 320)
+                    visible: count > 0
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.threads?.candidates ?? []
 
-                    objectName: "reviewThreadCandidate-" + modelData.id
-                    width: ListView.view.width
-                    enabled: !modelData.linked && !(root.threads?.pending ?? false)
-                    onClicked: root.threads.choose(modelData.id)
+                    delegate: ItemDelegate {
+                        id: candidate
 
-                    background: Rectangle {
-                        color: candidate.hovered && candidate.enabled ? Theme.palette.color("accentSurface", "#27272a") : "transparent"
-                        radius: Theme.radiusSm
-                    }
-                    contentItem: RowLayout {
-                        spacing: 8
+                        required property var modelData
 
-                        ShellIcon {
-                            name: "message-square"
-                            size: 14
-                            color: root.muted
+                        objectName: "reviewThreadCandidate-" + modelData.id
+                        width: ListView.view.width
+                        enabled: !modelData.linked && !(root.threads?.pending ?? false)
+                        onClicked: root.threads.choose(modelData.id)
+
+                        background: Rectangle {
+                            color: candidate.hovered && candidate.enabled ? Theme.palette.color("accentSurface", "#27272a") : "transparent"
+                            radius: Theme.radiusSm
                         }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 0
+                        contentItem: RowLayout {
+                            spacing: 8
 
-                            Text {
+                            ShellIcon {
+                                name: "message-square"
+                                size: 14
+                                color: root.muted
+                            }
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                textFormat: Text.PlainText
-                                text: candidate.modelData.title
-                                elide: Text.ElideRight
-                                color: candidate.enabled ? root.foreground : root.muted
-                                font.pixelSize: Theme.type.body.size
+                                spacing: 0
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: candidate.modelData.title
+                                    elide: Text.ElideRight
+                                    color: candidate.enabled ? root.foreground : root.muted
+                                    font.pixelSize: Theme.type.body.size
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: text.length > 0
+                                    textFormat: Text.PlainText
+                                    text: candidate.modelData.project
+                                    elide: Text.ElideRight
+                                    color: root.muted
+                                    font.pixelSize: Theme.type.caption.size
+                                }
+                            }
+                            ShellIcon {
+                                visible: candidate.modelData.linked
+                                name: "check"
+                                size: 12
+                                color: root.muted
                             }
                             Text {
-                                Layout.fillWidth: true
-                                visible: text.length > 0
-                                textFormat: Text.PlainText
-                                text: candidate.modelData.project
-                                elide: Text.ElideRight
+                                visible: candidate.modelData.linked
+                                text: qsTr("Linked")
                                 color: root.muted
                                 font.pixelSize: Theme.type.caption.size
                             }
-                        }
-                        ShellIcon {
-                            visible: candidate.modelData.linked
-                            name: "check"
-                            size: 12
-                            color: root.muted
-                        }
-                        Text {
-                            visible: candidate.modelData.linked
-                            text: qsTr("Linked")
-                            color: root.muted
-                            font.pixelSize: Theme.type.caption.size
                         }
                     }
                 }
