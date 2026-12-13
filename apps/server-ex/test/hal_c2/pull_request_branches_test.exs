@@ -144,4 +144,42 @@ defmodule HalC2.PullRequestBranchesTest do
     assert_received :open
     refute_received {:branch, _}
   end
+
+  test "the last pull request a branch's read found outlasts a failure, for its own head only" do
+    test = self()
+
+    pr = %{
+      "number" => 7,
+      "state" => "open",
+      "url" => "https://github.com/o/r/pull/7",
+      "headIdentity" => "h1"
+    }
+
+    fetch = fn _cwd, _branch ->
+      send(test, {:fetching, self()})
+
+      receive do
+        {:answer, answer} -> answer
+      end
+    end
+
+    start_supervised!({Branches, fetch: fetch})
+
+    answer = fn answer ->
+      reader = Task.async(fn -> Branches.lookup("/a", "x", fresh: true) end)
+      assert_receive {:fetching, pid}
+      send(pid, {:answer, answer})
+      Task.await(reader)
+    end
+
+    answer.({:ok, pr})
+    answer.({:error, {:failed, "offline"}})
+    :ok = Branches.forget("/a")
+    assert Branches.last_known("/a", "x", "h1") == pr
+    assert Branches.last_known("/a", "x", "h2") == nil
+    assert Branches.last_known("/b", "x", "h1") == nil
+
+    answer.({:ok, nil})
+    assert Branches.last_known("/a", "x", "h1") == nil
+  end
 end

@@ -1208,44 +1208,74 @@ defmodule HalC2.PullRequests.GitHub do
   end
 
   @doc """
-  The newest pull request whose head is `branch`, in whichever repository `gh` reads
-  the checkout at `cwd` against: `%{"number", "url", "state", "title", "baseRef",
-  "headRef", "headSha", "isDraft", "updatedAt", "mergedAt", "closedAt",
-  "crossRepository"}`, or nil. `--head` matches a fork's branch of the same name too, so
-  one from the repository itself is preferred and `crossRepository` says when it is a
-  fork's. Every reader of this answer asks it through `HalC2.PullRequests.Branches`.
+  The newest pull request whose head is `branch` (`HalC2.PullRequests.Head`), in
+  whichever repository `gh` reads the checkout at `cwd` against: `%{"number", "url",
+  "state", "title", "baseRef", "headRef", "headSha", "isDraft", "updatedAt",
+  "mergedAt", "closedAt", "crossRepository"}`, or nil. `--head` matches a fork's branch
+  of the same name too, so only one from the branch's own repository is taken, and an
+  open one before the rest. Every reader of this answer asks it through
+  `HalC2.PullRequests.Branches`.
+
+  A branch no remote holds (`:unpublished`, `:cut_from_default`) is still asked by its
+  own name: a merged pull request's branch the host deleted is one, and discovery and
+  merged-worktree cleanup need its answer. Branch status skips them (`HalC2.Vcs`).
   """
   def branch_pull_request(cwd, branch) do
+    case HalC2.PullRequests.Head.context(cwd, branch) do
+      %{} = context ->
+        head_pull_request(cwd, context)
+
+      _unpublished ->
+        head_pull_request(cwd, %{head: branch, cross?: false, repository: nil, identity: nil})
+    end
+  end
+
+  defp head_pull_request(cwd, context) do
     args =
-      ~w(pr list --state all --limit #{@head_most} --json number,title,url,baseRefName,headRefName,headRefOid,state,isDraft,updatedAt,mergedAt,closedAt,isCrossRepository --head) ++
-        [branch]
+      ~w(pr list --state all --limit #{@head_most} --json number,title,url,baseRefName,headRefName,headRefOid,state,isDraft,updatedAt,mergedAt,closedAt,isCrossRepository,headRepositoryOwner,headRepository --head) ++
+        [context.head]
 
     # A status read waits on it, so a hung `gh` gives up sooner than the 30 s default.
-    with {:ok, prs} when is_list(prs) <- gh_json(cwd, args, timeout: 10_000),
-         valid = Enum.filter(prs, &(is_integer(&1["number"]) and is_binary(&1["url"]))),
-         %{"number" => number, "url" => url} = pr <-
-           Enum.find(valid, &(&1["isCrossRepository"] != true)) || List.first(valid) do
+    with {:ok, prs} when is_list(prs) <- gh_json(cwd, args, timeout: 10_000) do
+      found =
+        for %{"number" => number, "url" => url} = pr <- prs,
+            is_integer(number) and is_binary(url),
+            pr = head_pull(pr),
+            HalC2.PullRequests.Head.matches?(pr, context),
+            do: pr
+
+      pr = Enum.find(found, &(&1["state"] == "open")) || List.first(found)
+
       {:ok,
-       %{
-         "number" => number,
-         "url" => url,
-         "state" => state(pr),
-         "title" => pr["title"],
-         "baseRef" => pr["baseRefName"],
-         "headRef" => pr["headRefName"],
-         "headSha" => trimmed(pr["headRefOid"]),
-         "isDraft" => pr["isDraft"] == true,
-         "updatedAt" => pr["updatedAt"],
-         "mergedAt" => trimmed(pr["mergedAt"]),
-         "closedAt" => trimmed(pr["closedAt"]),
-         "crossRepository" => pr["isCrossRepository"] == true
-       }}
+       pr &&
+         pr |> Map.drop(~w(headOwner headRepository)) |> Map.put("headIdentity", context.identity)}
     else
       {:ok, _} -> {:ok, nil}
-      nil -> {:ok, nil}
       error -> error
     end
   end
+
+  defp head_pull(pr) do
+    %{
+      "number" => pr["number"],
+      "url" => pr["url"],
+      "state" => state(pr),
+      "title" => pr["title"],
+      "baseRef" => pr["baseRefName"],
+      "headRef" => pr["headRefName"],
+      "headSha" => trimmed(pr["headRefOid"]),
+      "isDraft" => pr["isDraft"] == true,
+      "updatedAt" => pr["updatedAt"],
+      "mergedAt" => trimmed(pr["mergedAt"]),
+      "closedAt" => trimmed(pr["closedAt"]),
+      "crossRepository" => pr["isCrossRepository"] == true,
+      "headOwner" => field(pr["headRepositoryOwner"], "login"),
+      "headRepository" => field(pr["headRepository"], "name")
+    }
+  end
+
+  defp field(%{} = map, key), do: trimmed(map[key])
+  defp field(_, _), do: nil
 
   @doc """
   The open pull requests of `repository` on `host`, read from checkout `cwd` a page at

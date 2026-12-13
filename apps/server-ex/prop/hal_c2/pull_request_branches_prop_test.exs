@@ -21,6 +21,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
     list without asking per branch, falls back per branch only when no same-repo open
     pull request matches, skips the open list when `fresh:` is set, and returns a pooled
     failure without asking per branch;
+  - the last pull request a branch's own read found is kept past every wait, forget and
+    failure, and given back only for the head it was found for; a read that finds none
+    forgets it;
   - a restart forgets everything held and recovers cleanly.
   """
 
@@ -36,9 +39,27 @@ defmodule HalC2.PullRequestBranchesPropTest do
   @branches ["x", "y"]
   @answers [
     {:ok, nil},
-    {:ok, %{"number" => 1, "url" => "https://github.com/o/r/pull/1", "state" => "open"}},
-    {:ok, %{"number" => 1, "url" => "https://github.com/o/r/pull/1", "state" => "merged"}},
-    {:ok, %{"number" => 2, "url" => "https://github.com/O/R/pull/2", "state" => "open"}},
+    {:ok,
+     %{
+       "number" => 1,
+       "url" => "https://github.com/o/r/pull/1",
+       "state" => "open",
+       "headIdentity" => "h1"
+     }},
+    {:ok,
+     %{
+       "number" => 1,
+       "url" => "https://github.com/o/r/pull/1",
+       "state" => "merged",
+       "headIdentity" => "h1"
+     }},
+    {:ok,
+     %{
+       "number" => 2,
+       "url" => "https://github.com/O/R/pull/2",
+       "state" => "open",
+       "headIdentity" => "h2"
+     }},
     {:error, {:failed, "offline"}}
   ]
   @open {:open, "github.com", "o/r"}
@@ -126,9 +147,10 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # held: `%{{cwd, branch} => {answer, failures, expires, read}}`; github: what it
+  # held: `%{{cwd, branch} => {answer, failures, expires, read}}`; known: `%{{cwd,
+  # branch} => pull request}`, the last one a branch's own read found; github: what it
   # answers now. A lookup's `fresh` is false, true, or `{:since, ms}` before now.
-  def initial_state, do: %{now: 0, held: %{}, github: %{}}
+  def initial_state, do: %{now: 0, held: %{}, known: %{}, github: %{}}
 
   def command(_state) do
     frequency([
@@ -140,6 +162,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
       {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
       {1, {:call, __MODULE__, :restart, []}},
+      {2, {:call, __MODULE__, :last_known, [branch_key(), oneof(["h1", "h2"])]}},
       {3,
        {:call, __MODULE__, :pass,
         [oneof([1_000, 19_999, 20_000, 40_000, 59_999, 60_000, 300_000, 900_000, 1_800_000])]}}
@@ -179,9 +202,10 @@ defmodule HalC2.PullRequestBranchesPropTest do
     %{state | held: held}
   end
 
-  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | held: %{}}
+  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | held: %{}, known: %{}}
 
   def next_state(state, _result, {:call, _, :pass, [ms]}), do: %{state | now: state.now + ms}
+  def next_state(state, _result, {:call, _, :last_known, _}), do: state
 
   defp forgotten?(@open, _cwd), do: true
   defp forgotten?({c, _}, cwd), do: cwd in [nil, c]
@@ -193,7 +217,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
     else
       answer = state.github[key] || nothing(key)
       state = put_in(state.held[key], entry(state, key, answer))
-      {state, {answer, true}, 1}
+      {%{state | known: known(state.known, key, answer)}, {answer, true}, 1}
     end
   end
 
@@ -225,6 +249,11 @@ defmodule HalC2.PullRequestBranchesPropTest do
     {state, branch_result, branch_asked} = step_lookup(state, {cwd, branch}, fresh)
     {state, branch_result, {0, branch_asked}, nil}
   end
+
+  defp known(known, @open, _answer), do: known
+  defp known(known, key, {:ok, %{} = pr}), do: Map.put(known, key, pr)
+  defp known(known, key, {:ok, nil}), do: Map.delete(known, key)
+  defp known(known, _key, {:error, _}), do: known
 
   defp held?(state, key, fresh) do
     case {state.held[key], fresh} do
@@ -270,6 +299,13 @@ defmodule HalC2.PullRequestBranchesPropTest do
       step_pooled(state, cwd, branch, fresh?, on_read?)
 
     asked == expected_asked and result == expected and notified == expected_notified
+  end
+
+  def postcondition(state, {:call, _, :last_known, [key, identity]}, result) do
+    case state.known[key] do
+      %{"headIdentity" => ^identity} = pr -> result == pr
+      _ -> result == nil
+    end
   end
 
   def postcondition(_state, {:call, _, :restart, []}, result), do: result == :ok
@@ -371,6 +407,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
     {_, answers, _} = :persistent_term.get({__MODULE__, :world})
     :ets.insert(answers, {key, answer})
   end
+
+  def last_known({cwd, branch}, identity), do: Branches.last_known(cwd, branch, identity)
 
   def forget(cwd), do: Branches.forget(cwd)
 

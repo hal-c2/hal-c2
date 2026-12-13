@@ -18,6 +18,10 @@ defmodule HalC2.PullRequests.Branches do
   believed for 30 seconds, under the minute discovery sweeps at, so each sweep reads
   it once. A change made through the MC forgets them too.
 
+  The last pull request a branch's own read found is kept apart (`last_known/3`), past
+  every wait and change, for a reader to show while the host cannot be reached; a read
+  that finds none forgets it.
+
   A change made through the MC forgets what is held (`forget/0,1`, or of one pull
   request with `forget_pull_request/2`), and a read that was under way then answers its
   callers but is not kept. A call made for something the
@@ -118,6 +122,20 @@ defmodule HalC2.PullRequests.Branches do
     end
   end
 
+  @doc """
+  The pull request the branch's last successful read found, while its head is still
+  `identity` (its `"headIdentity"`, as `HalC2.PullRequests.Head` gives it), or nil.
+  """
+  def last_known(cwd, branch, identity) do
+    with true <- GenServer.whereis(__MODULE__) != nil,
+         %{"headIdentity" => ^identity} = pr <-
+           GenServer.call(__MODULE__, {:known, {cwd, branch}}) do
+      pr
+    else
+      _ -> nil
+    end
+  end
+
   @doc "Now, in the milliseconds of `:github_clock`, for `fresh: time`."
   def now, do: (Application.get_env(:hal_c2, :github_clock) || (&system_ms/0)).()
 
@@ -152,6 +170,7 @@ defmodule HalC2.PullRequests.Branches do
        fetch: Keyword.get(opts, :fetch, &GitHub.branch_pull_request/2),
        fetch_open: Keyword.get(opts, :fetch_open, &GitHub.open_pull_requests/3),
        entries: %{},
+       known: %{},
        reading: %{},
        readers: %{}
      }}
@@ -184,6 +203,8 @@ defmodule HalC2.PullRequests.Branches do
          }}
     end
   end
+
+  def handle_call({:known, key}, _from, state), do: {:reply, state.known[key], state}
 
   def handle_call({:forget, cwd}, _from, state) do
     # A change to any checkout can change its repository's open pull requests.
@@ -235,7 +256,8 @@ defmodule HalC2.PullRequests.Branches do
          %{
            state
            | reading: Map.delete(state.reading, key),
-             entries: Map.put(entries, key, entry(answer, entries[key], now))
+             entries: Map.put(entries, key, entry(answer, entries[key], now)),
+             known: known(state.known, key, answer)
          }}
 
       nil ->
@@ -244,6 +266,12 @@ defmodule HalC2.PullRequests.Branches do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # A branch's own read keeps what it found; a failure keeps what was found before.
+  defp known(known, {:open, _, _}, _answer), do: known
+  defp known(known, key, {:ok, %{} = pr}), do: Map.put(known, key, pr)
+  defp known(known, key, {:ok, _}), do: Map.delete(known, key)
+  defp known(known, _key, _error), do: known
 
   defp held?(_entry, false), do: true
   defp held?(_entry, true), do: false
