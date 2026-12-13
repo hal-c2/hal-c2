@@ -508,20 +508,27 @@ defmodule HalC2.Web.Router do
     with_scope(conn, "orchestration:read", fn _session ->
       rows = HalC2.Shell.query(id: thread_id, kind: "thread")
 
+      not_found =
+        {404,
+         %{
+           "_tag" => "EnvironmentResourceNotFoundError",
+           "code" => "not_found",
+           "reason" => "thread_not_found",
+           "traceId" => trace_id()
+         }}
+
       case Enum.find_value(rows, fn {{mc, _}, {_, row}} -> row["deletedAt"] == nil && mc end) do
         nil ->
-          {404,
-           %{
-             "_tag" => "EnvironmentResourceNotFoundError",
-             "code" => "not_found",
-             "reason" => "thread_not_found",
-             "traceId" => trace_id()
-           }}
+          not_found
 
         mc ->
+          # A thread deleted between the lookup and this read is not found, not a crash.
           input = %{"threadId" => thread_id}
-          {:ok, thread} = :erpc.call(mc, HalC2.Rpc, :handle, ["hal-c2.threadRows", input])
-          {200, Map.delete(thread, "next")}
+
+          case :erpc.call(mc, HalC2.Rpc, :handle, ["hal-c2.threadRows", input]) do
+            {:ok, thread} -> {200, Map.delete(thread, "next")}
+            _ -> not_found
+          end
       end
     end)
   end
