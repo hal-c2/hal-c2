@@ -357,6 +357,8 @@ defmodule HalC2.Traces do
   dropping `path.<backups>`, so a log keeps at most `backups` older files beside it. The trace
   file and the provider event logs rotate here.
   """
+  # `path` is the trace file or a provider log, both named by this MC under its own home.
+  # sobelow_skip ["Traversal.FileModule"]
   def rotate(path, max_bytes \\ @max_bytes, backups \\ @max_files) do
     case File.stat(path) do
       {:ok, %{size: size}} when size >= max_bytes ->

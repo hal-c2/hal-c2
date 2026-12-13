@@ -237,6 +237,8 @@ defmodule HalC2.ProviderLog.Retention do
 
   # Removes `paths` of `family` once it holds the family: no write under way, and none since
   # the check began (`seen` writes). Writers wait out the claim, so none starts meanwhile.
+  # `paths` come from listing the provider log directory (`listing/0`).
+  # sobelow_skip ["Traversal.FileModule"]
   defp remove(table, family, seen, paths, removing) do
     if claim(table, family, seen) do
       try do
