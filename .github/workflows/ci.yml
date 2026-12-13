@@ -1,7 +1,8 @@
 name: CI
 
-# The MC (apps/server-ex) and the TUI (apps/tui). The desktops build and
-# test in their own workflows.
+# The MC (apps/server-ex) and the TUI (apps/tui). The Ljós desktop and phone build and test
+# in their own workflows: a pull request runs their quick tier there, and the main check
+# calls them whole, scenarios included.
 #
 # Cheapest first: `changes` picks the jobs a commit needs, and nothing of the MC's starts
 # until mc_check has passed, so a formatting slip costs a minute, not every runner the
@@ -11,7 +12,8 @@ name: CI
 # `CI result` is the one check main's ruleset requires. A merge to main runs only mc_check,
 # to save its build for pull requests.
 #
-# Properties, proofs and scenarios run on main instead, in the main check: every few hours
+# Properties, proofs and scenarios, the desktop's and the phone's included, run on main
+# instead, in the main check: every few hours
 # on what changed since `verified`, the last main commit that passed it, and nightly on
 # everything. A pass moves `verified` to the commit it checked; a failure opens an issue
 # labelled `main-check` (or comments on the open one) naming the failed jobs and the
@@ -64,6 +66,8 @@ jobs:
       scenarios: ${{ steps.changes.outputs.scenarios }}
       named: ${{ steps.changes.outputs.named }}
       proofs: ${{ steps.changes.outputs.proofs }}
+      desktop: ${{ steps.changes.outputs.desktop }}
+      phone: ${{ steps.changes.outputs.phone }}
       skip: ${{ steps.since.outputs.mode == 'skip' }}
     permissions:
       actions: write # whether a main check already ran on this commit; the fail-fast step cancels the run
@@ -754,6 +758,28 @@ jobs:
           RUN: ${{ github.run_id }}
           REPO: ${{ github.repository }}
 
+  # The Ljós shells, whole: their pull requests run only the quick tier (the workflows'
+  # headers), so their scenarios run here, and a failure reaches the `main-check` issue as
+  # any other job's. The caller grants what their fail-fast steps ask for, though on a main
+  # check those never run.
+  desktop:
+    name: Desktop
+    needs: [changes]
+    if: needs.changes.outputs.desktop == 'true' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/desktop-ljos.yml
+
+  phone:
+    name: Phone
+    needs: [changes]
+    if: needs.changes.outputs.phone == 'true' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/mobile-ljos.yml
+
   # What the run says as one check: a skipped job passes; a failed or cancelled one does
   # not, and the check's annotations name it. Main's ruleset requires it. On a pull request
   # it runs after a cancel too (the fail-fast step's, or a newer push's): a skipped `CI
@@ -772,6 +798,8 @@ jobs:
         mc_proofs,
         mc_scenarios,
         tui,
+        desktop,
+        phone,
       ]
     if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}
     runs-on: ubuntu-24.04
