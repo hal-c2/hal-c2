@@ -4,8 +4,10 @@ defmodule HalC2.ProviderLogRetentionPropTest do
   scratch home: a check removes exactly the logs older than the age limit that nothing wrote
   to since the check before it, and every other log keeps every record written to it. Writes,
   checks, time passing (a log's age set past the limit), restarts (whose first check spares
-  nothing), and a write arriving while a check is under way, which the model takes as the
-  check and then the write.
+  nothing), and a write landing in a check between its plan and its removals, which that
+  check keeps and the next spares: in a check asked for, and in the first check of a
+  restarted service, where the write went on while the service was down and is known only
+  from the file itself. Writes never go through the service.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -23,7 +25,7 @@ defmodule HalC2.ProviderLogRetentionPropTest do
       trap_exit do
         HalC2.Prop.scratch_home("provider-log-retention")
         HalC2.Prop.put_env(:provider_event_log, true)
-        HalC2.Prop.start_services([Retention])
+        HalC2.Prop.start_services([{Retention, before_removal: &restart_write/0}])
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
 
@@ -49,7 +51,8 @@ defmodule HalC2.ProviderLogRetentionPropTest do
         {5, {:call, __MODULE__, :write, [thread, state.next]}},
         {3, {:call, __MODULE__, :check, []}},
         {2, {:call, __MODULE__, :write_during_check, [thread, state.next]}},
-        {1, {:call, __MODULE__, :restart, []}}
+        {1, {:call, __MODULE__, :restart, []}},
+        {2, {:call, __MODULE__, :write_during_restart, [thread, state.next]}}
       ] ++
         if(state.files == %{},
           do: [],
@@ -70,7 +73,10 @@ defmodule HalC2.ProviderLogRetentionPropTest do
   def next_state(state, _result, {:call, _, :restart, []}), do: checked(unspared(state))
 
   def next_state(state, _result, {:call, _, :write_during_check, [thread, n]}),
-    do: state |> checked() |> written(thread, n)
+    do: during_check(state, thread, n)
+
+  def next_state(state, _result, {:call, _, :write_during_restart, [thread, n]}),
+    do: state |> unspared() |> during_check(thread, n) |> unspared()
 
   def postcondition(state, {:call, _, :write, [thread, n]}, records),
     do: records == written(state, thread, n).files[thread].records
@@ -83,9 +89,19 @@ defmodule HalC2.ProviderLogRetentionPropTest do
   def postcondition(state, {:call, _, :restart, []}, kept),
     do: kept == kept(checked(unspared(state)))
 
+  # The check planned without the write, yet removes nothing it wrote to.
   def postcondition(state, {:call, _, :write_during_check, [thread, n]}, {removed, records}) do
-    removed == removable(state) and
-      records == (state |> checked() |> written(thread, n)).files[thread].records
+    removed == MapSet.delete(removable(state), thread) and
+      records == during_check(state, thread, n).files[thread].records
+  end
+
+  # A restart forgets what was written since the last check, and the write it took during
+  # its first check went unnoted.
+  def postcondition(state, {:call, _, :write_during_restart, [thread, n]}, {removed, records}) do
+    state = unspared(state)
+
+    removed == MapSet.delete(removable(state), thread) and
+      records == during_check(state, thread, n).files[thread].records
   end
 
   defp written(state, thread, n) do
@@ -107,6 +123,12 @@ defmodule HalC2.ProviderLogRetentionPropTest do
           do: {thread, %{file | spared: false}}
 
     %{state | files: files}
+  end
+
+  # The write is noted after the check took what to spare, so the next check spares it too.
+  defp during_check(state, thread, n) do
+    state = state |> written(thread, n) |> checked()
+    put_in(state.files[thread].spared, true)
   end
 
   # A restart forgets what was written since the last check.
@@ -134,38 +156,50 @@ defmodule HalC2.ProviderLogRetentionPropTest do
   end
 
   @doc """
-  Writes record `n` to `thread`'s log once a check has reached the service and before it runs,
-  the write queued behind the check; returns the threads whose logs the check removed, and what `thread`'s log holds after both.
+  Runs a check that writes record `n` to `thread`'s log between its plan and its removals;
+  returns the threads whose logs the check removed, and what `thread`'s log holds after.
   """
   def write_during_check(thread, n) do
-    retention = Process.whereis(Retention)
-    :erlang.trace(retention, true, [:receive])
-    :sys.suspend(retention)
-    check = Task.async(&Retention.check/0)
-
-    receive do
-      {:trace, ^retention, :receive, {:"$gen_call", _, :check}} -> :ok
-    after
-      5_000 -> raise "the check never reached the retention service"
-    end
-
-    write = Task.async(fn -> ProviderLog.native(thread, JSON.encode!(%{"n" => n})) end)
-    path = ProviderLog.path(thread)
-
-    # The write must queue behind the check at the service that owns both; a write that
-    # goes around it can land between the check's look at a log and its removal.
-    receive do
-      {:trace, ^retention, :receive, {:"$gen_call", _, {:append, ^path, _}}} -> :ok
-    after
-      5_000 -> raise "the write went around the retention service"
-    end
-
-    :erlang.trace(retention, false, [:receive])
-    :sys.resume(retention)
-    removed = Task.await(check)
-    :ok = Task.await(write)
-    flush_traces()
+    write = fn -> :ok = ProviderLog.native(thread, JSON.encode!(%{"n" => n})) end
+    removed = Retention.sweep(write)
     {threads(removed), records(thread)}
+  end
+
+  @doc """
+  Restarts the service, its first check writing record `n` to `thread`'s log between its
+  plan and its removals, as a write that ran while the service was down and so noted
+  nothing; returns the threads whose logs that check removed, and what `thread`'s log holds.
+  """
+  def write_during_restart(thread, n) do
+    before = on_disk()
+    :persistent_term.put({__MODULE__, :restart_write}, {thread, n, self()})
+    # Its first check is done before the restart returns.
+    HalC2.Prop.restart_service(Retention)
+    :persistent_term.erase({__MODULE__, :restart_write})
+
+    receive do
+      :restart_wrote -> :ok
+    after
+      0 -> raise "the restarted service's first check took no write"
+    end
+
+    removed = MapSet.new(Map.keys(before)) |> MapSet.difference(MapSet.new(Map.keys(on_disk())))
+    {removed, records(thread)}
+  end
+
+  @doc false
+  # Runs in the restarted service's first check, between its plan and its removals.
+  def restart_write do
+    case :persistent_term.get({__MODULE__, :restart_write}, nil) do
+      {thread, n, test} ->
+        :ok = ProviderLog.native(thread, JSON.encode!(%{"n" => n}))
+        # Noted nowhere: the table it would note in did not exist when it began.
+        :ets.delete(Retention, ProviderLog.path(thread))
+        send(test, :restart_wrote)
+
+      nil ->
+        :ok
+    end
   end
 
   @doc "Restarts the service; returns what every log holds after its first check."
@@ -173,14 +207,6 @@ defmodule HalC2.ProviderLogRetentionPropTest do
     # Its first check is done before the restart returns.
     HalC2.Prop.restart_service(Retention)
     on_disk()
-  end
-
-  defp flush_traces do
-    receive do
-      {:trace, _, _, _} -> flush_traces()
-    after
-      0 -> :ok
-    end
   end
 
   defp threads(paths) do

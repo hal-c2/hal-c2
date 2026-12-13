@@ -17,7 +17,7 @@ defmodule HalC2.ProviderLog do
   Events outside any thread go to `events._global.log`. A log rotates at 10 MiB and a thread
   keeps ten files (`HalC2.Traces.rotate/3`); `HalC2.ProviderLog.Retention` removes files older
   than 14 days, then the oldest until all of them fit in 512 MiB, sparing the files written
-  since its last check. Claude's thinking-token counters are left out.
+  since its last check or within the last hour. Claude's thinking-token counters are left out.
   """
 
   require Logger
@@ -101,21 +101,20 @@ defmodule HalC2.ProviderLog do
     path = path(thread_id)
     line = ["[", at, "] NTIVE: ", payload, ?\n]
 
-    # Retention runs the write, between its checks, so none removes the file under it.
-    HalC2.ProviderLog.Retention.append(path, fn ->
-      File.mkdir_p!(Path.dirname(path))
-      HalC2.Traces.rotate(path, @max_bytes, @backups)
+    # Noted first, so a retention check under way spares the file this writes.
+    HalC2.ProviderLog.Retention.written(path)
+    File.mkdir_p!(Path.dirname(path))
+    HalC2.Traces.rotate(path, @max_bytes, @backups)
 
-      # Provider logs hold terminal content: a log this MC creates is its owner's alone.
-      HalC2.Paths.create_private!(path)
+    # Provider logs hold terminal content: a log this MC creates is its owner's alone.
+    HalC2.Paths.create_private!(path)
 
-      HalC2.Diagnostics.Attribution.write(
-        "provider-event-log",
-        "native.append",
-        IO.iodata_length(line),
-        fn -> File.write!(path, line, [:append]) end
-      )
-    end)
+    HalC2.Diagnostics.Attribution.write(
+      "provider-event-log",
+      "native.append",
+      IO.iodata_length(line),
+      fn -> File.write!(path, line, [:append]) end
+    )
   end
 
   @doc """

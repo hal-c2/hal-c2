@@ -47,29 +47,49 @@ defmodule HalC2.ProviderLogTest do
     end
 
     # Found by review on #2392: a check planned from what it saw before a write, then removed
-    # the file the write had just appended to. A write now waits for the check under way.
-    test "a write that arrives during a check waits for it, and is kept" do
-      retention = start_supervised!(ProviderLog.Retention)
+    # the file the write had just appended to. The check now looks again before removing.
+    test "a write that arrives during a check is kept" do
+      start_supervised!(ProviderLog.Retention)
       :ok = ProviderLog.native("thread-old", ~s({"type":"before"}))
       path = ProviderLog.path("thread-old")
       # Spared by the check after its write, then older than any limit allows.
       assert path not in ProviderLog.Retention.check()
       File.touch!(path, System.os_time(:second) - 15 * 86_400)
 
-      :erlang.trace(retention, true, [:receive])
-      :sys.suspend(retention)
-      check = Task.async(&ProviderLog.Retention.check/0)
-      assert_receive {:trace, ^retention, :receive, {:"$gen_call", _, :check}}, 5_000
-      write = Task.async(fn -> ProviderLog.native("thread-old", ~s({"type":"after"})) end)
-      # The write is queued behind the check, not written under it.
-      assert_receive {:trace, ^retention, :receive, {:"$gen_call", _, {:append, ^path, _}}},
-                     5_000
+      write = fn -> :ok = ProviderLog.native("thread-old", ~s({"type":"after"})) end
+      assert path not in ProviderLog.Retention.sweep(write)
+      assert [first, second] = String.split(File.read!(path), "\n", trim: true)
+      assert first =~ "before"
+      assert second =~ "after"
+    end
 
+    # Found by review on #2392: while retention restarts, a write notes nothing, and the new
+    # service's first check could remove what it appended after the check listed the file.
+    test "a write during a restarted service's first check is kept" do
+      :ok = ProviderLog.native("thread-old", ~s({"type":"before"}))
+      path = ProviderLog.path("thread-old")
+      File.touch!(path, System.os_time(:second) - 15 * 86_400)
+
+      write = fn ->
+        :ok = ProviderLog.native("thread-old", ~s({"type":"after"}))
+        # As if written while the service was down: noted nowhere.
+        :ets.delete(ProviderLog.Retention, path)
+      end
+
+      start_supervised!({ProviderLog.Retention, before_removal: write})
+      assert [first, second] = String.split(File.read!(path), "\n", trim: true)
+      assert first =~ "before"
+      assert second =~ "after"
+    end
+
+    # Round 3 ran every write in the retention service: a busy or stuck check held up every
+    # provider's stream handling, and a timed-out call exited the session.
+    test "a write never waits on the retention service" do
+      retention = start_supervised!(ProviderLog.Retention)
+      :sys.suspend(retention)
+      assert :ok = ProviderLog.native("thread-busy", ~s({"type":"while-busy"}))
       :sys.resume(retention)
-      assert path in Task.await(check)
-      assert :ok = Task.await(write)
-      assert [line] = String.split(File.read!(path), "\n", trim: true)
-      assert line =~ "after"
+      assert File.read!(ProviderLog.path("thread-busy")) =~ "while-busy"
     end
   end
 
