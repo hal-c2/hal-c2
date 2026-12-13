@@ -474,8 +474,9 @@ ShellWindow {
                 ownToggle: false
                 // As a sheet its width is the sheet's, not the panel's own.
                 resizable: !root.inspectorOverlay
-                // Room for the connection at the tab row's end, as a sheet.
-                trailingInset: sheetNotice.visible ? sheetNotice.width + 8 : 0
+                // Room for the connection at the tab row's end, as a sheet,
+                // while the chip shows; none while the connection is live.
+                trailingInset: sheetNotice.visible && notice.visible ? sheetNotice.width + 8 : 0
                 width: inspector.openWidth - 1
             }
             // The connection while the sheet covers the toolbar's, at the

@@ -9,11 +9,13 @@ use std::rc::Rc;
 use hal_c2_shell::Launch;
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::json::Json;
+use hal_c2_shell::keybindings::qt;
 use hal_c2_shell::mc::Disconnected;
 use hal_c2_shell::qml::Roots;
 use hal_c2_shell::runtime::{self, ShellRuntime};
 use ljos::App;
 use ljos::dev::Severity;
+use ljos::keys::KeyEvent;
 use ljos::prelude::{Engine, ObjectId, Value};
 use ljos::testing::TestWindow;
 use tempfile::TempDir;
@@ -538,14 +540,10 @@ fn open_thread() -> Json {
     })
 }
 
-/// Connected (the test's MC never is), then the MC slow to answer 20 calls:
-/// one chip says so, in `area`, over none of the window's controls; every
-/// control the user could reach before is still reachable, and the shell's
-/// body and centre keep the size they had.
-fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
-    let engine = example.engine.clone();
-    Bridge::of(&engine).publish(
-        &engine,
+/// The window's connection live, as ConnectionHealthController publishes it.
+fn connected(engine: &Engine) {
+    Bridge::of(engine).publish(
+        engine,
         "connection",
         serde_json::json!({
             "phase": "connected",
@@ -562,18 +560,53 @@ fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
             "versionWarning": null,
         }),
     );
-    example.advance(50);
-    let notices = |example: &Example| {
-        let mut shown = Vec::new();
-        let mut stack = vec![example.root];
-        while let Some(item) = stack.pop() {
-            stack.extend(engine.children(item));
-            if text(&engine, item, "objectName") == "connectionNotice" && example.shown(item) {
-                shown.push(item);
-            }
+}
+
+/// The MC slow to answer 20 calls, as SlowRequestsController publishes it.
+fn slow_requests(engine: &Engine) {
+    let requests: Vec<Json> = (0..20)
+        .map(|i| {
+            serde_json::json!({
+                "id": i.to_string(),
+                "method": "orchestration.dispatchCommand",
+                "environment": "This computer",
+                "started": "12:00:00",
+            })
+        })
+        .collect();
+    Bridge::of(engine).publish(
+        engine,
+        "slowRequests",
+        serde_json::json!({
+            "title": "Some requests are slow",
+            "description": "The MC has not answered these yet.",
+            "requests": requests,
+        }),
+    );
+}
+
+/// The chips shown in the window.
+fn notices(example: &Example) -> Vec<ObjectId> {
+    let engine = &example.engine;
+    let mut shown = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(engine.children(item));
+        if text(engine, item, "objectName") == "connectionNotice" && example.shown(item) {
+            shown.push(item);
         }
-        shown
-    };
+    }
+    shown
+}
+
+/// Connected (the test's MC never is), then the MC slow to answer 20 calls:
+/// one chip says so, in `area`, over none of the window's controls; every
+/// control the user could reach before is still reachable, and the shell's
+/// body and centre keep the size they had.
+fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
+    let engine = example.engine.clone();
+    connected(&engine);
+    example.advance(50);
     assert!(
         notices(example).is_empty(),
         "{label} shows no chip while connected"
@@ -586,25 +619,7 @@ fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
     let before = sizes(example);
     let controls = reachable_controls(example);
 
-    let requests: Vec<Json> = (0..20)
-        .map(|i| {
-            serde_json::json!({
-                "id": i.to_string(),
-                "method": "orchestration.dispatchCommand",
-                "environment": "This computer",
-                "started": "12:00:00",
-            })
-        })
-        .collect();
-    Bridge::of(&engine).publish(
-        &engine,
-        "slowRequests",
-        serde_json::json!({
-            "title": "Some requests are slow",
-            "description": "The MC has not answered these yet.",
-            "requests": requests,
-        }),
-    );
+    slow_requests(&engine);
     example.advance(50);
     let shown = notices(example);
     assert_eq!(shown.len(), 1, "{label} shows one chip");
@@ -755,13 +770,145 @@ fn the_glass_chip_stays_in_sight_with_the_inspector_open() {
             example.at(inspector).0 < width,
             "the inspector is in the window at {width}"
         );
+        // The room the inspector's tab row leaves at its end for the chip.
+        let panel = find_where(&engine, example.item("glassInspector"), &|obj| {
+            engine.find_property(obj, "trailingInset").is_some()
+        })
+        .expect("the inspector has its RightPanel");
+        let inset = |example: &Example| number(&example.engine, panel, "trailingInset");
+        connected(&engine);
+        example.advance(50);
+        assert_eq!(
+            inset(&example),
+            0.0,
+            "the inspector's tabs keep their room while connected at {width}"
+        );
         chip_shows_in(
             &mut example,
             &format!("glass with the inspector open at {width}"),
             width,
             area,
         );
+        let room = match area {
+            Area::Named("glassSheetNotice") => {
+                example.width(example.item("glassSheetNotice")) + 8.0
+            }
+            _ => 0.0,
+        };
+        assert_eq!(
+            inset(&example),
+            room,
+            "the inspector's tabs leave room for the chip as a sheet only, at {width}"
+        );
     }
+}
+
+/// The chip's popover, opened with the MC slow to answer: as a click on
+/// the chip opens it, without moving the keys (on macOS a click does not
+/// focus a button).
+fn open_popover(example: &mut Example) -> ObjectId {
+    let engine = example.engine.clone();
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(50);
+    let shown = notices(example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    engine
+        .write_by_name(shown[0], "open", Value::Bool(true))
+        .unwrap();
+    example.advance(300);
+    // Each chip has its own; the one shown's.
+    let panel =
+        find_under(&engine, shown[0], "connectionNoticePanel").expect("the chip has its popover");
+    assert!(
+        engine.read_by_name(panel, "opened").to_boolean(),
+        "the chip's popover opens"
+    );
+    panel
+}
+
+/// `item`'s corners in the window, its scale included.
+fn corners(engine: &Engine, item: ObjectId) -> ((f64, f64), (f64, f64)) {
+    let map = |x: f64, y: f64| match engine.invoke_by_name(
+        item,
+        "mapToItem",
+        &[Value::Null, Value::Real(x), Value::Real(y)],
+    ) {
+        Ok(Value::Point(p)) => (p.x, p.y),
+        other => panic!("a point: {other:?}"),
+    };
+    (
+        map(0.0, 0.0),
+        map(
+            number(engine, item, "width"),
+            number(engine, item, "height"),
+        ),
+    )
+}
+
+/// At 144% in a window 640 wide the chip's popover, zoomed with the app,
+/// stays inside the window rather than running past its edges.
+#[test]
+fn the_connection_popover_fits_a_zoomed_window() {
+    let width = 640.0;
+    let mut example = Example::install(DEFAULT, width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    Bridge::of(&engine).publish(
+        &engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": true,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": false,
+            "contentMinimumWidth": 480,
+            "zoom": 1.44,
+        }),
+    );
+    example.advance(1000);
+    let panel = open_popover(&mut example);
+    assert_eq!(number(&engine, panel, "scale"), 1.44, "the popover zooms");
+    let surface = match engine.read_by_name(panel, "background") {
+        Value::Object(surface) => surface,
+        other => panic!("the popover's surface: {other:?}"),
+    };
+    let ((left, top), (right, bottom)) = corners(&engine, surface);
+    assert!(
+        left >= 0.0 && top >= 0.0 && right <= width && bottom <= HEIGHT,
+        "the zoomed popover at ({left}, {top})–({right}, {bottom}) is in a window {width}x{HEIGHT}"
+    );
+}
+
+/// The popover takes the keys when it opens, so Escape closes it while
+/// another control (the composer, say) had them.
+#[test]
+fn escape_closes_the_connection_popover() {
+    let mut example = Example::install(DEFAULT, 1360.0);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    example.advance(1000);
+    // The keys somewhere in the window, as the composer has them.
+    let elsewhere = reachable_controls(&example)
+        .into_iter()
+        .find(|&item| text(&engine, item, "objectName") != "connectionNoticeButton")
+        .expect("the window has a control");
+    engine
+        .invoke_by_name(elsewhere, "forceActiveFocus", &[])
+        .expect("focus");
+    example.advance(0);
+    assert!(
+        engine.read_by_name(elsewhere, "activeFocus").to_boolean(),
+        "{} has the keys",
+        text(&engine, elsewhere, "objectName")
+    );
+    let panel = open_popover(&mut example);
+    example.window.key(&KeyEvent::press(qt::KEY_ESCAPE));
+    example.advance(300);
+    assert!(
+        !engine.read_by_name(panel, "opened").to_boolean(),
+        "Escape closes the popover"
+    );
 }
 
 /// With no thread's header on screen (home, Settings, the pull requests,

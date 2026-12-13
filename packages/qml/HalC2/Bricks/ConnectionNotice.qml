@@ -210,11 +210,11 @@ Item {
     visible: placed && shown
     onVisibleChanged: if (!visible)
         open = false
-    onOpenChanged: open ? panel.open() : panel.close()
+    onOpenChanged: open ? panel.show() : panel.close()
     Component.onCompleted: {
         claim();
         if (open)
-            panel.open();
+            panel.show();
     }
     implicitWidth: chip.implicitWidth
     implicitHeight: chip.implicitHeight
@@ -287,7 +287,6 @@ Item {
         objectName: "connectionNoticePanel"
         scale: Shell.state.layout?.zoom ?? 1
         transformOrigin: above ? Item.Bottom : Item.Top
-        x: (notice.width - width) / 2
         y: above ? -height - Theme.space.xs : notice.height + Theme.space.xs
         // Inside the window once zoomed: the room is the window's less the
         // margins, in the popover's own unscaled units.
@@ -298,8 +297,25 @@ Item {
         focus: true
         // A press on the chip toggles it rather than closing and reopening it.
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-        onAboutToShow: above = notice.mapToItem(null, 0, 0).y > notice.Window.height / 2
         onClosed: notice.open = false
+
+        // Opens under the chip's centre, or over it in the window's lower
+        // half, moved along to stay in the window once zoomed: the window
+        // keeps a popover to its margins at its unscaled size, so a scaled
+        // one would run past the edge. Placed before it opens, as the
+        // window takes its x then.
+        function show() {
+            // The chip's left and right in the window, the app's zoom
+            // included.
+            const start = notice.mapToItem(null, 0, 0);
+            const end = notice.mapToItem(null, notice.width, 0).x;
+            above = start.y > notice.Window.height / 2;
+            const half = width * scale / 2;
+            const centre = Math.max(margins + half, Math.min(notice.Window.width - margins - half, (start.x + end) / 2));
+            const zoom = notice.width > 0 ? (end - start.x) / notice.width : 1;
+            x = (centre - width / 2 - start.x) / zoom;
+            open();
+        }
 
         ColumnLayout {
             id: content
