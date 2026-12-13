@@ -1180,11 +1180,12 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # SSH's refusal (`git@host: Permission denied (publickey).`) is unprefixed, so it is
+  # not read: an SSH key failure goes untagged, with only git's generic `fatal:` line.
   @failure_reasons [
     {~r/not a git repository/i, "not_a_repository"},
     {~r/is already (checked out|used by worktree)/i, "branch_checked_out_in_worktree"},
-    {~r/authentication failed|could not read (username|password)|permission denied \(publickey/i,
-     "authentication_failed"},
+    {~r/authentication failed|could not read (username|password)/i, "authentication_failed"},
     {~r/could not resolve host|connection (refused|timed out)/i, "remote_unreachable"}
   ]
 
