@@ -1349,6 +1349,8 @@ defmodule HalC2.Settings do
 
   # Each of `files` written beside itself, then all moved into place in order, so one
   # that cannot be written moves none. Whatever fails, nothing is left beside them.
+  # `files` are this MC's own: the settings, shared settings and keybindings files.
+  # sobelow_skip ["Traversal.FileModule"]
   defp write_all!(files) do
     files |> Enum.map(fn {path, data} -> stage!(path, data) end) |> Enum.each(&commit!/1)
   rescue
