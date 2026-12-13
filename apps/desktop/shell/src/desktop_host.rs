@@ -710,6 +710,8 @@ mod tests {
             node: "node".into(),
             timeout: Duration::from_secs(5),
             is_alive: Arc::new(mc_launcher::process_is_alive),
+            // The fake MCs here never listen, so their port need not be free.
+            is_free: Arc::new(|_| true),
             started_pgid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
             spawn_permit: mc_launcher::SpawnPermit::unconditional(),
         }
@@ -788,11 +790,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = 38_035;
         let mut live = live_in(
             &temp,
             vec![

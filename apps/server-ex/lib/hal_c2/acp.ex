@@ -163,7 +163,7 @@ defmodule HalC2.Acp do
         {:ok, [binary("pi", entry, "pi"), "--mode", "rpc"], instance_env(instance)}
 
       {"muse", _entry} ->
-        HalC2.Muse.launch(instance, runtime_mode: runtime_mode)
+        HalC2.Muse.launch(instance, runtime_mode: runtime_mode, trusted: opts[:trusted])
 
       {"antigravity", _entry} ->
         HalC2.Acp.Antigravity.command(instance)
