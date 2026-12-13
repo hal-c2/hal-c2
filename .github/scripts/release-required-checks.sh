@@ -7,27 +7,28 @@
 #   testing, so an earlier failure on the same commit still counts. The main
 #   check tests the commits since `verified`, `MC check` and its
 #   proof-coverage check among them whenever the MC changed;
-# - every desktop-ljos.yml job, its scenario shards included. A shard added
-#   there must be added here, or a release never sees it; one removed there
-#   fails here as never run.
-# A workflow that never ran on the commit (desktop-ljos runs only on its
-# paths, so dispatch it on the release commit first) counts as missing, not
-# as passed.
+# - every desktop-ljos.yml job, its scenario shards included, as the main
+#   check runs them (ci.yml's `Desktop` job calls that workflow, so each check
+#   is named `Desktop / <job>`). A shard added there must be added here, or a
+#   release never sees it; one removed there fails here as never run.
+# A job that never ran on the commit (the main check runs the desktop only
+# when it changed since `verified`; a dispatched ci.yml runs everything)
+# counts as missing, not as passed.
 set -euo pipefail
 
 sha="${1:?usage: release-required-checks.sh <sha>}"
 repo="${GITHUB_REPOSITORY:?release-required-checks: GITHUB_REPOSITORY is unset}"
 
 required=(
-  "Format"
-  "Clippy"
-  "QML compile check"
-  "Unit and hub tests"
-  "Features (navigation)"
-  "Features (settings)"
-  "Features (threads)"
-  "Features (composer)"
-  "Features (timeline)"
+  "Desktop / Format"
+  "Desktop / Clippy"
+  "Desktop / QML compile check"
+  "Desktop / Unit and hub tests"
+  "Desktop / Features (navigation)"
+  "Desktop / Features (settings)"
+  "Desktop / Features (threads)"
+  "Desktop / Features (composer)"
+  "Desktop / Features (timeline)"
 )
 
 # The newest run of each name on the commit (a re-run supersedes the old one).
@@ -52,7 +53,7 @@ fi
 for name in "${required[@]}"; do
   row="$(printf '%s\n' "$runs" | awk -F '\t' -v name="$name" '$2 == name')"
   if [[ -z "$row" ]]; then
-    echo "release-required-checks: '$name' never ran on $sha" >&2
+    echo "release-required-checks: '$name' never ran on $sha; dispatch ci.yml on main (gh workflow run ci.yml --ref main) once it is main's head" >&2
     status=1
     continue
   fi
