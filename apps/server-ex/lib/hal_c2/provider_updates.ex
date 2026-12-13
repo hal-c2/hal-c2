@@ -308,8 +308,10 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # The program comes only from `update_command/2`: the provider's own binary,
-  # the npm beside it, or the proven `<prefix>/bin/brew`; list args, no shell.
+  # The program comes only from `update_command/2`: the provider's own binary, the
+  # npm beside it, the proven `<prefix>/bin/brew`, or the package manager that owns
+  # the install (vp, bun, pnpm), from its own root or, as a bare name, found by
+  # `resolve/2` on the provider's PATH; list args, no shell.
   # sobelow_skip ["CI.System"]
   defp run(driver, instance, target) do
     started = HalC2.Orchestration.Entities.now()
