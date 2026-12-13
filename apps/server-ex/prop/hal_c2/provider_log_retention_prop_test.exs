@@ -1,15 +1,17 @@
 defmodule HalC2.ProviderLogRetentionPropTest do
   @moduledoc """
   The provider log retention service (`HalC2.ProviderLog.Retention`) against a model, in a
-  scratch home: a check removes exactly the logs older than the age limit that nothing wrote
-  to since the check before it, and every other log keeps every record written to it. Writes,
-  checks, time passing (a log's age set past the limit), restarts (which forget nothing
-  written), a write landing in a check between its plan and its removals, which that check
-  keeps and the next spares, and a write landing between a check's claim on a log and its
-  removal, which waits out the removal and starts the log again. Each in a check asked for,
-  and in the first check of a restarted service; there the plan-time write is one the
-  writers' table could not count, known only from the file itself. Writes never go through
-  the service.
+  scratch home: a check removes exactly the files older than the age limit, never a log
+  written to since the check before it, and every other file keeps every record written to
+  it. A thread's log has backups: a log grown past its rotation size moves to `.1` on its
+  next write (and `.1` to `.2`, and so on). Writes, growth, checks, time passing (a log's or
+  its backups' age set past the limit), restarts (which forget nothing written), a write
+  landing in a check between its plan and its removals, which that check keeps (with its
+  family) and the next spares, a write (and so a rotation) landing between a check's claim
+  on a log's family and its removal of any file in it, which waits out the removals, each
+  in a check asked for and in the first check of a restarted service, and a write that
+  began before the writers' table existed (the MC starting, or upgrading from a release
+  without it) still under way when the service starts. Writes never go through the service.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -19,8 +21,10 @@ defmodule HalC2.ProviderLogRetentionPropTest do
   alias HalC2.ProviderLog.Retention
 
   @threads ~w(a b c)
+  # What a log rotates at (`HalC2.ProviderLog`).
+  @rotate_at 10 * 1024 * 1024
 
-  property "a check removes only the old logs not written since the last, and loses no write",
+  property "a check removes only the old files not written since the last, and loses no write",
     numtests: HalC2.Prop.numtests(100),
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
@@ -29,7 +33,8 @@ defmodule HalC2.ProviderLogRetentionPropTest do
         HalC2.Prop.put_env(:provider_event_log, true)
 
         HalC2.Prop.start_services([
-          {Retention, before_removal: &restart_write/0, removing: &restart_removing/1}
+          HalC2.Heir,
+          {Retention, removing: &restart_removing/1}
         ])
 
         {history, state, result} = run_commands(__MODULE__, cmds)
@@ -44,13 +49,17 @@ defmodule HalC2.ProviderLogRetentionPropTest do
 
   # --- model ------------------------------------------------------------------
 
-  # files: each thread's log there is, by thread: the records it holds in order, whether it
-  # is older than the age limit, and whether it was written since the last check.
+  # files: each thread's family by thread. Its log (nil once removed): the records it holds
+  # in order, whether it is older than the age limit, whether it was written since the last
+  # check, and whether it has grown past the rotation size. Its backups by number: their
+  # records and whether they are older than the age limit.
   # next: the record the next write appends (unique and rising, shrunk or not).
   def initial_state, do: %{files: %{}, next: 0}
 
   def command(state) do
     thread = elements(@threads)
+    logs = for {thread, %{log: log}} when log != nil <- state.files, do: thread
+    backed = for {thread, %{backups: b}} when b != %{} <- state.files, do: thread
 
     frequency(
       [
@@ -58,44 +67,68 @@ defmodule HalC2.ProviderLogRetentionPropTest do
         {3, {:call, __MODULE__, :check, []}},
         {2, {:call, __MODULE__, :write_during_check, [thread, state.next]}},
         {1, {:call, __MODULE__, :restart, []}},
-        {2, {:call, __MODULE__, :write_during_restart, [thread, state.next]}},
-        {2, {:call, __MODULE__, :write_during_removal, [thread, state.next]}},
-        {2, {:call, __MODULE__, :write_during_restart_removal, [thread, state.next]}}
+        {3, {:call, __MODULE__, :write_during_removal, [thread, state.next]}},
+        {2, {:call, __MODULE__, :write_during_restart_removal, [thread, state.next]}},
+        {2, {:call, __MODULE__, :write_across_upgrade, [thread, state.next]}}
       ] ++
-        if(state.files == %{},
+        if(logs == [],
           do: [],
-          else: [{4, {:call, __MODULE__, :age, [elements(Map.keys(state.files))]}}]
+          else: [
+            {3, {:call, __MODULE__, :age, [elements(logs)]}},
+            {3, {:call, __MODULE__, :grow, [elements(logs)]}}
+          ]
+        ) ++
+        if(backed == [],
+          do: [],
+          else: [{3, {:call, __MODULE__, :age_backups, [elements(backed)]}}]
         )
     )
   end
 
-  def precondition(state, {:call, _, :age, [thread]}), do: Map.has_key?(state.files, thread)
+  def precondition(state, {:call, _, name, [thread]}) when name in [:age, :grow],
+    do: get_in(state.files, [thread, :log]) != nil
+
+  def precondition(state, {:call, _, :age_backups, [thread]}),
+    do: Map.get(state.files, thread, %{backups: %{}}).backups != %{}
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :write, [thread, n]}), do: written(state, thread, n)
 
   def next_state(state, _result, {:call, _, :age, [thread]}),
-    do: update_in(state.files[thread], &%{&1 | old: true})
+    do: update_in(state.files[thread].log, &%{&1 | old: true})
 
-  def next_state(state, _result, {:call, _, :check, []}), do: checked(state)
-  def next_state(state, _result, {:call, _, :restart, []}), do: checked(state)
+  def next_state(state, _result, {:call, _, :grow, [thread]}),
+    do: update_in(state.files[thread].log, &%{&1 | old: false, big: true})
 
+  def next_state(state, _result, {:call, _, :age_backups, [thread]}) do
+    update_in(state.files[thread].backups, fn backups ->
+      Map.new(backups, fn {k, backup} -> {k, %{backup | old: true}} end)
+    end)
+  end
+
+  def next_state(state, _result, {:call, _, name, []}) when name in [:check, :restart],
+    do: checked(state)
+
+  # The write lands within the check, which leaves the whole family alone.
   def next_state(state, _result, {:call, _, :write_during_check, [thread, n]}),
-    do: during_check(state, thread, n)
+    do: state |> checked(thread) |> written(thread, n)
 
-  def next_state(state, _result, {:call, _, :write_during_restart, [thread, n]}),
-    do: state |> during_check(thread, n) |> unspared(thread)
+  # A new table has noted nothing.
+  def next_state(state, _result, {:call, _, :write_across_upgrade, [thread, n]}),
+    do: state |> unspared() |> checked(thread) |> written(thread, n)
 
-  def next_state(state, _result, {:call, _, :write_during_removal, [thread, n]}),
-    do: state |> checked() |> written(thread, n)
+  # The write waits out the removals, then writes (and rotates) what is left.
+  def next_state(state, _result, {:call, _, name, [thread, n]})
+      when name in [:write_during_removal, :write_during_restart_removal],
+      do: state |> checked() |> written(thread, n)
 
-  def next_state(state, _result, {:call, _, :write_during_restart_removal, [thread, n]}),
-    do: state |> checked() |> written(thread, n)
+  def postcondition(state, {:call, _, :write, [thread, n]}, family),
+    do: family == kept(written(state, thread, n), thread)
 
-  def postcondition(state, {:call, _, :write, [thread, n]}, records),
-    do: records == written(state, thread, n).files[thread].records
-
-  def postcondition(_state, {:call, _, :age, _}, _result), do: true
+  def postcondition(_state, {:call, _, name, _}, _result)
+      when name in [:age, :grow, :age_backups],
+      do: true
 
   def postcondition(state, {:call, _, :check, []}, {removed, kept}),
     do: removed == removable(state) and kept == kept(checked(state))
@@ -103,179 +136,248 @@ defmodule HalC2.ProviderLogRetentionPropTest do
   def postcondition(state, {:call, _, :restart, []}, kept),
     do: kept == kept(checked(state))
 
-  # The check planned without the write, yet removes nothing it wrote to.
-  def postcondition(state, {:call, _, :write_during_check, [thread, n]}, {removed, records}) do
-    removed == MapSet.delete(removable(state), thread) and
-      records == during_check(state, thread, n).files[thread].records
+  # The check planned without the write, yet removes nothing of its family.
+  def postcondition(state, {:call, _, :write_during_check, [thread, n]}, {removed, kept}),
+    do:
+      removed == removable(state, thread) and
+        kept == kept(checked(state, thread) |> written(thread, n))
+
+  def postcondition(state, {:call, _, :write_across_upgrade, [thread, n]}, {removed, kept}) do
+    state = unspared(state)
+
+    removed == removable(state, thread) and
+      kept == kept(checked(state, thread) |> written(thread, n))
   end
 
-  # The write the restarted service's first check took went uncounted: the file shows it.
-  def postcondition(state, {:call, _, :write_during_restart, [thread, n]}, {removed, records}) do
-    removed == MapSet.delete(removable(state), thread) and
-      records == during_check(state, thread, n).files[thread].records
-  end
-
-  # The check removes what it planned to; the write waits out the removal and starts the
-  # log again, so it loses nothing.
-  def postcondition(state, {:call, _, name, [thread, n]}, {removed, records})
+  # The check removes what it planned to; the write waits out the removals, so neither it
+  # nor the rotation it makes loses anything.
+  def postcondition(state, {:call, _, name, [thread, n]}, {removed, kept})
       when name in [:write_during_removal, :write_during_restart_removal] do
-    removed == removable(state) and
-      records ==
-        state
-        |> checked()
-        |> written(thread, n)
-        |> Map.fetch!(:files)
-        |> Map.fetch!(thread)
-        |> Map.fetch!(:records)
+    removed == removable(state) and kept == kept(state |> checked() |> written(thread, n))
   end
 
   defp written(state, thread, n) do
-    file = Map.get(state.files, thread, %{records: [], old: false, spared: false})
-    file = %{file | records: file.records ++ [n], old: false, spared: true}
-    %{state | files: Map.put(state.files, thread, file), next: max(state.next, n + 1)}
+    family = Map.get(state.files, thread, %{log: nil, backups: %{}})
+
+    family =
+      case family.log do
+        %{big: true} = log -> rotated(family, log)
+        _ -> family
+      end
+
+    log = family.log || %{records: [], old: false, spared: false, big: false}
+    log = %{log | records: log.records ++ [n], old: false, spared: true}
+
+    %{
+      state
+      | files: Map.put(state.files, thread, %{family | log: log}),
+        next: max(state.next, n + 1)
+    }
   end
 
-  defp removable(state),
-    do: for({thread, %{old: true, spared: false}} <- state.files, into: MapSet.new(), do: thread)
+  # `HalC2.Traces.rotate/3`: the ninth backup goes, the rest move up one, the log becomes
+  # the first.
+  defp rotated(family, log) do
+    backups =
+      for {k, backup} <- family.backups,
+          k < 9,
+          into: %{1 => Map.take(log, [:records, :old])},
+          do: {k + 1, backup}
 
-  defp checked(state) do
-    gone = removable(state)
+    %{family | log: nil, backups: backups}
+  end
+
+  # What a check removes, but none of `spared_thread`'s family.
+  defp removable(state, spared_thread \\ nil) do
+    for {thread, family} <- state.files,
+        thread != spared_thread,
+        {k, file} <- family_files(family),
+        file.old and not Map.get(file, :spared, false),
+        into: MapSet.new(),
+        do: {thread, k}
+  end
+
+  defp family_files(family) do
+    log = if family.log, do: [{0, family.log}], else: []
+    log ++ Enum.to_list(family.backups)
+  end
+
+  defp checked(state, spared_thread \\ nil) do
+    gone = removable(state, spared_thread)
 
     files =
-      for {thread, file} <- state.files,
-          not MapSet.member?(gone, thread),
-          into: %{},
-          do: {thread, %{file | spared: false}}
+      for {thread, family} <- state.files, into: %{} do
+        log =
+          cond do
+            family.log == nil -> nil
+            MapSet.member?(gone, {thread, 0}) -> nil
+            true -> %{family.log | spared: false}
+          end
+
+        backups = Map.reject(family.backups, fn {k, _} -> MapSet.member?(gone, {thread, k}) end)
+        {thread, %{log: log, backups: backups}}
+      end
+      |> Map.reject(fn {_thread, family} -> family.log == nil and family.backups == %{} end)
 
     %{state | files: files}
   end
 
-  # The write is noted after the check took what to spare, so the next check spares it too.
-  defp during_check(state, thread, n) do
-    state = state |> written(thread, n) |> checked()
-    put_in(state.files[thread].spared, true)
+  defp unspared(state) do
+    files =
+      Map.new(state.files, fn
+        {thread, %{log: nil} = family} -> {thread, family}
+        {thread, family} -> {thread, put_in(family.log.spared, false)}
+      end)
+
+    %{state | files: files}
   end
 
-  # A write the table could not count leaves its thread unspared.
-  defp unspared(state, thread), do: put_in(state.files[thread].spared, false)
+  defp kept(state) do
+    for {thread, family} <- state.files, {k, file} <- family_files(family), into: %{} do
+      {{thread, k}, file.records}
+    end
+  end
 
-  defp kept(state), do: Map.new(state.files, fn {thread, file} -> {thread, file.records} end)
+  defp kept(state, thread), do: Map.filter(kept(state), fn {{t, _}, _} -> t == thread end)
 
   # --- commands ---------------------------------------------------------------
 
-  @doc "Writes record `n` to `thread`'s log; returns what the log holds."
+  @doc "Writes record `n` to `thread`'s log; returns what its family holds."
   def write(thread, n) do
     :ok = ProviderLog.native(thread, JSON.encode!(%{"type" => "record", "n" => n}))
-    records(thread)
+    Map.filter(on_disk(), fn {{t, _}, _} -> t == thread end)
   end
 
   @doc "Sets `thread`'s log older than the age limit, as time passing would."
-  def age(thread),
-    do: File.touch!(ProviderLog.path(thread), System.os_time(:second) - 15 * 86_400)
+  def age(thread), do: File.touch!(ProviderLog.path(thread), old())
 
-  @doc "Checks the logs; returns the threads whose logs were removed and what every other holds."
+  @doc "Sets every backup of `thread`'s log older than the age limit."
+  def age_backups(thread) do
+    for {{^thread, k}, _} <- on_disk(), k > 0, do: File.touch!(path(thread, k), old())
+    :ok
+  end
+
+  defp old, do: System.os_time(:second) - 15 * 86_400
+
+  @doc "Grows `thread`'s log past the rotation size (a sparse file), written just now."
+  def grow(thread) do
+    path = ProviderLog.path(thread)
+    {:ok, file} = :file.open(path, [:read, :write, :raw])
+    {:ok, _} = :file.position(file, @rotate_at)
+    :ok = :file.truncate(file)
+    :ok = :file.close(file)
+    File.touch!(path)
+  end
+
+  @doc "Checks the logs; returns the files removed and what every other holds."
   def check do
     removed = Retention.check()
-    {threads(removed), on_disk()}
+    {files(removed), on_disk()}
   end
 
   @doc """
   Runs a check that writes record `n` to `thread`'s log between its plan and its removals;
-  returns the threads whose logs the check removed, and what `thread`'s log holds after.
+  returns the files the check removed, and what every file holds after.
   """
   def write_during_check(thread, n) do
     write = fn -> :ok = ProviderLog.native(thread, JSON.encode!(%{"n" => n})) end
     removed = Retention.sweep(write)
-    {threads(removed), records(thread)}
+    {files(removed), on_disk()}
   end
 
   @doc """
-  Restarts the service, its first check writing record `n` to `thread`'s log between its
-  plan and its removals, as a write that ran while the service was down and so noted
-  nothing; returns the threads whose logs that check removed, and what `thread`'s log holds.
-  """
-  def write_during_restart(thread, n) do
-    before = on_disk()
-    :persistent_term.put({__MODULE__, :restart_write}, {thread, n, self()})
-    # Its first check is done before the restart returns.
-    HalC2.Prop.restart_service(Retention)
-    :persistent_term.erase({__MODULE__, :restart_write})
-
-    receive do
-      :restart_wrote -> :ok
-    after
-      0 -> raise "the restarted service's first check took no write"
-    end
-
-    removed = MapSet.new(Map.keys(before)) |> MapSet.difference(MapSet.new(Map.keys(on_disk())))
-    {removed, records(thread)}
-  end
-
-  @doc false
-  # Runs in the restarted service's first check, between its plan and its removals.
-  def restart_write do
-    case :persistent_term.get({__MODULE__, :restart_write}, nil) do
-      {thread, n, test} ->
-        :ok = ProviderLog.native(thread, JSON.encode!(%{"n" => n}))
-        # Noted nowhere: the table it would note in did not exist when it began.
-        :ets.delete(Retention, ProviderLog.path(thread))
-        send(test, :restart_wrote)
-
-      nil ->
-        :ok
-    end
-  end
-
-  @doc """
-  Runs a check that, once it has claimed `thread`'s log for removal, starts a write of
-  record `n` to it; returns the threads whose logs the check removed, and what `thread`'s
-  log holds once the write is done. A check that does not remove that log takes the write
-  after it.
+  Runs a check that, once it has claimed `thread`'s family and is about to remove a file of
+  it, starts a write of record `n` to its log (rotating it when it has grown); returns the
+  files the check removed, and what every file holds once the write is done. A check that
+  removes nothing of that family takes the write after it.
   """
   def write_during_removal(thread, n) do
-    path = ProviderLog.path(thread)
+    removing = fn path ->
+      if family(path) == ProviderLog.path(thread) and
+           Process.get({__MODULE__, :held}) == nil,
+         do: Process.put({__MODULE__, :held}, held_write(thread, n))
 
-    removing = fn
-      ^path -> Process.put({__MODULE__, :held}, held_write(thread, n))
-      _other -> :ok
+      :ok
     end
 
-    removed = threads(Retention.sweep(fn -> :ok end, removing))
+    removed = files(Retention.sweep(fn -> :ok end, removing))
     finish_write(Process.delete({__MODULE__, :held}), thread, n)
-    {removed, records(thread)}
+    {removed, on_disk()}
   end
 
   @doc """
   Restarts the service, its first check starting a write of record `n` to `thread`'s log
-  once it has claimed it for removal; returns the threads whose logs that check removed,
-  and what `thread`'s log holds once the write is done.
+  once it has claimed its family and is about to remove a file of it; returns the files
+  that check removed, and what every file holds once the write is done.
   """
   def write_during_restart_removal(thread, n) do
-    before = on_disk()
-    :persistent_term.put({__MODULE__, :restart_removing}, {thread, n, self()})
+    :persistent_term.put({__MODULE__, :restart}, {self(), {thread, n}})
     HalC2.Prop.restart_service(Retention)
-    :persistent_term.erase({__MODULE__, :restart_removing})
+    :persistent_term.erase({__MODULE__, :restart})
+    {removed, writer} = restart_removals(MapSet.new(), nil)
+    finish_write(writer, thread, n)
+    {removed, on_disk()}
+  end
+
+  @doc """
+  Stops the service and drops the writers' table, as before an upgrade from a release
+  without it (or the MC starting), then starts a write to `thread`'s log, and starts the
+  service while the write is under way, which then appends record `n`. Returns the files
+  the service's first check removed, and what every file holds once the write is done.
+  """
+  def write_across_upgrade(thread, n) do
+    HalC2.Prop.stop_service(Retention)
+    if :ets.whereis(Retention) != :undefined, do: :ets.delete(Retention)
+    test = self()
 
     writer =
-      receive do
-        {:restart_held, writer} -> writer
-      after
-        0 -> nil
-      end
+      spawn(fn ->
+        Retention.writing(ProviderLog.path(thread), fn ->
+          send(test, {:under_way, self()})
 
+          receive do
+            :go -> :ok = ProviderLog.native(thread, JSON.encode!(%{"n" => n}))
+          end
+        end)
+      end)
+
+    receive do
+      {:under_way, ^writer} -> :ok
+    end
+
+    :persistent_term.put({__MODULE__, :restart}, {self(), nil})
+    HalC2.Prop.start_service(Retention)
+    :persistent_term.erase({__MODULE__, :restart})
+    {removed, nil} = restart_removals(MapSet.new(), nil)
+    send(writer, :go)
     finish_write(writer, thread, n)
-    gone = MapSet.new(Map.keys(before)) |> MapSet.difference(MapSet.new(Map.keys(on_disk())))
-    removed = if writer, do: MapSet.put(gone, thread), else: gone
-    {removed, records(thread)}
+    {removed, on_disk()}
+  end
+
+  # What the restarted service's first check removed, and the write it held, if any.
+  defp restart_removals(removed, writer) do
+    receive do
+      {:restart_removing, path} -> restart_removals(MapSet.union(removed, files([path])), writer)
+      {:restart_held, held} -> restart_removals(removed, held)
+    after
+      0 -> {removed, writer}
+    end
   end
 
   @doc false
-  # Runs in the restarted service's first check, with each path it claimed.
+  # Runs in the restarted service's first check, with each path whose family it claimed,
+  # just before it removes it.
   def restart_removing(path) do
-    case :persistent_term.get({__MODULE__, :restart_removing}, nil) do
-      {thread, n, test} ->
-        if path == ProviderLog.path(thread),
-          do: send(test, {:restart_held, held_write(thread, n)})
+    case :persistent_term.get({__MODULE__, :restart}, nil) do
+      {test, hold} ->
+        send(test, {:restart_removing, path})
+
+        with {thread, n} <- hold,
+             true <- family(path) == ProviderLog.path(thread),
+             nil <- Process.get({__MODULE__, :held}) do
+          Process.put({__MODULE__, :held}, true)
+          send(test, {:restart_held, held_write(thread, n)})
+        end
 
       nil ->
         :ok
@@ -320,34 +422,44 @@ defmodule HalC2.ProviderLogRetentionPropTest do
     :ok
   end
 
-  @doc "Restarts the service; returns what every log holds after its first check."
+  @doc "Restarts the service; returns what every file holds after its first check."
   def restart do
     # Its first check is done before the restart returns.
     HalC2.Prop.restart_service(Retention)
     on_disk()
   end
 
-  defp threads(paths) do
-    by_path = Map.new(@threads, &{ProviderLog.path(&1), &1})
+  defp family(path), do: String.replace(path, ~r/\.log\.\d+$/, ".log")
+
+  defp path(thread, 0), do: ProviderLog.path(thread)
+  defp path(thread, k), do: ProviderLog.path(thread) <> ".#{k}"
+
+  defp files(paths) do
+    by_path = for t <- @threads, k <- 0..10, into: %{}, do: {path(t, k), {t, k}}
     MapSet.new(paths, &Map.fetch!(by_path, &1))
   end
 
   defp on_disk do
-    for thread <- @threads, File.exists?(ProviderLog.path(thread)), into: %{} do
-      {thread, records(thread)}
+    for thread <- @threads, k <- 0..10, File.exists?(path(thread, k)), into: %{} do
+      {{thread, k}, records(path(thread, k))}
     end
   end
 
-  defp records(thread) do
-    case File.read(ProviderLog.path(thread)) do
-      {:ok, text} ->
-        for line <- String.split(text, "\n", trim: true) do
-          [_, json] = Regex.run(~r/^\[[^\]]+\] NTIVE: (.*)$/, line)
-          JSON.decode!(json)["n"]
-        end
+  # The records at the start of a file; a grown file is zeros after them.
+  defp records(path) do
+    {:ok, file} = :file.open(path, [:read, :raw, :binary])
 
-      {:error, :enoent} ->
-        []
+    text =
+      case :file.read(file, 256 * 1024) do
+        {:ok, text} -> text
+        :eof -> ""
+      end
+
+    :ok = :file.close(file)
+
+    for line <- String.split(text, "\n", trim: true),
+        [_, json] <- [Regex.run(~r/^\[[^\]]+\] NTIVE: (.*)$/, line)] do
+      JSON.decode!(json)["n"]
     end
   end
 end

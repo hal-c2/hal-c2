@@ -63,23 +63,90 @@ defmodule HalC2.ProviderLogTest do
       assert second =~ "after"
     end
 
-    # Found by review on #2392: while retention restarts, a write notes nothing, and the new
-    # service's first check could remove what it appended after the check listed the file.
-    test "a write during a restarted service's first check is kept" do
+    # Found by review on #2392: a write that began before the writers' table existed (the MC
+    # starting, or upgrading from a release without it) went uncounted, and the first check
+    # removed the log under it. The write now makes the table, held by the root heir.
+    test "a write that began before the writers' table existed holds off the first check" do
+      start_supervised!(HalC2.Heir)
       :ok = ProviderLog.native("thread-old", ~s({"type":"before"}))
       path = ProviderLog.path("thread-old")
       File.touch!(path, System.os_time(:second) - 15 * 86_400)
+      # As before an upgrade from a release without it.
+      if :ets.whereis(ProviderLog.Retention) != :undefined, do: :ets.delete(ProviderLog.Retention)
 
-      write = fn ->
+      ProviderLog.Retention.writing(path, fn ->
+        # The service starts, and its first check runs, while the write is under way.
+        start_supervised!(ProviderLog.Retention)
         :ok = ProviderLog.native("thread-old", ~s({"type":"after"}))
-        # As if written while the service was down: noted nowhere.
-        :ets.delete(ProviderLog.Retention, path)
-      end
+      end)
 
-      start_supervised!({ProviderLog.Retention, before_removal: write})
       assert [first, second] = String.split(File.read!(path), "\n", trim: true)
       assert first =~ "before"
       assert second =~ "after"
+    end
+
+    # Found by review on #2392: an upgrade loads this code while a write may still run the
+    # code before it, which counts nowhere. No check removes anything until none does.
+    test "no check removes a file while a write runs the code before an upgrade" do
+      start_supervised!(ProviderLog.Retention)
+      old = ProviderLog.path("thread-old")
+      File.mkdir_p!(Path.dirname(old))
+      File.write!(old, ~s({"type":"before"}\n))
+      File.touch!(old, System.os_time(:second) - 15 * 86_400)
+      # A write held inside the log's code by a claim, which the reload then makes old code.
+      busy = ProviderLog.path("thread-busy")
+      :ets.insert(ProviderLog.Retention, {busy, {:removing, self()}, 0})
+      writer = spawn(fn -> :ok = ProviderLog.native("thread-busy", ~s({"type":"busy"})) end)
+      assert_held(writer)
+      {ProviderLog, beam, file} = :code.get_object_code(ProviderLog)
+      {:module, ProviderLog} = :code.load_binary(ProviderLog, file, beam)
+
+      assert ProviderLog.Retention.check() == []
+      assert File.exists?(old)
+
+      :ets.delete(ProviderLog.Retention, busy)
+      ref = Process.monitor(writer)
+      assert_receive {:DOWN, ^ref, :process, ^writer, :normal}
+      assert old in ProviderLog.Retention.check()
+    end
+
+    # Found by review on #2392: a check claimed only the backup it removed, so a write could
+    # rotate the log onto that backup's name between the check's decision and the removal,
+    # and the check removed the log just rotated. A check now claims the whole family.
+    test "a rotation during a backup's removal waits for it and keeps the log it rotates" do
+      :ok = ProviderLog.native("thread-big", ~s({"type":"oldest"}))
+      path = ProviderLog.path("thread-big")
+      File.rename!(path, path <> ".1")
+      File.touch!(path <> ".1", System.os_time(:second) - 15 * 86_400)
+      :ok = ProviderLog.native("thread-big", ~s({"type":"rotated"}))
+      # Past the 10 MiB a log rotates at, so the next write rotates it.
+      {:ok, file} = :file.open(path, [:read, :write, :raw])
+      {:ok, _} = :file.position(file, 10 * 1024 * 1024)
+      :ok = :file.truncate(file)
+      :ok = :file.close(file)
+      backup = path <> ".1"
+      test = self()
+
+      removing = fn ^backup ->
+        writer =
+          spawn(fn ->
+            :ok = ProviderLog.native("thread-big", ~s({"type":"newest"}))
+            send(test, :written)
+          end)
+
+        # Held by the claim on the family: it cannot have rotated before the removal.
+        assert_held(writer)
+        refute_received :written
+        :ok
+      end
+
+      start_supervised!({ProviderLog.Retention, removing: removing})
+
+      assert_receive :written
+      assert File.read!(backup) =~ "rotated"
+      refute File.read!(backup) =~ "oldest"
+      assert File.read!(path) =~ "newest"
+      refute File.exists?(path <> ".2")
     end
 
     # Found by review on #2392: a write between the check's last look at a file and its

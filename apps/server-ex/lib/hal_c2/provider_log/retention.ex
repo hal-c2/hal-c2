@@ -9,19 +9,27 @@ defmodule HalC2.ProviderLog.Retention do
   restart.
 
   Writes never wait on the service and never call it. A write runs inside `writing/2`, which
-  counts it in for its file in a public table, `{path, writers, writes}`, and out again
-  after. The table belongs to the supervisor that starts the service (`start_link/1` runs
-  there), so a restarted service, its first check included, sees the writes under way and
-  those made while it was down. A check removes a file only once it has claimed it: an
-  atomic swap from no writers and no writes since the check began to
-  `{:removing, check_pid}`, held across one `File.rm/1`. A write that finds its file claimed
-  yields until the claim is gone, which is one unlink of a file in the folder it is about to
-  write in, or until the claiming process has died; it then writes a fresh file. So no check
-  removes a file being written.
+  counts it in for its log's family (the log and its backups, keyed by the log's path; a
+  write may rotate any of them) in a public table, `{family, writers, writes}`, and out again
+  after. A check removes files only from a family it has claimed: an atomic swap from no
+  writers and the writes it saw when it began to `{:removing, check_pid}`, held across the
+  removals it planned in that family. A family with a write under way when the check began
+  is left alone, so every write the check did not see began after it, and its claim fails.
+  A write that finds its family claimed yields until the claim is gone (a few unlinks in
+  the folder it is about to write in) or the claiming process has died, then writes. So no
+  check removes a file a write or rotation touched after the check listed it, and none
+  touches a family a write is in.
 
-  Before removing a claimed file, the check also looks at it again: one whose size, time or
-  inode moved since the check listed it stays. That covers the one write the table cannot
-  count, which began before the table existed (while the MC starts).
+  The table outlives the service: `start_link/1` runs in its supervisor, and the first write
+  to find no table makes it and hands it to the root heir (`HalC2.Heir`), so a restarted
+  service, its first check included, sees the writes under way and those made while it was
+  down. A write that finds neither the table nor the root heir runs uncounted, and no check
+  can run then: the root heir starts before anything that runs a provider and stops after
+  this service, and a release upgrade from a version without this table loads this code
+  while the root heir is running, so the first write after it makes the table before this
+  service is added (`HalC2.Upgrade.Tree`). A write the upgrade found under way runs the
+  code before it, which counts nowhere: while any process runs that code, a check removes
+  nothing.
   """
   use GenServer
 
@@ -35,63 +43,91 @@ defmodule HalC2.ProviderLog.Retention do
   @doc """
   Starts the service, whose first check runs before this returns. `before_removal: fun`
   runs in that check between its plan and its removals; `removing: fun` runs with each
-  path the check has claimed, just before it removes it. A test's write lands there.
+  path whose family the check has claimed, just before it removes it. A test's write lands there.
 
-  Runs in the supervisor, which owns the writers' table and so keeps it across restarts.
+  Runs in the supervisor, so the writers' table, made here unless a write made it first,
+  outlives the service.
   """
   def start_link(opts) do
-    if :ets.whereis(@table) == :undefined,
-      do: :ets.new(@table, [:named_table, :public, :set, write_concurrency: true])
-
+    :ok = table()
     hooks = {Keyword.get(opts, :before_removal), Keyword.get(opts, :removing)}
     GenServer.start_link(__MODULE__, hooks, name: __MODULE__)
   end
 
+  # Makes the writers' table if it is not there, held by the root heir when one runs (its
+  # maker, a write, may end at any time), else by the caller.
+  defp table do
+    if :ets.whereis(@table) == :undefined do
+      table = :ets.new(@table, [:named_table, :public, :set, write_concurrency: true])
+      if heir = Process.whereis(HalC2.Heir), do: :ets.give_away(table, heir, nil)
+    end
+
+    :ok
+  rescue
+    # Another process made it first.
+    ArgumentError -> :ok
+  end
+
   @doc """
-  Runs `fun`, which writes `path`, counted in as one of its writers, and returns its
-  result. No check removes `path` while `fun` runs, nor `path` written since that check
-  began. Never calls the service: when the table is not there (the MC is starting or
-  stopping, and nothing removes files) `fun` runs uncounted.
+  Runs `fun`, which writes `path` (a log, which it may rotate), counted in as one of its
+  family's writers, and returns its result. No check removes a file of the family while
+  `fun` runs, nor one listed before a write of it. Never calls the service: when neither the
+  table nor the root heir is there (the MC is starting or stopping, and nothing removes
+  files) `fun` runs uncounted.
   """
   def writing(path, fun) do
-    counted = count_in(path)
+    family = family(path)
+    counted = count_in(family)
 
     try do
       fun.()
     after
-      if counted, do: count_out(path)
+      if counted, do: count_out(family)
     end
   end
 
-  defp count_in(path) do
-    :ets.update_counter(@table, path, [{2, 1}, {3, 1}], {path, 0, 0})
+  # The log a file belongs to: itself, or the log it is a backup of (`HalC2.Traces.rotate/3`).
+  defp family(path), do: String.replace(path, ~r/\.log\.\d+$/, ".log")
+
+  defp count_in(family) do
+    :ets.update_counter(@table, family, [{2, 1}, {3, 1}], {family, 0, 0})
     true
   rescue
-    # Not a count: a check holds the file, or the table is gone.
-    ArgumentError -> claimed(path)
+    # Not a count: a check holds the family, or there is no table.
+    ArgumentError -> claimed(family)
   end
 
-  defp claimed(path) do
-    case :ets.lookup(@table, path) do
-      [{^path, {:removing, check}, writes} = claim] ->
+  defp claimed(family) do
+    case :ets.lookup(@table, family) do
+      [{^family, {:removing, check}, writes} = claim] ->
         if Process.alive?(check) do
           :erlang.yield()
         else
-          # The check died holding it: its removal is never coming.
-          :ets.select_replace(@table, [{claim, [], [{{path, 0, writes}}]}])
+          # The check died holding it: its removals are never coming.
+          :ets.select_replace(@table, [{claim, [], [{{family, 0, writes}}]}])
         end
 
-        count_in(path)
+        count_in(family)
 
       _released ->
-        count_in(path)
+        count_in(family)
     end
   rescue
-    ArgumentError -> false
+    ArgumentError -> missing(family)
   end
 
-  defp count_out(path) do
-    :ets.update_counter(@table, path, {2, -1})
+  # No table: make it, unless the MC is not up, and then nothing checks.
+  defp missing(family) do
+    if Process.whereis(HalC2.Heir) do
+      :ok = table()
+      count_in(family)
+    else
+      false
+    end
+  end
+
+  defp count_out(family) do
+    :ets.update_counter(@table, family, {2, -1})
   rescue
     # The table went, and the one there now never counted this write.
     ArgumentError -> :ok
@@ -125,7 +161,7 @@ defmodule HalC2.ProviderLog.Retention do
 
   @impl true
   def init({before_removal, removing}) do
-    # Only this service claims files: whatever is claimed now, an earlier one died holding.
+    # Only this service claims families: whatever is claimed now, an earlier one died holding.
     :ets.select_replace(@table, [
       {{:"$1", {:removing, :_}, :"$2"}, [], [{{:"$1", 0, :"$2"}}]}
     ])
@@ -147,56 +183,80 @@ defmodule HalC2.ProviderLog.Retention do
 
   @doc false
   # One check, run by the service. `before_removal` runs between the plan and the removals,
-  # `removing` with each claimed path just before it is removed: a test's write lands there.
+  # `removing` with each path in a claimed family just before it is removed: a test's write
+  # lands there.
   def sweep(before_removal \\ fn -> :ok end, removing \\ nil) do
-    # What was written up to now is spared this once; written again, it is spared again.
-    noted = :ets.select(@table, [{{:"$1", :_, :"$2"}, [{:>, :"$2", 0}], [{{:"$1", :"$2"}}]}])
+    # Taken before the listing, so the listing shows every write counted here that is done,
+    # and a family with one under way is left alone. Only this service claims, so there are
+    # only counts. The table it reads is the one it claims in: one made after it never is.
+    # A write still in the code before this one (an upgrade's relup purges softly) may
+    # count nowhere, and no check removes anything while one could. Once that code is
+    # purged, nothing can run it again.
+    table = if :code.soft_purge(HalC2.ProviderLog), do: :ets.whereis(@table), else: :undefined
+    seen = if table == :undefined, do: [], else: :ets.tab2list(table)
+    busy = for {family, writers, _writes} <- seen, writers > 0, into: MapSet.new(), do: family
+    writes = Map.new(seen, fn {family, _writers, writes} -> {family, writes} end)
     now = System.os_time(:second)
     listed = listing()
 
+    # What was written up to now is spared this once; written again, it is spared again.
     spared =
-      for({path, modified, _size, _inode} <- listed, modified >= now - div(@every, 1000)) do
-        path
-      end
+      for({path, modified, _size} <- listed, modified >= now - div(@every, 1000), do: path)
       |> MapSet.new()
-      |> MapSet.union(MapSet.new(noted, &elem(&1, 0)))
+      |> MapSet.union(for {family, n} <- writes, n > 0, into: MapSet.new(), do: family)
 
-    candidates = plan(Enum.map(listed, &Tuple.delete_at(&1, 3)), now, spared)
+    candidates =
+      listed
+      |> plan(now, spared)
+      |> Enum.reject(&MapSet.member?(busy, family(&1)))
+
     before_removal.()
-    removed = Enum.filter(candidates, &remove(&1, listed, removing || fn _path -> :ok end))
-    Enum.each(noted, fn {path, seen} -> forget(path, seen) end)
+    removing = removing || fn _path -> :ok end
+
+    removed =
+      candidates
+      |> Enum.group_by(&family/1)
+      |> Enum.flat_map(fn {family, paths} ->
+        remove(table, family, Map.get(writes, family, 0), paths, removing)
+      end)
+
+    for {family, n} <- writes, n > 0, do: forget(table, family, n)
     removed
   end
 
-  defp forget(path, seen) do
-    :ets.update_counter(@table, path, {3, -seen})
+  defp forget(table, family, seen) do
+    :ets.update_counter(table, family, {3, -seen})
+    # A family nothing writes and no check holds needs no row.
+    :ets.select_delete(table, [{{family, 0, 0}, [], [true]}])
   rescue
     ArgumentError -> :ok
   end
 
-  # Removes `path` if no write is under way and none came since the check began or since it
-  # was listed. Writers wait out the claim, so none starts between the look and the removal.
-  defp remove(path, listed, removing) do
-    {^path, modified, size, inode} = List.keyfind(listed, path, 0)
-
-    claim(path) and
+  # Removes `paths` of `family` once it holds the family: no write under way, and none since
+  # the check began (`seen` writes). Writers wait out the claim, so none starts meanwhile.
+  defp remove(table, family, seen, paths, removing) do
+    if claim(table, family, seen) do
       try do
-        if match?({:ok, %{mtime: ^modified, size: ^size, inode: ^inode}}, stat(path)) do
+        Enum.filter(paths, fn path ->
           removing.(path)
           File.rm(path) == :ok
-        else
-          false
-        end
+        end)
       after
-        :ets.delete(@table, path)
+        if seen == 0, do: :ets.delete(table, family), else: :ets.insert(table, {family, 0, seen})
       end
+    else
+      []
+    end
   end
 
-  defp claim(path) do
+  defp claim(:undefined, _family, _seen), do: false
+
+  defp claim(table, family, seen) do
     claim = {:removing, self()}
 
-    :ets.insert_new(@table, {path, claim, 0}) or
-      :ets.select_replace(@table, [{{path, 0, 0}, [], [{{path, {:const, claim}, 0}}]}]) == 1
+    (seen == 0 and :ets.insert_new(table, {family, claim, 0})) or
+      :ets.select_replace(table, [{{family, 0, seen}, [], [{{family, {:const, claim}, seen}}]}]) ==
+        1
   rescue
     ArgumentError -> false
   end
@@ -209,8 +269,8 @@ defmodule HalC2.ProviderLog.Retention do
     for name <- File.ls!(dir),
         String.starts_with?(name, "events."),
         path = Path.join(dir, name),
-        {:ok, %{type: :regular, mtime: mtime, size: size, inode: inode}} <- [stat(path)],
-        do: {path, mtime, size, inode}
+        {:ok, %{type: :regular, mtime: mtime, size: size}} <- [stat(path)],
+        do: {path, mtime, size}
   rescue
     error in File.Error ->
       if error.reason != :enoent,

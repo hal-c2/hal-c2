@@ -101,7 +101,8 @@ defmodule HalC2.ProviderLog do
     path = path(thread_id)
     line = ["[", at, "] NTIVE: ", payload, ?\n]
 
-    # Counted in as the file's writer, so no retention check removes it under the write.
+    # Counted in as a writer of the log and its backups, which the rotation may move, so no
+    # retention check removes any of them under the write.
     HalC2.ProviderLog.Retention.writing(path, fn ->
       File.mkdir_p!(Path.dirname(path))
       HalC2.Traces.rotate(path, @max_bytes, @backups)
