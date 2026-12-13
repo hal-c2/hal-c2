@@ -154,7 +154,9 @@ defmodule HalC2.Search do
     limit = Map.get(input, "limit", 50)
 
     cond do
-      query == nil or String.length(query) not in 2..200 ->
+      # Measured once folded too: a query of accent marks alone has no words left to look for.
+      query == nil or String.length(query) > 200 or
+          String.length(Enum.join(words(query), " ")) < 2 ->
         {:error, "Invalid search: the query must be 2 to 200 characters."}
 
       not is_integer(limit) or limit not in 1..50 ->

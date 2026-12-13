@@ -126,6 +126,7 @@ Feature: Searching threads by what was said
       | "a"                           |
       | "   "                         |
       | a query of 201 characters     |
+      | a query of only accent marks  |
 
   @mc
   Scenario: Surrounding whitespace in the query is ignored

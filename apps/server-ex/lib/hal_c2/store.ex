@@ -355,8 +355,9 @@ defmodule HalC2.Store do
     do: GenServer.cast(store, {:index_messages, stream_id, messages})
 
   @doc """
-  Indexed messages whose folded text (`HalC2.TextFold`) contains `pattern` (a `LIKE`
-  patterns, one per word of a folded query, escaped with `!`; a message must match all), newest first, as `{stream_id, role, text, created_at}`.
+  Indexed messages whose folded text (`HalC2.TextFold`) contains every `LIKE` pattern in
+  `patterns` (one per folded query word, escaped with `!`), newest first, as
+  `{stream_id, role, text, created_at}`. `patterns` is never empty.
   """
   def search_messages(path, patterns, limit) do
     patterns = List.wrap(patterns)
@@ -1011,20 +1012,49 @@ defmodule HalC2.Store do
       )
   end
 
-  # The text search compares (`HalC2.TextFold`), added beside `text`. A store that lacks the
-  # column has it filled once, from the text, before anything searches.
+  # The text search compares (`HalC2.TextFold`), added beside `text`. Rows an older MC wrote
+  # have none, and are filled from their text on every open, a batch per transaction, until
+  # none are left: an open cut short leaves the rest for the next one, never a row that
+  # search can no longer find. The partial index holds only those rows, so a filled store
+  # answers at once. An older MC's upsert changes `text` and leaves `folded` as it was, so
+  # the trigger clears it for the next open to fill again.
+  @fold_batch 1_000
   defp add_folded(db) do
     {:ok, stmt} =
       Sqlite3.prepare(db, "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'folded'")
 
     missing? = Sqlite3.step(db, stmt) == :done
     :ok = Sqlite3.release(db, stmt)
+    if missing?, do: :ok = Sqlite3.execute(db, "ALTER TABLE messages ADD COLUMN folded TEXT")
 
-    if missing? do
-      :ok = Sqlite3.execute(db, "ALTER TABLE messages ADD COLUMN folded TEXT")
-      {:ok, read} = Sqlite3.prepare(db, "SELECT rowid, text FROM messages")
-      rows = read_rows(db, read, [])
-      :ok = Sqlite3.release(db, read)
+    :ok =
+      Sqlite3.execute(
+        db,
+        "CREATE INDEX IF NOT EXISTS messages_unfolded ON messages(stream) WHERE folded IS NULL"
+      )
+
+    :ok =
+      Sqlite3.execute(db, """
+      CREATE TRIGGER IF NOT EXISTS messages_refold AFTER UPDATE OF text ON messages
+      WHEN NEW.text IS NOT OLD.text AND NEW.folded IS OLD.folded
+      BEGIN UPDATE messages SET folded = NULL WHERE rowid = NEW.rowid; END
+      """)
+
+    fill_folded(db)
+  end
+
+  defp fill_folded(db) do
+    {:ok, read} =
+      Sqlite3.prepare(
+        db,
+        "SELECT rowid, text FROM messages WHERE folded IS NULL LIMIT #{@fold_batch}"
+      )
+
+    rows = read_rows(db, read, [])
+    :ok = Sqlite3.release(db, read)
+
+    if rows != [] do
+      :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE")
 
       for {rowid, text} <- rows,
           do:
@@ -1033,6 +1063,9 @@ defmodule HalC2.Store do
                 HalC2.TextFold.fold(text),
                 rowid
               ])
+
+      :ok = Sqlite3.execute(db, "COMMIT")
+      fill_folded(db)
     end
   end
 
