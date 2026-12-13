@@ -38,6 +38,9 @@ defmodule HalC2.Cluster.Distribution do
   that a hidden node a member starts for debugging, at its host, still gets in. The
   list only grows; a removed member is kept out by its pin, not by this list.
   """
+  # `ids` are this cluster's members, so the atoms are bounded by its membership, as
+  # `Cluster.mc_name/1`'s are.
+  # sobelow_skip ["DOS.StringToAtom"]
   def allow(ids) do
     if Node.alive?(),
       do:
