@@ -2660,6 +2660,7 @@ settings/updates.feature: A release from the other track is not offered
 settings/updates.feature: A release with nothing to list is left out of the release notes
 settings/updates.feature: A request replaces a prepared update its MC never confirmed
 settings/updates.feature: A requested update gives up after three failed downloads
+settings/updates.feature: A requested update is acknowledged before any step finishes
 settings/updates.feature: A requested update looks again before saying the app is current
 settings/updates.feature: A requested update that cannot start says why [automatic updates are disabled on this machine, Automatic updates are disabled on this machine.]
 settings/updates.feature: A requested update that cannot start says why [the downloaded update is gone before it is ready, The desktop app lost the downloaded update.]
