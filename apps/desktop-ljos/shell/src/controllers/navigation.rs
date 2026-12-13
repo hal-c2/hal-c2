@@ -400,7 +400,11 @@ impl Navigation {
         let from = self.route.clone();
         let to = match take_reachable(engine, &mut self.back_stack, &self.route) {
             Some(to) => to,
-            None if matches!(from, Route::Home | Route::Draft(_)) => return,
+            None if matches!(from, Route::Home | Route::Draft(_)) => {
+                // Staying put drained a stack of deleted threads: say so.
+                self.publish(engine);
+                return;
+            }
             None => Route::Home,
         };
         // Before going, so the route published shows forward.
@@ -415,9 +419,10 @@ impl Navigation {
         if let Some(to) = take_reachable(engine, &mut rest, &self.route) {
             self.go(engine, to, false);
             self.forward_stack = rest;
-            // Going cleared forward and published that; show what is left.
-            self.publish(engine);
         }
+        // Going cleared forward and published that, and a stack of deleted
+        // threads drains to nothing: show what is left.
+        self.publish(engine);
     }
 
     /// Shows tab `key` ("threads" or a page's key); false for no such tab.

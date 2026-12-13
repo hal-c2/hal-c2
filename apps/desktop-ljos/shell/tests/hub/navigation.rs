@@ -583,3 +583,41 @@ fn back_shows_forward_and_stays_put_with_nothing_behind_a_draft() {
     );
     assert_eq!(route(&hub)["canGoForward"], false);
 }
+
+// Forward over threads that were all deleted since goes nowhere, and says
+// so: the button turns off instead of staying on and doing nothing.
+#[test]
+fn forward_over_deleted_threads_turns_off() {
+    let hub = hub_with(plain(), &[("t1", "One"), ("t2", "Two")]);
+    open(&hub, "env-1:t1");
+    open(&hub, "env-1:t2");
+    run(&hub, "navigation.back");
+    assert_eq!(route(&hub)["threadKey"], "env-1:t1");
+    rows(
+        &hub,
+        "a",
+        2,
+        vec![json!(["a", "t2", "thread", {"id": "t2", "deletedAt": AT}])],
+    );
+    assert_eq!(route(&hub)["canGoForward"], true, "it does not know yet");
+    run(&hub, "navigation.forward");
+    assert_eq!(route(&hub)["threadKey"], "env-1:t1", "stays put");
+    assert_eq!(route(&hub)["canGoForward"], false);
+}
+
+// Back from a draft over threads that were all deleted since stays put,
+// and turns off the same way.
+#[test]
+fn back_from_a_draft_over_deleted_threads_turns_off() {
+    let hub = hub_with(plain(), &[("t1", "One"), ("t2", "Two")]);
+    open(&hub, "env-1:t1");
+    open(&hub, "env-1:t2");
+    let gone = |id: &str| json!(["a", id, "thread", {"id": id, "deletedAt": AT}]);
+    rows(&hub, "a", 2, vec![gone("t1"), gone("t2")]);
+    assert_eq!(kind(&hub), "draft", "the open thread left for a draft");
+    assert_eq!(route(&hub)["canGoBack"], true, "it does not know yet");
+    let draft = route(&hub)["draftId"].clone();
+    run(&hub, "navigation.back");
+    assert_eq!(route(&hub)["draftId"], draft, "stays put");
+    assert_eq!(route(&hub)["canGoBack"], false);
+}

@@ -284,7 +284,8 @@ proptest! {
 }
 
 /// Reference model of Navigation's back/forward stack when `replace_threads`
-/// is switched on and off (tablet split layout vs stacked layout).
+/// is switched on and off (tablet split layout vs stacked layout), and
+/// threads not shown are deleted and restored under the stacks.
 #[derive(Clone, Debug)]
 enum SplitOp {
     Open(usize),
@@ -293,6 +294,8 @@ enum SplitOp {
     Back,
     Forward,
     ReplaceThreads(bool),
+    Delete(usize),
+    Restore(usize),
 }
 
 fn split_op() -> impl Strategy<Value = SplitOp> {
@@ -303,6 +306,8 @@ fn split_op() -> impl Strategy<Value = SplitOp> {
         4 => Just(SplitOp::Back),
         2 => Just(SplitOp::Forward),
         2 => any::<bool>().prop_map(SplitOp::ReplaceThreads),
+        2 => (0..THREADS.len()).prop_map(SplitOp::Delete),
+        2 => (0..THREADS.len()).prop_map(SplitOp::Restore),
     ]
 }
 
@@ -338,27 +343,34 @@ impl SplitModel {
         self.at = next;
     }
 
-    fn take_other(stack: &mut Vec<At>, current: &At) -> Option<At> {
+    /// The newest place on `stack` that is not `current` nor a thread no
+    /// longer `listed`; what it passes over is dropped.
+    fn take_other(
+        stack: &mut Vec<At>,
+        current: &At,
+        listed: &BTreeMap<usize, String>,
+    ) -> Option<At> {
         while let Some(next) = stack.pop() {
-            if &next != current {
+            let gone = matches!(next, At::Thread(t) if !listed.contains_key(&t));
+            if &next != current && !gone {
                 return Some(next);
             }
         }
         None
     }
 
-    fn back(&mut self) {
+    fn back(&mut self, listed: &BTreeMap<usize, String>) {
         let from = self.at.clone();
-        let to = Self::take_other(&mut self.back, &self.at).unwrap_or(At::Draft);
+        let to = Self::take_other(&mut self.back, &self.at, listed).unwrap_or(At::Draft);
         self.at = to;
         if self.at != from {
             self.forward.push(from);
         }
     }
 
-    fn forward(&mut self) {
+    fn forward(&mut self, listed: &BTreeMap<usize, String>) {
         let mut rest = std::mem::take(&mut self.forward);
-        if let Some(to) = Self::take_other(&mut rest, &self.at) {
+        if let Some(to) = Self::take_other(&mut rest, &self.at, listed) {
             self.go(to);
             self.forward = rest;
         }
@@ -372,7 +384,7 @@ proptest! {
     fn split_layout_thread_switches_replace_without_stacking_screens(
         ops in proptest::collection::vec(split_op(), 1..40)
     ) {
-        let world = World::new();
+        let mut world = World::new();
         let mut model = SplitModel::new();
         controller::with::<Navigation, _>(&world.hub().engine, |nav, _| {
             nav.set_replace_threads(model.replace_threads);
@@ -380,6 +392,8 @@ proptest! {
 
         for op in ops {
             match op {
+                // A deleted thread is not offered to open.
+                SplitOp::Open(t) if !world.listed.contains_key(&t) => {}
                 SplitOp::Open(t) => {
                     let replacing =
                         matches!(model.at, At::Thread(prev) if model.replace_threads && prev != t);
@@ -408,11 +422,24 @@ proptest! {
                 }
                 SplitOp::Back => {
                     world.command("navigation.back");
-                    model.back();
+                    model.back(&world.listed);
                 }
                 SplitOp::Forward => {
                     world.command("navigation.forward");
-                    model.forward();
+                    model.forward(&world.listed);
+                }
+                // Only threads not shown: the one shown leaves by its own rules
+                // (the plain model above).
+                SplitOp::Delete(t) => {
+                    if model.at != At::Thread(t) && world.listed.remove(&t).is_some() {
+                        world.row(t, true);
+                    }
+                }
+                SplitOp::Restore(t) => {
+                    if let std::collections::btree_map::Entry::Vacant(e) = world.listed.entry(t) {
+                        e.insert(format!("Back {t}"));
+                        world.row(t, false);
+                    }
                 }
                 SplitOp::ReplaceThreads(replace) => {
                     model.replace_threads = replace;
