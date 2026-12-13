@@ -155,7 +155,9 @@ defmodule HalC2.Flows.Shipped do
       missing ->
         %{
           "code" => "nodeTypeMissing",
-          "reason" => "There is no node type #{missing} on this MC: its plugin is off or gone."
+          "reason" =>
+            HalC2.Plugins.why_missing(missing) ||
+              "There is no node type #{missing} on this MC: its plugin is off or gone."
         }
 
       conflicts != [] ->

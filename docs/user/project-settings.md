@@ -44,7 +44,9 @@ Open **Settings → Scheduled tasks** to create recurring tasks or manage existi
 ones across your connected environments. Use the settings filter to narrow the
 list by environment or project. Each task runs on the environment you choose,
 using its project, model, and workspace settings. Fixed-time schedules use that
-environment's time zone, which may differ from your phone's.
+environment's time zone, which may differ from your phone's. An agent can also
+schedule a task to run once at a date and time; it shows in the same list and
+has no next run once it has run.
 
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Leaving an edited form asks before discarding unsaved changes. Each task is
@@ -89,9 +91,11 @@ trust**, or the command palette's trust command.
 
 Trust does not bypass an agent's normal tool permissions or mise's and direnv's own trust checks.
 Providers with per-session workspace controls also receive HAL-C2's trust choice: Claude, Codex,
-OpenCode, Cursor, and Pi defer supported repository-local settings, hooks, extensions, or MCP
-configuration while untrusted. Other providers rely on the MC's setup and environment gates; their
-adapters do not yet expose an equivalent project-config switch.
+OpenCode, Cursor, Pi, and Muse Code defer supported repository-local settings, hooks, extensions,
+skills, or MCP configuration while untrusted. Grok, Antigravity, and agents from the ACP registry
+have no such switch, so a turn in an untrusted project notes that they may still load the
+repository's own configuration. Grok applies its own folder trust, so a folder you trusted in Grok
+stays trusted there.
 
 Settings a repository can also declare in `hal-c2.json`, such as the workspace for new threads,
 resolve in one order: a project override, then the environment setting, then `hal-c2.json`, then the
@@ -193,7 +197,9 @@ A contained agent:
 - reaches only its provider's own hosts, GitHub, GitLab, Bitbucket and Codeberg over HTTPS, and the
   hosts you add under **Allowed hosts**. Name a host as `example.com`, its subdomains as
   `*.example.com` (which does not include `example.com` itself), or a port other than HTTPS as
-  `host:8443`. Package registries and any other host stay blocked until you list them.
+  `host:8443`. Package registries and any other host stay blocked until you list them. When the
+  sandbox turns an agent away from a host, the turn says so; **Allow** on that notice adds the host
+  to the project's allowed hosts, and the thread's next turn can reach it.
 
 Git over SSH is blocked: use HTTPS remotes in a contained project. A provider's own sandbox still
 runs inside this one.

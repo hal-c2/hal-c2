@@ -306,6 +306,37 @@ defmodule HalC2.PluginSandboxTest do
                {:error, "No running plugin offers the node type pure-demo.sum."}
     end
 
+    test "listing the plugins does not boot again a sandbox whose script stopped as it started" do
+      package = Path.join([HalC2.Paths.data_dir(), "plugins", "pure-demo", "pure"])
+
+      File.write!(
+        Path.join(package, "zz_broken.ex"),
+        "defmodule Broken do\n  def x, do: y\nend\n"
+      )
+
+      # The host runs a copy of the package, made as it scans.
+      HalC2.Plugins.handle("rescan", %{})
+      host = Process.whereis(HalC2.Plugins)
+      :erlang.trace(host, true, [:receive])
+
+      assert {:ok, _} =
+               HalC2.Plugins.handle("enable", %{"id" => "pure-demo", "acceptPermissions" => []})
+
+      # The boot at start, its receipt.
+      assert_receive {:trace, ^host, :receive, {:sandbox_down, "pure-demo", why}}, 30_000
+      assert why =~ "does not compile"
+
+      for _ <- 1..2, do: assert({:ok, _} = HalC2.Plugins.handle("list", %{}))
+      sandbox = {:via, Registry, {Sandbox.Registry, "pure-demo"}}
+      # Answered after the wakes the listings sent: a boot would be under way by then.
+      assert %{status: :idle} = :sys.get_state(sandbox)
+      :erlang.trace(host, false, [:receive])
+      refute_received {:trace, ^host, :receive, {:sandbox_down, _, _}}
+
+      # A flow's node of that type says why, not that there is none.
+      assert {:error, ^why} = HalC2.Plugins.run_node("pure-demo.sum", %{"a" => 1}, %{}, %{})
+    end
+
     test "a plugin of pure code runs it in its sandbox, says so, and starts it again with the plugin" do
       assert {:ok, entry} =
                HalC2.Plugins.handle("enable", %{"id" => "pure-demo", "acceptPermissions" => []})

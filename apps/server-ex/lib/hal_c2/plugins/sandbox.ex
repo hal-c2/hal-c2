@@ -51,6 +51,8 @@ defmodule HalC2.Plugins.Sandbox do
   @heap div(128 * 1024 * 1024, 8)
   # Below what `HalC2.Plugins.Sandbox.Runner` and `HalC2.Subprocess` take.
   @max_request 8 * 1024 * 1024
+  # How often listing the plugins may ask a refused sandbox to probe again (`wake/1`).
+  @wake_ms 60_000
   @apps [:kernel, :stdlib, :compiler, :elixir, :logger]
   @purpose "Sandboxed plugin code"
   @namespaces ~w(--unshare-all --unshare-user --disable-userns)
@@ -60,8 +62,11 @@ defmodule HalC2.Plugins.Sandbox do
   @doc """
   Starts plugin `id`'s sandbox for the pure sources in `dir`. Options, for tests: `:name`,
   `:command` (a function answering `{:ok, argv}`), `:grace`, `:boot_timeout`,
-  `:max_restarts` and `:max_seconds`. `boot: true` boots it at once rather than on the
-  first call, and `:notify` is sent `{:sandbox_specs, id, specs}` each time it is ready.
+  `:max_restarts`, `:max_seconds` and `:now` (a function answering the monotonic clock
+  in milliseconds, which `wake/1` reads). `boot: true` boots it at once rather than on the
+  first call, and `:notify` is sent `{:sandbox_specs, id, specs}` each time it is ready
+  and `{:sandbox_down, id, reason}` each time a boot fails with a reason it did not
+  give last.
   """
   def start_link({id, dir}), do: start_link({id, dir, []})
 
@@ -114,6 +119,16 @@ defmodule HalC2.Plugins.Sandbox do
     end
   end
 
+  @doc """
+  Asks plugin `plugin`'s sandbox to boot now if its last boot could not start (this
+  machine refused it, say), as `boot: true` does at start, since the user may have fixed
+  the machine since; at most once a minute, so a machine that keeps refusing is not
+  probed on every listing. Any other sandbox, one whose script stopped as it started
+  included, is left alone: only its next call boots it. Never waits.
+  """
+  @spec wake(server) :: :ok
+  def wake(plugin), do: GenServer.cast(server(plugin), :boot)
+
   @doc "Pure node type `module`'s `spec/0`, from the sandbox."
   @spec spec(server, String.t()) :: {:ok, map} | {:error, String.t()}
   def spec(plugin, module) do
@@ -162,19 +177,21 @@ defmodule HalC2.Plugins.Sandbox do
   @doc """
   Whether this machine can sandbox plugin code: `:ok`, or `{:error, reason}` saying
   what it lacks. Linux with bubblewrap and prlimit only, for now, and only where
-  bubblewrap may create user namespaces, which it tries by running `true` in them.
+  bubblewrap may create user namespaces, which it tries once by running `true` in them
+  (`HalC2.Bwrap.namespaces/4`, kept for the MC's life; a sandbox about to start asks
+  again after a refusal).
   """
   @spec check() :: :ok | {:error, String.t()}
   def check do
-    with {:ok, _tools} <- tools(), do: :ok
+    with {:ok, _tools} <- tools([]), do: :ok
   end
 
   # The tools, once bubblewrap has shown it can make the sandbox's namespaces
   # (`HalC2.Bwrap`, shared with the agent sandbox).
-  defp tools do
+  defp tools(opts) do
     with {:ok, bwrap} <- HalC2.Bwrap.executable(@purpose),
          {:ok, prlimit} <- prlimit(),
-         :ok <- HalC2.Bwrap.namespaces(bwrap, @namespaces, @purpose) do
+         :ok <- HalC2.Bwrap.namespaces(bwrap, @namespaces, @purpose, opts) do
       {:ok, %{bwrap: bwrap, prlimit: prlimit}}
     end
   end
@@ -192,7 +209,7 @@ defmodule HalC2.Plugins.Sandbox do
   """
   @spec command(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
   def command(dir) do
-    with {:ok, tools} <- tools(),
+    with {:ok, tools} <- tools(retry: true),
          {:ok, boot} <- boot_file(),
          {:ok, runner} <- write_runner() do
       root = to_string(:code.root_dir())
@@ -288,6 +305,12 @@ defmodule HalC2.Plugins.Sandbox do
       sub: nil,
       boot_timer: nil,
       boot_error: nil,
+      # Whether the last boot could not start (`wake/1` boots only then), what it said
+      # (logged and told once per reason), and when `wake/1` last booted it.
+      refused: false,
+      down: nil,
+      woken_at: nil,
+      now: Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end),
       # Calls waiting for the VM to boot, oldest first.
       queue: [],
       # Calls the VM has, by request id.
@@ -307,12 +330,22 @@ defmodule HalC2.Plugins.Sandbox do
         {:noreply, state}
 
       {:error, message} ->
-        Logger.warning(message)
-        {:noreply, state}
+        {:noreply, refused(state, message)}
     end
   end
 
   def handle_continue(:boot, state), do: {:noreply, state}
+
+  @impl true
+  def handle_cast(:boot, %{refused: true} = state) do
+    now = state.now.()
+
+    if state.woken_at == nil or now - state.woken_at >= @wake_ms,
+      do: handle_continue(:boot, %{state | woken_at: now}),
+      else: {:noreply, state}
+  end
+
+  def handle_cast(:boot, state), do: {:noreply, state}
 
   @impl true
   def handle_call(:specs, _from, state), do: {:reply, state.specs, state}
@@ -329,7 +362,7 @@ defmodule HalC2.Plugins.Sandbox do
   def handle_call({:call, body, timeout}, from, %{status: :idle} = state) do
     case boot(state) do
       {:ok, state} -> {:noreply, %{state | queue: [{from, body, timeout}]}}
-      {:error, message} -> {:reply, {:error, message}, state}
+      {:error, message} -> {:reply, {:error, message}, refused(state, message)}
     end
   end
 
@@ -337,7 +370,17 @@ defmodule HalC2.Plugins.Sandbox do
     with {:ok, argv} <- state.command.(),
          {:ok, sub} <- start(argv) do
       timer = Process.send_after(self(), {:boot_overdue, sub.reader}, state.boot_timeout)
-      {:ok, %{state | sub: sub, status: :booting, boot_timer: timer, boot_error: nil}}
+
+      {:ok,
+       %{
+         state
+         | sub: sub,
+           status: :booting,
+           boot_timer: timer,
+           boot_error: nil,
+           refused: false,
+           down: nil
+       }}
     else
       {:error, message} when is_binary(message) ->
         {:error, "#{state.id}'s sandbox cannot start: #{message}"}
@@ -346,6 +389,19 @@ defmodule HalC2.Plugins.Sandbox do
         {:error, "#{state.id}'s sandbox cannot start: #{inspect(reason)}"}
     end
   end
+
+  # A machine that keeps refusing says so once, not on each try.
+  defp refused(state, message) do
+    if message != state.down do
+      Logger.warning(message)
+      down(state, message)
+    end
+
+    %{state | refused: true, down: message}
+  end
+
+  defp down(state, message),
+    do: if(state.notify, do: send(state.notify, {:sandbox_down, state.id, message}))
 
   defp start(argv) do
     Subprocess.start(argv, stderr_tail: true, scope: false)
@@ -467,6 +523,7 @@ defmodule HalC2.Plugins.Sandbox do
     if state.boot_timer, do: Process.cancel_timer(state.boot_timer)
     Logger.warning("plugin #{state.id}'s sandbox #{why}")
     message = "#{state.id}'s sandbox #{why}"
+    down(state, message)
     Enum.each(state.queue, fn {from, _, _} -> GenServer.reply(from, {:error, message}) end)
     %{state | status: :idle, queue: [], boot_timer: nil, boot_error: nil}
   end

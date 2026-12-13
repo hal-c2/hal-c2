@@ -111,6 +111,9 @@ defmodule HalC2.Claude.Protocol do
       # messages sent as written; runtime context names the harness, the
       # model and the effort this session runs with.
       HalC2.Mcp.Instructions.for_session(
+        # What this thread's credential may reach; its native subagents are told
+        # the same by the server's own instructions (`HalC2.Mcp.instructions_for/2`).
+        capabilities: opts[:capabilities] || MapSet.new(["preview"]),
         runtime: %{harness: "Claude Code", model: opts[:model], effort: opts[:effort]}
       ) <>
         @background_wait_note <>

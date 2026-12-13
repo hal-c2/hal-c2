@@ -24,6 +24,8 @@ composer/model-and-mode.feature:Typing after choosing a new thread's permissions
 files/adding-projects.feature
 flows/mobile.feature
 flows/editor.feature
+flows/plugin-flows.feature
+flows/capabilities.feature
 files/file-viewer-and-editing.feature
 mobile/pairing-and-environments.feature
 connections/connection-health.feature:An app that starts with its environment*
@@ -44,6 +46,7 @@ connections/connection-health.feature:Reconnecting does not repeat the user's ac
 connections/connection-health.feature:Removing an environment clears everything the client kept for it
 connections/connection-health.feature:One connection serves every MC of a cluster
 connections/connection-health.feature:A cluster connection resumes each stream from where it stopped
+connections/cluster.feature:Removing a saved environment keeps a cluster member*
 connections/connection-health.feature:A long background suspension replaces the connection
 connections/connection-health.feature:A dropped connection retries with growing delays
 connections/connection-health.feature:An offline device waits instead of retrying
@@ -129,6 +132,7 @@ providers/codex.feature:A plan Codex marked finished*
 mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*
 mc/platform/openshell.feature:Settings*
 settings/updates.feature
+settings/scheduled-tasks.feature
 source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
@@ -138,3 +142,5 @@ providers/claude.feature:A Claude monitor shows as background work, not as a com
 providers/claude.feature:A Claude monitor stays listed while the next turn runs
 timeline/markdown.feature:A link in a reply is a file only when its destination looks like one*
 space/search-and-links.feature
+settings/licenses.feature:Each notice names its version*
+settings/licenses.feature:Opening an entry shows its full notice text

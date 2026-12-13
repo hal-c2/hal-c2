@@ -39,6 +39,8 @@ export interface SettingsFixture {
     serverVersion: string;
     capabilities: Record<string, unknown>;
     host?: string;
+    /** The provider entries `getServerConfig` lists. */
+    providers?: unknown[];
   };
   /** Each machine's settings document; "" is the MC the terminal is connected to. */
   readonly documents: Map<string, FakeDocument>;
@@ -103,7 +105,12 @@ export function fixture(ctx: SettingsWorld): SettingsFixture {
       },
       origin: `http://${link.id}.example:3773`,
       online: link.online,
-      scopes: link.scopes ?? ["orchestration:read", "orchestration:operate", "terminal:operate"],
+      scopes: link.scopes ?? [
+        "orchestration:read",
+        "orchestration:operate",
+        "access:write",
+        "terminal:operate",
+      ],
       ...(link.online ? {} : { problem: "unreachable" }),
     })),
   );
@@ -152,6 +159,7 @@ export async function connected(ctx: SettingsWorld): Promise<void> {
   if (local) {
     fake.override("getServerConfig", (async () => ({
       settings: DEFAULT_SERVER_SETTINGS,
+      ...(local.providers ? { providers: local.providers } : {}),
       environment: {
         environmentId: "env-local",
         label: local.label,

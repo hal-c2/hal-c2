@@ -46,6 +46,19 @@ Rectangle {
         nameField.forceActiveFocus();
     }
 
+    // "Search Space" asks for the search field's keyboard by setting Spaces.search.focusPending,
+    // which stays set until a field takes it: run from a thread, the command opens the Space
+    // view and this sidebar is loaded after it. The field says so, which clears the request.
+    function takeSearchFocus() {
+        if (!Spaces.search.focusPending || !searchField.visible)
+            return;
+        searchField.forceActiveFocus();
+        searchField.selectAll();
+        Shell.dispatch("space.search.focused", {});
+    }
+
+    Component.onCompleted: takeSearchFocus()
+
     function finishNaming() {
         const text = nameField.text.trim();
         if (text.length > 0) {
@@ -70,42 +83,46 @@ Rectangle {
 
         // On the header line a thread's header shares (Theme.headerHeight),
         // from the window's top to the hairline under it.
-        RowLayout {
+        Item {
             objectName: "spaceHeader"
             Layout.fillWidth: true
             Layout.topMargin: -Theme.space.sm
-            Layout.preferredHeight: Theme.headerHeight
-            spacing: 4
+            implicitHeight: Theme.headerHeight
 
-            ShellButton {
-                id: spacePicker
+            RowLayout {
+                anchors.fill: parent
+                spacing: 4
 
-                objectName: "spacePicker"
-                Layout.fillWidth: true
-                subtle: true
-                chevron: true
-                iconName: "book"
-                text: Spaces.spaceName || qsTr("Spaces")
-                toolTip: qsTr("Choose a Space")
-                onClicked: spaceMenu.popup(spacePicker, 0, spacePicker.height + 4)
-            }
+                ShellButton {
+                    id: spacePicker
 
-            ShellButton {
-                objectName: "spaceImportMarkdown"
-                subtle: true
-                iconName: "file"
-                Accessible.name: qsTr("Import Markdown")
-                enabled: Spaces.spaceId !== ""
-                onClicked: sidebar.importRequested()
-            }
+                    objectName: "spacePicker"
+                    Layout.fillWidth: true
+                    subtle: true
+                    chevron: true
+                    iconName: "book"
+                    text: Spaces.spaceName || qsTr("Spaces")
+                    toolTip: qsTr("Choose a Space")
+                    onClicked: spaceMenu.popup(spacePicker, 0, spacePicker.height + 4)
+                }
 
-            ShellButton {
-                objectName: "spaceNewPage"
-                subtle: true
-                iconName: "plus"
-                Accessible.name: qsTr("New page")
-                enabled: Spaces.spaceId !== ""
-                onClicked: sidebar.newPage("")
+                ShellButton {
+                    objectName: "spaceImportMarkdown"
+                    subtle: true
+                    iconName: "file"
+                    Accessible.name: qsTr("Import Markdown")
+                    enabled: Spaces.spaceId !== ""
+                    onClicked: sidebar.importRequested()
+                }
+
+                ShellButton {
+                    objectName: "spaceNewPage"
+                    subtle: true
+                    iconName: "plus"
+                    Accessible.name: qsTr("New page")
+                    enabled: Spaces.spaceId !== ""
+                    onClicked: sidebar.newPage("")
+                }
             }
         }
 
@@ -184,6 +201,10 @@ Rectangle {
         Connections {
             target: Spaces.search
 
+            function onFocusPendingChanged() {
+                sidebar.takeSearchFocus();
+            }
+
             function onChanged() {
                 if (!Spaces.search.active && !searchDebounce.running)
                     searchField.text = "";
@@ -214,6 +235,7 @@ Rectangle {
                 objectName: "spaceSearchField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Search Space…")
+                onVisibleChanged: sidebar.takeSearchFocus()
                 onTextEdited: searchDebounce.restart()
                 onAccepted: {
                     searchDebounce.stop();
@@ -258,464 +280,494 @@ Rectangle {
             wrapMode: Text.Wrap
         }
 
-        ListView {
-            id: searchResults
+        Item {
+            id: listsArea
 
-            objectName: "spaceSearchResults"
+            readonly property real gap: Theme.space.sm
+            readonly property real decksHeight: Math.min(decksList.contentHeight, sidebar.height / 4)
+            readonly property real decksBlock: decksHeader.implicitHeight + gap + decksHeight
+            readonly property bool topVisible: searchResults.visible || tree.visible
+            readonly property bool projVisible: projectSections.visible
+            readonly property real topContent: searchResults.visible ? searchResults.contentHeight : tree.visible ? tree.contentHeight : 0
+            readonly property real projContent: projVisible ? projectSections.contentHeight : 0
+            readonly property real gapsBeforeDecks: (topVisible ? gap : 0) + (projVisible ? gap : 0)
+            readonly property real bodyAvail: Math.max(0, height - decksBlock - gapsBeforeDecks)
+            readonly property real projCap: Math.min(projContent, sidebar.height / 2)
+            readonly property real topHeight: !topVisible ? 0
+                : !projVisible ? Math.min(topContent, bodyAvail)
+                : topContent + projContent <= bodyAvail ? topContent
+                : Math.min(topContent, Math.max(0, bodyAvail - projCap))
+            readonly property real searchHeight: searchResults.visible ? topHeight : 0
+            readonly property real treeHeight: tree.visible ? topHeight : 0
+            readonly property real projectsHeight: !projVisible ? 0 : Math.min(projContent, Math.max(0, bodyAvail - topHeight))
+            readonly property real projectsY: topVisible ? topHeight + gap : 0
+            readonly property real decksHeaderY: (topVisible ? topHeight + gap : 0) + (projVisible ? projectsHeight + gap : 0)
+
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.preferredHeight: contentHeight
-            Layout.maximumHeight: contentHeight
-            visible: Spaces.search.active && Spaces.search.results.count > 0
-            clip: true
-            spacing: 4
-            model: Spaces.search.results
-            boundsBehavior: Flickable.StopAtBounds
 
-            delegate: Rectangle {
-                id: hitRow
+            ListView {
+                id: searchResults
 
-                required property string pageId
-                required property string title
-                required property string snippet
-                required property string matchedIn
-                readonly property bool selected: pageId === Spaces.pageId && Spaces.deckId === ""
+                objectName: "spaceSearchResults"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                y: 0
+                height: listsArea.searchHeight
+                visible: Spaces.search.active && Spaces.search.results.count > 0
+                clip: true
+                spacing: 4
+                model: Spaces.search.results
+                boundsBehavior: Flickable.StopAtBounds
 
-                objectName: "spaceSearchHit:" + title
-                width: ListView.view.width
-                implicitHeight: hitContent.implicitHeight + 12
-                radius: Theme.radiusSm
-                color: selected ? sidebar.selectedFill : hitMouse.containsMouse || activeFocus ? sidebar.hoverFill : "transparent"
-                activeFocusOnTab: true
-                Keys.onReturnPressed: hitMouse.clicked(null)
-                Keys.onEnterPressed: hitMouse.clicked(null)
-                Keys.onSpacePressed: hitMouse.clicked(null)
+                delegate: Rectangle {
+                    id: hitRow
 
-                MouseArea {
-                    id: hitMouse
+                    required property string pageId
+                    required property string title
+                    required property string snippet
+                    required property string matchedIn
+                    readonly property bool selected: pageId === Spaces.pageId && Spaces.deckId === ""
 
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Open %1").arg(hitRow.title)
-                    Accessible.onPressAction: clicked(null)
-                    onClicked: {
-                        Shell.dispatch("space.selectPage", { pageId: hitRow.pageId });
-                        sidebar.pageChosen();
+                    objectName: "spaceSearchHit:" + title
+                    width: ListView.view.width
+                    implicitHeight: hitContent.implicitHeight + 12
+                    radius: Theme.radiusSm
+                    color: selected ? sidebar.selectedFill : hitMouse.containsMouse || activeFocus ? sidebar.hoverFill : "transparent"
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: hitMouse.clicked(null)
+                    Keys.onEnterPressed: hitMouse.clicked(null)
+                    Keys.onSpacePressed: hitMouse.clicked(null)
+
+                    MouseArea {
+                        id: hitMouse
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Open %1").arg(hitRow.title)
+                        Accessible.onPressAction: clicked(null)
+                        onClicked: {
+                            Shell.dispatch("space.selectPage", { pageId: hitRow.pageId });
+                            sidebar.pageChosen();
+                        }
                     }
-                }
 
-                ColumnLayout {
-                    id: hitContent
+                    ColumnLayout {
+                        id: hitContent
 
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: 6
-                    spacing: 2
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 6
+                        spacing: 2
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-
-                        Text {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: hitRow.title
-                            elide: Text.ElideRight
-                            color: sidebar.foreground
-                            font.pixelSize: Theme.type.body.size
-                            font.weight: Font.Medium
+                            spacing: 4
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: hitRow.title
+                                elide: Text.ElideRight
+                                color: sidebar.foreground
+                                font.pixelSize: Theme.type.body.size
+                                font.weight: Font.Medium
+                            }
+
+                            Text {
+                                text: hitRow.matchedIn === "title" ? qsTr("title") : hitRow.matchedIn === "both" ? qsTr("title+body") : qsTr("body")
+                                color: sidebar.muted
+                                font.pixelSize: Theme.type.caption.size
+                            }
                         }
 
                         Text {
-                            text: hitRow.matchedIn === "title" ? qsTr("title") : hitRow.matchedIn === "both" ? qsTr("title+body") : qsTr("body")
+                            Layout.fillWidth: true
+                            visible: hitRow.snippet !== ""
+                            text: hitRow.snippet
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
                             color: sidebar.muted
                             font.pixelSize: Theme.type.caption.size
                         }
                     }
-
-                    Text {
-                        Layout.fillWidth: true
-                        visible: hitRow.snippet !== ""
-                        text: hitRow.snippet
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                        color: sidebar.muted
-                        font.pixelSize: Theme.type.caption.size
-                    }
                 }
             }
-        }
 
-        ListView {
-            id: tree
+            ListView {
+                id: tree
 
-            objectName: "spacePageTree"
-            visible: !Spaces.search.active
-            Layout.fillWidth: true
-            // As tall as its pages, less when the sidebar is short: the
-            // project sections follow the last page, not the sidebar's foot.
-            Layout.fillHeight: true
-            Layout.preferredHeight: contentHeight
-            Layout.maximumHeight: contentHeight
-            clip: true
-            spacing: 1
-            model: Spaces.pages
-            boundsBehavior: Flickable.StopAtBounds
+                objectName: "spacePageTree"
+                visible: !Spaces.search.active
+                anchors.left: parent.left
+                anchors.right: parent.right
+                y: 0
+                // As tall as its pages, less when the sidebar is short: the
+                // project sections follow the last page, not the sidebar's foot.
+                height: listsArea.treeHeight
+                clip: true
+                spacing: 1
+                model: Spaces.pages
+                boundsBehavior: Flickable.StopAtBounds
 
-            delegate: Rectangle {
-                id: row
+                delegate: Rectangle {
+                    id: row
 
-                required property var model
-                required property int index
-                required property string title
-                required property int depth
-                required property string parentPageId
-                required property bool fromThread
-                readonly property bool selected: model.id === Spaces.pageId && Spaces.deckId === ""
+                    required property var model
+                    required property int index
+                    required property string title
+                    required property int depth
+                    required property string parentPageId
+                    required property bool fromThread
+                    readonly property bool selected: model.id === Spaces.pageId && Spaces.deckId === ""
 
-                objectName: "spacePage:" + title
-                width: ListView.view.width
-                height: 30
-                radius: Theme.radiusSm
-                color: selected ? sidebar.selectedFill : rowMouse.containsMouse ? sidebar.hoverFill : "transparent"
+                    objectName: "spacePage:" + title
+                    width: ListView.view.width
+                    height: 30
+                    radius: Theme.radiusSm
+                    color: selected ? sidebar.selectedFill : rowMouse.containsMouse ? sidebar.hoverFill : "transparent"
 
-                MouseArea {
-                    id: rowMouse
+                    MouseArea {
+                        id: rowMouse
 
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    Accessible.role: Accessible.Button
-                    Accessible.name: row.title
-                    onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton) {
-                            pageMenu.popup();
-                        } else {
-                            Shell.dispatch("space.selectPage", { pageId: row.model.id });
-                            sidebar.pageChosen();
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        Accessible.role: Accessible.Button
+                        Accessible.name: row.title
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.RightButton) {
+                                pageMenu.popup();
+                            } else {
+                                Shell.dispatch("space.selectPage", { pageId: row.model.id });
+                                sidebar.pageChosen();
+                            }
                         }
                     }
-                }
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.space.sm + row.depth * Theme.space.md
-                    anchors.rightMargin: 2
-                    spacing: Theme.space.sm
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.space.sm + row.depth * Theme.space.md
+                        anchors.rightMargin: 2
+                        spacing: Theme.space.sm
 
-                    ShellIcon {
-                        name: row.fromThread ? "message-square" : "file-text"
-                        size: 14
-                        color: sidebar.muted
-                    }
+                        ShellIcon {
+                            name: row.fromThread ? "message-square" : "file-text"
+                            size: 14
+                            color: sidebar.muted
+                        }
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: row.title
-                        elide: Text.ElideRight
-                        color: sidebar.foreground
-                        font.pixelSize: Theme.type.body.size
-                        font.weight: row.selected ? Font.Medium : Font.Normal
-                    }
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.title
+                            elide: Text.ElideRight
+                            color: sidebar.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: row.selected ? Font.Medium : Font.Normal
+                        }
 
-                    ShellButton {
-                        objectName: "spacePageMenu:" + row.title
-                        subtle: true
-                        iconName: "ellipsis"
-                        implicitHeight: 24
-                        implicitWidth: 24
-                        Accessible.name: qsTr("Page actions")
-                        opacity: rowMouse.containsMouse || hovered || row.selected || pageMenu.visible ? 1 : 0
-                        onClicked: pageMenu.popup(this, 0, height + 2)
-                    }
-                }
-
-                ShellMenu {
-                    id: pageMenu
-
-                    ShellMenuItem {
-                        text: qsTr("New subpage")
-                        iconName: "plus"
-                        onTriggered: sidebar.newPage(row.model.id)
-                    }
-
-                    ShellMenuItem {
-                        text: qsTr("Move to the top of the Space")
-                        iconName: "arrow-up"
-                        visible: row.parentPageId !== ""
-                        height: visible ? implicitHeight : 0
-                        onTriggered: Shell.dispatch("space.page.move", { pageId: row.model.id, parentPageId: "" })
+                        ShellButton {
+                            objectName: "spacePageMenu:" + row.title
+                            subtle: true
+                            iconName: "ellipsis"
+                            implicitHeight: 24
+                            implicitWidth: 24
+                            Accessible.name: qsTr("Page actions")
+                            opacity: rowMouse.containsMouse || hovered || row.selected || pageMenu.visible ? 1 : 0
+                            onClicked: pageMenu.popup(this, 0, height + 2)
+                        }
                     }
 
                     ShellMenu {
-                        id: moveInto
+                        id: pageMenu
 
-                        title: qsTr("Move into")
+                        ShellMenuItem {
+                            text: qsTr("New subpage")
+                            iconName: "plus"
+                            onTriggered: sidebar.newPage(row.model.id)
+                        }
 
-                        Instantiator {
-                            // Every other page but its own subpages, which
-                            // follow it in the tree at a greater depth.
-                            model: pageMenu.visible ? sidebar.movesFor(row.index) : []
+                        ShellMenuItem {
+                            text: qsTr("Move to the top of the Space")
+                            iconName: "arrow-up"
+                            visible: row.parentPageId !== ""
+                            height: visible ? implicitHeight : 0
+                            onTriggered: Shell.dispatch("space.page.move", { pageId: row.model.id, parentPageId: "" })
+                        }
 
-                            delegate: ShellMenuItem {
-                                required property var modelData
+                        ShellMenu {
+                            id: moveInto
 
-                                text: modelData.title
-                                onTriggered: Shell.dispatch("space.page.move", { pageId: row.model.id, parentPageId: modelData.id })
+                            title: qsTr("Move into")
+
+                            Instantiator {
+                                // Every other page but its own subpages, which
+                                // follow it in the tree at a greater depth.
+                                model: pageMenu.visible ? sidebar.movesFor(row.index) : []
+
+                                delegate: ShellMenuItem {
+                                    required property var modelData
+
+                                    text: modelData.title
+                                    onTriggered: Shell.dispatch("space.page.move", { pageId: row.model.id, parentPageId: modelData.id })
+                                }
+
+                                onObjectAdded: (index, object) => moveInto.insertItem(index, object)
+                                onObjectRemoved: (index, object) => moveInto.removeItem(object)
                             }
+                        }
 
-                            onObjectAdded: (index, object) => moveInto.insertItem(index, object)
-                            onObjectRemoved: (index, object) => moveInto.removeItem(object)
+                        ShellMenuSeparator {}
+
+                        ShellMenuItem {
+                            objectName: "spacePageTrash:" + row.title
+                            text: qsTr("Move to the trash")
+                            iconName: "trash"
+                            destructive: true
+                            onTriggered: Shell.dispatch("space.page.trash", { pageId: row.model.id })
                         }
                     }
-
-                    ShellMenuSeparator {}
-
-                    ShellMenuItem {
-                        objectName: "spacePageTrash:" + row.title
-                        text: qsTr("Move to the trash")
-                        iconName: "trash"
-                        destructive: true
-                        onTriggered: Shell.dispatch("space.page.trash", { pageId: row.model.id })
-                    }
                 }
             }
-        }
 
-        ListView {
-            id: projectSections
+            ListView {
+                id: projectSections
 
-            objectName: "spaceProjects"
-            Layout.fillWidth: true
-            // The sections take the room they need, up to half the sidebar's.
-            Layout.preferredHeight: Math.min(contentHeight, sidebar.height / 2)
-            // More, up to all of it, when the pages leave the room.
-            Layout.fillHeight: true
-            Layout.maximumHeight: contentHeight
-            visible: count > 0
-            clip: true
-            spacing: 1
-            model: Spaces.projects
-            boundsBehavior: Flickable.StopAtBounds
+                objectName: "spaceProjects"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                y: listsArea.projectsY
+                // The sections take the room they need, up to half the sidebar's;
+                // more, up to all of it, when the pages leave the room.
+                height: listsArea.projectsHeight
+                visible: count > 0
+                clip: true
+                spacing: 1
+                model: Spaces.projects
+                boundsBehavior: Flickable.StopAtBounds
 
-            // An expanded project can take more than the room: a thin
-            // scrollbar says the sections go on.
-            ShellScrollEdge {
-                target: projectSections
-            }
-
-            delegate: Rectangle {
-                id: entry
-
-                required property var model
-                required property string kind
-                required property string projectId
-                required property string path
-                required property string name
-                required property int depth
-                required property bool expanded
-                required property string pageId
-                readonly property bool section: kind === "project"
-                readonly property bool selected: kind === "file" && pageId !== "" && pageId === Spaces.pageId && Spaces.fileSpaceId !== "" && Spaces.deckId === ""
-
-                objectName: section ? "spaceProject:" + projectId : "spaceProject" + (kind === "file" ? "File:" : "Folder:") + projectId + ":" + path
-                width: ListView.view.width
-                height: section ? 28 : 26
-                radius: Theme.radiusSm
-                color: selected ? sidebar.selectedFill : entryMouse.containsMouse ? sidebar.hoverFill : "transparent"
-                border.width: activeFocus ? 1 : 0
-                border.color: Theme.palette.color("focus", "#3b82f6")
-                // Tab reaches each row; Space or Return does what a click does, Left and
-                // Right collapse and expand a section or a folder.
-                activeFocusOnTab: true
-
-                Accessible.role: kind === "file" ? Accessible.ListItem : Accessible.Button
-                Accessible.name: kind === "file" ? name : (expanded ? qsTr("Collapse %1") : qsTr("Expand %1")).arg(name)
-
-                function setExpanded(expanded) {
-                    if (kind === "file" || expanded === entry.expanded)
-                        return;
-                    Shell.dispatch("space.project.setExpanded", section ? { projectId: projectId, expanded: expanded } : { projectId: projectId, path: path, expanded: expanded });
+                // An expanded project can take more than the room: a thin
+                // scrollbar says the sections go on.
+                ShellScrollEdge {
+                    target: projectSections
                 }
 
-                function activate() {
-                    if (kind !== "file") {
-                        setExpanded(!expanded);
-                    } else {
-                        Shell.dispatch("space.openFile", { projectId: projectId, relativePath: path });
-                        sidebar.pageChosen();
-                    }
-                }
+                delegate: Rectangle {
+                    id: entry
 
-                Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                        activate();
-                    else if ((event.key === Qt.Key_Left || event.key === Qt.Key_Right) && kind !== "file")
-                        setExpanded(event.key === Qt.Key_Right);
-                    else
-                        return;
-                    event.accepted = true;
-                }
+                    required property var model
+                    required property string kind
+                    required property string projectId
+                    required property string path
+                    required property string name
+                    required property int depth
+                    required property bool expanded
+                    required property string pageId
+                    readonly property bool section: kind === "project"
+                    readonly property bool selected: kind === "file" && pageId !== "" && pageId === Spaces.pageId && Spaces.fileSpaceId !== "" && Spaces.deckId === ""
 
-                MouseArea {
-                    id: entryMouse
+                    objectName: section ? "spaceProject:" + projectId : "spaceProject" + (kind === "file" ? "File:" : "Folder:") + projectId + ":" + path
+                    width: ListView.view.width
+                    height: section ? 28 : 26
+                    radius: Theme.radiusSm
+                    color: selected ? sidebar.selectedFill : entryMouse.containsMouse ? sidebar.hoverFill : "transparent"
+                    border.width: activeFocus ? 1 : 0
+                    border.color: Theme.palette.color("focus", "#3b82f6")
+                    // Tab reaches each row; Space or Return does what a click does, Left and
+                    // Right collapse and expand a section or a folder.
+                    activeFocusOnTab: true
 
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: entry.activate()
-                }
+                    Accessible.role: kind === "file" ? Accessible.ListItem : Accessible.Button
+                    Accessible.name: kind === "file" ? name : (expanded ? qsTr("Collapse %1") : qsTr("Expand %1")).arg(name)
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.space.sm + entry.depth * Theme.space.md
-                    anchors.rightMargin: Theme.space.sm
-                    spacing: Theme.space.sm
-
-                    ShellIcon {
-                        name: entry.section ? (entry.expanded ? "chevron-down" : "chevron-right") : entry.kind === "folder" ? (entry.expanded ? "folder-open" : "folder") : "file-text"
-                        size: entry.section ? 12 : 14
-                        color: sidebar.muted
+                    function setExpanded(expanded) {
+                        if (kind === "file" || expanded === entry.expanded)
+                            return;
+                        Shell.dispatch("space.project.setExpanded", section ? { projectId: projectId, expanded: expanded } : { projectId: projectId, path: path, expanded: expanded });
                     }
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: entry.name
-                        elide: entry.section ? Text.ElideRight : Text.ElideMiddle
-                        color: entry.section || entry.kind === "folder" ? sidebar.muted : sidebar.foreground
-                        font.pixelSize: entry.section ? Theme.type.meta.size : Theme.type.body.size
-                        font.weight: entry.selected || entry.section ? Font.Medium : Font.Normal
-                    }
-                }
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            spacing: 4
-
-            Text {
-                Layout.fillWidth: true
-                text: qsTr("Decks")
-                color: sidebar.muted
-                font.pixelSize: Theme.type.meta.size
-            }
-
-            ShellButton {
-                objectName: "spaceNewDeck"
-                subtle: true
-                iconName: "plus"
-                implicitHeight: 24
-                implicitWidth: 24
-                Accessible.name: qsTr("New deck")
-                enabled: Spaces.spaceId !== ""
-                onClicked: sidebar.name("deck", "")
-            }
-        }
-
-        ListView {
-            objectName: "spaceDecks"
-            Layout.fillWidth: true
-            // The decks take the room they need, up to a part of the sidebar's.
-            Layout.preferredHeight: Math.min(contentHeight, sidebar.height / 4)
-            clip: true
-            spacing: 1
-            model: Spaces.decks
-            boundsBehavior: Flickable.StopAtBounds
-
-            delegate: Rectangle {
-                id: deckRow
-
-                required property var model
-                required property string title
-                readonly property bool selected: model.id === Spaces.deckId
-
-                objectName: "spaceDeckRow:" + title
-                width: ListView.view.width
-                height: 30
-                radius: Theme.radiusSm
-                color: selected ? sidebar.selectedFill : deckMouse.containsMouse ? sidebar.hoverFill : "transparent"
-
-                MouseArea {
-                    id: deckMouse
-
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    Accessible.role: Accessible.Button
-                    Accessible.name: deckRow.title
-                    onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton)
-                            deckMenu.popup();
-                        else {
-                            Shell.dispatch("space.selectDeck", { deckId: deckRow.model.id });
+                    function activate() {
+                        if (kind !== "file") {
+                            setExpanded(!expanded);
+                        } else {
+                            Shell.dispatch("space.openFile", { projectId: projectId, relativePath: path });
                             sidebar.pageChosen();
                         }
                     }
-                }
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 2
-                    spacing: Theme.space.sm
-
-                    ShellIcon {
-                        name: "monitor"
-                        size: 14
-                        color: sidebar.muted
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                            activate();
+                        else if ((event.key === Qt.Key_Left || event.key === Qt.Key_Right) && kind !== "file")
+                            setExpanded(event.key === Qt.Key_Right);
+                        else
+                            return;
+                        event.accepted = true;
                     }
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: deckRow.title
-                        elide: Text.ElideRight
-                        color: sidebar.foreground
-                        font.pixelSize: Theme.type.body.size
-                        font.weight: deckRow.selected ? Font.Medium : Font.Normal
+                    MouseArea {
+                        id: entryMouse
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: entry.activate()
                     }
 
-                    ShellButton {
-                        objectName: "spaceDeckMenu:" + deckRow.title
-                        subtle: true
-                        iconName: "ellipsis"
-                        implicitHeight: 24
-                        implicitWidth: 24
-                        Accessible.name: qsTr("Deck actions")
-                        opacity: deckMouse.containsMouse || hovered || deckRow.selected || deckMenu.visible ? 1 : 0
-                        onClicked: deckMenu.popup(this, 0, height + 2)
-                    }
-                }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.space.sm + entry.depth * Theme.space.md
+                        anchors.rightMargin: Theme.space.sm
+                        spacing: Theme.space.sm
 
-                ShellMenu {
-                    id: deckMenu
+                        ShellIcon {
+                            name: entry.section ? (entry.expanded ? "chevron-down" : "chevron-right") : entry.kind === "folder" ? (entry.expanded ? "folder-open" : "folder") : "file-text"
+                            size: entry.section ? 12 : 14
+                            color: sidebar.muted
+                        }
 
-                    ShellMenuItem {
-                        objectName: "spaceDeckPresent:" + deckRow.title
-                        text: qsTr("Present")
-                        iconName: "play"
-                        onTriggered: Shell.dispatch("space.deck.present", { deckId: deckRow.model.id })
-                    }
-
-                    ShellMenuSeparator {}
-
-                    ShellMenuItem {
-                        objectName: "spaceDeckTrash:" + deckRow.title
-                        text: qsTr("Move to the trash")
-                        iconName: "trash"
-                        destructive: true
-                        onTriggered: Shell.dispatch("space.deck.trash", { deckId: deckRow.model.id })
+                        Text {
+                            Layout.fillWidth: true
+                            text: entry.name
+                            elide: entry.section ? Text.ElideRight : Text.ElideMiddle
+                            color: entry.section || entry.kind === "folder" ? sidebar.muted : sidebar.foreground
+                            font.pixelSize: entry.section ? Theme.type.meta.size : Theme.type.body.size
+                            font.weight: entry.selected || entry.section ? Font.Medium : Font.Normal
+                        }
                     }
                 }
             }
-        }
 
-        // What is left of the height, so Images and Trash keep to the foot.
-        Item {
-            Layout.fillHeight: true
+            RowLayout {
+                id: decksHeader
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 8
+                y: listsArea.decksHeaderY
+                spacing: 4
+
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Decks")
+                    color: sidebar.muted
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                ShellButton {
+                    objectName: "spaceNewDeck"
+                    subtle: true
+                    iconName: "plus"
+                    implicitHeight: 24
+                    implicitWidth: 24
+                    Accessible.name: qsTr("New deck")
+                    enabled: Spaces.spaceId !== ""
+                    onClicked: sidebar.name("deck", "")
+                }
+            }
+
+            ListView {
+                id: decksList
+
+                objectName: "spaceDecks"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                y: decksHeader.y + decksHeader.implicitHeight + Theme.space.sm
+                // The decks take the room they need, up to a part of the sidebar's.
+                height: listsArea.decksHeight
+                clip: true
+                spacing: 1
+                model: Spaces.decks
+                boundsBehavior: Flickable.StopAtBounds
+
+                delegate: Rectangle {
+                    id: deckRow
+
+                    required property var model
+                    required property string title
+                    readonly property bool selected: model.id === Spaces.deckId
+
+                    objectName: "spaceDeckRow:" + title
+                    width: ListView.view.width
+                    height: 30
+                    radius: Theme.radiusSm
+                    color: selected ? sidebar.selectedFill : deckMouse.containsMouse ? sidebar.hoverFill : "transparent"
+
+                    MouseArea {
+                        id: deckMouse
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        Accessible.role: Accessible.Button
+                        Accessible.name: deckRow.title
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.RightButton)
+                                deckMenu.popup();
+                            else {
+                                Shell.dispatch("space.selectDeck", { deckId: deckRow.model.id });
+                                sidebar.pageChosen();
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 2
+                        spacing: Theme.space.sm
+
+                        ShellIcon {
+                            name: "monitor"
+                            size: 14
+                            color: sidebar.muted
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: deckRow.title
+                            elide: Text.ElideRight
+                            color: sidebar.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: deckRow.selected ? Font.Medium : Font.Normal
+                        }
+
+                        ShellButton {
+                            objectName: "spaceDeckMenu:" + deckRow.title
+                            subtle: true
+                            iconName: "ellipsis"
+                            implicitHeight: 24
+                            implicitWidth: 24
+                            Accessible.name: qsTr("Deck actions")
+                            opacity: deckMouse.containsMouse || hovered || deckRow.selected || deckMenu.visible ? 1 : 0
+                            onClicked: deckMenu.popup(this, 0, height + 2)
+                        }
+                    }
+
+                    ShellMenu {
+                        id: deckMenu
+
+                        ShellMenuItem {
+                            objectName: "spaceDeckPresent:" + deckRow.title
+                            text: qsTr("Present")
+                            iconName: "play"
+                            onTriggered: Shell.dispatch("space.deck.present", { deckId: deckRow.model.id })
+                        }
+
+                        ShellMenuSeparator {}
+
+                        ShellMenuItem {
+                            objectName: "spaceDeckTrash:" + deckRow.title
+                            text: qsTr("Move to the trash")
+                            iconName: "trash"
+                            destructive: true
+                            onTriggered: Shell.dispatch("space.deck.trash", { deckId: deckRow.model.id })
+                        }
+                    }
+                }
+            }
         }
 
         // Images and Trash start where the rows' text does, not centred.

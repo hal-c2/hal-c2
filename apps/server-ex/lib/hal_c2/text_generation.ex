@@ -132,7 +132,7 @@ defmodule HalC2.TextGeneration do
   A thread title: `%{"title", "needsRefinement"}`. From the first message, or,
   with `:previous_title`, from the thread's contents (`Prompts.thread_context/1`).
   Options: `:previous_title`, `:attachments`, `:pull_requests` (the thread's pull
-  request links). The thread's GitHub pull requests, then the GitHub pull requests
+  request links), `:fork_source` (a fork's source, `Prompts.thread_title/6`). The thread's GitHub pull requests, then the GitHub pull requests
   and issues linked in the message, are looked up for the model.
   """
   def thread_title(cwd, message, opts \\ []) do
@@ -147,7 +147,8 @@ defmodule HalC2.TextGeneration do
              opts[:previous_title],
              linked,
              attachments,
-             settings(cwd)["threadTitleInstructions"]
+             settings(cwd)["threadTitleInstructions"],
+             opts[:fork_source]
            ),
          # Titles need only the prompt, not the checkout's configuration.
          {:ok, out} <-

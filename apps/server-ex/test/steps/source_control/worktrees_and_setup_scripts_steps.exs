@@ -558,6 +558,109 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
+  # The worktree's branch is named up front, so its folder is known before the launch.
+  step "the folder for the new worktree of {string} already exists", %{args: [title]} = context do
+    root = World.project(context, title).root
+    branch = "feature/again"
+    path = HalC2.Vcs.worktree_path(root, branch)
+    File.mkdir_p!(path)
+    File.write!(Path.join(path, "notes.txt"), "mine\n")
+
+    context
+    |> Map.put(:strategy, Map.put(context[:strategy] || %{}, "branch", branch))
+    |> Map.merge(%{taken_folder: path, retry_branch: branch})
+  end
+
+  step "the setup fails with git's own error", context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "failed", inspect(snapshot)
+    assert snapshot["error"] =~ "already exists", snapshot["error"]
+    assert File.read!(Path.join(context.taken_folder, "notes.txt")) == "mine\n"
+    context
+  end
+
+  step "the new branch is not left in {string}", %{args: [title]} = context do
+    root = World.project(context, title).root
+    assert World.git!(root, ["branch", "--list", context.retry_branch]) == ""
+    context
+  end
+
+  step "trying again with the same branch name is not refused for the branch", context do
+    File.rm_rf!(context.taken_folder)
+    context = launch(context, "list the files")
+
+    {_, context} =
+      World.await_setup(
+        context,
+        &(World.setup_stage(&1, "checkout") == "done" or &1["phase"] != "running")
+      )
+
+    root = World.project(context).root
+    assert World.git!(root, ["branch", "--list", context.retry_branch]) != ""
+    assert File.dir?(context.taken_folder)
+    context
+  end
+
+  # --- long paths on Windows ---------------------------------------------------------------
+
+  # Git for Windows as far as worktrees go: adding or removing one that holds a path past
+  # 260 characters fails with git's "Filename too long" unless the command itself turns
+  # `core.longpaths` on. The user's own setting is left unset or recorded off.
+  step ~r/^the MC runs on Windows and Git's long-path setting is (?<setting>not set|set to false)$/,
+       %{args: [setting]} = context do
+    root = World.project(context).root
+    if setting == "set to false", do: World.git!(root, ~w(config core.longpaths false))
+    script = Path.join(Mc.tmp_dir(context.mc, "windows-git"), "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in
+      *" worktree add "*|*" worktree remove "*)
+        case " $* " in
+          *" core.longpaths=true "*) ;;
+          *) echo "error: unable to create file: Filename too long" >&2; exit 128 ;;
+        esac ;;
+    esac
+    exec '#{System.find_executable("git")}' "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    Map.put(context, :git_config, git_config(root))
+  end
+
+  # Committed on main, with a worktree of it to remove (made outside the MC).
+  step "{string} tracks a file whose path in the worktree is longer than 260 characters",
+       %{args: [title]} = context do
+    root = World.project(context, title).root
+
+    long =
+      Enum.map_join(1..10, "/", fn i -> "directory-number-#{i}-with-a-long-name" end) <>
+        "/a-file-with-a-rather-long-name.txt"
+
+    assert String.length(long) > 260
+    World.commit!(root, %{long => "long\n"}, "Add a long path")
+    context |> add_worktree("feature/long") |> Map.put(:long_path, long)
+  end
+
+  step "it succeeds", context do
+    if context[:setup_thread] do
+      {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+      assert snapshot["phase"] == "done", inspect(snapshot)
+      assert File.read!(Path.join(snapshot["worktreePath"], context.long_path)) == "long\n"
+      context
+    else
+      assert {:ok, _} = context.reply
+      refute File.exists?(context.worktree.path)
+      context
+    end
+  end
+
+  step "the user's Git configuration is unchanged", context do
+    assert git_config(World.project(context).root) == context.git_config
+    context
+  end
+
   step "the checkout of a new worktree in {string} fails partway", %{args: [title]} = context do
     root = World.project(context, title).root
     File.write!(Path.join(root, ".gitattributes"), "* filter=broken\n")
@@ -2086,6 +2189,12 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     assert {:ok, %{"worktree" => %{"path" => path, "refName" => ^branch}}} = reply
     Map.put(context, :worktree, %{path: path, root: root, branch: branch})
+  end
+
+  # The long-path setting in every file git reads for the checkout, the user's included.
+  defp git_config(root) do
+    {out, _} = System.cmd("git", ~w(config --show-origin --get-all core.longpaths), cd: root)
+    out
   end
 
   defp add_worktree(context, branch) do

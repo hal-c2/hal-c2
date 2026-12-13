@@ -4,10 +4,12 @@
 //! restored, and the editor opened, drafted in, inspected and closed. What
 //! is drawn is always what the device's choice resolves to over the themes
 //! there are, and the editor keeps a draft while it is open, and after a
-//! press outside only when it was changed.
+//! press outside only when it was changed. The system's accent comes and
+//! goes as on macOS: the standard look draws in it, and nothing else does.
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::controllers::settings::Settings;
+use hal_c2_shell::controllers::theme::color::{Rgb, contrast};
 use hal_c2_shell::controllers::theme::{Mode, Themes};
 use hal_c2_shell::json::Json;
 use ljos::prelude::{ColorScheme, Engine};
@@ -28,10 +30,19 @@ const CHOICES: [&str; 9] = [
     "", "grove", "iris", "dusk", "dawn", "aurora", "ember", "dusk-2", "gone",
 ];
 const MODES: [Mode; 3] = [Mode::System, Mode::Light, Mode::Dark];
+/// Accents the user may pick for the system, light and dark (macOS's
+/// orange and purple), which no theme here draws in.
+const ACCENTS: [(&str, &str); 3] = [
+    ("#ff9500", "#ff9f0a"),
+    ("#ffcc00", "#ffd60a"),
+    ("#af52de", "#bf5af2"),
+];
 
 #[derive(Clone, Debug)]
 enum Op {
     System(bool),
+    /// The system's accent: one of [`ACCENTS`], or none.
+    Accent(Option<usize>),
     SetMode(Mode),
     Cycle,
     Restore,
@@ -59,6 +70,7 @@ fn op() -> impl Strategy<Value = Op> {
     let color = 0..COLORS.len();
     prop_oneof![
         2 => any::<bool>().prop_map(Op::System),
+        2 => proptest::option::of(0..ACCENTS.len()).prop_map(Op::Accent),
         2 => proptest::sample::select(&MODES[..]).prop_map(Op::SetMode),
         1 => Just(Op::Cycle),
         1 => Just(Op::Restore),
@@ -124,6 +136,7 @@ enum Editing {
 #[derive(Default)]
 struct Model {
     system_dark: bool,
+    accent: Option<usize>,
     mode: Option<Mode>,
     theme: Option<String>,
     halves: Map<String, Json>,
@@ -224,6 +237,10 @@ struct World {
     _dir: TempDir,
     model: Model,
     builtins: Vec<String>,
+    /// The standard look's own accent, light and dark.
+    own_accent: (String, String),
+    /// The standard look's own message action hover, light and dark.
+    own_hover: (String, String),
 }
 
 impl World {
@@ -239,11 +256,21 @@ impl World {
             .filter(|t| t["source"] == "builtIn")
             .map(|t| t["id"].as_str().unwrap_or_default().to_owned())
             .collect();
+        let role = |hub: &Hub, role: &str| hub.published("theme")["colors"][role].clone();
+        let (light, light_hover) = (role(&hub, "accent"), role(&hub, "messageActionHover"));
+        themes(&hub, |t, e| assert!(t.set_mode(e, Mode::Dark)));
+        let (dark, dark_hover) = (role(&hub, "accent"), role(&hub, "messageActionHover"));
+        themes(&hub, |t, e| assert!(t.restore_defaults(e)));
+        // As on macOS, where it follows from the start.
+        themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+        let own = |c: Json| c.as_str().unwrap_or_default().to_owned();
         World {
             hub,
             _dir: dir,
             model: Model::default(),
             builtins,
+            own_accent: (own(light), own(dark)),
+            own_hover: (own(light_hover), own(dark_hover)),
         }
     }
 
@@ -260,6 +287,14 @@ impl World {
                     }
                 });
                 m.system_dark = dark;
+            }
+            Op::Accent(accent) => {
+                let named = accent.map(|i| {
+                    let (light, dark) = ACCENTS[i];
+                    ljos_quick::Accent::parse(&format!("{light}/{dark}")).unwrap()
+                });
+                ljos::testing::update_system_prefs(&hub.engine, |p| p.accent = named);
+                m.accent = accent;
             }
             Op::SetMode(mode) => {
                 assert!(themes(hub, |t, e| t.set_mode(e, mode)));
@@ -461,6 +496,52 @@ impl World {
         assert_eq!(themes(hub, |t, _| t.appearance()), side(dark));
         if let Some(canvas) = canvas {
             assert_eq!(drawn["colors"]["canvas"], canvas, "{id}");
+        }
+        // The standard look in the system's accent, or its own; a theme
+        // in its own.
+        let accent = drawn["colors"]["accent"].as_str().unwrap_or_default();
+        let system = m
+            .accent
+            .map(|i| if dark { ACCENTS[i].1 } else { ACCENTS[i].0 });
+        if id == "hal-c2" {
+            let own = if dark {
+                &self.own_accent.1
+            } else {
+                &self.own_accent.0
+            };
+            assert_eq!(accent, system.unwrap_or(own), "the standard look");
+            // The message action follows it whole: text as on the accent,
+            // a hover of its own.
+            if system.is_some() {
+                let role = |r: &str| drawn["colors"][r].as_str().unwrap_or_default();
+                assert_eq!(role("messageAction"), accent);
+                assert_eq!(
+                    role("messageActionForeground"),
+                    role("accentForeground"),
+                    "text on {accent}"
+                );
+                let own_hover = if dark {
+                    &self.own_hover.1
+                } else {
+                    &self.own_hover.0
+                };
+                assert_ne!(role("messageActionHover"), own_hover, "hover on {accent}");
+                // The NEW badge is no fill: its text is the accent made
+                // to read on the accent faded to 15% over the canvas.
+                assert_eq!(role("update"), accent);
+                let rgb = |hex: &str| Rgb::parse(hex).expect("a colour");
+                let (canvas, tint) = (rgb(role("canvas")).f(), rgb(accent).f());
+                let at = |i: usize| canvas[i] + (tint[i] - canvas[i]) * 0.15;
+                let badge = Rgb::from_f(at(0), at(1), at(2));
+                let text = role("updateForeground");
+                assert!(contrast(rgb(text), badge) >= 4.5, "{text} on {accent}");
+                assert_ne!(text, role("accentForeground"), "{text} on {accent}");
+            }
+        } else {
+            assert!(
+                ACCENTS.iter().all(|(l, d)| accent != *l && accent != *d),
+                "{id} in {accent}"
+            );
         }
 
         // What is offered: each id once, a saved one over a published one.

@@ -371,6 +371,48 @@ defmodule HalC2.Steps.Orchestration.Projections do
     context
   end
 
+  # The fake Codex runtime dies mid-turn the way a broken event stream takes one down:
+  # with an exception, its stack trace and the error under it.
+  step "the provider session of {string} fails with an error carrying a stack trace and a nested cause",
+       %{args: [thread]} = context do
+    context = context |> World.capture_log() |> World.running_turn(thread)
+    {pid, _} = World.codex_runtime(context, thread)
+
+    cause = %RuntimeError{message: "read ECONNRESET at socket.ts:42"}
+
+    reason =
+      {%RuntimeError{message: "the event stream failed: #{Exception.message(cause)}"},
+       [
+         {HalC2.Codex.AppServer, :read_events, 2,
+          [file: ~c"lib/hal_c2/codex/app_server.ex", line: 311]},
+         {:gen_server, :try_handle_info, 3, [file: ~c"gen_server.erl", line: 2_345]}
+       ]}
+
+    # Returns once the runtime has gone, with `reason`.
+    :ok = :sys.terminate(pid, reason)
+    World.await_latest_run(context, thread, "failed")
+    # The row as of that end: the stream puts it to the shell after a short debounce.
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, thread))
+    context
+  end
+
+  step "the shell row of {string} shows the same short, redacted message a failed turn would",
+       %{args: [thread]} = context do
+    row = World.row(context, thread)
+    assert row["lastError"] == "The provider's session ended unexpectedly."
+    refute row["lastError"] =~ "app_server.ex"
+    refute row["lastError"] =~ "ECONNRESET"
+    context
+  end
+
+  step "the full cause is written to the MC's log", context do
+    log = World.logged(context)
+    assert log =~ "lost its runtime"
+    assert log =~ "the event stream failed: read ECONNRESET at socket.ts:42"
+    assert log =~ "app_server.ex"
+    context
+  end
+
   step "run 1 of {string} failed and run 2 completed", %{args: [thread]} = context do
     context =
       context
@@ -1283,6 +1325,12 @@ defmodule HalC2.Steps.Orchestration.Projections do
   end
 
   step ~r/^the item arrives without (?<what>.+)$/, %{args: [_what]} = context do
+    if Map.has_key?(context, :tool_output),
+      do: tool_output_left_out(context),
+      else: bulky_left_out(context)
+  end
+
+  defp bulky_left_out(context) do
     {kind, id, _fields, left_out, _kept} = context.bulky
     entity = held(context.frames, kind, id)
 
@@ -1295,6 +1343,12 @@ defmodule HalC2.Steps.Orchestration.Projections do
   end
 
   step ~r/^it still carries (?<what>.+)$/, %{args: [_what]} = context do
+    if Map.has_key?(context, :tool_output),
+      do: tool_output_kept(context),
+      else: bulky_kept(context)
+  end
+
+  defp bulky_kept(context) do
     {kind, id, fields, _left_out, kept} = context.bulky
     entity = held(context.frames, kind, id)
     for key <- kept, do: assert(entity[key] == fields[key], "#{key} is missing")
@@ -1905,5 +1959,189 @@ defmodule HalC2.Steps.Orchestration.Projections do
         "rootThreadId" => World.thread_id(context, parent)
       }
     })
+  end
+
+  # --- repository details in the shell -------------------------------------------------
+
+  # The project was written before its checkout had an origin, so its identity is
+  # resolved by the shell's lookup (`HalC2.Projects.identify_repositories/0`), which
+  # the MC runs apart from any subscription.
+  step ~r/^project "(?<project>[^"]+)" has a repository whose identity is not resolved yet$/,
+       %{args: [project]} = context do
+    %{id: id, root: root} = World.project(context, project)
+    World.git!(root, ~w(remote add origin https://github.com/acme/demo.git))
+    assert World.await_row(id, & &1)["repositoryIdentity"] == nil
+    context
+  end
+
+  # "a client subscribes to the shell" (threads_steps.exs) keeps the first frame in
+  # `:shell_frame` and the socket as client "subscriber".
+
+  defp subscribe_shell(context) do
+    client = Mc.connect(context.mc) |> Mc.sub(91, %{"type" => "shell"})
+    {frame, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 91))
+    context |> World.put_client(client) |> Map.put(:shell_frame, frame)
+  end
+
+  step "it receives every project and thread row at once", context do
+    rows = context.shell_frame["rows"]
+    project = World.project(context, "demo").id
+    assert [[_, ^project, "project", row]] = for([_, ^project, "project", _] = r <- rows, do: r)
+    assert row["repositoryIdentity"] == nil
+    thread = World.thread_id(context, "t1")
+    assert Enum.any?(rows, &match?([_, ^thread, "thread", _], &1))
+    context
+  end
+
+  step ~r/^the repository details of "(?<project>[^"]+)" follow as an update that carries no thread rows$/,
+       %{args: [project]} = context do
+    :ok = HalC2.Projects.identify_repositories()
+    {rows, context} = project_update(context, World.project(context, project).id, "subscriber")
+    assert Enum.all?(rows, fn [_sid, kind, _row] -> kind == "project" end)
+    context
+  end
+
+  step "a client loaded the shell snapshot before connecting", context do
+    client = Mc.connect(context.mc) |> Mc.sub(92, %{"type" => "shell"})
+    {frame, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 92))
+    Mint.HTTP.close(client.conn)
+    name = Atom.to_string(node())
+    %{"epoch" => epoch, "rev" => rev} = Enum.find(frame["mcs"], &(&1["mc"] == name))
+
+    # Meanwhile the repository of "demo" gets an origin and its details resolve.
+    %{root: root} = World.project(context, "demo")
+    World.git!(root, ~w(remote add origin https://github.com/acme/demo.git))
+    :ok = HalC2.Projects.identify_repositories()
+    World.await_row(World.project(context, "demo").id, & &1["repositoryIdentity"])
+    Map.put(context, :shell_have, %{name => [epoch, rev]})
+  end
+
+  step "it subscribes to the shell after that snapshot's sequence", context do
+    client =
+      WsClient.send_json(Mc.connect(context.mc), %{
+        "t" => "sub",
+        "id" => 93,
+        "shape" => %{"type" => "shell"},
+        "have" => context.shell_have
+      })
+
+    {frame, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 93))
+    context |> World.put_client(client) |> Map.put(:shell_frame, frame)
+  end
+
+  step "it receives only what changed since and the repository details that have resolved",
+       context do
+    project = World.project(context, "demo").id
+    assert [[_, ^project, "project", row]] = context.shell_frame["rows"]
+    assert row["repositoryIdentity"]["canonicalKey"]
+    context
+  end
+
+  step "it is not sent the full list of rows again", context do
+    name = Atom.to_string(node())
+    assert %{"reset" => false} = Enum.find(context.shell_frame["mcs"], &(&1["mc"] == name))
+    thread = World.thread_id(context, "t1")
+    refute Enum.any?(context.shell_frame["rows"], &match?([_, ^thread, _, _], &1))
+    context
+  end
+
+  step "a client is subscribed to the shell", context do
+    %{root: root, id: id} = World.project(context, "demo")
+    World.git!(root, ~w(remote add origin https://github.com/acme/demo.git))
+    context = subscribe_shell(context)
+    # The first lookup resolves the details, which the client is sent once.
+    :ok = HalC2.Projects.identify_repositories()
+    {_rows, context} = project_update(context, id, "default")
+    context
+  end
+
+  step ~r/^the repository details of "(?<project>[^"]+)" are refreshed and nothing changed$/,
+       %{args: [_project]} = context do
+    :ok = HalC2.Projects.identify_repositories()
+    context
+  end
+
+  step ~r/^the client receives no second update for "(?<project>[^"]+)"$/,
+       %{args: [project]} = context do
+    id = World.project(context, project).id
+    thread = World.thread_id(context, "t1")
+    # A later change to "t1" is the receipt: anything the refresh sent comes before it.
+    context = World.numbered_run(context, "t1", 1, "completed")
+
+    {frame, skipped, client} =
+      WsClient.recv_until(
+        World.client(context),
+        &(&1["t"] == "shell.rows" and
+            Enum.any?(&1["rows"], fn r -> match?([^thread, _, _], r) end)),
+        30_000
+      )
+
+    for f <- [frame | skipped],
+        f["t"] == "shell.rows",
+        [^id, _, _] <- f["rows"],
+        do: flunk("#{project} was sent again: #{inspect(f)}")
+
+    World.put_client(context, client)
+  end
+
+  # The next shell update to `project`, with every row it carries.
+  defp project_update(context, project, name) do
+    {frame, client} =
+      Mc.await(
+        World.client(context, name),
+        &(&1["t"] == "shell.rows" and
+            Enum.any?(&1["rows"], fn r -> match?([^project, _, _], r) end))
+      )
+
+    assert [[^project, "project", row]] = for([^project, _, _] = r <- frame["rows"], do: r)
+    assert row["repositoryIdentity"]["canonicalKey"]
+    {frame["rows"], World.put_client(context, name, client)}
+  end
+
+  # --- a provider-defined tool's output ------------------------------------------------
+
+  step ~r/^"(?<thread>[^"]+)" has a call to a tool the provider defined$/,
+       %{args: [thread]} = context do
+    log = String.duplicate("a line of what the tool printed\n", 400)
+
+    output = %{
+      "isError" => true,
+      "content" => [%{"type" => "text", "text" => log}],
+      "structuredContent" => %{"threadId" => "thread-9", "messageId" => "msg-3", "log" => log}
+    }
+
+    item = %{
+      "id" => "tool-1",
+      "runId" => "run-1",
+      "type" => "dynamic_tool",
+      "toolName" => "mcp__hal-c2__hal_c2_thread_send",
+      "input" => %{"threadId" => "thread-9"},
+      "output" => output
+    }
+
+    context
+    |> World.numbered_run(thread, 1, "completed")
+    |> World.put_entity(thread, "turn-item", "tool-1", %{"s" => item})
+    |> Map.merge(%{thread: thread, tool_output: output})
+  end
+
+  # "the item arrives without the tool's raw output"
+  defp tool_output_left_out(context) do
+    output = held(context.frames, "turn-item", "tool-1")["output"]
+    refute Map.has_key?(output, "content")
+    refute Map.has_key?(output, "structuredContent")
+    refute JSON.encode!(output) =~ "what the tool printed"
+    # Still whole where it is stored.
+    state = HalC2.Streams.state(World.thread_id(context, context.thread))
+    assert HalC2.StreamState.fetch(state, "turn-item", "tool-1")["output"] == context.tool_output
+    context
+  end
+
+  # "it still carries the ids the result named and whether it failed"
+  defp tool_output_kept(context) do
+    assert held(context.frames, "turn-item", "tool-1")["output"] ==
+             %{"isError" => true, "threadId" => "thread-9", "messageId" => "msg-3"}
+
+    context
   end
 end
