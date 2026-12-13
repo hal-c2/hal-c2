@@ -5743,7 +5743,7 @@ defmodule HalC2.OrchestrationTest do
 
       state = await_statuses(thread_id, ["interrupted", "completed"])
 
-      assert %{"text" => "Continue where you left off.", "createdBy" => "agent"} =
+      assert %{"text" => "Continue where you left off." <> _, "createdBy" => "agent"} =
                StreamState.get(state, "message")[
                  "message:restart-continuation:" <> hd(runs(state))["id"]
                ]

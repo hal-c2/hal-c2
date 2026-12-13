@@ -33,10 +33,11 @@ defmodule HalC2.OrchestrationPropTest do
   Codex can ask the user a question in its running turn, one it waits on or one
   answered by message, which the user answers, answers with a number where text
   belongs, or dismisses. A question Codex waits on is cancelled when the turn it was
-  asked in ends however it ends, and expires at a restart, after which an answer hears
-  the reason; one answered by message outlives both, and its answer reaches the agent
-  as the user's message, steering the running turn or starting the next. A closed
-  question refuses an answer and a dismissal. A message the user writes, an answer by
+  asked in ends however it ends, and at a restart, which ends the program that waited
+  on it, is answered by message from then on (#19229); one answered by message
+  outlives both, and its answer reaches the agent as the user's message, steering the
+  running turn or starting the next. A closed question refuses an answer and a
+  dismissal. A message the user writes, an answer by
   message too, closes the questions asked before it and still open for a message once
   the agent gets it (its run starts, or the running turn takes it): the agent reads it
   instead. A message still queued, the MC's own and a steer Codex refuses close none.
@@ -566,7 +567,7 @@ defmodule HalC2.OrchestrationPropTest do
     do: threads[tid] != nil and running(threads[tid]) != nil
 
   # A queue behind the turn would wait on the user at boot, as after any restart. A
-  # question the ended turn waited on was cancelled at its end, not expired at boot.
+  # question the ended turn waited on was cancelled at its end, not kept for a message.
   def precondition(%{threads: threads}, {:call, _, :restart_capturing, [tid]}),
     do:
       threads[tid] != nil and running(threads[tid]) != nil and threads[tid].queue == [] and
@@ -645,8 +646,9 @@ defmodule HalC2.OrchestrationPropTest do
   defp planned?(threads, pt, plan),
     do: match?(%{status: status, plans: %{^plan => _}} when status != :deleted, threads[pt])
 
-  # A restart finds every question the provider waited on expired; whatever else
-  # ended a turn cancelled the ones it waited on. One answered by message outlives both.
+  # A restart ended the program that waited on a question, so the question is answered
+  # by message from then on (#19229); whatever else ended a turn cancelled the ones it
+  # waited on. One answered by message outlives both.
   def next_state(state, result, {:call, _, fun, _} = call) do
     state
     |> then(&if(fun in @restarts, do: expire_requests(&1), else: &1))
@@ -1475,7 +1477,7 @@ defmodule HalC2.OrchestrationPropTest do
       thread = put_in(thread.requests[rid].status, "resolved")
 
       if kind == :message do
-        id = answer_id(rid)
+        id = answer_id(thread.requests[rid], rid)
         mode = if running(thread), do: :auto, else: :queue
 
         thread
@@ -1505,8 +1507,11 @@ defmodule HalC2.OrchestrationPropTest do
       Map.new(state.threads, fn {tid, thread} ->
         requests =
           Map.new(thread.requests, fn
-            {rid, %{kind: :live, status: "pending"} = r} -> {rid, %{r | status: "expired"}}
-            other -> other
+            {rid, %{kind: :live, status: "pending"} = r} ->
+              {rid, Map.merge(r, %{kind: :message, restarted: true})}
+
+            other ->
+              other
           end)
 
         {tid, %{thread | requests: requests}}
@@ -1570,7 +1575,8 @@ defmodule HalC2.OrchestrationPropTest do
 
   # The message an answer by message is sent as, and its text: the question, then the
   # answer. The question says "wait", so a turn the answer starts runs on.
-  defp answer_id(rid), do: "async-answer:runtime-request:codex:async:" <> rid
+  defp answer_id(%{restarted: true}, rid), do: "async-answer:runtime-request:codex:" <> rid
+  defp answer_id(_request, rid), do: "async-answer:runtime-request:codex:async:" <> rid
   defp answer_text(rid), do: "wait #{rid}\nRed"
 
   defp set_runs(thread, fun), do: %{thread | runs: Enum.map(thread.runs, fun)}
@@ -2218,7 +2224,10 @@ defmodule HalC2.OrchestrationPropTest do
   # Answers in text (`:full`), or a number where text belongs (`:number`).
   def answer(tid, rid, how) do
     request = request_of(current(tid), rid)
-    question = if request["responseCapability"]["type"] == "message", do: "0", else: "q1"
+    # A question asked to be answered by message is "0"; one Codex waited on keeps its
+    # own, also once a restart has it answered by message.
+    question = if request["id"] =~ ":async:", do: "0", else: "q1"
+    by_message? = request["responseCapability"]["type"] == "message"
     ending = active_runs(tid)
 
     result =
@@ -2231,7 +2240,7 @@ defmodule HalC2.OrchestrationPropTest do
 
     # Only an answer by message steers the running turn, and so ends it.
     steers? =
-      match?({:ok, _}, result) and how == :full and question == "0" and
+      match?({:ok, _}, result) and how == :full and by_message? and
         request["status"] == "pending"
 
     reply(result, if(steers?, do: ending, else: []))
