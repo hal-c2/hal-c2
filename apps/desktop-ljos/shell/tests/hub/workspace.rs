@@ -101,7 +101,12 @@ pub fn snapshot(hub: &Hub, branch: &str, pr: Json) {
         "vcs",
         "env-1",
         json!({"t": "vcs", "event": {"_tag": "snapshot",
-            "local": {"isRepo": true, "refName": branch, "hasWorkingTreeChanges": true},
+            "local": {"isRepo": true, "refName": branch, "hasWorkingTreeChanges": true,
+                      "workingTree": {"files": [
+                          {"path": "a.rs", "insertions": 1, "deletions": 0},
+                          {"path": "b.rs", "insertions": 2, "deletions": 1},
+                          {"path": "c.rs", "insertions": 0, "deletions": 4}],
+                          "insertions": 3, "deletions": 5}},
             "remote": {"hasUpstream": true, "aheadCount": 2, "behindCount": 1, "pr": pr}}}),
     );
 }
@@ -165,7 +170,8 @@ fn the_checkout_status_fills_git_and_its_pull_request_opens_in_the_browser() {
     assert_eq!(state["branch"], "feature");
     assert_eq!(
         state["git"],
-        json!({"isRepo": true, "hasWorkingTreeChanges": true, "aheadCount": 2, "behindCount": 1,
+        json!({"isRepo": true, "hasWorkingTreeChanges": true, "changedFiles": 3,
+               "aheadCount": 2, "behindCount": 1,
                "hasUpstream": true,
                "pullRequest": {"number": 7, "title": "Add it", "url": "https://github.com/a/b/pull/7", "state": "open"}})
     );

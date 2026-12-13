@@ -28,6 +28,9 @@ ShellWindow {
     readonly property color ink: Theme.palette.color("text", "#c0caf5")
     readonly property color dim: Theme.palette.color("secondaryLabel", "#a9b1d6")
     readonly property color line: Theme.palette.color("border", "#3d4461")
+    // Under Increase Contrast the rules between the bands are drawn in full.
+    readonly property bool moreContrast: Qt.styleHints.accessibility.contrastPreference === Qt.HighContrast
+    readonly property color rule: moreContrast ? Qt.alpha(dim, 1) : line
     // The ANSI slots land in the theme when it came from a terminal; a hand-
     // written theme falls back to its semantic colours.
     readonly property color blue: Theme.palette.color("ansiBlue", Theme.palette.color("accent", "#7aa2f7"))
@@ -53,19 +56,27 @@ ShellWindow {
     // AppKit would draw the title over the status line (hal-c2/ljos-ui#1285).
     title: underTitleBar ? "" : route !== null && route.title ? qsTr("%1 — %2").arg(route.title).arg(appName) : appName
 
+    // The clock ticks only while it is shown and the window can be seen,
+    // and catches up as it starts.
     Timer {
+        objectName: "statusClock"
         interval: 1000
-        running: root.visible && root.showClock
+        running: root.showClock && root.visible && root.visibility !== Window.Minimized
         repeat: true
+        triggeredOnStart: true
         onTriggered: root.now = new Date()
     }
 
+    // A piece of the status line. It is read as its text unless it says
+    // otherwise; the pieces that only decorate are left out.
     component Segment: Text {
         color: root.dim
         font.family: Theme.fontMono
-        font.pixelSize: 12
+        font.pixelSize: Theme.type.meta.size
         verticalAlignment: Text.AlignVCenter
         Layout.fillHeight: true
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
     }
 
     // A solid powerline block: palette colour behind bold chrome-coloured text.
@@ -117,7 +128,9 @@ ShellWindow {
                 HalC2Wordmark {
                     Layout.alignment: Qt.AlignVCenter
                     Layout.leftMargin: root.lightsInset
-                    size: 10
+                    // Sized as the sidebar's brand is: an outline has no
+                    // weight, and its size is its capitals' height.
+                    size: Theme.type.caption.size
                     // "DEV" after C2 in a development shell (StageController).
                     dev: Shell.state.stage?.artwork === "dev"
                 }
@@ -134,6 +147,7 @@ ShellWindow {
                     text: "❯"
                     color: root.green
                     font.bold: true
+                    Accessible.ignored: true
                 }
 
                 // The prompt, as a shell's would read in the thread's
@@ -146,12 +160,14 @@ ShellWindow {
                     font.bold: true
                     elide: Text.ElideRight
                     text: root.workspace?.projectTitle ?? ""
+                    Accessible.name: qsTr("Project %1").arg(text)
                 }
 
                 Segment {
                     Layout.leftMargin: 6
                     visible: branchName.visible
                     text: qsTr("on")
+                    Accessible.ignored: true
                 }
 
                 ShellIcon {
@@ -163,8 +179,14 @@ ShellWindow {
                     color: root.magenta
                 }
 
+                // The branch is read with what it carries, as one: "Branch
+                // main, 3 changes, 2 ahead".
                 Segment {
                     id: branchName
+
+                    readonly property int changes: root.git?.hasWorkingTreeChanges === true ? Math.max(1, root.git.changedFiles ?? 0) : 0
+                    readonly property int ahead: root.git?.hasUpstream === true ? root.git.aheadCount : 0
+                    readonly property int behind: root.git?.hasUpstream === true ? root.git.behindCount : 0
 
                     Layout.leftMargin: 4
                     Layout.maximumWidth: 260
@@ -172,22 +194,25 @@ ShellWindow {
                     color: root.magenta
                     elide: Text.ElideMiddle
                     text: root.workspace?.branch ?? ""
+                    Accessible.name: [qsTr("Branch %1").arg(text), changes === 1 ? qsTr("1 change") : changes > 1 ? qsTr("%1 changes").arg(changes) : "", ahead > 0 ? qsTr("%1 ahead").arg(ahead) : "", behind > 0 ? qsTr("%1 behind").arg(behind) : ""].filter(part => part.length > 0).join(", ")
                 }
 
                 // Uncommitted changes, then how far the branch is from its
-                // upstream, starship's way.
+                // upstream, starship's way, each with its count.
                 Segment {
                     Layout.leftMargin: 6
-                    visible: root.git?.hasWorkingTreeChanges === true
+                    visible: branchName.changes > 0
                     color: root.yellow
-                    text: "*"
+                    text: "*" + branchName.changes
+                    Accessible.ignored: true
                 }
 
                 Segment {
                     Layout.leftMargin: 6
-                    visible: root.git !== null && root.git.hasUpstream && (root.git.aheadCount > 0 || root.git.behindCount > 0)
+                    visible: branchName.ahead > 0 || branchName.behind > 0
                     color: root.cyan
-                    text: root.git ? [root.git.aheadCount > 0 ? "↑" + root.git.aheadCount : "", root.git.behindCount > 0 ? "↓" + root.git.behindCount : ""].filter(part => part.length > 0).join(" ") : ""
+                    text: [branchName.ahead > 0 ? "↑" + branchName.ahead : "", branchName.behind > 0 ? "↓" + branchName.behind : ""].filter(part => part.length > 0).join(" ")
+                    Accessible.ignored: true
                 }
 
                 Item {
@@ -212,6 +237,7 @@ ShellWindow {
                     color: root.magenta
                     font.bold: true
                     text: root.composerState && root.composerState.selectedModel ? root.composerState.selectedModel : ""
+                    Accessible.name: qsTr("Model %1").arg(text)
                 }
 
                 // The sixteen slots as a chip: normal row over bright row.
@@ -219,6 +245,7 @@ ShellWindow {
                     Layout.alignment: Qt.AlignVCenter
                     Layout.rightMargin: 14
                     visible: root.showSwatches
+                    Accessible.ignored: true
                     columns: 8
                     spacing: 2
 
@@ -239,11 +266,14 @@ ShellWindow {
                     Layout.rightMargin: 14
                     visible: root.showClock
                     text: Qt.formatDateTime(root.now, "ddd dd MMM")
+                    Accessible.name: Qt.formatDate(root.now, "dddd d MMMM")
                 }
 
                 Block {
                     visible: root.showClock
                     text: Qt.formatDateTime(root.now, "HH:mm:ss")
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: Qt.formatTime(root.now, "HH:mm")
                 }
 
                 WindowControls {
@@ -260,7 +290,7 @@ ShellWindow {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
-            color: root.line
+            color: root.rule
         }
 
         // Threads, then a tab per page an MC plugin adds; hidden while there are
@@ -312,7 +342,7 @@ ShellWindow {
                 Rectangle {
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
-                    color: root.line
+                    color: root.rule
                 }
 
                 ColumnLayout {

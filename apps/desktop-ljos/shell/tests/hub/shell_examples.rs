@@ -491,7 +491,11 @@ fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
         .unwrap();
     example.advance(16);
     assert_eq!(slot(&example), 0.0, "the sidebar snaps shut");
-    assert_eq!(number(&engine, drawer, "opacity"), 1.0, "the drawer is there");
+    assert_eq!(
+        number(&engine, drawer, "opacity"),
+        1.0,
+        "the drawer is there"
+    );
     example.toggle_sidebar();
     engine
         .write_by_name(root, "drawerOpen", Value::Bool(false))
@@ -503,7 +507,10 @@ fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
 
 /// The dashboard's cat, from its loader.
 fn cat(example: &Example) -> ObjectId {
-    let Value::Object(cat) = example.engine.read_by_name(example.item("mascotCat"), "item") else {
+    let Value::Object(cat) = example
+        .engine
+        .read_by_name(example.item("mascotCat"), "item")
+    else {
         panic!("the cat's loader has an item");
     };
     cat
@@ -512,7 +519,10 @@ fn cat(example: &Example) -> ObjectId {
 /// What the dashboard's cat painted last.
 macro_rules! cat_painting {
     ($example:expr) => {
-        $example.window.painted(cat(&$example)).expect("the cat paints")
+        $example
+            .window
+            .painted(cat(&$example))
+            .expect("the cat paints")
     };
 }
 
@@ -565,7 +575,10 @@ fn the_dashboard_drawer_paints_nothing_once_it_has_settled() {
     open(&mut example, false);
     example.advance(1_000);
     let again = open(&mut example, true);
-    assert!(again < first, "{again} animations on reopening, {first} on the first");
+    assert!(
+        again < first,
+        "{again} animations on reopening, {first} on the first"
+    );
     example.advance(5_000);
 
     // A hidden window keeps no clock, and catches up when shown.
@@ -580,7 +593,11 @@ fn the_dashboard_drawer_paints_nothing_once_it_has_settled() {
         .unwrap();
     example.advance(16);
     assert!(clock_runs(&example));
-    assert_ne!(example.texts(example.item("clockCard")), clock, "the clock caught up");
+    assert_ne!(
+        example.texts(example.item("clockCard")),
+        clock,
+        "the clock caught up"
+    );
 }
 
 #[test]
@@ -599,4 +616,87 @@ fn the_dashboard_cat_shows_its_still_frame_under_reduce_motion() {
         "the cat does not play"
     );
     assert_eq!(ljos_quick::running_animation_count(&example.engine), 0);
+}
+
+/// Every name in the accessibility tree, depth first.
+fn accessible_names(node: &ljos::testing::AccessibleNode, into: &mut Vec<String>) {
+    into.push(node.name.clone());
+    for child in &node.children {
+        accessible_names(child, into);
+    }
+}
+
+#[test]
+fn the_terminal_status_line_reads_out_and_keeps_no_clock_while_hidden() {
+    let mut example = Example::install("terminal", 1360.0);
+    let engine = example.engine.clone();
+    let root = example.root;
+    let clock = example.item("statusClock");
+    let clock_runs = |engine: &Engine| engine.running_timers().iter().any(|t| t.object == clock);
+    assert!(!clock_runs(&engine), "no clock unless the shell shows one");
+
+    engine
+        .write_by_name(root, "showClock", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(clock_runs(&engine), "the shown clock ticks");
+
+    // The pieces are read as words: the clock as hours and minutes, the
+    // prompt's decorations not at all.
+    example.window.set_accessibility_active(true).unwrap();
+    let mut names = Vec::new();
+    accessible_names(&example.window.accessibility_tree(), &mut names);
+    let clock_like = |name: &String, parts: usize| {
+        let pieces: Vec<&str> = name.split(':').collect();
+        pieces.len() == parts
+            && pieces
+                .iter()
+                .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    assert!(
+        names.iter().any(|n| clock_like(n, 2)),
+        "the clock reads as HH:mm in {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| clock_like(n, 3)),
+        "not to the second in {names:?}"
+    );
+    for decoration in ["❯", "on"] {
+        assert!(
+            !names.iter().any(|n| n == decoration),
+            "{decoration:?} is not read out"
+        );
+    }
+    example.window.set_accessibility_active(false).unwrap();
+
+    // A hidden window keeps no clock.
+    engine
+        .write_by_name(root, "visible", Value::Bool(false))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(!clock_runs(&engine), "no clock while the window is hidden");
+    engine
+        .write_by_name(root, "visible", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(clock_runs(&engine));
+
+    // Under Increase Contrast the rules between the bands are drawn in full.
+    let rule = |engine: &Engine| {
+        engine
+            .to_js_string(&engine.read_by_name(root, "rule"))
+            .to_string()
+    };
+    let quiet = rule(&engine);
+    ljos::testing::update_system_prefs(&engine, |p| p.contrast = ljos::testing::Contrast::High);
+    example.window.settle().unwrap();
+    let loud = rule(&engine);
+    assert_ne!(quiet, loud, "the rules change under Increase Contrast");
+    assert_eq!(
+        loud,
+        engine
+            .to_js_string(&engine.read_by_name(root, "dim"))
+            .to_string(),
+        "they take the secondary text's colour, opaque"
+    );
 }
