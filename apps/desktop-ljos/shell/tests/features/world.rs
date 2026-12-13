@@ -263,7 +263,7 @@ pub struct World {
 pub struct QueueWatch {
     _observing: ljos_runtime::observe::ObserveGuard,
     /// By the stream's name.
-    pub seen: HashMap<&'static str, Watched>,
+    pub seen: HashMap<String, Watched>,
 }
 
 /// One stream over the scenario.
@@ -288,7 +288,7 @@ impl QueueWatch {
     pub fn look(&mut self) -> Vec<ljos_runtime::observe::MailboxSample> {
         let samples = ljos_runtime::observe::mailboxes(0);
         for sample in &samples {
-            let watched = self.seen.entry(sample.name).or_default();
+            let watched = self.seen.entry(sample.name.to_string()).or_default();
             watched.peak = watched.peak.max(sample.depth);
             if sample.drained > watched.drained {
                 watched.frames += 1;

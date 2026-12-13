@@ -295,10 +295,10 @@ pub fn register(steps: &mut Steps) {
             let samples = watch(world)?.look();
             for row in table.iter().skip(1) {
                 let (name, size) = (&row[0], &row[1]);
-                let Some(found) = samples.iter().rev().find(|s| s.name == name) else {
+                let Some(found) = samples.iter().rev().find(|s| s.name == name.as_str()) else {
                     fail!(
                         "{name:?} is not listed; the queues are {:?}",
-                        samples.iter().map(|s| s.name).collect::<Vec<_>>()
+                        samples.iter().map(|s| &*s.name).collect::<Vec<_>>()
                     );
                 };
                 expect!(
