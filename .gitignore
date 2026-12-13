@@ -25,6 +25,8 @@ __screenshots__/
 .plans/
 /audits/
 apps/desktop/licenses/
+apps/mobile/licenses/*
+!apps/mobile/licenses/.gitkeep
 /.generated/
 .github/pr-assets/
 native/**/target/
