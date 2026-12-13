@@ -97,13 +97,23 @@ defmodule HalC2.Subprocess do
 
   defp contained(cmd, opts, nil), do: {cmd, opts}
 
-  # A durable program records the proxy listener it goes out through, so the next MC
-  # listens there again for it and lets go of the ones no program uses.
+  # The proxy listener the program goes out through stays open while the process that
+  # starts it lives (`HalC2.AgentSandbox.Proxy.listen/2`), opened again if it had closed
+  # since the turn asked for it. A durable program records it, so the next MC listens
+  # there again for it and lets go of the ones no program uses.
   defp contained(cmd, opts, spec) do
+    spec =
+      case HalC2.AgentSandbox.Proxy.listen(spec.hosts, Map.get(spec, :thread_id)) do
+        {:ok, endpoint} -> %{spec | endpoint: endpoint}
+        {:error, _} -> spec
+      end
+
     env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
 
     cmd = fn dir ->
-      if dir, do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts)
+      if dir,
+        do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts, Map.get(spec, :thread_id))
+
       spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
     end
 
@@ -135,9 +145,13 @@ defmodule HalC2.Subprocess do
   """
   @spec adopt(String.t(), non_neg_integer, String.t() | nil) :: {:ok, t} | {:error, term}
   def adopt(dir, offset, prefix \\ nil) do
-    if Durable.attachable?(dir),
-      do: attach(dir, offset, prefix),
-      else: {:error, :program_gone}
+    if Durable.attachable?(dir) do
+      # The agent sandbox's listener it goes out through, if any, stays while we hold it.
+      :ok = HalC2.AgentSandbox.Proxy.adopted(dir)
+      attach(dir, offset, prefix)
+    else
+      {:error, :program_gone}
+    end
   end
 
   defp attach(dir, offset, prefix) do
