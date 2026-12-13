@@ -346,6 +346,83 @@ defmodule HalC2.GitTest do
              HalC2.Git.run(dir, args, env: env, unset: ["GIT_CONFIG_VALUE_0"])
   end
 
+  describe "include_env/2 (#1814)" do
+    @file_path "/state/github.gitconfig"
+
+    test "adds the include after the entries already there, the count last" do
+      env = %{
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "hal.probe",
+        "GIT_CONFIG_VALUE_0" => ""
+      }
+
+      assert HalC2.Git.include_env(env, @file_path) ==
+               {[
+                  {"GIT_CONFIG_KEY_0", "hal.probe"},
+                  {"GIT_CONFIG_VALUE_0", ""},
+                  {"GIT_CONFIG_KEY_1", "include.path"},
+                  {"GIT_CONFIG_VALUE_1", @file_path},
+                  {"GIT_CONFIG_COUNT", "2"}
+                ], []}
+    end
+
+    test "changes nothing when the include is there and the entries are whole" do
+      env = %{
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "include.path",
+        "GIT_CONFIG_VALUE_0" => @file_path
+      }
+
+      assert HalC2.Git.include_env(env, @file_path) == {[], []}
+    end
+
+    test "an inherited key without its value, or a count that is not a number, is dropped" do
+      broken = %{"GIT_CONFIG_COUNT" => "2", "GIT_CONFIG_KEY_0" => "include.path"}
+
+      assert HalC2.Git.include_env(broken, @file_path) ==
+               {[
+                  {"GIT_CONFIG_KEY_0", "include.path"},
+                  {"GIT_CONFIG_VALUE_0", @file_path},
+                  {"GIT_CONFIG_COUNT", "1"}
+                ], []}
+
+      shifted =
+        Map.merge(broken, %{"GIT_CONFIG_KEY_1" => "hal.probe", "GIT_CONFIG_VALUE_1" => "seen"})
+
+      assert HalC2.Git.include_env(shifted, @file_path) ==
+               {[
+                  {"GIT_CONFIG_KEY_0", "hal.probe"},
+                  {"GIT_CONFIG_VALUE_0", "seen"},
+                  {"GIT_CONFIG_KEY_1", "include.path"},
+                  {"GIT_CONFIG_VALUE_1", @file_path},
+                  {"GIT_CONFIG_COUNT", "2"}
+                ], []}
+
+      # A value left over past the new count goes with its key.
+      dangling = %{"GIT_CONFIG_COUNT" => "2", "GIT_CONFIG_VALUE_1" => "x"}
+
+      assert {_, ["GIT_CONFIG_VALUE_1"]} = HalC2.Git.include_env(dangling, @file_path)
+
+      assert {[_, _, {"GIT_CONFIG_COUNT", "1"}], []} =
+               HalC2.Git.include_env(%{"GIT_CONFIG_COUNT" => "x"}, @file_path)
+    end
+
+    test "git takes the repaired entries", %{tmp_dir: dir} do
+      config = Path.join(dir, "included.gitconfig")
+      File.write!(config, "[hal]\n\tprobe = included\n")
+      broken = %{"GIT_CONFIG_COUNT" => "1", "GIT_CONFIG_KEY_0" => "include.path"}
+      args = ["config", "--get", "hal.probe"]
+
+      assert {:ok, %{status: 128}} =
+               HalC2.Git.run(dir, args, env: Enum.to_list(broken), unset: ["GIT_CONFIG_VALUE_0"])
+
+      {set, unset} = HalC2.Git.include_env(broken, config)
+
+      assert {:ok, %{status: 0, out: "included\n"}} =
+               HalC2.Git.run(dir, args, env: set, unset: unset)
+    end
+  end
+
   # Review of #1837: a branch named after its upstream under a remote's prefix is that
   # branch, so it is based on the default branch, not on its own remote counterpart
   # (a pull request from it would have the same head and base).
