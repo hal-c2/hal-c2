@@ -1315,6 +1315,42 @@ fn the_standard_look_takes_the_system_accent() {
     assert_eq!(color(&hub, "focus"), "#5b8cff");
 }
 
+// The message action follows the accent whole: its text reads on it and its
+// hover is a step of the accent, not the standard look's blue (light accents
+// such as orange and yellow, in light and dark).
+#[test]
+fn the_message_action_follows_the_accent_whole() {
+    use hal_c2_shell::controllers::theme::color::{Rgb, contrast, luminance};
+    let rgb = |hex: String| Rgb::parse(&hex).expect("a colour");
+    let (hub, _dir) = hub();
+    themes(&hub, |t, e| t.set_follows_system_accent(e, true));
+    let own_hovers = ["#3160db", "#4a7be6"];
+    for accent in ["#ff9500/#ff9f0a", "#ffcc00/#ffd60a"] {
+        system_accent(&hub, Some(accent));
+        for (dark, named) in [(false, &accent[..7]), (true, &accent[8..])] {
+            system_dark(&hub, dark);
+            assert_eq!(color(&hub, "messageAction"), named, "{named}");
+            let text = color(&hub, "messageActionForeground");
+            assert_eq!(text, "#111111", "text on {named}");
+            assert_eq!(color(&hub, "accentForeground"), text, "{named}");
+            let hover = color(&hub, "messageActionHover");
+            assert!(!own_hovers.contains(&hover.as_str()), "{named}: {hover}");
+            let [r, _, b] = rgb(hover.clone()).f();
+            assert!(r > b, "{named}: {hover} is not warm");
+            assert!(
+                contrast(rgb(text.clone()), rgb(hover.clone())) >= 4.5,
+                "{hover}"
+            );
+            // Away from the canvas, as derived palettes hover.
+            let (lit, base) = (luminance(rgb(hover.clone())), luminance(rgb(named.into())));
+            assert!(
+                if dark { lit >= base } else { lit < base },
+                "{named}: {hover}"
+            );
+        }
+    }
+}
+
 // A theme the user chose, or a theme.json naming an accent, pins its own.
 #[test]
 fn a_theme_pins_its_own_accent() {
