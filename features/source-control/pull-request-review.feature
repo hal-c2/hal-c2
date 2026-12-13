@@ -491,7 +491,7 @@ Feature: Reviewing a pull request
     When the user comments on the removed line 12 and submits the review
     Then the comment arrives on the removed line
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The review page
     When the user opens pull request 42
     Then the description, conversation, checks and code are shown on its review page
@@ -931,13 +931,110 @@ Feature: Reviewing a pull request
   # #1801: a link's words can name one address and lead to another, so where it goes is shown
   # before it opens. The desktop names it as the pointer rests on the link, and its menu (a
   # right-click, or holding it) only opens or copies it (tst_Markdown, tst_TextEditMenu); the
-  # feature runners' steps are #1808. On a phone a tap opens it at once: #1815.
-  @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  # feature runners' steps are #1808. A finger has no hover: on a phone, pointing at a link is
+  # tapping it, which shows its address, its host set apart, and opens it only on "Open"
+  # (#1815).
+  @desktop @mobile @backlog-desktop @priority-high
   Scenario: A link in a pull request's text shows where it goes before it opens
     Given a comment on pull request 42 links "the docs" to "https://example.com/docs"
     When the user points at "the docs" in the comment
     Then "https://example.com/docs" is shown
     And nothing opens
+
+  # #1815: the address a tap shows opens only on "Open"; "Cancel" lets it be.
+  @mobile @priority-high
+  Scenario Outline: On the phone a tapped link in a pull request's text opens only on Open
+    Given a comment on pull request 42 links "the docs" to "https://example.com/docs"
+    When the user points at "the docs" in the comment
+    And the user taps <choice> under the address
+    Then <result>
+
+    Examples:
+      | choice   | result                                          |
+      | "Open"   | "https://example.com/docs" opens in the browser |
+      | "Cancel" | nothing opens                                   |
+
+  # #1815: the host stands out above the whole address, and it is the host the browser opens,
+  # read as a browser reads the address: a "user@" before it is not the host, a backslash ends
+  # it as a slash does, and a space does not.
+  @mobile @priority-high
+  Scenario Outline: On the phone a tapped link names the host it goes to
+    Given a comment on pull request 42 links "the docs" to <address>
+    When the user points at "the docs" in the comment
+    Then the host shown is <host> and the address <address>
+
+    Examples:
+      | address                           | host          |
+      | "https://example.com/docs"        | "example.com" |
+      | "https://example.com@evil.test/"  | "evil.test"   |
+      | "https://evil.test\@example.com/" | "evil.test"   |
+      | "https://example.com @evil.test/" | "evil.test"   |
+
+  # #1815: where a browser refuses the address, Open is not offered, in the confirmation or in the
+  # link's menu. Whitespace may sit in the "user@" before the host (the first example above), but
+  # not at the start of the host or inside it, and the host cannot be empty.
+  @mobile @priority-high
+  Scenario Outline: On the phone a tapped link a browser would refuse cannot be opened
+    Given a comment on pull request 42 links "the docs" to <address>
+    When the user points at "the docs" in the comment
+    Then the host shown is "Not a web address" and the address <address>
+    And "Open" under the address is disabled
+
+    Examples:
+      | address                         |
+      | "https:// example.com/"         |
+      | "https://exa mple.com/"         |
+      | "https://example.com /"         |
+      | "https://example.com: 80/"      |
+      | "https://user@/"                |
+
+  @mobile @priority-high
+  Scenario Outline: On the phone a held link a browser would refuse offers no Open link
+    Given a comment on pull request 42 links "the docs" to <address>
+    When the user holds a finger on "the docs" in the comment
+    Then "Open link" in the link's menu is <offered>
+
+    Examples:
+      | address                  | offered  |
+      | "https://example.com/"   | enabled  |
+      | "https:// example.com/"  | disabled |
+      | "https://exa mple.com/"  | disabled |
+
+  # #1815: a host too long for the window scrolls above the buttons, whole, never elided.
+  @mobile @priority-high
+  Scenario: A very long link host keeps the confirm buttons on screen
+    Given a comment on pull request 42 links "the docs" to an address on a host of 8000 characters
+    When the user points at "the docs" in the comment
+    Then "Open" under the address is within the window
+    When the user taps "Open" under the address
+    Then the long address opens in the browser
+
+  # #1815: an address thousands of characters long scrolls inside the confirmation, and its
+  # buttons stay in the window.
+  @mobile @priority-high
+  Scenario: A very long link address keeps the confirm buttons on screen
+    Given a comment on pull request 42 links "the docs" to a 4000-character address on "example.com"
+    When the user points at "the docs" in the comment
+    Then "Open" under the address is within the window
+    When the user taps "Open" under the address
+    Then the long address opens in the browser
+
+  # A finger cannot Ctrl-click: the desktop's hint to, shown while a pointer rests on a link,
+  # is not shown while a finger does.
+  @mobile @priority-low
+  Scenario: A finger resting on a link on the phone is not offered a Ctrl-click
+    Given a comment on pull request 42 links "the docs" to "https://example.com/docs"
+    When the user holds a finger on "the docs" in the comment
+    Then no hint to Ctrl-click the link is shown
+
+  # The hover card a pull request link shows (the same pointer signal as the hint above) is a
+  # mouse's or touchpad's: a finger resting on the link brings up no card, and the MC is not
+  # asked to read the pull request for it.
+  @mobile @priority-low
+  Scenario: A finger resting on a pull request link on the phone brings up no hover card
+    Given a message in "Tax work" mentions "https://github.com/acme/shop/pull/42"
+    When the user holds a finger on that link
+    Then no hover card is shown
 
   # As in an agent's reply, a plain click selects text, and a link opens on a Ctrl-click (Cmd on
   # macOS) or a tap. The same holds for a code review's summary and comments and a planner

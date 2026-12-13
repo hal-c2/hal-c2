@@ -63,8 +63,39 @@ fn number(object: &Json, key: &str) -> f64 {
     object.get(key).and_then(Json::as_f64).unwrap_or(0.0)
 }
 
-/// "Weekdays at 09:00", "Every 15 min" (scheduleLabel).
+/// A one-time run's instant as the editor shows it: local "YYYY-MM-DD HH:MM",
+/// empty for one it cannot read.
+pub fn local_run_at(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// The instant a local "YYYY-MM-DD HH:MM" names, or None when it names none.
+pub fn parse_local_run_at(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::TimeZone;
+    let naive = chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M").ok()?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|at| at.with_timezone(&chrono::Utc))
+}
+
+/// Tomorrow at 09:00, where a new one-time run starts.
+fn tomorrow_morning() -> String {
+    let tomorrow = chrono::Local::now().date_naive() + chrono::Days::new(1);
+    format!("{} 09:00", tomorrow.format("%Y-%m-%d"))
+}
+
+/// "Weekdays at 09:00", "Every 15 min", "Once, 2026-06-01 09:00" (scheduleLabel).
 pub fn schedule_label(schedule: &Json) -> String {
+    if at(schedule, "type") == "once" {
+        return format!("Once, {}", local_run_at(at(schedule, "runAt")));
+    }
     if at(schedule, "type") == "interval" {
         let every_ms = number(schedule, "everyMs");
         let minutes = every_ms / 60_000.0;
@@ -576,6 +607,8 @@ impl ScheduledTasks {
                 "scheduleMode": "fixed",
                 "intervalMinutes": "15",
                 "timeOfDay": "09:00",
+                "runAt": tomorrow_morning(),
+                "savedRunAt": "",
                 "weekdays": [1, 2, 3, 4, 5],
                 "projectId": project_id,
                 "threadId": "",
@@ -589,12 +622,13 @@ impl ScheduledTasks {
             let schedule = task.get("schedule").cloned().unwrap_or(Json::Null);
             let workspace = task.get("workspaceStrategy").cloned().unwrap_or(Json::Null);
             let interval = at(&schedule, "type") == "interval";
+            let once = at(&schedule, "type") == "once";
             let mut weekdays = schedule
                 .get("weekdays")
                 .and_then(Json::as_array)
                 .cloned()
                 .unwrap_or_default();
-            if interval || weekdays.is_empty() {
+            if interval || once || weekdays.is_empty() {
                 weekdays = (0..7).map(|d| json!(d)).collect();
             }
             let mode = match at(&workspace, "type") {
@@ -606,10 +640,12 @@ impl ScheduledTasks {
                 "title": at(&task, "title"),
                 "prompt": at(&task, "prompt"),
                 "enabled": flag_or(&task, "enabled", false),
-                "scheduleMode": if interval { "interval" } else { "fixed" },
+                "scheduleMode": if interval { "interval" } else if once { "once" } else { "fixed" },
                 // QString::number(double): no trailing zeros.
                 "intervalMinutes": if interval { format!("{minutes}") } else { "15".to_owned() },
-                "timeOfDay": if interval { "09:00" } else { at(&schedule, "timeOfDay") },
+                "timeOfDay": if interval || once { "09:00" } else { at(&schedule, "timeOfDay") },
+                "runAt": if once { local_run_at(at(&schedule, "runAt")) } else { tomorrow_morning() },
+                "savedRunAt": if once { at(&schedule, "runAt") } else { "" },
                 "weekdays": weekdays,
                 "projectId": at(&task, "projectId"),
                 "threadId": at(&task, "threadId"),
@@ -684,6 +720,26 @@ impl ScheduledTasks {
                 return;
             }
             json!({"type": "interval", "everyMs": every_ms as i64})
+        } else if at(&draft, "scheduleMode") == "once" {
+            let Some(run_at) = parse_local_run_at(at(&draft, "runAt")) else {
+                self.fail(
+                    engine,
+                    "Invalid date and time",
+                    "Enter the date and time as YYYY-MM-DD HH:MM, such as 2026-06-01 09:00.",
+                );
+                return;
+            };
+            // The field shows minutes; a saved run at 09:00:30 stays at 09:00:30 unless
+            // it is changed.
+            let saved = at(&draft, "savedRunAt");
+            let kept =
+                !saved.is_empty() && parse_local_run_at(&local_run_at(saved)) == Some(run_at);
+            let run_at = if kept {
+                saved.to_owned()
+            } else {
+                run_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            };
+            json!({"type": "once", "runAt": run_at})
         } else {
             let mut weekdays: Vec<i64> = draft
                 .get("weekdays")

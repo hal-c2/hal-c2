@@ -2415,6 +2415,82 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     Map.put(context, :over_acp, bridge)
   end
 
+  # --- a turn waiting on the user ----------------------------------------------------
+
+  # The fake Codex asks a question and, once answered, keeps the turn running.
+  step "{string} has a turn in progress waiting on the user's answer",
+       %{args: [thread]} = context do
+    context = end_turn(context, thread)
+    context = World.send_turn(context, thread, "ask, then hold")
+
+    World.await_state(context, thread, fn state ->
+      HalC2.StreamState.list(state, "runtime-request")
+      |> Enum.any?(&(&1["kind"] == "user_input" and &1["status"] == "pending"))
+    end)
+
+    context
+    |> Map.put(:thread, thread)
+    |> Map.put(:credential, credential(context, thread))
+  end
+
+  # The credential's last call goes back a day and a minute (the liveness window is a
+  # day) while the turn waits; then the user answers and the turn goes on.
+  step "the user answers after longer than the idle limit", context do
+    "Bearer " <> token = context.credential
+    idle_since = System.monotonic_time(:millisecond) - (24 * 60 + 1) * 60 * 1_000
+    assert :ets.update_element(HalC2.Mcp.Credentials, token, {3, idle_since})
+
+    context = World.answer_questions(context, context.thread, "Red")
+    assert {:ok, _} = context.reply, "answering failed: #{inspect(context.reply)}"
+
+    World.await_state(context, context.thread, fn state ->
+      HalC2.StreamState.list(state, "runtime-request")
+      |> Enum.all?(&(&1["status"] != "pending"))
+    end)
+
+    context
+  end
+
+  step "the agent of {string} calls a tool", %{args: [_caller]} = context do
+    response = HalC2.Mcp.handle(context.credential, tool_request("hal_c2_thread_list", %{}))
+    Map.put(context, :mcp_response, response)
+  end
+
+  step "the call is allowed", context do
+    assert {200, %{"result" => %{"structuredContent" => %{"threads" => _}} = result}} =
+             context.mcp_response
+
+    refute result["isError"]
+    context
+  end
+
+  # --- optional arguments given as null ----------------------------------------------
+
+  step "an agent reads a thread with {string} set to null", %{args: [field]} = context do
+    nulled = World.mcp_tool(context, "caller", "hal_c2_thread_read", %{field => nil})
+    omitted = World.mcp_tool(context, "caller", "hal_c2_thread_read", %{})
+    Map.merge(context, %{mcp_result: nulled, omitted_result: omitted})
+  end
+
+  step "the thread is read as if {string} had not been given", %{args: [_field]} = context do
+    assert {:ok, %{"thread" => %{"threadId" => _}} = read} = context.mcp_result
+    assert {:ok, ^read} = context.omitted_result
+    context
+  end
+
+  step "an argument where null means clearing, such as a project's icon, still clears it",
+       context do
+    project = World.project(context, "demo").id
+    icon = %{"kind" => "emoji", "emoji" => "🚀"}
+    update = &World.mcp_tool(context, "caller", "hal_c2_project_update", &1)
+
+    assert {:ok, _} = update.(%{"projectId" => project, "projectIcon" => icon})
+    World.await_row(project, &(&1["projectIcon"] == icon))
+    assert {:ok, _} = update.(%{"projectId" => project, "projectIcon" => nil})
+    World.await_row(project, &(&1["projectIcon"] == nil))
+    context
+  end
+
   defp set_mode(context, thread, type, field, mode) do
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{

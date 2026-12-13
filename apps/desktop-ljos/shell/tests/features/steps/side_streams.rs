@@ -182,12 +182,28 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step("no message from the MC was dropped", |world, _, _| {
         world.sync()?;
+        // The barrier's own answer comes through this stream, and its
+        // sender counts it sent only after letting the stream go, so the
+        // window may have handled it first: wait for that count to land.
+        world.wait_for_with(
+            |_| {
+                ljos_runtime::observe::mailboxes(0)
+                    .iter()
+                    .rev()
+                    .find(|s| s.name == MC)
+                    .is_some_and(|s| s.drained + s.depth as u64 == s.sent)
+            },
+            |_| {
+                ljos_runtime::observe::mailboxes(0)
+                    .iter()
+                    .rev()
+                    .find(|s| s.name == MC)
+                    .map_or_else(|| "the MC's queue".into(), describe)
+            },
+        )?;
         let mc = sample(world, MC)?;
         expect!(
-            mc.refused == 0
-                && mc.replaced == 0
-                && mc.evicted == 0
-                && mc.drained + mc.depth as u64 == mc.sent,
+            mc.refused == 0 && mc.replaced == 0 && mc.evicted == 0,
             "{}",
             describe(&mc)
         );
@@ -295,10 +311,10 @@ pub fn register(steps: &mut Steps) {
             let samples = watch(world)?.look();
             for row in table.iter().skip(1) {
                 let (name, size) = (&row[0], &row[1]);
-                let Some(found) = samples.iter().rev().find(|s| s.name == name) else {
+                let Some(found) = samples.iter().rev().find(|s| s.name == name.as_str()) else {
                     fail!(
                         "{name:?} is not listed; the queues are {:?}",
-                        samples.iter().map(|s| s.name).collect::<Vec<_>>()
+                        samples.iter().map(|s| &*s.name).collect::<Vec<_>>()
                     );
                 };
                 expect!(

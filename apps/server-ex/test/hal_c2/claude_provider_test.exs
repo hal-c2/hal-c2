@@ -233,7 +233,8 @@ defmodule HalC2.ClaudeProviderTest do
     reports(@reported)
 
     assert traced_load() == 1
-    assert_receive {:hal_c2_providers_changed, _}
+    # Provider changes are sent after a 200 ms burst window.
+    assert_receive {:hal_c2_providers_changed, _}, 5_000
 
     assert traced_load() == 0
   end
