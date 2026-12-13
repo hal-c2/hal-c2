@@ -190,10 +190,9 @@ fn listed_threads(world: &World) -> Vec<String> {
             .to_js_string(&engine.read_by_name(item, "objectName"))
             .to_string()
             .starts_with("threadRow:")
+            && let Some(title) = data_of(world, item, "item")["title"].as_str()
         {
-            if let Some(title) = data_of(world, item, "item")["title"].as_str() {
-                titles.borrow_mut().push(title.to_owned());
-            }
+            titles.borrow_mut().push(title.to_owned());
         }
         false
     });
@@ -602,10 +601,7 @@ pub fn register(steps: &mut Steps) {
     steps.surface_step("the user chooses to try again", |world, _, _| {
         world.mc.part::<FakeArchive>().asked = 0;
         let again = world.find_where(|engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "text"))
-                .to_string()
-                == "Try again"
+            engine.to_js_string(&engine.read_by_name(item, "text")) == "Try again"
         });
         let Some(again) = again else {
             crate::fail!(
@@ -676,10 +672,7 @@ pub fn register(steps: &mut Steps) {
         )?;
         let row = find(world).ok_or_else(|| Failure(format!("no row for {}", c[0])))?;
         let button = world.find_under(row, |engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                == "unarchive"
+            engine.to_js_string(&engine.read_by_name(item, "objectName")) == "unarchive"
         });
         let Some(button) = button else {
             crate::fail!("{} has no way back", c[0]);

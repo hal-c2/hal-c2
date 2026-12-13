@@ -188,7 +188,7 @@ pub fn click_notification(
                 bridge.object(),
                 "windowCommandRequested",
                 move |engine, args| {
-                    if engine.to_js_string(&args[0]).to_string() == "raise" {
+                    if engine.to_js_string(&args[0]) == "raise" {
                         raised.borrow_mut().push(id.clone());
                     }
                 },

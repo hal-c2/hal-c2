@@ -7,8 +7,6 @@
 //! (a call's details) and the ThreadView brick (the changed files)
 //! drawing them: desktop-qt's TimelineDetailsSteps.cpp.
 
-use std::io::Write as _;
-
 use ljos::item::{Modifiers, MouseButtons};
 use ljos::prelude::{Engine, ObjectId, Value};
 use serde_json::{Value as Json, json};
