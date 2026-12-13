@@ -25,6 +25,9 @@ const NOW_MS: f64 = 1_792_929_600_000.0;
 
 const HEIGHT: f64 = 880.0;
 
+/// [`Example::install`]'s name for the built-in shell.
+const DEFAULT: &str = "default";
+
 /// An example's shell in a window `width` wide.
 struct Example {
     engine: Engine,
@@ -36,13 +39,25 @@ struct Example {
 impl Example {
     /// `name`'s files copied into a new config dir, beside the preferences
     /// of a user past onboarding, then the shell compiled and opened.
+    /// [`DEFAULT`] copies none: the built-in shell, DefaultShell.
     fn install(name: &str, width: f64) -> Example {
+        Example::install_edited(name, width, |shell| shell)
+    }
+
+    /// [`Example::install`], with `edit` made to its shell.qml first, as a
+    /// user's copy may differ.
+    fn install_edited(name: &str, width: f64, edit: impl Fn(String) -> String) -> Example {
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let config = home.path().join("config");
         std::fs::create_dir(&config).unwrap();
-        for entry in std::fs::read_dir(examples().join(name)).unwrap() {
-            let path = entry.unwrap().path();
-            std::fs::copy(&path, config.join(path.file_name().unwrap())).unwrap();
+        if name != DEFAULT {
+            for entry in std::fs::read_dir(examples().join(name)).unwrap() {
+                let path = entry.unwrap().path();
+                std::fs::copy(&path, config.join(path.file_name().unwrap())).unwrap();
+            }
+            let shell = config.join("shell.qml");
+            let edited = edit(std::fs::read_to_string(&shell).unwrap());
+            std::fs::write(&shell, edited).unwrap();
         }
         std::fs::write(
             config.join("preferences.json"),
@@ -102,7 +117,11 @@ impl Example {
             "",
             "{name} loads without an error"
         );
-        assert_eq!(example.runtime("usingUserShell"), "true", "{name} is shown");
+        assert_eq!(
+            example.runtime("usingUserShell"),
+            (name != DEFAULT).to_string(),
+            "{name} is shown"
+        );
         example
     }
 
@@ -411,12 +430,21 @@ fn lineage(engine: &Engine, item: ObjectId) -> impl Iterator<Item = ObjectId> + 
     std::iter::successors(Some(item), |&at| parent(engine, at))
 }
 
-/// The window's status chip ("20 slow requests") never lies over a shell's
-/// controls: it has a strip of its own, ShellWindow's at the window's foot,
-/// which the shell's body ends above, or DefaultLayout's, a row of its own;
-/// no control of the shell's is under that strip.
+/// Where a shell shows the window's connection: an item of its own, or the
+/// thread's header, which the bricks put it in for a shell that places none.
+#[derive(Clone, Copy)]
+enum Area {
+    Named(&'static str),
+    Header,
+}
+
+/// The window's status chip ("20 slow requests") sits in a shell's own
+/// status area, takes no room of its own and lies over none of the shell's
+/// controls: in the area each example places it in, and in the thread's
+/// header for DefaultShell and a shell that places none (a copy of the
+/// terminal example from before it placed one, as the user's may be).
 #[test]
-fn the_connection_chip_has_a_strip_of_its_own_in_every_example() {
+fn the_connection_chip_sits_in_each_shells_status_area() {
     let requests: Vec<Json> = (0..20)
         .map(|i| {
             serde_json::json!({
@@ -427,13 +455,84 @@ fn the_connection_chip_has_a_strip_of_its_own_in_every_example() {
             })
         })
         .collect();
-    for name in ["glass", "terminal", "minimal", "folders", "dashboard"] {
+    let placed = |shell: String| shell;
+    // The terminal example as it was: the bricks to place the chip.
+    let unplaced = |shell: String| {
+        shell
+            .replace("connectionNotice: false", "connectionNotice: true")
+            .replace("flat: true", "flat: true\n                    visible: false")
+    };
+    let shells: [(&str, Area, &dyn Fn(String) -> String); 7] = [
+        ("glass", Area::Named("glassTitleBand"), &placed),
+        ("terminal", Area::Named("statusLine"), &placed),
+        ("terminal", Area::Header, &unplaced),
+        ("minimal", Area::Header, &placed),
+        ("folders", Area::Header, &placed),
+        ("dashboard", Area::Named("brandPill"), &placed),
+        (DEFAULT, Area::Header, &placed),
+    ];
+    for (name, area, edit) in shells {
         for width in [900.0, 1360.0] {
-            let mut example = Example::install(name, width);
-            let engine = &example.engine;
-            // Connected (the test's MC never is), with the MC slow to answer.
-            Bridge::of(engine).publish(
-                engine,
+            let mut example = Example::install_edited(name, width, edit);
+            let engine = example.engine.clone();
+            // A thread open in a project with a script, editors and changes
+            // to commit: its header full of controls.
+            Bridge::of(&engine).publish(
+                &engine,
+                "workspace",
+                serde_json::json!({
+                    "threadKey": "local:t1",
+                    "projectTitle": "hal-c2",
+                    "projectRoot": "/home/user/hal-c2",
+                    "projectTrusted": true,
+                    "threadTitle": "The header's controls stay clear",
+                    "isDraft": false,
+                    "envMode": "local",
+                    "envModeLabel": "Local checkout",
+                    "currentWorkspaceLabel": "Current checkout",
+                    "envModeHint": "",
+                    "envModeChangeable": false,
+                    "startFromOrigin": false,
+                    "branch": "main",
+                    "worktreePath": null,
+                    "git": {
+                        "isRepo": true,
+                        "hasWorkingTreeChanges": true,
+                        "aheadCount": 1,
+                        "behindCount": 0,
+                        "hasUpstream": true,
+                        "pullRequest": null,
+                    },
+                    "canOpenPullRequest": false,
+                    "preferredEditorId": "vscode",
+                    "editors": [
+                        {"id": "vscode", "label": "VS Code"},
+                        {"id": "file-manager", "label": "Files"},
+                    ],
+                    "openOverSsh": "",
+                    "noSshRoute": "",
+                    "revealLabel": "Show in Files",
+                    "scripts": [{"id": "test", "name": "Test", "command": "npm test",
+                                 "icon": "test", "runOnWorktreeCreate": false}],
+                    "preferredScriptId": "test",
+                    "environments": [],
+                    "environmentShown": false,
+                    "activeEnvironmentId": "local",
+                    "offline": false,
+                    "environmentChangeable": false,
+                    "renameRequestId": 0,
+                    "branchQuery": "",
+                    "branches": [],
+                    "branchesTotal": 0,
+                    "branchesLoading": false,
+                    "branchSwitchPending": false,
+                    "branchChangeable": false,
+                    "previousWorktree": null,
+                }),
+            );
+            // Connected (the test's MC never is): no chip yet.
+            Bridge::of(&engine).publish(
+                &engine,
                 "connection",
                 serde_json::json!({
                     "phase": "connected",
@@ -450,8 +549,34 @@ fn the_connection_chip_has_a_strip_of_its_own_in_every_example() {
                     "versionWarning": null,
                 }),
             );
-            Bridge::of(engine).publish(
-                engine,
+            example.advance(50);
+            let notices = |example: &Example| {
+                let mut shown = Vec::new();
+                let mut stack = vec![example.root];
+                while let Some(item) = stack.pop() {
+                    stack.extend(engine.children(item));
+                    if text(&engine, item, "objectName") == "connectionNotice"
+                        && example.shown(item)
+                    {
+                        shown.push(item);
+                    }
+                }
+                shown
+            };
+            assert!(
+                notices(&example).is_empty(),
+                "{name} at {width} shows no chip while connected"
+            );
+            let centre = example.centre();
+            let body = example.item("shellBody");
+            let sizes = |example: &Example| {
+                [body, centre].map(|item| (example.width(item), number(&engine, item, "height")))
+            };
+            let before = sizes(&example);
+
+            // Then the MC slow to answer.
+            Bridge::of(&engine).publish(
+                &engine,
                 "slowRequests",
                 serde_json::json!({
                     "title": "Some requests are slow",
@@ -460,62 +585,75 @@ fn the_connection_chip_has_a_strip_of_its_own_in_every_example() {
                 }),
             );
             example.advance(50);
-            let engine = &example.engine;
-            let notice = find_where(engine, example.root, &|obj| {
-                text(engine, obj, "objectName") == "connectionNotice" && example.shown(obj)
-            })
-            .unwrap_or_else(|| panic!("{name} shows the chip at {width}"));
+            let shown = notices(&example);
+            assert_eq!(shown.len(), 1, "{name} at {width} shows one chip");
+            let notice = shown[0];
             let says = example.texts(notice);
             assert!(
                 says.iter().any(|t| t == "20 slow requests"),
                 "{name}'s chip says {says:?}"
             );
-            let strip = lineage(engine, notice)
-                .find(|&at| text(engine, at, "objectName") == "connectionNoticeStrip")
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{name} at {width}: the chip at {:?} is in no strip of its own",
-                        example.at(notice)
-                    )
-                });
-            let (sx, sy) = example.at(strip);
-            let (sw, sh) = (example.width(strip), number(engine, strip, "height"));
-            assert!(
-                sy + sh <= HEIGHT,
-                "{name}'s strip is in the window at {width}"
+            assert_eq!(
+                sizes(&example),
+                before,
+                "{name} at {width}: the shell's body and centre keep their size"
             );
-            let body = example.item("shellBody");
-            if !lineage(engine, strip).any(|at| at == body) {
-                let bottom = number(engine, body, "height") * number(engine, body, "scale");
-                assert!(
-                    bottom <= sy,
-                    "{name} at {width}: the shell's body ends at {bottom}, under the strip at {sy}"
-                );
-            }
+
+            let (cx, cy) = example.at(notice);
+            let (cw, ch) = (example.width(notice), number(&engine, notice, "height"));
+            let holder = match area {
+                Area::Named(area) => lineage(&engine, notice)
+                    .find(|&at| text(&engine, at, "objectName") == area),
+                Area::Header => match engine.read_by_name(example.root, "connectionHeader") {
+                    Value::Object(header) if lineage(&engine, notice).any(|at| at == header) => {
+                        Some(header)
+                    }
+                    _ => None,
+                },
+            };
+            let area = match area {
+                Area::Named(area) => area,
+                Area::Header => "thread's header",
+            };
+            let holder = holder.unwrap_or_else(|| {
+                panic!("{name} at {width}: the chip at ({cx}, {cy}) is not in its {area}")
+            });
+            let (ax, ay) = example.at(holder);
+            let (aw, ah) = (example.width(holder), number(&engine, holder, "height"));
+            assert!(
+                ax <= cx && cx + cw <= ax + aw && ay <= cy && cy + ch <= ay + ah,
+                "{name} at {width}: the chip at ({cx}, {cy}) {cw}x{ch} spills out of its \
+                 {area} at ({ax}, {ay}) {aw}x{ah}"
+            );
+            assert!(
+                cx + cw <= width && cy + ch <= HEIGHT,
+                "{name}'s chip is in the window at {width}"
+            );
+
             let mut under = Vec::new();
             let mut stack = vec![example.root];
             while let Some(item) = stack.pop() {
                 stack.extend(engine.children(item));
-                let mut up = lineage(engine, item);
-                if !presses(engine, item)
+                if !presses(&engine, item)
                     || !example.shown(item)
-                    || !lineage(engine, item).any(|at| at == body)
-                    || up.any(|at| at == strip)
+                    // The chip's own button, and what it is laid out in.
+                    || lineage(&engine, item).any(|at| at == notice)
+                    || lineage(&engine, notice).any(|at| at == item)
                 {
                     continue;
                 }
                 let (x, y) = example.at(item);
-                let (w, h) = (example.width(item), number(engine, item, "height"));
-                if x < sx + sw && sx < x + w && y < sy + sh && sy < y + h {
+                let (w, h) = (example.width(item), number(&engine, item, "height"));
+                if x < cx + cw && cx < x + w && y < cy + ch && cy < y + h {
                     under.push(format!(
                         "{} at ({x}, {y}) {w}x{h}",
-                        text(engine, item, "objectName")
+                        text(&engine, item, "objectName")
                     ));
                 }
             }
             assert!(
                 under.is_empty(),
-                "{name} at {width}: the chip's strip at ({sx}, {sy}) {sw}x{sh} covers {under:?}"
+                "{name} at {width}: the chip at ({cx}, {cy}) {cw}x{ch} covers {under:?}"
             );
         }
     }

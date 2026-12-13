@@ -191,6 +191,9 @@ ShellWindow {
             ConnectionNotice {
                 id: notice
 
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 12
+
                 MobileButton {
                     objectName: "connectionForget"
                     visible: notice.troubled
@@ -245,8 +248,6 @@ ShellWindow {
                     // And so is a centre view that has touch settings (the
                     // flows' node editor).
                     centreView.touch: true
-                    // The notice is above the layouts (this shell's own).
-                    connectionNotice: false
                     // Keep the split thread list visible beside Settings so
                     // tapping another thread leaves Settings directly.
                     keepSidebarInSettings: true

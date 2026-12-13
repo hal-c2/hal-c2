@@ -18,12 +18,6 @@ Item {
     // are then the drag handle of a frameless window and carry its buttons;
     // the window's own choice (`ShellWindow.framesWindow`) unless set here.
     property bool framesWindow: window.framesWindow
-    // Whether the layout shows the window's ConnectionNotice, as a strip at the
-    // foot of the window that takes its own room, so it covers neither the
-    // header's controls nor the thread. It does once the window's own notice
-    // is turned off (`ShellWindow.connectionNotice`), so the two never both
-    // show; a root that places the notice itself (the phone) turns this off too.
-    property bool connectionNotice: !window.connectionNotice
     // Whether the split thread list stays visible beside Settings (true on a
     // tablet so choosing a thread in the sidebar leaves Settings directly;
     // false on desktop, where Settings takes the full window). It steps aside
@@ -369,22 +363,6 @@ Item {
                 // The thread keeps room of its own.
                 maximumWidth: layout.panelSheet ? Math.min(layout.panelSheetWidth, layout.besideList - layout.detailsShown) : layout.besidePanel
                 visible: available && !layout.pluginTab
-            }
-        }
-
-        // The window's connection, while it is not live: the one place that says so.
-        Item {
-            id: noticeStrip
-
-            objectName: "connectionNoticeStrip"
-            Layout.fillWidth: true
-            Layout.preferredHeight: visible ? windowNotice.height + 16 : 0
-            visible: layout.connectionNotice && windowNotice.shown
-
-            ConnectionNotice {
-                id: windowNotice
-
-                y: 8
             }
         }
 

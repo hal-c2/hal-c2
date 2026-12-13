@@ -59,6 +59,8 @@ ShellWindow {
     width: 1400
     height: 880
     color: canvas
+    // The brand pill shows the connection.
+    connectionNotice: false
 
     function isoWeek(date) {
         const utc = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
@@ -359,6 +361,7 @@ ShellWindow {
             // workspace strip's. Never narrower than what it holds.
             ShellCard {
                 id: brandCard
+                objectName: "brandPill"
 
                 Layout.preferredWidth: Math.max(208, 64 + root.sidebarSlot, brandRow.implicitWidth + brandRow.anchors.leftMargin + brandRow.anchors.rightMargin)
                 Layout.fillHeight: true
@@ -403,6 +406,11 @@ ShellWindow {
 
                     Item {
                         Layout.fillWidth: true
+                    }
+
+                    // The connection while it is not live, beside the build's stage.
+                    ConnectionNotice {
+                        Layout.alignment: Qt.AlignVCenter
                     }
                 }
             }

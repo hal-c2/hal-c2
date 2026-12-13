@@ -5,9 +5,10 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 
-// The header strip: project / thread breadcrumb on the left, the run, open
-// and git pills on the right, from Shell.state.workspace. Checkout mode and
-// branch live under the Composer.
+// The header strip: project / thread breadcrumb on the left, the window's
+// connection while it is not live, then the run, open and git pills on the
+// right, from Shell.state.workspace. Checkout mode and branch live under the
+// Composer.
 Rectangle {
     id: strip
 
@@ -41,6 +42,37 @@ Rectangle {
     // `trailingInset` how much of the strip's right end they cover.
     property bool windowControls: true
     property real trailingInset: 0
+    // Whether the strip shows the window's connection (ConnectionNotice) at
+    // the start of its trailing controls: while its ShellWindow leaves the
+    // connection to the bricks (`ShellWindow.connectionNotice`). While the
+    // strip is on screen and shows it, the window's corner does not.
+    property bool connectionNotice: (Window.window as ShellWindow)?.connectionNotice ?? false
+    // On screen: it and every item it is in visible.
+    readonly property bool onScreen: {
+        for (let item = strip; item; item = item.parent) {
+            if (!item.visible)
+                return false;
+        }
+        return true;
+    }
+    readonly property bool showsConnection: connectionNotice && onScreen
+    onShowsConnectionChanged: claimConnection()
+    Component.onCompleted: claimConnection()
+    Component.onDestruction: {
+        const window = Window.window as ShellWindow;
+        if (window && window.connectionHeader === strip)
+            window.connectionHeader = null;
+    }
+
+    function claimConnection() {
+        const window = Window.window as ShellWindow;
+        if (!window)
+            return;
+        if (showsConnection)
+            window.connectionHeader = strip;
+        else if (window.connectionHeader === strip)
+            window.connectionHeader = null;
+    }
     // How the strip fits its items, decided by what they need rather than a
     // width, giving way in one order so the thread title is the last thing
     // cut: first the project segment of the breadcrumb goes whole
@@ -63,7 +95,7 @@ Rectangle {
     // Room it keeps before the pills fold away: its start.
     readonly property real titleMinimum: Math.min(titleSlot.implicitWidth, 120)
     // The toggles and window buttons, whatever the level (each with the gap before it).
-    readonly property real fixedNeed: [terminalToggle, detailsButton, panelButton, windowButtons].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + item.Layout.leftMargin + rowSpacing : 0), 0)
+    readonly property real fixedNeed: [connectionChip, terminalToggle, detailsButton, panelButton, windowButtons].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + item.Layout.leftMargin + rowSpacing : 0), 0)
     readonly property real rowSpacing: Theme.space.md
     readonly property real labelledPills: (hasScripts ? scriptsPill.fullWidth + rowSpacing : 0) + (hasSshNote ? sshNote.implicitWidth + rowSpacing : 0) + (hasEditors ? editorPill.fullWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.fullWidth + rowSpacing : 0)
     readonly property real iconPills: (hasScripts ? scriptsPill.compactWidth + rowSpacing : 0) + (hasSshNote ? sshNote.implicitWidth + rowSpacing : 0) + (hasEditors ? editorPill.compactWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0)
@@ -366,6 +398,13 @@ Rectangle {
                 font.weight: Font.Medium
                 Layout.alignment: Qt.AlignVCenter
             }
+        }
+
+        ConnectionNotice {
+            id: connectionChip
+
+            visible: strip.connectionNotice && shown
+            Layout.alignment: Qt.AlignVCenter
         }
 
         ShellSplitButton {

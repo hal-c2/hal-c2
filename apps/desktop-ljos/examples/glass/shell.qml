@@ -67,6 +67,8 @@ ShellWindow {
     // The list is the full one or none: a narrow window hides it until it is
     // asked for over the content, rather than drawing a rail.
     sidebarModes: false
+    // The title band's trailing group shows the connection.
+    connectionNotice: false
     // AppKit keeps the traffic lights, window corners and resizing; the shell
     // draws under its transparent title bar and treats it as the top band.
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
@@ -175,6 +177,7 @@ ShellWindow {
                 spacing: 0
 
                 TitleBand {
+                    objectName: "glassTitleBand"
                     Layout.fillWidth: true
 
                     // The traffic lights land here whenever the sidebar is away.
@@ -209,6 +212,12 @@ ShellWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
 
+                        // The connection while it is not live, where a Mac
+                        // toolbar shows activity.
+                        ConnectionNotice {
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.rightMargin: 6
+                        }
                         ToolbarButton {
                             glyph: "panel-right"
                             objectName: "glassInspectorToggle"

@@ -11,8 +11,14 @@ import HalC2.Shell
 // else calls the MC is slow to answer (`slowRequests`), else a server behind
 // this app. These are states, not news, so none is a toast or a banner: the
 // chip stays small until it is over. Hovering it gives a rich tooltip with
-// all of them; clicking opens a panel with what the user can do. A reconnect
-// still settling shows nothing. Children go in the panel's row of actions.
+// all of them; clicking opens a popover under (or over) it with what the user
+// can do. A reconnect still settling shows nothing. Children go in the
+// popover's row of actions.
+//
+// It is an inline item: a shell places it in its status area (a header's
+// trailing end, a status line) and it takes no room while there is nothing
+// to say. `flat` drops the pill for a line of text segments, whose font the
+// shell sets through `font`.
 Item {
     id: notice
 
@@ -29,9 +35,13 @@ Item {
     // What the chip shows: the first of these that holds.
     readonly property string source: troubled ? "connection" : computer !== null ? "computer" : slow !== null ? "slow" : warning !== null ? "version" : ""
     readonly property bool shown: source.length > 0
-    // Whether the panel is open: the user clicked the icon.
+    // Whether the popover is open: the user clicked the chip.
     property bool open: false
     default property alias actions: extra.data
+    // The chip as plain segments, without its pill: for a status line.
+    property bool flat: false
+    // The word's font.
+    property alias font: status.font
 
     // The chip's word.
     readonly property string word: {
@@ -147,19 +157,22 @@ Item {
     visible: shown
     onVisibleChanged: if (!visible)
         open = false
-    anchors.horizontalCenter: parent.horizontalCenter
-    y: 12
-    width: open ? Math.min(parent.width - 32, 520) : chip.implicitWidth
-    height: open ? chip.height + 8 + panel.height : chip.height
+    onOpenChanged: open ? panel.open() : panel.close()
+    Component.onCompleted: if (open)
+        panel.open()
+    implicitWidth: chip.implicitWidth
+    implicitHeight: chip.implicitHeight
+    width: implicitWidth
+    height: implicitHeight
 
     // The icon and its word.
     AbstractButton {
         id: chip
 
         objectName: "connectionNoticeButton"
-        anchors.horizontalCenter: parent.horizontalCenter
-        implicitWidth: chipRow.implicitWidth + 20
-        implicitHeight: chipRow.implicitHeight + 10
+        anchors.fill: parent
+        implicitWidth: chipRow.implicitWidth + (notice.flat ? 8 : 20)
+        implicitHeight: chipRow.implicitHeight + (notice.flat ? 4 : 10)
         hoverEnabled: true
         Accessible.name: notice.plainTip
         onClicked: notice.open = !notice.open
@@ -169,10 +182,10 @@ Item {
         ToolTip.text: notice.tip
 
         background: Rectangle {
-            radius: height / 2
-            color: Theme.palette.color("surfaceOverlay", "#18181b")
+            radius: notice.flat ? 0 : height / 2
+            color: notice.flat ? "transparent" : Theme.palette.color("surfaceOverlay", "#18181b")
             border.color: chip.visualFocus ? Theme.palette.color("focus", "#3b82f6") : chip.hovered || notice.open ? notice.tint : Theme.palette.color("border", "#27272a")
-            border.width: chip.visualFocus ? 2 : 1
+            border.width: chip.visualFocus ? 2 : notice.flat ? 0 : 1
         }
 
         contentItem: Item {
@@ -191,33 +204,42 @@ Item {
                 }
 
                 Label {
+                    id: status
+
                     objectName: "connectionNoticeStatus"
                     text: notice.word
                     font.pixelSize: Theme.type.meta.size
-                    color: Theme.palette.color("text", "#e4e4e7")
+                    color: notice.flat ? notice.tint : Theme.palette.color("text", "#e4e4e7")
                 }
             }
         }
     }
 
-    Rectangle {
+    // What the user can do, over the window while they asked for it: under
+    // the chip, or over it when the chip is in the window's lower half.
+    ShellPopover {
         id: panel
 
-        anchors.top: chip.bottom
-        anchors.topMargin: 8
-        width: parent.width
-        height: content.implicitHeight + 24
-        visible: notice.open
-        radius: Theme.radiusMd
-        color: Theme.palette.color("surfaceOverlay", "#18181b")
-        border.color: notice.source === "version" ? Theme.palette.color("border", "#27272a") : notice.tint
-        border.width: 1
+        // Opens upward.
+        property bool above: false
+
+        objectName: "connectionNoticePanel"
+        scale: Shell.state.layout?.zoom ?? 1
+        transformOrigin: above ? Item.Bottom : Item.Top
+        x: (notice.width - width) / 2
+        y: above ? -height - Theme.space.xs : notice.height + Theme.space.xs
+        width: Math.min(Math.max(notice.Window.width, 360) - 32, 520)
+        padding: 12
+        margins: 8
+        // A press on the chip toggles it rather than closing and reopening it.
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        onAboutToShow: above = notice.mapToItem(null, 0, 0).y > notice.Window.height / 2
+        onClosed: notice.open = false
 
         ColumnLayout {
             id: content
 
-            anchors.fill: parent
-            anchors.margins: 12
+            width: panel.availableWidth
             spacing: 8
 
             Label {
