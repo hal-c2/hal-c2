@@ -2007,6 +2007,52 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
         do: id
   end
 
+  # --- declared failures and refusals ------------------------------------------------
+
+  step "an agent asks to read a thread that does not exist", context do
+    response =
+      World.mcp(context, "caller", "tools/call", %{
+        "name" => "hal_c2_thread_read",
+        "arguments" => %{"threadId" => "no-such-thread"}
+      })
+
+    Map.put(context, :mcp_response, response)
+  end
+
+  step "the tool call is marked as an error", context do
+    assert {200, %{"result" => %{"isError" => true}}} = context.mcp_response
+    context
+  end
+
+  step "it carries the failure code {string}", %{args: [code]} = context do
+    {200, %{"result" => %{"content" => [%{"text" => text} | _]}}} = context.mcp_response
+    assert %{"_tag" => "OrchestratorMcpFailure", "code" => ^code} = JSON.decode!(text)
+    context
+  end
+
+  step "a thread has an active run", context do
+    start_waiting(context, "t2")
+  end
+
+  step "an agent asks to settle the thread", context do
+    result =
+      World.mcp_tool(context, "caller", "hal_c2_thread_organize", %{
+        "threadId" => World.thread_id(context, "t2"),
+        "action" => "settle"
+      })
+
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the refusal carries the reason the MC gave, up to 1000 characters", context do
+    id = World.thread_id(context, "t2")
+    assert {:error, "orchestration_error", message} = context.mcp_result
+    assert message == "Thread #{id} has active or blocked work and cannot be settled."
+    assert String.length(message) <= 1000
+    refute World.row(context, "t2")["settledOverride"] == "settled"
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------
 
   # The MCP tools read the thread's sidebar row, so the turn counts once the row shows it.

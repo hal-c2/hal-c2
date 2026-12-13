@@ -17,16 +17,21 @@ SettingsPage {
     objectName: "scheduledTasksSettings"
     title: qsTr("Scheduled Tasks")
 
-    component Task: RowLayout {
+    // A task's text and its actions side by side; on a phone's width the
+    // actions go under the text, which would be squeezed to a few letters.
+    component Task: GridLayout {
         id: task
 
         required property var modelData
         property string environmentId: ""
         readonly property var ids: ({ environmentId: environmentId, id: modelData.id })
+        readonly property bool compact: width < 520
 
         objectName: "scheduledTask:" + modelData.id
         Layout.fillWidth: true
-        spacing: Theme.space.md
+        columns: compact ? 1 : 2
+        columnSpacing: Theme.space.md
+        rowSpacing: Theme.space.sm
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -105,36 +110,41 @@ SettingsPage {
             }
         }
 
-        ShellSwitch {
-            objectName: "enabled"
-            enabled: !task.modelData.busy
-            checked: task.modelData.enabled
-            Accessible.name: qsTr("Run %1 on its schedule").arg(task.modelData.title)
-            onToggled: Shell.dispatch("scheduledTasks.enable", Object.assign({ enabled: checked }, task.ids))
-        }
+        RowLayout {
+            Layout.alignment: task.compact ? Qt.AlignLeft : Qt.AlignVCenter
+            spacing: Theme.space.md
 
-        ShellButton {
-            objectName: "run"
-            subtle: true
-            enabled: !task.modelData.busy && task.modelData.lastRunStatus !== "running"
-            text: task.modelData.lastRunStatus === "running" ? qsTr("Running") : qsTr("Run now")
-            onClicked: Shell.dispatch("scheduledTasks.run", task.ids)
-        }
+            ShellSwitch {
+                objectName: "enabled"
+                enabled: !task.modelData.busy
+                checked: task.modelData.enabled
+                Accessible.name: qsTr("Run %1 on its schedule").arg(task.modelData.title)
+                onToggled: Shell.dispatch("scheduledTasks.enable", Object.assign({ enabled: checked }, task.ids))
+            }
 
-        ShellButton {
-            objectName: "edit"
-            subtle: true
-            text: qsTr("Edit")
-            onClicked: Shell.dispatch("scheduledTasks.edit", task.ids)
-        }
+            ShellButton {
+                objectName: "run"
+                subtle: true
+                enabled: !task.modelData.busy && task.modelData.lastRunStatus !== "running"
+                text: task.modelData.lastRunStatus === "running" ? qsTr("Running") : qsTr("Run now")
+                onClicked: Shell.dispatch("scheduledTasks.run", task.ids)
+            }
 
-        ShellButton {
-            objectName: "delete"
-            subtle: true
-            enabled: !task.modelData.busy
-            text: qsTr("Delete")
-            tint: Theme.palette.color("errorForeground", "#ef4444")
-            onClicked: Shell.dispatch("scheduledTasks.delete", task.ids)
+            ShellButton {
+                objectName: "edit"
+                subtle: true
+                text: qsTr("Edit")
+                onClicked: Shell.dispatch("scheduledTasks.edit", task.ids)
+            }
+
+            ShellButton {
+                objectName: "delete"
+                subtle: true
+                enabled: !task.modelData.busy
+                text: qsTr("Delete")
+                tint: Theme.palette.color("errorForeground", "#ef4444")
+                onClicked: Shell.dispatch("scheduledTasks.delete", task.ids)
+            }
         }
     }
 

@@ -52,7 +52,8 @@ defmodule HalC2.Test.Features do
     )
   end
 
-  defp select_mc_scenarios(feature, backlog?) do
+  @doc false
+  def select_mc_scenarios(feature, backlog?) do
     select = fn scenarios, inherited ->
       scenarios
       |> Enum.filter(&mc?(&1, inherited))
@@ -162,6 +163,9 @@ defmodule HalC2.Test.Features do
     do: HalC2.AgentSandbox.Bubblewrap.check()
 
   defp sandbox_check("features/flows/sandbox.feature"), do: HalC2.Plugins.Sandbox.check()
+
+  defp sandbox_check("features/plugins/plugin-sandbox.feature"),
+    do: HalC2.Plugins.Sandbox.check()
 
   defp sandbox_check("features/settings/agent-microvm.feature"),
     do: HalC2.AgentSandbox.MicroVM.check()

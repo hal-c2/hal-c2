@@ -60,6 +60,18 @@ pub fn files_panel(_world: &mut World) -> crate::harness::Outcome<Option<crate::
     Ok(None)
 }
 
+/// The Scheduled Tasks page on screen, for what it tells the user: the
+/// desktop shows the brick on its own; the phone's surface.rs finds it in
+/// its Settings.
+pub fn scheduled_tasks_page(world: &mut World) -> crate::harness::Outcome {
+    crate::brick::Brick::show(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nScheduledTasksSettings {}\n",
+        800.0,
+        1200.0,
+    )
+}
+
 /// The composer already on the surface's own screen; the desktop's steps
 /// show the composer as a brick instead.
 pub fn composer_now(_world: &World) -> Option<crate::brick::Brick> {

@@ -799,6 +799,10 @@ Feature: Pi
     When the user attaches a PDF to a Pi message
     Then Pi receives the line "[Attachment saved at" followed by the file's path
 
+  Scenario: A Snap Shot's window data reaches Pi after the message
+    When the user attaches a Snap Shot of the "Inbox" window to a Pi message
+    Then Pi receives the window's title as untrusted data after the message
+
   # Upstream #21356: Pi silently skipped an attachment whose saved copy could not be found.
   @mc @plugin-pi
   Scenario: Pi is told when an attachment's saved copy cannot be found

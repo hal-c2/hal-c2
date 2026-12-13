@@ -39,6 +39,58 @@ defmodule HalC2.Prop do
   end
 
   @doc """
+  For `setup_all`: sets the `claude_command` and `codex_command` for the whole module
+  (the fakes in `test/support`, unless `commands` gives another) and puts a recording
+  `claude` and `codex` on the PATH that fail the module if either is ever run. The Shell
+  reads every provider, so a module that fakes only one still needs the other. A case that
+  sets and deletes the command leaves gaps in which the Shell's provider reads fall back to
+  the real CLI on the PATH (#2347); a command set here is never deleted, and a case that
+  needs another one sets it and leaves it.
+  """
+  def trap_real_clis(commands \\ []) do
+    fakes = Path.expand("../../test/support", __DIR__)
+
+    commands =
+      Keyword.merge(
+        [
+          claude_command: ["python3", "-u", Path.join(fakes, "fake_claude.py")],
+          codex_command: ["python3", "-u", Path.join(fakes, "fake_codex.py")]
+        ],
+        commands
+      )
+
+    # Not `scratch_home/1`: that sets `:home` and GIT_CEILING_DIRECTORIES in this
+    # setup_all process, where no case's `restore_env/0` would undo them.
+    dir =
+      Path.expand(
+        "../../tmp/prop/real-cli-trap-#{System.pid()}-#{System.unique_integer([:positive])}/bin",
+        __DIR__
+      )
+
+    called = Path.join(dir, "called")
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+
+    for name <- ~w(claude codex) do
+      shim = Path.join(dir, name)
+      File.write!(shim, "#!/bin/sh\necho \"#{name} $@\" >> '#{called}'\nexit 1\n")
+      File.chmod!(shim, 0o755)
+    end
+
+    path = System.get_env("PATH")
+    System.put_env("PATH", dir <> ":" <> path)
+    for {key, command} <- commands, do: Application.put_env(:hal_c2, key, command)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      System.put_env("PATH", path)
+      for {key, _} <- commands, do: Application.delete_env(:hal_c2, key)
+
+      if File.exists?(called),
+        do: ExUnit.Assertions.flunk("a real CLI ran: #{File.read!(called)}")
+    end)
+  end
+
+  @doc """
   A scratch home holding a throwaway git repository on `main` with one commit, cloned
   from a bare `origin.git` beside it, so commit and push stay in the scratch home.
   Returns `{home, repo}`.
@@ -179,6 +231,62 @@ defmodule HalC2.Prop do
     sup = Process.get({__MODULE__, :services})
     {:ok, _} = Supervisor.restart_child(sup, id)
     :ok
+  end
+
+  @doc """
+  Runs `body`, a case's checks, and answers the property it answers; a case that
+  raises, exits or throws, or that a process linked to it left abnormally, fails
+  instead, printing what happened and `context.()`, taken at once, while the case's
+  services still run.
+
+  PropEr says why a case failed (an exception, a linked process going) only outside
+  quiet mode, which ExUnit runs in, and `when_fail` acts only for a property that
+  answered. Without this such a case fails printing nothing but its input, and a
+  shrunk case that passes on PropEr's last rerun prints nothing at all.
+  """
+  def explain(body, context) do
+    trapping = Process.flag(:trap_exit, true)
+
+    try do
+      result = body.()
+
+      case linked_exits() do
+        [] -> result
+        exits -> explained({:linked_exits, exits}, context)
+      end
+    catch
+      kind, reason ->
+        explained({kind, Exception.format(kind, reason, __STACKTRACE__)}, context)
+    after
+      Process.flag(:trap_exit, trapping)
+    end
+  end
+
+  defp explained({how, what}, context) do
+    message = """
+    The case stopped (#{how}):
+    #{if is_binary(what), do: what, else: inspect(what, pretty: true, limit: :infinity)}
+
+    #{context_report(context)}
+    """
+
+    :proper.whenfail(fn -> IO.puts(message) end, fn -> false end)
+  end
+
+  defp context_report(context) do
+    inspect(context.(), pretty: true, limit: :infinity)
+  catch
+    kind, reason -> "(its context failed too: #{Exception.format(kind, reason)})"
+  end
+
+  # The abnormal exits of linked processes that reached the case while it trapped them.
+  defp linked_exits do
+    receive do
+      {:EXIT, pid, reason} when reason != :normal ->
+        [{pid, reason} | linked_exits()]
+    after
+      0 -> []
+    end
   end
 
   @doc """

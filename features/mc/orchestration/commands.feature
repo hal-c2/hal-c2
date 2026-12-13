@@ -64,7 +64,7 @@ Feature: How the engine accepts commands
 
   # Upstream #18385: two commands sharing an id for two threads at once both reported success,
   # though only one thread changed.
-  @mc @backlog @priority-high
+  @mc
   Scenario: One command id sent to two threads at once succeeds for only one
     When a client dispatches a command to "t1" and a command to "t2" at the same moment, both with id "c4"
     Then exactly one of them succeeds and changes its thread

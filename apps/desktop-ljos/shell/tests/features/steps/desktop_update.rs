@@ -1745,6 +1745,28 @@ pub fn register(steps: &mut Steps) {
         backend(world).borrow_mut().answer_fetches();
         world.sync()
     });
+    // The check under way changes nothing the request could ride on, so a
+    // report carrying the requestId and no outcome is the acknowledgement
+    // the MC's 30 second timeout waits for.
+    steps.step(
+        "the app acknowledges the request at once, with no outcome",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| !reports(w, "req-1").is_empty(),
+                |w| {
+                    format!(
+                        "an acknowledgement for req-1; the MC heard {}",
+                        show(&Value::Array(reports(w, "")))
+                    )
+                },
+            )?;
+            expect!(
+                outcome(world, "req-1").is_none(),
+                "the request already has an outcome"
+            );
+            Ok(())
+        },
+    );
     steps.step(
         "it answers that the app is up to date only after that check",
         |world, _, _| {
