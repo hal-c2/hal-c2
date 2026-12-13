@@ -376,6 +376,56 @@ defmodule HalC2.PullRequestSyncTest do
              pull_requests(id)
   end
 
+  test "a read that sees a thread's oldest finished link reopened syncs it, though its row leaves it out",
+       %{dir: dir} do
+    id = thread!("t-many")
+
+    for n <- 1..21 do
+      {:ok, _} = link(id, n, "manual")
+      closed = %{"state" => "closed", "title" => "PR #{n}", "closedAt" => "2026-03-01T00:00:00Z"}
+      {:ok, _} = sync_link(id, n, closed, nil)
+    end
+
+    row = await_row(id, &(&1["pullRequestsOmitted"] == 1))
+    refute Enum.any?(row["pullRequests"], &(&1["number"] == 1))
+
+    rules!(dir, [
+      stack_rule(404),
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "summaries" => %{
+          "acme/widgets#1" => %{
+            "number" => 1,
+            "title" => "PR 1",
+            "url" => "#{@url}1",
+            "state" => "OPEN",
+            "isDraft" => false,
+            "headRefName" => "feature",
+            "baseRefName" => "main",
+            "updatedAt" => "2026-03-02T00:00:00Z",
+            "author" => %{"login" => "someone"}
+          }
+        }
+      }
+    ])
+
+    pid = start_supervised!({Sync, interval: nil})
+
+    Sync.seen([
+      %{"host" => "github.com", "repository" => "acme/widgets", "number" => 1, "state" => "open"}
+    ])
+
+    # The cast, then the read it queues.
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
   test "a merged pull request settles its thread", %{dir: dir} do
     id = thread!("t-merged")
     {:ok, _} = link(id, 5, "manual")
