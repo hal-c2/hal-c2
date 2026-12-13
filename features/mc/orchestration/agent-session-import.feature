@@ -343,6 +343,21 @@ Feature: Importing history from agents already used on this machine
     And a transcript whose folder was not found is not offered
     And the result says it was truncated
 
+  # Review of #2394: one header read that crashed or hung stopped the whole scan.
+  @mc @priority-low
+  Scenario: A transcript that cannot be read does not hold up a scan
+    Given a session ran in "~/code/app" while one transcript's read crashes and another's never returns
+    When a client scans for agent sessions
+    Then "app" is still offered, within the read timeout
+    And the result says it was truncated
+
+  # Review of #2394: the saved-name index was read whole while imports waited on it.
+  @mc @plugin-codex @priority-low
+  Scenario: A saved-name index past a transcript's read budget names nothing
+    Given a Codex conversation the user named "Cart totals" in an index past a transcript's record budget
+    When it is imported
+    Then its thread title is "Fix the login bug"
+
   # Legacy: apps/server/src/orchestration/decider.ts (reserved imported-session message ids)
   @mc
   Scenario: A new message cannot take an id from the imported-history namespace

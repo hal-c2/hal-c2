@@ -1240,6 +1240,49 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
+  step "a session ran in {string} while one transcript's read crashes and another's never returns",
+       %{args: [folder]} = context do
+    session(context, mkdir(dir(context, folder)), source: "codex")
+
+    crash =
+      transcript_with(
+        context,
+        session(context, mkdir(dir(context, "~/code/broken")), source: "codex")
+      )
+
+    hang =
+      transcript_with(
+        context,
+        session(context, mkdir(dir(context, "~/code/stuck")), source: "codex")
+      )
+
+    World.put_app_env(:agent_sessions_header_timeout, 500)
+
+    World.put_app_env(:agent_sessions_before_header, fn
+      ^crash -> raise "header read crashed"
+      ^hang -> receive do: (:never -> :ok)
+      _path -> :ok
+    end)
+
+    Map.put(context, :folder, dir(context, folder))
+  end
+
+  step "{string} is still offered, within the read timeout", %{args: [title]} = context do
+    assert [%{"title" => ^title, "path" => path}] = context.scan["candidates"]
+    assert path == context.folder
+    context
+  end
+
+  step "a Codex conversation the user named {string} in an index past a transcript's record budget",
+       %{args: [name]} = context do
+    # The transcript holds 4 records; the index holds 6.
+    World.put_app_env(:agent_sessions_max_records, 5)
+    id = HalC2.Environment.uuid4()
+    context = single(context, source: "codex", id: id)
+    write_index(context, id, List.duplicate(name, 6))
+    Map.put(context, :expected_title, "Fix the login bug")
+  end
+
   step "the result says it was truncated", context do
     assert context.scan["truncated"] == true
     context

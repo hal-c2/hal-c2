@@ -17,11 +17,15 @@ defmodule HalC2.AgentSessions do
   history budget, or one that changes while it is read, is skipped whole.
   """
 
+  require Logger
+
   alias HalC2.{Patch, StreamState}
   alias HalC2.Orchestration.Entities
 
   @max_transcripts 5_000
   @cwd_scan_bytes 1024 * 1024
+  # One transcript's header read; past it the transcript is dropped from the scan.
+  @header_timeout 30_000
   # Header reads come in small chunks and share a budget per source, so a scan of a
   # huge history stops at it rather than reading a megabyte of every transcript.
   @header_chunk 8 * 1024
@@ -148,24 +152,45 @@ defmodule HalC2.AgentSessions do
   defp identity(info), do: {info.size, info.mtime, info.inode, info.major_device}
 
   # Reads each transcript's working directory and session id, a few files at a time:
-  # `{transcripts, truncated}`, truncated when a source's header budget ran out.
+  # `{transcripts, truncated}`, truncated when a source's header budget ran out or a
+  # header read crashed or took longer than its timeout (a stalled network disk, say).
+  # Such a transcript is dropped, and the rest are still read.
   defp with_cwds(transcripts) do
-    read =
-      transcripts
-      |> Task.async_stream(&Map.merge(&1, read_header(&1)),
-        max_concurrency: 16,
-        ordered: false,
-        timeout: :infinity
-      )
-      |> Enum.map(fn {:ok, transcript} -> transcript end)
+    {:ok, tasks} = Task.Supervisor.start_link()
+
+    results =
+      try do
+        tasks
+        |> Task.Supervisor.async_stream_nolink(transcripts, &Map.merge(&1, read_header(&1)),
+          max_concurrency: 16,
+          ordered: false,
+          timeout: config(:agent_sessions_header_timeout, @header_timeout),
+          on_timeout: :kill_task,
+          zip_input_on_exit: true
+        )
+        |> Enum.to_list()
+      after
+        # Not waited for: a killed read may still be stuck in the kernel.
+        Process.unlink(tasks)
+        Process.exit(tasks, :shutdown)
+      end
+
+    read = for {:ok, transcript} <- results, do: transcript
+
+    unreadable =
+      for {:exit, {%{path: path}, reason}} <- results do
+        Logger.warning("agent session header unreadable: #{path}: #{inspect(reason)}")
+      end
 
     {for(%{cwd: cwd, child: false} = t <- read, is_binary(cwd), do: t),
-     Enum.any?(read, & &1.out_of_budget)}
+     unreadable != [] or Enum.any?(read, & &1.out_of_budget)}
   end
 
   # The working directory and, as far as the header tells, the session id (Claude
   # names the file after it).
   defp read_header(%{source: source, path: path} = transcript) do
+    # A test stands in for a read that crashes or hangs.
+    if before = config(:agent_sessions_before_header, nil), do: before.(path)
     fallback = if source == "claudeAgent", do: Path.basename(path, ".jsonl")
 
     read = %{
@@ -683,17 +708,28 @@ defmodule HalC2.AgentSessions do
   defp codex_names do
     home = System.get_env("CODEX_HOME") || Path.join(user_home(), ".codex")
 
-    # A damaged or oversized index names nothing.
-    case each_record(Path.join(home, "session_index.jsonl"), %{}, %{}, fn
-           %{"id" => id, "thread_name" => name}, acc when is_binary(id) ->
-             {:cont, if(trimmed(name), do: Map.put(acc, id, trimmed(name)), else: acc)}
+    path = Path.join(home, "session_index.jsonl")
+    max_bytes = max_import_bytes()
+    read = %{max_bytes: max_bytes, max_records: config(:agent_sessions_max_records, @max_records)}
 
-           _record, acc ->
-             {:cont, acc}
-         end) do
-      {:ok, names} -> names
+    # A damaged or oversized index, past a transcript's bytes or records, names
+    # nothing; it is read under the import lock.
+    with {:ok, %{type: :regular, size: size}} when size <= max_bytes <- File.stat(path),
+         {:ok, names} <- index_names(path, read) do
+      names
+    else
       _ -> %{}
     end
+  end
+
+  defp index_names(path, read) do
+    each_record(path, %{}, read, fn
+      %{"id" => id, "thread_name" => name}, acc when is_binary(id) ->
+        {:cont, if(trimmed(name), do: Map.put(acc, id, trimmed(name)), else: acc)}
+
+      _record, acc ->
+        {:cont, acc}
+    end)
   end
 
   # The sessions of threads that moved from this MC to another (`HalC2.ThreadMove`),

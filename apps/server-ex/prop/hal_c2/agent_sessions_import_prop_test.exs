@@ -6,13 +6,17 @@ defmodule HalC2.AgentSessionsImportPropTest do
   Codex transcripts of one project folder are written one at a time, each of a
   kind: `:ok`, or past one of its own budgets (`:records`, `:history`, `:deep`,
   test-sized through config). The commands write a transcript; import the project;
-  import it while one transcript changes as it is read; and run two imports at once,
-  as two clients would. After every import:
+  import it while one transcript changes as it is read; import it while one
+  transcript's header read crashes or hangs; and run two imports at once, as two
+  clients would. After every import:
 
   - every `:ok` transcript not changed during this read is imported, and counts as
     imported in every import after it, never as a second thread;
   - every transcript past a budget, and the one that changed, counts as skipped and
     is no thread;
+  - a transcript whose header read crashed or hung is dropped from that import,
+    neither imported nor counted (which folder it ran in is unknown), while the
+    rest import as usual;
   - two imports at once both report what one import alone would, since they read
     one after the other.
   """
@@ -48,6 +52,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
         HalC2.Prop.put_env(:agent_sessions_home, agents)
         HalC2.Prop.put_env(:agent_sessions_max_records, @max_records)
         HalC2.Prop.put_env(:agent_sessions_max_history_bytes, @max_history)
+        HalC2.Prop.put_env(:agent_sessions_header_timeout, 200)
 
         HalC2.Prop.start_services([
           {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -95,19 +100,26 @@ defmodule HalC2.AgentSessionsImportPropTest do
       ] ++
         if(numbers == [],
           do: [],
-          else: [{1, {:call, __MODULE__, :import_changing, [elements(numbers)]}}]
+          else: [
+            {1, {:call, __MODULE__, :import_changing, [elements(numbers)]}},
+            {1,
+             {:call, __MODULE__, :import_unreadable,
+              [elements(numbers), elements([:crash, :hang])]}}
+          ]
         )
     )
   end
 
   def precondition(m, {:call, _, :write, [n, _]}), do: n == map_size(m.transcripts)
   def precondition(m, {:call, _, :import_changing, [n]}), do: Map.has_key?(m.transcripts, n)
+  def precondition(m, {:call, _, :import_unreadable, [n, _]}), do: Map.has_key?(m.transcripts, n)
   def precondition(_m, _call), do: true
 
   def next_state(m, _result, {:call, _, :write, [n, kind]}),
     do: put_in(m, [:transcripts, n], %{kind: kind, imported: false})
 
   def next_state(m, _result, {:call, _, :import_changing, [n]}), do: take(m, n)
+  def next_state(m, _result, {:call, _, :import_unreadable, [n, _]}), do: take(m, n)
   def next_state(m, _result, {:call, _, _import, []}), do: take(m, nil)
 
   def postcondition(_m, {:call, _, :write, _}, _result), do: true
@@ -120,6 +132,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
   def postcondition(m, {:call, _, :import_changing, [n]}, result),
     do: result == expected(m, n)
 
+  def postcondition(m, {:call, _, :import_unreadable, [n, _]}, result),
+    do: result == expected(m, n, n)
+
   # An import takes every `:ok` transcript but the one that changed under it, unless
   # an earlier import already took that one.
   defp take(m, changed) do
@@ -131,14 +146,18 @@ defmodule HalC2.AgentSessionsImportPropTest do
     %{m | transcripts: transcripts}
   end
 
-  defp expected(m, changed) do
-    after_import = take(m, changed).transcripts |> Map.values()
-    imported = Enum.count(after_import, & &1.imported)
+  # `dropped` is a transcript whose header the import could not read: it counts
+  # neither way, though a thread an earlier import made of it stays.
+  defp expected(m, changed, dropped \\ nil) do
+    after_import = take(m, changed).transcripts
+    threads = after_import |> Map.values() |> Enum.count(& &1.imported)
+    seen = after_import |> Map.delete(dropped) |> Map.values()
+    imported = Enum.count(seen, & &1.imported)
 
     %{
       "importedCount" => imported,
-      "skippedCount" => length(after_import) - imported,
-      "threads" => imported
+      "skippedCount" => length(seen) - imported,
+      "threads" => threads
     }
   end
 
@@ -219,6 +238,25 @@ defmodule HalC2.AgentSessionsImportPropTest do
       run_import()
     after
       :telemetry.detach(id)
+    end
+  end
+
+  # Transcript `n`'s header read crashes or never returns during this import.
+  @doc false
+  def import_unreadable(n, how) do
+    %{agents: agents} = Process.get(:case)
+    path = path(agents, n)
+
+    Application.put_env(:hal_c2, :agent_sessions_before_header, fn
+      ^path when how == :crash -> raise "header read crashed"
+      ^path -> receive do: (:never -> :ok)
+      _other -> :ok
+    end)
+
+    try do
+      ExUnit.CaptureLog.with_log(&run_import/0) |> elem(0)
+    after
+      Application.delete_env(:hal_c2, :agent_sessions_before_header)
     end
   end
 
