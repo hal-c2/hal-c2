@@ -8,7 +8,7 @@ scenario the ledger claims but no proof holds, so the claim and the
 proof cannot drift apart. Scenarios a QML test proves instead still get
 the backlog tag: the ledger claims only what a counted runner runs
 (#213). Each surface's proof is its Ljós runner's RATCHET alone: the
-desktop-ljos one (#1661) and the mobile-ljos one (#2072). A runner's
+desktop one (#1661) and the mobile one (#2072). A runner's
 default scope is its own default-globs.txt (plus, for the desktop, every
 file whose leading comment block names its runner: behaviour only that
 shell has, such as its bounded side streams); the scope says what runs,
@@ -36,20 +36,20 @@ FEATURES = ROOT / "features"
 # RATCHET is), but a held id outside it fails that runner's default run
 # as missing, so it fails here too.
 DEFAULT_SCOPES = {
-    "desktop": ROOT / "apps/desktop-ljos/shell/tests/features/default-globs.txt",
-    "mobile": ROOT / "apps/mobile-ljos/tests/features/default-globs.txt",
+    "desktop": ROOT / "apps/desktop/shell/tests/features/default-globs.txt",
+    "mobile": ROOT / "apps/mobile/tests/features/default-globs.txt",
 }
 # The Ljós shells' own proof: the scenario ids that pass there, held in
 # their RATCHETs.
 RATCHETS = {
-    "desktop": ROOT / "apps/desktop-ljos/shell/tests/features/RATCHET",
-    "mobile": ROOT / "apps/mobile-ljos/tests/features/RATCHET",
+    "desktop": ROOT / "apps/desktop/shell/tests/features/RATCHET",
+    "mobile": ROOT / "apps/mobile/tests/features/RATCHET",
 }
 SURFACES = list(RATCHETS)
 # A feature file whose leading comment block names one of these is run, all
 # of it, by that surface's other runner as well as by the globs above.
 HEADER_RUNNERS = {
-    "desktop": "apps/desktop-ljos/shell/tests/features",
+    "desktop": "apps/desktop/shell/tests/features",
 }
 
 
@@ -239,7 +239,7 @@ def already_backlogged(row: Row, surface: str) -> bool:
 
 def header_names(path: Path, runner: str) -> bool:
     """Whether the file's leading '#' lines name `runner`, as the
-    desktop-ljos harness's default_globs reads them."""
+    the desktop harness's default_globs reads them."""
     with path.open(encoding="utf-8") as f:
         for line in f:
             if not line.startswith("#"):

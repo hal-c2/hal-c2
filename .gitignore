@@ -24,7 +24,7 @@ __screenshots__/
 .gstack/
 .plans/
 /audits/
-apps/desktop-ljos/licenses/
+apps/desktop/licenses/
 /.generated/
 .github/pr-assets/
 native/**/target/

@@ -213,7 +213,7 @@ Feature: The desktop's terminal drawer
 
   Rule: The drawer has its own room under the thread
 
-    # On macOS the desktop-ljos drawer ran past the window's right edge: its buttons were
+    # On macOS the desktop drawer ran past the window's right edge: its buttons were
     # gone and its list showed only icons.
     @desktop
     Scenario Outline: The drawer's buttons and its list of terminals are inside the window

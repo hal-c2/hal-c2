@@ -7,7 +7,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (plugin.json provider contribution)
 #   apps/server-ex/lib/hal_c2/settings.ex (validate/1 checks instance config against the manifest)
 #   plugins/grok/plugin.json, plugins/grok/mc/grok.ex
-#   apps/desktop-ljos/shell/src/provider/drivers.rs (static table is only a fallback; the phone shares it)
+#   apps/desktop/shell/src/provider/drivers.rs (static table is only a fallback; the phone shares it)
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features plugins/provider-manifest-settings.feature
@@ -91,7 +91,7 @@ Feature: Provider instance settings come from the provider plugin's manifest
     Then Grok is not offered as a provider
     And Claude keeps working
 
-  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs
+  # Proved by apps/desktop/shell/tests/hub/provider_settings.rs
   # (manifest fields replace the static driver table for an instance's form).
   @desktop @backlog-desktop
   Scenario: The desktop builds the Providers form from the manifest fields
@@ -100,8 +100,8 @@ Feature: Provider instance settings come from the provider plugin's manifest
     Then Grok's form shows the fields the manifest declares, in their order
 
   # The phone shares the desktop's Rust controller, which
-  # apps/desktop-ljos/shell/tests/hub/provider_settings.rs proves; it stays
-  # backlog until a mobile-ljos step runs it.
+  # apps/desktop/shell/tests/hub/provider_settings.rs proves; it stays
+  # backlog until a phone step runs it.
   @mobile @backlog-mobile
   Scenario: The phone builds the Providers form from the manifest fields
     Given the MC reports instance settings for Grok from its manifest

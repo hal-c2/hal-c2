@@ -7,8 +7,8 @@
 #   packages/contracts/src/keybindings.ts (flows.open)
 #   command palette: "Open flows" (flows.open)
 #   packages/qml/HalC2/Bricks/FlowsPage.qml, NodeEditor.qml, NodeAddMenu.qml, NodeInspector.qml, js/nodeGraph.js
-#   apps/desktop-ljos/shell/src/controllers/flows/mod.rs
-#   Run by apps/desktop-ljos/shell/tests/features (steps/flows.rs).
+#   apps/desktop/shell/src/controllers/flows/mod.rs
+#   Run by apps/desktop/shell/tests/features (steps/flows.rs).
 #   Blender's node editor, as the interaction reference only
 
 Feature: Editing flows as nodes

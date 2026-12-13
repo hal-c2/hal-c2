@@ -417,7 +417,7 @@ export async function syncThirdPartyLicenseNotices(configFile: string | URL): Pr
 
 /**
  * The SPDX texts of `licenseIds` as one notice, for a package that ships no
- * notice file of its own (desktop-ljos's Rust crates do this). Null while a
+ * notice file of its own (desktop's Rust crates do this). Null while a
  * text is missing and `allowMissing` allows that, as generated notices are.
  */
 export async function spdxNoticeText(

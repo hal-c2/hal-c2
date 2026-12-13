@@ -1,9 +1,9 @@
 # Open source license notices
 
 License notices are generated independently for each client that ships them. The Ljós desktop
-stages its own beside its binary (`apps/desktop-ljos/scripts/third-party-licenses.ts`).
+stages its own beside its binary (`apps/desktop/scripts/third-party-licenses.ts`).
 
-- The phone (mobile-ljos) has no manifest yet. The custom notices tagged `mobile-ljos` are what
+- The phone has no manifest yet. The custom notices tagged `mobile` are what
   it ships of the shared ones; an APK has no directory beside the binary, so its manifest will
   have to be compiled in.
 
@@ -26,7 +26,7 @@ preventing incomplete release artifacts.
 
 The repository-level `third-party-licenses.config.json` holds manually maintained exceptions for
 all clients. Add an entry to `customNotices` for adapted icons, fonts, media, native modules, or
-another asset that did not come from an npm package. The clients are `desktop-ljos` and `mobile-ljos`:
+another asset that did not come from an npm package. The clients are `desktop` and `mobile`:
 
 ```json
 {
@@ -39,7 +39,7 @@ another asset that did not come from an npm package. The clients are `desktop-lj
     }
   ],
   "sourceUrl": "https://example.com/source",
-  "bundles": ["assets", "mobile-ljos"]
+  "bundles": ["assets", "mobile"]
 }
 ```
 

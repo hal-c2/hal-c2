@@ -7,10 +7,10 @@
 #   testing, so an earlier failure on the same commit still counts. The main
 #   check tests the commits since `verified`, `MC check` and its
 #   proof-coverage check among them whenever the MC changed;
-# - every desktop-ljos.yml job, its scenario shards included. A shard added
+# - every desktop.yml job, its scenario shards included. A shard added
 #   there must be added here, or a release never sees it; one removed there
 #   fails here as never run.
-# A workflow that never ran on the commit (desktop-ljos runs only on its
+# A workflow that never ran on the commit (desktop.yml runs only on its
 # paths, so dispatch it on the release commit first) counts as missing, not
 # as passed.
 set -euo pipefail

@@ -105,8 +105,8 @@ Feature: Running agents in a sandbox
 
   # CLIENT SCENARIOS (settings row, composer indicator) go below this line.
 
-  # Desktop: apps/desktop-ljos/shell/tests/features (steps/project_settings.rs). The phone shows
-  # the same ProjectSettings brick from the desktop shell's controller (apps/desktop-ljos/shell/src/controllers/project_settings.rs),
+  # Desktop: apps/desktop/shell/tests/features (steps/project_settings.rs). The phone shows
+  # the same ProjectSettings brick from the desktop shell's controller (apps/desktop/shell/src/controllers/project_settings.rs),
   # which no test drives yet. The TUI's rows: apps/tui/src/host/sections/projects.test.ts.
   @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: The user turns a project's agent sandbox on and back off
