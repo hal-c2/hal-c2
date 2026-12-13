@@ -500,20 +500,31 @@ defmodule HalC2.Attachments do
   @doc """
   A turn's text with where each attachment is saved, so agents can open files (and
   images they cannot take natively), then what each Snap Shot read from its window, as
-  untrusted data. A note that would take the text past what a provider takes
+  untrusted data. Where a file is saved always goes in, since the agent cannot open it
+  otherwise; a window note that would take the text past what a provider takes
   (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`) is left out.
   """
   def prompt_text(text, attachments) do
     saved =
-      for %{path: path} = attachment <- attachments,
-          is_binary(path),
-          do: ~s([Attached #{attachment.type} "#{attachment.name}" is saved at: #{path}])
+      Enum.reduce(attachments, text || "", fn
+        %{path: path} = attachment, text when is_binary(path) ->
+          join_note(
+            text,
+            ~s([Attached #{attachment.type} "#{attachment.name}" is saved at: #{path}])
+          )
 
-    Enum.reduce(saved ++ window_notes(attachments), text || "", fn note, text ->
-      next = if text == "", do: note, else: text <> "\n\n" <> note
+        _attachment, text ->
+          text
+      end)
+
+    Enum.reduce(window_notes(attachments), saved, fn note, text ->
+      next = join_note(text, note)
       if String.length(next) <= @long_text_chars, do: next, else: text
     end)
   end
+
+  defp join_note("", note), do: note
+  defp join_note(text, note), do: text <> "\n\n" <> note
 
   @doc """
   What each Snap Shot among `attachments` read from its window, as untrusted JSON

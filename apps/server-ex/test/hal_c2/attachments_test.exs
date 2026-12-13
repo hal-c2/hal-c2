@@ -843,11 +843,19 @@ defmodule HalC2.AttachmentsTest do
                )
     end
 
-    test "a note that would take the text past 120,000 characters is left out" do
+    test "a window note that would take the text past 120,000 characters is left out" do
       text = String.duplicate("a", 119_900)
 
       assert Attachments.prompt_text(text, [@snap]) ==
                text <> "\n\n[Attached image \"w.png\" is saved at: /a/w.png]"
+    end
+
+    test "where a file is saved goes in even past 120,000 characters" do
+      text = String.duplicate("a", 120_000)
+      pdf = %{type: "file", name: "spec.pdf", path: "/a/spec.pdf"}
+
+      assert Attachments.prompt_text(text, [pdf]) ==
+               text <> "\n\n[Attached file \"spec.pdf\" is saved at: /a/spec.pdf]"
     end
   end
 end
