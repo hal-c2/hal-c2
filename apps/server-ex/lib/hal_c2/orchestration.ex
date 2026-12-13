@@ -2524,11 +2524,16 @@ defmodule HalC2.Orchestration do
   # mark (`titleRegeneration`). It is an effect on its own lane, so it neither
   # waits for nor delays the thread's provider work; a first title that fails
   # is retried by the effect worker, a regeneration is tried once.
-  defp generate_title(thread_id, text, attachments, previous \\ nil) do
+  defp generate_title(thread_id, text, attachments, previous \\ nil, fork_source \\ nil) do
     HalC2.Orchestration.Effects.enqueue(
       thread_id,
       "thread-title.generate",
-      %{"text" => text, "attachments" => attachments, "previous" => previous},
+      %{
+        "text" => text,
+        "attachments" => attachments,
+        "previous" => previous,
+        "forkSource" => fork_source
+      },
       "title"
     )
   end
@@ -2556,7 +2561,8 @@ defmodule HalC2.Orchestration do
     opts = [
       attachments: args["attachments"] || [],
       previous_title: previous,
-      pull_requests: pull_requests
+      pull_requests: pull_requests,
+      fork_source: args["forkSource"]
     ]
 
     case HalC2.TextGeneration.thread_title(root || System.tmp_dir!(), args["text"] || "", opts) do
@@ -2601,19 +2607,76 @@ defmodule HalC2.Orchestration do
 
   defp regenerate_title(thread_id) do
     # The first message counts, so older runs' are read too.
-    {previous, messages} =
+    {thread, messages, ordinals} =
       HalC2.Streams.read(thread_id, fn state ->
-        {(StreamState.get(state, "thread")[thread_id] || %{})["title"] || "",
-         state
-         |> StreamState.all("message")
-         |> Enum.filter(&(&1["role"] in ["user", "assistant"] and &1["streaming"] != true))}
+        {StreamState.get(state, "thread")[thread_id] || %{}, title_messages(state),
+         run_ordinals(state)}
       end)
 
+    {messages, fork_source} = fork_title_context(thread, messages, ordinals)
+
     case HalC2.TextGeneration.Prompts.thread_context(messages) do
-      {"", []} -> title_settled(thread_id)
-      {text, attachments} -> generate_title(thread_id, text, attachments, previous)
+      {"", []} ->
+        title_settled(thread_id)
+
+      {text, attachments} ->
+        generate_title(thread_id, text, attachments, thread["title"] || "", fork_source)
     end
   end
+
+  defp title_messages(state) do
+    state
+    |> StreamState.all("message")
+    |> Enum.filter(&(&1["role"] in ["user", "assistant"] and &1["streaming"] != true))
+  end
+
+  # Runs a rewind dropped are not part of the conversation.
+  defp run_ordinals(state) do
+    for run <- StreamState.list(state, "run"),
+        run["status"] != "rolled_back",
+        into: %{},
+        do: {run["id"], run["ordinal"]}
+  end
+
+  # A fork holds a copy of its source's history: it is titled from its own messages,
+  # with its source's title and messages up to the fork point (a fork of a fork's
+  # include what it inherited) as `fork_source`. A fork whose source is gone, or
+  # that has no messages of its own yet, is titled from what it holds.
+  defp fork_title_context(
+         %{"forkedFrom" => %{"type" => "run", "threadId" => source_id, "runId" => run_id}},
+         messages,
+         ordinals
+       )
+       when is_map_key(ordinals, run_id) do
+    point = ordinals[run_id]
+    own = Enum.filter(messages, &(&1["runId"] == nil or (ordinals[&1["runId"]] || 0) > point))
+
+    source =
+      HalC2.Streams.read(source_id, fn state ->
+        source = StreamState.get(state, "thread")[source_id]
+
+        if source != nil and source["deletedAt"] == nil do
+          source_ordinals = run_ordinals(state)
+
+          {source["title"] || "",
+           Enum.filter(
+             title_messages(state),
+             &((source_ordinals[&1["runId"]] || point + 1) <= point)
+           )}
+        end
+      end)
+
+    with [_ | _] <- own,
+         {title, inherited} <- source,
+         {history, _} when history != "" <- HalC2.TextGeneration.Prompts.thread_context(inherited) do
+      {own, %{"title" => title, "history" => history}}
+    else
+      _ when source == nil and own != [] -> {own, nil}
+      _ -> {messages, nil}
+    end
+  end
+
+  defp fork_title_context(_thread, messages, _ordinals), do: {messages, nil}
 
   @doc """
   Starts the run a prepared workspace was waiting for (`prepared-run.release`),

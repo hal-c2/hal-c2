@@ -366,6 +366,10 @@ impl Mc for WindowMc {
         self.inner.get(path, self.bind(reply));
     }
 
+    fn get_on(&self, environment: &str, path: &str, reply: Reply) {
+        self.inner.get_on(environment, path, self.bind(reply));
+    }
+
     fn open_stream(
         &self,
         path: &str,

@@ -821,6 +821,21 @@ defmodule HalC2.TextGenerationTest do
     assert [%{"id" => "i1"}] = attachments
   end
 
+  test "a fork's title prompt bounds the inherited history, and a source without history adds none" do
+    source = %{"title" => "Sidebar re-renders", "history" => String.duplicate("h", 20_000)}
+    prompt = Prompts.thread_title("ok now mobile", "the fork", [], [], "", source)
+
+    assert prompt =~ ~s(This thread is a fork of the thread "Sidebar re-renders".)
+    assert prompt =~ "Thread contents after the fork:\nok now mobile"
+    assert prompt =~ String.duplicate("h", 1_000)
+    refute prompt =~ String.duplicate("h", 8_001)
+
+    empty =
+      Prompts.thread_title("ok now mobile", "the fork", [], [], "", %{source | "history" => ""})
+
+    assert empty == Prompts.thread_title("ok now mobile", "the fork", [], [], "")
+  end
+
   test "an Antigravity profile with global hooks or MCP servers cannot write text", %{
     tmp_dir: dir
   } do

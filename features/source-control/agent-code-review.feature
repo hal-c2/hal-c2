@@ -18,6 +18,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
 #   https://github.com/hal-c2/hal-c2/issues/1797 (an unsandboxed review fetches only the submodules its base branch already reaches)
 #   https://github.com/hal-c2/hal-c2/issues/1800 (the host-side git work around a review is bounded in time and in what it writes)
+#   https://github.com/hal-c2/hal-c2/issues/1855 (Stop ends a review's checkout still under way)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
@@ -25,6 +26,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/2103 (a late-bound login, a recycled login's warning, a refused checkout's approval)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   https://github.com/hal-c2/hal-c2/issues/1634 (checkouts no review owns are swept; a merged or closed pull request's checkout goes)
+#   https://github.com/hal-c2/hal-c2/issues/1687 (the reviews list leaves out findings; the page reads the open review's)
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
 #   The user's cluster of a Linux MC with Podman and a Mac with no container runtime: the Mac's reviews that need a sandbox go to the Linux MC
@@ -752,6 +754,17 @@ Feature: Agent code review
       Given a review's checkout here may write no bytes at all
       When the user starts a review of #12
       Then the review of #12 is failed saying "wrote more than 0 bytes"
+
+    # Stop ends a review's checkout still under way, so a stopped review writes no
+    # more of its fetch, worktree or bundle here (#1855).
+    @mc
+    Scenario: Stopping a review whose checkout is still being fetched ends the fetch
+      Given the fetches of a review's checkout wait until they are let go
+      And the user starts a review of #12
+      And the checkout of #12 is being fetched
+      When the user stops the review of #12
+      Then the review of #12 is failed saying "Stopped."
+      And nothing fetches #12 any more
 
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
@@ -1582,6 +1595,15 @@ Feature: Agent code review
       Given a review of #12 is running
       When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
       Then the clients of its thread see a review of #12 waiting with the verdict "changes requested"
+
+    # #1687: the list goes whole to every client on each change, so it leaves out
+    # what only the review a user opens shows.
+    @mc
+    Scenario: The reviews list leaves out the findings, which opening a review reads
+      Given a review of #12 is running
+      When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
+      Then the reviews list shows #12 waiting without its summary or comments
+      And opening the review of #12 reads its verdict, summary and comments
 
     @desktop @mobile @tui @backlog-mobile @backlog-tui
     Scenario: The reviews page lists reviews by state
