@@ -1152,6 +1152,23 @@ defmodule HalC2.PluginsTest do
     assert %{restarts: 0, last_error: nil} = plugin("notes")
   end
 
+  # Plugins that start agents on provider instances hear of it; a plugin that asked only
+  # for Slack does not.
+  test "another account signing in to a provider instance reaches the plugins that run agents" do
+    listener("slacker")
+    listener("runner", "threads:create")
+
+    Plugins.provider_account("codex-work")
+    assert_receive {:heard, "runner", %{"type" => "provider.account"} = event, runner}
+    assert event == %{"type" => "provider.account", "instanceId" => "codex-work"}
+
+    # Every delivery started as the host handled the cast; the runner's has ended.
+    :sys.get_state(Plugins)
+    await_down(runner)
+    refute_received {:heard, "slacker", _, _}
+    refute_received {:heard, "runner", _, _}
+  end
+
   test "a Slack event waiting behind a slow handler is dropped when the plugin is turned off" do
     {first, waiting, _previous} = queued_behind_slow_handler()
 
@@ -1463,10 +1480,12 @@ defmodule HalC2.PluginsTest do
   defp enable_listener,
     do: Plugins.handle("enable", %{"id" => "listener", "acceptPermissions" => ["slack:read"]})
 
-  # A package granted `slack:read` whose `handle_event` tells the test process what it
+  # A package granted `permission` whose `handle_event` tells the test process what it
   # heard, and holds an event marked `hold` until sent `:go`.
-  defp listener(id) do
-    Process.register(self(), :hal_c2_plugins_test)
+  defp listener(id, permission \\ "slack:read") do
+    unless Process.whereis(:hal_c2_plugins_test),
+      do: Process.register(self(), :hal_c2_plugins_test)
+
     dir = Path.join(plugins_dir(), id)
     File.mkdir_p!(Path.join(dir, "mc"))
 
@@ -1478,12 +1497,12 @@ defmodule HalC2.PluginsTest do
         "version" => "1",
         "description" => "Hears Slack.",
         "apiVersion" => 1,
-        "permissions" => [%{"id" => "slack:read", "reason" => "The test."}]
+        "permissions" => [%{"id" => permission, "reason" => "The test."}]
       })
     )
 
     File.write!(Path.join(dir, "mc/listener.ex"), """
-    defmodule HalC2PluginsTest.Listener do
+    defmodule HalC2PluginsTest.#{Macro.camelize(id)} do
       @behaviour HalC2.Plugins.Extension
 
       @impl true
@@ -1499,7 +1518,9 @@ defmodule HalC2.PluginsTest do
     """)
 
     Plugins.handle("rescan", %{})
-    assert {:ok, %{"status" => "running"}} = enable_listener()
+
+    assert {:ok, %{"status" => "running"}} =
+             Plugins.handle("enable", %{"id" => id, "acceptPermissions" => [permission]})
   end
 
   defp monitors do

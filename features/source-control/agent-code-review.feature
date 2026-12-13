@@ -1,5 +1,6 @@
 # Sources:
 #   plugins/code-review/plugin.json (settings, permissions, pages, thread kinds)
+#   apps/server-ex/lib/hal_c2/provider_usage_limits.ex (an instance's account changing ends a usage-limit pause)
 #   apps/server-ex/lib/hal_c2/open_shell/review.ex, broker.ex (review sandboxes, their lease and the report broker)
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex, codex/thread_runtime.ex (a sandboxed turn skips this machine's checks, skills, tasks and quota)
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
@@ -1228,6 +1229,17 @@ Feature: Agent code review
       And the user picks another model for "code-review"
       Then "code-review" no longer says reviews are paused
       And the review of #12 is running again
+
+    # The limit was the account's: another account of the same provider has its own. A
+    # sign-out, or an account change on another provider, leaves the pause.
+    @mc
+    Scenario: Signing in to another account ends a usage-limit pause
+      Given a review of #12 is running
+      And the agent's provider is signed in as "ada@example.com"
+      When the agent's turn ends because its usage limit is reached
+      And the agent's provider is signed in as "grace@example.com" instead
+      Then the review of #12 is running again
+      And "code-review" no longer says reviews are paused
 
     # Asking to look is the user's say-so, as a start is.
     @mc

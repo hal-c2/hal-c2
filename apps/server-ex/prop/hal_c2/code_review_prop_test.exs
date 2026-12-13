@@ -19,7 +19,8 @@ defmodule HalC2.CodeReviewPropTest do
   dismiss, discard and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
   until the limit resets, restarts included, unless the user asks for a review, looks,
-  resumes the queue or picks another model; a limit a run of the old model hits after
+  resumes the queue, picks another model or signs in to another account of the instance
+  reviews run on; a limit a run of the old model hits after
   that only queues it; a queued review the user asks to start now starts next),
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, and
@@ -679,6 +680,8 @@ defmodule HalC2.CodeReviewPropTest do
         {5, {:call, __MODULE__, :start, [key]}},
         {2, {:call, __MODULE__, :retry, [key]}},
         {if(m.paused, do: 3, else: 1), {:call, __MODULE__, :resume, []}},
+        {if(m.paused, do: 2, else: 1),
+         {:call, __MODULE__, :account_changed, [oneof(~w(codex claudeAgent))]}},
         {2, {:call, __MODULE__, :approve, [key, frequency([{4, true}, {1, false}])]}},
         {1, {:call, __MODULE__, :unapprove, [key]}},
         {2, {:call, __MODULE__, :dismiss, [commented, oneof([1, 2]), boolean()]}},
@@ -778,7 +781,7 @@ defmodule HalC2.CodeReviewPropTest do
   # everything a review owns or a run is preparing, planted or not.
   @swept %{orphan: false, empty: false, owned: [], preparing: []}
 
-  @plugin_commands ~w(refresh poll start start_stop end_start retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
+  @plugin_commands ~w(refresh poll start start_stop end_start retry resume account_changed approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
 
   def precondition(m, call), do: allowed?(m, call) and not contested?(m, call)
 
@@ -1125,6 +1128,13 @@ defmodule HalC2.CodeReviewPropTest do
 
   # The user ends a pause now, whatever set it.
   defp step(m, {:call, _, :resume, []}), do: {%{unpause(m) | failures: 0} |> pump(), :ok}
+
+  # Another account signed in to the instance reviews run on (codex) ends a pause, as
+  # the pause was the account's that hit the limit; another instance's changes nothing.
+  defp step(%{paused: true} = m, {:call, _, :account_changed, ["codex"]}),
+    do: {%{unpause(m) | failures: 0} |> pump(), nil}
+
+  defp step(m, {:call, _, :account_changed, _}), do: {m, nil}
 
   defp step(m, {:call, _, :late_published, _}), do: {m, :ok}
 
@@ -2367,6 +2377,12 @@ defmodule HalC2.CodeReviewPropTest do
       "resetAt" => "2999-01-01T00:00:00Z"
     }
 
+    apply(@server, :handle_event, [event, %{}])
+    observe(nil)
+  end
+
+  def account_changed(instance) do
+    event = %{"type" => "provider.account", "instanceId" => instance}
     apply(@server, :handle_event, [event, %{}])
     observe(nil)
   end
