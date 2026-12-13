@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Providers.Opencode do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/providers/opencode.feature`: OpenCode's ACP mode (`opencode acp`),
   played by the scripted fake (`HalC2.Test.FakeAcp`) behind the instance's binary path.
@@ -1499,7 +1501,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   # A shell line that makes the fake report the latest version from now on.
   defp upgrades(dir),
     do:
-      ~s|python3 -c 'import json,os,sys; p=sys.argv[1]; c=json.load(open(p)); c["version"]="#{@latest}"; f=open(p+".new","w"); json.dump(c,f); f.close(); os.replace(p+".new",p)' '#{Path.join(dir, "config.json")}'|
+      ~s|python3 -c 'import json,os,sys; p=sys.argv[1]; c=json.load(open(p)); c["version"]="#{@latest}"; f=open(p+".new","w"); json.dump(c,f); f.close(); os.replace(p+".new",p)' #{sh(Path.join(dir, "config.json"))}|
 
   # OpenCode's own installer keeps it in `~/.opencode/bin`, and `opencode upgrade`
   # updates it in place.
@@ -1516,13 +1518,13 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}' FAKE_BIN="$0"
+    export FAKE_DIR=#{sh(dir)} FAKE_BIN="$0"
     if [ "$1" = upgrade ]; then
-      echo "$@" >> '#{Path.join(dir, "updates.log")}'
+      echo "$@" >> #{sh(Path.join(dir, "updates.log"))}
       #{upgrades(dir)}
       exit 0
     fi
-    exec python3 -u '#{script}' "$@"
+    exec python3 -u #{sh(script)} "$@"
     """)
 
     context
@@ -1548,7 +1550,7 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     File.write!(npm, """
     #!/bin/sh
-    echo "$@" >> '#{Path.join(prefix, "npm.log")}'
+    echo "$@" >> #{sh(Path.join(prefix, "npm.log"))}
     #{upgrades(dir)}
     """)
 
@@ -2736,9 +2738,9 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}' FAKE_BIN="$0"
+    export FAKE_DIR=#{sh(dir)} FAKE_BIN="$0"
     sleep 6
-    exec python3 -u '#{script}' "$@"
+    exec python3 -u #{sh(script)} "$@"
     """)
 
     File.chmod!(bin, 0o755)

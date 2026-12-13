@@ -136,6 +136,7 @@ settings/scheduled-tasks.feature
 source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
+source-control/pull-request-review.feature
 timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command

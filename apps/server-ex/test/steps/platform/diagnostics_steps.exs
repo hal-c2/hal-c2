@@ -180,9 +180,9 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     context
   end
 
-  step "the MC samples the processes under it every fifteen seconds", context do
-    assert snapshot()["sampleIntervalMs"] == 15_000
-    assert timer_ms() in 2_001..15_000
+  step "the MC takes no samples of the processes under it on its own", context do
+    assert %{timer: nil} = :sys.get_state(HalC2.Diagnostics)
+    assert snapshot()["sampleIntervalMs"] == 0
     context
   end
 
@@ -214,10 +214,10 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     World.put_client(context, client)
   end
 
-  step "the MC goes back to sampling every fifteen seconds", context do
-    assert :sys.get_state(HalC2.Diagnostics).watchers == %{}
-    assert snapshot()["sampleIntervalMs"] == 15_000
-    assert timer_ms() > 2_000
+  step "the MC stops sampling on its own", context do
+    assert %{watchers: watchers, timer: nil} = :sys.get_state(HalC2.Diagnostics)
+    assert watchers == %{}
+    assert snapshot()["sampleIntervalMs"] == 0
     context
   end
 
