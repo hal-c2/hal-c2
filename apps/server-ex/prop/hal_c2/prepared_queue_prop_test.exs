@@ -8,7 +8,9 @@ defmodule HalC2.PreparedQueuePropTest do
   can take a follow-up out of the queue at any point. A retry is taken only while no
   other run ever started (queued, or cancelled from the queue), and frees the ones
   still queued to follow it again. No run starts while the first one waits or ended
-  this way. Progress (`prepared-run.progress`) is taken only while the run waits.
+  this way. Progress (`prepared-run.progress`) is taken only while the run waits. A
+  setup's release that comes after the run ended (`WorktreeSetup.release/2`) changes
+  nothing, and after a stop it says so, so the setup ends as cancelled, not failed.
   """
 
   use ExUnit.Case, async: false
@@ -73,6 +75,7 @@ defmodule HalC2.PreparedQueuePropTest do
       {1, {:call, __MODULE__, :cancel, [first]}},
       {1, {:call, __MODULE__, :interrupt, [first]}},
       {1, {:call, __MODULE__, :progress, [first, elements(["worktree", "setup"])]}},
+      {1, {:call, __MODULE__, :release, [first]}},
       {2, {:call, __MODULE__, :retry, [first]}}
     ])
   end
@@ -91,6 +94,9 @@ defmodule HalC2.PreparedQueuePropTest do
     do: state.runs[msg][:status] == "queued"
 
   def precondition(state, {:call, _, :interrupt, _}), do: preparing?(state)
+
+  # A release while the run waits starts its agent, which this model has none of.
+  def precondition(state, {:call, _, :release, _}), do: not preparing?(state)
 
   def precondition(_state, _call), do: true
 
@@ -114,6 +120,7 @@ defmodule HalC2.PreparedQueuePropTest do
     do: ended(state, first, "interrupted", true)
 
   def next_state(state, _result, {:call, _, :progress, _}), do: state
+  def next_state(state, _result, {:call, _, :release, _}), do: state
 
   def next_state(state, _result, {:call, _, :cancel_queued, [msg]}),
     do: put_in(state.runs[msg], %{status: "cancelled"})
@@ -144,6 +151,14 @@ defmodule HalC2.PreparedQueuePropTest do
   def postcondition(state, {:call, _, :interrupt, [first]} = call, result) do
     match?({:ok, _}, result) and matches?(next_state(state, result, call)) and
       interrupted_before_start?(first)
+  end
+
+  # The run stays as it ended; one the user stopped is not a failed setup.
+  def postcondition(%{first: first, runs: runs} = state, {:call, _, :release, _} = call, result) do
+    expected = if runs[first][:status] == "interrupted", do: :interrupted, else: :error
+
+    if(match?({:error, _}, result), do: :error, else: result) == expected and
+      matches?(next_state(state, result, call))
   end
 
   def postcondition(state, {:call, _, kind, _} = call, result)
@@ -259,6 +274,9 @@ defmodule HalC2.PreparedQueuePropTest do
       })
 
   def progress(msg, phase), do: Orchestration.progress_prepared(@thread, run_id(msg), phase)
+
+  # The setup worker's last step, come late.
+  def release(msg), do: HalC2.WorktreeSetup.release(@thread, run_id(msg))
 
   # The composer's remove on a queued message.
   def cancel_queued(msg),

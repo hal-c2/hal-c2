@@ -564,10 +564,25 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
       World.dispatch(context, %{
         "type" => "run.interrupt",
         "threadId" => World.thread_id(context, "new"),
-        "runId" => context.running
+        "runId" => context[:running] || hd(World.runs(context, "new"))["id"]
       })
 
     assert {:ok, _} = reply
+    context
+  end
+
+  step "the setup script would have finished", context do
+    open_gate(context, :setup, "0")
+    context
+  end
+
+  # The stop's own receipt: the cancel's clean-up has closed the terminal by then.
+  step "the setup ends as cancelled without an error", context do
+    thread_id = World.thread_id(context, "new")
+    snapshot = await_setup(thread_id, &(&1["phase"] != "running"))
+    assert {snapshot["phase"], snapshot["error"]} == {"cancelled", nil}
+    [run] = World.runs(context, "new")
+    assert run["status"] == "interrupted"
     context
   end
 

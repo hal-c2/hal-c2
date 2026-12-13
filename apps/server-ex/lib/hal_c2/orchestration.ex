@@ -2973,9 +2973,10 @@ defmodule HalC2.Orchestration do
   end
 
   # What follows a run stopped before its agent started, as for one whose workspace
-  # failed (`fail_prepared/5`): the queue moves on unless the stop held it, and a task
-  # or page waiting on the run hears it ended.
+  # failed (`fail_prepared/5`): its setup stops as a cancel stops it, the queue moves on
+  # unless the stop held it, and a task or page waiting on the run hears it ended.
   defp interrupted_before_start(thread_id, run_id) do
+    HalC2.WorktreeSetup.interrupted(thread_id, run_id)
     start_next(thread_id)
 
     HalC2.Streams.Tasks.start(fn ->

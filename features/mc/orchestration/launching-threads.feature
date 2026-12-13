@@ -226,6 +226,17 @@ Feature: Launching a thread with its first message
     Then the run is interrupted without the provider being asked
     And the run records "Run interrupted before provider start"
 
+  # The setup went on after the stop, and its refused release read "The agent could not start".
+  @mc
+  Scenario: Stopping a run before its agent starts also stops its setup
+    Given a launched thread's setup script is running in its setup terminal
+    When the user stops the run while it waits
+    And the setup script would have finished
+    Then the setup ends as cancelled without an error
+    And the setup terminal is closed and its history is deleted
+    And the run's workspace preparation item is titled "Workspace preparation interrupted" and is interrupted
+    And the run records "Run interrupted before provider start"
+
   @mc @priority-low
   Scenario: Cancelling the setup closes its terminal and forgets what the script printed
     Given a launched thread's setup script is running in its setup terminal

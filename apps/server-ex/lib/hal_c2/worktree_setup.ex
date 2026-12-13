@@ -87,6 +87,32 @@ defmodule HalC2.WorktreeSetup do
   """
   def superseded(thread_id), do: GenServer.cast(__MODULE__, {:superseded, thread_id})
 
+  @doc """
+  The user stopped `run_id` before its agent started (`run.interrupt`): its setup stops
+  as a cancel stops it, even past the point a cancel is refused, as the run can no
+  longer be released.
+  """
+  def interrupted(thread_id, run_id),
+    do: GenServer.cast(__MODULE__, {:interrupted, thread_id, run_id})
+
+  @doc """
+  The setup's last step: starts the agent on the prepared run. `:interrupted` when the
+  user stopped the run first, so the setup ends as cancelled rather than failed.
+  """
+  def release(thread_id, run_id) do
+    case Orchestration.release_prepared(thread_id, run_id) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        run = HalC2.Streams.state(thread_id) |> HalC2.StreamState.get("run") |> Map.get(run_id)
+
+        if match?(%{"status" => "interrupted"}, run),
+          do: :interrupted,
+          else: {:error, "The agent could not start: #{message(reason)}"}
+    end
+  end
+
   # --- server ----------------------------------------------------------------------
 
   @impl true
@@ -150,21 +176,7 @@ defmodule HalC2.WorktreeSetup do
   def handle_call({:cancel, thread_id}, from, state) do
     case state.setups[thread_id] do
       %{cancellable: true, worker: worker} = setup when is_pid(worker) ->
-        Process.unlink(worker)
-        Process.exit(worker, :kill)
-        stop_naming(setup.naming)
-        server = self()
-
-        spawn_link(fn ->
-          try do
-            cleanup(thread_id, setup)
-          after
-            send(server, {:cancelled, thread_id, setup.run_id, from})
-          end
-        end)
-
-        setup = %{setup | worker: nil, cancellable: false, cancelling: true}
-        {:noreply, put_in(state.setups[thread_id], setup)}
+        {:noreply, stop(state, thread_id, setup, from)}
 
       # Already going ahead; the clicks a slow removal draws are not refused.
       %{cancelling: true, snapshot: %{"phase" => "running"}} ->
@@ -267,6 +279,16 @@ defmodule HalC2.WorktreeSetup do
     {:noreply, %{state | watchers: watchers}}
   end
 
+  def handle_cast({:interrupted, thread_id, run_id}, state) do
+    case state.setups[thread_id] do
+      %{run_id: ^run_id, worker: worker} = setup when is_pid(worker) ->
+        {:noreply, stop(state, thread_id, setup, nil)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_cast({:superseded, thread_id}, state) do
     case state.setups[thread_id] do
       %{snapshot: %{"phase" => "failed"} = snapshot} ->
@@ -291,6 +313,10 @@ defmodule HalC2.WorktreeSetup do
             :normal ->
               state
 
+            # Its release lost the race with the user's stop.
+            {:shutdown, :interrupted} ->
+              stop(state, thread_id, %{setup | worker: nil}, nil)
+
             {:shutdown, {:failed, message}} ->
               failed(state, thread_id, setup, message)
 
@@ -307,7 +333,7 @@ defmodule HalC2.WorktreeSetup do
   end
 
   def handle_info({:cancelled, thread_id, run_id, from}, state) do
-    GenServer.reply(from, true)
+    if from, do: GenServer.reply(from, true)
 
     case state.setups[thread_id] do
       %{run_id: ^run_id, snapshot: %{"phase" => "running"}} ->
@@ -468,6 +494,29 @@ defmodule HalC2.WorktreeSetup do
       Map.get(state.watchers, thread_id, %{}),
       {:hal_c2_worktree_setup, thread_id, snapshot}
     )
+  end
+
+  # Stops the setup's worker, then cleans up apart; `from`, when a cancel asked, hears
+  # when that is done.
+  defp stop(state, thread_id, setup, from) do
+    if worker = setup.worker do
+      Process.unlink(worker)
+      Process.exit(worker, :kill)
+    end
+
+    stop_naming(setup.naming)
+    server = self()
+
+    spawn_link(fn ->
+      try do
+        cleanup(thread_id, setup)
+      after
+        send(server, {:cancelled, thread_id, setup.run_id, from})
+      end
+    end)
+
+    setup = %{setup | worker: nil, cancellable: false, cancelling: true}
+    put_in(state.setups[thread_id], setup)
   end
 
   # A cancelled setup leaves nothing behind: no worktree, no workspace on the thread.
@@ -661,9 +710,10 @@ defmodule HalC2.WorktreeSetup do
     GenServer.call(server, {:uncancellable, thread_id})
     status.("agent", "running", %{})
 
-    case Orchestration.release_prepared(thread_id, run_id) do
+    case release(thread_id, run_id) do
       :ok -> status.("agent", "done", %{})
-      {:error, reason} -> fail("The agent could not start: #{message(reason)}")
+      :interrupted -> exit({:shutdown, :interrupted})
+      {:error, message} -> fail(message)
     end
 
     if wait && setup["async"] != false, do: await_script(wait, status, set, fatal: false)
