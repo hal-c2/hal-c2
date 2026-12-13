@@ -3,6 +3,8 @@ defmodule HalC2.Web.Wire do
   Thread entities as they go to clients. The MC keeps the whole of a command's
   output, a file change's diff, and a handoff's history, but clients never show
   them, so they stay off the socket. A failed command keeps the fact that it failed.
+  A provider-defined tool's output goes as the ids its result named and whether it
+  failed (`compact_output/1`), which is all the clients' tool summaries read of it.
   Subagent text and dynamic tool values past their limits are cut or summarized.
   Subagent text that grows by appends is cut to the same text, so what a client folds
   from patches is what a snapshot of the same stream shows it.
@@ -16,7 +18,7 @@ defmodule HalC2.Web.Wire do
   rules starts over.
   """
 
-  @version 5
+  @version 6
   @max_detail 32_768
   @truncated "\n… output truncated for transport"
   @cut_keys ~w(prompt progress result)
@@ -67,6 +69,11 @@ defmodule HalC2.Web.Wire do
        when is_map(appended),
        do:
          Enum.any?(@cut_keys, &(is_map_key(appended, &1) and text_size(entity[&1]) > @max_detail))
+
+  # A tool's output is sent as `compact_output/1` of the whole text, which an append
+  # to it changes in ways the suffix alone cannot say.
+  defp appends_past_limit?("turn-item", %{"a" => %{"output" => _}}, %{"type" => "dynamic_tool"}),
+    do: true
 
   defp appends_past_limit?(_kind, _patch, _entity), do: false
 
@@ -174,9 +181,15 @@ defmodule HalC2.Web.Wire do
   end
 
   defp turn_item_type(%{"type" => "dynamic_tool"} = item) do
-    Enum.reduce(~w(input output), item, fn key, item ->
-      if Map.has_key?(item, key), do: Map.put(item, key, summarize(item[key])), else: item
-    end)
+    item =
+      if Map.has_key?(item, "input"),
+        do: %{item | "input" => summarize(item["input"])},
+        else: item
+
+    case compact_output(item["output"]) do
+      nil -> Map.delete(item, "output")
+      output -> Map.put(item, "output", output)
+    end
   end
 
   defp turn_item_type(item), do: item
@@ -199,13 +212,34 @@ defmodule HalC2.Web.Wire do
   end
 
   # A Codex MCP app item is a `dynamic_tool` that also carries the app's `mcpApp`.
-  defp turn_item_patch("dynamic_tool", patch, _was) do
+  defp turn_item_patch("dynamic_tool", patch, was) do
     patch
-    |> map_set(~w(input output), &summarize/1)
+    |> compact_output_patch(was)
+    |> map_set(["input"], &summarize/1)
     |> map_set(["mcpApp"], &app_result_field/1)
   end
 
   defp turn_item_patch(_type, patch, _was), do: map_set(patch, ["mcpApp"], &app_result_field/1)
+
+  # The output a patch leaves the tool with, set or grown, goes as its compact form:
+  # set when there is one, unset when the result names nothing.
+  defp compact_output_patch(patch, was) do
+    set? = is_map_key(Map.get(patch, "s", %{}), "output")
+    appended = get_in(patch, ["a", "output"])
+
+    if set? or is_binary(appended) do
+      output = if set?, do: patch["s"]["output"], else: held(patch, "output", was)
+      output = if is_binary(appended) and is_binary(output), do: output <> appended, else: output
+      patch = patch |> drop(["output"]) |> keep("output")
+
+      case compact_output(output) do
+        nil -> Map.update(patch, "u", ["output"], &Enum.uniq(["output" | &1]))
+        compact -> set(patch, "output", compact)
+      end
+    else
+      patch
+    end
+  end
 
   defp app_result_field(%{"toolResult" => _} = app),
     do: app_result(%{"mcpApp" => app}) |> Map.fetch!("mcpApp")
@@ -322,6 +356,145 @@ defmodule HalC2.Web.Wire do
       %{"summary" => if(line == "", do: "Large tool output", else: line), "truncated" => true}
     end
   end
+
+  # What the clients read of a provider-defined tool's output (summary.rs and the TUI's
+  # halC2Tools.ts, after upstream's compactDynamicToolOutput): whether it failed and the
+  # ids its result named, read through a JSON text, content blocks or an MCP result's
+  # `structuredContent`. Nil when it names nothing. A result too big or deep to read
+  # within the budget keeps only whether it failed.
+  @id_keys ~w(threadId messageId taskId scheduledTaskId attachmentId queuedRunId requestId
+              projectId id cwd worktreePath)
+  @max_id 1_024
+  @max_threads 100
+  @max_compact 8_192
+
+  defp compact_output(nil), do: nil
+
+  defp compact_output(value) do
+    {failed, data, budget} =
+      read_result(value, %{bytes: @max_dynamic, nodes: 128, over: false}, 0)
+
+    output = if failed, do: %{"isError" => true}, else: %{}
+    output = if is_map(data) and not budget.over, do: Map.merge(output, named(data)), else: output
+
+    output =
+      if byte_size(JSON.encode!(output)) > @max_compact,
+        do: Map.drop(output, ~w(threads threadId status)),
+        else: output
+
+    if output == %{}, do: nil, else: output
+  end
+
+  defp read_result(_value, budget, depth) when depth > 4 or budget.nodes <= 0,
+    do: {false, nil, %{budget | over: true}}
+
+  defp read_result(value, budget, depth),
+    do: read(value, %{budget | nodes: budget.nodes - 1}, depth)
+
+  defp read(text, budget, _depth) when is_binary(text) and byte_size(text) > budget.bytes,
+    do: {false, nil, %{budget | over: true}}
+
+  defp read(text, budget, depth) when is_binary(text) do
+    budget = %{budget | bytes: budget.bytes - byte_size(text)}
+
+    case JSON.decode(text) do
+      {:ok, parsed} when is_map(parsed) or is_list(parsed) ->
+        read_result(parsed, budget, depth + 1)
+
+      _ ->
+        {false, nil, budget}
+    end
+  end
+
+  defp read(blocks, budget, _depth) when is_list(blocks) and length(blocks) > 32,
+    do: {false, nil, %{budget | over: true}}
+
+  defp read(blocks, budget, depth) when is_list(blocks) do
+    Enum.reduce_while(blocks, {false, nil, budget}, fn block, {failed, data, budget} ->
+      {block_failed, block_data, budget} = read_result(block_text(block), budget, depth + 1)
+      acc = {failed or block_failed, data || block_data, budget}
+      if budget.over, do: {:halt, acc}, else: {:cont, acc}
+    end)
+  end
+
+  defp read(%{} = record, budget, depth) do
+    failed =
+      record["isError"] == true or record["is_error"] == true or record["error"] != nil or
+        (is_binary(record["_tag"]) and String.ends_with?(record["_tag"], ["Error", "Failure"]))
+
+    case record["structuredContent"] || record["content"] do
+      nil ->
+        {failed, record, budget}
+
+      content ->
+        {nested_failed, data, budget} = read_result(content, budget, depth + 1)
+        {failed or nested_failed, data, budget}
+    end
+  end
+
+  defp read(_value, budget, _depth), do: {false, nil, budget}
+
+  defp block_text(%{"text" => %{"text" => text}}), do: text
+  defp block_text(%{"text" => text}), do: text
+  defp block_text(%{"content" => %{"text" => text}}), do: text
+  defp block_text(_block), do: nil
+
+  defp named(data) do
+    output =
+      for key <- @id_keys, id = bounded_id(data[key]), into: %{}, do: {key, id}
+
+    output =
+      if data["status"] == "rolled_back",
+        do: Map.put(output, "status", "rolled_back"),
+        else: output
+
+    output =
+      case data["thread"] do
+        %{"threadId" => id} ->
+          if bounded_id(id), do: Map.put(output, "thread", %{"threadId" => id}), else: output
+
+        _ ->
+          output
+      end
+
+    case data["threads"] do
+      threads when is_list(threads) ->
+        case created(threads) do
+          # A partial list, or a top-level id beside one, would miscount what was created.
+          nil -> Map.drop(output, ~w(threadId status))
+          threads -> Map.put(output, "threads", threads)
+        end
+
+      _ ->
+        output
+    end
+  end
+
+  defp created(threads) when length(threads) > @max_threads, do: nil
+
+  defp created(threads) do
+    Enum.reduce_while(threads, [], fn
+      %{} = entry, acc ->
+        id = bounded_id(entry["threadId"])
+        rolled_back? = entry["status"] == "rolled_back"
+
+        thread =
+          %{}
+          |> then(&if id, do: Map.put(&1, "threadId", id), else: &1)
+          |> then(&if rolled_back?, do: Map.put(&1, "status", "rolled_back"), else: &1)
+
+        if thread == %{}, do: {:halt, nil}, else: {:cont, [thread | acc]}
+
+      _entry, _acc ->
+        {:halt, nil}
+    end)
+    |> then(&(&1 && Enum.reverse(&1)))
+  end
+
+  defp bounded_id(id) when is_binary(id) and byte_size(id) <= @max_id,
+    do: if(String.trim(id) == "", do: nil, else: id)
+
+  defp bounded_id(_id), do: nil
 
   # --- patches -----------------------------------------------------------------------
 

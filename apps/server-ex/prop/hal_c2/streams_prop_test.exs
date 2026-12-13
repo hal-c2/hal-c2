@@ -15,7 +15,10 @@ defmodule HalC2.StreamsPropTest do
   Some turn items are subagents whose prompt, progress and result grow by long appends, past
   the limit `HalC2.Web.Wire` cuts them at, or are emptied and grown again in one
   patch, so a client that folds the appends must hold the cut text a snapshot shows,
-  for each of the wire's cut keys and for an item growing both in one commit.
+  for each of the wire's cut keys and for an item growing both in one commit. Others are
+  provider-defined tools, whose output the wire sends only as the ids it names and
+  whether it failed; it grows by appends that may make it parse only once whole, and
+  a client folding what it is sent holds the same summary a snapshot shows.
 
   Memory holds a single run's turn items, so settled runs go cold and are read back
   from disk (`HalC2.StreamState`, "Hot and cold"): nothing a subscriber is sent, and
@@ -261,6 +264,8 @@ defmodule HalC2.StreamsPropTest do
       {1, {:subagent, oneof(@items), cut_key(), progress()}},
       {1, {:grow, oneof(@items), cut_key(), progress()}},
       {1, {:reset, oneof(@items), cut_key(), progress(), oneof([:unset, :delete])}},
+      {1, {:tool, oneof(@items), tool_output()}},
+      {1, {:tool_grow, oneof(@items), oneof(["", "x", ~s("t-9"}), ~s(","isError":true}), "}"])}},
       {1, {:message, oneof(@messages)}},
       {1,
        {:delete, oneof(Enum.map(@items, &{"turn-item", &1}) ++ Enum.map(@notes, &{"note", &1}))}},
@@ -288,6 +293,21 @@ defmodule HalC2.StreamsPropTest do
       {6, oneof(["", "x", "bc", "é"])},
       {1, oneof([16_000, 16_383, 16_384, 16_385]) |> let_dup("é")},
       {1, oneof([20_000, 32_767, 32_768, 40_000]) |> let_dup("x")}
+    ])
+  end
+
+  # A provider-defined tool's result, which the wire sends only as the ids it names
+  # and whether it failed: as JSON text (sometimes cut off, to grow whole by appends),
+  # as a result object, or as plain text, sometimes past the wire's limit.
+  defp tool_output do
+    oneof([
+      ~s({"threadId":),
+      ~s({"messageId":"m-1"),
+      ~s({"isError":true,"content":[{"type":"text","text":"{\\"threadId\\":\\"t-2\\"}"}]}),
+      "done",
+      %{"isError" => false, "structuredContent" => %{"taskId" => "task-1", "log" => "x"}},
+      %{"content" => [%{"type" => "text", "text" => "no ids"}]},
+      let_dup(oneof([16_384, 20_000]), "x")
     ])
   end
 
@@ -374,6 +394,22 @@ defmodule HalC2.StreamsPropTest do
     case StreamState.get(st, "turn-item")[id] do
       %{"type" => "subagent"} = item ->
         if is_binary(item[key]), do: {"turn-item", id, %{"a" => %{key => suffix}}}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp change({:tool, id, output}, st) do
+    item = %{"id" => id, "type" => "dynamic_tool", "toolName" => "probe", "output" => output}
+    with %{} = item <- with_run(item, st), do: {"turn-item", id, %{"d" => true, "s" => item}}
+  end
+
+  # Its text output grown as a provider streams it: the result may only parse once whole.
+  defp change({:tool_grow, id, suffix}, st) do
+    case StreamState.get(st, "turn-item")[id] do
+      %{"type" => "dynamic_tool", "output" => output} when is_binary(output) ->
+        {"turn-item", id, %{"a" => %{"output" => suffix}}}
 
       _ ->
         nil

@@ -443,6 +443,32 @@ defmodule HalC2.StoreTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, {:opened, 0}}, 5_000
   end
 
+  # Upstream #25696: a list of thread ids bound one variable each stopped at SQLite's
+  # 32,766-variable limit, and the shell snapshot then failed for everyone. The shell's
+  # reads at startup (`HalC2.Shell.init/1`, `backfill/2`) and `streams_present/2` bind
+  # none per thread, so the count is not limited.
+  test "the shell's reads hold more threads than SQLite has variables", %{path: path} do
+    n = 32_768
+    ids = for i <- 1..n, do: "t#{i}"
+    assert {:ok, _} = Store.append(for(id <- ids, do: {:thread, id, [change(id)]}))
+
+    # Sidebar rows for all of them in one statement; `put_shell/4` is one write each.
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(
+        db,
+        "INSERT INTO shell (stream, seq, kind, row) " <>
+          "SELECT key, 1, 'thread', json_object('id', id) FROM streams"
+      )
+
+    :ok = Sqlite3.close(db)
+
+    assert length(Store.list_shell(path)) == n
+    assert length(Store.list_streams(path)) == n
+    assert MapSet.size(Store.streams_present(path, ids)) == n
+  end
+
   describe "storing a thread with no stream to index it" do
     defp message(id),
       do:
