@@ -283,6 +283,10 @@ for line in sys.stdin:
         text = "answered " + json.dumps(msg["result"]["answers"], sort_keys=True)
         send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": ""}}})
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": text}}})
+        # "ask, then hold" keeps the turn running after the answer, as "wait" does.
+        if globals().get("hold_after_answer"):
+            waiting_ctx = ctx
+            continue
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
     # A reply to our approval request: finish the command according to the decision.
@@ -627,6 +631,7 @@ for line in sys.stdin:
             continue
         if "ask" in text:
             pending_ctx = ctx
+            hold_after_answer = "then hold" in text
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
                 {"id": "color", "header": "Color", "question": text.split("ask: ", 1)[1] if "ask: " in text else "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue
