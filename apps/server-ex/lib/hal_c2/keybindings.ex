@@ -117,7 +117,7 @@ defmodule HalC2.Keybindings do
   """
   def write(rules) do
     file = path()
-    tmp = file <> ".tmp"
+    tmp = file <> ".hal-c2.tmp"
     File.mkdir_p!(Path.dirname(file))
     File.write!(tmp, JSON.encode!(rules))
     File.chmod!(tmp, 0o600)

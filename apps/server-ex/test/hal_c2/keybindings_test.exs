@@ -37,19 +37,19 @@ defmodule HalC2.KeybindingsTest do
     {_, version} = HalC2.Settings.get()
     server = Process.whereis(HalC2.Settings)
     :ok = HalC2.Settings.watch(self())
-    # The rules are written to `<path>.tmp` first; a directory there refuses them.
-    File.mkdir_p!(path <> ".tmp")
+    # The rules are written to `<path>.hal-c2.tmp` first; a directory there refuses them.
+    File.mkdir_p!(path <> ".hal-c2.tmp")
 
     assert {:error, message} =
              HalC2.Keybindings.upsert(%{"key" => "mod+j", "command" => "terminal.toggle"})
 
-    assert message =~ "keybindings.json.tmp"
+    assert message =~ "keybindings.json.hal-c2.tmp"
     assert Process.whereis(HalC2.Settings) == server
     assert {_, ^version} = HalC2.Settings.get()
     assert HalC2.Keybindings.rules() == []
     refute_received {:hal_c2_keybindings, _, _}
 
-    File.rmdir!(path <> ".tmp")
+    File.rmdir!(path <> ".hal-c2.tmp")
     rule = %{"key" => "mod+j", "command" => "terminal.toggle"}
     assert {:ok, %{"rules" => [^rule]}} = HalC2.Keybindings.upsert(rule)
     # The watch survived the failed edit.
@@ -61,8 +61,8 @@ defmodule HalC2.KeybindingsTest do
     rule = %{"key" => "mod+j", "command" => "terminal.toggle"}
     other = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
     server = Process.whereis(HalC2.Settings)
-    # The records are written to `settings-shared.json.tmp` first.
-    tmp = Path.join(HalC2.Paths.config_dir(), "settings-shared.json.tmp")
+    # The records are written to `settings-shared.json.hal-c2.tmp` first.
+    tmp = Path.join(HalC2.Paths.config_dir(), "settings-shared.json.hal-c2.tmp")
     File.mkdir_p!(tmp)
 
     ExUnit.CaptureLog.capture_log(fn ->

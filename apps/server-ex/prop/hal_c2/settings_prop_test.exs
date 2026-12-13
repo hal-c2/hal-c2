@@ -957,7 +957,7 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # A member's records arriving when one of the files a merge writes cannot be written:
-  # `<file>.tmp` is a directory. When that is the rules, which are staged first, a file
+  # `<file>.hal-c2.tmp` is a directory. When that is the rules, which are staged first, a file
   # of the user's already beside the settings (a dotfiles folder's) is there too, and
   # says whether the failed merge left it: it never staged the settings over it.
   def gossip_unwritable(file, records) do
@@ -974,7 +974,7 @@ defmodule HalC2.SettingsPropTest do
 
   # A save writes beside the file it replaces, and settings.json may be a link to another.
   defp tmp_beside(file),
-    do: HalC2.Paths.canonical(Path.join(HalC2.Paths.config_dir(), file), 40) <> ".tmp"
+    do: HalC2.Paths.canonical(Path.join(HalC2.Paths.config_dir(), file), 40) <> ".hal-c2.tmp"
 
   def records, do: Settings.shared_records()
 
@@ -994,13 +994,13 @@ defmodule HalC2.SettingsPropTest do
     :ok
   end
 
-  # A client's edit when the rules cannot be written: `<path>.tmp` is a directory.
+  # A client's edit when the rules cannot be written: `<path>.hal-c2.tmp` is a directory.
   def bind_unwritable(key) do
-    tmp = HalC2.Keybindings.path() <> ".tmp"
+    tmp = HalC2.Keybindings.path() <> ".hal-c2.tmp"
     File.mkdir_p!(tmp)
     HalC2.Keybindings.upsert(rule(key))
   after
-    File.rm_rf!(HalC2.Keybindings.path() <> ".tmp")
+    File.rm_rf!(HalC2.Keybindings.path() <> ".hal-c2.tmp")
   end
 
   def rules, do: HalC2.Keybindings.rules()

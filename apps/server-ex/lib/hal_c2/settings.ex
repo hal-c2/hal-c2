@@ -1344,7 +1344,9 @@ defmodule HalC2.Settings do
   # Written to a temporary file and renamed, so a crash never leaves half a file. A
   # settings file that is a symbolic link (into a dotfiles repository) is written where
   # the link leads: the temporary file sits beside that target and replaces it, so the
-  # link stays and the save is as atomic as one without a link.
+  # link stays and the save is as atomic as one without a link. The temporary file is
+  # `<file>.hal-c2.tmp`, a name that says whose it is: beside a link's target a plain
+  # `<file>.tmp` can be the user's own, and staging there would overwrite it.
   defp write!(path, settings), do: path |> stage!(settings) |> commit!()
 
   # Where a save of `path` lands: the end of its links, as many as Linux follows (40).
@@ -1356,7 +1358,7 @@ defmodule HalC2.Settings do
   defp stage!(path, settings) do
     path = target!(path)
     File.mkdir_p!(Path.dirname(path))
-    tmp = path <> ".tmp"
+    tmp = path <> ".hal-c2.tmp"
     File.write!(tmp, JSON.encode_to_iodata!(settings))
     File.chmod!(tmp, 0o600)
     {tmp, path}
@@ -1365,7 +1367,7 @@ defmodule HalC2.Settings do
   # Each of `files` written beside itself, then all moved into place in order, so one
   # that cannot be written moves none. Whatever fails, nothing this call wrote is left
   # beside them, and nothing it did not write is removed: a link's target can sit in a
-  # dotfiles folder whose `.tmp` files are the user's.
+  # dotfiles folder whose other files are the user's.
   # `files` are this MC's own: the settings, shared settings and keybindings files.
   defp write_all!(files), do: files |> stage_all!([]) |> commit_all!()
 

@@ -50,6 +50,27 @@ defmodule HalC2.SettingsTest do
     assert File.ls!(dotfiles) == ["settings.json"]
   end
 
+  # A dotfiles folder is the user's, so a `<file>.tmp` there can be theirs: the save
+  # stages under a name of HAL-C2's own and leaves it alone.
+  test "a save through a link leaves the user's .tmp beside the target", %{
+    tmp_dir: dir,
+    path: path
+  } do
+    dotfiles = Path.join(dir, "dotfiles")
+    File.mkdir_p!(dotfiles)
+    target = Path.join(dotfiles, "settings.json")
+    File.write!(target, "{}")
+    File.ln_s!(target, path)
+    theirs = Path.join(dotfiles, "settings.json.tmp")
+    File.write!(theirs, "the user's")
+
+    assert {:ok, 1} = Settings.put(%{"enableAssistantStreaming" => false}, 0)
+
+    assert File.read!(theirs) == "the user's"
+    assert %{"enableAssistantStreaming" => false} = JSON.decode!(File.read!(target))
+    assert Enum.sort(File.ls!(dotfiles)) == ["settings.json", "settings.json.tmp"]
+  end
+
   # The system reads `hop/..` as the parent of where `hop` leads, not of `hop`, so a save
   # through a link whose target goes back up past another link lands where reads find it.
   test "a save through a link whose target climbs out of another link writes what is read",
@@ -80,7 +101,7 @@ defmodule HalC2.SettingsTest do
     File.ln_s!(target, path)
     theirs = Path.join(dotfiles, "prefs.json.tmp")
     File.write!(theirs, "the user's")
-    File.mkdir_p!(HalC2.Keybindings.path() <> ".tmp")
+    File.mkdir_p!(HalC2.Keybindings.path() <> ".hal-c2.tmp")
 
     at = System.os_time(:millisecond)
     rule = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
