@@ -320,7 +320,7 @@ defmodule HalC2.Attachments do
   end
 
   # What of a message too long to send whole stays in its text (`fold_long_text/3`).
-  # 120,000 is what a provider takes (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`).
+  # 120,000 is the longest message a client sends (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`).
   @long_text_chars 120_000
   @long_text_start 8_000
   @long_text_end 2_000
@@ -501,8 +501,9 @@ defmodule HalC2.Attachments do
   A turn's text with where each attachment is saved, so agents can open files (and
   images they cannot take natively), then what each Snap Shot read from its window, as
   untrusted data. Where a file is saved always goes in, since the agent cannot open it
-  otherwise; a window note that would take the text past what a provider takes
-  (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`) is left out.
+  otherwise. A window note that would take the text past the longest message a client
+  sends (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`) is left out, so captured window text
+  cannot grow a turn past it; that cap is on the message, not on the prompt built here.
   """
   def prompt_text(text, attachments) do
     saved =
