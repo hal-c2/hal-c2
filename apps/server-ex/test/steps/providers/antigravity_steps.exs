@@ -242,6 +242,14 @@ defmodule HalC2.Steps.Providers.Antigravity do
     |> World.add_message("Work", "user", "Fix the checkout")
   end
 
+  step "an Antigravity thread in {string} runs a turn", context do
+    assert {:ok, _} = Antigravity.resolve(nil)
+    context = context |> installer() |> signed_in() |> FakeAcp.thread("Work")
+    context = FakeAcp.send_message(context, "hello")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
   step "no Antigravity session is running", context do
     assert Antigravity.sessions(@instance) == []
     context

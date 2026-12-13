@@ -363,6 +363,27 @@ step(/^the thread shows a duration of (.+)$/, async (ctx: StreamWorld, duration:
   ctx.durationShown = true;
 });
 
+// The turn that has worked this long has finished: a running one counts whole seconds, and
+// the time it leaves on the fold is the one a duration is written for.
+step(
+  /^a turn has been working for ([\d.]+) seconds$/,
+  async (ctx: StreamWorld, seconds: string) => {
+    await startRun(ctx);
+    await addCommand(ctx, 1);
+    await addItem(ctx, "assistant_message", { id: "answer", text: ANSWER });
+    await settleRun(ctx, "completed", Number(seconds));
+    ctx.durationShown = true;
+  },
+);
+
+step(
+  /^its elapsed time reads "([^"]*)", not "([^"]*)"$/,
+  async (ctx: StreamWorld, shown: string, not: string) => {
+    expect(foldRow(ctx)).not.toContain(not);
+    await expectFolded(ctx, `Worked for ${shown}`);
+  },
+);
+
 // "it reads" after a duration is the fold's (timeline-tool-calls.steps.ts reads a group's otherwise).
 export const readsDuration = (ctx: StreamWorld, shown: string) =>
   expectFolded(ctx, `Worked for ${shown}`);

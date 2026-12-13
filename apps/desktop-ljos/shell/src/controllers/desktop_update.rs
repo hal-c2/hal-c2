@@ -1139,6 +1139,10 @@ impl DesktopUpdate {
             checks: 0,
             downloads: 0,
         });
+        // The acknowledgement the MC waits for (30 seconds) before it gives up on
+        // the request: where the update stands, before any step changes it.
+        let report = self.status_report(request_id, "", "");
+        self.report(engine, report);
         self.step(engine);
     }
 

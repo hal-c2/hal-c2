@@ -20,7 +20,7 @@ use ljos::prelude::{Engine, ObjectId, Value};
 use ljos::testing::TestWindow;
 use tempfile::TempDir;
 
-use crate::common::{compile_roots, number, text};
+use crate::common::{FakeMc, compile_roots, number, text};
 
 /// 2026-10-25T12:00:00Z, the dashboard's today.
 const NOW_MS: f64 = 1_792_929_600_000.0;
@@ -35,6 +35,8 @@ struct Example {
     engine: Engine,
     window: TestWindow,
     root: ObjectId,
+    /// The MC the shell follows, when the test plays one.
+    mc: Option<Rc<FakeMc>>,
     _home: TempDir,
 }
 
@@ -43,12 +45,27 @@ impl Example {
     /// of a user past onboarding, then the shell compiled and opened.
     /// [`DEFAULT`] copies none: the built-in shell, DefaultShell.
     fn install(name: &str, width: f64) -> Example {
-        Example::install_edited(name, width, |shell| shell)
+        Example::install_with(name, width, None, |shell| shell)
     }
 
     /// [`Example::install`], with `edit` made to its shell.qml first, as a
     /// user's copy may differ.
     fn install_edited(name: &str, width: f64, edit: impl Fn(String) -> String) -> Example {
+        Example::install_with(name, width, None, edit)
+    }
+
+    /// [`Example::install`] following the cluster through `mc`, which the
+    /// test plays, in place of an MC it never reaches.
+    fn install_on(name: &str, width: f64, mc: Option<Rc<FakeMc>>) -> Example {
+        Example::install_with(name, width, mc, |shell| shell)
+    }
+
+    fn install_with(
+        name: &str,
+        width: f64,
+        mc: Option<Rc<FakeMc>>,
+        edit: impl Fn(String) -> String,
+    ) -> Example {
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let config = home.path().join("config");
         std::fs::create_dir(&config).unwrap();
@@ -85,22 +102,29 @@ impl Example {
         engine.set_wall_clock_origin(Some(NOW_MS));
         // Before the shell starts, for its timers to start on the window's clock.
         let mut window = TestWindow::new(&engine, width, HEIGHT);
-        let mc = Rc::new(Disconnected::default());
-        hal_c2_shell::start(
-            &engine,
-            &Launch {
-                config_dir: Some(config),
-                ..Launch::default()
-            },
-            mc.clone(),
-        );
+        let disconnected = Rc::new(Disconnected::default());
+        let launch = Launch {
+            config_dir: Some(config),
+            ..Launch::default()
+        };
+        match &mc {
+            Some(mc) => hal_c2_shell::start(
+                &engine,
+                &Launch {
+                    mc_origin: Some("http://127.0.0.1:1".into()),
+                    ..launch
+                },
+                mc.clone(),
+            ),
+            None => hal_c2_shell::start(&engine, &launch, disconnected.clone()),
+        }
         engine.set_component_source(compiled.source);
         hal_c2_shell::theme::set_application_font(&engine);
         runtime::open(&engine).unwrap();
         // The shell's `Window`, which the loader at the root shows as the
         // window.
         let root = runtime::window(&engine).unwrap();
-        mc.deliver(&engine);
+        disconnected.deliver(&engine);
         window.show(root).unwrap();
         window.settle().unwrap();
         // Then resized to the test's size, as tst_ShellExamples resizes it.
@@ -112,6 +136,7 @@ impl Example {
             engine,
             window,
             root,
+            mc,
             _home: home,
         };
         assert_eq!(
@@ -216,6 +241,27 @@ impl Example {
 
     fn advance(&mut self, ms: u64) {
         self.window.advance(ms).unwrap();
+    }
+
+    /// The system asks for less motion, or no longer does, while the shell
+    /// runs.
+    fn reduce_motion(&mut self, reduced: bool) {
+        ljos::testing::update_system_prefs(&self.engine, |p| p.reduced_motion = reduced);
+        self.window.settle().unwrap();
+    }
+
+    /// The thread list: the Sidebar brick, found by what only it has.
+    fn sidebar(&self) -> ObjectId {
+        find_where(&self.engine, self.root, &|obj| {
+            self.engine.find_property(obj, "showBrand").is_some()
+                && self.engine.find_property(obj, "showStage").is_some()
+        })
+        .expect("the shell has a Sidebar")
+    }
+
+    fn toggle_sidebar(&mut self) {
+        Bridge::of(&self.engine).dispatch(&self.engine, "sidebar.toggle", Json::Null);
+        self.window.settle().unwrap();
     }
 }
 
@@ -1048,5 +1094,382 @@ fn the_connection_chip_has_a_place_without_a_thread() {
                 Area::Brick(rank),
             );
         }
+    }
+}
+
+#[test]
+fn the_examples_sidebars_snap_under_reduce_motion() {
+    for name in ["minimal", "terminal"] {
+        let mut example = Example::install(name, 1400.0);
+        let sidebar = example.sidebar();
+        let open = example.width(sidebar);
+        assert!(open > 0.0, "{name}'s sidebar shows");
+
+        // Moving: a frame into the slide, the list is part way closed.
+        example.toggle_sidebar();
+        example.advance(16);
+        let sliding = example.width(sidebar);
+        assert!(
+            sliding > 0.0 && sliding < open,
+            "{name}'s sidebar slides: {sliding} of {open}"
+        );
+        example.advance(1_000);
+        example.toggle_sidebar();
+        example.advance(1_000);
+        assert_eq!(example.width(sidebar), open);
+
+        // Less motion, asked for while the shell runs: the first frame has
+        // it closed, and the next open has it whole.
+        example.reduce_motion(true);
+        example.toggle_sidebar();
+        example.advance(16);
+        assert_eq!(example.width(sidebar), 0.0, "{name}'s sidebar snaps shut");
+        example.toggle_sidebar();
+        example.advance(16);
+        assert_eq!(example.width(sidebar), open, "{name}'s sidebar snaps open");
+    }
+}
+
+#[test]
+fn the_dashboard_drawer_and_sidebar_snap_under_reduce_motion() {
+    let mut example = Example::install("dashboard", 1400.0);
+    let engine = example.engine.clone();
+    let root = example.root;
+    let drawer = example.item("drawer");
+    let slot = |example: &Example| number(&example.engine, example.root, "sidebarSlot");
+    let open = slot(&example);
+    assert!(open > 0.0);
+
+    // Moving: a frame in, the sidebar is part way and the drawer not yet
+    // all there.
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.advance(16);
+    assert!(slot(&example) > 0.0 && slot(&example) < open);
+    assert!(number(&engine, drawer, "opacity") < 1.0);
+    example.advance(1_000);
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(false))
+        .unwrap();
+    example.advance(1_000);
+    assert_eq!(slot(&example), open);
+    assert!(!example.shown(drawer));
+
+    // Less motion: both land on the first frame, each way.
+    example.reduce_motion(true);
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.advance(16);
+    assert_eq!(slot(&example), 0.0, "the sidebar snaps shut");
+    assert_eq!(
+        number(&engine, drawer, "opacity"),
+        1.0,
+        "the drawer is there"
+    );
+    example.toggle_sidebar();
+    engine
+        .write_by_name(root, "drawerOpen", Value::Bool(false))
+        .unwrap();
+    example.advance(16);
+    assert_eq!(slot(&example), open, "the sidebar snaps open");
+    assert!(!example.shown(drawer), "the drawer is gone");
+}
+
+/// The dashboard's cat, from its loader.
+fn cat(example: &Example) -> ObjectId {
+    let Value::Object(cat) = example
+        .engine
+        .read_by_name(example.item("mascotCat"), "item")
+    else {
+        panic!("the cat's loader has an item");
+    };
+    cat
+}
+
+/// What the dashboard's cat painted last.
+macro_rules! cat_painting {
+    ($example:expr) => {
+        $example
+            .window
+            .painted(cat(&$example))
+            .expect("the cat paints")
+    };
+}
+
+/// The drawer's clock Timer is running.
+fn clock_runs(example: &Example) -> bool {
+    let clock = example.item("drawerClock");
+    example
+        .engine
+        .running_timers()
+        .iter()
+        .any(|t| t.object == clock)
+}
+
+#[test]
+fn the_dashboard_drawer_paints_nothing_once_it_has_settled() {
+    let mut example = Example::install("dashboard", 1400.0);
+    let engine = example.engine.clone();
+    let root = example.root;
+    // How many animations run a frame after the drawer opens or shuts.
+    let open = |example: &mut Example, open: bool| {
+        engine
+            .write_by_name(example.root, "drawerOpen", Value::Bool(open))
+            .unwrap();
+        example.advance(16);
+        ljos_quick::running_animation_count(&engine)
+    };
+    assert!(!clock_runs(&example), "no clock while the drawer is shut");
+
+    // Open, the cards rise and the cat plays once; then nothing moves.
+    let first = open(&mut example, true);
+    assert!(clock_runs(&example));
+    example.advance(5_000);
+    assert_eq!(ljos_quick::running_animation_count(&engine), 0);
+    let resting = cat_painting!(example);
+    let clock = example.texts(example.item("clockCard"));
+    for _ in 0..10 {
+        example.advance(1_000);
+        assert_eq!(ljos_quick::running_animation_count(&engine), 0);
+        assert!(
+            std::sync::Arc::ptr_eq(&resting, &cat_painting!(example)),
+            "the cat rests on its last frame"
+        );
+    }
+    assert_eq!(example.texts(example.item("clockCard")), clock);
+    // The clock wakes at the minute's turn, not each second.
+    assert!(number(&engine, example.item("drawerClock"), "interval") > 10_000.0);
+
+    // Opened again, the cards are already in place: only the drawer's own
+    // fade and fall run, not the cards' rise.
+    open(&mut example, false);
+    example.advance(1_000);
+    let again = open(&mut example, true);
+    assert!(
+        again < first,
+        "{again} animations on reopening, {first} on the first"
+    );
+    example.advance(5_000);
+
+    // A hidden window keeps no clock, and catches up when shown.
+    engine
+        .write_by_name(root, "visible", Value::Bool(false))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(!clock_runs(&example), "no clock while the window is hidden");
+    example.advance(120_000);
+    engine
+        .write_by_name(root, "visible", Value::Bool(true))
+        .unwrap();
+    example.advance(16);
+    assert!(clock_runs(&example));
+    assert_ne!(
+        example.texts(example.item("clockCard")),
+        clock,
+        "the clock caught up"
+    );
+}
+
+#[test]
+fn the_dashboard_cat_shows_its_still_frame_under_reduce_motion() {
+    let mut example = Example::install("dashboard", 1400.0);
+    example.reduce_motion(true);
+    example
+        .engine
+        .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    let resting = cat_painting!(example);
+    example.advance(5_000);
+    assert!(
+        std::sync::Arc::ptr_eq(&resting, &cat_painting!(example)),
+        "the cat does not play"
+    );
+    assert_eq!(ljos_quick::running_animation_count(&example.engine), 0);
+}
+
+/// Every name in the accessibility tree, depth first.
+fn accessible_names(node: &ljos::testing::AccessibleNode, into: &mut Vec<String>) {
+    into.push(node.name.clone());
+    for child in &node.children {
+        accessible_names(child, into);
+    }
+}
+
+#[test]
+fn the_terminal_status_line_reads_out_and_keeps_no_clock_while_hidden() {
+    let mut example = Example::install("terminal", 1360.0);
+    let engine = example.engine.clone();
+    let root = example.root;
+    let clock = example.item("statusClock");
+    let clock_runs = |engine: &Engine| engine.running_timers().iter().any(|t| t.object == clock);
+    assert!(!clock_runs(&engine), "no clock unless the shell shows one");
+
+    engine
+        .write_by_name(root, "showClock", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(clock_runs(&engine), "the shown clock ticks");
+
+    // The pieces are read as words: the clock as hours and minutes, the
+    // prompt's decorations not at all.
+    example.window.set_accessibility_active(true).unwrap();
+    let mut names = Vec::new();
+    accessible_names(&example.window.accessibility_tree(), &mut names);
+    let clock_like = |name: &String, parts: usize| {
+        let pieces: Vec<&str> = name.split(':').collect();
+        pieces.len() == parts
+            && pieces
+                .iter()
+                .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    assert!(
+        names.iter().any(|n| clock_like(n, 2)),
+        "the clock reads as HH:mm in {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| clock_like(n, 3)),
+        "not to the second in {names:?}"
+    );
+    for decoration in ["❯", "on"] {
+        assert!(
+            !names.iter().any(|n| n == decoration),
+            "{decoration:?} is not read out"
+        );
+    }
+    example.window.set_accessibility_active(false).unwrap();
+
+    // A hidden window keeps no clock.
+    engine
+        .write_by_name(root, "visible", Value::Bool(false))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(!clock_runs(&engine), "no clock while the window is hidden");
+    engine
+        .write_by_name(root, "visible", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    assert!(clock_runs(&engine));
+
+    // Under Increase Contrast the rules between the bands are drawn in full.
+    let rule = |engine: &Engine| {
+        engine
+            .to_js_string(&engine.read_by_name(root, "rule"))
+            .to_string()
+    };
+    let quiet = rule(&engine);
+    ljos::testing::update_system_prefs(&engine, |p| p.contrast = ljos::testing::Contrast::High);
+    example.window.settle().unwrap();
+    let loud = rule(&engine);
+    assert_ne!(quiet, loud, "the rules change under Increase Contrast");
+    assert_eq!(
+        loud,
+        engine
+            .to_js_string(&engine.read_by_name(root, "dim"))
+            .to_string(),
+        "they take the secondary text's colour, opaque"
+    );
+}
+
+/// The checkout's status as the MC sends it: `files` changed files under
+/// `changed` (the MC can say it changes without listing them), and
+/// `ahead`/`behind` its upstream.
+fn checkout(branch: &str, changed: bool, files: usize, ahead: i64, behind: i64) -> Json {
+    let files: Vec<Json> = (0..files)
+        .map(|i| serde_json::json!({"path": format!("f{i}.rs"), "insertions": 1, "deletions": 0}))
+        .collect();
+    serde_json::json!({"t": "vcs", "event": {"_tag": "snapshot",
+        "local": {"isRepo": true, "refName": branch, "hasWorkingTreeChanges": changed,
+                  "workingTree": {"files": files, "insertions": 0, "deletions": 0}},
+        "remote": {"hasUpstream": true, "aheadCount": ahead, "behindCount": behind}}})
+}
+
+#[test]
+fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
+    use crate::workspace::{project, shell_frame, thread};
+
+    let mc = Rc::new(FakeMc::default());
+    let mut example = Example::install_on("terminal", 1360.0, Some(mc.clone()));
+    let engine = example.engine.clone();
+    let mut row = thread("t1", "main", None);
+    row[3]["modelSelection"] = serde_json::json!({"instanceId": "codex", "model": "gpt-5"});
+    mc.frame(
+        &engine,
+        "shell",
+        "",
+        shell_frame(vec![project(serde_json::json!({})), row]),
+    );
+    Bridge::of(&engine).dispatch(
+        &engine,
+        "thread.open",
+        serde_json::json!({"key": "env-1:t1"}),
+    );
+    example.window.settle().unwrap();
+    example.window.set_accessibility_active(true).unwrap();
+
+    // What the prompt reads out and shows for each status of the checkout.
+    let prompt = |example: &mut Example, status: Json| {
+        example
+            .mc
+            .as_ref()
+            .unwrap()
+            .frame(&example.engine, "vcs", "env-1", status);
+        example.window.settle().unwrap();
+        let mut names = Vec::new();
+        accessible_names(&example.window.accessibility_tree(), &mut names);
+        let branch: Vec<String> = names
+            .iter()
+            .filter(|n| n.starts_with("Branch "))
+            .cloned()
+            .collect();
+        let marks: Vec<String> = example
+            .texts(example.root)
+            .into_iter()
+            .filter(|t| t.starts_with('*') || t.starts_with('↑') || t.starts_with('↓'))
+            .collect();
+        (names, branch, marks)
+    };
+
+    let (names, branch, marks) = prompt(&mut example, checkout("main", false, 0, 0, 0));
+    assert!(
+        names.iter().any(|n| n == "Project Project"),
+        "the project reads as one in {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "Model gpt-5"),
+        "the model reads as one in {names:?}"
+    );
+    assert_eq!(branch, ["Branch main"], "a clean branch carries nothing");
+    assert!(marks.is_empty(), "nor shows it: {marks:?}");
+
+    let (_, branch, marks) = prompt(&mut example, checkout("main", true, 1, 0, 0));
+    assert_eq!(branch, ["Branch main, 1 change"]);
+    assert_eq!(marks, ["*1"]);
+
+    let (_, branch, marks) = prompt(&mut example, checkout("feature", true, 3, 2, 4));
+    assert_eq!(branch, ["Branch feature, 3 changes, 2 ahead, 4 behind"]);
+    assert_eq!(marks, ["*3", "↑2 ↓4"]);
+
+    let (_, branch, marks) = prompt(&mut example, checkout("feature", false, 0, 0, 1));
+    assert_eq!(branch, ["Branch feature, 1 behind"]);
+    assert_eq!(marks, ["↓1"]);
+
+    // Changes the MC does not list still count, as one.
+    let (_, branch, marks) = prompt(&mut example, checkout("feature", true, 0, 0, 0));
+    assert_eq!(branch, ["Branch feature, 1 change"]);
+    assert_eq!(marks, ["*1"]);
+
+    // None of the marks is read on its own.
+    let (names, _, _) = prompt(&mut example, checkout("feature", true, 3, 2, 4));
+    for mark in ["*3", "↑2 ↓4"] {
+        assert!(
+            !names.iter().any(|n| n == mark),
+            "{mark:?} is not read out in {names:?}"
+        );
     }
 }
