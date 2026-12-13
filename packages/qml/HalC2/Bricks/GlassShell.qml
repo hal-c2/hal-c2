@@ -115,7 +115,8 @@ ShellWindow {
 
         // The group's capsule is the glass; the button only lights under
         // the pointer, a press or while checked. The style's own bezel
-        // would draw a glass per button, which the group joins into a wave.
+        // would draw a glass per button, which the group joins into a wave
+        // (hal-c2/ljos-ui#1314).
         background: Rectangle {
             color: Theme.palette.color("toolbarForeground", "#1d1d1f")
             opacity: toolbarButton.down ? 0.16 : toolbarButton.hovered || toolbarButton.checked ? 0.08 : 0
