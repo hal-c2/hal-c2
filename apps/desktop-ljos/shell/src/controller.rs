@@ -433,24 +433,12 @@ fn add_window(
                     return true;
                 }
             }
-            let handled = {
-                let handlers = window.handlers.borrow().clone();
-                handlers.iter().any(|(_, c)| {
-                    window
-                        .bridge
-                        .hold(engine, || c.borrow_mut().handle(engine, action, payload))
-                })
-            };
-            // On macOS, ⌘N (`chat.new`) when the last window was closed brings
-            // the hidden window back onto screen.
-            if action == "chat.new"
-                && keep_running_on_close(&Host::of(engine))
-                && window.hidden_on_close.get()
-            {
-                show_window(engine, &window);
-                return true;
-            }
-            handled
+            let handlers = window.handlers.borrow().clone();
+            handlers.iter().any(|(_, c)| {
+                window
+                    .bridge
+                    .hold(engine, || c.borrow_mut().handle(engine, action, payload))
+            })
         }),
     );
     window
