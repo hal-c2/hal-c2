@@ -105,10 +105,12 @@ defmodule HalC2.DiagnosticsSamplingPropTest do
 
   # What the sampler shows after the command: the interval it reports, and the interval its
   # timer was armed with and how long the timer has left (`false` once it fired, nil if none).
-  def postcondition(state, call, {shown, armed, remaining}) do
+  # `same` says no sample re-armed the timer while it was read, so the interval shown must be
+  # the armed one.
+  def postcondition(state, call, {shown, armed, remaining, same}) do
     model = next_state(state, nil, call)
 
-    shown in model.armed and armed in model.armed and
+    shown in model.armed and armed in model.armed and (not same or shown == armed) and
       if(armed == 0,
         do: remaining == nil,
         else: remaining == false or (is_integer(remaining) and remaining <= armed)
@@ -188,10 +190,13 @@ defmodule HalC2.DiagnosticsSamplingPropTest do
   end
 
   # A call after a cast or a message is answered after it is handled.
+  # Reads the sampler's state on both sides of the snapshot: a sample between the reads re-arms
+  # the timer, and only then may the interval shown differ from the armed one.
   defp shown do
+    %{timer: before} = :sys.get_state(Diagnostics)
     shown = Diagnostics.snapshot()["sampleIntervalMs"]
     %{timer: timer, interval: armed} = :sys.get_state(Diagnostics)
-    {shown, armed, timer && Process.read_timer(timer)}
+    {shown, armed, timer && Process.read_timer(timer), timer == before}
   end
 
   defp pid(i) do
