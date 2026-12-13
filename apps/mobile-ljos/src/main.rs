@@ -233,13 +233,17 @@ fn with_qml(app: App, options: &Options) -> Result<App, String> {
     // A picture is of the shell as built: only a run follows the user's
     // files, and a picture taken here would pass as the user's shell.
     let picture = options.screenshot.is_some() || options.render.is_some();
-    if let Some(config) = options.start.launch.config_dir.as_deref()
-        && picture
-        && config.join(hal_c2_shell::runtime::USER_SHELL).is_file()
+    if let Some(shell) = options
+        .start
+        .launch
+        .config_dir
+        .as_deref()
+        .filter(|_| picture)
+        .and_then(hal_c2_shell::runtime::user_shell)
     {
         eprintln!(
             "hal-c2-mobile-ljos: the picture is of the built-in shell, not {}",
-            config.join(hal_c2_shell::runtime::USER_SHELL).display()
+            shell.display()
         );
     }
     Ok(app.source(hal_c2_mobile::pack()).root(ROOT))

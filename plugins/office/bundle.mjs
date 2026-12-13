@@ -57,14 +57,30 @@ if (head !== commit || changed)
         : "uncommitted engine changes. To ship them, commit them there and `git add` the submodule first."),
   );
 const atCommit = (path) => git(checkout, "show", `${commit}:${path}`);
-const engineParts = git(checkout, "ls-tree", "--name-only", commit, "qml/LjosPlay/")
-  .split("\n")
+
+// The page is Qt's QML, and an inline component is in its file's dialect, so a
+// part in Ljós's API (`.ljos`, DIALECT §4.23 in ljos-ui) cannot be inlined into
+// it. Say so rather than leave the part out of the page.
+function qmlOnly(paths, where) {
+  const ljos = paths.filter((path) => path.endsWith(".ljos"));
+  if (ljos.length)
+    throw new Error(
+      `${where} has ${ljos.join(", ")}: a .ljos part cannot be inlined into ui/OfficePage.qml. ` +
+        "Keep the parts .qml, or move the page and every part to .ljos together.",
+    );
+  return paths;
+}
+
+const engineParts = qmlOnly(
+  git(checkout, "ls-tree", "--name-only", commit, "qml/LjosPlay/").split("\n"),
+  `ljos-play at ${commit.slice(0, 7)}`,
+)
   .filter((path) => path.endsWith(".qml"))
   .sort()
   .map((path) => parse(path, atCommit(path)));
 
 const qmlIn = (directory) =>
-  readdirSync(directory)
+  qmlOnly(readdirSync(directory), directory)
     .filter((file) => file.endsWith(".qml"))
     .sort()
     .map((file) => join(directory, file));

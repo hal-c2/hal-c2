@@ -49,9 +49,13 @@ fn main() {
     }
 }
 
-/// Writes `out`, the key of each QML file under `dirs`: what a pack that
-/// compiled them all holds, so a release's `--check` can tell a file left
-/// out (`hal_c2_mobile::unpacked`), as desktop-ljos's build.rs.
+/// The extensions of a component file, as desktop-ljos's build.rs: Qt's
+/// QML and Ljós's API, both keyed by the name without it.
+const COMPONENTS: [&str; 2] = ["qml", "ljos"];
+
+/// Writes `out`, the key of each component file under `dirs`: what a pack
+/// that compiled them all holds, so a release's `--check` can tell a file
+/// left out (`hal_c2_mobile::unpacked`), as desktop-ljos's build.rs.
 fn write_qml_files(dirs: &[&Path], out: &Path) {
     let mut found = Vec::new();
     for dir in dirs {
@@ -59,7 +63,7 @@ fn write_qml_files(dirs: &[&Path], out: &Path) {
     }
     let mut keys: Vec<String> = found
         .into_iter()
-        .map(|(key, _)| key.strip_suffix(".qml").unwrap_or(&key).to_owned())
+        .map(|(key, _)| component_key(&key).to_owned())
         .collect();
     keys.sort();
     let mut text = String::from("&[\n");
@@ -68,6 +72,14 @@ fn write_qml_files(dirs: &[&Path], out: &Path) {
     }
     text.push_str("]\n");
     std::fs::write(out, text).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+}
+
+/// A component file's key: its path without `.qml` or `.ljos`.
+fn component_key(path: &str) -> &str {
+    COMPONENTS
+        .iter()
+        .find_map(|ext| path.strip_suffix(ext)?.strip_suffix('.'))
+        .unwrap_or(path)
 }
 
 fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) {
@@ -81,7 +93,7 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) {
         } else if path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("qml"))
+            .is_some_and(|e| COMPONENTS.iter().any(|c| e.eq_ignore_ascii_case(c)))
         {
             let key = path.strip_prefix(root).expect("under its root");
             let key = key
