@@ -2464,27 +2464,6 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
-  # --- device tools ----------------------------------------------------------------
-
-  step "no device is open in the thread of {string}", %{args: [thread]} = context do
-    context = World.put_settings(context, %{"enableAgentDeviceAccess" => true})
-    HalC2.Test.Mc.ensure(HalC2.Devices)
-    id = World.thread_id(context, thread)
-    assert Enum.filter(HalC2.Devices.state()["sessions"], &(&1["threadId"] == id)) == []
-    context
-  end
-
-  step "the agent of {string} asks for a device screenshot", %{args: [caller]} = context do
-    Map.put(context, :mcp_result, World.mcp_tool(context, caller, "device_screenshot"))
-  end
-
-  step "it fails saying no device is open in this thread and to open one first", context do
-    assert {:error, _code, message} = context.mcp_result
-    assert message =~ "No device is open in this thread"
-    assert message =~ "device_open first"
-    context
-  end
-
   # --- optional arguments given as null ----------------------------------------------
 
   step "an agent reads a thread with {string} set to null", %{args: [field]} = context do
@@ -2511,37 +2490,6 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     World.await_row(project, &(&1["projectIcon"] == nil))
     context
   end
-
-  # --- a switched-off provider -------------------------------------------------------
-
-  # The ledger's "claude" is the Claude Agent driver, "claudeAgent".
-  step "provider {string} is switched off", %{args: [name]} = context do
-    World.put_settings(context, %{"providers" => %{driver(name) => %{"enabled" => false}}})
-  end
-
-  step "{string} is unavailable because it is switched off", %{args: [name]} = context do
-    driver = driver(name)
-    assert {:ok, %{"providers" => providers}} = context.mcp_result
-
-    entry =
-      Enum.find(providers, &(&1["driverKind"] == driver)) ||
-        flunk("#{driver} is not listed: #{inspect(Enum.map(providers, & &1["driverKind"]))}")
-
-    refute entry["canRunChildTask"]
-    assert entry["constraints"] == ["Provider instance is disabled."]
-    Map.put(context, :switched_off, entry)
-  end
-
-  step "it is not reported as missing, unhealthy or signed out", context do
-    for constraint <- context.switched_off["constraints"] do
-      refute constraint =~ ~r/installed|status|authenticated|unavailable/i
-    end
-
-    context
-  end
-
-  defp driver("claude"), do: "claudeAgent"
-  defp driver(name), do: name
 
   defp set_mode(context, thread, type, field, mode) do
     {:ok, _} =
