@@ -243,6 +243,31 @@ defmodule HalC2.AgentSessionsTest do
              "dev.azure.com/org/proj/_git/repo"
   end
 
+  test "a remote on its section's header line, and a bare flag continued onto the next line" do
+    config = ~s([remote "origin"] url = git@github.com:a/b.git\n[remote "up"]\n url = x\n)
+    assert AgentSessions.origin_url(config) == "git@github.com:a/b.git"
+
+    assert AgentSessions.bare?("[core]\n\tbare = true\n")
+    assert AgentSessions.bare?("[core]\n\tbare = \\\n\ttrue")
+    refute AgentSessions.bare?("[core]\n\tbare = false\n")
+    refute AgentSessions.bare?("[other]\n\tbare = true\n")
+  end
+
+  test "a git config that is not a regular file is not opened", %{app: app} do
+    config = Path.join([app, ".git", "config"])
+    File.rm!(config)
+    {_, 0} = System.cmd("mkfifo", [config])
+
+    assert {:ok, %{"candidates" => [%{"git" => %{"remoteKey" => nil}}]}} = AgentSessions.scan()
+  end
+
+  test "a source's header reads share one byte budget, and running out truncates the scan" do
+    Application.put_env(:hal_c2, :agent_sessions_scan_source_bytes, 64)
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_scan_source_bytes) end)
+
+    assert {:ok, %{"candidates" => [], "truncated" => true}} = AgentSessions.scan()
+  end
+
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp thread_entity(state), do: state |> StreamState.list("thread") |> hd()
 

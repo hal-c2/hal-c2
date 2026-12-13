@@ -10,9 +10,11 @@ defmodule HalC2.AgentSessions do
   transcripts from the last 30 days into settled threads holding their visible user
   and assistant messages, each tied to the native session so a follow-up resumes it.
 
-  Everything is bounded: transcripts per source, bytes read for a directory, line
-  length (huge tool results such as screenshots are skipped unread), and messages
-  per thread.
+  Everything is bounded: transcripts and header bytes per source, bytes read for a
+  directory, line length (huge tool results such as screenshots are skipped unread),
+  and messages per thread. An import reads one transcript at a time across clients,
+  within an overall byte budget; a transcript past its own size, record, nesting or
+  history budget, or one that changes while it is read, is skipped whole.
   """
 
   alias HalC2.{Patch, StreamState}
@@ -20,12 +22,22 @@ defmodule HalC2.AgentSessions do
 
   @max_transcripts 5_000
   @cwd_scan_bytes 1024 * 1024
+  # Header reads come in small chunks and share a budget per source, so a scan of a
+  # huge history stops at it rather than reading a megabyte of every transcript.
+  @header_chunk 8 * 1024
+  @source_scan_bytes 64 * 1024 * 1024
   @max_line 4 * 1024 * 1024
   @window_ms 30 * 24 * 60 * 60 * 1000
   @max_imports 100
   # Screenshot-heavy transcripts reach GiBs; lines past @max_line are skipped unread.
   @max_import_bytes 4 * 1024 * 1024 * 1024
   @max_messages 200
+  # One import's reads, all transcripts together.
+  @max_import_total_bytes 4 * 1024 * 1024 * 1024
+  # Per transcript: records, nesting, and the message text kept after filtering.
+  @max_records 100_000
+  @max_depth 128
+  @max_history_bytes 32 * 1024 * 1024
   @default_models %{"codex" => "gpt-6-astra", "claudeAgent" => "claude-fable-5-1"}
   @claude_session ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -33,13 +45,14 @@ defmodule HalC2.AgentSessions do
 
   @doc "`agentSessions.scan`: `AgentSessionScanResult`, newest first."
   def scan(_input \\ %{}) do
-    {transcripts, truncated} = transcripts()
+    {transcripts, capped} = transcripts()
     projects = projects_by_root()
     never = never_projects()
+    {read, out_of_budget} = with_cwds(transcripts)
+    truncated = capped or out_of_budget
 
     candidates =
-      transcripts
-      |> with_cwds()
+      read
       |> Enum.group_by(&real_path(&1.cwd))
       |> Enum.reject(fn {real, _group} -> excluded?(real, never) end)
       |> Enum.flat_map(fn {real, group} -> candidate(real, group, projects) end)
@@ -79,7 +92,8 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # Transcripts of both agents, newest first, capped per source.
+  # Transcripts of both agents, newest first, capped per source. Each source's
+  # header reads share one byte budget (`budget`, an atomics counter).
   defp transcripts do
     for {source, files} <- [{"claudeAgent", claude_files()}, {"codex", codex_files()}],
         reduce: {[], false} do
@@ -90,7 +104,10 @@ defmodule HalC2.AgentSessions do
           |> Enum.sort_by(& &1.mtime, :desc)
 
         max = max_transcripts()
-        {acc ++ Enum.take(newest, max), truncated or length(newest) > max}
+        budget = :atomics.new(1, signed: true)
+        :atomics.put(budget, 1, config(:agent_sessions_scan_source_bytes, @source_scan_bytes))
+        kept = newest |> Enum.take(max) |> Enum.map(&Map.put(&1, :budget, budget))
+        {acc ++ kept, truncated or length(newest) > max}
     end
   end
 
@@ -104,6 +121,8 @@ defmodule HalC2.AgentSessions do
   defp max_import_bytes,
     do: Application.get_env(:hal_c2, :agent_sessions_max_import_bytes, @max_import_bytes)
 
+  defp config(key, default), do: Application.get_env(:hal_c2, key, default)
+
   defp claude_files do
     home = System.get_env("CLAUDE_CONFIG_DIR") || Path.join(user_home(), ".claude")
     Path.wildcard(Path.join([Path.expand(home), "projects", "*", "*.jsonl"]))
@@ -116,46 +135,65 @@ defmodule HalC2.AgentSessions do
 
   defp stat(source, path) do
     case File.stat(path, time: :posix) do
-      {:ok, %{type: :regular, size: size, mtime: mtime}} ->
-        [%{source: source, path: path, size: size, mtime: mtime * 1000}]
+      {:ok, %{type: :regular, size: size, mtime: mtime} = info} ->
+        [%{source: source, path: path, size: size, mtime: mtime * 1000, identity: identity(info)}]
 
       _ ->
         []
     end
   end
 
-  # Reads each transcript's working directory and session id, a few files at a time.
+  # What a transcript is on disk; a different one at the same path, or the same one
+  # written to, differs.
+  defp identity(info), do: {info.size, info.mtime, info.inode, info.major_device}
+
+  # Reads each transcript's working directory and session id, a few files at a time:
+  # `{transcripts, truncated}`, truncated when a source's header budget ran out.
   defp with_cwds(transcripts) do
-    transcripts
-    |> Task.async_stream(&Map.merge(&1, read_header(&1)),
-      max_concurrency: 16,
-      ordered: false,
-      timeout: 30_000
-    )
-    |> Enum.flat_map(fn
-      {:ok, %{cwd: cwd, child: false} = transcript} when is_binary(cwd) -> [transcript]
-      _ -> []
-    end)
+    read =
+      transcripts
+      |> Task.async_stream(&Map.merge(&1, read_header(&1)),
+        max_concurrency: 16,
+        ordered: false,
+        timeout: :infinity
+      )
+      |> Enum.map(fn {:ok, transcript} -> transcript end)
+
+    {for(%{cwd: cwd, child: false} = t <- read, is_binary(cwd), do: t),
+     Enum.any?(read, & &1.out_of_budget)}
   end
 
   # The working directory and, as far as the header tells, the session id (Claude
   # names the file after it).
-  defp read_header(%{source: source, path: path}) do
+  defp read_header(%{source: source, path: path} = transcript) do
     fallback = if source == "claudeAgent", do: Path.basename(path, ".jsonl")
 
-    header =
-      each_record(path, %{cwd: nil, session_id: nil, child: false}, @cwd_scan_bytes, fn record,
-                                                                                        acc ->
-        acc = %{
-          acc
-          | session_id: acc.session_id || session_id(record),
-            child: acc.child or child?(record)
-        }
+    read = %{
+      max_bytes: config(:agent_sessions_cwd_scan_bytes, @cwd_scan_bytes),
+      chunk: @header_chunk,
+      budget: transcript[:budget]
+    }
 
-        if cwd = cwd(record), do: {:halt, %{acc | cwd: cwd}}, else: {:cont, acc}
-      end)
+    initial = %{cwd: nil, session_id: nil, child: false}
 
-    %{header | session_id: header.session_id || fallback}
+    case each_record(path, initial, read, fn record, acc ->
+           acc = %{
+             acc
+             | session_id: acc.session_id || session_id(record),
+               child: acc.child or child?(record)
+           }
+
+           if cwd = cwd(record), do: {:halt, %{acc | cwd: cwd}}, else: {:cont, acc}
+         end) do
+      {:ok, header} ->
+        %{header | session_id: header.session_id || fallback} |> Map.put(:out_of_budget, false)
+
+      {:out_of_budget, _} ->
+        %{initial | session_id: fallback} |> Map.put(:out_of_budget, true)
+
+      {:error, _} ->
+        %{initial | session_id: fallback} |> Map.put(:out_of_budget, false)
+    end
   end
 
   # A Codex subagent, review or other child session names the session that spawned it
@@ -210,7 +248,8 @@ defmodule HalC2.AgentSessions do
   defp within?(path, tree), do: path == tree or String.starts_with?(path, tree <> "/")
 
   # `{:ok, git}` with the origin's normalized key, or `{:ok, nil}` outside a
-  # repository. A linked worktree is skipped: its history belongs to the main one.
+  # repository. A linked worktree is skipped: its history belongs to the main one,
+  # unless that is a bare repository, which has no checkout of its own.
   defp git_identity(dir) do
     dot_git = Path.join(dir, ".git")
 
@@ -220,10 +259,9 @@ defmodule HalC2.AgentSessions do
           {:ok, dot_git}
 
         {:ok, _} ->
-          with {:ok, text} <- File.read(dot_git),
+          with {:ok, text} <- read_regular(dot_git),
                [_, target] <- Regex.run(~r/^gitdir:\s*(.+)$/m, text) do
-            target = Path.expand(String.trim(target), dir)
-            if Regex.match?(~r{/worktrees/[^/]+/?$}, target), do: :worktree, else: {:ok, target}
+            linked(Path.expand(String.trim(target), dir))
           else
             _ -> :none
           end
@@ -241,7 +279,7 @@ defmodule HalC2.AgentSessions do
 
       {:ok, git_dir} ->
         url =
-          case File.read(Path.join(git_dir, "config")) do
+          case read_regular(Path.join(git_dir, "config")) do
             {:ok, config} -> origin_url(config)
             _ -> nil
           end
@@ -250,13 +288,79 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  @doc "The origin's URL in a `.git/config`, else the first remote's."
-  def origin_url(config) do
+  # A `gitdir:` target: a linked worktree's (`<common>/worktrees/<name>`), whose
+  # identity is its bare repository's, or any other (a submodule's) as it is.
+  defp linked(target) do
+    if Regex.match?(~r{/worktrees/[^/]+/?$}, target) do
+      common =
+        case read_regular(Path.join(target, "commondir")) do
+          {:ok, text} -> Path.expand(String.trim(text), target)
+          _ -> target |> Path.dirname() |> Path.dirname()
+        end
+
+      case read_regular(Path.join(common, "config")) do
+        {:ok, config} -> if bare?(config), do: {:ok, common}, else: :worktree
+        _ -> :worktree
+      end
+    else
+      {:ok, target}
+    end
+  end
+
+  # Only a regular file is opened: a FIFO, a socket or a device at `.git/config`
+  # would block the scan on its open.
+  defp read_regular(path) do
+    case File.stat(path) do
+      {:ok, %{type: :regular}} -> File.read(path)
+      {:ok, _} -> {:error, :not_regular}
+      error -> error
+    end
+  end
+
+  @doc "Whether a git config says `bare = true` in its `[core]` section."
+  def bare?(config) do
+    config
+    |> config_lines()
+    |> Enum.reduce({nil, false}, fn line, {section, bare} ->
+      cond do
+        header = Regex.run(~r/^\[\s*([^\]\s"]+)/, line) ->
+          {String.downcase(Enum.at(header, 1)), bare}
+
+        section == "core" and Regex.match?(~r/^bare\s*=\s*true\s*(?:[#;].*)?$/i, line) ->
+          {section, true}
+
+        section == "core" and Regex.match?(~r/^bare\s*=/i, line) ->
+          {section, false}
+
+        true ->
+          {section, bare}
+      end
+    end)
+    |> elem(1)
+  end
+
+  # A config's lines, trimmed, with continued lines joined and a section header
+  # split from a key written after it on the same line.
+  defp config_lines(config) do
     config
     |> String.replace(~r/\\\r?\n[ \t]*/, "")
     |> String.split(~r/\r?\n/)
-    |> Enum.reduce({nil, nil, nil}, fn raw, {section, origin, first} ->
-      case {config_line(String.trim(raw)), section} do
+    |> Enum.flat_map(fn raw ->
+      line = String.trim(raw)
+
+      case Regex.run(~r/^(\[[^\]]*\])\s*([^\s#;].*)$/, line) do
+        [_, header, rest] -> [header, rest]
+        _ -> [line]
+      end
+    end)
+  end
+
+  @doc "The origin's URL in a `.git/config`, else the first remote's."
+  def origin_url(config) do
+    config
+    |> config_lines()
+    |> Enum.reduce({nil, nil, nil}, fn line, {section, origin, first} ->
+      case {config_line(line), section} do
         {{:section, name}, _} -> {name, origin, first}
         {{:url, _}, nil} -> {section, origin, first}
         {{:url, ""}, _} -> {section, origin, first}
@@ -431,15 +535,38 @@ defmodule HalC2.AgentSessions do
         )
     }
 
+  # Imports from several clients read one at a time: each holds its transcripts'
+  # history in memory while it reads them. One that has to wait says so first.
   defp import_root(project_id, root) do
+    lock = {{__MODULE__, :import}, self()}
+
+    unless :global.set_lock(lock, [node()], 0) do
+      :telemetry.execute([:hal_c2, :agent_sessions, :import_queued], %{}, %{
+        project_id: project_id
+      })
+
+      true = :global.set_lock(lock, [node()])
+    end
+
+    try do
+      import_locked(project_id, root)
+    after
+      :global.del_lock(lock, [node()])
+    end
+  end
+
+  defp import_locked(project_id, root) do
     now = System.os_time(:millisecond)
     cutoff = now - @window_ms
     {transcripts, _} = transcripts()
 
-    recent =
+    {read, _} =
       transcripts
       |> Enum.filter(&(&1.mtime >= cutoff and &1.mtime <= now))
       |> with_cwds()
+
+    recent =
+      read
       |> Enum.filter(&(real_path(&1.cwd) == root))
       |> Enum.sort_by(& &1.mtime, :desc)
 
@@ -460,28 +587,41 @@ defmodule HalC2.AgentSessions do
     eligible = Enum.map(eligible, &Map.put(&1, :saved_name, names[&1.session_id]))
     already = done |> Enum.map(&"import:#{&1.source}:#{&1.session_id}") |> MapSet.new()
 
-    {imported, skipped, _seen} =
+    # A transcript that does not fit what is left of the import's budget is skipped
+    # unread; one that fits takes its whole size, read well or not.
+    {imported, skipped, _seen, _left} =
       Enum.reduce(
         eligible,
-        {MapSet.size(already), continued + length(too_big) + length(over_budget), already},
-        fn transcript, {imported, skipped, seen} ->
-          case parse(transcript) do
-            nil ->
-              {imported, skipped + 1, seen}
-
-            thread ->
+        {MapSet.size(already), continued + length(too_big) + length(over_budget), already,
+         config(:agent_sessions_max_import_total_bytes, @max_import_total_bytes)},
+        fn transcript, {imported, skipped, seen, left} ->
+          case transcript.size <= left and parse(transcript, root) do
+            thread when is_map(thread) ->
               thread_id = "import:#{thread.source}:#{thread.session_id}"
+              left = left - transcript.size
 
               cond do
                 MapSet.member?(seen, thread_id) ->
-                  {imported, skipped, seen}
+                  {imported, skipped, seen, left}
 
                 write_thread(thread_id, project_id, thread) == :ok ->
-                  {imported + 1, skipped, MapSet.put(seen, thread_id)}
+                  {imported + 1, skipped, MapSet.put(seen, thread_id), left}
 
                 true ->
-                  {imported, skipped + 1, seen}
+                  {imported, skipped + 1, seen, left}
               end
+
+            nil ->
+              left = left - transcript.size
+
+              # One imported a moment ago, its row still trailing, stays imported.
+              case imported_here(transcript, project_id) do
+                nil -> {imported, skipped + 1, seen, left}
+                thread_id -> {imported + 1, skipped, MapSet.put(seen, thread_id), left}
+              end
+
+            false ->
+              {imported, skipped + 1, seen, left}
           end
         end
       )
@@ -503,6 +643,18 @@ defmodule HalC2.AgentSessions do
   end
 
   defp session_state(_transcript, _project_id, _owned), do: :new
+
+  # The id of this session's import thread when its stream already holds it here.
+  defp imported_here(%{source: source, session_id: id}, project_id) when is_binary(id) do
+    thread_id = "import:#{source}:#{id}"
+
+    case HalC2.Streams.get(thread_id, "thread", thread_id) do
+      %{"projectId" => ^project_id} -> thread_id
+      _ -> nil
+    end
+  end
+
+  defp imported_here(_transcript, _project_id), do: nil
 
   defp import_row?(%{source: source, session_id: id}, project_id) when is_binary(id),
     do:
@@ -531,13 +683,17 @@ defmodule HalC2.AgentSessions do
   defp codex_names do
     home = System.get_env("CODEX_HOME") || Path.join(user_home(), ".codex")
 
-    each_record(Path.join(home, "session_index.jsonl"), %{}, :infinity, fn
-      %{"id" => id, "thread_name" => name}, acc when is_binary(id) ->
-        {:cont, if(trimmed(name), do: Map.put(acc, id, trimmed(name)), else: acc)}
+    # A damaged or oversized index names nothing.
+    case each_record(Path.join(home, "session_index.jsonl"), %{}, %{}, fn
+           %{"id" => id, "thread_name" => name}, acc when is_binary(id) ->
+             {:cont, if(trimmed(name), do: Map.put(acc, id, trimmed(name)), else: acc)}
 
-      _record, acc ->
-        {:cont, acc}
-    end)
+           _record, acc ->
+             {:cont, acc}
+         end) do
+      {:ok, names} -> names
+      _ -> %{}
+    end
   end
 
   # The sessions of threads that moved from this MC to another (`HalC2.ThreadMove`),
@@ -678,13 +834,52 @@ defmodule HalC2.AgentSessions do
   @doc """
   A transcript's thread: session id, title, model, and its visible user and
   assistant messages (the last #{@max_messages}, keeping the first prompt), or nil
-  when it has no resumable session or no prompt.
+  when it has no resumable session or no prompt, ran somewhere other than `root`,
+  is past one of its budgets, or changed since it was listed or while it was read.
   """
-  def parse(%{source: source, path: path, mtime: mtime} = transcript) do
-    fallback = iso(mtime)
+  def parse(%{source: source, path: path, mtime: mtime} = transcript, root) do
+    read = %{
+      max_records: config(:agent_sessions_max_records, @max_records),
+      on_open: fn -> :telemetry.execute([:hal_c2, :agent_sessions, :read], %{}, %{path: path}) end
+    }
 
-    initial = %{
+    with {:ok, acc} <-
+           each_record(
+             path,
+             parse_initial(source, path),
+             read,
+             &parse_record(source, &1, &2, iso(mtime))
+           ),
+         true <- unchanged?(transcript),
+         true <- is_binary(acc.cwd) and real_path(acc.cwd) == root do
+      thread(source, mtime, transcript, acc)
+    else
+      _ -> nil
+    end
+  end
+
+  # The transcript at `path` is still the one listed, after the read.
+  defp unchanged?(%{path: path, identity: identity}) do
+    case File.stat(path, time: :posix) do
+      {:ok, info} -> identity(info) == identity
+      _ -> false
+    end
+  end
+
+  defp parse_record(source, record, acc, fallback) do
+    acc = %{acc | cwd: acc.cwd || cwd(record)}
+    acc = record(source, record, acc, fallback)
+
+    if acc.history >= 0,
+      do: {:cont, acc},
+      else: throw({:transcript_limit, :history})
+  end
+
+  defp parse_initial(source, path) do
+    %{
       session_id: if(source == "claudeAgent", do: Path.basename(path, ".jsonl"), else: nil),
+      cwd: nil,
+      history: config(:agent_sessions_max_history_bytes, @max_history_bytes),
       title: nil,
       custom_title: nil,
       model: nil,
@@ -694,9 +889,9 @@ defmodule HalC2.AgentSessions do
       first_prompt: nil,
       codex_events: false
     }
+  end
 
-    acc = each_record(path, initial, :infinity, &{:cont, record(source, &1, &2, fallback)})
-
+  defp thread(source, mtime, transcript, acc) do
     # Codex writes each prompt as an event and again, with setup text, as a
     # response item; the events are the prompts the user typed.
     typed_only = source == "codex" and acc.codex_events
@@ -827,6 +1022,7 @@ defmodule HalC2.AgentSessions do
       acc
       | messages: messages,
         count: count,
+        history: acc.history - byte_size(text),
         first_user: acc.first_user || if(user?, do: message),
         first_prompt: acc.first_prompt || if(user? and not codex_response_user, do: message)
     }
@@ -886,47 +1082,69 @@ defmodule HalC2.AgentSessions do
     DateTime.to_unix(at, :millisecond)
   end
 
-  # Folds `fun` over a JSONL file's decodable records, reading at most `max_bytes`.
-  # Lines longer than @max_line are skipped without being held in memory.
-  defp each_record(path, acc, max_bytes, fun) do
+  # Folds `fun` over a JSONL file's decodable records: `{:ok, acc}`, `{:out_of_budget,
+  # acc}` when the shared `budget` (atomics) ran out first, or `{:error, reason}` for
+  # a transcript past `max_records` or nested past #{@max_depth} levels, or one `fun`
+  # threw `{:transcript_limit, reason}` for. Reads at most `max_bytes`, `chunk` at a
+  # time; lines longer than @max_line are skipped without being held in memory.
+  defp each_record(path, acc, opts, fun) do
+    read = %{
+      max: Map.get(opts, :max_bytes, :infinity),
+      chunk: Map.get(opts, :chunk, 64 * 1024),
+      budget: opts[:budget],
+      records: Map.get(opts, :max_records, :infinity)
+    }
+
     case File.open(path, [:read, :binary]) do
       {:ok, file} ->
         try do
-          read_records(file, "", false, 0, max_bytes, acc, fun)
+          if on_open = opts[:on_open], do: on_open.()
+          read_records(file, "", false, 0, read, acc, fun)
+        catch
+          {:transcript_limit, reason} -> {:error, reason}
         after
           File.close(file)
         end
 
-      _ ->
-        acc
+      error ->
+        error
     end
   end
 
-  defp read_records(file, buffer, skipping, read, max, acc, fun) do
-    if max != :infinity and read >= max do
-      acc
-    else
-      case IO.binread(file, 64 * 1024) do
-        data when is_binary(data) ->
-          {lines, rest} = split_lines(buffer <> data)
+  defp read_records(file, buffer, skipping, read, opts, acc, fun) do
+    want = if opts.max == :infinity, do: opts.chunk, else: min(opts.chunk, opts.max - read)
 
-          {lines, skipping} =
-            if skipping, do: {Enum.drop(lines, 1), lines == []}, else: {lines, false}
+    cond do
+      want <= 0 ->
+        {:ok, acc}
 
-          {rest, skipping} =
-            if byte_size(rest) > @max_line, do: {"", true}, else: {rest, skipping}
+      opts.budget != nil and :atomics.sub_get(opts.budget, 1, want) < 0 ->
+        {:out_of_budget, acc}
 
-          case fold_lines(lines, acc, fun) do
-            {:halt, acc} ->
-              acc
+      true ->
+        case IO.binread(file, want) do
+          data when is_binary(data) ->
+            {lines, rest} = split_lines(buffer <> data)
 
-            {:cont, acc} ->
-              read_records(file, rest, skipping, read + byte_size(data), max, acc, fun)
-          end
+            {lines, skipping} =
+              if skipping, do: {Enum.drop(lines, 1), lines == []}, else: {lines, false}
 
-        _ ->
-          if skipping or buffer == "", do: acc, else: elem(fold_lines([buffer], acc, fun), 1)
-      end
+            {rest, skipping} =
+              if byte_size(rest) > @max_line, do: {"", true}, else: {rest, skipping}
+
+            case fold_lines(lines, acc, fun, opts) do
+              {:halt, acc} ->
+                {:ok, acc}
+
+              {:cont, acc, opts} ->
+                read_records(file, rest, skipping, read + byte_size(data), opts, acc, fun)
+            end
+
+          _ ->
+            if skipping or buffer == "",
+              do: {:ok, acc},
+              else: {:ok, elem(fold_lines([buffer], acc, fun, opts), 1)}
+        end
     end
   end
 
@@ -935,22 +1153,45 @@ defmodule HalC2.AgentSessions do
     {Enum.drop(parts, -1), List.last(parts)}
   end
 
-  defp fold_lines([], acc, _fun), do: {:cont, acc}
+  defp fold_lines([], acc, _fun, opts), do: {:cont, acc, opts}
 
-  defp fold_lines([line | rest], acc, fun) do
-    result =
+  defp fold_lines([line | rest], acc, fun, opts) do
+    {result, opts} =
       if byte_size(line) > @max_line do
-        {:cont, acc}
+        {{:cont, acc}, opts}
       else
         case JSON.decode(line) do
-          {:ok, %{} = record} -> fun.(record, acc)
-          _ -> {:cont, acc}
+          {:ok, value} ->
+            if too_deep?(line, value), do: throw({:transcript_limit, :depth})
+            opts = count_record(opts)
+            {if(is_map(value), do: fun.(value, acc), else: {:cont, acc}), opts}
+
+          _ ->
+            {{:cont, acc}, opts}
         end
       end
 
     case result do
       {:halt, _} = halt -> halt
-      {:cont, acc} -> fold_lines(rest, acc, fun)
+      {:cont, acc} -> fold_lines(rest, acc, fun, opts)
     end
   end
+
+  defp count_record(%{records: :infinity} = opts), do: opts
+  defp count_record(%{records: 0}), do: throw({:transcript_limit, :records})
+  defp count_record(opts), do: %{opts | records: opts.records - 1}
+
+  # Whether a record nests past @max_depth levels. Only a line with that many
+  # brackets can, so most lines are not walked.
+  defp too_deep?(line, record) do
+    length(:binary.matches(line, ["{", "["])) > @max_depth and nested?(record, @max_depth)
+  end
+
+  defp nested?(value, depth) when is_map(value),
+    do: depth == 0 or Enum.any?(value, fn {_key, v} -> nested?(v, depth - 1) end)
+
+  defp nested?(value, depth) when is_list(value),
+    do: depth == 0 or Enum.any?(value, &nested?(&1, depth - 1))
+
+  defp nested?(_value, _depth), do: false
 end

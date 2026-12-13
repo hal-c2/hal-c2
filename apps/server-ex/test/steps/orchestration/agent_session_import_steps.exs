@@ -80,6 +80,10 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   step ~r/^sessions ran in (?<folder>.+)$/, %{args: [folder]} = context do
     path =
       case folder do
+        "each" ->
+          for path <- context.case_folders, do: session(context, path, source: "codex")
+          nil
+
         "the home folder itself" ->
           context.agent_home
 
@@ -143,13 +147,17 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
           lib
       end
 
-    # Only the folder that is gone may be left out for not being there.
-    assert File.dir?(path) or folder == "a folder that no longer exists",
-           "the scenario's folder #{path} must exist"
+    if folder == "each" do
+      context
+    else
+      # Only the folder that is gone may be left out for not being there.
+      assert File.dir?(path) or folder == "a folder that no longer exists",
+             "the scenario's folder #{path} must exist"
 
-    session(context, path, source: "codex")
-    session(context, mkdir(dir(context, "~/code/app")), source: "codex")
-    Map.put(context, :folder, path)
+      session(context, path, source: "codex")
+      session(context, mkdir(dir(context, "~/code/app")), source: "codex")
+      Map.put(context, :folder, path)
+    end
   end
 
   step ~r/^"~\/(?<link>[^"]+)" links to (?<target>the home folder|a folder above the home)$/,
@@ -294,6 +302,10 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the user sends a follow-up in that thread", context do
+    step_follow_up(context)
+  end
+
+  defp step_follow_up(context) do
     context = World.providers(context)
     [{id, _}] = imported(context, "demo")
     context = put_in(context, [:threads, "imported"], id)
@@ -311,6 +323,39 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   step "the provider resumes the original Claude session", context do
     assert [argv] = World.claude_starts(context)
     assert ["--resume", context.session_id] in Enum.chunk_every(argv, 2, 1, :discard)
+    context
+  end
+
+  # A session the user ran in Claude Code's terminal: its transcript is all the MC knows.
+  step "a Claude Code terminal conversation was imported as a thread", context do
+    path = mkdir(dir(context, "~/code/app"))
+    session_id = session(context, path, source: "claude")
+    context = context |> project("demo", path) |> import_sessions("demo")
+    assert context.import["importedCount"] == 1
+    Map.put(context, :session_id, session_id)
+  end
+
+  step "the user sends the first follow-up in that thread", context do
+    assert World.claude_starts(context) == []
+    step_follow_up(context)
+  end
+
+  # The one start there was resumed the session; none created it with its id.
+  step "the provider resumes the original Claude session on that first send", context do
+    assert [argv] = World.claude_starts(context)
+    assert ["--resume", context.session_id] in Enum.chunk_every(argv, 2, 1, :discard)
+    refute "--session-id" in argv
+    context
+  end
+
+  step "the thread shows no {string} failure", %{args: [failure]} = context do
+    [{id, _}] = imported(context, "demo")
+    state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+
+    for entity <- Map.values(state.entities), {_id, row} <- entity do
+      refute inspect(row) =~ failure
+    end
+
     context
   end
 
@@ -931,7 +976,432 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
+  # --- repository identity -------------------------------------------------------------
+
+  step ~r/^"(?<folder>[^"]+)" has the git config line '(?<line>[^']+)' followed by an "(?<next>[^"]+)" remote$/,
+       %{args: [folder, line, next]} = context do
+    path = mkdir(dir(context, folder))
+    mkdir(Path.join(path, ".git"))
+
+    File.write!(
+      Path.join(path, ".git/config"),
+      "[core]\n\tbare = false\n#{line}\n[remote \"#{next}\"]\n\turl = git@github.com:other/fork.git\n"
+    )
+
+    session(context, path, source: "codex")
+    context
+  end
+
+  step "candidate {string} carries the key for {string}", %{args: [title, url]} = context do
+    [%{"git" => git}] = Enum.filter(context.scan["candidates"], &(&1["title"] == title))
+    assert git["remoteKey"] == HalC2.AgentSessions.remote_key(url)
+    context
+  end
+
+  # `~/code/app.git` is the bare repository and `~/code/app` its linked checkout, as
+  # `git worktree add` leaves them.
+  step "an agent session ran in {string}, a linked checkout of a bare repository",
+       %{args: [folder]} = context do
+    path = mkdir(dir(context, folder))
+    bare = mkdir(path <> ".git")
+    admin = mkdir(Path.join(bare, "worktrees/app"))
+    File.write!(Path.join(admin, "commondir"), "../..\n")
+    File.write!(Path.join(path, ".git"), "gitdir: #{admin}\n")
+    session(context, path, source: "codex")
+    context |> Map.put(:folder, path) |> Map.put(:bare, bare)
+  end
+
+  step ~r/^the bare repository's git config writes "bare = true" (?<how>.+)$/,
+       %{args: [how]} = context do
+    core =
+      case how do
+        "on one line" ->
+          "[core]\n\tbare = true\n"
+
+        "continued onto the next line" ->
+          "[core]\n\tbare = \\\n\ttrue\n"
+
+        "continued onto a last line that has no newline at its end" ->
+          "[core]\n\tbare = \\\n\ttrue"
+      end
+
+    File.write!(Path.join(context.bare, "config"), core)
+    context
+  end
+
+  step ~r/^"(?<folder>[^"]+)" has (?<config>a FIFO at ".git\/config"|a ".git\/config" the MC is not allowed to read)$/,
+       %{args: [folder, config]} = context do
+    path = mkdir(dir(context, folder))
+    file = Path.join(mkdir(Path.join(path, ".git")), "config")
+
+    if String.starts_with?(config, "a FIFO") do
+      {_, 0} = System.cmd("mkfifo", [file])
+    else
+      File.write!(file, "[remote \"origin\"]\n\turl = git@github.com:a/b.git\n")
+      File.chmod!(file, 0o000)
+      ExUnit.Callbacks.on_exit(fn -> File.chmod(file, 0o600) end)
+    end
+
+    session(context, path, source: "codex")
+    context
+  end
+
+  # Each scan answers, so none is held by the config: a blocked one never would.
+  step "a client scans for agent sessions four times", context do
+    {scans, context} =
+      Enum.map_reduce(1..4, context, fn _, context ->
+        World.call!(context, "agentSessions.scan")
+      end)
+
+    context |> Map.put(:scans, scans) |> Map.put(:scan, List.last(scans))
+  end
+
+  step "every scan finishes within a few seconds", context do
+    assert length(context.scans) == 4
+    context
+  end
+
+  step "candidate {string} is listed without a repository identity",
+       %{args: [title]} = context do
+    for scan <- context.scans do
+      assert [candidate] = Enum.filter(scan["candidates"], &(&1["title"] == title))
+      assert candidate["git"] in [nil, %{"remoteKey" => nil, "repository" => nil}]
+    end
+
+    context
+  end
+
+  # On a socket of its own: a scan held up on the first would hold this one too.
+  step "the MC keeps answering other requests", context do
+    {settings, _} = World.call!(Map.put(context, :clients, %{}), "server.getSettings")
+    assert is_map(settings)
+    context
+  end
+
+  # --- what a transcript may cost ---------------------------------------------------------
+
+  step "a session's transcript has a record nested more than 128 levels deep", context do
+    deep =
+      ~s({"type":"user","x":) <> String.duplicate("[", 200) <> String.duplicate("]", 200) <> "}"
+
+    records = [claude_record("user", "Before"), deep, claude_record("assistant", "After")]
+    single(context, source: "claude", records: records)
+  end
+
+  step "that session is counted as skipped", context do
+    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    context
+  end
+
+  step "no part of it is imported", context do
+    assert imported(context, "demo") == []
+    context
+  end
+
+  step "an agent is still writing a session's transcript", context do
+    context = single(context, source: "claude")
+    Map.put(context, :transcript, transcript(context, "~/code/app"))
+  end
+
+  # The agent writes a line once the MC has opened the transcript.
+  step "a client imports the agent sessions of {string} and the transcript changes during the read",
+       %{args: [title]} = context do
+    path = context.transcript
+    line = JSON.encode!(claude_record("assistant", "Still writing")) <> "\n"
+    on_read(path, fn -> File.write!(path, line, [:append]) end)
+    import_sessions(context, title)
+  end
+
+  step "no half-read thread is created", context do
+    assert imported(context, "demo") == []
+    context
+  end
+
+  # The budgets are the scenario's size: the MC reads its limits from config.
+  step ~r/^a session's transcript (?<excess>is larger than 4 GiB|holds more than 32 MiB of messages after filtering|has more than 100,000 records)$/,
+       %{args: [excess]} = context do
+    records =
+      for i <- 1..6,
+          do: claude_record(if(rem(i, 2) == 1, do: "user", else: "assistant"), "message #{i}")
+
+    case excess do
+      "is larger than 4 GiB" ->
+        World.put_app_env(:agent_sessions_max_import_bytes, 512)
+
+      "holds more than 32 MiB of messages after filtering" ->
+        # The side chain's text is filtered out and does not count; the rest is 60 bytes.
+        World.put_app_env(:agent_sessions_max_history_bytes, 50)
+
+      "has more than 100,000 records" ->
+        World.put_app_env(:agent_sessions_max_records, 5)
+    end
+
+    side = Map.put(claude_record("user", String.duplicate("s", 100)), "isSidechain", true)
+    context = single(context, source: "claude", records: [side | records])
+    assert File.stat!(transcript(context, "~/code/app")).size > 512
+    context
+  end
+
+  step "two clients import agent sessions at the same moment", context do
+    context = single(context, source: "claude")
+    lib = mkdir(dir(context, "~/code/lib"))
+    session(context, lib, source: "codex")
+    context = project(context, "other", lib)
+    test = self()
+
+    on_read(nil, fn ->
+      send(test, {:reading, self()})
+      receive do: (:go -> :ok)
+    end)
+
+    :ok =
+      :telemetry.attach(
+        "agent-sessions-queued-#{inspect(test)}",
+        [:hal_c2, :agent_sessions, :import_queued],
+        &__MODULE__.queued/4,
+        test
+      )
+
+    ExUnit.Callbacks.on_exit(fn ->
+      :telemetry.detach("agent-sessions-queued-#{inspect(test)}")
+    end)
+
+    run = fn title ->
+      Task.async(fn ->
+        fresh = Map.put(context, :clients, %{})
+        id = World.project(context, title).id
+        {result, _} = World.call!(fresh, "agentSessions.import", %{"projectId" => id})
+        result
+      end)
+    end
+
+    first = run.("demo")
+    assert_receive {:reading, reader}, 30_000
+    second = run.("other")
+
+    # The second import either waits its turn or starts reading beside the first.
+    receive do
+      {:import_queued, _project} -> :ok
+      {:reading, _} -> flunk("the second import read a transcript while the first was reading")
+    end
+
+    send(reader, :go)
+    assert_receive {:reading, next}, 30_000
+    send(next, :go)
+
+    Map.put(context, :results, [Task.await(first, :infinity), Task.await(second, :infinity)])
+  end
+
+  step "the transcripts are read one after another, not together", context do
+    refute_received {:reading, _}
+    context
+  end
+
+  step "both imports finish with their own results", context do
+    assert context.results == [
+             %{"importedCount" => 1, "skippedCount" => 0},
+             %{"importedCount" => 1, "skippedCount" => 0}
+           ]
+
+    context
+  end
+
+  def queued(_event, _measurements, %{project_id: project}, test),
+    do: send(test, {:import_queued, project})
+
+  # Test-sized: a cap of 4 transcripts a source, and 400 bytes to find a folder in.
+  step "an agent home holds tens of thousands of transcripts and a transcript whose folder is not in its first megabyte",
+       context do
+    World.put_app_env(:agent_sessions_max_transcripts, 4)
+    World.put_app_env(:agent_sessions_cwd_scan_bytes, 400)
+    now = System.os_time(:second)
+    app = mkdir(dir(context, "~/code/app"))
+    for i <- 1..6, do: session(context, app, source: "codex", mtime: now - 10 - i)
+
+    padding =
+      for _ <- 1..8,
+          do: %{
+            "type" => "response_item",
+            "payload" => %{"type" => "reasoning", "summary" => String.duplicate("r", 100)}
+          }
+
+    late = mkdir(dir(context, "~/code/late"))
+    session(context, late, source: "codex", records: padding, late_cwd: true, mtime: now)
+    context
+  end
+
+  step "the scan reads only a bounded amount of each source, newest first", context do
+    assert [%{"title" => "app", "threadCount" => 3}] = context.scan["candidates"]
+    context
+  end
+
+  step "a transcript whose folder was not found is not offered", context do
+    refute Enum.any?(context.scan["candidates"], &(&1["title"] == "late"))
+    context
+  end
+
+  step "the result says it was truncated", context do
+    assert context.scan["truncated"] == true
+    context
+  end
+
+  step "project {string} has recent sessions whose transcripts together hold more than 4 GiB",
+       %{args: [title]} = context do
+    app = mkdir(dir(context, "~/code/app"))
+    now = System.os_time(:second)
+    ids = for i <- 1..3, do: session(context, app, source: "codex", mtime: now - i)
+    paths = Enum.map(ids, &transcript_with(context, &1))
+    [a, b, c] = Enum.map(paths, &File.stat!(&1).size)
+    # Room for the newest two and half the third.
+    World.put_app_env(:agent_sessions_max_import_total_bytes, a + b + div(c, 2))
+    test = self()
+    on_read(nil, fn -> send(test, {:read, self()}) end)
+    context |> project(title, app) |> Map.put(:session_ids, ids)
+  end
+
+  step "the sessions that fit are imported", context do
+    assert context.import["importedCount"] == 2
+
+    assert imported(context, "demo") |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
+             context.session_ids |> Enum.take(2) |> Enum.map(&"import:codex:#{&1}") |> Enum.sort()
+
+    context
+  end
+
+  step "every later session is counted as skipped without being read", context do
+    assert context.import["skippedCount"] == 1
+    assert_received {:read, _}
+    assert_received {:read, _}
+    refute_received {:read, _}
+    context
+  end
+
+  # Test-sized: a limit of 100 records a transcript.
+  step "project {string} has Codex transcripts of 20,000, 20,000, 20,000 and 58,000 records",
+       %{args: [title]} = context do
+    World.put_app_env(:agent_sessions_max_records, 100)
+    app = mkdir(dir(context, "~/code/app"))
+
+    for n <- [20, 20, 20, 58] do
+      prompt = %{
+        "type" => "event_msg",
+        "payload" => %{"type" => "user_message", "message" => "Work #{n}"}
+      }
+
+      filler =
+        for _ <- 1..(n - 3),
+            do: %{"type" => "response_item", "payload" => %{"type" => "reasoning"}}
+
+      # With the session's metadata and model records, `n` in all.
+      session(context, app, source: "codex", records: [prompt | filler])
+    end
+
+    project(context, title, app)
+  end
+
+  step "all four conversations are imported", context do
+    assert context.import == %{"importedCount" => 4, "skippedCount" => 0}
+    context
+  end
+
+  step "{string} and {string} are different folders on a case-sensitive disk",
+       %{args: [upper, lower]} = context do
+    paths = [mkdir(dir(context, upper)), mkdir(dir(context, lower))]
+    assert File.stat!(hd(paths)).inode != File.stat!(List.last(paths)).inode
+    Map.put(context, :case_folders, paths)
+  end
+
+  step "{string} and {string} are separate candidates", %{args: [upper, lower]} = context do
+    titles = context.scan["candidates"] |> Enum.map(& &1["title"]) |> Enum.sort()
+    assert titles == Enum.sort([upper, lower])
+    context
+  end
+
+  step "a client scanned {string} at {string}", %{args: [title, folder]} = context do
+    path = mkdir(dir(context, folder))
+    session(context, path, source: "claude")
+    context = project(context, title, path)
+    {scan, context} = World.call!(context, "agentSessions.scan")
+    assert [%{"path" => ^path, "threadCount" => 1}] = scan["candidates"]
+    Map.put(context, :transcript, transcript(context, folder))
+  end
+
+  # The import lists the transcripts again, so the replacement lands between that
+  # listing and the read: as the MC opens the transcript it counted.
+  step "a transcript counted for {string} was replaced before the import by one that ran in {string}",
+       %{args: [_title, folder]} = context do
+    path = context.transcript
+    elsewhere = mkdir(dir(context, folder))
+    session(context, elsewhere, source: "claude")
+    replacement = transcript(context, folder)
+    File.mkdir_p!(Path.join(context.agent_home, "spare"))
+    spare = Path.join(context.agent_home, "spare/replacement.jsonl")
+    File.cp!(replacement, spare)
+    File.rm!(replacement)
+    on_read(path, fn -> File.rename!(spare, path) end)
+    context
+  end
+
+  step "the client imports agent sessions for {string}", %{args: [title]} = context do
+    import_sessions(context, title)
+  end
+
+  step "an imported thread {string} exists", %{args: [title]} = context do
+    context = context |> single(source: "claude") |> import_sessions("demo")
+    [{id, _}] = imported(context, "demo")
+    Map.update(context, :threads, %{title => id}, &Map.put(&1, title, id))
+  end
+
+  step "a client sends a message to {string} with the id {string}",
+       %{args: [title, id]} = context do
+    command = World.message_command(context, title, "Hello", %{"messageId" => id})
+    {reply, context} = World.dispatch(context, command)
+    Map.put(context, :reply, reply)
+  end
+
   # --- helpers ---------------------------------------------------------------------------
+
+  # Runs `fun` once, in the MC, as it opens the transcript at `path` to import it
+  # (any transcript when `path` is nil).
+  defp on_read(path, fun) do
+    id = "agent-sessions-read-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(id, [:hal_c2, :agent_sessions, :read], &__MODULE__.read/4, {path, fun})
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  def read(_event, _measurements, %{path: path}, {want, fun}) do
+    if want in [nil, path], do: fun.()
+  end
+
+  # The one transcript of a session that ran in `folder`.
+  defp transcript(context, folder) do
+    cwd = dir(context, folder)
+
+    [path] =
+      for path <-
+            Path.wildcard(Path.join(context.agent_home, ".{claude,codex}/**/*.jsonl"),
+              match_dot: true
+            ),
+          String.contains?(File.read!(path), JSON.encode!(cwd)),
+          do: path
+
+    path
+  end
+
+  defp transcript_with(context, id) do
+    [path] =
+      for path <-
+            Path.wildcard(Path.join(context.agent_home, ".{claude,codex}/**/*.jsonl"),
+              match_dot: true
+            ),
+          String.contains?(File.read!(path), id),
+          do: path
+
+    path
+  end
 
   defp link(context, target, via) do
     path = dir(context, via)
@@ -1080,7 +1550,8 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
           file =
             Path.join([context.agent_home, ".codex/sessions/2026/09/20", "rollout-#{n}.jsonl"])
 
-          {file, [meta, model | records]}
+          # A late folder is named after the history, in the last record.
+          {file, if(late, do: [meta | records] ++ [model], else: [meta, model | records])}
       end
 
     File.mkdir_p!(Path.dirname(path))

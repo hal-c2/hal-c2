@@ -65,7 +65,7 @@ Feature: Importing history from agents already used on this machine
     Then candidate "app" carries a key for that remote shared by every clone
 
   # Upstream #23747: an origin URL written on the remote's section header line was missed, or the next remote's was used.
-  @mc @backlog
+  @mc
   Scenario: A remote URL on its section's header line is the repository identity
     Given "~/code/app" has the git config line '[remote "origin"] url = git@github.com:a/b.git' followed by an "upstream" remote
     When a client scans for agent sessions
@@ -73,7 +73,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #30174: a "bare = true" continued onto the next line with a backslash was missed, so
   # the linked checkouts of that bare repository were skipped as ordinary linked worktrees.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A linked checkout of a bare repository is offered
     Given an agent session ran in "~/code/app", a linked checkout of a bare repository
     And the bare repository's git config writes "bare = true" <how>
@@ -88,7 +88,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #23690: a git config that never opens (a FIFO, or a macOS-protected folder) pinned a
   # shared file worker per scan until the whole server stopped answering.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: A scan is not held up by a git config that never opens
     Given "~/code/app" has <config>
     When a client scans for agent sessions four times
@@ -123,7 +123,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #23219: the first follow-up to an imported Claude Code session tried to create the
   # session again and failed with "Session ID … is already in use".
-  @mc @backlog @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: The first message to an imported Claude session resumes it
     Given a Claude Code terminal conversation was imported as a thread
     When the user sends the first follow-up in that thread
@@ -298,7 +298,7 @@ Feature: Importing history from agents already used on this machine
       | has no message in it that the MC understands  |
 
   # Legacy: apps/server/src/project/AgentSessionJson.ts (TranscriptJsonLimitError, depth 128)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A transcript with a record nested absurdly deep is skipped whole
     Given a session's transcript has a record nested more than 128 levels deep
     When a client imports the agent sessions of "demo"
@@ -306,7 +306,7 @@ Feature: Importing history from agents already used on this machine
     And no part of it is imported
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (readTranscript, sameTranscriptIdentity)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A transcript that changes while it is being read is not imported
     Given an agent is still writing a session's transcript
     When a client imports the agent sessions of "demo" and the transcript changes during the read
@@ -314,7 +314,7 @@ Feature: Importing history from agents already used on this machine
     And no half-read thread is created
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (MAX_IMPORTED_TRANSCRIPT_BYTES, MAX_IMPORT_HISTORY_BYTES, MAX_IMPORT_RECORDS)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A transcript past its import budget is skipped whole
     Given a session's transcript <excess>
     When a client imports the agent sessions of "demo"
@@ -328,14 +328,14 @@ Feature: Importing history from agents already used on this machine
       | has more than 100,000 records                          |
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (importReadLock)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Imports from several clients read one transcript at a time
     Given two clients import agent sessions at the same moment
     Then the transcripts are read one after another, not together
     And both imports finish with their own results
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (MAX_TRANSCRIPT_SCAN_BYTES, MAX_METADATA_BYTES_PER_SOURCE, MAX_DISCOVERY_OPERATIONS_PER_SOURCE)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Scanning a huge history stops at its read budget instead of reading everything
     Given an agent home holds tens of thousands of transcripts and a transcript whose folder is not in its first megabyte
     When a client scans for agent sessions
@@ -344,7 +344,7 @@ Feature: Importing history from agents already used on this machine
     And the result says it was truncated
 
   # Legacy: apps/server/src/orchestration/decider.ts (reserved imported-session message ids)
-  @mc @backlog
+  @mc
   Scenario: A new message cannot take an id from the imported-history namespace
     Given an imported thread "t1" exists
     When a client sends a message to "t1" with the id "import:session-1:0"
@@ -458,7 +458,7 @@ Feature: Importing history from agents already used on this machine
     Then there is one candidate "app" counting the sessions of both
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (directoryIdentity)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Folders that differ only in case stay apart on a disk that tells them apart
     Given "~/code/App" and "~/code/app" are different folders on a case-sensitive disk
     And sessions ran in each
@@ -506,7 +506,7 @@ Feature: Importing history from agents already used on this machine
     And the import reports 1 imported and 0 skipped
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (prepareRecentThreads: snapshotCwd)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A transcript replaced by one from another folder is not imported into this project
     Given a client scanned "demo" at "~/code/app"
     And a transcript counted for "demo" was replaced before the import by one that ran in "~/code/lib"
@@ -562,7 +562,7 @@ Feature: Importing history from agents already used on this machine
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (MAX_IMPORT_BYTES, MAX_IMPORT_TRANSCRIPTS)
   # Upstream #23192: the 100,000-record limit is each transcript's own, not a budget they share.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: An import stops taking sessions once it has read its overall budget
     Given project "demo" has recent sessions whose transcripts together hold more than 4 GiB
     When a client imports agent sessions for "demo"
@@ -571,13 +571,16 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #23192: transcripts shared one 100,000-record allowance, so the last of four valid
   # conversations was skipped until a retry.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Each transcript gets its own record limit
     Given project "demo" has Codex transcripts of 20,000, 20,000, 20,000 and 58,000 records
     When a client imports agent sessions for "demo"
     Then all four conversations are imported
 
   # Upstream #21464: large Windows file ids collided, so a replaced transcript looked imported.
+  # Stays backlog: the MC runs on Linux and macOS, where a transcript's identity is its inode
+  # and device as Erlang integers, which never lose precision past 2^53; there is no Windows
+  # MC to run it on.
   @backlog @mc @priority-low
   Scenario: A transcript replaced at the same path is imported again on Windows
     Given an imported session's transcript is replaced by another of the same size and time
