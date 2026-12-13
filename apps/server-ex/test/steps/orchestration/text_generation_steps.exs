@@ -700,6 +700,112 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     context
   end
 
+  # --- forks -----------------------------------------------------------------------------
+
+  # Real turns on the fake Codex (`say X` answers X), then real forks: "Sidebar re-renders"
+  # is itself a fork of "Rendering audit", and each source does more work after its fork.
+  step "{string} was forked, and the fork's first message is {string}",
+       %{args: [source, first]} = context do
+    context
+    |> fork_writer()
+    |> World.create_thread("Rendering audit")
+    |> turn("Rendering audit", "say Profile which views render too often")
+    |> World.fork_thread("Rendering audit", source)
+    |> turn("Rendering audit", "say Audit work the forks never saw")
+    |> turn(source, "say Memoize the sidebar rows")
+    |> World.fork_thread(source, "the fork")
+    |> turn(source, "say Sidebar work the fork never saw")
+    |> turn("the fork", first)
+  end
+
+  step "a forked thread whose source thread was deleted", context do
+    context =
+      context
+      |> fork_writer()
+      |> World.create_thread("Sidebar re-renders")
+      |> turn("Sidebar re-renders", "say Memoize the sidebar rows")
+      |> World.fork_thread("Sidebar re-renders", "the fork")
+      |> turn("the fork", "ok now do the same for mobile")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.delete",
+        "commandId" => "cmd-delete-source",
+        "threadId" => World.thread_id(context, "Sidebar re-renders")
+      })
+
+    context
+  end
+
+  # The fork's title, regenerated as a client asks for it.
+  step "a title is generated for the fork", context do
+    id = World.thread_id(context, "the fork")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-fork-title",
+        "threadId" => id,
+        "regenerateTitle" => true
+      })
+
+    World.await_state(context, "the fork", fn state ->
+      thread = HalC2.StreamState.get(state, "thread")[id]
+      thread["title"] == "Mobile sidebar re-renders" and thread["titleRegeneration"] == nil
+    end)
+
+    context
+  end
+
+  step "the writer is given the source's title and its messages up to the fork point, across forks of forks",
+       context do
+    {before, after_fork} = fork_prompt(context)
+    assert before =~ ~s(This thread is a fork of the thread "Sidebar re-renders".)
+    # Inherited by "Sidebar re-renders" from its own source, then its own work.
+    assert before =~ "USER:\nsay Profile which views render too often"
+    assert before =~ "USER:\nsay Memoize the sidebar rows"
+    assert before =~ "ASSISTANT:\nMemoize the sidebar rows"
+    refute prompt(context) =~ "never saw"
+    assert after_fork =~ "USER:\nok now do the same for mobile"
+    refute after_fork =~ "Memoize the sidebar rows"
+    context
+  end
+
+  step "it is asked for the inherited subject together with the fork's new direction",
+       context do
+    {before, _after_fork} = fork_prompt(context)
+
+    assert before =~
+             "keep the inherited subject, and add the direction of the messages after the fork"
+
+    context
+  end
+
+  step "the writer is given only the fork's own messages", context do
+    prompt = prompt(context)
+    refute prompt =~ "fork of the thread"
+    refute prompt =~ "Memoize the sidebar rows"
+    assert prompt =~ "Thread contents:\nUSER:\nok now do the same for mobile"
+    context
+  end
+
+  defp fork_writer(context) do
+    context
+    |> World.providers()
+    |> World.text_writers([:codex], %{"title" => "Mobile sidebar re-renders"})
+  end
+
+  defp turn(context, thread, text) do
+    assert %{"status" => "completed"} = World.finish_turn(context, thread, text)
+    context
+  end
+
+  # The title prompt split at what came after the fork.
+  defp fork_prompt(context) do
+    assert [before, after_fork] = String.split(prompt(context), "Thread contents after the fork:")
+    {before, after_fork}
+  end
+
   # --- pull request templates ----------------------------------------------------------
 
   step "the project follows pull request templates", context do
@@ -1739,6 +1845,42 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   step "the PDF is not sent", context do
     assert [%{"images" => [_]}] = calls(context)
+    context
+  end
+
+  # The MC starts OpenCode itself (`opencode acp`, here the fake) for each request.
+  step "OpenCode 2 runs on a server HAL-C2 manages", context do
+    context
+  end
+
+  step "a message with a stored PNG, a PNG no longer stored and an SVG image attached",
+       context do
+    [stored, gone] = persist_images(["shot.png", "gone.png"])
+    File.rm!(HalC2.Attachments.path(gone))
+    svg = Base.encode64("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+
+    {:ok, %{"attachments" => [diagram]}} =
+      HalC2.Attachments.persist(%{
+        "threadId" => "t-images",
+        "attachments" => [
+          %{"dataUrl" => "data:image/svg+xml;base64,#{svg}", "name" => "diagram.svg"}
+        ]
+      })
+
+    Map.merge(context, %{attachments: [stored, gone, diagram], image: stored})
+  end
+
+  step "only the stored PNG is attached as a file", context do
+    {:ok, bytes} = HalC2.Attachments.read(context.image)
+
+    assert [%{"acp" => "opencode", "images" => images}] = calls(context)
+    assert images == [%{"mimeType" => "image/png", "bytes" => byte_size(Base.encode64(bytes))}]
+    context
+  end
+
+  step "the title is written", context do
+    assert {:ok, %{"title" => title}} = context.reply
+    assert title != ""
     context
   end
 
