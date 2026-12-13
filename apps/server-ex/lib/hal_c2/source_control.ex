@@ -179,7 +179,7 @@ defmodule HalC2.SourceControl do
   # The path of `exe` when it was found but is built for another processor, else nil.
   defp other_processor(exe, reason) do
     if reason =~ @cannot_run,
-      do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
+      do: System.find_executable(command(exe))
   end
 
   defp other_processor_hint(label, path),
@@ -568,14 +568,14 @@ defmodule HalC2.SourceControl do
     with {:error, {_, detail}} <- HalC2.GitHub.gh(cwd, args), do: {:error, detail}
   end
 
+  # The command standing in for a CLI: `Application.get_env(:hal_c2, :gh_command)` and so on.
+  defp command(exe), do: Application.get_env(:hal_c2, :"#{exe}_command", exe)
+
   # Runs a CLI, giving up after `@timeout`: `{:ok, stdout, stderr}` when it exits 0,
   # else `{:error, first line of what it said}`.
-  # `Application.get_env(:hal_c2, :gh_command)` (and so on per CLI) stands in for the CLI.
   defp cmd(exe, args, opts \\ []) do
-    command = Application.get_env(:hal_c2, :"#{exe}_command", exe)
-
     with path when is_binary(path) <-
-           System.find_executable(command) || {:error, "#{exe} is not installed"} do
+           System.find_executable(command(exe)) || {:error, "#{exe} is not installed"} do
       cd = if opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: []
 
       task =
