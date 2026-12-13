@@ -275,7 +275,10 @@ Window {
                 root.startSystemMove();
                 break;
             case "raise":
-                if (root.visibility === Window.Minimized) root.showNormal();
+                if (!root.visible)
+                    root.show();
+                else if (root.visibility === Window.Minimized)
+                    root.showNormal();
                 root.raise();
                 root.requestActivate();
                 break;

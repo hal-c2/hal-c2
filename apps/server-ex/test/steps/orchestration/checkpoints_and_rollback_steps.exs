@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/mc/orchestration/checkpoints-and-rollback.feature`: real turns
   on the fake Codex CLI (`test/support/fake_codex.py`: "write NAME", "indent NAME",
@@ -787,7 +789,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     File.write!(script, """
     #!/bin/sh
     case "$PWD" in */slow-lib) case "$*" in *rev-parse*) exec sleep 10;; esac;; esac
-    exec '#{System.find_executable("git")}' "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)
@@ -1192,7 +1194,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     File.write!(script, """
     #!/bin/sh
     case "$*" in *--numstat*) echo "numstat unavailable" >&2; exit 1;; esac
-    exec '#{System.find_executable("git")}' "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)
@@ -1408,8 +1410,8 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
     File.write!(script, """
     #!/bin/sh
-    case " $* " in *" restore "*) mkdir '#{dir}/held' 2>/dev/null && read _ < '#{gate}';; esac
-    exec '#{System.find_executable("git")}' "$@"
+    case " $* " in *" restore "*) mkdir #{sh(dir <> "/held")} 2>/dev/null && read _ < #{sh(gate)};; esac
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)
@@ -1567,7 +1569,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
         "cmd" => "tea",
         "args" => ["api", "--login codeberg", "/api/v1/repos/acme/shop/pulls?state=all"],
         "stderr" => "HTTP/2.0 200 OK\n",
-        "run" => "while [ ! -f '#{gate}' ]; do sleep 0.05; done",
+        "run" => "while [ ! -f #{sh(gate)} ]; do sleep 0.05; done",
         "stdout" => []
       }
     ])
@@ -2203,7 +2205,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     File.write!(script, """
     #!/bin/sh
     case "$*" in *fsyncMethod=fsync*) echo "fatal: fsync failed: Operation not supported" >&2; exit 1;; esac
-    exec '#{System.find_executable("git")}' "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)
@@ -2315,8 +2317,8 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
     File.write!(script, """
     #!/bin/sh
-    case " $* " in *" restore "*) mkdir '#{dir}/held' 2>/dev/null && read _ < '#{gate}';; esac
-    exec '#{System.find_executable("git")}' "$@"
+    case " $* " in *" restore "*) mkdir #{sh(dir <> "/held")} 2>/dev/null && read _ < #{sh(gate)};; esac
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)
