@@ -74,14 +74,20 @@ defmodule HalC2.Plugins do
   # `{flowId, %{id, plugin_id, flow_id, name, revision, base}}` per flow a running plugin
   # ships, `flowId` being `plugin:<pluginId>:<flowId>`; see `shipped_flows/0`.
   @flows __MODULE__.Flows
+  # `{type, reason}` per pure node type a running plugin declares whose sandbox could not
+  # boot, so a flow says why it has no such type; see `why_missing/1`.
+  @down __MODULE__.SandboxDown
   # The pure node types' sandbox, which `feat/flows-sandbox` (#1911) brings.
   @compile {:no_warn_undefined, HalC2.Plugins.Sandbox}
   # `{{:list, pid}, ref}`, `{{:topic, id, topic, pid}, ref}` and `{{:last, id, topic}, value}`.
   @watchers __MODULE__.Watchers
+  # `{ref, id, method, pid}`: a call the host let run without `terminal:operate`, from the
+  # reply until the caller is out of the plugin's code (`unscoped_calls/1`).
+  @calls __MODULE__.Calls
   @heir __MODULE__.Heir
   @shapes __MODULE__.Shapes
   # The tables a scan fills (`sync/1`), held by the heir across a restart of the host.
-  @scanned [@stays, @node_types, @flows]
+  @scanned [@stays, @node_types, @flows, @down]
   @runs __MODULE__.Runs
 
   @kinds %{
@@ -176,25 +182,32 @@ defmodule HalC2.Plugins do
     GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
   end
 
-  # Plugin code runs in the caller, so a slow plugin holds up only its own request.
+  # Plugin code runs in the caller, so a slow plugin holds up only its own request. The
+  # host decides on the manifest it holds whether the call needs `terminal:operate`; a
+  # call it let run without is recorded until it ends, so a reload cannot load a version
+  # that marks the method exec under it (`unscoped_calls/1`).
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
-    with {:ok, module, context} <-
+    with {:ok, module, context, admitted} <-
            GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}, @compiles) do
-      case safely(fn ->
-             with(
-               {:ok, value} <- module.call(method, input["input"], context),
-               do: {:ok, json(value)}
-             )
-           end) do
-        {:ok, value} ->
-          {:ok, value}
+      try do
+        case safely(fn ->
+               with(
+                 {:ok, value} <- module.call(method, input["input"], context),
+                 do: {:ok, json(value)}
+               )
+             end) do
+          {:ok, value} ->
+            {:ok, value}
 
-        {:error, message} ->
-          {:error, %{"_tag" => "PluginCallFailed", "message" => "#{id}: #{text(message)}"}}
+          {:error, message} ->
+            {:error, %{"_tag" => "PluginCallFailed", "message" => "#{id}: #{text(message)}"}}
 
-        other ->
-          {:error,
-           %{"_tag" => "PluginCallFailed", "message" => "#{id}: answered #{inspect(other)}"}}
+          other ->
+            {:error,
+             %{"_tag" => "PluginCallFailed", "message" => "#{id}: answered #{inspect(other)}"}}
+        end
+      after
+        if admitted, do: :ets.delete(@calls, admitted)
       end
     end
   end
@@ -242,6 +255,18 @@ defmodule HalC2.Plugins do
 
   defp shell?(:all), do: true
   defp shell?(scopes), do: "terminal:operate" in scopes
+
+  # Records a call the host lets run without `terminal:operate` (`pid` nil: with it).
+  defp admit({:reply, {:ok, module, context}, state}, _id, _method, nil),
+    do: {:reply, {:ok, module, context, nil}, state}
+
+  defp admit({:reply, {:ok, module, context}, state}, id, method, pid) do
+    ref = make_ref()
+    :ets.insert(@calls, {ref, id, method, pid})
+    {:reply, {:ok, module, context, ref}, state}
+  end
+
+  defp admit(refused, _id, _method, _pid), do: refused
 
   # What a session without `terminal:operate` is told when it asks for an `exec` change.
   defp shell_required(what),
@@ -525,6 +550,22 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  Why the pure node type `type` (`<pluginId>.<type>`), which a running plugin declares,
+  is not offered: its sandbox's last boot failed, and this is what it said (the machine
+  refuses user namespaces, say). Nil for any other type. Never waits on the host.
+  """
+  def why_missing(type) when is_binary(type) do
+    case :ets.whereis(@down) != :undefined and :ets.lookup(@down, type) do
+      [{_, reason}] -> reason
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  def why_missing(_type), do: nil
+
+  @doc """
   The flows the running plugins ship (`contributes.flows`), `%{id, plugin_id, flow_id,
   name, revision, base}` each: `id` is the flow's on this MC (`HalC2.Flows.Shipped`),
   `base` the shipped file as `HalC2.Flows.Overrides.base/1` reads it, and `revision`
@@ -585,7 +626,7 @@ defmodule HalC2.Plugins do
         end
 
       nil ->
-        {:error, "No running plugin offers the node type #{type}."}
+        {:error, why_missing(type) || "No running plugin offers the node type #{type}."}
     end
   end
 
@@ -962,8 +1003,24 @@ defmodule HalC2.Plugins do
     :exit, _ -> []
   end
 
+  # A provider whose run is stopping is gone already: its `Run.Stopping` stops first,
+  # before the processes that drive its turns, so the turn queued behind one finds it
+  # gone however the run ends, though the host hears of a run that gave up only later.
+  defp stopping(sup) do
+    case List.keyfind(children(sup), HalC2.Plugins.Run.Stopping, 0) do
+      {_, pid, _, _} when is_pid(pid) -> pid
+      _ -> nil
+    end
+  end
+
   defp rows do
-    if :ets.whereis(@providers) != :undefined, do: :ets.tab2list(@providers)
+    if :ets.whereis(@providers) != :undefined,
+      do:
+        for(
+          {_, row} = entry <- :ets.tab2list(@providers),
+          Map.get(row, :stopping) == nil or Process.alive?(row.stopping),
+          do: entry
+        )
   rescue
     ArgumentError -> nil
   end
@@ -1231,6 +1288,14 @@ defmodule HalC2.Plugins do
     end
   end
 
+  @doc """
+  Tells every running extension granted `threads:create`, which runs agents on provider
+  instances, that another account signed in to provider instance `instance`
+  (`HalC2.ProviderUsageLimits` decides when): `%{"type" => "provider.account",
+  "instanceId"}`. The account itself stays out of it.
+  """
+  def provider_account(instance), do: GenServer.cast(__MODULE__, {:provider_account, instance})
+
   # Runs `fun` in a process under the plugin run `sup`, given the task supervisor the run
   # gains on its first delivery, so stopping or replacing the run ends it: what was
   # handed to a run that is gone, or still waits behind a slow handler, never reaches the
@@ -1360,10 +1425,22 @@ defmodule HalC2.Plugins do
     # made in `sync/1`, not here: its being there is what says the host has
     # scanned (`rows/0`), and an empty one made at start read as having no agents,
     # so a thread move to this MC was refused while the host came back.
-    claimed = HalC2.Heir.claim(@heir, [@watchers, @providers | @scanned])
+    claimed = HalC2.Heir.claim(@heir, [@watchers, @calls, @providers | @scanned])
+
+    # The last run's providers answer until the scan, though their runs stop above:
+    # their `Run.Stopping` going says a run gave up only while its host runs (`rows/0`).
+    if @providers in claimed,
+      do:
+        for(
+          {key, row} <- :ets.tab2list(@providers),
+          do: :ets.insert(@providers, {key, Map.delete(row, :stopping)})
+        )
 
     if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
+
+    # The calls a restart catches running still keep a reload from loading under them.
+    if @calls not in claimed, do: new_calls()
 
     for name <- @scanned, name not in claimed, do: new_scanned(name)
 
@@ -1382,7 +1459,7 @@ defmodule HalC2.Plugins do
   def handle_continue(:scan, state), do: {:noreply, state |> scan() |> reconcile() |> push()}
 
   @impl true
-  def handle_call(:list, _from, state), do: {:reply, list(state), state}
+  def handle_call(:list, _from, state), do: {:reply, list(wake_sandboxes(state)), state}
   def handle_call(:installed, _from, state), do: {:reply, installed(state), state}
 
   def handle_call(:rescan, _from, state) do
@@ -1579,7 +1656,7 @@ defmodule HalC2.Plugins do
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watch({:list, pid}, ref)
-    {:reply, list(state), state}
+    {:reply, list(wake_sandboxes(state)), state}
   end
 
   def handle_call({:subscribe_topic, pid, id, topic, ref}, _from, state) do
@@ -1594,15 +1671,22 @@ defmodule HalC2.Plugins do
     {:reply, {:ok, last}, state}
   end
 
-  def handle_call({:context, id, method, shell?}, from, state) do
+  # A call without `terminal:operate` is recorded as it is let run, in the same step as
+  # the decision, and the caller drops the record once it is out of the plugin's code.
+  def handle_call({:context, id, method, shell?}, {pid, _} = from, state) do
     case state.plugins[id] do
       %{manifest: %{exec_calls: calls}} = plugin when not shell? ->
         if method in calls,
           do: {:reply, shell_required("#{name(plugin)}'s #{method}"), state},
-          else: handle_call({:context, id}, from, state)
+          else: admit(handle_call({:context, id}, from, state), id, method, pid)
 
       _ ->
-        handle_call({:context, id}, from, state)
+        admit(
+          handle_call({:context, id}, from, state),
+          id,
+          method,
+          if(shell?, do: nil, else: pid)
+        )
     end
   end
 
@@ -1691,6 +1775,28 @@ defmodule HalC2.Plugins do
     {:noreply, state}
   end
 
+  def handle_cast({:provider_account, instance}, state) do
+    event = %{"type" => "provider.account", "instanceId" => instance}
+
+    for {id, %{sup: sup, module: module} = plugin} <- state.plugins,
+        sup != nil and "extension" in plugin.kinds,
+        "threads:create" in granted(id),
+        function_exported?(module, :handle_event, 2) do
+      context = %{id: id, settings: settings(plugin)}
+
+      # Starting the delivery asks the run's supervisor, which this process does not wait on.
+      spawn(fn ->
+        deliver(sup, fn _tasks ->
+          with {:error, message} <- safely(fn -> module.handle_event(event, context) end),
+               do:
+                 Logger.warning("plugin #{id} failed handling provider.account: #{text(message)}")
+        end)
+      end)
+    end
+
+    {:noreply, state}
+  end
+
   def handle_cast({:denied, id, permission}, state) do
     case state.plugins[id] do
       %{denied: denied} = plugin ->
@@ -1759,21 +1865,32 @@ defmodule HalC2.Plugins do
   end
 
   # A running plugin's sandbox booted (`HalC2.Plugins.Sandbox`): its pure node types'
-  # specs, until it boots again or the plugin stops.
-  def handle_info({:sandbox_specs, id, specs}, state) do
-    case state.plugins[id] do
-      %{sup: sup, pure: pure} when sup != nil and pure != nil ->
-        {:noreply, state |> put_in([:plugins, id, :pure_specs], specs) |> sync()}
+  # specs, until it boots again or the plugin stops. The listing is pushed, since a boot
+  # after a refusal clears its `sandboxError`.
+  def handle_info({:sandbox_specs, id, specs}, state),
+    do: {:noreply, sandbox(state, id, %{pure_specs: specs, pure_down: nil}, &push/1)}
 
-      _ ->
-        {:noreply, state}
-    end
-  end
+  # Its boot failed: its pure types say why (`why_missing/1`) until one boots.
+  def handle_info({:sandbox_down, id, reason}, state),
+    do: {:noreply, sandbox(state, id, %{pure_specs: %{}, pure_down: reason}, & &1)}
 
   def handle_info(:release_instances, state),
     do: {:noreply, release_instances(%{state | release_retry: nil})}
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp sandbox(state, id, fields, then) do
+    case state.plugins[id] do
+      %{sup: sup, pure: pure} = plugin when sup != nil and pure != nil ->
+        put_in(state.plugins[id], Map.merge(plugin, fields)) |> sync() |> then.()
+
+      _ ->
+        state
+    end
+  end
+
+  defp new_calls,
+    do: :ets.new(@calls, [:named_table, :public, :set] ++ HalC2.Heir.option(@heir))
 
   defp new_scanned(name),
     do:
@@ -1789,6 +1906,8 @@ defmodule HalC2.Plugins do
   # before its tables had an heir hands them to it now.
   @impl true
   def code_change(_old, state, _extra) do
+    if :ets.whereis(@calls) == :undefined, do: new_calls()
+
     for name <- @scanned do
       if :ets.whereis(name) == :undefined,
         do: new_scanned(name),
@@ -1806,7 +1925,8 @@ defmodule HalC2.Plugins do
          |> Map.put_new(:replaces_bundled, nil)
          |> Map.put_new(:migration_held, false)
          |> Map.put_new(:pure, nil)
-         |> Map.put_new(:pure_specs, %{})}
+         |> Map.put_new(:pure_specs, %{})
+         |> Map.put_new(:pure_down, nil)}
       end)
 
     refs =
@@ -2176,14 +2296,45 @@ defmodule HalC2.Plugins do
   end
 
   # The package compiled; when it does not, `failed/3` keeps the version that ran.
+  # One refused for a call running under it keeps that version and its hash, which
+  # differs from the new package's, so the next scan tries the new one again.
   defp compile_package(plugin, previous) do
-    with {:ok, modules} <- compile_all(plugin.sources),
+    with :ok <- unscoped_calls(plugin),
+         {:ok, modules} <- compile_all(plugin.sources),
          {:ok, module, kinds} <- package_module(modules) |> unload_unless_ok(modules) do
       [%{plugin | module: module, kinds: kinds, binaries: modules, sources: []}]
     else
-      {:error, message} -> failed(previous, message, fn -> %{plugin | sources: []} end)
+      {:busy, message} ->
+        failed(previous, message, fn -> %{plugin | sources: [], hash: nil} end)
+
+      {:error, message} ->
+        failed(previous, message, fn -> %{plugin | sources: []} end)
     end
   end
+
+  # A call runs the module loaded when it dispatches, not the one the host decided on.
+  # A version that marks a method exec, loaded while a call of it the host let run
+  # without `terminal:operate` is under way, would run that method without the scope
+  # (hal-c2/hal-c2#1817), so it does not load until those calls end. Compiling loads,
+  # and it runs in the host, as do the decisions: none is let run meanwhile.
+  defp unscoped_calls(%{id: id, manifest: %{exec_calls: [_ | _] = exec}} = plugin) do
+    for {ref, _, _, pid} <- :ets.tab2list(@calls),
+        not Process.alive?(pid),
+        do: :ets.delete(@calls, ref)
+
+    case for([method] <- :ets.match(@calls, {:_, id, :"$1", :_}), method in exec, do: method)
+         |> Enum.uniq() do
+      [] ->
+        :ok
+
+      methods ->
+        {:busy,
+         "#{name(plugin)}'s #{Enum.join(methods, ", ")} is running for a session without " <>
+           "terminal:operate, which this version needs for it: it loads once that call ends."}
+    end
+  end
+
+  defp unscoped_calls(_plugin), do: :ok
 
   # A version of a package loads from a copy of its directory, which then serves its
   # files: clients get the version that runs, whatever the directory holds since.
@@ -2422,6 +2573,8 @@ defmodule HalC2.Plugins do
       # and the specs of the node types there, as the sandbox last said when it booted.
       pure: nil,
       pure_specs: %{},
+      # What its sandbox said when its last boot failed, until one boots.
+      pure_down: nil,
       # The permissions host calls were refused for, since it was last enabled.
       denied: [],
       # What the last `plugins.compile` of this version found, as the listing shows it.
@@ -2547,9 +2700,12 @@ defmodule HalC2.Plugins do
   # it) and is rebuilt as the plugins load when the host starts again.
   # The node types plugin `id` offers: those its manifest declares that its module lists
   # (run in the MC) or, `pure: true`, whose `module` its sandbox answered a spec for.
-  # What the running plugins offer flows: the node types and each shipped flow's revision.
+  # What the running plugins offer flows: the node types, why the declared pure ones a
+  # sandbox could not boot are missing (a held flow says it), and each shipped flow's
+  # revision.
   defp offering do
     {@node_types |> :ets.tab2list() |> Enum.map(&elem(&1, 0)) |> Enum.sort(),
+     @down |> :ets.tab2list() |> Enum.sort(),
      @flows
      |> :ets.tab2list()
      |> Enum.map(fn {key, entry} -> {key, entry.revision} end)
@@ -2596,6 +2752,12 @@ defmodule HalC2.Plugins do
         spec = specs[module],
         is_map(spec),
         do: namespaced(id, local, nil, module, Map.put(spec, "permissions", []))
+  end
+
+  defp pure_declared(plugin) do
+    for %{"type" => type, "pure" => true} <-
+          get_in(plugin.manifest, [:package, "contributes", "nodeTypes"]) || [],
+        do: type
   end
 
   defp namespaced(id, local, module, pure, spec) do
@@ -2657,6 +2819,7 @@ defmodule HalC2.Plugins do
            id: id,
            module: plugin.module,
            sup: sup,
+           stopping: stopping(sup),
            provider: provider,
            bundled: plugin.bundled,
            settings: settings(plugin),
@@ -2686,6 +2849,18 @@ defmodule HalC2.Plugins do
     keys = MapSet.new(types, &elem(&1, 0))
     for {key, _} <- :ets.tab2list(@node_types), key not in keys, do: :ets.delete(@node_types, key)
     :ets.insert(@node_types, types)
+
+    down =
+      for {id, %{sup: sup} = plugin} <- state.plugins,
+          sup != nil,
+          reason = Map.get(plugin, :pure_down),
+          reason != nil,
+          type <- pure_declared(plugin),
+          do: {"#{id}.#{type}", reason}
+
+    keys = MapSet.new(down, &elem(&1, 0))
+    for {key, _} <- :ets.tab2list(@down), key not in keys, do: :ets.delete(@down, key)
+    :ets.insert(@down, down)
 
     flows =
       for {id, %{sup: sup} = plugin} <- state.plugins,
@@ -2776,6 +2951,13 @@ defmodule HalC2.Plugins do
         ],
         else: children
 
+    # Last, so the first to stop however the run ends: turned off, or given up after
+    # crashing repeatedly (`HalC2.Plugins.Run.Stopping`).
+    children =
+      if "providerAdapter" in plugin.kinds,
+        do: children ++ [{HalC2.Plugins.Run.Stopping, stopped_failure(plugin)}],
+        else: children
+
     spec = %{
       id: id,
       start:
@@ -2851,18 +3033,18 @@ defmodule HalC2.Plugins do
         if :ets.whereis(@providers) != :undefined,
           do: :ets.match_delete(@providers, {:_, %{id: id}})
 
-        HalC2.Orchestration.TurnWatch.stopping(
-          sup,
-          ~s(The provider plugin "#{name(plugin)}" stopped while this turn ran.)
-        )
+        HalC2.Orchestration.TurnWatch.stopping(sup, stopped_failure(plugin))
 
         DynamicSupervisor.terminate_child(state.supervisor, sup)
-        put_in(state.plugins[id], %{plugin | sup: nil, pure_specs: %{}})
+        put_in(state.plugins[id], Map.merge(plugin, %{sup: nil, pure_specs: %{}, pure_down: nil}))
 
       _ ->
         state
     end
   end
+
+  defp stopped_failure(plugin),
+    do: ~s(The provider plugin "#{name(plugin)}" stopped while this turn ran.)
 
   defp describe({exception, _stack}) when is_exception(exception),
     do: Exception.message(exception)
@@ -3028,10 +3210,32 @@ defmodule HalC2.Plugins do
 
   # --- listing ------------------------------------------------------------------------
 
-  defp list(state),
-    do: state.plugins |> Map.values() |> Enum.sort_by(& &1.id) |> Enum.map(&entry/1)
+  defp list(state) do
+    plugins = state.plugins |> Map.values() |> Enum.sort_by(& &1.id)
+    sandbox = sandbox_check(plugins)
+    Enum.map(plugins, &entry(&1, sandbox))
+  end
 
-  defp entry(plugin) do
+  # Listing the plugins asks a running plugin's sandbox whose boot failed to boot again
+  # (`HalC2.Plugins.Sandbox.wake/1`, which does only where the boot could not start: this
+  # machine refused it, say), so a machine the user fixed runs its nodes without turning
+  # it off and on; a boot sends `{:sandbox_specs, ...}`, which pushes the listing.
+  defp wake_sandboxes(state) do
+    for {id, %{sup: sup, pure: pure} = plugin} <- state.plugins,
+        sup != nil and pure != nil and Map.get(plugin, :pure_down) != nil,
+        do: HalC2.Plugins.Sandbox.wake(id)
+
+    state
+  end
+
+  # The sandbox probe is machine-global, so a listing asks it once for all its pure plugins.
+  defp sandbox_check(plugins) do
+    if Enum.any?(plugins, &(&1.pure != nil)), do: HalC2.Plugins.Sandbox.check()
+  end
+
+  defp entry(plugin), do: entry(plugin, sandbox_check([plugin]))
+
+  defp entry(plugin, sandbox) do
     config = config(plugin.id)
 
     enabled = enabled?(plugin)
@@ -3074,6 +3278,7 @@ defmodule HalC2.Plugins do
       "contributes" => package["contributes"] || %{},
       "runsCode" => (plugin.module != nil or plugin.sources != []) and not plugin.bundled,
       "sandboxed" => plugin.pure != nil,
+      "sandboxError" => sandbox_error(plugin, sandbox),
       "denied" => plugin.denied,
       "revision" => revision(plugin),
       "enabled" => enabled,
@@ -3094,6 +3299,13 @@ defmodule HalC2.Plugins do
     }
     |> Map.merge(provider_entry(plugin))
   end
+
+  # Why a plugin with pure code could not start its sandbox on this machine, from the
+  # probe the sandbox keeps (`HalC2.Plugins.Sandbox.check/0`), so the list says it before
+  # a flow runs a pure node.
+  defp sandbox_error(%{pure: nil}, _sandbox), do: nil
+  defp sandbox_error(_plugin, {:error, reason}), do: reason
+  defp sandbox_error(_plugin, _ok), do: nil
 
   defp permissions(plugin) do
     for permission <- plugin.manifest[:permissions] || [] do

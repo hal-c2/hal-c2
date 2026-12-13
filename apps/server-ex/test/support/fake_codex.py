@@ -283,6 +283,10 @@ for line in sys.stdin:
         text = "answered " + json.dumps(msg["result"]["answers"], sort_keys=True)
         send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": ""}}})
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": text}}})
+        # "ask, then hold" keeps the turn running after the answer, as "wait" does.
+        if globals().get("hold_after_answer"):
+            waiting_ctx = ctx
+            continue
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
     # A reply to our approval request: finish the command according to the decision.
@@ -428,8 +432,10 @@ for line in sys.stdin:
         # "in the background" starts a dev server in a unified exec terminal and ends the
         # turn with it running (or, with "wait", keeps the turn open); Codex reports it
         # later, when it exits. thread/backgroundTerminals/terminate stops it.
+        # "in the background: COMMAND" names the command it starts.
         if "in the background" in text:
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-bg", "command": "npm run dev", "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}}})
+            command = text.split("in the background: ", 1)[1] if "in the background: " in text else "npm run dev"
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-bg", "command": command, "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}}})
             send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-bg", "delta": "listening on 5173\n"}})
             if "wait" not in text:
                 send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-bg", "text": ""}}})
@@ -535,8 +541,8 @@ for line in sys.stdin:
             open(name, "w", newline="").write(json.loads(contents))
         if text.startswith("remove "):
             os.remove(text.split()[1])
-        # "fail" ends the turn as failed.
-        if text.startswith("fail"):
+        # "fail" ends the turn as failed, as does "write NAME then fail" once NAME is written.
+        if text.startswith("fail") or text.endswith(" then fail"):
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "the turn failed"}}}})
             continue
         if "look" in text:
@@ -627,6 +633,7 @@ for line in sys.stdin:
             continue
         if "ask" in text:
             pending_ctx = ctx
+            hold_after_answer = "then hold" in text
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
                 {"id": "color", "header": "Color", "question": text.split("ask: ", 1)[1] if "ask: " in text else "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue

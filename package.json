@@ -11,7 +11,6 @@
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "icons:export:android": "node scripts/export-android-icons.ts",
     "build": "vp run --filter './apps/*' build",
-    "build:marketing": "vp run --filter @hal-c2/marketing build",
     "build:machine-files": "cargo build --locked --release --manifest-path native/machine-files/Cargo.toml",
     "build:mermaid": "cargo build --locked --release --manifest-path native/mermaid/Cargo.toml",
     "build:pid-kill": "cargo build --locked --release --manifest-path native/pid-kill/Cargo.toml",

@@ -618,7 +618,7 @@
   },
   {
     "name": "orchestrator_capabilities",
-    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and a capped list of model ids and labels (modelCount gives the rest). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (substring of model id or label), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy.",
+    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and a capped list of its current model ids and labels (modelCount gives the rest; legacyModelCount counts the legacy models left out). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (words that must each be in a model id or label, legacy models included; a word naming a provider lists its current models), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -632,7 +632,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Only models whose id or label contains this text (case-insensitive)."
+          "description": "Words, case-insensitive: only models whose id or label contains every word, legacy models included. A word naming a provider (its instance id, driver or name) matches all its models."
         },
         "includeOptions": {
           "type": "boolean",
