@@ -6,16 +6,16 @@ defmodule HalC2.PullRequests.Sync do
   added again.
 
   A sweep a minute asks the host once per pull request however many threads link it,
-  in one batch per host (`HalC2.PullRequests.summaries/1`), and only for links that are
-  due: unsynced, open on an unsettled thread, or closed less than a day ago and last
-  read 15 minutes ago. Merged ones, a settled thread's and long-closed ones are left
-  alone. The stack is read only when the snapshot changed. A newly linked pull request,
-  `request/1` (after an action or a refresh) and a read anywhere that saw a state the
-  link does not show (`seen/1`) sync at once. `sweep/0` runs a sweep
-  now and returns when it is done. A sidebar row leaves out a busy thread's older
-  finished links (`HalC2.Projection.PullRequests.for_row/1`); those are read from the
-  thread only when a request, a read or a retry is after a pull request no row shows,
-  and kept until the row's links change. An MC without automatic actions
+  in one batch per host (`HalC2.PullRequests.summaries/1`), every host at once, and
+  only for links that are due: unsynced, open on an unsettled thread, or closed less
+  than a day ago and last read 15 minutes ago. Merged ones, a settled thread's and
+  long-closed ones are left alone. The stack is read only when the snapshot changed. A
+  newly linked pull request, `request/1` (after an action or a refresh) and a read
+  anywhere that saw a state the link does not show (`seen/1`) sync at once. `sweep/0`
+  runs a sweep now and returns when it is done. A sidebar row leaves out a busy thread's
+  older finished links (`HalC2.Projection.PullRequests.for_row/1`); those are read from
+  the thread only when a request, a read or a retry is after a pull request no row
+  shows, and kept until the row's links change. An MC without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) does not poll: its timer sweeps nothing, and only
   what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
   """
@@ -30,7 +30,7 @@ defmodule HalC2.PullRequests.Sync do
   @interval 60_000
   @slow_interval 15 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -285,14 +285,24 @@ defmodule HalC2.PullRequests.Sync do
          |> Map.put("projectId", row["projectId"])}
       end)
 
-    summaries = if refs == %{}, do: %{}, else: HalC2.PullRequests.summaries(Map.values(refs))
-
+    # Each host is read on its own and synced as soon as it answers, so a slow host
+    # does not hold back the wakes of every other one (upstream #30291).
     {state, _linked} =
-      Enum.reduce(due, {state, MapSet.new()}, fn {key, entries}, acc ->
-        case summaries[refs[key]] do
-          nil -> acc
-          summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
-        end
+      due
+      |> Enum.group_by(fn {key, _entries} -> refs[key]["host"] end)
+      |> Task.async_stream(
+        fn {host, due} -> {due, summaries(host, Enum.map(due, fn {key, _} -> refs[key] end))} end,
+        ordered: false,
+        timeout: :infinity
+      )
+      |> Enum.reduce({state, MapSet.new()}, fn
+        {:ok, {due, summaries}}, acc ->
+          Enum.reduce(due, acc, fn {key, entries}, acc ->
+            case summaries[refs[key]] do
+              nil -> acc
+              summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
+            end
+          end)
       end)
 
     state
@@ -300,6 +310,25 @@ defmodule HalC2.PullRequests.Sync do
     error ->
       Logger.warning("pull request sync sweep failed: #{Exception.message(error)}")
       state
+  end
+
+  # A host whose read fails leaves its links for the next sweep; the others go on.
+  # An exit (a call to a process that is down) is no different from a raise here: it
+  # would otherwise take the whole sweep, and the other hosts' reads, with it: the
+  # stream's tasks are linked to this server, which does not trap exits, so an exit
+  # in one kills it (there is no `{:exit, _}` stream result to handle). The
+  # reader is `HalC2.PullRequests.summaries/1` unless `:pull_request_reader` stands in.
+  defp summaries(host, refs) do
+    reader = Application.get_env(:hal_c2, :pull_request_reader, &HalC2.PullRequests.summaries/1)
+    reader.(refs)
+  rescue
+    error ->
+      Logger.warning("pull request sync of #{host} failed: #{Exception.message(error)}")
+      %{}
+  catch
+    :exit, reason ->
+      Logger.warning("pull request sync of #{host} exited: #{inspect(reason)}")
+      %{}
   end
 
   @closed_horizon 24 * 60 * 60_000
