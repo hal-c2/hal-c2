@@ -1936,7 +1936,7 @@ defmodule HalC2.OrchestrationTest do
     # The run has sent its dispatch to the held stream.
     assert_receive {:ensured_stream, ^thread_id}, 5_000
 
-    assert_receive {:trace, _run, :send, {:"$gen_call", _, {:transact, _, _}}, ^server}, 5_000
+    assert_receive {:trace, _run, :send, {:"$gen_call", _, {:transact, _, _, _}}, ^server}, 5_000
     Application.delete_env(:hal_c2, :streams_hook)
 
     assert {:ok, %{"id" => _}} = HalC2.ScheduledTasks.delete(%{"id" => task["id"]})

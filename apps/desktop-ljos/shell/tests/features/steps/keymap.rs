@@ -25,8 +25,8 @@ fn stored_rules(world: &World) -> usize {
 }
 
 /// The built-in keys of `command`, as keybindings.json spells them.
-fn built_in_keys(command: &str) -> Vec<String> {
-    keybindings::defaults()
+fn built_in_keys(command: &str, mac: bool) -> Vec<String> {
+    keybindings::defaults_for(mac)
         .iter()
         .filter(|rule| rule.command == command)
         .map(|rule| rule.key.clone())
@@ -47,14 +47,15 @@ pub fn register(steps: &mut Steps) {
     // a new thread chat.new, both on the platform's primary modifier.
     steps.step(
         "the built-in keymap binds \"ctrl\\+k\" to \"palette.open\" and \"ctrl\\+n\" to \"thread.new\"",
-        |_, _, _| {
-            let palette = built_in_keys("commandPalette.toggle");
+        |world, _, _| {
+            let mac = keymap(world).mac();
+            let palette = built_in_keys("commandPalette.toggle", mac);
             expect!(
                 palette.iter().any(|key| key == "mod+k"),
                 "the palette is on {}",
                 palette.join(", ")
             );
-            let new_thread = built_in_keys("chat.new");
+            let new_thread = built_in_keys("chat.new", mac);
             expect!(
                 new_thread.iter().any(|key| key == "mod+n"),
                 "a new thread is on {}",
@@ -123,10 +124,14 @@ pub fn register(steps: &mut Steps) {
                 show(&row)
             );
         }
-        let (bound, built_in) = (keymap.bindings().len(), keybindings::defaults().len());
+        let mac = keymap.mac();
+        let (bound, built_in) = (
+            keymap.bindings().len(),
+            keybindings::defaults_for(mac).len(),
+        );
         expect!(bound == built_in, "{bound} bindings, {built_in} built in");
         for command in ["chat.new", "diff.toggle", "commandPalette.toggle"] {
-            let labels: Vec<String> = built_in_keys(command)
+            let labels: Vec<String> = built_in_keys(command, mac)
                 .iter()
                 .map(|key| keymap.key_label(key))
                 .collect();

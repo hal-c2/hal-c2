@@ -722,10 +722,10 @@ jobs:
         with:
           bun-version: "1.4.2"
 
-      - name: Check formatting (TUI, Qt host, Cursor sidecar)
+      - name: Check formatting (TUI, Cursor sidecar)
         run: vp fmt --check apps/tui packages/cursor-acp
 
-      - name: Lint (TUI, Qt host, Cursor sidecar)
+      - name: Lint (TUI, Cursor sidecar)
         run: vp lint apps/tui packages/cursor-acp
 
       - name: Typecheck

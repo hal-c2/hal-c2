@@ -1,8 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone build script, deliberately Effect-free.
 /**
  * Writes the third-party license manifest desktop-ljos's Open source
- * licenses page reads (shell/src/controllers/licenses.rs), from this app's
- * own build instead of desktop-qt's (#1661 step 3):
+ * licenses page reads (shell/src/controllers/licenses.rs):
  *
  * - the Rust crates the shell links, from `cargo metadata --locked` over
  *   apps/desktop-ljos's Cargo.lock (the normal dependencies of the
@@ -14,9 +13,8 @@
  * - the packages of the Cursor sidecar the staged MC ships, and the
  *   notices tagged `desktop-ljos` in third-party-licenses.config.json
  *   (CEF/Chromium, the MC's Erlang and Elixir, Node.js, the bricks'
- *   icons, the Snap Shot sounds), through scripts/lib as desktop-qt's
- *   manifest is made. Ljós itself arrives with the crates; this build
- *   links no Qt, so it carries no Qt notice.
+ *   icons, the Snap Shot sounds), through scripts/lib. Ljós itself arrives
+ *   with the crates.
  *
  * `mise run desktop-ljos:licenses` writes the one a dev build reads,
  * apps/desktop-ljos/licenses/ (gitignored), without fetching missing

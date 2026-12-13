@@ -185,6 +185,8 @@ fn ensure_shell(world: &mut World) -> Outcome {
     let engine = world.engine() as *const _ as usize;
     if state.borrow().hooked != Some(engine) {
         state.borrow_mut().hooked = Some(engine);
+        let mac = state.borrow().mac;
+        keymap_of(world).set_mac(world.engine(), mac);
         let ran = state.borrow().ran.clone();
         Commands::of(world.engine()).on_ran(move |_, command| {
             ran.borrow_mut().push(command.to_owned());
@@ -675,8 +677,8 @@ const PREVIEW: Focus = Focus {
 
 /// The rule as keybindings.json holds it when the command has a default:
 /// its condition.
-fn default_when(command: &str) -> String {
-    keymap::defaults()
+fn default_when(command: &str, mac: bool) -> String {
+    keymap::defaults_for(mac)
         .iter()
         .find(|rule| rule.command == command)
         .and_then(|rule| rule.when.clone())
@@ -1059,7 +1061,12 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} was rebound to ([^ ]+)"), |world, c, _| {
-        add_rule(world, &c[1], &c[0], &default_when(&c[0]))
+        add_rule(
+            world,
+            &c[1],
+            &c[0],
+            &default_when(&c[0], keymap_of(world).mac()),
+        )
     });
     steps.step("the client (?:starts|loads keybindings)", |world, _, _| {
         ensure_shell(world)
@@ -1085,7 +1092,7 @@ pub fn register(steps: &mut Steps) {
         "every other command keeps its default shortcut",
         |world, _, _| {
             let rebound = keys(world).borrow().last_command.clone();
-            for rule in keymap::defaults() {
+            for rule in keymap::defaults_for(keymap_of(world).mac()) {
                 if rule.command == rebound {
                     continue;
                 }
@@ -1154,7 +1161,7 @@ pub fn register(steps: &mut Steps) {
         "each command is listed in order with its shortcut and condition",
         |world, _, _| {
             let listed = rows(world);
-            for rule in keymap::defaults() {
+            for rule in keymap::defaults_for(keymap_of(world).mac()) {
                 let when = rule.when.clone().unwrap_or_default();
                 let shown = listed.iter().any(|row| {
                     text(&row["command"]) == rule.command
@@ -1454,7 +1461,7 @@ pub fn register(steps: &mut Steps) {
         )
     });
     steps.step("the default shortcuts apply", |world, _, _| {
-        for rule in keymap::defaults() {
+        for rule in keymap::defaults_for(keymap_of(world).mac()) {
             let row = row_for(world, &rule.command, &rule.key);
             expect!(
                 row.is_some_and(|r| text(&r["source"]) == "Default"),
