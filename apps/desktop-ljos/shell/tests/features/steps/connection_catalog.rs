@@ -316,7 +316,7 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user removes the saved environment {Q}"),
         |world, _, _| {
-            world.with::<SavedEnvironments, _>(|c, engine| c.remove(engine, STUDIO))?;
+            world.with::<SavedEnvironments, _>(|c, engine| c.remove(engine, STUDIO))??;
             world.pump()
         },
     );
