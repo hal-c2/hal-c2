@@ -350,6 +350,12 @@ defmodule HalC2.Rpc do
     end
   end
 
+  def handle("hal-c2.deleteStorageNow", _input) do
+    if Process.whereis(HalC2.StorageCleanup),
+      do: {:ok, HalC2.StorageCleanup.delete_now()},
+      else: {:error, "storage cleanup is not running on this MC"}
+  end
+
   def handle(method, _payload), do: {:error, "#{method} is not served by this MC yet"}
 
   @scoped_methods ~w(projects.writeFile hal-c2.writeSettings plugins.saveSettings plugins.call)

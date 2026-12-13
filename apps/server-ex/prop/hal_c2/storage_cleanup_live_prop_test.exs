@@ -5,10 +5,13 @@ defmodule HalC2.StorageCleanupLivePropTest do
   of some idle age and settled time, something open in it or not (a terminal, a
   provider session, a running turn), files of every kind the "Keep worktrees with
   local changes" choice may count, an unpublished commit or not, and a rule set
-  (idle days, settled days, merged, unchanged; the choice, one of them unknown).
+  (idle days, settled days, merged, unchanged; the choice, one of them unknown). An idle
+  thread may have stopped on a usage limit, set to resume or snoozed until a reset that
+  has not come, or snoozed past a reset that has.
 
   A worktree is removed only when a rule applies, nothing is open or running, the
-  choice counts nothing in it, and its thread did not settle in the last minute;
+  choice counts nothing in it, no usage limit's reset waits to resume it, and its
+  thread did not settle in the last minute;
   with no rule on nothing happens; every kept worktree carries a reason; the
   thread's branch survives a removal.
   """
@@ -52,11 +55,12 @@ defmodule HalC2.StorageCleanupLivePropTest do
   end
 
   defp scenario do
-    let {activity, settled, status, open, kinds, commit, rules, choice} <-
+    let {activity, settled, status, open, kinds, commit, rules, choice, limit} <-
           {oneof([5, 2 * @day, 10 * @day]), oneof([nil, 10, 3 * @day]),
            frequency([{4, "idle"}, {1, "running"}]),
            frequency([{4, nil}, {1, :terminal}, {1, :session}]), subset(@kinds), boolean(),
-           {oneof([nil, 1, 5]), oneof([nil, 1, 5]), boolean(), boolean()}, oneof(@choices)} do
+           {oneof([nil, 1, 5]), oneof([nil, 1, 5]), boolean(), boolean()}, oneof(@choices),
+           frequency([{3, nil}, {1, :auto}, {1, :snoozed}, {1, :over}])} do
       %{
         activity: activity,
         settled: settled,
@@ -65,7 +69,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
         kinds: kinds,
         commit: commit,
         rules: rules,
-        choice: choice
+        choice: choice,
+        limit: limit
       }
     end
   end
@@ -94,6 +99,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
     cond do
       not enabled?(s) -> :untouched
       s.status != "idle" or s.open != nil -> :kept
+      s.limit in [:auto, :snoozed] -> :kept
       Enum.any?(s.kinds, &(&1 in counted(s.choice))) -> :kept
       last != nil and last < 60 -> :kept
       idle != nil and s.activity > idle * @day -> :removed
@@ -193,8 +199,13 @@ defmodule HalC2.StorageCleanupLivePropTest do
       "worktreeKeepWhen" => s.choice
     }
 
+    limited = %{
+      "autoResumeLimitedThreads" => s.limit == :auto,
+      "snoozeLimitedThreads" => s.limit in [:snoozed, :over]
+    }
+
     {_, version} = HalC2.Settings.get()
-    {:ok, _} = HalC2.Settings.put(%{"storageCleanup" => cleanup}, version)
+    {:ok, _} = HalC2.Settings.put(Map.put(limited, "storageCleanup", cleanup), version)
 
     # The changed policy sweeps on its own; a call queued behind that returns when it is
     # done, and its report is the one read (a second sweep would find the worktree gone).
@@ -273,6 +284,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
       5_000 -> raise "the thread's row never reached the shell"
     end
 
+    if s.limit, do: limit(s, ago)
+
     # A turn in progress is a run, from which the row gets its `activeRunId`.
     if s.status == "running" do
       at = ago.(0)
@@ -291,6 +304,52 @@ defmodule HalC2.StorageCleanupLivePropTest do
       {:ok, _} = HalC2.Streams.commit("t", :thread, [{"run", "run-1", %{"s" => run}}])
       :ok = HalC2.Streams.flush_shell("t")
     end
+  end
+
+  # The thread's last turn failed on a usage limit; the row reads its reset from the
+  # error item. `:over`'s reset came after the turn stopped and before now.
+  defp limit(s, ago) do
+    at = ago.(s.activity)
+
+    reset =
+      if s.limit == :over,
+        do: ago.(div(s.activity, 2)),
+        else: DateTime.utc_now() |> DateTime.add(@day) |> DateTime.to_iso8601()
+
+    run = %{
+      "id" => "run-0",
+      "threadId" => "t",
+      "ordinal" => 0,
+      "providerInstanceId" => "codex",
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "rootNodeId" => "node-run-0",
+      "status" => "failed",
+      "requestedAt" => at,
+      "startedAt" => at,
+      "completedAt" => at
+    }
+
+    item = %{
+      "id" => "error-0",
+      "threadId" => "t",
+      "runId" => "run-0",
+      "nodeId" => "node-run-0",
+      "type" => "error",
+      "status" => "failed",
+      "ordinal" => 1,
+      "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset},
+      "startedAt" => at,
+      "completedAt" => at,
+      "updatedAt" => at
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit("t", :thread, [
+        {"run", "run-0", %{"s" => run}},
+        {"turn-item", "error-0", %{"s" => item}}
+      ])
+
+    :ok = HalC2.Streams.flush_shell("t")
   end
 
   defp end_case do

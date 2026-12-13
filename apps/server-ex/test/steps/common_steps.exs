@@ -689,7 +689,7 @@ defmodule HalC2.Steps.Common do
   step "the worktree is kept", context do
     path = context.worktree.path
     assert File.dir?(path), "the worktree #{path} was removed"
-    assert path in worktrees(context.worktree.root)
+    assert HalC2.Paths.canonical(path) in worktrees(context.worktree.root)
     if control = context[:control], do: refute(File.exists?(control), "the sweep did not run")
 
     # A scenario that knows why the sweep keeps it checks the sweep's own report.
@@ -722,7 +722,7 @@ defmodule HalC2.Steps.Common do
     |> World.git!(~w(worktree list --porcelain))
     |> String.split("\n")
     |> Enum.flat_map(fn
-      "worktree " <> path -> [path]
+      "worktree " <> path -> [HalC2.Paths.canonical(path)]
       _ -> []
     end)
   end

@@ -39,6 +39,7 @@ defmodule HalC2.StorageCleanup do
   @settle_grace_ms 60_000
   @measure_ms 30_000
   @report_limit 200
+  @unused_after_ms 3_600_000
   @idle ~w(idle failed completed interrupted cancelled rolled_back)
   @off %{
     "worktreeKeepWhen" => "any-local-files",
@@ -55,10 +56,22 @@ defmodule HalC2.StorageCleanup do
   def sweep, do: GenServer.call(__MODULE__, :sweep, :timer.minutes(5))
 
   @doc """
+  Storage settings' Delete now: a sweep now, after the one under way if any (the
+  sweeps take turns in this process), answered with its `report/0` as `"entries"`
+  and the space the removals recovered as `"bytesRecovered"`.
+  """
+  def delete_now do
+    report = GenServer.call(__MODULE__, :sweep_report, :timer.minutes(5))
+    removed = for %{"outcome" => "removed", "bytes" => bytes} <- report, do: bytes || 0
+    %{"entries" => report, "bytesRecovered" => Enum.sum(removed)}
+  end
+
+  @doc """
   The last sweep's worktree results, nil before the first: a list of
   `%{"kind" => "worktree", "outcome" => "removed" | "kept" | "failed", "reason",
-  "path", "projectPath", "threadId", "threadTitle", "bytes"}`, failures and
-  removals first, at most #{@report_limit}.
+  "path", "projectPath", "threadId", "threadTitle", "bytes"}`, and folders no
+  thread uses as `"kind" => "unused"`, kept: failures and removals first, then
+  the unused folders, at most #{@report_limit}.
   """
   def report, do: GenServer.call(__MODULE__, :report)
 
@@ -85,6 +98,11 @@ defmodule HalC2.StorageCleanup do
 
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, :ok, %{state | report: run()}, :hibernate}
+
+  def handle_call(:sweep_report, _from, state) do
+    report = run()
+    {:reply, report, %{state | report: report}, :hibernate}
+  end
 
   def handle_call(:report, _from, state), do: {:reply, state.report, state}
 
@@ -172,8 +190,28 @@ defmodule HalC2.StorageCleanup do
     root = worktrees_root()
     {projects, threads} = local_rows()
 
-    if any_policy?(settings, projects) and File.dir?(root) do
+    if File.dir?(root) do
       {:ok, root} = real(root)
+
+      # An empty sidebar has not been read yet, and every folder would look unused.
+      unused =
+        if HalC2.Shell.query(limit: 1) != [], do: unused(root, threads, projects, now), else: []
+
+      (threads(settings, root, projects, threads, now) ++ unused)
+      |> Enum.sort_by(&order/1)
+      |> Enum.take(@report_limit)
+    else
+      []
+    end
+  end
+
+  defp order(%{"kind" => "unused"}), do: 2
+
+  defp order(entry),
+    do: Map.fetch!(%{"failed" => 0, "removed" => 1, "kept" => 3}, entry["outcome"])
+
+  defp threads(settings, root, projects, threads, now) do
+    if any_policy?(settings, projects) do
       {deleted, live} = Enum.split_with(threads, &(&1["deletedAt"] != nil))
       groups = Enum.group_by(live, &path/1)
       deleted_by_path = Enum.group_by(deleted, &path/1)
@@ -197,13 +235,79 @@ defmodule HalC2.StorageCleanup do
           {if(entry, do: [entry | entries], else: entries), memo}
         end)
 
-      entries
-      |> Enum.reverse()
-      |> Enum.sort_by(&Map.fetch!(%{"failed" => 0, "removed" => 1, "kept" => 2}, &1["outcome"]))
-      |> Enum.take(@report_limit)
+      Enum.reverse(entries)
     else
       []
     end
+  end
+
+  # Folders under `<root>/<repository>/` no thread (archived, deleted or a subagent's)
+  # and no project uses, changed over an hour ago: reported, never removed, as
+  # nothing says whose they are. Measured on one budget per sweep; nil past it.
+  defp unused(root, threads, projects, now) do
+    used =
+      Enum.map(threads, & &1["worktreePath"]) ++
+        Enum.map(Map.values(projects), & &1["workspaceRoot"])
+
+    used =
+      for path <- used,
+          is_binary(path),
+          spelling <- [Path.expand(path), canonical(path)],
+          into: MapSet.new(),
+          do: spelling
+
+    deadline = System.monotonic_time(:millisecond) + @measure_ms
+
+    for repository <- children(root),
+        match?({:ok, %File.Stat{type: :directory}}, File.lstat(repository)),
+        path <- unused_in(repository, used, now) do
+      worktree? = match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(path, ".git")))
+
+      %{
+        "kind" => "unused",
+        "outcome" => "kept",
+        "reason" =>
+          if(worktree?,
+            do: "No thread uses this worktree",
+            else: "No thread uses this folder, and it isn't a git worktree"
+          ),
+        "path" => path,
+        "projectPath" => nil,
+        "threadId" => nil,
+        "threadTitle" => nil,
+        "bytes" => walk([path], 0, deadline)
+      }
+    end
+    |> Enum.take(@report_limit)
+  end
+
+  # A folder holding one in use is looked into instead.
+  defp unused_in(dir, used, now) do
+    Enum.flat_map(children(dir), fn path ->
+      cond do
+        MapSet.member?(used, path) -> []
+        Enum.any?(used, &within?(&1, path)) -> unused_in(path, used, now)
+        idle_folder?(path, now) -> [path]
+        true -> []
+      end
+    end)
+  end
+
+  defp children(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> names |> Enum.sort() |> Enum.map(&Path.join(dir, &1))
+      _ -> []
+    end
+  end
+
+  # A real folder (not a link), readable, last changed over an hour ago.
+  defp idle_folder?(path, now) do
+    match?({:ok, %File.Stat{type: :directory}}, File.lstat(path)) and
+      match?({:ok, _}, File.ls(path)) and
+      match?(
+        {:ok, %File.Stat{mtime: at}} when at * 1000 < now - @unused_after_ms,
+        File.lstat(path, time: :posix)
+      )
   end
 
   defp local_rows do
@@ -330,7 +434,11 @@ defmodule HalC2.StorageCleanup do
         look.project == nil ->
           "Project is unavailable"
 
-        thread["branch"] == nil or not Enum.all?(group, &idle?/1) ->
+        thread["branch"] == nil or
+            not Enum.all?(
+              group,
+              &(idle?(&1) and not limit_pending?(&1, context.settings, context.now))
+            ) ->
           "Thread is running or has pending work"
 
         Enum.any?(group, &(&1["branch"] != thread["branch"])) ->
@@ -366,6 +474,30 @@ defmodule HalC2.StorageCleanup do
   defp idle?(thread) do
     thread["activeRunId"] == nil and thread["status"] in @idle and
       not running_background?(thread) and thread["pendingRuntimeRequest"] == nil
+  end
+
+  # Stopped on a usage limit with a continuation still to come: an auto-resume or a
+  # snooze armed for this failure, or one the settings will arm (as
+  # `HalC2.Orchestration.LimitRecovery.command/5` does) for a reset still ahead.
+  defp limit_pending?(thread, settings, now) do
+    reset = millis(thread["usageLimitResetAt"])
+    stopped = millis(thread["latestRunCompletedAt"] || thread["updatedAt"])
+    recovery = thread["limitRecovery"] || %{}
+
+    armed? =
+      recovery["runId"] == thread["latestRunId"] and
+        recovery["resetAt"] == thread["usageLimitResetAt"]
+
+    thread["status"] == "failed" and thread["lastErrorClass"] == "usage_limit" and
+      thread["latestRunId"] != nil and reset != nil and thread["archivedAt"] == nil and
+      thread["settledOverride"] != "settled" and
+      if armed? do
+        recovery["autoResume"] == true or (recovery["snooze"] == true and reset > now)
+      else
+        (stopped == nil or reset > stopped) and
+          (settings["autoResumeLimitedThreads"] == true or
+             (settings["snoozeLimitedThreads"] == true and reset > now))
+      end
   end
 
   # A row stored before `runningBackgroundTasks` listed all of it as pending.
@@ -425,12 +557,14 @@ defmodule HalC2.StorageCleanup do
   # root, holding no project. Nil when it is.
   defp checkout(path, root, branch, projects) do
     {:ok, parent} = real(Path.dirname(path))
+    resolved = Path.join(parent, Path.basename(path))
 
     cond do
-      real(path) != {:ok, Path.join(parent, Path.basename(path))} ->
+      real(path) != {:ok, resolved} ->
         "Worktree is a symbolic link"
 
-      not within?(path, root) or path == root ->
+      # `root` is resolved, so a home reached through a link compares resolved too.
+      not within?(resolved, root) or resolved == root ->
         "Outside the managed worktree folder"
 
       holds_project?(path, projects) ->
@@ -530,8 +664,17 @@ defmodule HalC2.StorageCleanup do
         repo = Path.expand(look.project["workspaceRoot"])
 
         case default_branch(repo, memo) do
+          # Without a remote the project's own checkout is what the work goes back to.
           {:none, memo} ->
-            {:keep, "No remote is configured for merged-worktree cleanup", memo}
+            case rules["worktreeUnchanged"] && checkout_branch(repo, thread["branch"]) do
+              base when is_binary(base) ->
+                if ancestor?(look.path, head, "refs/heads/#{base}"),
+                  do: {:remove, "No commits beyond #{base}", head, memo},
+                  else: {:keep, not_yet(rules, activity, settled_for, now), memo}
+
+              _ ->
+                {:keep, "No remote is configured for merged-worktree cleanup", memo}
+            end
 
           {{remote, nil}, memo} when is_binary(remote) ->
             {:keep, "Default branch is unavailable", memo}
@@ -540,11 +683,7 @@ defmodule HalC2.StorageCleanup do
             memo = fetch_once(memo, repo, remote, branch)
             {:ok, base} = git(look.path, ["rev-parse", "refs/remotes/#{remote}/#{branch}"])
 
-            integrated =
-              match?(
-                {:ok, %{status: 0}},
-                Git.run(look.path, ["merge-base", "--is-ancestor", head, base])
-              )
+            integrated = ancestor?(look.path, head, base)
 
             cond do
               integrated and rules["worktreeUnchanged"] ->
@@ -594,6 +733,18 @@ defmodule HalC2.StorageCleanup do
 
       true ->
         "Has commits beyond the default branch"
+    end
+  end
+
+  defp ancestor?(path, head, base),
+    do: match?({:ok, %{status: 0}}, Git.run(path, ["merge-base", "--is-ancestor", head, base]))
+
+  # The branch the project's checkout is on, unless it is the thread's own; nil when
+  # detached, as then nothing says which work the worktree's commits went back to.
+  defp checkout_branch(repo, own) do
+    case git(repo, ~w(symbolic-ref --quiet HEAD)) do
+      {:ok, "refs/heads/" <> branch} when branch != own -> branch
+      _ -> nil
     end
   end
 
@@ -776,6 +927,12 @@ defmodule HalC2.StorageCleanup do
           Enum.any?(latest, &changed?(&1, previous[&1["id"]], look)) ->
         "Thread activity or shared worktree changed since check"
 
+      Enum.any?(
+        latest,
+        &limit_pending?(&1, HalC2.Settings.settings(), System.system_time(:millisecond))
+      ) ->
+        "Thread is running or has pending work"
+
       true ->
         nil
     end
@@ -911,8 +1068,8 @@ defmodule HalC2.StorageCleanup do
   defp files(_dir, _key, nil, _now), do: :ok
 
   defp files(dir, key, days, now) do
-    with true <- File.dir?(dir),
-         {:ok, ^dir} <- real(dir),
+    # The folder itself must not be a link; one above it (the home on another disk) is fine.
+    with {:ok, %File.Stat{type: :directory}} <- File.lstat(dir),
          {:ok, names} <- File.ls(dir) do
       for name <- names,
           path = Path.join(dir, name),
@@ -944,6 +1101,8 @@ defmodule HalC2.StorageCleanup do
   defp within?(path, root), do: path == root or String.starts_with?(path, root <> "/")
 
   defp real(path), do: HalC2.Paths.real(path)
+
+  defp canonical(path), do: HalC2.Paths.canonical(path) || Path.expand(path)
 
   defp real_or_self(path), do: with({:ok, real} <- real(path), do: real, else: (_ -> path))
 

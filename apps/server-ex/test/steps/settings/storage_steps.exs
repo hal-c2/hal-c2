@@ -696,6 +696,298 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  # --- folders no thread uses ---------------------------------------------------------
+
+  step ~r/^(?<kind>a linked git worktree|a plain folder) in the MC's worktrees directory that no thread, deleted or not, uses$/,
+       %{args: [kind]} = context do
+    context = World.create_project(context, "api")
+    path = managed(context, "stray")
+
+    case kind do
+      "a linked git worktree" ->
+        World.git!(World.project(context).root, ["worktree", "add", "-q", "-b", "stray", path])
+
+      "a plain folder" ->
+        File.mkdir_p!(path)
+        File.write!(Path.join(path, "notes.txt"), "mine\n")
+    end
+
+    Map.put(context, :unused, path)
+  end
+
+  step "it was last changed more than an hour ago", context do
+    File.touch!(context.unused, System.os_time(:second) - 7200)
+    context
+  end
+
+  step "the report lists it as kept with its full path and its size", context do
+    entry = unused_entry(context.unused)
+    assert entry["outcome"] == "kept"
+    assert entry["path"] == context.unused and Path.type(entry["path"]) == :absolute
+    assert is_integer(entry["bytes"]) and entry["bytes"] > 0
+    context
+  end
+
+  step "its reason reads {string}", %{args: [reason]} = context do
+    assert unused_entry(context.unused)["reason"] == reason
+    context
+  end
+
+  step "its files stay on disk", context do
+    assert File.ls!(context.unused) != []
+    context
+  end
+
+  step "its size does not count toward the bytes recovered", context do
+    %{"entries" => entries, "bytesRecovered" => bytes} = HalC2.StorageCleanup.delete_now()
+    assert Enum.any?(entries, &(&1["path"] == context.unused))
+    assert bytes == 0
+    context
+  end
+
+  step ~r/^a folder in the MC's worktrees directory that (?<situation>.+)$/,
+       %{args: [situation]} = context do
+    context = World.create_project(context, "api")
+    two_hours_ago = System.os_time(:second) - 7200
+
+    # One folder nobody uses, which the sweep must report, so a missing entry means
+    # the folder was looked at and passed over.
+    control = managed(context, "control")
+    File.mkdir_p!(control)
+    File.touch!(control, two_hours_ago)
+
+    {context, paths} =
+      case situation do
+        "an archived, deleted or subagent thread uses" ->
+          context = World.worktree_thread(context, "parent work")
+          parent = World.thread_id(context, "parent work")
+
+          context =
+            context
+            |> World.worktree_thread("archived work")
+            |> World.patch_thread("archived work", %{"archivedAt" => World.iso_from_now(0)})
+            |> World.worktree_thread("deleted work")
+            |> World.patch_thread("deleted work", %{"deletedAt" => World.iso_from_now(0)})
+            |> World.worktree_thread("subagent work")
+            |> World.patch_thread("subagent work", %{
+              "lineage" => %{
+                "parentThreadId" => parent,
+                "relationshipToParent" => "subagent",
+                "rootThreadId" => parent
+              }
+            })
+
+          {context,
+           for(
+             t <- ["archived work", "deleted work", "subagent work"],
+             do: World.row(context, t)["worktreePath"]
+           )}
+
+        "holds a folder a thread uses" ->
+          outer = managed(context, "outer")
+          inner = Path.join(outer, "inner")
+          File.mkdir_p!(inner)
+
+          context =
+            World.create_thread(context, "nested work", nil, %{
+              "branch" => "nested",
+              "worktreePath" => inner
+            })
+
+          {context, [outer, inner]}
+
+        "is the root of a project, deleted or not" ->
+          [kept, deleted] = for name <- ~w(kept-root deleted-root), do: managed(context, name)
+          for root <- [kept, deleted], do: World.git!(File.cwd!(), ["init", "-q", root])
+
+          context =
+            context
+            |> World.create_project("kept root", %{"workspaceRoot" => kept})
+            |> World.create_project("deleted root", %{"workspaceRoot" => deleted})
+
+          {:ok, _} =
+            HalC2.Projects.mutate(%{"type" => "project.delete", "projectId" => "deleted-root"})
+
+          {context, [kept, deleted]}
+
+        "is a symbolic link" ->
+          target = Path.join(context.mc.home, "elsewhere")
+          File.mkdir_p!(target)
+          link = managed(context, "link")
+          File.mkdir_p!(Path.dirname(link))
+          File.ln_s!(target, link)
+          {context, [link]}
+
+        "was changed within the last hour" ->
+          fresh = managed(context, "fresh")
+          File.mkdir_p!(fresh)
+          {context, [fresh]}
+
+        "cannot be read" ->
+          locked = managed(context, "locked")
+          File.mkdir_p!(locked)
+          File.chmod!(locked, 0o000)
+          ExUnit.Callbacks.on_exit(fn -> File.chmod(locked, 0o700) end)
+          {context, [locked]}
+      end
+
+    for path <- paths,
+        situation != "was changed within the last hour",
+        do: System.cmd("touch", ["-h", "-d", "@#{two_hours_ago}", path])
+
+    Map.merge(context, %{control: control, used: Enum.map(paths, &Path.expand/1)})
+  end
+
+  step "it is not reported as unused", context do
+    assert unused_entry(context.control)
+
+    reported =
+      for %{"kind" => "unused", "path" => path} <- HalC2.StorageCleanup.report(), do: path
+
+    assert reported == [context.control]
+    context
+  end
+
+  # A folder in the MC's managed worktrees, under the scenario project's repository name.
+  defp managed(context, name) do
+    {:ok, data} = HalC2.Paths.real(HalC2.Paths.data_dir())
+    Path.join([data, "worktrees", Path.basename(World.project(context, "api").root), name])
+  end
+
+  defp unused_entry(path) do
+    report = HalC2.StorageCleanup.report() || []
+
+    Enum.find(report, &(&1["kind"] == "unused" and &1["path"] == path)) ||
+      flunk("the last sweep did not report #{path} as unused: #{inspect(report)}")
+  end
+
+  # --- Delete now ------------------------------------------------------------------
+
+  # Upstream: Delete now was off unless an age rule was on.
+  step "the only cleanup rule on is deleting worktrees of settled threads", context do
+    context =
+      context
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeSettledAfterDays" => 1}})
+      |> idle_worktree("settled work")
+      |> World.patch_thread("settled work", %{"settledAt" => World.iso_from_now(-World.days(2))})
+
+    assert HalC2.StorageCleanup.rules(HalC2.Settings.settings(), nil)
+           |> Map.take(~w(worktreeAfterDays worktreeOnMerge worktreeOnDelete worktreeUnchanged))
+           |> Map.values()
+           |> Enum.all?(&(&1 in [nil, false]))
+
+    context
+  end
+
+  # One worktree the rules remove, one they keep and one whose removal fails.
+  step "the user turned on worktree cleanup rules", context do
+    context =
+      context
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeAfterDays" => 8}})
+      |> idle_worktree("kept work")
+
+    kept = context.worktree.path
+    File.write!(Path.join(kept, "README.md"), "changed\n")
+    context = idle_worktree(context, "failing work")
+    failing = context.worktree.path
+    context = idle_worktree(context, "removed work")
+    removed = context.worktree.path
+    hook = {__MODULE__, :delete_now_at, [self(), failing, removed]}
+    World.put_app_env(:storage_cleanup_hook, hook)
+    Map.put(context, :delete_now, %{kept: kept, failing: failing, removed: removed})
+  end
+
+  # The automatic sweep comes due while Delete now's run is under way.
+  @doc false
+  def delete_now_at(test, failing, removed, stage, path) do
+    send(test, {:cleanup_stage, stage, path})
+
+    cond do
+      path == failing and stage == :measuring -> raise "the disk said no"
+      path == removed and stage == :measuring -> send(self(), :tick)
+      true -> :ok
+    end
+  end
+
+  step "the user chooses Delete now in Storage settings", context do
+    context = World.start_storage_cleanup(context)
+    {result, context} = World.call!(context, "hal-c2.deleteStorageNow")
+    Map.put(context, :deleted_now, result)
+  end
+
+  step "the rule runs once", context do
+    %{"entries" => [entry], "bytesRecovered" => bytes} = context.deleted_now
+    assert entry["path"] == Path.expand(context.worktree.path)
+    assert entry["outcome"] == "removed" and entry["reason"] == "Settled for 2 days"
+    assert bytes == entry["bytes"] and bytes > 0
+    refute File.exists?(context.worktree.path)
+    context
+  end
+
+  step "the rules run once, never alongside the automatic sweep", context do
+    %{failing: failing, removed: removed} = context.delete_now
+    # The automatic sweep the hook queued runs after, and has finished once this answers.
+    _ = HalC2.StorageCleanup.report()
+    stages = drain_stages([])
+    removing = Enum.find_index(stages, &(&1 == {:removing, removed}))
+    measured = for {{:measuring, ^failing}, at} <- Enum.with_index(stages), do: at
+    assert removing != nil, inspect(stages)
+    # Once in Delete now's run and once in the automatic one, after it ended.
+    assert [_, second] = measured
+    assert second > removing
+    context
+  end
+
+  step "the last run lists each worktree removed, kept or failed, with removed sizes, why each was kept, and each failure's reason",
+       context do
+    %{kept: kept, failing: failing, removed: removed} = context.delete_now
+    by_path = Map.new(context.deleted_now["entries"], &{&1["path"], &1})
+
+    assert %{"outcome" => "removed", "bytes" => bytes} = by_path[Path.expand(removed)]
+    assert is_integer(bytes) and bytes > 0
+
+    assert %{"outcome" => "kept", "reason" => "Has uncommitted changes (1 file)"} =
+             by_path[Path.expand(kept)]
+
+    assert %{"outcome" => "failed", "reason" => "the disk said no"} =
+             by_path[Path.expand(failing)]
+
+    context
+  end
+
+  step "it shows how much space was recovered", context do
+    %{"entries" => entries, "bytesRecovered" => recovered} = context.deleted_now
+    assert recovered == Enum.sum(for %{"outcome" => "removed", "bytes" => b} <- entries, do: b)
+    assert recovered > 0
+    context
+  end
+
+  defp drain_stages(stages) do
+    receive do
+      {:cleanup_stage, stage, path} -> drain_stages([{stage, path} | stages])
+    after
+      0 -> Enum.reverse(stages)
+    end
+  end
+
+  # --- a repository without a remote ------------------------------------------------
+
+  step ~r/^"api" has no remote and its own checkout is on (?<checkout>the branch "main"|a detached HEAD)$/,
+       %{args: [checkout]} = context do
+    context = World.create_project(context, "api")
+    root = World.project(context, "api").root
+    assert World.git!(root, ~w(remote)) == ""
+    if checkout == "a detached HEAD", do: World.git!(root, ~w(checkout -q --detach))
+    context
+  end
+
+  step ~r/^an idle thread's worktree (?<commits>has no commits beyond "main"|has a commit "main" does not have|has no commits of its own)$/,
+       %{args: [commits]} = context do
+    context = idle_worktree(context, "idle work")
+    if commits == ~s(has a commit "main" does not have), do: commit(context, "feature.txt")
+    context
+  end
+
   # --- what the default branch has -----------------------------------------------------
 
   step "a thread's worktree has commits the default branch does not have", context do
@@ -805,6 +1097,49 @@ defmodule HalC2.Steps.Settings.Storage do
     context = World.add_run(context, "idle work", status, World.iso_from_now(-World.days(9)))
     row = World.row(context, "idle work")
     assert row["status"] == status and row["activeRunId"] == nil
+    context
+  end
+
+  # Upstream #24689: the thread failed, which reads as idle, while its continuation waits.
+  step ~r/^a thread in a new worktree with no commits stopped on a usage limit and (?<waits>is set to resume at the reset|is snoozed until a reset that has not come|auto-resume is on but nothing is scheduled yet)$/,
+       %{args: [waits]} = context do
+    title = "limited work"
+    run = "run-limit-#{System.unique_integer([:positive])}"
+    reset = World.iso_from_now(World.days(1))
+
+    context =
+      context
+      |> origin()
+      |> World.worktree_thread(title)
+      |> World.add_run(title, "failed", nil, %{"id" => run, "rootNodeId" => "node-#{run}"})
+      |> World.add_item(title, "error-#{run}", "error", run, %{
+        "status" => "failed",
+        "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset}
+      })
+
+    World.await_row(World.thread_id(context, title), &(&1["usageLimitResetAt"] == reset))
+    recovery = %{"runId" => run, "resetAt" => reset, "autoResume" => false, "snooze" => false}
+
+    case waits do
+      "is set to resume at the reset" ->
+        World.patch_thread(context, title, %{
+          "limitRecovery" => %{recovery | "autoResume" => true}
+        })
+
+      "is snoozed until a reset that has not come" ->
+        World.patch_thread(context, title, %{
+          "limitRecovery" => %{recovery | "snooze" => true},
+          "snoozedUntil" => reset
+        })
+
+      "auto-resume is on but nothing is scheduled yet" ->
+        World.update_settings(context, %{"autoResumeLimitedThreads" => true})
+    end
+  end
+
+  step "the worktree is kept because its thread has pending work", context do
+    assert File.dir?(context.worktree.path)
+    assert kept_reason(context) == "Thread is running or has pending work"
     context
   end
 
@@ -928,6 +1263,46 @@ defmodule HalC2.Steps.Settings.Storage do
     File.ln_s!(target, link)
     {_, 0} = System.cmd("touch", ["-h", "-d", "@#{old}", link])
     Map.put(context, :link, %{target: target, path: link, mtime: File.stat!(target).mtime})
+  end
+
+  # Upstream #24097: a link above the folder made every sweep say "No expired files".
+  step "the HAL-C2 home is a symbolic link to another disk", context do
+    link = context.mc.home <> "-link"
+    File.ln_s!(context.mc.home, link)
+    ExUnit.Callbacks.on_exit(fn -> File.rm(link) end)
+    World.put_app_env(:home, link)
+    assert HalC2.Paths.data_dir() == link
+    context
+  end
+
+  step "the logs folder itself is a symbolic link", context do
+    dir = Path.join(context.mc.home, "logs")
+    disk = Path.join(context.mc.home, "logs-disk")
+    File.rename!(dir, disk)
+    File.ln_s!(disk, dir)
+    context
+  end
+
+  step ~r/^the folder holds (?<kind>rotated logs|browser captures) 40 days old$/,
+       %{args: [kind]} = context do
+    case kind do
+      # Written when the rule was turned on, 40 days old for a 30-day rule.
+      "rotated logs" -> context
+      "browser captures" -> Map.put(context, :old, [capture(context, 40)])
+    end
+  end
+
+  step ~r/^the old (?<kind>rotated logs|browser captures) are (?<outcome>deleted|kept)$/,
+       %{args: [kind, outcome]} = context do
+    old = if kind == "rotated logs", do: context.logs.old, else: context.old
+
+    for path <- old do
+      if outcome == "deleted",
+        do: refute(File.exists?(path), "#{path} was kept"),
+        else: assert(File.exists?(path), "#{path} was deleted")
+    end
+
+    context
   end
 
   step "the file the link points to is untouched", context do

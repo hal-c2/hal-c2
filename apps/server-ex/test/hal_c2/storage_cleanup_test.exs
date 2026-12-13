@@ -388,6 +388,94 @@ defmodule HalC2.StorageCleanupTest do
     assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head hal-c2/merged-1"
   end
 
+  test "a thread waiting out a usage limit keeps its unchanged worktree", %{repo: repo} do
+    waiting = thread(repo, "th-limit")
+    at = DateTime.utc_now() |> DateTime.to_iso8601()
+    reset = DateTime.utc_now() |> DateTime.add(1, :day) |> DateTime.to_iso8601()
+
+    run = %{
+      "id" => "run-1",
+      "threadId" => "th-limit",
+      "ordinal" => 1,
+      "providerInstanceId" => "codex",
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "rootNodeId" => "node-run-1",
+      "status" => "failed",
+      "requestedAt" => at,
+      "startedAt" => at,
+      "completedAt" => at
+    }
+
+    error = %{
+      "id" => "error-1",
+      "threadId" => "th-limit",
+      "runId" => "run-1",
+      "nodeId" => "node-run-1",
+      "type" => "error",
+      "status" => "failed",
+      "ordinal" => 2,
+      "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset},
+      "startedAt" => at,
+      "completedAt" => at,
+      "updatedAt" => at
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit("th-limit", :thread, [
+        {"run", "run-1", %{"s" => run}},
+        {"turn-item", "error-1", %{"s" => error}}
+      ])
+
+    :ok = HalC2.Streams.flush_shell("th-limit")
+
+    # A put replaces the document, so both settings go in one.
+    {_, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"snoozeLimitedThreads" => true, "storageCleanup" => %{"worktreeUnchanged" => true}},
+        version
+      )
+
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+
+    assert File.exists?(waiting)
+    assert kept(waiting) == "Thread is running or has pending work"
+  end
+
+  test "rotated logs go when the HAL-C2 home is reached through a link", %{tmp_dir: dir} do
+    real = Path.join(dir, "disk")
+    link = Path.join(dir, "home-link")
+    logs = Path.join(real, "logs")
+    File.mkdir_p!(logs)
+    File.ln_s!(real, link)
+    old = Path.join(logs, "mc.log.1")
+    File.write!(old, "old\n")
+    File.touch!(old, System.os_time(:second) - 40 * 86_400)
+    Application.put_env(:hal_c2, :home, link)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, dir) end)
+
+    settings(%{"logsAfterDays" => 30})
+
+    refute File.exists?(old)
+  end
+
+  test "unused folders are reported after what the rules removed", %{repo: repo, tmp_dir: dir} do
+    gone = thread(repo, "th-1")
+    stray = Path.join([dir, "worktrees", Path.basename(Path.dirname(gone)), "stray"])
+    File.mkdir_p!(stray)
+    File.touch!(stray, System.os_time(:second) - 7_200)
+
+    settings(%{"worktreeUnchanged" => true})
+
+    assert [
+             %{"outcome" => "removed", "path" => ^gone},
+             %{"kind" => "unused", "outcome" => "kept", "path" => ^stray, "bytes" => 0}
+           ] = HalC2.StorageCleanup.report()
+
+    assert File.dir?(stray)
+  end
+
   @doc false
   def edit_at_cleaned(:cleaned, path), do: File.write!(Path.join(path, "a.txt"), "edit\n")
   def edit_at_cleaned(_stage, _path), do: :ok
