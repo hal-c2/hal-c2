@@ -440,6 +440,13 @@ enum Area {
     Brick(f64),
 }
 
+/// An example, the area its chip is in, and the edit installing it makes.
+type PlacedShell = (&'static str, Area, fn(String) -> String);
+
+/// An example, the edit installing it makes, and per state the rank of the
+/// area its chip is in.
+type RankedShell = (&'static str, fn(String) -> String, [f64; 7]);
+
 /// The terminal example as it was before it placed a chip of its own, as a
 /// user's copy may be: the bricks place it.
 fn unplaced(shell: String) -> String {
@@ -652,7 +659,7 @@ fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
 /// terminal example from before it placed one, as the user's may be).
 #[test]
 fn the_connection_chip_sits_in_each_shells_status_area() {
-    let shells: [(&str, Area, fn(String) -> String); 7] = [
+    let shells: [PlacedShell; 7] = [
         ("glass", Area::Named("glassTitleBand"), placed),
         ("terminal", Area::Named("statusLine"), placed),
         ("terminal", Area::Brick(0.0), unplaced),
@@ -697,7 +704,7 @@ fn the_connection_chip_has_a_place_without_a_thread() {
             true,
         ),
     ];
-    let shells: [(&str, fn(String) -> String, [f64; 7]); 3] = [
+    let shells: [RankedShell; 3] = [
         (DEFAULT, placed, [1.0; 7]),
         ("minimal", placed, [1.0; 7]),
         ("terminal", unplaced, [2.0, 4.0, 2.0, 2.0, 1.0, 2.0, 2.0]),
