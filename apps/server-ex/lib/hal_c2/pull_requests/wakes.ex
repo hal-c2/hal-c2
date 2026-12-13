@@ -442,7 +442,7 @@ defmodule HalC2.PullRequests.Wakes do
     "merged" => ~w(state),
     "closed" => ~w(state),
     "checks" => ~w(checksState checksFailed),
-    "conflicts" => ~w(mergeability),
+    "conflicts" => ~w(mergeability conflictHead),
     "merge_queue" => ~w(mergeQueueRemovalAt),
     "reviews" => ~w(reviewActivityAt),
     "comments" => ~w(commentActivityAt)
@@ -475,7 +475,12 @@ defmodule HalC2.PullRequests.Wakes do
         |> Enum.flat_map(&Map.fetch!(@heard_fields, event(&1)))
         |> Map.new(&{&1, held(heard, &1)})
 
-      next = heard |> advance(snapshot, consumed) |> Map.merge(kept)
+      # A conflict heard before heads were kept has no head to restore.
+      next =
+        heard
+        |> advance(snapshot, consumed)
+        |> Map.merge(kept)
+        |> Map.reject(fn {key, value} -> key == "conflictHead" and value == nil end)
 
       # Restoring a pending comment's marker on a link heard before comment
       # edits were stamped must not stamp it from that edit: the marker goes
@@ -559,7 +564,23 @@ defmodule HalC2.PullRequests.Wakes do
     }
     |> advance_activity(heard, snapshot)
     |> advance_removal(heard, snapshot)
+    |> advance_conflict(heard, snapshot, mergeability)
   end
+
+  # `conflictHead` is the head the heard conflict was on, kept only while the
+  # pull request is heard as conflicting; a snapshot whose mergeability the host
+  # has not worked out yet keeps the old one, so the new head's conflict is news
+  # once the host says it.
+  defp advance_conflict(next, heard, snapshot, "conflicting") do
+    head =
+      if snapshot["mergeability"] == "conflicting" and is_binary(snapshot["headSha"]),
+        do: snapshot["headSha"],
+        else: heard["conflictHead"]
+
+    if head, do: Map.put(next, "conflictHead", head), else: next
+  end
+
+  defp advance_conflict(next, _heard, _snapshot, _mergeability), do: next
 
   # `activityAt` is the newest review or comment heard; `reviewActivityAt` and
   # `commentActivityAt` the newest of each kind, so news of one kind heard without
@@ -670,13 +691,21 @@ defmodule HalC2.PullRequests.Wakes do
       open? and snapshot["checksState"] == "passing" and heard["checksFailed"] == true and
         :checks_passing,
       open? and snapshot["mergeability"] == "conflicting" and
-        heard["mergeability"] != "conflicting" and :conflicting,
+        (heard["mergeability"] != "conflicting" or new_head?(heard, snapshot)) and :conflicting,
       open? and Map.has_key?(heard, "mergeQueueRemovalAt") and is_map(removal) and
         later?(removal["at"], heard["mergeQueueRemovalAt"]) and
         {:left_merge_queue, removal["reason"]}
     ]
     |> Enum.filter(& &1)
     |> Kernel.++(activity_changes(heard, snapshot, runs))
+  end
+
+  # A head pushed since the conflict was heard that conflicts too: the push did not
+  # fix it (upstream #29767). A snapshot naming no head, or a conflict heard before
+  # heads were kept, says nothing of a push.
+  defp new_head?(heard, snapshot) do
+    head = snapshot["headSha"]
+    is_binary(head) and is_binary(heard["conflictHead"]) and head != heard["conflictHead"]
   end
 
   defp activity_changes(heard, snapshot, runs) do
@@ -717,9 +746,17 @@ defmodule HalC2.PullRequests.Wakes do
         "#{name(link)}: #{Enum.map_join(changes, ", ", &label/1)}"
       end)
 
+    names = Enum.map(news, fn {link, _} -> name(link) end)
+
+    # Upstream #24781: woken agents linked, watched or listed the pull request again.
+    {stays, them} =
+      if length(names) == 1, do: {"stays", "it"}, else: {"stay", "them"}
+
     text =
       Enum.map_join(news, "\n\n", fn {link, changes} -> describe(link, changes) end) <>
-        "\n\nlist_thread_pull_requests lists every pull request this thread owns. " <>
+        "\n\n#{Enum.join(names, ", ")} #{stays} linked and watched: " <>
+        "do not link, watch or list #{them} again. " <>
+        "list_thread_pull_requests lists every pull request this thread owns. " <>
         "unsubscribe_pull_request stops some or all of these messages for one; " <>
         "unlinking it (unlink_pull_request) or settling the thread stops them all."
 

@@ -1643,6 +1643,16 @@ Feature: Agent code review
       When the user opens "hosts"
       Then nothing opens
 
+    # #1815: a finger has no hover, so on a phone a link tapped in a review's text shows its
+    # address, its host set apart, before it opens, as in a pull request's text. The phone
+    # has no plugin pages to show the "Reviews" page on yet: #2002.
+    @mobile @backlog @priority-high
+    Scenario: A link tapped in a review's text on the phone shows where it goes before it opens
+      Given the review of #13 is waiting with a summary that links "the guide" to "https://example.com/guide"
+      When the user taps "the guide" on the "Reviews" page on the phone
+      Then "https://example.com/guide" is shown
+      And nothing opens
+
     @desktop @mobile @tui @backlog-mobile @backlog-tui
     Scenario: The reviews page shows a check the machine blocked as a problem of the machine
       Given the review of #13 is waiting with a check its machine blocked
