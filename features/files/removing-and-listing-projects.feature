@@ -155,24 +155,24 @@ Feature: Removing and updating projects
 
   Rule: Managing projects from the command line
 
-    @backlog @mc
+    @mc
     Scenario: A folder is added as a project from the command line
       When the operator runs "hal-c2 project add ~/code/api"
       Then the project "api" is listed for "laptop"
       And the command prints the new project's id, title and folder
 
-    @backlog @mc
+    @mc
     Scenario: A project added from the command line can be given a title
       When the operator runs "hal-c2 project add ~/code/api --title 'API server'"
       Then the project "API server" is listed for "laptop"
 
-    @backlog @mc
+    @mc
     Scenario: A folder that is already a project is not added twice
       When the operator runs "hal-c2 project add /home/sam/shop"
       Then the command fails saying an active project already exists for "/home/sam/shop"
       And "shop" is still the only project at that folder
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: An empty title is refused from the command line
       When the operator <command>
       Then the command fails saying the project title cannot be empty
@@ -183,7 +183,7 @@ Feature: Removing and updating projects
         | runs "hal-c2 project add ~/code/api --title ' '" |
         | runs "hal-c2 project rename shop ' '"          |
 
-    @backlog @mc
+    @mc
     Scenario Outline: A project is named on the command line by its id or its folder
       When the operator runs "hal-c2 project rename <project> 'Shop web'"
       Then the project at "/home/sam/shop" is titled "Shop web"
@@ -193,7 +193,7 @@ Feature: Removing and updating projects
         | its project id  |
         | /home/sam/shop  |
 
-    @backlog @mc
+    @mc
     Scenario: A project whose folder is gone can still be named by its folder
       Given the folder "/home/sam/shop" no longer exists
       When the operator runs "hal-c2 project remove /home/sam/shop"
@@ -201,7 +201,7 @@ Feature: Removing and updating projects
 
     # Upstream #30562: once the folder was gone, only the exact stored absolute path found the
     # project; a relative path or a trailing slash said no active project was found.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: A project whose folder is gone is found by any spelling of its folder
       Given the folder "/home/sam/shop" no longer exists
       And the operator is in "/home/sam"
@@ -215,18 +215,18 @@ Feature: Removing and updating projects
         | ~/shop/         |
         | /home/sam/shop/ |
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Renaming a project to its own title changes nothing
       When the operator runs "hal-c2 project rename shop shop"
       Then the command says "shop" is already named that
       And no change is made
 
-    @backlog @mc
+    @mc
     Scenario: A project that does not exist is reported by name
       When the operator runs "hal-c2 project remove /home/sam/nothing"
       Then the command fails saying no active project was found for "/home/sam/nothing"
 
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Removing a project that has threads needs force
       Given "shop" has threads
       When the operator runs "hal-c2 project remove shop"
@@ -235,7 +235,7 @@ Feature: Removing and updating projects
       Then "shop" and its threads are removed
       But the files in "/home/sam/shop" are untouched
 
-    @backlog @mc
+    @mc
     Scenario: A running MC applies a project command and its clients see it at once
       Given a client is watching the project list
       When the operator runs "hal-c2 project add ~/code/api"
@@ -249,7 +249,7 @@ Feature: Removing and updating projects
       Then the command waits for the MC's reply and reports "api" added
       And it does not report a failure for a project that was added
 
-    @backlog @mc
+    @mc
     Scenario: With the MC stopped a project command changes the stored projects
       Given the MC is not running
       When the operator runs "hal-c2 project add ~/code/api"

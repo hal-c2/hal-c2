@@ -357,8 +357,8 @@ defmodule HalC2.Projects do
   """
   def stored_roots, do: Enum.map(stored(), & &1["workspaceRoot"])
 
-  # The projects not deleted, as stored.
-  defp stored do
+  @doc "This MC's projects not deleted, as stored."
+  def stored do
     path = HalC2.Store.path()
 
     for %{id: id, kind: "project"} <- HalC2.Store.list_streams(path),
@@ -367,10 +367,19 @@ defmodule HalC2.Projects do
         do: project
   end
 
-  # The project's threads not yet deleted, archived ones included.
+  # The project's threads not yet deleted, archived ones included. Without the shell
+  # (`HalC2.ProjectCommand` on a stopped MC) from its rows as stored.
   defp threads(id) do
-    for {{_mc, thread_id}, {"thread", row}} <-
-          HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => id}),
+    rows =
+      if Process.whereis(HalC2.Shell),
+        do: HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => id}),
+        else:
+          for(
+            {tid, kind, row} <- HalC2.Store.list_shell(HalC2.Store.path()),
+            do: {{nil, tid}, {kind, row}}
+          )
+
+    for {{_mc, thread_id}, {"thread", %{"projectId" => ^id} = row}} <- rows,
         row["deletedAt"] == nil,
         do: thread_id
   end

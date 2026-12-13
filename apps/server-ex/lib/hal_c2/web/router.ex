@@ -421,6 +421,19 @@ defmodule HalC2.Web.Router do
     end)
   end
 
+  # A project command of the command line (`HalC2.ProjectCommand`), applied here so
+  # clients see it at once: 200 with the lines to print, 422 with why not.
+  post "/api/projects/command" do
+    with_scope(conn, ["orchestration:operate", "terminal:operate"], fn _session ->
+      with {:ok, request} <- json_body(conn) do
+        case HalC2.ProjectCommand.perform(request) do
+          {:ok, lines} -> {200, %{"lines" => lines}}
+          {:error, message} -> {422, %{"message" => message}}
+        end
+      end
+    end)
+  end
+
   # Packages `mix hal_c2.plugins.install` just copied in are compiled and loaded.
   post "/api/plugins/rescan" do
     with_scope(conn, ["access:write", "terminal:operate"], fn _session ->
