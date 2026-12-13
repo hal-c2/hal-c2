@@ -195,6 +195,8 @@ defmodule HalC2.Git do
   # It makes the run's file itself once it watches, and tells the caller how that went:
   # a caller that dies while the file is made cannot leave it behind, because the
   # guard's stop comes after the file exists.
+  # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
+  # sobelow_skip ["Traversal.FileModule"]
   def step(%{guard: file, caller: caller} = guard, :start) do
     ref = Process.monitor(caller)
     made = with :ok <- File.mkdir_p(Path.dirname(file)), do: File.touch(file)
@@ -269,6 +271,8 @@ defmodule HalC2.Git do
   # instead of becoming git. There is no mark to outlive the run: a stop with no run in
   # progress finds no file and writes none, and the run removes its file, claimed or
   # not, once it ends (the guard's stop does when the caller is gone).
+  # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
+  # sobelow_skip ["Traversal.FileModule"]
   defp stopping_children(key, argv, run) do
     file = run_file(key)
     guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), ref: nil})
@@ -329,6 +333,8 @@ defmodule HalC2.Git do
 
   # Removing the unclaimed file is the stop for a program yet to claim it; a claimed one
   # names the group to kill.
+  # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
+  # sobelow_skip ["Traversal.FileModule"]
   defp stop_run(file) do
     with {:error, _} <- File.rm(file) do
       for path <- claimed(file) do
