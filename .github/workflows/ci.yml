@@ -714,10 +714,10 @@ jobs:
         with:
           bun-version: "1.4.2"
 
-      - name: Check formatting (TUI, Qt host, Cursor sidecar)
+      - name: Check formatting (TUI, Cursor sidecar)
         run: vp fmt --check apps/tui packages/cursor-acp
 
-      - name: Lint (TUI, Qt host, Cursor sidecar)
+      - name: Lint (TUI, Cursor sidecar)
         run: vp lint apps/tui packages/cursor-acp
 
       - name: Typecheck
@@ -761,18 +761,7 @@ jobs:
   result:
     name: CI result
     needs:
-      [
-        changes,
-        pr_assets,
-        ledger,
-        mc_check,
-        mc_audit,
-        mc,
-        mc_props,
-        mc_proofs,
-        mc_scenarios,
-        tui,
-      ]
+      [changes, pr_assets, ledger, mc_check, mc_audit, mc, mc_props, mc_proofs, mc_scenarios, tui]
     if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
