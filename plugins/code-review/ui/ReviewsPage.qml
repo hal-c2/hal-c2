@@ -7,7 +7,8 @@ import HalC2.Bricks
 
 // The Reviews page: the reviews of every MC that runs code-review, by state, and
 // the one picked with its verdict, summary, checks and comments, and what can be done
-// with it. Follows each MC's `reviews` topic.
+// with it. Follows each MC's `reviews` topic, and reads the picked review's findings
+// by its `review` call.
 Item {
     id: page
 
@@ -43,7 +44,34 @@ Item {
         });
     }
     property string selected: ""
-    readonly property var review: reviews.find(review => review.id === selected) ?? null
+    // The picked review as the list has it, without its findings.
+    readonly property var listed: reviews.find(review => review.id === selected) ?? null
+    // The picked review read by the MC's `review` call, findings included, and which
+    // read is the latest: an answer to an older one is dropped.
+    property var opened: null
+    property int openAsk: 0
+    // The picked review with the findings last read for it, the list's fresh metadata
+    // (status, headline) beside them. When the list names a newer version than the one
+    // read, the older findings stay shown, with their own version so that what is
+    // published is what was seen, until the read of the newer ones answers; the pane
+    // never blanks. Another review shows its list entry until its own read lands.
+    readonly property var review: {
+        const listed = page.listed;
+        if (listed === null)
+            return null;
+        const opened = page.opened;
+        if (opened === null || opened.key !== listed.key || opened.environment !== listed.environment)
+            return listed;
+        return Object.assign({}, listed, {
+            version: opened.version,
+            summary: opened.summary,
+            comments: opened.comments,
+            general: opened.general,
+            validation: opened.validation
+        });
+    }
+    // What decides the findings to read: the picked review and its version.
+    readonly property string wanted: listed === null ? "" : listed.id + "|" + (listed.version ?? "")
     // Why the last action from this page failed, until the next one.
     property string refusal: ""
     property int busy: 0
@@ -68,6 +96,24 @@ Item {
                 page.plugin.unwatch(page.watches[environment]);
         }
         page.watches = watches;
+    }
+
+    // Reads the picked review's findings, which the `reviews` list leaves out.
+    function open() {
+        const listed = page.listed;
+        const ask = ++page.openAsk;
+        if (listed === null)
+            return;
+        page.plugin.call("review", {
+            key: listed.key
+        }, (result, error) => {
+            if (ask !== page.openAsk)
+                return;
+            if (error)
+                page.refusal = error;
+            else
+                page.opened = Object.assign({ environment: listed.environment }, result);
+        }, listed.environment);
     }
 
     // Calls the MC part of `environment`; what it refuses is shown above the list.
@@ -203,6 +249,7 @@ Item {
     // Read from `reviews` itself: `review` may not have caught up with it yet.
     onReviewsChanged: if (reviews.length > 0 && !reviews.some(each => each.id === selected))
         selected = reviews[0].id
+    onWantedChanged: open()
     Component.onCompleted: follow()
 
     Connections {

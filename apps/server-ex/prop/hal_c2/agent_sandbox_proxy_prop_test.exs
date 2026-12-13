@@ -1,19 +1,24 @@
 defmodule HalC2.AgentSandboxProxyPropTest do
   @moduledoc """
   The agent sandbox's egress proxy (`HalC2.AgentSandbox.Proxy`) as a state machine:
-  allowlists are listened on, connections come in through their listeners and ask to
-  reach hosts, the thread sessions' sandboxes are recorded, and the proxy restarts (as
-  it does when the MC does, with the agents that outlived it still connected to its
-  sockets). Durable agents start through a listener and end, and a listener's
-  acceptor fails. Threads run turns that want a sandbox (`Proxy.reseat/3`), each on a
-  real durable program that records the sandbox it started in, and those programs end.
+  allowlists are listened on, shared or for one thread (whose listener records the
+  hosts it refuses in that thread, #1997), by a turn starting (a process that asks and
+  ends) or by a runtime (one that asks and lives until it stops). Connections come in
+  through the open listeners and ask to reach hosts, the thread sessions' sandboxes are
+  recorded, and the MC restarts (the proxy and the runtimes end, the agents that
+  outlived it still connected to its sockets). Durable agents start under a runtime,
+  are taken over by a runtime after a restart, and end; a listener's acceptor fails.
+  Threads run turns that want a sandbox (`Proxy.reseat/3`), each on a real durable
+  program that records the sandbox it started in, and those programs end.
 
   After every step:
 
-  - one allowlist has one listener: listening again on it, before or after a restart,
-    gives the same endpoint, so a durable agent finds its way out where it left it;
-  - every allowlist listened on is listened on still, until a restart: then those a
-    durable agent goes out through still are, and the folders of the rest are gone;
+  - the open listeners are exactly those a live runtime or a live durable agent uses:
+    one whose last user ended is closed and its folder gone, so a thread whose runtime
+    stopped, or whose allowlist changed, keeps none behind;
+  - one allowlist has one listener per thread, and one shared: listening again on it,
+    before or after a restart or a close, gives the same endpoint, so a durable agent
+    finds its way out where it left it, and no two of them share an endpoint;
   - an acceptor failing leaves the proxy, its sessions and the other listeners as
     they were, and its own listener lets connections through again;
   - a connection is let through to a host only when its listener's allowlist names it
@@ -61,35 +66,53 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   # -- The model -----------------------------------------------------------------
   #
-  # `listeners`: allowlist (a sorted list of patterns) => the endpoint it was first
-  # given; `sessions`: thread => the key last recorded; `durables`: the durable
-  # agents' folders => the allowlist each goes out through; `programs`: thread => the
+  # A listener's key is {allowlist (a sorted list of patterns), thread or nil}.
+  # `endpoints`: key => the endpoint it was first given; `runtimes`: a runtime's pid =>
+  # the keys it listened on; `durables`: a durable agent's folder => the key it goes out
+  # through; `sessions`: thread => the key last recorded; `programs`: thread => the
   # sandbox key its running session's program started in.
 
-  def initial_state, do: %{listeners: %{}, sessions: %{}, durables: %{}, programs: %{}}
+  def initial_state,
+    do: %{endpoints: %{}, runtimes: %{}, durables: %{}, sessions: %{}, programs: %{}}
 
   def command(state) do
-    known = Map.keys(state.listeners)
+    open = open(state) |> MapSet.to_list()
+    runtimes = Map.keys(state.runtimes)
 
     frequency(
       [
-        {4, {:call, __MODULE__, :listen, [allowlist()]}},
+        {3, {:call, __MODULE__, :listen, [key()]}},
+        {3, {:call, __MODULE__, :start_runtime, [key()]}},
         {2, {:call, __MODULE__, :put_session, [oneof(@threads), oneof(["k1", "k2", :off])]}},
-        {2, {:call, __MODULE__, :session, [oneof(@threads)]}},
         {3, {:call, __MODULE__, :turn, [oneof(@threads), oneof(["k1", "k2", :off])]}},
-        {1, {:call, __MODULE__, :restart, []}}
+        {1, {:call, __MODULE__, :session, [oneof(@threads)]}},
+        {1, {:call, __MODULE__, :restart, [runtimes]}}
       ] ++
-        if(known == [],
+        if(open == [],
           do: [],
           else: [
-            {4, {:call, __MODULE__, :connect, [oneof(known), oneof(@targets)]}},
-            {1, {:call, __MODULE__, :launch_durable, [oneof(known)]}},
-            {1, {:call, __MODULE__, :fail_acceptor, [oneof(known)]}}
+            {4, {:call, __MODULE__, :connect, [oneof(open), oneof(@targets)]}},
+            {1, {:call, __MODULE__, :fail_acceptor, [oneof(open)]}}
+          ]
+        ) ++
+        if(runtimes == [],
+          do: [],
+          else: [
+            {2, {:call, __MODULE__, :stop_runtime, [oneof(runtimes)]}},
+            {2, {:call, __MODULE__, :listen_more, [oneof(runtimes), key()]}},
+            {1,
+             oneof(
+               for {pid, keys} <- state.runtimes,
+                   do: {:call, __MODULE__, :launch_durable, [pid, List.last(keys)]}
+             )}
           ]
         ) ++
         if(state.durables == %{},
           do: [],
-          else: [{1, {:call, __MODULE__, :end_durable, [oneof(Map.keys(state.durables))]}}]
+          else: [
+            {1, {:call, __MODULE__, :end_durable, [oneof(Map.keys(state.durables))]}},
+            {1, {:call, __MODULE__, :adopt, [oneof(Map.keys(state.durables))]}}
+          ]
         ) ++
         if(state.programs == %{},
           do: [],
@@ -98,18 +121,28 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     )
   end
 
+  defp key, do: {allowlist(), oneof([nil | @threads])}
+
   defp allowlist do
     let patterns <- list(oneof(@patterns)) do
       patterns |> Enum.uniq() |> Enum.sort()
     end
   end
 
-  def precondition(state, {:call, _, call, [allowlist | _]})
-      when call in [:connect, :launch_durable, :fail_acceptor],
-      do: Map.has_key?(state.listeners, allowlist)
+  def precondition(state, {:call, _, call, [key | _]}) when call in [:connect, :fail_acceptor],
+    do: MapSet.member?(open(state), key)
 
-  def precondition(state, {:call, _, :end_durable, [dir]}),
+  def precondition(state, {:call, _, :launch_durable, [pid, key]}),
+    do: Map.has_key?(state.runtimes, pid) and List.last(state.runtimes[pid]) == key
+
+  def precondition(state, {:call, _, call, [pid | _]}) when call in [:stop_runtime, :listen_more],
+    do: Map.has_key?(state.runtimes, pid)
+
+  def precondition(state, {:call, _, call, [dir]}) when call in [:end_durable, :adopt],
     do: Map.has_key?(state.durables, dir)
+
+  def precondition(state, {:call, _, :restart, [runtimes]}),
+    do: Enum.sort(runtimes) == Enum.sort(Map.keys(state.runtimes))
 
   def precondition(state, {:call, _, :end_program, [thread]}),
     do: Map.has_key?(state.programs, thread)
@@ -120,20 +153,32 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, result, {:call, _, :listen, [allowlist]}) do
-    if Map.has_key?(state.listeners, allowlist),
-      do: state,
-      else: put_in(state.listeners[allowlist], result)
+  def next_state(state, result, {:call, _, :listen, [key]}), do: seen(state, key, result)
+
+  def next_state(state, result, {:call, _, :start_runtime, [key]}) do
+    state = seen(state, key, field(result, :endpoint))
+    put_in(state.runtimes[field(result, :pid)], [key])
   end
 
-  def next_state(state, _result, {:call, _, :put_session, [thread, key]}),
-    do: put_in(state.sessions[thread], key)
+  def next_state(state, result, {:call, _, :listen_more, [pid, key]}) do
+    state = seen(state, key, result)
+    update_in(state.runtimes[pid], &[key | &1])
+  end
 
-  def next_state(state, dir, {:call, _, :launch_durable, [allowlist]}),
-    do: put_in(state.durables[dir], allowlist)
+  def next_state(state, _result, {:call, _, :stop_runtime, [pid]}),
+    do: %{state | runtimes: Map.delete(state.runtimes, pid)}
+
+  def next_state(state, dir, {:call, _, :launch_durable, [_pid, key]}),
+    do: put_in(state.durables[dir], key)
+
+  def next_state(state, result, {:call, _, :adopt, [dir]}),
+    do: put_in(state.runtimes[result], [state.durables[dir]])
 
   def next_state(state, _result, {:call, _, :end_durable, [dir]}),
     do: %{state | durables: Map.delete(state.durables, dir)}
+
+  def next_state(state, _result, {:call, _, :restart, _}),
+    do: %{state | sessions: state.programs, runtimes: %{}}
 
   def next_state(state, _result, {:call, _, :turn, [thread, wanted]}),
     do:
@@ -143,52 +188,87 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   def next_state(state, _result, {:call, _, :end_program, [thread]}),
     do: %{state | programs: Map.delete(state.programs, thread)}
 
-  def next_state(state, _result, {:call, _, :restart, []}),
-    do: %{state | sessions: state.programs, listeners: Map.take(state.listeners, used(state))}
+  def next_state(state, _result, {:call, _, :put_session, [thread, key]}),
+    do: put_in(state.sessions[thread], key)
 
   def next_state(state, _result, _call), do: state
 
-  def postcondition(state, {:call, _, :listen, [allowlist]}, result) do
-    case state.listeners do
-      %{^allowlist => endpoint} -> result == endpoint
-      _ -> match?({:ok, %{socket: _}}, result)
+  # A field of what `start_runtime/1` answered: symbolic while the commands are made.
+  defp field(%{} = result, name), do: Map.fetch!(result, name)
+  defp field(result, name), do: {:call, __MODULE__, name, [result]}
+
+  defp seen(state, key, endpoint) do
+    if Map.has_key?(state.endpoints, key),
+      do: state,
+      else: put_in(state.endpoints[key], endpoint)
+  end
+
+  # The keys a live runtime or a live durable agent uses.
+  defp open(state) do
+    runtimes = for {_pid, keys} <- state.runtimes, key <- keys, do: key
+    MapSet.new(runtimes ++ Map.values(state.durables))
+  end
+
+  def postcondition(state, call, result) do
+    step?(state, call, result) and exactly_open?(next_state(state, result, call))
+  end
+
+  defp step?(state, {:call, _, :listen, [key]}, result), do: given?(state, key, result)
+
+  defp step?(state, {:call, _, :listen_more, [_pid, key]}, result),
+    do: given?(state, key, result)
+
+  defp step?(state, {:call, _, :start_runtime, [key]}, %{endpoint: result}),
+    do: given?(state, key, result)
+
+  defp step?(_state, {:call, _, :connect, [{allowlist, _thread}, target]}, status) do
+    cond do
+      not allowed?(allowlist, target) -> status == 403
+      target == :local -> status == {200, "hello from the test host\n"}
+      true -> status == 502
     end
   end
 
-  def postcondition(state, {:call, _, :connect, [allowlist, target]}, status) do
-    allowed? = allowed?(allowlist, target)
-
-    cond do
-      not allowed? -> status == 403
-      target == :local -> status == {200, "hello from the test host\n"}
-      true -> status == 502
-    end and listening?(state)
-  end
-
-  def postcondition(state, {:call, _, :session, [thread]}, key),
+  defp step?(state, {:call, _, :session, [thread]}, key),
     do: key == Map.get(state.sessions, thread)
 
+  defp step?(_state, {:call, _, :fail_acceptor, _}, proxy_survived?),
+    do: proxy_survived? == true
+
+  defp step?(_state, {:call, _, :launch_durable, _}, dir), do: File.dir?(dir)
+  defp step?(_state, {:call, _, :adopt, _}, pid), do: is_pid(pid)
+
   # A turn on a thread with no running session starts one: nothing to restart.
-  def postcondition(state, {:call, _, :turn, [thread, wanted]}, restarted?) do
+  defp step?(state, {:call, _, :turn, [thread, wanted]}, restarted?) do
     case state.programs do
       %{^thread => started} -> restarted? == (started != wanted)
       _ -> is_boolean(restarted?)
     end
   end
 
-  def postcondition(state, {:call, _, :restart, []}, :ok) do
-    kept = Map.take(state.listeners, used(state))
-    gone = Map.drop(state.listeners, used(state))
+  defp step?(_state, _call, result), do: result == :ok
 
-    listening?(%{state | listeners: kept}) and
-      Enum.all?(gone, fn {_, {:ok, %{socket: path}}} -> not File.exists?(Path.dirname(path)) end)
+  # The same endpoint as the key had before, or a fresh one no other key has.
+  defp given?(state, key, result) do
+    case state.endpoints do
+      %{^key => endpoint} -> result == endpoint
+      _ -> match?({:ok, %{socket: _}}, result) and result not in Map.values(state.endpoints)
+    end
   end
 
-  def postcondition(state, {:call, _, :fail_acceptor, _}, proxy_survived?),
-    do: proxy_survived? == true and listening?(state)
+  # The proxy has exactly the listeners the model says are open, each with its socket,
+  # and the folders of the others are gone.
+  defp exactly_open?(state) do
+    open = open(state)
+    listeners = :sys.get_state(Proxy).listeners
 
-  def postcondition(_state, {:call, _, :launch_durable, _}, dir), do: File.dir?(dir)
-  def postcondition(_state, _call, result), do: result == :ok
+    map_size(listeners) == MapSet.size(open) and
+      Enum.all?(state.endpoints, fn {key, {:ok, %{socket: path}}} ->
+        if MapSet.member?(open, key),
+          do: File.exists?(path),
+          else: not File.exists?(Path.dirname(path))
+      end)
+  end
 
   # What each pattern covers, written out for the pool: no matching rules here.
   defp allowed?(allowlist, :a), do: :a in allowlist
@@ -196,36 +276,71 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp allowed?(_allowlist, :bare), do: false
   defp allowed?(allowlist, :local), do: :local in allowlist
 
-  defp used(state), do: state.durables |> Map.values() |> Enum.uniq()
-
-  # Every listener the model knows still has its socket.
-  defp listening?(state) do
-    Enum.all?(state.listeners, fn {_, {:ok, %{socket: path}}} -> File.exists?(path) end)
-  end
-
   # -- The commands -----------------------------------------------------------------
 
-  def listen(allowlist), do: Proxy.listen(Enum.map(allowlist, &pattern/1))
+  # A refusal on a thread's listener goes to `HalC2.AgentSandbox.Refusals`, which with no
+  # thread streams running here records nothing: what the listener answers is the same.
+  # A turn starting asks for the listener from a process that then ends.
+  def listen(key) do
+    wanted = wanted(key)
+    result = Task.await(Task.async(fn -> ask(wanted) end))
+    released()
+    result
+  end
+
+  defp ask({hosts, thread}), do: Proxy.listen(hosts, thread)
+
+  # The hosts and thread of `key`, made where the test host's port is known.
+  defp wanted({allowlist, thread}), do: {Enum.map(allowlist, &pattern/1), thread}
+
+  # A runtime: a process that asks for listeners and lives until it stops.
+  def start_runtime(key) do
+    pid = spawn(fn -> runtime() end)
+    %{pid: pid, endpoint: in_runtime(pid, {:listen, wanted(key)})}
+  end
+
+  def endpoint(%{endpoint: endpoint}), do: endpoint
+  def pid(%{pid: pid}), do: pid
+
+  def listen_more(pid, key), do: in_runtime(pid, {:listen, wanted(key)})
+
+  # A runtime taking over a durable agent after a restart (`HalC2.Subprocess.adopt/3`).
+  def adopt(dir) do
+    pid = spawn(fn -> runtime() end)
+    :ok = in_runtime(pid, {:adopt, dir})
+    pid
+  end
+
+  def stop_runtime(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+    released()
+  end
+
+  defp runtime do
+    receive do
+      {from, {:listen, wanted}} -> send(from, {:did, ask(wanted)})
+      {from, {:adopt, dir}} -> send(from, {:did, Proxy.adopted(dir)})
+    end
+
+    runtime()
+  end
+
+  defp in_runtime(pid, what) do
+    send(pid, {self(), what})
+    receive do: ({:did, result} -> result)
+  end
+
+  # Until the proxy has seen every ended process that used a listener end.
+  defp released do
+    if Enum.any?(Map.keys(:sys.get_state(Proxy).holders), &(not Process.alive?(&1))),
+      do: released(),
+      else: :ok
+  end
 
   def put_session(thread, key), do: Proxy.put_session(thread, key)
   def session(thread), do: Proxy.session(thread)
-  def restart, do: HalC2.Prop.restart_service(Proxy)
-
-  # A durable agent's folder, recording the listener of `allowlist` as a sandboxed
-  # launch does.
-  def launch_durable(allowlist) do
-    dir =
-      Path.join(HalC2.Subprocess.Durable.root(), "d#{System.unique_integer([:positive])}")
-
-    File.mkdir_p!(dir)
-    :ok = Proxy.used_by(dir, Enum.map(allowlist, &pattern/1))
-    dir
-  end
-
-  def end_durable(dir) do
-    File.rm_rf!(dir)
-    :ok
-  end
 
   # A turn of `thread` that wants the sandbox `wanted`, as `HalC2.Orchestration` starts
   # one: its running session restarts if `Proxy.reseat/3` releases it, and a thread with
@@ -263,10 +378,34 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   defp programs, do: Process.get({__MODULE__, :programs}, %{})
 
-  # Ends the acceptor of `allowlist`'s listener as an accept error would: whether the
-  # proxy is the same process after.
-  def fail_acceptor(allowlist) do
-    {:ok, endpoint} = Proxy.listen(Enum.map(allowlist, &pattern/1))
+  # The MC restarting: its runtimes end with it, the durable agents run on.
+  def restart(runtimes) do
+    for pid <- runtimes, do: Process.exit(pid, :kill)
+    :ok = HalC2.Prop.restart_service(Proxy)
+    released()
+  end
+
+  # The durable agent a runtime launches in its folder, going out through the first
+  # listener the runtime asked for, recorded as a sandboxed launch does.
+  def launch_durable(_pid, {allowlist, thread}) do
+    dir =
+      Path.join(Durable.root(), "d#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+    :ok = Proxy.used_by(dir, Enum.map(allowlist, &pattern/1), thread)
+    dir
+  end
+
+  def end_durable(dir) do
+    File.rm_rf!(dir)
+    :ok = Proxy.durable_gone()
+    released()
+  end
+
+  # Ends the acceptor of `key`'s listener as an accept error would: whether the proxy is
+  # the same process after.
+  def fail_acceptor(key) do
+    {:ok, endpoint} = listen(key)
     proxy = Process.whereis(Proxy)
 
     %{acceptor: acceptor} =
@@ -281,8 +420,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   # Asks the listener of `allowlist` for `target`: the status it answers, and with a
   # 200 what the host then says.
-  def connect(allowlist, target) do
-    {:ok, %{socket: path}} = Proxy.listen(Enum.map(allowlist, &pattern/1))
+  def connect(key, target) do
+    {:ok, %{socket: path}} = listen(key)
 
     {:ok, socket} =
       :gen_tcp.connect({:local, path}, 0, [:binary, active: false, packet: :raw], 5_000)

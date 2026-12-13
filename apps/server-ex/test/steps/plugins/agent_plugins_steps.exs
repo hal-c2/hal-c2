@@ -1186,6 +1186,30 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     context
   end
 
+  # One crash more than the plugin's supervisor restarts in its window: it gives up.
+  step "the {string} plugin crashes until its restart limit is reached",
+       %{args: [id]} = context do
+    Fixtures.probe()
+
+    for _ <- 1..3 do
+      GenServer.cast(Fixtures.module(id), :crash)
+      assert_receive {:plugin_started, ^id, _}, 2_000
+    end
+
+    {:parent, run} = Process.info(Process.whereis(Fixtures.module(id)), :parent)
+    ref = Process.monitor(run)
+    GenServer.cast(Fixtures.module(id), :crash)
+    assert_receive {:DOWN, ^ref, :process, ^run, _}, 2_000
+    context
+  end
+
+  step "the thread runs again once the user restarts the plugin", context do
+    {_, context} = World.call!(context, "plugins.restart", %{"id" => context.plugin})
+    {{:ok, _}, context} = World.dispatch(context, Turns.message(context.thread_id, "m3", "hi"))
+    [_, _, _] = Turns.await_runs(context.thread_id, ["failed", "failed", "completed"])
+    context
+  end
+
   # --- removing a provider plugin -----------------------------------------------------
 
   step "threads in {string} that ran on {string}", %{args: [project, id]} = context do

@@ -138,6 +138,105 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     context
   end
 
+  # --- hosts refused in a thread ----------------------------------------------------
+
+  step "{string} allows its agents to reach a host nothing answers on",
+       %{args: [title]} = context do
+    # Port 1 on the loopback refuses every connection.
+    choose(context, title, %{"agentSandboxAllowedHosts" => ["127.0.0.1:1"]})
+  end
+
+  step "the thread's sandboxed agent connects to the test host three times", context do
+    context = test_host(context)
+    connect_from_thread(context, context.test_host, 3)
+  end
+
+  step "the thread's sandboxed agent has been refused the test host", context do
+    context = test_host(context)
+    context = connect_from_thread(context, context.test_host, 1)
+    await_refusals(context, 1)
+    context
+  end
+
+  step "the thread's sandboxed agent connects to that host", context do
+    connect_from_thread(context, 1, 1)
+  end
+
+  step "the thread shows once that the sandbox refused the test host, with a way to allow it",
+       context do
+    host = "127.0.0.1:#{context.test_host}"
+    assert [notice] = await_refusals(context, 1)
+    assert notice["sandboxHost"] == host
+    assert notice["actions"] == ["allowHost"]
+    assert notice["message"] == HalC2.AgentSandbox.Refusals.refused(host)
+    context
+  end
+
+  step "the thread shows no host the sandbox refused", context do
+    # The agent saw the proxy's 502, and the thread's stream has settled since.
+    assert context.output =~ "Bad Gateway", context.output
+    assert refusals(context) == []
+    context
+  end
+
+  step "the user allows the refused host from the thread", context do
+    [notice] = refusals(context)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "sandbox-host.allow",
+        "threadId" => World.thread_id(context, @thread),
+        "itemId" => notice["id"]
+      })
+
+    assert {:ok, %{"sequence" => _}} = reply
+    context
+  end
+
+  step "{string} lets its agents reach the test host", %{args: [title]} = context do
+    %{id: id} = World.project(context, title)
+
+    assert "127.0.0.1:#{context.test_host}" in HalC2.Settings.for_project(id)[
+             "agentSandboxAllowedHosts"
+           ]
+
+    context
+  end
+
+  step "the thread shows the test host allowed from its next turn", context do
+    host = "127.0.0.1:#{context.test_host}"
+    assert [notice] = refusals(context)
+    assert notice["allowed"] == true
+    assert notice["message"] == HalC2.AgentSandbox.Refusals.allowed(host)
+    context
+  end
+
+  # The scenario's thread's agent asks the proxy for `port` on the loopback `times` times.
+  defp connect_from_thread(context, port, times) do
+    proxy_port = HalC2.AgentSandbox.Bubblewrap.proxy_port(%{mc_port: HalC2.Web.port()})
+
+    script =
+      String.duplicate(
+        "socat -u PROXY:127.0.0.1:127.0.0.1:#{port},proxyport=#{proxy_port} STDOUT 2>&1\n",
+        times
+      )
+
+    run(context, "shop", script, World.thread_id(context, @thread))
+  end
+
+  defp refusals(context) do
+    World.stream(context, @thread)
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.filter(&Map.has_key?(&1, "sandboxHost"))
+  end
+
+  defp await_refusals(context, count) do
+    World.await_value(context, @thread, fn _ ->
+      notices = refusals(context)
+      length(notices) >= count and notices
+    end)
+  end
+
   # A host on the MC's machine that greets whoever connects.
   defp test_host(%{test_host: _} = context), do: context
 
@@ -165,9 +264,9 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     Map.put(context, :test_host, port)
   end
 
-  # Runs `script` as the project's sandboxed agent would run: what it printed is
-  # `context.output`, its sandbox `context.spec`.
-  defp run(context, title, script) do
+  # Runs `script` as the project's sandboxed agent would run, for `thread_id` (else a
+  # thread of its own): what it printed is `context.output`, its sandbox `context.spec`.
+  defp run(context, title, script, thread_id \\ nil) do
     %{id: id, root: root} = World.project(context, title)
     settings = HalC2.Settings.for_project(id)
 
@@ -175,7 +274,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
       HalC2.AgentSandbox.spec(%{
         provider: "codex",
         workspace: root,
-        thread_id: "agent-sandbox-#{System.unique_integer([:positive])}",
+        thread_id: thread_id || "agent-sandbox-#{System.unique_integer([:positive])}",
         extra_hosts: List.wrap(settings["agentSandboxAllowedHosts"])
       })
 
@@ -324,7 +423,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
 
     File.chmod!(bwrap, 0o755)
     World.put_app_env(:bwrap_paths, %{"bwrap" => bwrap})
-    context
+    Map.put(context, :fake_bwrap, bwrap)
   end
 
   step "this machine runs Windows", context do

@@ -9,6 +9,9 @@
 #   apps/server-ex/lib/hal_c2/subprocess.ex (:contain)
 #   hal-c2/hal-c2#1999 (the sandbox a session started in outlives an MC restart with it)
 #   packages/contracts/src/settings.ts (agentSandbox, agentSandboxAllowedHosts)
+#   hal-c2/hal-c2#1997 (a refused host shows in the thread, with Allow)
+#   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
+#     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
 #   Decisions:
 #   - Off by default, per project. It applies from the provider session that starts next: turning
 #     it on or off restarts the thread's idle session before its next turn.
@@ -63,6 +66,35 @@ Feature: Running agents in a sandbox
     When a sandboxed agent of "shop" connects to the test host
     Then the proxy refuses it
     And connecting directly fails too
+
+  # A refusal by the allowlist shows in the thread once per turn and host, however often the
+  # agent retries (#1997, HalC2.AgentSandbox.Refusals); a host that cannot be reached is the
+  # agent's own error and does not show.
+  @mc
+  Scenario: A host the sandbox refuses shows once in the thread, with a way to allow it
+    Given "shop" runs its agents in a sandbox
+    And a Codex thread in "shop" has run a turn
+    When the thread's sandboxed agent connects to the test host three times
+    Then the thread shows once that the sandbox refused the test host, with a way to allow it
+
+  @mc
+  Scenario: A host that cannot be reached does not show in the thread
+    Given "shop" runs its agents in a sandbox
+    And "shop" allows its agents to reach a host nothing answers on
+    And a Codex thread in "shop" has run a turn
+    When the thread's sandboxed agent connects to that host
+    Then the thread shows no host the sandbox refused
+
+  # The running session keeps the sandbox it started in; the thread's next turn restarts it
+  # with the host allowed, as any change to the allowed hosts does.
+  @mc
+  Scenario: Allowing a refused host from the thread lets the project's agents reach it
+    Given "shop" runs its agents in a sandbox
+    And a Codex thread in "shop" has run a turn
+    And the thread's sandboxed agent has been refused the test host
+    When the user allows the refused host from the thread
+    Then "shop" lets its agents reach the test host
+    And the thread shows the test host allowed from its next turn
 
   @mc
   Scenario: Agents are not sandboxed unless the project turns it on
@@ -147,6 +179,18 @@ Feature: Running agents in a sandbox
     Given "shop" runs its agents in a sandbox
     When the user allows "example.com, *.example.org host:8443" in the project settings of "shop"
     Then "shop" lets its agents reach "example.com", "*.example.org" and "host:8443"
+
+  # A refused host's notice (HalC2.AgentSandbox.Refusals) in the turn: packages/qml Timeline.qml's
+  # Allow, desktop-ljos steps/sandbox_refusal.rs. The TUI prints the notice's message but offers
+  # no notice actions yet (nor a plugin notice's Stop, features/plugins/turn-hooks.feature).
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: A host the sandbox refused offers to allow it from the thread
+    Given the sandbox refused the agent "example.com" in a turn that is working
+    Then the turn shows that the sandbox refused "example.com", offering to allow it
+    When the user allows "example.com" from the thread
+    Then the thread's MC is asked to allow the refused host
+    When the MC allows "example.com"
+    Then the notice says "example.com" is allowed from the thread's next turn, offering nothing more
 
   # The composer shows "OS sandbox" or "MicroVM", or "Can't sandbox" with the reason,
   # from the owning MC's project row (packages/qml Composer.qml and the TUI footer).
