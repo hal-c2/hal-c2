@@ -20,13 +20,14 @@ defmodule HalC2.PullRequests.Branches do
 
   The last pull request found for a branch, by its own read or matched from the open list
   for a reader that names the branch's head (`identity:`), is kept apart (`last_known/3`)
-  past every wait, for a reader to show while the host cannot be reached; a read that
-  finds none forgets it, and so does forgetting the branch's checkout or that pull
-  request.
+  past every wait and every forget, for a reader to show while the host cannot be
+  reached. It goes only when it stops being true: a read that finds another pull request
+  or none replaces it, and removing the checkout drops it (`drop_checkout/1`). The
+  newest 256 are kept, so checkouts that vanish another way do not pile up.
 
-  A change made through the MC forgets what is held (`forget/0,1`, or of one pull
-  request with `forget_pull_request/2`), and a read that was under way then answers its
-  callers but is not kept. A call made for something the
+  A change made through the MC, or a hand refresh, forgets what is held (`forget/0,1`, or
+  of one pull request with `forget_pull_request/2`) so it is asked again, and a read that
+  was under way then answers its callers but is not kept. A call made for something the
   user asked (`HalC2.GitHub.asked/1`) is never held nor shared. With the service down,
   every read asks the host. Times come from `:github_clock` (milliseconds), as in
   `HalC2.GitHub`.
@@ -41,6 +42,7 @@ defmodule HalC2.PullRequests.Branches do
   @failure_ttl 20_000
   @failure_max_ttl 15 * 60_000
   @open_pulls_ttl 30_000
+  @known_max 256
 
   @doc """
   Options: `fetch`, `(cwd, branch) -> {:ok, pull request | nil} | {:error, reason}`, and
@@ -162,7 +164,10 @@ defmodule HalC2.PullRequests.Branches do
     end
   end
 
-  @doc "Forgets what is held of the branches of checkout `cwd`, or of every one."
+  @doc """
+  Forgets what is held of the branches of checkout `cwd`, or of every one, so they are
+  asked again. The last pull request found (`last_known/3`) stays.
+  """
   def forget(cwd \\ nil) do
     if GenServer.whereis(__MODULE__), do: GenServer.call(__MODULE__, {:forget, cwd})
     :ok
@@ -179,6 +184,20 @@ defmodule HalC2.PullRequests.Branches do
     :ok
   end
 
+  @doc """
+  As `forget/1` for removed checkout `cwd`, and drops the last pull requests found. Paths
+  are compared canonically (`HalC2.Paths.canonical/1`), so a trailing slash, a symlink or
+  `..` in either spelling still names the checkout.
+  """
+  def drop_checkout(cwd) do
+    if GenServer.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:drop_checkout, canonical(cwd)})
+
+    :ok
+  end
+
+  defp canonical(path), do: HalC2.Paths.canonical(path) || Path.expand(path)
+
   @impl true
   def init(opts) do
     {:ok,
@@ -187,6 +206,7 @@ defmodule HalC2.PullRequests.Branches do
        fetch_open: Keyword.get(opts, :fetch_open, &GitHub.open_pull_requests/3),
        entries: %{},
        known: %{},
+       known_max: Keyword.get(opts, :known_max, @known_max),
        reading: %{},
        readers: %{}
      }}
@@ -220,10 +240,28 @@ defmodule HalC2.PullRequests.Branches do
     end
   end
 
-  def handle_call({:known, key}, _from, state), do: {:reply, state.known[key], state}
+  def handle_call({:known, key}, _from, state) do
+    {_seq, pr} = state.known[key] || {nil, nil}
+    {:reply, pr, state}
+  end
 
   def handle_call({:remember, key, pr}, _from, state),
-    do: {:reply, :ok, %{state | known: Map.put(state.known, key, pr)}}
+    do: {:reply, :ok, %{state | known: known(state, key, {:ok, pr})}}
+
+  def handle_call({:drop_checkout, cwd}, _from, state) do
+    dropped? = fn
+      {{:open, _, _}, _} -> true
+      {{key_cwd, _}, _} -> canonical(key_cwd) == cwd
+    end
+
+    {:reply, :ok,
+     %{
+       state
+       | entries: Map.reject(state.entries, dropped?),
+         reading: Map.reject(state.reading, dropped?),
+         known: Map.reject(state.known, dropped?)
+     }}
+  end
 
   def handle_call({:forget, cwd}, _from, state) do
     # A change to any checkout can change its repository's open pull requests.
@@ -236,8 +274,7 @@ defmodule HalC2.PullRequests.Branches do
      %{
        state
        | entries: state.entries |> Enum.filter(keep) |> Map.new(),
-         reading: state.reading |> Enum.filter(keep) |> Map.new(),
-         known: state.known |> Enum.filter(keep) |> Map.new()
+         reading: state.reading |> Enum.filter(keep) |> Map.new()
      }}
   end
 
@@ -259,8 +296,7 @@ defmodule HalC2.PullRequests.Branches do
      %{
        state
        | entries: Map.reject(state.entries, held?),
-         reading: %{},
-         known: Map.reject(state.known, fn {_, pr} -> names?.(pr["url"]) end)
+         reading: %{}
      }}
   end
 
@@ -280,7 +316,7 @@ defmodule HalC2.PullRequests.Branches do
            state
            | reading: Map.delete(state.reading, key),
              entries: Map.put(entries, key, entry(answer, entries[key], now)),
-             known: known(state.known, key, answer)
+             known: known(state, key, answer)
          }}
 
       nil ->
@@ -290,11 +326,22 @@ defmodule HalC2.PullRequests.Branches do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # A branch's own read keeps what it found; a failure keeps what was found before.
-  defp known(known, {:open, _, _}, _answer), do: known
-  defp known(known, key, {:ok, %{} = pr}), do: Map.put(known, key, pr)
-  defp known(known, key, {:ok, _}), do: Map.delete(known, key)
-  defp known(known, _key, _error), do: known
+  # A branch's own read keeps what it found; a failure keeps what was found before. Kept
+  # as `{seq, pr}`, and past `known_max` the oldest goes: a checkout deleted on disk
+  # or with its project, rather than through `drop_checkout/1`, is otherwise never asked
+  # about again. A cap rather than a look at the disk keeps file reads out of this process.
+  defp known(%{known: known}, {:open, _, _}, _answer), do: known
+
+  defp known(%{known: known, known_max: max}, key, {:ok, %{} = pr}) do
+    known = Map.put(known, key, {System.unique_integer([:monotonic]), pr})
+
+    if map_size(known) > max,
+      do: Map.delete(known, known |> Enum.min_by(fn {_, {seq, _}} -> seq end) |> elem(0)),
+      else: known
+  end
+
+  defp known(%{known: known}, key, {:ok, _}), do: Map.delete(known, key)
+  defp known(%{known: known}, _key, _error), do: known
 
   defp held?(_entry, false), do: true
   defp held?(_entry, true), do: false

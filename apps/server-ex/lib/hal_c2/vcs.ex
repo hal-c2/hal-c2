@@ -1165,9 +1165,9 @@ defmodule HalC2.Vcs do
 
   defp changed(cwd), do: HalC2.Vcs.Watch.refresh(cwd)
 
-  # A removed worktree's branches are polled no more: what is held of them goes too.
+  # A removed worktree's branches are polled no more: what is known of them goes too.
   defp removed(cwd, path) do
-    HalC2.PullRequests.Branches.forget(path)
+    HalC2.PullRequests.Branches.drop_checkout(path)
     changed(cwd)
   end
 

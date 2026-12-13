@@ -3,7 +3,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
   A state machine over `HalC2.PullRequests.Branches`: two checkouts with two branches
   each, GitHub's answer for a branch changing between open, merged, none and failing,
   readers asking (some fresh, some pooled, several at once), changes forgetting one
-  checkout, one pull request or every one, restarts, and time passing. The model checks
+  checkout, one pull request or every one, a checkout removed, restarts, and time
+  passing. The model checks
   what every reader is promised:
 
   - GitHub is asked only when nothing is believed for the branch: an open pull request
@@ -13,8 +14,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
     failure in a row up to 15 minutes), fresh or not, and one followed by a long quiet
     starts over;
   - readers asking at once share one read and one answer;
-  - a forgotten checkout's branches are asked again, and no other's; a forgotten pull
-    request's branches are asked again, and no other's;
+  - a forgotten or removed checkout's branches are asked again, and no other's; a
+    forgotten pull request's branches are asked again, and no other's;
   - a repository's open pull requests are held as one answer, believed for 30 seconds,
     and forgotten with any checkout or pull request;
   - a pooled look-up matches non-fork open pull requests from the repository's held open
@@ -23,8 +24,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
     failure without asking per branch;
   - the last pull request a branch's own read found, or a pooled look-up naming the
     branch's head (`identity:`) matched, is kept past every wait and failure, and given
-    back only for the head it was found for; a read that finds none forgets it, and so
-    does forgetting its checkout or that pull request, after which nothing is kept for it;
+    back only for the head it was found for, and kept through forgetting its checkout or
+    that pull request (which only ask again); a read that finds another or none replaces
+    it, and removing its checkout drops it, after which nothing is kept for it;
   - a restart forgets everything held and recovers cleanly.
   """
 
@@ -162,6 +164,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
       {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
       {3, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
+      {1, {:call, __MODULE__, :drop_checkout, [oneof(@cwds)]}},
       {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
       {1, {:call, __MODULE__, :restart, []}},
       {4, {:call, __MODULE__, :last_known, [branch_key(), oneof(["h1", "h2"])]}},
@@ -196,7 +199,10 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :answers, [key, answer]}),
     do: put_in(state.github[key], answer)
 
-  def next_state(state, _result, {:call, _, :forget, [cwd]}) do
+  def next_state(state, _result, {:call, _, :forget, [cwd]}),
+    do: %{state | held: Map.reject(state.held, fn {key, _} -> forgotten?(key, cwd) end)}
+
+  def next_state(state, _result, {:call, _, :drop_checkout, [cwd]}) do
     forgotten? = fn {key, _} -> forgotten?(key, cwd) end
 
     %{
@@ -212,8 +218,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
         key == @open or match?({:ok, %{"number" => ^number}}, answer)
       end)
 
-    known = Map.reject(state.known, fn {_, pr} -> pr["number"] == number end)
-    %{state | held: held, known: known}
+    %{state | held: held}
   end
 
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | held: %{}, known: %{}}
@@ -328,12 +333,12 @@ defmodule HalC2.PullRequestBranchesPropTest do
     end
   end
 
-  # Nothing is kept for a forgotten checkout's branches, nor for a forgotten pull request.
-  def postcondition(_state, {:call, _, :forget, [cwd]}, known),
-    do: not Enum.any?(known, fn {key, _} -> forgotten?(key, cwd) end)
+  # A forget keeps every last pull request found; a removed checkout keeps none of its own.
+  def postcondition(state, {:call, _, :forget, _}, known), do: known == state.known
+  def postcondition(state, {:call, _, :forget_pull_request, _}, known), do: known == state.known
 
-  def postcondition(_state, {:call, _, :forget_pull_request, [number]}, known),
-    do: not Enum.any?(known, fn {_, pr} -> pr["number"] == number end)
+  def postcondition(state, {:call, _, :drop_checkout, [cwd]}, known),
+    do: known == Map.reject(state.known, fn {key, _} -> forgotten?(key, cwd) end)
 
   def postcondition(_state, {:call, _, :restart, []}, result), do: result == :ok
 
@@ -442,13 +447,20 @@ defmodule HalC2.PullRequestBranchesPropTest do
   # Each answers what is kept afterwards, for the postcondition.
   def forget(cwd) do
     Branches.forget(cwd)
-    :sys.get_state(Branches).known
+    known()
   end
 
   def forget_pull_request(number) do
     Branches.forget_pull_request("o/r", number)
-    :sys.get_state(Branches).known
+    known()
   end
+
+  def drop_checkout(cwd) do
+    Branches.drop_checkout(cwd)
+    known()
+  end
+
+  defp known, do: Map.new(:sys.get_state(Branches).known, fn {key, {_seq, pr}} -> {key, pr} end)
 
   def restart, do: HalC2.Prop.restart_service(Branches)
 

@@ -339,6 +339,22 @@ Feature: Repository status and working tree changes
     When status is read for "shop" again
     Then the status still carries that pull request
 
+  # A git action and a hand refresh ask the host again; they do not make the pull request
+  # already shown untrue, so it stays while the host cannot answer.
+  @mc
+  Scenario: A pull request already shown stays after a git action while the host cannot be reached
+    Given status showed an open pull request for "feature/tax"
+    And the host now cannot be reached
+    When a change in "shop" is committed and status is read again
+    Then the status still carries that pull request
+
+  @mc
+  Scenario: A pull request already shown stays after a hand refresh while the host cannot be reached
+    Given status showed an open pull request for "feature/tax"
+    And the host now cannot be reached
+    When the user refreshes pull requests by hand and status is read again
+    Then the status still carries that pull request
+
   # The background poll matches a branch's own pull request from the repository's open list
   # rather than asking for the branch alone, and that match is remembered too.
   @mc

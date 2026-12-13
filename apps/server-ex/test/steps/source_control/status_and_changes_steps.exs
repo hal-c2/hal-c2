@@ -1591,6 +1591,23 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     refresh(context)
   end
 
+  step "a change in {string} is committed and status is read again",
+       %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    File.write!(Path.join(context.cwd, "tax.ts"), "export const tax = 3\n")
+
+    {events, context} =
+      World.git_action(context, context.cwd, "commit", %{"commitMessage" => "Tax"})
+
+    assert %{"kind" => "action_finished"} = List.last(events)
+    refresh(context)
+  end
+
+  step "the user refreshes pull requests by hand and status is read again", context do
+    {{:ok, _}, context} = World.call(context, "pullRequests.invalidate", %{})
+    refresh(context)
+  end
+
   step "the status still carries that pull request", context do
     assert %{"number" => 42, "state" => "open"} = status(context)["pr"]
     context
