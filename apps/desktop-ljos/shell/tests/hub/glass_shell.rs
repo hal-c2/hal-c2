@@ -7,9 +7,11 @@
 use std::sync::Arc;
 
 use hal_c2_shell::Launch;
+use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::qml::Roots;
 use ljos::prelude::{ObjectId, Value};
 use ljos::testing::Contrast;
+use serde_json::json;
 use tempfile::TempDir;
 
 use crate::{Hub, Window};
@@ -24,6 +26,12 @@ const GLASS_THEME: &str = r#"{"window": {"transparent": true, "blur": true, "liq
 fn glass_shell() -> (Hub, TempDir, ObjectId, Window) {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     std::fs::write(dir.path().join("theme.json"), GLASS_THEME).unwrap();
+    // A user past onboarding, so the shell's body shows, not the wizard.
+    std::fs::write(
+        dir.path().join("preferences.json"),
+        r#"{"onboardingCompletedAt":"2026-01-01T00:00:00.000Z"}"#,
+    )
+    .unwrap();
     let hub = Hub::with(Launch {
         config_dir: Some(dir.path().to_owned()),
         ..Launch::default()
@@ -70,6 +78,22 @@ fn number(hub: &Hub, obj: ObjectId, prop: &str) -> f64 {
     text(hub, obj, prop)
         .parse()
         .unwrap_or_else(|_| panic!("{prop} is a number"))
+}
+
+/// Where `obj` is in the window: (x, y).
+fn scene(hub: &Hub, obj: ObjectId) -> (f64, f64) {
+    match hub
+        .engine
+        .invoke_by_name(
+            obj,
+            "mapToItem",
+            &[Value::Null, Value::Real(0.0), Value::Real(0.0)],
+        )
+        .expect("mapToItem")
+    {
+        Value::Point(p) => (p.x, p.y),
+        other => panic!("a point: {other:?}"),
+    }
 }
 
 fn drawn(hub: &Hub, role: &str) -> String {
@@ -177,4 +201,21 @@ fn the_leading_group_clears_the_window_controls() {
     let band = number(&hub, root, "chromeHeight");
     let middle = number(&hub, leading, "y") + number(&hub, leading, "height") / 2.0;
     assert!((middle - band / 2.0).abs() <= 1.0, "centred in the band");
+}
+
+// The inspector's tabs share the toolbar's line: its header is the band,
+// from the window's top edge, not a strip of its own below it.
+#[test]
+fn the_inspector_header_shares_the_toolbar_band() {
+    let (hub, _dir, root, _window) = glass_shell();
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "panel",
+        json!({"isOpen": true, "activeId": "", "tabs": [], "canAdd": [], "width": 540, "transitionMs": 0}),
+    );
+    hub.advance(0);
+    let header = named(&hub, root, "panelHeader");
+    let band = number(&hub, root, "chromeHeight");
+    assert_eq!(scene(&hub, header).1, 0.0, "from the window's top");
+    assert_eq!(number(&hub, header, "height"), band);
 }

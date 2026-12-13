@@ -583,8 +583,9 @@ ShellWindow {
                 anchors.left: parent.left
                 anchors.leftMargin: 1
                 anchors.top: parent.top
-                anchors.topMargin: root.chromeHeight - 36
                 color: "transparent"
+                // The tabs share the toolbar's line, centred in its band.
+                headerHeight: root.chromeHeight
                 maximumWidth: inspector.dockedMaximum
                 ownToggle: false
                 // As a sheet its width is the sheet's, not the panel's own.

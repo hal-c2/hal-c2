@@ -30,6 +30,10 @@ Feature: The Liquid Glass shell
     Then the window's title bar is a toolbar's height, its traffic lights centred in the band
     And the sidebar toggle starts past the traffic lights by the width AppKit gives them
 
+  Scenario: The inspector's tabs share the toolbar's line
+    Given the glass shell with the inspector open
+    Then the inspector's tabs sit in the toolbar band, level with the sidebar toggle and the content's buttons
+
   Scenario: Reduce Transparency draws the shell solid
     Given the glass shell
     When the user turns on Reduce Transparency
