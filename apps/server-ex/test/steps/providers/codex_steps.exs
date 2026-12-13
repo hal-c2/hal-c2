@@ -4881,8 +4881,11 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # forks-and-merge-back.feature forks its own "t1" (`ForksAndMergeBack.fork_the_thread/1`).
   step "the user forks the thread", context do
-    World.fork(context, @thread, 2, "fork")
+    if String.ends_with?(context.feature_file, "/forks-and-merge-back.feature"),
+      do: HalC2.Steps.Orchestration.ForksAndMergeBack.fork_the_thread(context),
+      else: World.fork(context, @thread, 2, "fork")
   end
 
   step "the MC unarchives that session and the fork starts with the thread's conversation",

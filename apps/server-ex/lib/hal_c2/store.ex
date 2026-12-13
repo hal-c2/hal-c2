@@ -184,6 +184,20 @@ defmodule HalC2.Store do
   def append(store, batches, at) when is_list(batches) and is_integer(at),
     do: write(store, {:append, batches, at})
 
+  @doc """
+  `append/3` that also records a command's receipt (`{key, value}` in `meta`) in the
+  same transaction, so the change and the receipt for it land together or not at all.
+  A receipt already there for `key` refuses the whole append with
+  `{:error, {:receipt_taken, value}}`: the command was answered already.
+  """
+  @spec append(GenServer.server(), [{stream_kind, String.t(), [change]}], integer, {
+          String.t(),
+          String.t()
+        }) :: {:ok, non_neg_integer} | {:error, term}
+  def append(store, batches, at, {key, value} = receipt)
+      when is_list(batches) and is_integer(at) and is_binary(key) and is_binary(value),
+      do: write(store, {:append, batches, at, receipt})
+
   @typedoc "A cold entity: `{kind, id, run id, created seq, changed seq, entity}`."
   @type cold_row ::
           {String.t(), String.t(), String.t() | nil, non_neg_integer, non_neg_integer, map}
@@ -431,6 +445,13 @@ defmodule HalC2.Store do
     do: write(store, {:put_meta, key, value})
 
   def delete_meta(store \\ __MODULE__, key), do: write(store, {:delete_meta, key})
+
+  @doc """
+  Records a command's outcome under `key`, unless another outcome is there already:
+  it replaces only `provisional`, the receipt its own commit carried (`append/4`).
+  """
+  def put_receipt(store \\ __MODULE__, key, value, provisional),
+    do: write(store, {:put_receipt, key, value, provisional})
 
   @doc """
   Copies the WAL back into the database now rather than at the next periodic
@@ -1094,20 +1115,34 @@ defmodule HalC2.Store do
   # lock on, retried with a bound: each try already waited out the 5 s
   # `busy_timeout` inside SQLite. Past the bound the caller is answered
   # `{:error, "database is locked"}` instead of the match taking this process
-  # (and, for an append, its stream) down.
+  # (and, for an append, its stream) down. Any other error is answered at once.
+  # Each retry logs a warning, which is also what a test waits on.
   @begin_attempts 3
   defp begin_immediate(db, attempts \\ @begin_attempts) do
     case Sqlite3.execute(db, "BEGIN IMMEDIATE") do
-      :ok -> :ok
-      {:error, "database is locked"} when attempts > 1 -> begin_immediate(db, attempts - 1)
-      {:error, _} = error -> error
+      :ok ->
+        :ok
+
+      {:error, "database is locked"} when attempts > 1 ->
+        Logger.warning(
+          "the store found the database locked by another writer; trying again " <>
+            "(#{attempts - 1} more #{if attempts == 2, do: "try", else: "tries"})"
+        )
+
+        begin_immediate(db, attempts - 1)
+
+      {:error, _} = error ->
+        error
     end
   end
 
   @impl true
-  def handle_call({:append, batches, at}, _from, state) do
+  def handle_call({:append, batches, at}, from, state),
+    do: handle_call({:append, batches, at, nil}, from, state)
+
+  def handle_call({:append, batches, at, receipt}, _from, state) do
     case begin_immediate(state.db) do
-      :ok -> append_batches(state, batches, at)
+      :ok -> append_batches(state, batches, at, receipt)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -1244,6 +1279,17 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
+  def handle_call({:put_receipt, key, value, provisional}, _from, state) do
+    :ok =
+      exec(
+        state.db,
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ?3",
+        [key, value, provisional]
+      )
+
+    {:reply, :ok, state}
+  end
+
   def handle_call({:put_meta, key, value}, _from, state) do
     :ok =
       exec(
@@ -1255,7 +1301,7 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
-  defp append_batches(state, batches, at) do
+  defp append_batches(state, batches, at, receipt) do
     try do
       {last, state} =
         Enum.reduce(batches, {nil, state}, fn {stream_kind, stream_id, changes}, {last, state} ->
@@ -1281,14 +1327,34 @@ defmodule HalC2.Store do
           {last, state}
         end)
 
-      last = last || log_end(state.db)
-      :ok = Sqlite3.execute(state.db, "COMMIT")
-      {:reply, {:ok, last}, state}
+      case put_new_receipt(state.db, receipt) do
+        :ok ->
+          last = last || log_end(state.db)
+          :ok = Sqlite3.execute(state.db, "COMMIT")
+          {:reply, {:ok, last}, state}
+
+        {:taken, value} ->
+          Sqlite3.execute(state.db, "ROLLBACK")
+          {:reply, {:error, {:receipt_taken, value}}, %{state | keys: %{}}}
+      end
     rescue
       error ->
         Sqlite3.execute(state.db, "ROLLBACK")
         # Keys created inside the failed transaction were rolled back too.
         {:reply, {:error, error}, %{state | keys: %{}}}
+    end
+  end
+
+  defp put_new_receipt(_db, nil), do: :ok
+
+  defp put_new_receipt(db, {key, value}) do
+    {:ok, stmt} = Sqlite3.prepare(db, "SELECT value FROM meta WHERE key = ?1")
+    taken = run(db, stmt, [key])
+    :ok = Sqlite3.release(db, stmt)
+
+    case taken do
+      [] -> exec(db, "INSERT INTO meta (key, value) VALUES (?1, ?2)", [key, value])
+      [[value]] -> {:taken, value}
     end
   end
 

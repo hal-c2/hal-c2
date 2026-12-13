@@ -441,6 +441,39 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["failed", "failed", "completed"])
   end
 
+  # #2268: a provider plugin's run that crashes more than it may gives up, stopping the
+  # runtime driving its turn as turning the plugin off does. The run fails naming the
+  # plugin, the message queued behind it comes up and fails naming the missing
+  # provider, and once the user restarts the plugin the thread runs again.
+  test "a turn whose provider plugin gives up after crashing fails, and its queue drains" do
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+    on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    start_supervised!(HalC2.Orchestration.TurnWatch)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.Plugins)
+    %{plugins: %{"codex" => %{sup: run}}} = :sys.get_state(HalC2.Plugins)
+
+    thread_id = launch("wait for me")
+    await_provider_turn(thread_id)
+    {:ok, _} = send_message(thread_id, "m2", "hello")
+    _ = await_statuses(thread_id, ["running", "queued"])
+
+    # A process of the plugin's that crashes as soon as it starts: the run restarts it
+    # until it gives up.
+    ref = Process.monitor(run)
+    crash = %{id: :crash, start: {Task, :start_link, [fn -> exit(:crash) end]}}
+    _ = Supervisor.start_child(run, Map.put(crash, :restart, :permanent))
+    assert_receive {:DOWN, ^ref, :process, ^run, :shutdown}, 5_000
+
+    [running, queued] = thread_id |> await_statuses(["failed", "failed"]) |> runs()
+    assert running["failure"] =~ ~s(provider plugin "Codex" stopped)
+    assert queued["failure"] =~ ~s(provider "codex" is not available)
+
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => "codex"})
+    {:ok, _} = send_message(thread_id, "m3", "hello")
+    _ = await_statuses(thread_id, ["failed", "failed", "completed"])
+  end
+
   # #1233: a run that starts a new conversation lets go of the runtime holding the old
   # one, which would otherwise go on in it, also when that runtime is a bundled plugin's.
   test "a bundled Codex plugin's run in a new conversation starts a new native thread",
@@ -1903,7 +1936,7 @@ defmodule HalC2.OrchestrationTest do
     # The run has sent its dispatch to the held stream.
     assert_receive {:ensured_stream, ^thread_id}, 5_000
 
-    assert_receive {:trace, _run, :send, {:"$gen_call", _, {:transact, _, _}}, ^server}, 5_000
+    assert_receive {:trace, _run, :send, {:"$gen_call", _, {:transact, _, _, _}}, ^server}, 5_000
     Application.delete_env(:hal_c2, :streams_hook)
 
     assert {:ok, %{"id" => _}} = HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
@@ -5187,6 +5220,17 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "context-transfer")
     end
 
+    test "a fork's first turn does not replace the reply it inherited" do
+      source_id = launch("say source answer")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "msg-fork-say", "say fork answer")
+      state = await_statuses(fork_id, ["completed", "completed"])
+
+      assert ["source answer", "fork answer"] = Enum.filter(replies(state), &(&1 =~ "answer"))
+    end
+
     # An MCP app's document is an attachment of its thread, removed with it.
     test "a fork keeps an MCP app's document when its source is deleted" do
       source_id = launch("hello")
@@ -5743,7 +5787,7 @@ defmodule HalC2.OrchestrationTest do
 
       state = await_statuses(thread_id, ["interrupted", "completed"])
 
-      assert %{"text" => "Continue where you left off.", "createdBy" => "agent"} =
+      assert %{"text" => "Continue where you left off." <> _, "createdBy" => "agent"} =
                StreamState.get(state, "message")[
                  "message:restart-continuation:" <> hd(runs(state))["id"]
                ]

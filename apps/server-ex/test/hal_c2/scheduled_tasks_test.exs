@@ -45,6 +45,16 @@ defmodule HalC2.ScheduledTasksTest do
     assert Date.day_of_week(NaiveDateTime.to_date(local(next))) == 7
   end
 
+  test "a schedule trigger refuses a time of day and a run time together" do
+    validate = &HalC2.Flows.Nodes.Schedule.validate/1
+
+    assert {:error, "A schedule runs at a time of day or once at a date and time" <> _} =
+             validate.(%{"timeOfDay" => "09:00", "runAt" => "2026-11-03T09:00Z"})
+
+    assert validate.(%{"timeOfDay" => "", "runAt" => "2026-11-03T09:00Z"}) == :ok
+    assert validate.(%{"timeOfDay" => "09:00", "runAt" => nil}) == :ok
+  end
+
   test "a schedule trigger's config reads as the schedule a task saves" do
     schedule = &HalC2.Flows.Nodes.Schedule.schedule/1
 

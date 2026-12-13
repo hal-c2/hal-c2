@@ -201,10 +201,15 @@ proptest! {
                     }
                 }
                 Op::Forget(id) => {
-                    // One forgotten on a disk that takes no writes is back at the next start.
-                    if model.locked { continue; }
                     let id = IDS[id];
-                    catalog.forget(id);
+                    let forgotten = catalog.forget(id);
+                    // One that a disk taking no writes cannot forget stays,
+                    // credential and all, and says so.
+                    if model.locked && model.listed.iter().any(|(k, _)| k == id) {
+                        prop_assert!(forgotten.is_err());
+                        continue;
+                    }
+                    prop_assert!(forgotten.is_ok(), "{forgotten:?}");
                     model.keyring.remove(id);
                     let before = model.listed.len();
                     model.listed.retain(|(k, _)| k != id);

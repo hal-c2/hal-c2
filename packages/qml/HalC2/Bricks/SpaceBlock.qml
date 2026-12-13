@@ -312,284 +312,73 @@ Item {
             color: block.muted
         }
 
-        Text {
-            id: link
-
-            objectName: "spaceLink:" + block.linkedTitle
+        Item {
             Layout.fillWidth: true
-            visible: block.kind === "subpage_link"
-            text: block.linkedTitle
-            color: Theme.palette.color("accent", "#3b82f6")
-            font.pixelSize: Theme.type.title.size
-            font.underline: linkMouse.containsMouse
-            elide: Text.ElideRight
-
-            MouseArea {
-                id: linkMouse
-
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: Shell.dispatch("space.openLink", { targetPageId: block.linkedPageId, targetTitle: block.linkedTitle })
-            }
-        }
-
-        Loader {
-            Layout.fillWidth: true
-            active: block.kind === "chart"
-            visible: active
-
-            sourceComponent: SpaceChart {
-                chart: block.chart
-            }
-        }
-
-        MermaidDiagram {
-            id: diagram
-
-            objectName: "spaceDiagram:" + block.text
-            Layout.fillWidth: true
-            Layout.preferredHeight: implicitHeight
-            visible: block.diagramShown
-            active: block.diagramCode.length > 0
-            code: block.diagramCode
-            showNote: false
-            padding: 0
-        }
-
-        // The text, between what the MC writes around it.
-        ColumnLayout {
-            Layout.fillWidth: true
-            visible: block.kind !== "subpage_link" && block.kind !== "chart" && block.kind !== "generated" && !block.diagramShown
-            spacing: 2
+            implicitHeight: link.visible ? link.implicitHeight
+                : chartLoader.visible ? chartLoader.implicitHeight
+                : diagram.visible ? diagram.implicitHeight
+                : textBody.visible ? textBody.implicitHeight
+                : generatedLoader.visible ? generatedLoader.implicitHeight
+                : 0
 
             Text {
-                objectName: "spaceMarkdownAbove:" + block.text
-                visible: block.markdownAbove.length > 0
-                text: block.markdownAbove
-                color: block.muted
-                font.family: block.mono
-                font.pixelSize: Theme.fontSizeCode
-                font.features: { "liga": 0, "calt": 0 }
+                id: link
+
+                objectName: "spaceLink:" + block.linkedTitle
+                width: parent.width
+                visible: block.kind === "subpage_link"
+                text: block.linkedTitle
+                color: Theme.palette.color("accent", "#3b82f6")
+                font.pixelSize: Theme.type.title.size
+                font.underline: linkMouse.containsMouse
+                elide: Text.ElideRight
+
+                MouseArea {
+                    id: linkMouse
+
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Shell.dispatch("space.openLink", { targetPageId: block.linkedPageId, targetTitle: block.linkedTitle })
+                }
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 0
+            Loader {
+                id: chartLoader
 
-                // Under the line above, as the MC writes it: a section's summary under its tag.
-                Text {
-                    objectName: "spaceMarkdownLead:" + block.text
-                    visible: text.length > 0
-                    text: block.markdownLead.slice(0, block.markdownLead.length - block.marker.length)
-                    color: block.muted
-                    font.family: block.mono
-                    font.pixelSize: Theme.fontSizeCode
-                    font.features: { "liga": 0, "calt": 0 }
-                    Layout.rightMargin: Theme.space.sm
+                width: parent.width
+                active: block.kind === "chart"
+                visible: active
+
+                sourceComponent: SpaceChart {
+                    chart: block.chart
                 }
+            }
 
-                ShellCheckBox {
-                    objectName: "spaceTick:" + block.text
-                    Accessible.name: block.text
-                    visible: block.kind === "checklist"
-                    padding: 0
-                    Layout.rightMargin: 8
-                    checked: block.checked
-                    enabled: !block.readOnly
-                    onToggled: {
-                        Shell.dispatch("space.block.setChecked", { blockId: block.blockId, checked: checked });
-                        // The pending tick, then the stream, says what it is.
-                        checked = Qt.binding(() => block.checked);
-                    }
-                }
+            MermaidDiagram {
+                id: diagram
 
-                // The editor, which a raw block's long lines scroll sideways in: the
-                // wheel's sideways axis or shift, as code in a reply does.
-                Flickable {
-                    id: scroller
+                objectName: "spaceDiagram:" + block.text
+                width: parent.width
+                visible: block.diagramShown
+                active: block.diagramCode.length > 0
+                code: block.diagramCode
+                showNote: false
+                padding: 0
+            }
 
-                    objectName: "spaceBlockScroll:" + block.text
-                    Layout.fillWidth: true
-                    // A divider and a section's end have no text: their Markdown is all they show.
-                    visible: block.textShown
-                    // Up to its text's width when something follows it on its line.
-                    Layout.maximumWidth: block.markdownTail.length > 0 ? Math.max(40, (block.editor?.implicitWidth ?? 0) + 2) : Number.POSITIVE_INFINITY
-                    implicitHeight: block.editor !== null ? editorLoader.height : renderedLoader.height
-                    clip: block.raw
-                    interactive: false
-                    flickableDirection: Flickable.HorizontalFlick
-                    boundsBehavior: Flickable.StopAtBounds
-                    contentWidth: block.editor !== null ? editorLoader.width : width
-                    contentHeight: height
+            // The text, between what the MC writes around it.
+            ColumnLayout {
+                id: textBody
 
-                    // The text drawn, at its size and with its tick's strikeout. A
-                    // click on a link opens it; anywhere else edits the source, as
-                    // the keyboard's focus does.
-                    Loader {
-                        id: renderedLoader
-
-                        active: block.drawn
-                        visible: block.editor === null
-                        width: scroller.width
-
-                        sourceComponent: FocusScope {
-                            height: Math.max(drawnText.implicitHeight, 22)
-                            activeFocusOnTab: true
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: block.text
-                            onActiveFocusChanged: {
-                                if (activeFocus)
-                                    block.edit();
-                            }
-
-                            Markdown {
-                                id: drawnText
-
-                                objectName: "spaceBlockText:" + block.text
-                                width: parent.width
-                                selectable: false
-                                spaceLinks: true
-                                text: block.drawnSource
-                                bulletDepth: block.listBullets
-                                numberDepth: block.listNumbers
-                                textColor: block.foreground
-                                fontSize: block.kind === "heading" ? Math.round(block.headingSize * Theme.fontScale) : Theme.type.prose.size
-                                fontWeight: block.kind === "heading" ? Font.DemiBold : Font.Normal
-                                struck: block.kind === "checklist" && block.checked
-                                opacity: block.kind === "checklist" && block.checked ? 0.7 : 1
-                                onLinkActivated: link => {
-                                    const target = block.openable(link);
-                                    if (target.length > 0)
-                                        block.openTarget(target);
-                                }
-                            }
-
-                            MouseArea {
-                                id: drawnMouse
-
-                                objectName: "spaceBlockPointer"
-
-                                property string link: ""
-                                property bool control: false
-
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: drawnMouse.link.length > 0 || drawnMouse.control ? Qt.PointingHandCursor : Qt.IBeamCursor
-                                // The brick's own controls (a code block's copy, a table's) take their press.
-                                onPressed: mouse => mouse.accepted = !drawnText.controlAt(mouse.x, mouse.y)
-                                onPositionChanged: mouse => {
-                                    drawnMouse.link = block.openable(drawnText.linkAt(mouse.x, mouse.y));
-                                    drawnMouse.control = drawnText.controlAt(mouse.x, mouse.y);
-                                }
-                                onExited: {
-                                    drawnMouse.link = "";
-                                    drawnMouse.control = false;
-                                }
-                                onClicked: mouse => {
-                                    const target = block.openable(drawnText.linkAt(mouse.x, mouse.y));
-                                    if (target.length > 0)
-                                        block.openTarget(target);
-                                    else
-                                        block.edit(mouse.x, mouse.y);
-                                }
-                                ToolTip.visible: drawnMouse.link.length > 0
-                                ToolTip.text: block.linkTip(drawnMouse.link)
-                                ToolTip.delay: 600
-                            }
-                        }
-                    }
-
-                    Loader {
-                        id: editorLoader
-
-                        // A diagram keeps its source while it is drawn, a tap away.
-                        active: (block.textShown || block.diagramCode.length > 0) && (!block.drawn || block.sourceShown)
-                        sourceComponent: editorComponent
-                    }
-
-                    Component {
-                        id: editorComponent
-
-                        TextEdit {
-                            id: sourceEditor
-
-                            objectName: "spaceBlockEditor:" + block.text
-                            width: block.sourceKind ? Math.max(implicitWidth, scroller.width) : scroller.width
-                            readOnly: block.readOnly
-                            textFormat: TextEdit.PlainText
-                            wrapMode: block.sourceKind ? TextEdit.NoWrap : TextEdit.Wrap
-                            selectByMouse: true
-                            color: block.foreground
-                            selectionColor: Theme.palette.color("accent", "#2563eb")
-                            selectedTextColor: Theme.palette.color("accentForeground", "#ffffff")
-                            font.family: block.sourceKind ? (Theme.fontMono.length > 0 ? Theme.fontMono : "monospace") : Qt.application.font.family
-                            font.pixelSize: block.sourceKind ? Theme.fontSizeCode : block.kind === "heading" ? Math.round(block.headingSize * Theme.fontScale) : Theme.type.prose.size
-                            font.weight: block.kind === "heading" ? Font.DemiBold : Font.Normal
-                            font.strikeout: block.kind === "checklist" && block.checked
-                            // Source shows each character as typed, so no ligatures turn "---" or "->" into one glyph.
-                            font.features: block.sourceKind ? { "liga": 0, "calt": 0 } : ({})
-                            opacity: block.kind === "checklist" && block.checked ? 0.7 : 1
-                            Component.onCompleted: text = block.text
-                            // Leaving it writes it, and a drawn block is drawn again.
-                            onActiveFocusChanged: {
-                                if (activeFocus) {
-                                    block.editBaseText = block.text;
-                                    block.editBaseRevision = block.revision;
-                                    block.editBaseCaptured = true;
-                                }
-                                if (!activeFocus) {
-                                    block.commit();
-                                    sourceEditor.text = block.text;
-                                    block.sourceShown = false;
-                                }
-                            }
-                            // The caret stays in sight on a line wider than the block.
-                            onCursorRectangleChanged: {
-                                if (!block.sourceKind)
-                                    return;
-                                if (cursorRectangle.x < scroller.contentX)
-                                    scroller.contentX = cursorRectangle.x;
-                                else if (cursorRectangle.x + cursorRectangle.width > scroller.contentX + scroller.width)
-                                    scroller.contentX = cursorRectangle.x + cursorRectangle.width - scroller.width;
-                            }
-                            // Return writes the block (by leaving it); Shift+Return starts a
-                            // new line in it. In a raw block, which is lines of source,
-                            // Return starts a line and Ctrl+Return writes it.
-                            Keys.onReturnPressed: event => {
-                                if ((event.modifiers & Qt.ShiftModifier) || (block.sourceKind && !(event.modifiers & Qt.ControlModifier))) {
-                                    event.accepted = false;
-                                    return;
-                                }
-                                sourceEditor.focus = false;
-                            }
-                            Keys.onEscapePressed: {
-                                sourceEditor.text = block.text;
-                                sourceEditor.focus = false;
-                            }
-                        }
-                    }
-
-                    MouseArea {
-                        parent: scroller
-                        anchors.fill: parent
-                        enabled: block.raw
-                        acceptedButtons: Qt.NoButton
-                        onWheel: wheel => {
-                            const dx = wheel.angleDelta.x !== 0 ? wheel.angleDelta.x : (wheel.modifiers & Qt.ShiftModifier) ? wheel.angleDelta.y : 0;
-                            if (dx === 0 || scroller.contentWidth <= scroller.width) {
-                                wheel.accepted = false;
-                                return;
-                            }
-                            scroller.contentX = Math.max(0, Math.min(scroller.contentWidth - scroller.width, scroller.contentX - dx));
-                        }
-                    }
-                }
+                width: parent.width
+                visible: block.kind !== "subpage_link" && block.kind !== "chart" && block.kind !== "generated" && !block.diagramShown
+                spacing: 2
 
                 Text {
-                    objectName: "spaceMarkdownTail:" + block.text
-                    visible: block.markdownTail.length > 0
-                    text: block.markdownTail
+                    objectName: "spaceMarkdownAbove:" + block.text
+                    visible: block.markdownAbove.length > 0
+                    text: block.markdownAbove
                     color: block.muted
                     font.family: block.mono
                     font.pixelSize: Theme.fontSizeCode
@@ -597,105 +386,360 @@ Item {
                 }
 
                 Item {
+                    id: blockLine
+
+                    readonly property real leadWidth: markdownLead.visible ? markdownLead.implicitWidth + Theme.space.sm : 0
+                    readonly property real tickWidth: spaceTick.visible ? spaceTick.implicitWidth + 8 : 0
+                    readonly property real tailWidth: markdownTail.visible ? markdownTail.implicitWidth : 0
+                    readonly property real availWidth: Math.max(0, width - leadWidth - tickWidth - tailWidth)
+
                     Layout.fillWidth: true
-                    visible: block.markdownTail.length > 0 || !scroller.visible
+                    implicitHeight: Math.max(
+                        markdownLead.visible ? markdownLead.implicitHeight : 0,
+                        spaceTick.visible ? spaceTick.implicitHeight : 0,
+                        scroller.visible ? scroller.implicitHeight : 0,
+                        markdownTail.visible ? markdownTail.implicitHeight : 0
+                    )
+
+                    // Under the line above, as the MC writes it: a section's summary under its tag.
+                    Text {
+                        id: markdownLead
+
+                        objectName: "spaceMarkdownLead:" + block.text
+                        visible: text.length > 0
+                        x: 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: block.markdownLead.slice(0, block.markdownLead.length - block.marker.length)
+                        color: block.muted
+                        font.family: block.mono
+                        font.pixelSize: Theme.fontSizeCode
+                        font.features: { "liga": 0, "calt": 0 }
+                    }
+
+                    ShellCheckBox {
+                        id: spaceTick
+
+                        objectName: "spaceTick:" + block.text
+                        Accessible.name: block.text
+                        visible: block.kind === "checklist"
+                        x: blockLine.leadWidth
+                        anchors.verticalCenter: parent.verticalCenter
+                        padding: 0
+                        checked: block.checked
+                        enabled: !block.readOnly
+                        onToggled: {
+                            Shell.dispatch("space.block.setChecked", { blockId: block.blockId, checked: checked });
+                            // The pending tick, then the stream, says what it is.
+                            checked = Qt.binding(() => block.checked);
+                        }
+                    }
+
+                    // The editor, which a raw block's long lines scroll sideways in: the
+                    // wheel's sideways axis or shift, as code in a reply does.
+                    Flickable {
+                        id: scroller
+
+                        objectName: "spaceBlockScroll:" + block.text
+                        x: blockLine.leadWidth + blockLine.tickWidth
+                        anchors.verticalCenter: parent.verticalCenter
+                        // A divider and a section's end have no text: their Markdown is all they show.
+                        visible: block.textShown
+                        // Up to its text's width when something follows it on its line.
+                        width: block.markdownTail.length > 0
+                            ? Math.min(blockLine.availWidth, Math.max(40, (block.editor?.implicitWidth ?? 0) + 2))
+                            : blockLine.availWidth
+                        implicitHeight: block.editor !== null ? editorLoader.height : renderedLoader.height
+                        height: implicitHeight
+                        clip: block.raw
+                        interactive: false
+                        flickableDirection: Flickable.HorizontalFlick
+                        boundsBehavior: Flickable.StopAtBounds
+                        contentWidth: block.editor !== null ? editorLoader.width : width
+                        contentHeight: height
+
+                        // The text drawn, at its size and with its tick's strikeout. A
+                        // click on a link opens it; anywhere else edits the source, as
+                        // the keyboard's focus does.
+                        Loader {
+                            id: renderedLoader
+
+                            active: block.drawn
+                            visible: block.editor === null
+                            width: scroller.width
+
+                            sourceComponent: FocusScope {
+                                height: Math.max(drawnText.implicitHeight, 22)
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: block.text
+                                onActiveFocusChanged: {
+                                    if (activeFocus)
+                                        block.edit();
+                                }
+
+                                Markdown {
+                                    id: drawnText
+
+                                    objectName: "spaceBlockText:" + block.text
+                                    width: parent.width
+                                    selectable: false
+                                    spaceLinks: true
+                                    text: block.drawnSource
+                                    bulletDepth: block.listBullets
+                                    numberDepth: block.listNumbers
+                                    textColor: block.foreground
+                                    fontSize: block.kind === "heading" ? Math.round(block.headingSize * Theme.fontScale) : Theme.type.prose.size
+                                    fontWeight: block.kind === "heading" ? Font.DemiBold : Font.Normal
+                                    struck: block.kind === "checklist" && block.checked
+                                    opacity: block.kind === "checklist" && block.checked ? 0.7 : 1
+                                    onLinkActivated: link => {
+                                        const target = block.openable(link);
+                                        if (target.length > 0)
+                                            block.openTarget(target);
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: drawnMouse
+
+                                    objectName: "spaceBlockPointer"
+
+                                    property string link: ""
+                                    property bool control: false
+
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: drawnMouse.link.length > 0 || drawnMouse.control ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                    // The brick's own controls (a code block's copy, a table's) take their press.
+                                    onPressed: mouse => mouse.accepted = !drawnText.controlAt(mouse.x, mouse.y)
+                                    onPositionChanged: mouse => {
+                                        drawnMouse.link = block.openable(drawnText.linkAt(mouse.x, mouse.y));
+                                        drawnMouse.control = drawnText.controlAt(mouse.x, mouse.y);
+                                    }
+                                    onExited: {
+                                        drawnMouse.link = "";
+                                        drawnMouse.control = false;
+                                    }
+                                    onClicked: mouse => {
+                                        const target = block.openable(drawnText.linkAt(mouse.x, mouse.y));
+                                        if (target.length > 0)
+                                            block.openTarget(target);
+                                        else
+                                            block.edit(mouse.x, mouse.y);
+                                    }
+                                    ToolTip.visible: drawnMouse.link.length > 0
+                                    ToolTip.text: block.linkTip(drawnMouse.link)
+                                    ToolTip.delay: 600
+                                }
+                            }
+                        }
+
+                        Loader {
+                            id: editorLoader
+
+                            // A diagram keeps its source while it is drawn, a tap away.
+                            active: (block.textShown || block.diagramCode.length > 0) && (!block.drawn || block.sourceShown)
+                            sourceComponent: editorComponent
+                        }
+
+                        Component {
+                            id: editorComponent
+
+                            TextEdit {
+                                id: sourceEditor
+
+                                objectName: "spaceBlockEditor:" + block.text
+                                width: block.sourceKind ? Math.max(implicitWidth, scroller.width) : scroller.width
+                                readOnly: block.readOnly
+                                textFormat: TextEdit.PlainText
+                                wrapMode: block.sourceKind ? TextEdit.NoWrap : TextEdit.Wrap
+                                selectByMouse: true
+                                color: block.foreground
+                                selectionColor: Theme.palette.color("accent", "#2563eb")
+                                selectedTextColor: Theme.palette.color("accentForeground", "#ffffff")
+                                font.family: block.sourceKind ? (Theme.fontMono.length > 0 ? Theme.fontMono : "monospace") : Qt.application.font.family
+                                font.pixelSize: block.sourceKind ? Theme.fontSizeCode : block.kind === "heading" ? Math.round(block.headingSize * Theme.fontScale) : Theme.type.prose.size
+                                font.weight: block.kind === "heading" ? Font.DemiBold : Font.Normal
+                                font.strikeout: block.kind === "checklist" && block.checked
+                                // Source shows each character as typed, so no ligatures turn "---" or "->" into one glyph.
+                                font.features: block.sourceKind ? { "liga": 0, "calt": 0 } : ({})
+                                opacity: block.kind === "checklist" && block.checked ? 0.7 : 1
+                                Component.onCompleted: text = block.text
+                                // Leaving it writes it, and a drawn block is drawn again.
+                                onActiveFocusChanged: {
+                                    if (activeFocus) {
+                                        block.editBaseText = block.text;
+                                        block.editBaseRevision = block.revision;
+                                        block.editBaseCaptured = true;
+                                    }
+                                    if (!activeFocus) {
+                                        block.commit();
+                                        sourceEditor.text = block.text;
+                                        block.sourceShown = false;
+                                    }
+                                }
+                                // The caret stays in sight on a line wider than the block.
+                                onCursorRectangleChanged: {
+                                    if (!block.sourceKind)
+                                        return;
+                                    if (cursorRectangle.x < scroller.contentX)
+                                        scroller.contentX = cursorRectangle.x;
+                                    else if (cursorRectangle.x + cursorRectangle.width > scroller.contentX + scroller.width)
+                                        scroller.contentX = cursorRectangle.x + cursorRectangle.width - scroller.width;
+                                }
+                                // Return writes the block (by leaving it); Shift+Return starts a
+                                // new line in it. In a raw block, which is lines of source,
+                                // Return starts a line and Ctrl+Return writes it.
+                                Keys.onReturnPressed: event => {
+                                    if ((event.modifiers & Qt.ShiftModifier) || (block.sourceKind && !(event.modifiers & Qt.ControlModifier))) {
+                                        event.accepted = false;
+                                        return;
+                                    }
+                                    sourceEditor.focus = false;
+                                }
+                                Keys.onEscapePressed: {
+                                    sourceEditor.text = block.text;
+                                    sourceEditor.focus = false;
+                                }
+                            }
+                        }
+
+                        MouseArea {
+                            parent: scroller
+                            anchors.fill: parent
+                            enabled: block.raw
+                            acceptedButtons: Qt.NoButton
+                            onWheel: wheel => {
+                                const dx = wheel.angleDelta.x !== 0 ? wheel.angleDelta.x : (wheel.modifiers & Qt.ShiftModifier) ? wheel.angleDelta.y : 0;
+                                if (dx === 0 || scroller.contentWidth <= scroller.width) {
+                                    wheel.accepted = false;
+                                    return;
+                                }
+                                scroller.contentX = Math.max(0, Math.min(scroller.contentWidth - scroller.width, scroller.contentX - dx));
+                            }
+                        }
+                    }
+
+                    Text {
+                        id: markdownTail
+
+                        objectName: "spaceMarkdownTail:" + block.text
+                        visible: block.markdownTail.length > 0
+                        x: scroller.x + (scroller.visible ? scroller.width : 0)
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: block.markdownTail
+                        color: block.muted
+                        font.family: block.mono
+                        font.pixelSize: Theme.fontSizeCode
+                        font.features: { "liga": 0, "calt": 0 }
+                    }
                 }
-            }
-
-            Text {
-                objectName: "spaceMarkdownBelow:" + block.text
-                visible: block.markdownBelow.length > 0
-                text: block.markdownBelow
-                color: block.muted
-                font.family: block.mono
-                font.pixelSize: Theme.fontSizeCode
-                font.features: { "liga": 0, "calt": 0 }
-            }
-
-            // What the last edit said of itself, under the words it wrote.
-            Text {
-                objectName: "spaceEditSummary:" + block.text
-                visible: block.editSummary.length > 0
-                text: block.editSummary
-                color: block.muted
-                font.pixelSize: Theme.type.caption.size
-                font.italic: true
-            }
-
-            // A concurrent edit that could not be merged: its words stay here,
-            // beside the words the block kept, until the reader settles it.
-            ColumnLayout {
-                Layout.fillWidth: true
-                visible: block.conflictText.length > 0
-                spacing: 2
 
                 Text {
-                    objectName: "spaceConflict:" + block.text
-                    Layout.fillWidth: true
-                    text: block.conflictSummary.length > 0 ? qsTr("A concurrent edit could not be merged (%1):").arg(block.conflictSummary) : qsTr("A concurrent edit could not be merged:")
+                    objectName: "spaceMarkdownBelow:" + block.text
+                    visible: block.markdownBelow.length > 0
+                    text: block.markdownBelow
+                    color: block.muted
+                    font.family: block.mono
+                    font.pixelSize: Theme.fontSizeCode
+                    font.features: { "liga": 0, "calt": 0 }
+                }
+
+                // What the last edit said of itself, under the words it wrote.
+                Text {
+                    objectName: "spaceEditSummary:" + block.text
+                    visible: block.editSummary.length > 0
+                    text: block.editSummary
                     color: block.muted
                     font.pixelSize: Theme.type.caption.size
+                    font.italic: true
                 }
 
-                Text {
-                    objectName: "spaceConflictText:" + block.text
+                // A concurrent edit that could not be merged: its words stay here,
+                // beside the words the block kept, until the reader settles it.
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: block.conflictText
-                    color: block.foreground
-                    font.pixelSize: Theme.type.body.size
-                    wrapMode: Text.Wrap
-                }
+                    visible: block.conflictText.length > 0
+                    spacing: 2
 
-                RowLayout {
-                    spacing: 4
-
-                    ShellButton {
-                        objectName: "spaceConflictKeep:" + block.text
-                        subtle: true
-                        text: qsTr("Keep the block's words")
-                        implicitHeight: 26
-                        Accessible.name: text
-                        visible: !block.readOnly
-                        onClicked: Shell.dispatch("space.block.resolveConflict", { blockId: block.blockId })
+                    Text {
+                        objectName: "spaceConflict:" + block.text
+                        Layout.fillWidth: true
+                        text: block.conflictSummary.length > 0 ? qsTr("A concurrent edit could not be merged (%1):").arg(block.conflictSummary) : qsTr("A concurrent edit could not be merged:")
+                        color: block.muted
+                        font.pixelSize: Theme.type.caption.size
                     }
 
-                    ShellButton {
-                        objectName: "spaceConflictTake:" + block.text
-                        subtle: true
-                        text: qsTr("Take the other edit")
-                        implicitHeight: 26
-                        Accessible.name: text
-                        visible: !block.readOnly
-                        onClicked: Shell.dispatch("space.block.resolveConflict", { blockId: block.blockId, text: block.conflictText })
+                    Text {
+                        objectName: "spaceConflictText:" + block.text
+                        Layout.fillWidth: true
+                        text: block.conflictText
+                        color: block.foreground
+                        font.pixelSize: Theme.type.body.size
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        spacing: 4
+
+                        ShellButton {
+                            objectName: "spaceConflictKeep:" + block.text
+                            subtle: true
+                            text: qsTr("Keep the block's words")
+                            implicitHeight: 26
+                            Accessible.name: text
+                            visible: !block.readOnly
+                            onClicked: Shell.dispatch("space.block.resolveConflict", { blockId: block.blockId })
+                        }
+
+                        ShellButton {
+                            objectName: "spaceConflictTake:" + block.text
+                            subtle: true
+                            text: qsTr("Take the other edit")
+                            implicitHeight: 26
+                            Accessible.name: text
+                            visible: !block.readOnly
+                            onClicked: Shell.dispatch("space.block.resolveConflict", { blockId: block.blockId, text: block.conflictText })
+                        }
                     }
                 }
             }
-        }
 
-        Loader {
-            Layout.fillWidth: true
-            active: block.kind === "generated"
-            visible: active
+            Loader {
+                id: generatedLoader
 
-            sourceComponent: ColumnLayout {
-                spacing: 2
+                width: parent.width
+                active: block.kind === "generated"
+                visible: active
 
-                Markdown {
-                    objectName: "spaceGenerated"
-                    Layout.fillWidth: true
-                    spaceLinks: true
-                    text: SpaceLinks.renderWikilinks(block.text)
-                    onLinkActivated: link => {
-                        const target = block.openable(link);
-                        if (target.length > 0)
-                            block.openTarget(target);
+                sourceComponent: Item {
+                    implicitWidth: generatedCol.implicitWidth
+                    implicitHeight: generatedCol.implicitHeight
+
+                    ColumnLayout {
+                        id: generatedCol
+
+                        width: parent.width
+                        spacing: 2
+
+                        Markdown {
+                            objectName: "spaceGenerated"
+                            Layout.fillWidth: true
+                            spaceLinks: true
+                            text: SpaceLinks.renderWikilinks(block.text)
+                            onLinkActivated: link => {
+                                const target = block.openable(link);
+                                if (target.length > 0)
+                                    block.openTarget(target);
+                            }
+                        }
+
+                        Text {
+                            text: qsTr("Written by this page's update")
+                            color: block.muted
+                            font.pixelSize: Theme.type.caption.size
+                        }
                     }
-                }
-
-                Text {
-                    text: qsTr("Written by this page's update")
-                    color: block.muted
-                    font.pixelSize: Theme.type.caption.size
                 }
             }
         }
@@ -707,92 +751,100 @@ Item {
             font.pixelSize: Theme.type.caption.size
         }
 
-        RowLayout {
-            Layout.alignment: block.kind === "chart" || block.diagramShown ? Qt.AlignTop : Qt.AlignVCenter
-            spacing: 0
-            // Kept in the layout so the text does not reflow on hover.
-            opacity: hover.hovered || block.editing || block.openComments > 0 ? 1 : 0
+        Item {
+            Layout.fillHeight: true
+            implicitWidth: actionsRow.implicitWidth
+            implicitHeight: actionsRow.implicitHeight
 
-            ShellButton {
-                objectName: "spaceComment:" + block.text
-                subtle: true
-                iconName: "message-square-plus"
-                text: block.openComments > 0 ? String(block.openComments) : ""
-                implicitHeight: 26
-                toolTip: qsTr("Comment")
-                Accessible.name: block.openComments > 0 ? qsTr("Comments, %1 open").arg(block.openComments) : qsTr("Comment")
-                onClicked: block.commentRequested(block.blockId)
-            }
+            RowLayout {
+                id: actionsRow
 
-            ShellButton {
-                objectName: "spaceAddBelow:" + block.text
-                subtle: true
-                iconName: "plus"
-                implicitHeight: 26
-                implicitWidth: 26
-                Accessible.name: qsTr("Add a block below")
-                visible: !block.readOnly
-                onClicked: block.addBelowRequested(block.blockId)
-            }
+                y: block.kind === "chart" || block.diagramShown ? 0 : Math.round((parent.height - height) / 2)
+                spacing: 0
+                // Kept in the layout so the text does not reflow on hover.
+                opacity: hover.hovered || block.editing || block.openComments > 0 ? 1 : 0
 
-            ShellButton {
-                objectName: "spaceAskAgain:" + block.text
-                subtle: true
-                iconName: "refresh-cw"
-                implicitHeight: 26
-                implicitWidth: 26
-                Accessible.name: qsTr("Ask again")
-                toolTip: qsTr("Ask again")
-                visible: block.kind === "chart" && !block.readOnly
-                onClicked: block.askAgainRequested(block.blockId, block.chart.request ?? "")
-            }
+                ShellButton {
+                    objectName: "spaceComment:" + block.text
+                    subtle: true
+                    iconName: "message-square-plus"
+                    text: block.openComments > 0 ? String(block.openComments) : ""
+                    implicitHeight: 26
+                    toolTip: qsTr("Comment")
+                    Accessible.name: block.openComments > 0 ? qsTr("Comments, %1 open").arg(block.openComments) : qsTr("Comment")
+                    onClicked: block.commentRequested(block.blockId)
+                }
 
-            ShellButton {
-                objectName: "spaceDiagramSource:" + block.text
-                subtle: true
-                iconName: block.diagramSource ? "image" : "code"
-                implicitHeight: 26
-                implicitWidth: 26
-                Accessible.name: block.diagramSource ? qsTr("Show the diagram") : qsTr("Show the source")
-                toolTip: Accessible.name
-                visible: block.diagramCode.length > 0 && diagram.drawn
-                onClicked: block.diagramSource = !block.diagramSource
-            }
+                ShellButton {
+                    objectName: "spaceAddBelow:" + block.text
+                    subtle: true
+                    iconName: "plus"
+                    implicitHeight: 26
+                    implicitWidth: 26
+                    Accessible.name: qsTr("Add a block below")
+                    visible: !block.readOnly
+                    onClicked: block.addBelowRequested(block.blockId)
+                }
 
-            ShellButton {
-                objectName: "spaceMoveUp:" + block.text
-                subtle: true
-                iconName: "arrow-up"
-                implicitHeight: 26
-                implicitWidth: 26
-                Accessible.name: qsTr("Move up")
-                visible: !block.readOnly
-                enabled: block.previousId !== ""
-                // After the block before the one above it; first when there is none.
-                onClicked: Shell.dispatch("space.block.move", { blockId: block.blockId, afterBlockId: block.beforePreviousId })
-            }
+                ShellButton {
+                    objectName: "spaceAskAgain:" + block.text
+                    subtle: true
+                    iconName: "refresh-cw"
+                    implicitHeight: 26
+                    implicitWidth: 26
+                    Accessible.name: qsTr("Ask again")
+                    toolTip: qsTr("Ask again")
+                    visible: block.kind === "chart" && !block.readOnly
+                    onClicked: block.askAgainRequested(block.blockId, block.chart.request ?? "")
+                }
 
-            ShellButton {
-                objectName: "spaceMoveDown:" + block.text
-                subtle: true
-                iconName: "arrow-down"
-                implicitHeight: 26
-                implicitWidth: 26
-                Accessible.name: qsTr("Move down")
-                visible: !block.readOnly
-                enabled: block.nextId !== ""
-                onClicked: Shell.dispatch("space.block.move", { blockId: block.blockId, afterBlockId: block.nextId })
-            }
+                ShellButton {
+                    objectName: "spaceDiagramSource:" + block.text
+                    subtle: true
+                    iconName: block.diagramSource ? "image" : "code"
+                    implicitHeight: 26
+                    implicitWidth: 26
+                    Accessible.name: block.diagramSource ? qsTr("Show the diagram") : qsTr("Show the source")
+                    toolTip: Accessible.name
+                    visible: block.diagramCode.length > 0 && diagram.drawn
+                    onClicked: block.diagramSource = !block.diagramSource
+                }
 
-            ShellButton {
-                objectName: "spaceDeleteBlock:" + block.text
-                subtle: true
-                iconName: "x"
-                implicitHeight: 26
-                implicitWidth: 26
-                Accessible.name: qsTr("Delete block")
-                visible: !block.readOnly
-                onClicked: Shell.dispatch("space.block.delete", { blockId: block.blockId })
+                ShellButton {
+                    objectName: "spaceMoveUp:" + block.text
+                    subtle: true
+                    iconName: "arrow-up"
+                    implicitHeight: 26
+                    implicitWidth: 26
+                    Accessible.name: qsTr("Move up")
+                    visible: !block.readOnly
+                    enabled: block.previousId !== ""
+                    // After the block before the one above it; first when there is none.
+                    onClicked: Shell.dispatch("space.block.move", { blockId: block.blockId, afterBlockId: block.beforePreviousId })
+                }
+
+                ShellButton {
+                    objectName: "spaceMoveDown:" + block.text
+                    subtle: true
+                    iconName: "arrow-down"
+                    implicitHeight: 26
+                    implicitWidth: 26
+                    Accessible.name: qsTr("Move down")
+                    visible: !block.readOnly
+                    enabled: block.nextId !== ""
+                    onClicked: Shell.dispatch("space.block.move", { blockId: block.blockId, afterBlockId: block.nextId })
+                }
+
+                ShellButton {
+                    objectName: "spaceDeleteBlock:" + block.text
+                    subtle: true
+                    iconName: "x"
+                    implicitHeight: 26
+                    implicitWidth: 26
+                    Accessible.name: qsTr("Delete block")
+                    visible: !block.readOnly
+                    onClicked: Shell.dispatch("space.block.delete", { blockId: block.blockId })
+                }
             }
         }
     }

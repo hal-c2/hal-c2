@@ -280,6 +280,103 @@ defmodule HalC2.Web.SocketTest do
            ] = skipped
   end
 
+  # Regression: superseded progress stayed charged to the subscription's byte budget
+  # while held, so a burst of large output from one command cost the client a resync.
+  test "a busy socket's burst of large tool progress is held as its latest, not resynced", %{
+    port: port
+  } do
+    previous = Application.fetch_env(:hal_c2, :socket_max_buffered)
+    Application.put_env(:hal_c2, :socket_max_buffered, 256 * 1024)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :socket_max_buffered, value)
+        :error -> Application.delete_env(:hal_c2, :socket_max_buffered)
+      end
+    end)
+
+    tool = fn detail ->
+      {"turn-item", "tool",
+       %{"s" => %{"type" => "command_execution", "status" => "running", "detail" => detail}}}
+    end
+
+    {:ok, _} = HalC2.Streams.commit("th-burst", :thread, [tool.("")])
+    shape = %{"type" => "stream", "mc" => Atom.to_string(node()), "stream" => "th-burst"}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+    {%{"t" => "live"}, _, client} = WsClient.recv_until(client, &(&1["t"] == "live"))
+
+    [socket] = Map.keys(:sys.get_state(HalC2.Streams.ensure("th-burst")).subscribers)
+    :ok = :sys.suspend(socket)
+
+    # Together twice the budget; each update alone a sixteenth of it.
+    outputs = for n <- 1..32, do: String.duplicate(<<?a + rem(n, 26)>>, 16 * 1024)
+
+    seq =
+      Enum.reduce(outputs, 0, fn output, _ ->
+        {:ok, seq} = HalC2.Streams.commit("th-burst", :thread, [tool.(output)])
+        seq
+      end)
+
+    :ok = :sys.resume(socket)
+    latest = List.last(outputs)
+
+    {frame, skipped, _client} =
+      WsClient.recv_until(client, fn frame ->
+        frame["t"] == "resync" or
+          (frame["t"] == "events" and List.last(frame["events"]) |> hd() == seq)
+      end)
+
+    assert [] = for(%{"t" => "resync"} = resync <- [frame | skipped], do: resync)
+
+    assert [_seq, "turn-item", "tool", %{"s" => %{"detail" => ^latest}}, _at] =
+             List.last(frame["events"])
+  end
+
+  # Regression: composing held progress moved an entity's earlier update to its later
+  # seq, and the resync offset was read off the buffer's last event, past the earlier
+  # update. The client resumed after it and lost the output it appended.
+  test "a resync during held progress resumes before the oldest update composed away", %{
+    port: port
+  } do
+    previous = Application.fetch_env(:hal_c2, :socket_max_buffered)
+    Application.put_env(:hal_c2, :socket_max_buffered, 64 * 1024)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :socket_max_buffered, value)
+        :error -> Application.delete_env(:hal_c2, :socket_max_buffered)
+      end
+    end)
+
+    stream = "th-held-resync"
+    running = %{"type" => "command_execution", "status" => "running", "detail" => ""}
+    append = fn tool, text -> {"turn-item", tool, %{"a" => %{"detail" => text}}} end
+
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [{"turn-item", "a", %{"s" => running}}])
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [{"turn-item", "b", %{"s" => running}}])
+    shape = %{"type" => "stream", "mc" => Atom.to_string(node()), "stream" => stream}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+    {%{"t" => "live"}, _, client} = WsClient.recv_until(client, &(&1["t"] == "live"))
+
+    [socket] = Map.keys(:sys.get_state(HalC2.Streams.ensure(stream)).subscribers)
+    :ok = :sys.suspend(socket)
+
+    # `a` reports twice around `b`, so its first append is composed into its second;
+    # then one update past the budget drops the subscription while all of it is held.
+    {:ok, absorbed} = HalC2.Streams.commit(stream, :thread, [append.("a", "one ")])
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [append.("b", "two ")])
+    {:ok, _} = HalC2.Streams.commit(stream, :thread, [append.("a", "three ")])
+
+    {:ok, _} =
+      HalC2.Streams.commit(stream, :thread, [append.("b", String.duplicate("x", 96 * 1024))])
+
+    :ok = :sys.resume(socket)
+
+    {resync, skipped, _client} = WsClient.recv_until(client, &(&1["t"] == "resync"))
+    assert [] = for(%{"t" => "events"} = frame <- skipped, do: frame)
+    assert resync["offset"] <= absorbed - 1
+  end
+
   test "a stream named by environment resumes on the MC serving it; an unknown one fails",
        %{port: port} do
     {:ok, first} =
@@ -1337,6 +1434,53 @@ defmodule HalC2.Web.SocketTest do
     assert {[{2, 1}], _} = refresh_frames(client)
   end
 
+  # An MC that does not answer: the socket watching a service there waits on it once,
+  # for one `remote_timeout`, not once to find the service's server and again to watch
+  # it (#2283). The peer's socket module holds every call made of it.
+  test "a watched service on an MC that does not answer costs one remote timeout", %{
+    port: port
+  } do
+    {_peer, mc} = HalC2.Test.OldMc.start(self())
+
+    [_] =
+      :erpc.call(mc, Code, :compile_string, [
+        ~S"""
+        defmodule HalC2.Web.Socket do
+          def service(name), do: hold({:service, name})
+          def watch_service(name, fun, args), do: hold({:watch_service, name, fun, args})
+          def calls, do: :counters.get(:persistent_term.get(:held), 1)
+
+          def observe(observer) do
+            :persistent_term.put(:held, :counters.new(1, []))
+            :persistent_term.put(:observer, observer)
+          end
+
+          defp hold(call) do
+            :counters.add(:persistent_term.get(:held), 1, 1)
+            send(:persistent_term.get(:observer), {:remote_call_held, call})
+            receive do: (:never -> nil)
+          end
+        end
+        """
+      ])
+
+    :ok = :erpc.call(mc, HalC2.Web.Socket, :observe, [self()])
+    Application.put_env(:hal_c2, :remote_timeout, 50)
+    on_exit(fn -> Application.delete_env(:hal_c2, :remote_timeout) end)
+
+    shape = %{"type" => "pullRequestRefreshes", "mc" => Atom.to_string(mc)}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+
+    assert_receive {:remote_call_held,
+                    {:watch_service, HalC2.PullRequests.Refreshes, :subscribe, [_socket, _ref]}},
+                   5_000
+
+    assert {%{"id" => 1, "reason" => "MC unavailable: timeout"}, _, _client} =
+             WsClient.recv_until(client, &(&1["t"] == "error"), 5_000)
+
+    assert :erpc.call(mc, HalC2.Web.Socket, :calls, []) == 1
+  end
+
   # A cluster member whose update failed stays on the release before watched services
   # took a ref.
   test "a watched service on an MC from before refs is followed without one", %{port: port} do
@@ -1364,6 +1508,54 @@ defmodule HalC2.Web.SocketTest do
     client |> WsClient.send_json(%{"t" => "unsub", "id" => 2}) |> pong_refresh_frames()
     assert_receive {:old_mc_unsubscribed, ^socket}, 5_000
     assert HalC2.Test.OldMc.watchers(old) == []
+  end
+
+  # localServers' shape carries its addresses, `{:local_servers, mc, urls}`, unlike the
+  # other services': a restart of the service alone is followed all the same (#2283).
+  test "a localServers watch hears from the service again after it restarts alone",
+       %{port: port} do
+    start_supervised!(HalC2.LocalServers)
+    shape = %{"type" => "localServers", "mc" => Atom.to_string(node())}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+    local_servers? = &(&1["t"] == "localServers" and &1["id"] == 1)
+    {_frame, _, client} = WsClient.recv_until(client, local_servers?, 5_000)
+
+    pid = Process.whereis(HalC2.LocalServers)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+
+    # The socket watches the new server: its list is the next frame, and it knows the socket.
+    {_frame, _, _client} = WsClient.recv_until(client, local_servers?, 5_000)
+    restarted = Process.whereis(HalC2.LocalServers)
+    assert restarted not in [nil, pid]
+    assert map_size(:sys.get_state(restarted).watchers) == 1
+  end
+
+  # An MC from before `watch_service/3` is watched as before, without a monitor.
+  test "a watched service on an MC from before watch_service is followed", %{port: port} do
+    {_peer, old} = HalC2.Test.OldMc.start(self())
+
+    [_] =
+      :erpc.call(old, Code, :compile_string, [
+        ~S"""
+        defmodule HalC2.Web.Socket do
+          def before_watch_service, do: true
+        end
+        """
+      ])
+
+    shape = %{"type" => "pullRequestRefreshes", "mc" => Atom.to_string(old)}
+    client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
+
+    assert {[{1, 0}], client} = pong_refresh_frames(client)
+    [socket] = HalC2.Test.OldMc.watchers(old)
+
+    HalC2.Test.OldMc.bump(old)
+    assert {[{1, 1}], client} = pong_refresh_frames(client)
+
+    client |> WsClient.send_json(%{"t" => "unsub", "id" => 1}) |> pong_refresh_frames()
+    assert_receive {:old_mc_unsubscribed, ^socket}, 5_000
   end
 
   # A service slow to be sent the subscribe (Vcs.Watch starting its server first) takes

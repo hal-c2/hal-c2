@@ -38,6 +38,7 @@ defmodule HalC2.Mcp.Tools do
     "full-access" => 3
   }
   @finished ~w(completed failed interrupted cancelled rolled_back)
+  @refusal_chars 1000
   # How long the MC a thread moved to has to answer a send, stop or read.
   @owner_timeout :timer.minutes(2)
 
@@ -643,18 +644,39 @@ defmodule HalC2.Mcp.Tools do
 
   @doc """
   Only a caller that is itself running may change things. Read from its stream:
-  sidebar rows trail a run's end.
+  sidebar rows trail a run's end. A subagent the caller's own provider session
+  started still runs in the background after the turn and calls tools with the
+  thread's credential, so it keeps the caller running too: one whose run was on
+  the caller's provider instance and in the thread's current provider session.
+  Delegating checks its own parent run (`HalC2.Orchestration.Delegation`).
   """
   def live(%{row: me, instance: instance}) do
-    running =
-      stream(me["id"])
-      |> StreamState.list("run")
-      |> Enum.any?(&(&1["status"] in ~w(starting running waiting)))
+    state = stream(me["id"])
+    runs = StreamState.list(state, "run")
+    running = Enum.any?(runs, &(&1["status"] in ~w(starting running waiting)))
 
-    if me["archivedAt"] == nil and running and me["providerInstanceId"] in [nil, instance],
-      do: :ok,
-      else:
-        {:error, "parent_not_active", "The calling provider no longer owns an active thread run."}
+    if me["archivedAt"] == nil and me["providerInstanceId"] in [nil, instance] and
+         (running or background_subagent?(state, me["id"], runs, instance)),
+       do: :ok,
+       else:
+         {:error, "parent_not_active",
+          "The calling provider no longer owns an active thread run."}
+  end
+
+  defp background_subagent?(state, thread_id, runs, instance) do
+    session = (StreamState.get(state, "thread")[thread_id] || %{})["activeProviderThreadId"]
+    runs = Map.new(runs, &{&1["id"], &1})
+
+    session != nil and
+      state
+      |> StreamState.list("turn-item")
+      |> Enum.any?(fn item ->
+        run = runs[item["runId"]]
+
+        item["type"] == "subagent" and item["status"] in ~w(pending running waiting) and
+          run != nil and run["status"] != "rolled_back" and
+          run["providerInstanceId"] == instance and run["providerThreadId"] == session
+      end)
   end
 
   @doc "Environment-wide changes need an unarchived full-access/default caller."
@@ -840,7 +862,7 @@ defmodule HalC2.Mcp.Tools do
       (item["messageId"] && get_in(messages, [item["messageId"], "text"])) || item["text"] ||
         item["title"] || item["markdown"] || item["prompt"] || ""
 
-    rest = String.slice(text, offset, String.length(text))
+    {page, truncated?} = text_page(text, offset, max_chars)
     message = item["messageId"] && messages[item["messageId"]]
 
     %{
@@ -851,12 +873,12 @@ defmodule HalC2.Mcp.Tools do
       "status" => item["status"],
       "sentByThreadId" =>
         item["messageId"] && get_in(messages, [item["messageId"], "senderThreadId"]),
-      "text" => String.slice(rest, 0, max_chars),
-      "truncated" => String.length(rest) > max_chars
+      "text" => page,
+      "truncated" => truncated?
     }
     |> then(fn read ->
       if is_binary(item["reason"]),
-        do: Map.put(read, "reason", String.slice(item["reason"], 0, max_chars)),
+        do: Map.put(read, "reason", elem(text_page(item["reason"], 0, max_chars), 0)),
         else: read
     end)
     |> put_folds(message, text)
@@ -1322,13 +1344,56 @@ defmodule HalC2.Mcp.Tools do
   defp parse_number(_value, default), do: default
 
   @doc "An orchestration result as a tool result."
+  # A refusal carries the MC's reason, cut to `@refusal_chars` so a long one (a provider's
+  # whole error output, say) stays readable as a tool result.
   def orchestration({:ok, _} = ok), do: ok
 
   def orchestration({:error, message}) when is_binary(message),
-    do: {:error, "orchestration_error", message}
+    do: {:error, "orchestration_error", refusal_reason(message)}
 
   def orchestration({:error, %{"message" => message}}) when is_binary(message),
-    do: {:error, "orchestration_error", message}
+    do: {:error, "orchestration_error", refusal_reason(message)}
 
-  def orchestration({:error, other}), do: {:error, "orchestration_error", inspect(other)}
+  def orchestration({:error, other}),
+    do: {:error, "orchestration_error", refusal_reason(inspect(other))}
+
+  defp refusal_reason(message), do: elem(text_page(message, 0, @refusal_chars), 0)
+
+  @doc """
+  The page of `text` from `offset` that holds at most `max` characters, and whether more
+  text follows it. Characters, offsets included, count as JSON clients count them: in
+  UTF-16 code units. A page never ends inside a surrogate pair: it ends before an emoji
+  that would cross `max`, or holds that emoji whole when it would otherwise be empty
+  (Upstream #27273). An offset inside a pair starts the page at the pair; one at or past
+  the end gives an empty last page, and a negative one starts at the beginning.
+  """
+  def text_page(text, offset, max) do
+    units = :unicode.characters_to_binary(text, :utf8, {:utf16, :big})
+    length = div(byte_size(units), 2)
+    start = offset |> max(0) |> min(length)
+
+    start =
+      if start > 0 and start < length and low_surrogate?(unit(units, start)),
+        do: start - 1,
+        else: start
+
+    stop =
+      cond do
+        start + max >= length -> length
+        not high_surrogate?(unit(units, start + max - 1)) -> start + max
+        start + max - 1 > start -> start + max - 1
+        true -> start + max + 1
+      end
+
+    page =
+      units
+      |> binary_part(start * 2, (stop - start) * 2)
+      |> :unicode.characters_to_binary({:utf16, :big}, :utf8)
+
+    {page, length > stop}
+  end
+
+  defp unit(units, index), do: :binary.decode_unsigned(binary_part(units, index * 2, 2))
+  defp high_surrogate?(unit), do: unit in 0xD800..0xDBFF
+  defp low_surrogate?(unit), do: unit in 0xDC00..0xDFFF
 end

@@ -1133,6 +1133,26 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  The thread that delegated `thread_id` (`delegate_task`, or a provider's own subagent),
+  from its stream: `{:ok, parent id}`, or `{:ok, nil}` for a thread no thread delegated
+  or one this MC does not have. Needs `turns:observe`.
+  """
+  def delegated_by(id, thread_id) do
+    with :ok <- permit(id, "turns:observe") do
+      HalC2.Streams.read(thread_id, fn stream ->
+        case HalC2.StreamState.get(stream, "thread")[thread_id] do
+          %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent}}
+          when is_binary(parent) ->
+            {:ok, parent}
+
+          _thread ->
+            {:ok, nil}
+        end
+      end)
+    end
+  end
+
+  @doc """
   The project a thread is in, from its stream: `{:ok, project id}`, kept once the
   thread is deleted or moved away. When its record names none, `{:error, {:gone,
   message}}` for a thread deleted or never here, `{:error, {:away, message}}` for one

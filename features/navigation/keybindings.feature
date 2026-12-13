@@ -129,6 +129,35 @@ Feature: Keybindings
         | preview.zoomOut           | mod+-           | in the preview                    | aligned |
         | preview.resetZoom         | mod+0           | in the preview                    | aligned |
 
+    @desktop
+    Scenario Outline: macOS uses Mac-standard default bindings
+      Given the user is on macOS
+      And no custom keybindings
+      And the user is <context>
+      When the user presses <key>
+      Then the command "<command>" runs
+
+      Examples:
+        | command              | key               | context            |
+        | sidebar.toggle       | mod+ctrl+s        | anywhere           |
+        | rightPanel.toggle    | mod+alt+i         | anywhere           |
+        | terminal.toggle      | ctrl+`            | anywhere           |
+        | diff.toggle          | mod+shift+d       | outside a terminal |
+        | composer.stash       | mod+alt+s         | outside a terminal |
+        | stage.moveTab        | mod+ctrl+m        | outside a terminal |
+        | thread.settle        | mod+alt+shift+s   | outside a terminal |
+        | thread.pin           | mod+ctrl+p        | outside a terminal |
+        | thread.copyReference | mod+alt+c         | outside a terminal |
+        | editor.openFavorite  | mod+alt+o         | anywhere           |
+        | filePicker.toggle    | mod+shift+o       | outside a terminal |
+        | thread.previous      | mod+alt+arrowup   | anywhere           |
+        | thread.next          | mod+alt+arrowdown | anywhere           |
+        | tabs.previous        | mod+shift+[       | outside a terminal |
+        | tabs.next            | mod+shift+]       | outside a terminal |
+        | composer.branch      | mod+shift+b       | outside a terminal |
+        | thread.stop          | mod+.             | outside a terminal |
+        | settings.open        | mod+,             | outside a terminal |
+
     # Upstream #14475: thread jumps no longer overlap model picker jumps
     @backlog @desktop @priority-low
     Scenario: With the model picker open a number jump picks a model, not a thread
@@ -377,6 +406,13 @@ Feature: Keybindings
         | platform | chord                      | label        |
         | macOS    | mod+shift+k                | ⇧⌘K          |
         | macOS    | ctrl+alt+up                | ⌃⌥Up         |
+        | macOS    | mod+ctrl+alt+shift+x       | ⌃⌥⇧⌘X        |
+        | macOS    | mod+ctrl+s                 | ⌃⌘S          |
+        | macOS    | mod+alt+i                  | ⌥⌘I          |
+        | macOS    | mod+alt+shift+s            | ⌥⇧⌘S         |
+        | macOS    | ctrl+`                     | ⌃`           |
+        | macOS    | mod+.                      | ⌘.           |
+        | macOS    | mod+,                      | ⌘,           |
         | Linux    | mod+shift+k                | Ctrl+Shift+K |
         | Windows  | ctrl+alt+shift+meta+space  | Ctrl+Alt+Shift+Meta+Space |
         | Linux    | mod+esc                    | Ctrl+Esc     |

@@ -6,7 +6,11 @@
 //! server is called at most once at a time and only when it can update from
 //! here, a desktop app is never relaunched without a yes, a newer question
 //! replaces an unanswered one, and every answer is reported exactly once,
-//! for the server it came from.
+//! for the server it came from. Whether a server can be updated from here also
+//! follows the sessions that would call it: the shell's own, then, for a
+//! server another client serves, the one its own link holds, each read once
+//! per connection, forgotten when the connection changes or the server goes
+//! offline, and a late answer from a read that was forgotten counts for nothing.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,12 +25,20 @@ use serde_json::{Value, json};
 use crate::Hub;
 use crate::page::failure;
 
-const MACHINES: usize = 4;
+const MACHINES: usize = 5;
 const APP: &str = "1.4.0";
 const METHOD: &str = "server.updateServer";
-/// One machine per way of updating.
-const SELF_UPDATE: [&str; MACHINES] = ["boot-service", "desktop-managed", "desktop-managed", ""];
-const DESKTOP_APP_UPDATE: [bool; MACHINES] = [false, true, false, false];
+const SESSION: &str = "GET /api/auth/session";
+/// One machine per way of updating; `env-1` is the shell's own MC, so the
+/// last one is a server reached over a link of its own.
+const SELF_UPDATE: [&str; MACHINES] = [
+    "boot-service",
+    "desktop-managed",
+    "desktop-managed",
+    "",
+    "boot-service",
+];
+const DESKTOP_APP_UPDATE: [bool; MACHINES] = [false, true, false, false, false];
 
 fn id_of(machine: usize) -> String {
     format!("env-{}", machine + 1)
@@ -36,11 +48,64 @@ fn label_of(machine: usize) -> String {
     format!("machine {machine}")
 }
 
+/// What a session read comes back with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Read {
+    /// Holds both scopes `server.updateServer` needs.
+    Allowed,
+    /// Misses one.
+    Blocked,
+    /// Could not be read: let through for the MC to refuse.
+    Failed,
+}
+
+/// The session reads of one connection: the answer held, the read in flight
+/// for it, and the reads that were forgotten and may still answer.
+#[derive(Clone, Debug, Default)]
+struct Reading {
+    held: Option<Read>,
+    open: bool,
+    stale: u32,
+}
+
+impl Reading {
+    /// The connection changed or the server went away: what was held is
+    /// gone and the read in flight answers into the void.
+    fn forget(&mut self) {
+        self.held = None;
+        if self.open {
+            self.stale += 1;
+            self.open = false;
+        }
+    }
+
+    /// The oldest unanswered read comes back with `read`.
+    fn answer(&mut self, read: Read) {
+        if self.stale > 0 {
+            self.stale -= 1;
+        } else if self.open {
+            self.held = Some(read);
+            self.open = false;
+        }
+    }
+
+    fn unanswered(&self) -> usize {
+        self.stale as usize + usize::from(self.open)
+    }
+
+    fn blocked(&self) -> bool {
+        self.held == Some(Read::Blocked)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Model {
     behind: [bool; MACHINES],
     online: [bool; MACHINES],
     updating: [bool; MACHINES],
+    /// The shell's own session, and the session of each remote link.
+    session: Reading,
+    links: [Reading; MACHINES],
     /// The question on screen: the machines a yes starts.
     question: Option<Vec<usize>>,
     copy_fails: bool,
@@ -64,8 +129,65 @@ impl Model {
         self.online[machine] && self.behind[machine] && !self.updating[machine]
     }
 
+    /// The scope a server update is refused for from here: the shell's own
+    /// session first, then the link that serves the machine (`env-1` is
+    /// served by the shell's own MC).
+    fn blocked(&self, machine: usize) -> Option<&'static str> {
+        if !matches!(Self::path(machine), "update" | "desktop") {
+            None
+        } else if self.session.blocked() {
+            Some("access:write")
+        } else if machine != 0 && self.links[machine].blocked() {
+            Some("terminal:operate")
+        } else {
+            None
+        }
+    }
+
     fn updatable(&self, machine: usize) -> bool {
-        self.offered(machine) && matches!(Self::path(machine), "update" | "desktop")
+        self.offered(machine)
+            && matches!(Self::path(machine), "update" | "desktop")
+            && self.blocked(machine).is_none()
+    }
+
+    /// The connection came back: every held answer is forgotten.
+    fn reconnect(&mut self) {
+        self.session.forget();
+        for n in 1..MACHINES {
+            self.links[n].forget();
+        }
+    }
+
+    /// Machine `n` went offline or came back.
+    fn presence(&mut self, n: usize, online: bool) {
+        if n != 0 && online != self.online[n] {
+            self.links[n].forget();
+        }
+        self.online[n] = online;
+    }
+
+    /// A session is only worth reading for a machine that could be updated.
+    fn needs_scopes(&self, machine: usize) -> bool {
+        self.online[machine]
+            && self.behind[machine]
+            && matches!(Self::path(machine), "update" | "desktop")
+    }
+
+    /// What the controller asks for after each step: this session once per
+    /// connection and each remote machine's link once, while a machine
+    /// needs them, and never otherwise.
+    fn settle(&mut self) {
+        if !(0..MACHINES).any(|n| self.needs_scopes(n)) {
+            return;
+        }
+        if self.session.held.is_none() && !self.session.open {
+            self.session.open = true;
+        }
+        for n in 1..MACHINES {
+            if self.needs_scopes(n) && self.links[n].held.is_none() && !self.links[n].open {
+                self.links[n].open = true;
+            }
+        }
     }
 }
 
@@ -79,7 +201,6 @@ struct Sut {
 impl Sut {
     fn new(model: &Model) -> Sut {
         let hub = Hub::clustered();
-        hub.mc.set_ready(&hub.engine, true);
         let copied = Rc::new(RefCell::new(Vec::new()));
         let copy_fails = Rc::new(RefCell::new(false));
         let (sink, fails) = (copied.clone(), copy_fails.clone());
@@ -103,6 +224,8 @@ impl Sut {
         controller::with::<ServerUpdates, _>(&sut.hub.engine, |updates, engine| {
             updates.refresh(engine);
         });
+        // The connection comes up: the sessions a machine needs are read.
+        sut.hub.mc.set_ready(&sut.hub.engine, true);
         sut
     }
 
@@ -161,6 +284,37 @@ impl Sut {
     fn question(&self) -> Value {
         self.hub.published("confirmation")
     }
+
+    /// Session reads on `environment` not answered yet.
+    fn reads(&self, environment: &str) -> usize {
+        let calls = self.hub.mc.calls.borrow();
+        (0..calls.len())
+            .filter(|&i| {
+                calls[i].0 == environment && calls[i].1 == SESSION && self.hub.mc.is_pending(i)
+            })
+            .count()
+    }
+
+    /// Answers the oldest unanswered read on `environment` (none for the
+    /// shell's own) as `read` says; nothing when there is none.
+    fn answer_read(&self, environment: &str, read: Read) {
+        let Some(index) = self.hub.mc.pending_on(environment, SESSION) else {
+            return;
+        };
+        let result = match read {
+            Read::Allowed => {
+                Ok(json!({"authenticated": true, "scopes": ["access:write", "terminal:operate"]}))
+            }
+            // The shell's own session misses access:write, a link's
+            // terminal:operate, so a reason says which one it came from.
+            Read::Blocked if environment.is_empty() => {
+                Ok(json!({"authenticated": true, "scopes": ["terminal:operate"]}))
+            }
+            Read::Blocked => Ok(json!({"authenticated": true, "scopes": ["access:write"]})),
+            Read::Failed => Err(failure("Unreachable")),
+        };
+        self.hub.mc.reply(&self.hub.engine, index, result);
+    }
 }
 
 fn check(model: &Model, sut: &Sut) -> Result<(), TestCaseError> {
@@ -182,6 +336,32 @@ fn check(model: &Model, sut: &Sut) -> Result<(), TestCaseError> {
     prop_assert_eq!(sut.toasts().len(), model.toasts);
     let updatable = (0..MACHINES).filter(|&n| model.updatable(n)).count();
     prop_assert_eq!(state["updatable"].as_u64(), Some(updatable as u64));
+    // Why a server cannot be updated from here, and from which session.
+    for n in 0..MACHINES {
+        let reason = state["machines"][n]["blockedReason"]
+            .as_str()
+            .unwrap_or_default();
+        match model.blocked(n) {
+            None => prop_assert_eq!(reason, ""),
+            Some("access:write") => {
+                prop_assert!(
+                    reason.contains("access:write") && !reason.contains("terminal:operate")
+                );
+            }
+            Some(_) => {
+                prop_assert!(
+                    reason.contains("terminal:operate") && !reason.contains("access:write")
+                );
+            }
+        }
+    }
+    let own = state["blockedReason"].as_str().unwrap_or_default();
+    prop_assert_eq!(own.is_empty(), !model.session.blocked());
+    // Each session is read once per connection.
+    prop_assert_eq!(sut.reads(""), model.session.unanswered());
+    for n in 1..MACHINES {
+        prop_assert_eq!(sut.reads(&id_of(n)), model.links[n].unanswered());
+    }
     Ok(())
 }
 
@@ -193,6 +373,19 @@ enum Step {
     Reply(usize, bool),
     Copy(usize),
     World(usize, bool, bool),
+    /// The oldest unanswered read of the shell's own session (`None`) or of
+    /// a server's link comes back.
+    Read(Option<usize>, Read),
+    /// The connection to the MC drops and comes back.
+    Reconnect,
+}
+
+fn read() -> impl Strategy<Value = Read> {
+    prop_oneof![
+        2 => Just(Read::Allowed),
+        2 => Just(Read::Blocked),
+        1 => Just(Read::Failed),
+    ]
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -203,13 +396,21 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (0..MACHINES, any::<bool>()).prop_map(|(n, ok)| Step::Reply(n, ok)),
         1 => (0..MACHINES).prop_map(Step::Copy),
         1 => (0..MACHINES, any::<bool>(), any::<bool>()).prop_map(|(n, o, c)| Step::World(n, o, c)),
+        3 => (proptest::option::of(1..MACHINES), read()).prop_map(|(n, r)| Step::Read(n, r)),
+        1 => Just(Step::Reconnect),
     ]
 }
 
 fn run_step(step: &Step, model: &mut Model, sut: &mut Sut) -> Result<(), TestCaseError> {
+    apply(step, model, sut)?;
+    model.settle();
+    check(model, sut)
+}
+
+fn apply(step: &Step, model: &mut Model, sut: &mut Sut) -> Result<(), TestCaseError> {
     match *step {
         Step::Update(machine) => {
-            let offered = model.offered(machine);
+            let offered = model.offered(machine) && model.blocked(machine).is_none();
             let path = Model::path(machine);
             let question = model.question.clone();
             if offered {
@@ -269,12 +470,14 @@ fn run_step(step: &Step, model: &mut Model, sut: &mut Sut) -> Result<(), TestCas
         }
         Step::Answer(yes) => {
             let Some(machines) = model.question.take() else {
-                check(model, sut)?;
                 return Ok(());
             };
             if yes {
+                // Machines that cannot be updated from here by now are left out.
                 for n in machines {
-                    model.updating[n] = true;
+                    if model.blocked(n).is_none() {
+                        model.updating[n] = true;
+                    }
                 }
             }
             let id = sut.question()["requestId"].clone();
@@ -326,14 +529,27 @@ fn run_step(step: &Step, model: &mut Model, sut: &mut Sut) -> Result<(), TestCas
             );
         }
         Step::World(machine, online, copy_fails) => {
-            model.online[machine] = online;
+            model.presence(machine, online);
             model.copy_fails = copy_fails;
             *sut.copy_fails.borrow_mut() = copy_fails;
             let snapshot = model.clone();
             sut.describe(&snapshot);
         }
+        Step::Read(machine, read) => {
+            let environment = machine.map(id_of).unwrap_or_default();
+            match machine {
+                None => model.session.answer(read),
+                Some(n) => model.links[n].answer(read),
+            }
+            sut.answer_read(&environment, read);
+        }
+        Step::Reconnect => {
+            model.reconnect();
+            sut.hub.mc.set_ready(&sut.hub.engine, false);
+            sut.hub.mc.set_ready(&sut.hub.engine, true);
+        }
     }
-    check(model, sut)
+    Ok(())
 }
 
 proptest! {
@@ -343,18 +559,21 @@ proptest! {
     /// every answer reported once.
     #[test]
     fn each_server_is_updated_once_at_a_time(
-        behind in proptest::array::uniform4(any::<bool>()),
+        behind in proptest::array::uniform5(any::<bool>()),
         steps in proptest::collection::vec(step(), 1..40),
     ) {
         let mut model = Model {
             behind,
             online: [true; MACHINES],
             updating: [false; MACHINES],
+            session: Reading::default(),
+            links: std::array::from_fn(|_| Reading::default()),
             question: None,
             copy_fails: false,
             toasts: 0,
         };
         let mut sut = Sut::new(&model);
+        model.settle();
         check(&model, &sut)?;
         for step in &steps {
             run_step(step, &mut model, &mut sut)?;

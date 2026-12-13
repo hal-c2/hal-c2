@@ -9,6 +9,7 @@
 #   apps/web/src/components/QuitHoldOverlay.tsx
 #   apps/desktop/src/window/QuitHold.ts
 #   apps/desktop/src/window/DesktopApplicationMenu.ts (Settings..., View zoom items, Quit)
+#   apps/desktop-ljos/shell/src/controller.rs (macOS keeps the app in the Dock after the last window closes)
 #   apps/desktop/src/window/DesktopWindow.ts (zoomMain, saved bounds and maximized state, minimum size, native context menu, held close shortcut)
 #   apps/desktop/src/app/DesktopClerk.ts (single-instance lock, second launch reveals the window)
 #   apps/desktop/src/electron/ElectronShell.ts (parseSafeExternalUrl: which links may leave the app)
@@ -105,6 +106,20 @@ Feature: Windows, zoom and quitting
       Given the user is on macOS
       When another app's window is active
       Then the window controls are grey
+
+    # A shell drawn under a transparent title bar (Qt.ExpandedClientAreaHint, the
+    # glass example) puts its sidebar toggle beside the traffic lights; AppKit's own
+    # title, which Ljós leaves showing there (hal-c2/ljos-ui#1285), lay under it.
+    # Proved by title_bar.rs's tests (the decision) and macos_window.rs (AppKit), not
+    # yet by a step: no Linux test sees AppKit's title.
+    @desktop @backlog-desktop
+    Scenario: The system title never lies under the app's own toolbar on macOS
+      Given the user is on macOS
+      And the shell draws under the window's transparent title bar
+      Then the traffic lights are shown
+      And AppKit draws no title in the title bar
+      And the window is still titled "HAL-C2" in the Window menu
+      And the sidebar toggle sits to the right of the traffic lights at every sidebar width
 
     # The window system does the moving; offscreen tests can only see the ask.
     @desktop @backlog-desktop
@@ -217,14 +232,24 @@ Feature: Windows, zoom and quitting
       And the user closes the first window
       Then the app quits
 
-    # main.cpp reopens the window when the app is activated again, but the
-    # scenarios run on Linux and cannot drive macOS's dock.
+    # The shell hides the last window instead of quitting and reopens it on Dock
+    # activation, ⌘N or a second launch (apps/desktop-ljos/shell/tests/mac_keep_running.rs),
+    # but the scenarios run on Linux and cannot drive macOS's dock.
     @desktop @backlog-desktop
     Scenario: On macOS closing the last window keeps the app in the dock
       Given the user is on macOS
       And the user closed the last window
+      Then the app keeps running and its MC stays running
       When the user clicks the app in the dock
-      Then the window opens again
+      Then the window opens again and comes to the front
+      And no second app or MC is started
+
+    @desktop @backlog-desktop
+    Scenario: On macOS a new window or new thread reopens the closed last window
+      Given the user is on macOS
+      And the user closed the last window
+      When the user opens a new window or starts a new thread
+      Then the closed window opens again and comes to the front
 
     @desktop
     Scenario: Closing a window keeps its unsent work
