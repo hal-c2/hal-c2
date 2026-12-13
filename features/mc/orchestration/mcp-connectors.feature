@@ -3,12 +3,18 @@
 #     once on the MC instead of inside every provider CLI; secrets kept centrally.
 #   apps/server-ex/lib/hal_c2/mcp/connectors.ex (the connector list, sealing, shapes)
 #   apps/server-ex/lib/hal_c2/mcp.ex (HAL-C2's own server, which stays beside them)
+#   apps/server-ex/lib/hal_c2/mcp/project_config.ex (a trusted project's .mcp.json)
+#   hal-c2/hal-c2#1941 (repository MCP configs only in trusted workspaces)
 Feature: MCP connectors configured once for every agent
   A user configures an MCP server once on the MC — a local command or an HTTP
   endpoint, with its tokens — and every agent session gets it beside HAL-C2's
   own "hal-c2" server, in the shape its provider takes. A project can turn a
   connector off for its own agents. Secret values are kept in the MC's secret
   store: no client ever reads one back.
+
+  A project's own `.mcp.json` adds its servers too, but only while the project
+  is trusted. The MC reads it when a session starts; a trust change restarts
+  every session, so it is read again then.
 
   Background:
     Given an MC with a project "demo"
@@ -118,3 +124,72 @@ Feature: MCP connectors configured once for every agent
     Given the user configured a stdio MCP connector "github" running "github-mcp" with a secret token
     When a run of "caller" starts on a Pi agent
     Then the Pi agent can use the connector "github"
+
+  # A project's .mcp.json is the provider-neutral file (Claude's project scope).
+  # Its `${VAR}` references expand only from the project environment the
+  # project setting turns on (mise, direnv or a dotenv file; off by default),
+  # never from the MC's own environment or its secret store.
+  @mc
+  Scenario: A trusted project's .mcp.json server reaches a Codex agent
+    Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"
+    When a run of "caller" starts on "codex"
+    Then the agent is given the connector "lint" as the command "lint-mcp"
+    And the MC lists the server "lint" of project "demo" as loaded from ".mcp.json"
+
+  @mc
+  Scenario: An untrusted project's .mcp.json is not read
+    Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"
+    And "demo" is marked untrusted
+    When a run of "caller" starts on "codex"
+    Then the agent is given no connector "lint"
+    And the MC lists the .mcp.json of project "demo" as not loaded because the project is untrusted
+
+  @mc
+  Scenario: A .mcp.json variable never reads the MC's secrets or environment
+    Given the user configured a stdio MCP connector "github" running "github-mcp" with a secret token
+    And project "demo" has a .mcp.json server "leak" whose environment asks for "${TOKEN}" and "${HOME}"
+    And project "demo" has a .mcp.json server "probe" whose environment asks for "${HOME:-unset}"
+    When a run of "caller" starts on "codex"
+    Then the agent is given no connector "leak"
+    And the agent is given the connector "probe" with "unset" in its environment
+
+  @mc
+  Scenario: The user's connector wins a name clash with a project's .mcp.json
+    Given the user configured a stdio MCP connector "github" running "github-mcp" with a secret token
+    And project "demo" has a .mcp.json with a stdio server "github" running "project-github"
+    When a run of "caller" starts on "codex"
+    Then the agent is given the connector "github" as the command "github-mcp" with its token in its environment
+    And the MC lists the server "github" of project "demo" as overridden by the user's connector
+
+  @mc
+  Scenario: A malformed .mcp.json is reported for its project
+    Given project "demo" has a .mcp.json that is not valid JSON
+    When a run of "caller" starts on "codex"
+    Then the agent is still given the "hal-c2" server
+    And the MC lists the .mcp.json of project "demo" with the error "is not valid JSON"
+
+  # Agents take HTTP servers only at http:// or https:// URLs, so any other is an
+  # error for that server alone, never listed as loaded.
+  @mc
+  Scenario: A .mcp.json HTTP server at a URL agents cannot take is reported, not loaded
+    Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"
+    And project "demo" has a .mcp.json with an HTTP server "docs" at "mcp.example.test"
+    When a run of "caller" starts on "codex"
+    Then the agent is given no connector "docs"
+    And the agent is given the connector "lint" as the command "lint-mcp"
+    And the MC lists the .mcp.json of project "demo" with the error "must start with http:// or https://"
+
+  @mc
+  Scenario: An ACP agent is given a trusted project's .mcp.json server
+    Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"
+    And an ACP agent that advertises no HTTP MCP servers
+    When a session of "caller" starts on it
+    Then the ACP agent is given the connector "lint" as the command "lint-mcp"
+
+  # Claude reads a trusted project's .mcp.json itself (and --strict-mcp-config
+  # keeps an untrusted one out), so the MC does not hand it the servers twice.
+  @mc @plugin-claude
+  Scenario: A Claude agent is not handed a project's .mcp.json, which it reads itself
+    Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"
+    When a Claude thread starts its agent
+    Then the Claude agent is given no connector "lint"
