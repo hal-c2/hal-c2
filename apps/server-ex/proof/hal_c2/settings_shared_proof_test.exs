@@ -56,6 +56,7 @@ defmodule HalC2.SettingsSharedProofTest do
       "HalC2.Settings handle_call {:watch, _, _}" => @watch,
       "HalC2.Settings handle_cast {:unwatch, _, _}" => @watch,
       "HalC2.Settings handle_cast :providers_changed" => @watch,
+      "HalC2.Settings handle_info :providers_changed" => @watch,
       "HalC2.Settings handle_cast {:usage_limit_sources_changed, _}" => @watch,
       "HalC2.Settings handle_cast {:upgraded, _}" => @watch,
       "HalC2.Settings handle_cast {:themes_changed, _}" => @watch,

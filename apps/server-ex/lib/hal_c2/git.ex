@@ -48,8 +48,12 @@ defmodule HalC2.Git do
     # refuses a `GIT_CONFIG_KEY_<n>` whose `GIT_CONFIG_VALUE_<n>` is missing, and an
     # empty value (`credential.helper =`, which drops the helpers before it) is real.
     # The last value of a name is the one it gets, and a name unset stays unset.
+    # The MC reads git's failures in English (a held lock is retried, a locked index
+    # explained): `LANGUAGE=C` makes gettext print English whatever language the
+    # system speaks, while the rest of the user's locale still reaches hooks. A
+    # caller's own `LANGUAGE` wins.
     {empty, env} =
-      [{"GIT_OPTIONAL_LOCKS", "0"} | opts[:env] || []]
+      [{"GIT_OPTIONAL_LOCKS", "0"}, {"LANGUAGE", "C"} | opts[:env] || []]
       |> Enum.reverse()
       |> Enum.uniq_by(&elem(&1, 0))
       |> Enum.reverse()

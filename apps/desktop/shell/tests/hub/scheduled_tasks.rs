@@ -315,6 +315,63 @@ fn a_failed_save_keeps_the_draft_and_an_old_reply_leaves_a_new_editor_alone() {
 }
 
 #[test]
+fn editing_a_one_time_task_keeps_it_one_time() {
+    let mut once = task("a", true);
+    once["schedule"] = json!({"type": "once", "runAt": "2099-06-01T09:00:30.000Z"});
+    let (hub, _dir) = ready(&[once]);
+    assert!(
+        state(&hub)["environments"][0]["tasks"][0]["schedule"]
+            .as_str()
+            .unwrap()
+            .starts_with("Once, ")
+    );
+    hub.dispatch(
+        "scheduledTasks.edit",
+        json!({"environmentId": "env-1", "id": "a"}),
+    );
+    let editing = state(&hub)["editor"].clone();
+    assert_eq!(editing["draft"]["scheduleMode"], "once");
+
+    // Only the prompt changed: the run time goes back to the MC as it was saved.
+    hub.dispatch("scheduledTasks.save", json!({"draft": draft(&editing)}));
+    assert_eq!(
+        last(&hub, "env-1", UPSERT)["schedule"],
+        json!({"type": "once", "runAt": "2099-06-01T09:00:30.000Z"})
+    );
+    answer(&hub, "env-1", UPSERT, Ok(json!({})));
+
+    // A new time is sent as that minute, and an unreadable one is refused.
+    hub.dispatch(
+        "scheduledTasks.edit",
+        json!({"environmentId": "env-1", "id": "a"}),
+    );
+    let mut moved = draft(&state(&hub)["editor"]);
+    moved["runAt"] = json!("2099-07-02 10:15");
+    hub.dispatch("scheduledTasks.save", json!({"draft": moved}));
+    let sent = last(&hub, "env-1", UPSERT)["schedule"].clone();
+    assert_eq!(sent["type"], "once");
+    let expected =
+        hal_c2_shell::controllers::scheduled_tasks::parse_local_run_at("2099-07-02 10:15")
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    assert_eq!(sent["runAt"], expected);
+    answer(&hub, "env-1", UPSERT, Ok(json!({})));
+
+    hub.dispatch(
+        "scheduledTasks.edit",
+        json!({"environmentId": "env-1", "id": "a"}),
+    );
+    let mut bad = draft(&state(&hub)["editor"]);
+    bad["runAt"] = json!("2099-02-30 10:15");
+    hub.dispatch("scheduledTasks.save", json!({"draft": bad}));
+    assert!(
+        toasts(&hub)
+            .iter()
+            .any(|(t, _)| t == "Invalid date and time")
+    );
+}
+
+#[test]
 fn a_link_opens_the_section_and_then_the_task() {
     let (hub, _dir) = clustered();
     hub.dispatch(

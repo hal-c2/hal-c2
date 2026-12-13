@@ -1,4 +1,5 @@
 defmodule HalC2.GitTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # `:git_command` is application-wide.
   use ExUnit.Case, async: false
 
@@ -108,8 +109,8 @@ defmodule HalC2.GitTest do
 
     File.write!(git, """
     #!/bin/sh
-    touch '#{marker}'
-    head -c 600000 /dev/zero > "#{watched}/$PART"
+    touch #{sh(marker)}
+    head -c 600000 /dev/zero > #{sh(watched)}/"$PART"
     """)
 
     File.chmod!(git, 0o755)
@@ -168,7 +169,7 @@ defmodule HalC2.GitTest do
     File.write!(git, """
     #!/bin/sh
     sleep 60 &
-    echo $! > '#{dir}/child'
+    echo $! > #{sh(dir <> "/child")}
     wait
     """)
 
@@ -194,7 +195,7 @@ defmodule HalC2.GitTest do
     child = Path.join(dir, "child")
 
     {_, 0} =
-      System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{child}' ]; do sleep 0.05; done"])
+      System.cmd("timeout", ["5", "sh", "-c", "until [ -s #{sh(child)} ]; do sleep 0.05; done"])
 
     Process.exit(caller, :shutdown)
 
@@ -544,8 +545,8 @@ defmodule HalC2.GitTest do
     File.write!(git, """
     #!/bin/sh
     sleep 60 &
-    echo $! > '#{dir}/child'
-    head -c 2097152 /dev/zero > '#{watched}/big'
+    echo $! > #{sh(dir <> "/child")}
+    head -c 2097152 /dev/zero > #{sh(watched <> "/big")}
     wait
     """)
 
@@ -639,5 +640,26 @@ defmodule HalC2.GitTest do
     [last | before] = Agent.get(taken, & &1)
     assert IO.iodata_length(before) <= max
     assert byte_size(last) <= 65_535
+  end
+
+  # Its failures are read in English (a held lock is retried by its words), whatever
+  # language the system speaks; the caller's own `LANGUAGE` wins.
+  test "git prints its messages in English unless the caller names a language",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+    File.write!(git, "#!/bin/sh\nprintf '%s' \"$LANGUAGE\"\n")
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    assert {:ok, %{out: "C"}} = HalC2.Git.run(dir, ["status"])
+    assert {:ok, %{out: "de"}} = HalC2.Git.run(dir, ["status"], env: [{"LANGUAGE", "de"}])
   end
 end

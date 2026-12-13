@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Providers.Pi do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/providers/pi.feature`. The MC runs Pi in its own RPC mode
   (`HalC2.Pi`, `HalC2.Pi.ThreadRuntime`); the scripted fake Pi (`fake_pi_rpc.py`, through
@@ -151,6 +153,20 @@ defmodule HalC2.Steps.Providers.Pi do
   step "Pi is shown as unsupported with a hint to update to 0.80.5 or newer", context do
     assert %{"status" => "error", "message" => message} = pi(context)
     assert message == "Pi 0.79.0 is unsupported. Update to Pi 0.80.5 or newer."
+    context
+  end
+
+  step "Pi is launched for an untrusted project", context do
+    Map.put(context, :launch, HalC2.Pi.launch("pi", trusted: false))
+  end
+
+  step "the launch is refused with a message to update to Pi 0.80.5 or newer", context do
+    assert {:error, "Pi 0.79.0 is unsupported. Update to Pi 0.80.5 or newer."} = context.launch
+    context
+  end
+
+  step "Pi is not started", context do
+    assert FakeAcp.starts(context) |> Enum.filter(&("rpc" in &1["argv"])) == []
     context
   end
 
@@ -5033,8 +5049,8 @@ defmodule HalC2.Steps.Providers.Pi do
 
     File.write!(npm, """
     #!/bin/sh
-    echo "$@" >> '#{Path.join(prefix, "npm.log")}'
-    python3 -c 'import json,os,sys; p=sys.argv[1]; c=json.load(open(p)); c["version"]="#{@pi_latest}"; f=open(p+".new","w"); json.dump(c,f); f.close(); os.replace(p+".new",p)' '#{config}'
+    echo "$@" >> #{sh(Path.join(prefix, "npm.log"))}
+    python3 -c 'import json,os,sys; p=sys.argv[1]; c=json.load(open(p)); c["version"]="#{@pi_latest}"; f=open(p+".new","w"); json.dump(c,f); f.close(); os.replace(p+".new",p)' #{sh(config)}
     """)
 
     File.chmod!(npm, 0o755)

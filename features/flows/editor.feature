@@ -120,13 +120,13 @@ Feature: Editing flows as nodes
       Then the MC is asked to add a "text.template" node to "Triage"
       And the editor shows the node "Template"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A node added on the canvas lands where the add menu was opened
       Given the user has the flow "Triage" open
       When the user opens the add menu on the canvas and adds a "Template" node
       Then the MC is asked to add the node under where the add menu was opened
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The add menu finds a node type by name
       Given the user has the flow "Triage" open
       When the user searches the add menu for "slack"
@@ -166,7 +166,7 @@ Feature: Editing flows as nodes
       Then the editor shows 0 wires
       And the user is told "That would make a loop."
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A dragged wire only offers sockets of a matching type
       Given the user has a flow open with a text output and a number input
       When the user drags a wire from the text output
@@ -179,7 +179,7 @@ Feature: Editing flows as nodes
       When the user removes the wire from "Manual trigger" to "Template"
       Then the editor shows 0 wires
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Moving a node is sent once, when it is dropped
       Given the flow "Triage" has a "Template" node
       And the user has the flow "Triage" open
@@ -187,7 +187,7 @@ Feature: Editing flows as nodes
       Then the MC is asked to move it once
       And the "Template" node stays where it was dropped
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Deleting the selected nodes takes their wires with them
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
@@ -195,13 +195,13 @@ Feature: Editing flows as nodes
       Then the editor shows the nodes "Manual trigger"
       And the editor shows 0 wires
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The user selects nodes with a box
       Given the user has a flow open with three nodes in a row
       When the user drags a box around the first two
       Then the first two nodes are selected
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Collapsing a node keeps its wires
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
@@ -209,7 +209,7 @@ Feature: Editing flows as nodes
       Then the "Template" node shows only its title
       And the editor shows 1 wire
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The user expands a collapsed node again
       Given the flow "Triage" has a collapsed "Template" node
       And the user has the flow "Triage" open
@@ -225,7 +225,7 @@ Feature: Editing flows as nodes
       Then the MC is asked to set the "Template" node's "template" to "Hello {{name}}"
 
     # A setting's control follows its type, and the MC is sent the typed value, not its text.
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A number setting is sent as a number
       Given the flow "Triage" has a "Filter" node
       And the user has the flow "Triage" open
@@ -233,7 +233,7 @@ Feature: Editing flows as nodes
       And the user sets its "limit" to "25"
       Then the MC is asked to set the "Filter" node's "limit" to the number 25
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: An on/off setting is a switch
       Given the flow "Triage" has a "Filter" node
       And the user has the flow "Triage" open
@@ -241,7 +241,7 @@ Feature: Editing flows as nodes
       And the user turns on its "ignoreCase"
       Then the MC is asked to set the "Filter" node's "ignoreCase" to on
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A choice setting offers the node type's options
       Given the flow "Triage" has a "Filter" node
       And the user has the flow "Triage" open
@@ -249,7 +249,7 @@ Feature: Editing flows as nodes
       And the user chooses "Starts with" for its "match"
       Then the MC is asked to set the "Filter" node's "match" to "prefix"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A list setting takes one entry per line, so an entry may hold a comma
       Given the flow "Triage" has a "Filter" node
       And the user has the flow "Triage" open
@@ -257,7 +257,7 @@ Feature: Editing flows as nodes
       And the user writes the lines "#ops, alerts" and "#dev" in its "channels"
       Then the MC is asked to set the "Filter" node's "channels" to the entries "#ops, alerts" and "#dev"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The user undoes and redoes an edit
       Given the flow "Triage" has a "Template" node
       And the user has the flow "Triage" open
@@ -267,7 +267,7 @@ Feature: Editing flows as nodes
       When the user redoes
       Then the MC is asked to move the "Template" node where it was dropped
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Undoing a deletion brings the node and its wires back
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
@@ -276,7 +276,7 @@ Feature: Editing flows as nodes
       Then the editor shows the nodes "Manual trigger, Template"
       And the editor shows 1 wire
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Zoom moves in steps and frames the whole graph on request
       Given the user has a flow open with three nodes in a row
       When the user zooms in once

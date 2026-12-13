@@ -24,6 +24,8 @@ composer/model-and-mode.feature:Typing after choosing a new thread's permissions
 files/adding-projects.feature
 flows/mobile.feature
 flows/editor.feature
+flows/plugin-flows.feature
+flows/capabilities.feature
 files/file-viewer-and-editing.feature
 mobile/pairing-and-environments.feature
 connections/connection-health.feature:An app that starts with its environment*
@@ -134,6 +136,7 @@ settings/scheduled-tasks.feature
 source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
+source-control/pull-request-review.feature
 timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command

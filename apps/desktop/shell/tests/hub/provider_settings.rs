@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::json::Json;
-use hal_c2_shell::mc::SubId;
+use hal_c2_shell::mc::{McError, SubId};
 use hal_c2_shell::provider::{drivers, instances};
 use ljos::prelude::{Platform, RecordedUrls};
 use proptest::prelude::*;
@@ -420,6 +420,82 @@ fn a_wizard_that_cannot_save_stays_open() {
     assert_eq!(wizard["saving"], false);
     assert_eq!(wizard["label"], "Personal");
     assert!(toasts(&hub).contains(&("Could not add provider instance".into(), "Refused".into())));
+}
+
+fn stale() -> McError {
+    McError {
+        message: "settings changed".into(),
+        detail: json!({"_tag": "StaleSettings"}),
+    }
+}
+
+#[test]
+fn another_client_adding_the_same_id_first_is_told_the_name_is_taken() {
+    let (hub, _dir) = codex_and_claude();
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch(
+        "providerSettings.wizardDriver",
+        json!({"driver": "claudeAgent"}),
+    );
+    hub.dispatch("providerSettings.wizardLabel", json!({"label": "Work"}));
+    hub.dispatch("providerSettings.wizardStep", json!({"step": 2}));
+    hub.dispatch(
+        "providerSettings.wizardField",
+        json!({"key": "homePath", "value": "~/.claude-work"}),
+    );
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+    assert_eq!(writes(&hub), 1);
+    // The phone added claudeAgent_work while this write was on its way.
+    let theirs = json!({"driver": "claudeAgent", "enabled": true, "displayName": "Phone"});
+    send_config(
+        &hub,
+        json!({"settings": {"providerInstances": {"claudeAgent_work": theirs}},
+               "providers": [provider("codex", "codex"), provider("claudeAgent", "claudeAgent")]}),
+        2,
+    );
+    answer(&hub, "env-1", WRITE, Err(stale()));
+    // The add reads again, finds the id taken and writes nothing over it.
+    assert_eq!(writes(&hub), 1);
+    let wizard = &page(&hub)["wizard"];
+    assert_eq!(wizard["saving"], false);
+    assert_eq!(wizard["step"], 1);
+    assert_eq!(wizard["label"], "Work");
+    assert_eq!(wizard["instanceId"], "claudeAgent_work");
+    assert_eq!(
+        wizard["instanceIdError"],
+        "An instance named 'claudeAgent_work' already exists."
+    );
+    assert_eq!(
+        wizard["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "homePath")
+            .map(|f| f["value"].clone()),
+        Some(json!("~/.claude-work"))
+    );
+    assert!(toasts(&hub).contains(&(
+        "Could not add provider instance".into(),
+        "An instance named 'claudeAgent_work' already exists. Choose another ID.".into()
+    )));
+    assert!(
+        !toasts(&hub)
+            .iter()
+            .any(|(title, _)| title == "Provider instance added")
+    );
+    // Another name goes through.
+    hub.dispatch(
+        "providerSettings.wizardSubmit",
+        json!({"instanceId": "claudeAgent_work2"}),
+    );
+    let document = written(&hub);
+    assert_eq!(document["providerInstances"]["claudeAgent_work"], theirs);
+    assert_eq!(
+        document["providerInstances"]["claudeAgent_work2"]["config"],
+        json!({"homePath": "~/.claude-work"})
+    );
+    accept_write(&hub, 3);
+    assert_eq!(page(&hub)["wizard"], Json::Null);
 }
 
 #[test]
@@ -1489,14 +1565,24 @@ enum Step {
     /// The settings reads in flight are answered with the document the MC
     /// holds.
     Read,
-    /// The oldest settings write is accepted (true) or refused.
+    /// The oldest settings write is accepted (true) or refused. One written
+    /// at a version the MC has moved past is refused as stale either way.
     Write(bool),
+    /// Another client adds an instance with this id, if it is free.
+    TheyAdd(usize),
 }
 
 const DRIVERS: [&str; 5] = ["codex", "claudeAgent", "cursor", "opencode", "acpRegistry"];
 const LABELS: [&str; 4] = ["", "Work", "Claude", "Two words"];
 const IDS: [&str; 5] = ["codex", "codex_work", "1bad", "fresh", ""];
 const NAMES: [&str; 4] = ["API_TOKEN", "1BAD", "", "OTHER"];
+/// What another client adds: ids the wizard derives or is given.
+const THEIRS: [&str; 4] = [
+    "codex_work",
+    "fresh",
+    "claudeAgent_work",
+    "claudeAgent_claude",
+];
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
@@ -1515,6 +1601,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(Step::Enable),
         3 => Just(Step::Read),
         4 => any::<bool>().prop_map(Step::Write),
+        2 => (0..THEIRS.len()).prop_map(Step::TheyAdd),
     ]
 }
 
@@ -1542,7 +1629,9 @@ fn answer_write(hub: &Hub, accepted: bool, version: &mut i64, held: &mut Json) {
     let Some(index) = hub.mc.pending_on("env-1", WRITE) else {
         return;
     };
-    if accepted {
+    if hub.mc.calls.borrow()[index].2["version"] != json!(*version) {
+        hub.mc.reply(&hub.engine, index, Err(stale()));
+    } else if accepted {
         let document = hub.mc.calls.borrow()[index].2["settings"].clone();
         *held = document.clone();
         *version += 1;
@@ -1558,6 +1647,23 @@ fn answer_write(hub: &Hub, accepted: bool, version: &mut i64, held: &mut Json) {
     }
 }
 
+/// Another client's add, which the MC saves at once: everyone following
+/// hears the new document.
+fn they_add(hub: &Hub, id: &str, version: &mut i64, held: &mut Json) -> Option<Json> {
+    if held["providerInstances"].get(id).is_some() {
+        return None;
+    }
+    let theirs = json!({"driver": "codex", "enabled": true, "displayName": "Theirs"});
+    held["providerInstances"][id] = theirs.clone();
+    *version += 1;
+    send_config(
+        hub,
+        json!({"settings": held.clone(), "providers": listed()}),
+        *version,
+    );
+    Some(theirs)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -1565,7 +1671,9 @@ proptest! {
     /// environment's settings reads and writes answered in any order: the
     /// wizard saves only a valid instance, closes only when the user closes it
     /// or its save went through, changes nothing while it saves, and every
-    /// write keeps the variables valid.
+    /// write keeps the variables valid. Another client adding instances
+    /// meanwhile keeps them: an add of a taken id is refused and goes back to
+    /// Identity saying so, never written over theirs.
     #[test]
     fn the_wizard_and_instance_edits_keep_their_promises(
         steps in proptest::collection::vec(step(), 1..32)
@@ -1573,6 +1681,7 @@ proptest! {
         let (hub, _dir) = codex_and_claude();
         let mut version = 1;
         let mut document = json!({});
+        let mut theirs = std::collections::BTreeMap::new();
         for step in &steps {
             let before = page(&hub)["wizard"].clone();
             let reads = count(&hub, READ);
@@ -1593,6 +1702,15 @@ proptest! {
                 Step::Enable(on) => hub.dispatch("providerSettings.enable", json!({"instanceId": "claudeAgent", "enabled": on})),
                 Step::Read => settle(&hub),
                 Step::Write(accepted) => answer_write(&hub, *accepted, &mut version, &mut document),
+                Step::TheyAdd(i) => {
+                    if let Some(instance) = they_add(&hub, THEIRS[*i], &mut version, &mut document) {
+                        theirs.insert(THEIRS[*i], instance);
+                    }
+                }
+            }
+            // What another client added stays as it saved it.
+            for (id, instance) in &theirs {
+                prop_assert_eq!(&document["providerInstances"][*id], instance, "{} overwritten", id);
             }
             let after = page(&hub)["wizard"].clone();
 
@@ -1612,8 +1730,16 @@ proptest! {
                 ),
                 (_, _) => {
                     // A wizard that saves changes nothing until its write is answered.
-                    if saving && !matches!(step, Step::Write(_)) {
+                    // Its re-read after a stale write may find the id taken.
+                    if saving && !matches!(step, Step::Write(_) | Step::Read | Step::TheyAdd(_)) {
                         prop_assert_eq!(&before, &after, "{:?}", step);
+                    }
+                    if saving && after["saving"] != true && matches!(step, Step::Read | Step::TheyAdd(_)) {
+                        prop_assert_eq!(after["step"].as_i64(), Some(1), "{}", after);
+                        prop_assert!(
+                            after["instanceIdError"].as_str().unwrap_or_default().contains("already exists"),
+                            "{}", after
+                        );
                     }
                     let steps = after["steps"].as_array().unwrap().len() as i64;
                     let at = after["step"].as_i64().unwrap();

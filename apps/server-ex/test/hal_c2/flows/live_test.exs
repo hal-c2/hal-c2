@@ -333,6 +333,61 @@ defmodule HalC2.Flows.LiveTest do
 
   # Regression (review): rename, delete and setEnabled answered `{}`, not the
   # contract's `FlowIdResult`.
+  defp scheduled_trigger(node_id, key),
+    do: %{
+      node_id: node_id,
+      payload: %{},
+      key: key,
+      summary: "On schedule",
+      coalesce: true,
+      by_hand: true
+    }
+
+  # Regression: a Live stopped (its supervisor's `:shutdown`) with a scheduled run's
+  # call unread exited the caller like a run that failed, so the scheduled tasks'
+  # timer counted it and a one-time task lost its only run.
+  test "a Live that stops before taking a run answers not started, and nothing ran" do
+    {flow_id, a, _b} = two_sources()
+    test = self()
+    on_exit(fn -> Application.delete_env(:hal_c2, :flow_live_before_take) end)
+
+    Application.put_env(:hal_c2, :flow_live_before_take, fn pid ->
+      send(test, {:taking, pid, self()})
+      receive(do: (:go -> :ok))
+    end)
+
+    taker = Task.async(fn -> Live.take(flow_id, scheduled_trigger(a, "k1")) end)
+    assert_receive {:taking, live, caller}, @wait
+    Application.delete_env(:hal_c2, :flow_live_before_take)
+    :ok = :sys.suspend(live)
+    :erlang.trace(live, true, [:receive])
+    send(caller, :go)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+    :erlang.trace(live, false, [:receive])
+    :ok = DynamicSupervisor.terminate_child(Flows.Lives, live)
+
+    assert Task.await(taker, @wait) == {:error, :not_started}
+    assert runs(flow_id) == []
+  end
+
+  # A Live that took the run and then stopped may have begun it: the caller fails as
+  # before, and firing the key again answers that run rather than start a second.
+  test "a Live that stops after taking a run fails it, and its key runs nothing again" do
+    {flow_id, a, _b} = two_sources()
+
+    {caller, ref} =
+      spawn_monitor(fn -> Live.take(flow_id, scheduled_trigger(a, "k1")) end)
+
+    assert_receive {:flow_held, run_id, _hold}, @wait
+    :ok = DynamicSupervisor.terminate_child(Flows.Lives, live(flow_id))
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, {:shutdown, {GenServer, :call, _}}},
+                   @wait
+
+    assert {:ok, ^run_id} = Live.take(flow_id, scheduled_trigger(a, "k1"))
+    assert [%{"id" => ^run_id}] = runs(flow_id)
+  end
+
   test "rename, setEnabled and delete answer the flow's id" do
     {:ok, %{"flowId" => id}} = Rpc.handle("create", %{"name" => "A"})
     assert {:ok, %{"flowId" => ^id}} = Rpc.handle("rename", %{"flowId" => id, "name" => "B"})

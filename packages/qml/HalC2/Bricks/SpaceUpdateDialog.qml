@@ -97,7 +97,7 @@ Dialog {
 
                 objectName: "spaceUpdateInstruction"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(96, implicitHeight)
+                Layout.minimumHeight: 96
                 placeholderText: qsTr("Summarise yesterday's threads")
                 Accessible.name: qsTr("Instruction")
             }
@@ -113,7 +113,6 @@ Dialog {
             }
 
             RowLayout {
-                Layout.fillWidth: true
                 spacing: 8
 
                 ShellTextField {

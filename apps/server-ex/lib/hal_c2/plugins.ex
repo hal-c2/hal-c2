@@ -1003,8 +1003,24 @@ defmodule HalC2.Plugins do
     :exit, _ -> []
   end
 
+  # A provider whose run is stopping is gone already: its `Run.Stopping` stops first,
+  # before the processes that drive its turns, so the turn queued behind one finds it
+  # gone however the run ends, though the host hears of a run that gave up only later.
+  defp stopping(sup) do
+    case List.keyfind(children(sup), HalC2.Plugins.Run.Stopping, 0) do
+      {_, pid, _, _} when is_pid(pid) -> pid
+      _ -> nil
+    end
+  end
+
   defp rows do
-    if :ets.whereis(@providers) != :undefined, do: :ets.tab2list(@providers)
+    if :ets.whereis(@providers) != :undefined,
+      do:
+        for(
+          {_, row} = entry <- :ets.tab2list(@providers),
+          Map.get(row, :stopping) == nil or Process.alive?(row.stopping),
+          do: entry
+        )
   rescue
     ArgumentError -> nil
   end
@@ -1411,6 +1427,15 @@ defmodule HalC2.Plugins do
     # so a thread move to this MC was refused while the host came back.
     claimed = HalC2.Heir.claim(@heir, [@watchers, @calls, @providers | @scanned])
 
+    # The last run's providers answer until the scan, though their runs stop above:
+    # their `Run.Stopping` going says a run gave up only while its host runs (`rows/0`).
+    if @providers in claimed,
+      do:
+        for(
+          {key, row} <- :ets.tab2list(@providers),
+          do: :ets.insert(@providers, {key, Map.delete(row, :stopping)})
+        )
+
     if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
 
@@ -1504,10 +1529,18 @@ defmodule HalC2.Plugins do
 
           state = put_in(state.plugins[id], plugin) |> reconcile() |> push()
 
-          # A package compiles when it is first enabled, and may not.
+          # A package compiles when it is first enabled, and may not. An off package that
+          # never ran has no code to check its saved settings with until then
+          # (hal-c2/hal-c2#1674), so it stays off when its code refuses them.
           case state.plugins[id] do
             %{problem: {:load, message}} when enabled ->
               {:reply, {:error, %{"_tag" => "PluginUnavailable", "message" => message}}, state}
+
+            %{sup: nil, module: module} = plugin when enabled and module != nil ->
+              case validate(module, settings(plugin)) do
+                {:error, message} -> turn_off_refused(state, plugin, message)
+                :ok -> {:reply, {:ok, entry(plugin)}, state}
+              end
 
             plugin ->
               {:reply, {:ok, entry(plugin)}, state}
@@ -2581,6 +2614,28 @@ defmodule HalC2.Plugins do
     }
   end
 
+  # Enabling is refused, and the plugin left off, when its code refuses the settings it
+  # would start on; the user changes them, still off, and turns it on again.
+  defp turn_off_refused(state, plugin, message) do
+    case update_config(plugin.id, &Map.put(&1, "enabled", false)) do
+      :ok ->
+        state = put_in(state.plugins[plugin.id], %{plugin | failed: false, last_error: nil})
+        state = state |> reconcile() |> push()
+
+        {:reply,
+         {:error, %{"_tag" => "PluginSettingsInvalid", "message" => refused(plugin, message)}},
+         state}
+
+      {:error, error} ->
+        {:reply, {:error, error}, state}
+    end
+  end
+
+  defp refused(plugin, message),
+    do:
+      "#{name(plugin)} does not run on its saved settings: #{message} " <>
+        "Change that in its settings, then turn it on."
+
   defp not_running(plugin),
     do: {:error, %{"_tag" => "PluginNotRunning", "message" => "#{name(plugin)} is not running."}}
 
@@ -2794,6 +2849,7 @@ defmodule HalC2.Plugins do
            id: id,
            module: plugin.module,
            sup: sup,
+           stopping: stopping(sup),
            provider: provider,
            bundled: plugin.bundled,
            settings: settings(plugin),
@@ -2881,7 +2937,25 @@ defmodule HalC2.Plugins do
     end
   end
 
-  defp start(state, plugin) do
+  # A plugin never runs on settings its code refuses: saved while it had no code to
+  # check them with (an off package), or written to the settings document by hand.
+  defp start(state, %{module: module} = plugin) when module != nil do
+    case validate(module, settings(plugin)) do
+      :ok ->
+        run(state, plugin)
+
+      {:error, message} ->
+        put_in(state.plugins[plugin.id], %{
+          plugin
+          | failed: true,
+            last_error: refused(plugin, message)
+        })
+    end
+  end
+
+  defp start(state, plugin), do: run(state, plugin)
+
+  defp run(state, plugin) do
     %{id: id, module: module} = plugin
 
     children =
@@ -2923,6 +2997,13 @@ defmodule HalC2.Plugins do
           }
           | children
         ],
+        else: children
+
+    # Last, so the first to stop however the run ends: turned off, or given up after
+    # crashing repeatedly (`HalC2.Plugins.Run.Stopping`).
+    children =
+      if "providerAdapter" in plugin.kinds,
+        do: children ++ [{HalC2.Plugins.Run.Stopping, stopped_failure(plugin)}],
         else: children
 
     spec = %{
@@ -3000,10 +3081,7 @@ defmodule HalC2.Plugins do
         if :ets.whereis(@providers) != :undefined,
           do: :ets.match_delete(@providers, {:_, %{id: id}})
 
-        HalC2.Orchestration.TurnWatch.stopping(
-          sup,
-          ~s(The provider plugin "#{name(plugin)}" stopped while this turn ran.)
-        )
+        HalC2.Orchestration.TurnWatch.stopping(sup, stopped_failure(plugin))
 
         DynamicSupervisor.terminate_child(state.supervisor, sup)
         put_in(state.plugins[id], Map.merge(plugin, %{sup: nil, pure_specs: %{}, pure_down: nil}))
@@ -3012,6 +3090,9 @@ defmodule HalC2.Plugins do
         state
     end
   end
+
+  defp stopped_failure(plugin),
+    do: ~s(The provider plugin "#{name(plugin)}" stopped while this turn ran.)
 
   defp describe({exception, _stack}) when is_exception(exception),
     do: Exception.message(exception)
@@ -3154,7 +3235,8 @@ defmodule HalC2.Plugins do
     if module != nil and function_exported?(module, :validate_settings, 1) do
       case safely(fn -> module.validate_settings(settings) end) do
         :ok -> :ok
-        {:error, message} -> {:error, to_string(message)}
+        {:error, message} -> {:error, text(message)}
+        other -> {:error, "validate_settings/1 answered #{inspect(other)}."}
       end
     else
       :ok

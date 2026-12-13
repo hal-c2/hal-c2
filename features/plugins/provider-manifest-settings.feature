@@ -108,9 +108,9 @@ Feature: Provider instance settings come from the provider plugin's manifest
     When the user opens Settings → Providers on the phone
     Then Grok's form shows the fields the manifest declares, in their order
 
-  # The TUI has no providerSettings controller yet, so its Providers page is absent;
-  # the shared brick renders whatever fields a controller publishes.
-  @tui @backlog
+  # Proved by apps/tui/features/support/steps/settings-providers.steps.ts: the Providers
+  # page (src/host/sections/providers.ts) reads the fields from the provider entry.
+  @tui
   Scenario: The terminal builds the Providers form from the manifest fields
     Given the MC reports instance settings for Grok from its manifest
     When the user opens Settings → Providers in the terminal

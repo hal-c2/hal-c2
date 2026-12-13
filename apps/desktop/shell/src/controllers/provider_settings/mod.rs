@@ -41,7 +41,7 @@ mod registry;
 mod runtime;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
@@ -56,7 +56,7 @@ use crate::controllers::navigation::{Navigation, PROVIDERS_SECTION, Route, at_se
 use crate::controllers::settings::Settings;
 use crate::controllers::terminals;
 use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
-use crate::environment_settings::{EnvironmentSettings, Outcome};
+use crate::environment_settings::{EnvironmentSettings, Outcome, Refusable};
 use crate::json::Json;
 use crate::mc::{Frame, Mc, McError, SubId};
 use crate::provider::drivers;
@@ -599,6 +599,9 @@ struct Wizard {
     preparing: String,
     selected: Map<String, Json>,
     manual: bool,
+    /// Ids the environment already had when this wizard's add reached it:
+    /// another client added them first.
+    refused: BTreeSet<String>,
 }
 
 impl Wizard {
@@ -619,6 +622,7 @@ impl Wizard {
             preparing: String::new(),
             selected: Map::new(),
             manual: false,
+            refused: BTreeSet::new(),
         }
     }
 }
@@ -1620,11 +1624,28 @@ impl ProviderSettings {
         done: Option<Saved>,
         failure: &str,
     ) {
+        self.save_or_refuse(
+            engine,
+            Rc::new(move |settings, id| Ok(edit(settings, id))),
+            done,
+            failure,
+        )
+    }
+
+    /// `save` with an edit that may refuse the document it reads, as an add
+    /// that must not overwrite does; the refusal is the failure shown.
+    fn save_or_refuse(
+        &mut self,
+        engine: &Engine,
+        edit: Refusable,
+        done: Option<Saved>,
+        failure: &str,
+    ) {
         let slot = Rc::new(RefCell::new(done));
         let later = slot.clone();
         let me = self.me.clone();
         let title = failure.to_owned();
-        let result = self.scope.change(Rc::new(edit), move |engine, outcome| {
+        let result = self.scope.change_or_refuse(edit, move |engine, outcome| {
             let done = later.borrow_mut().take();
             me.run(engine, move |c, engine| {
                 c.saved(engine, &outcome, done, &title)
