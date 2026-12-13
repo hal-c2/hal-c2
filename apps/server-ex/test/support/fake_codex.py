@@ -539,8 +539,8 @@ for line in sys.stdin:
             open(name, "w", newline="").write(json.loads(contents))
         if text.startswith("remove "):
             os.remove(text.split()[1])
-        # "fail" ends the turn as failed.
-        if text.startswith("fail"):
+        # "fail" ends the turn as failed, as does "write NAME then fail" once NAME is written.
+        if text.startswith("fail") or text.endswith(" then fail"):
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "the turn failed"}}}})
             continue
         if "look" in text:
