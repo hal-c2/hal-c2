@@ -392,14 +392,17 @@ defmodule HalC2.Projects do
   @doc """
   Gives this MC's projects the repository identity of their checkout when the
   shell starts or loads new code (`HalC2.Shell`): projects added before the MC
-  recorded one, ones imported from an earlier install, and checkouts whose origin changed. A folder that is gone or has no origin keeps
-  what it had. Not a user edit, so the update time stays.
+  recorded one, ones imported from an earlier install, and checkouts whose remote changed.
+  Any field that differs is stored again (capitals, the remote's name), so projects stored
+  before a correction take it once; an identity that is already right is not written. A
+  folder that is gone or has no remote keeps what it had. Not a user edit, so the update
+  time stays.
   """
   def identify_repositories do
     for {{_mc, id}, {"project", project}} <- HalC2.Shell.query(mc: :local, kind: "project"),
         project["deletedAt"] == nil,
         (identity = repository_identity(project["workspaceRoot"])) != nil,
-        identity["canonicalKey"] != get_in(project, ["repositoryIdentity", "canonicalKey"]),
+        identity != project["repositoryIdentity"],
         do: update(id, identify(identity))
 
     :ok

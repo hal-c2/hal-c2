@@ -730,6 +730,57 @@ defmodule HalC2.Steps.Orchestration.Projects do
     project_with_remotes(context, id, [{"origin", url}])
   end
 
+  step "project {string} has the origin {string} and the upstream {string}",
+       %{args: [id, origin, upstream]} = context do
+    project_with_remotes(context, id, [{"origin", origin}, {"upstream", upstream}])
+  end
+
+  # What an MC before the corrections stored: lowercase names, the origin as the remote.
+  step "project {string} is stored with the lowercase identity of its origin",
+       %{args: [id]} = context do
+    old = stored(id)["repositoryIdentity"]
+    key = old["canonicalKey"]
+    path = key |> String.split("/") |> Enum.drop(1) |> Enum.join("/")
+
+    old =
+      old
+      |> put_in(["locator", "remoteName"], "origin")
+      |> Map.merge(%{"displayName" => path, "owner" => "acme", "name" => "shop"})
+
+    :ok =
+      HalC2.Streams.transact(id, :project, fn state ->
+        current = HalC2.StreamState.get(state, "project")[id]
+        next = Map.put(current, "repositoryIdentity", old)
+        {[{"project", id, HalC2.Patch.diff(current, next)}], :ok}
+      end)
+
+    HalC2.Streams.flush_shell(id)
+    context
+  end
+
+  step "the MC identifies the repositories of its projects", context do
+    ids = for %{id: id} <- Map.values(context.projects), do: id
+    for id <- ids, do: HalC2.Streams.flush_shell(id)
+    seqs = Map.new(ids, &{&1, seq(&1)})
+    :ok = HalC2.Projects.identify_repositories()
+    for id <- ids, do: HalC2.Streams.flush_shell(id)
+    Map.put(context, :seq_before, seqs)
+  end
+
+  step "project {string} is not written to", %{args: [id]} = context do
+    assert seq(id) == context.seq_before[id]
+    context
+  end
+
+  step "project {string} is a checkout of a repository named {string} owned by {string} through its remote {string}",
+       %{args: [id, name, owner, remote]} = context do
+    identity = shell_row(context, id)["repositoryIdentity"]
+    assert %{"name" => ^name, "owner" => ^owner} = identity
+    assert identity["displayName"] == "#{owner}/#{name}"
+    assert identity["locator"]["remoteName"] == remote
+    context
+  end
+
   step "a client reads the projects", context do
     rows =
       for %{id: id} <- Map.values(context.projects), into: %{}, do: {id, shell_row(context, id)}

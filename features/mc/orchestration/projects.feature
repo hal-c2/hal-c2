@@ -185,6 +185,19 @@ Feature: Projects on an MC
       When the MC restarts
       Then project "p1" is a checkout of "github.com/acme/shop" named "shop" owned by "acme"
 
+    @mc
+    Scenario: A project stored before names kept their capitals and remotes their names is corrected once
+      Given project "p1" has the origin "https://github.com/acme/shop.git" and the upstream "https://github.com/Acme/Shop.git"
+      And project "p1" is stored with the lowercase identity of its origin
+      When the MC identifies the repositories of its projects
+      Then project "p1" is a checkout of a repository named "Shop" owned by "Acme" through its remote "upstream"
+
+    @mc
+    Scenario: A project whose repository identity is already right is not written again
+      Given project "p1" has the origin "https://github.com/Acme/Shop.git"
+      When the MC identifies the repositories of its projects
+      Then project "p1" is not written to
+
     # Legacy: apps/server/src/project/RepositoryIdentityResolver.ts (pickPrimaryRemote)
     @mc
     Scenario Outline: A checkout with several remotes is grouped by the most telling one
