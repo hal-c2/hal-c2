@@ -198,8 +198,9 @@ Feature: Forking a thread and merging work back
     Then the run fails saying the fork point cannot be honoured on paginated history
 
   # Upstream #29902: the fork was cut at "the turn after run 1", which was an undone turn the
-  # provider no longer had, so the provider copied the whole conversation.
-  @backlog @mc @priority-high
+  # provider no longer had, so the provider copied the whole conversation. The MC made the
+  # same cut for Pi and OpenCode, whose fork's first run then failed to start (#2511).
+  @mc @priority-high
   Scenario Outline: A native fork after an undo gives the agent only the history the fork shows
     Given "t1" ran runs 1 and 2 on "<provider>", the user undid run 2 and then ran run 3
     And "f1" is a fork of "t1" at run 1 on "<provider>"
@@ -211,6 +212,7 @@ Feature: Forking a thread and merging work back
       | codex       |
       | opencode    |
       | claudeAgent |
+      | pi          |
 
   @mc
   Scenario: Merging a fork back queues its work for the parent's next run
