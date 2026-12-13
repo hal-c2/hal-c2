@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Plugins.AcpProviderPackages do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/plugins/acp-provider-packages.feature`.
 
@@ -81,8 +83,8 @@ defmodule HalC2.Steps.Plugins.AcpProviderPackages do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}' FAKE_BIN="$0"
-    exec python3 -u '#{script}' "$@"
+    export FAKE_DIR=#{sh(dir)} FAKE_BIN="$0"
+    exec python3 -u #{sh(script)} "$@"
     """)
 
     File.chmod!(bin, 0o755)

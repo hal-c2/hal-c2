@@ -38,9 +38,9 @@ Feature: MC diagnostics
     Given a running MC that started a provider and a terminal
 
   @mc
-  Scenario: The MC samples its process tree every fifteen seconds
+  Scenario: The MC samples its process tree only on request
     Given nobody watches the resource monitor
-    Then the MC samples the processes under it every fifteen seconds
+    Then the MC takes no samples of the processes under it on its own
 
   @mc
   Scenario: Watching the resource monitor samples faster
@@ -52,7 +52,7 @@ Feature: MC diagnostics
   Scenario: The faster sampling ends when nobody watches
     Given a client follows the MC's resource telemetry
     When it stops following
-    Then the MC goes back to sampling every fifteen seconds
+    Then the MC stops sampling on its own
 
   @mc
   Scenario: The process list shows everything the MC started
