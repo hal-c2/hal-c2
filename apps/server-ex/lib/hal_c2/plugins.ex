@@ -280,6 +280,8 @@ defmodule HalC2.Plugins do
 
   # Unpacked and checked beside the plugins directory, in the caller; the host puts it in
   # place (`HalC2.Plugins.Package.replace/3`) and scans, one install at a time.
+  # `into` is a name the MC makes under its own data directory.
+  # sobelow_skip ["Traversal.FileModule"]
   defp install(zip) do
     into = Path.join(HalC2.Paths.data_dir(), ".plugin-zip-#{System.unique_integer([:positive])}")
 
@@ -1446,6 +1448,9 @@ defmodule HalC2.Plugins do
     {:reply, list(state), state}
   end
 
+  # `state.dir` is the MC's plugins directory, and `dir` a package `Zip.unpack/3` checked:
+  # its folder is the manifest's id, a slug (`HalC2.Plugins.Package.read/1`).
+  # sobelow_skip ["Traversal.FileModule"]
   def handle_call({:install, dir}, _from, state) do
     id = Path.basename(dir)
     File.mkdir_p!(state.dir)

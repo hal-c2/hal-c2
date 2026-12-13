@@ -57,6 +57,8 @@ defmodule HalC2.Plugins.Zip do
     end
   end
 
+  # `into` is the caller's own new directory.
+  # sobelow_skip ["Traversal.FileModule"]
   defp refused(into, message) do
     File.rm_rf(into)
     {:error, message}
@@ -287,6 +289,9 @@ defmodule HalC2.Plugins.Zip do
 
   # Inflates each entry to its file a chunk at a time, stopping once the files pass
   # `budget` whatever the zip declares, and checks each against its size and checksum.
+  # Each name was refused before this if it could leave `into` (`inside/1`, `located/2`)
+  # or is a link (`refuse_links/1`).
+  # sobelow_skip ["Traversal.FileModule"]
   defp write(zip, entries, into, budget) do
     Enum.reduce_while(entries, {:ok, budget}, fn entry, {:ok, left} ->
       if String.ends_with?(entry.name, "/") do
