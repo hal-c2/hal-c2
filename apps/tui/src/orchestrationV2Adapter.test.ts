@@ -393,4 +393,56 @@ describe("orchestration V2 TUI presentation", () => {
     expect((held as TuiThreadExtras).queueHeld).toBe(true);
     expect((flowing as TuiThreadExtras).queueHeld).toBeUndefined();
   });
+
+  describe("a notice's actions", () => {
+    const stopNotice = (runStatus: string, title: string | null = null) => {
+      const base = projection();
+      const run = {
+        id: RunId.make("run-1"),
+        threadId,
+        ordinal: 1,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        status: runStatus,
+        queuePosition: null,
+      };
+      const item = {
+        ...base.turnItems[0]!,
+        id: TurnItemId.make("item-notice"),
+        type: "system_notice",
+        message: "The agent is repeating itself.",
+        title,
+        pluginId: "loop-guard",
+        actions: ["interrupt"],
+      } as unknown as OrchestrationV2ThreadProjection["turnItems"][number];
+      const projected = {
+        ...base,
+        runs: [run],
+        turnItems: [item],
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: threadId,
+            sourceItemId: item.id,
+            item,
+          },
+        ],
+      } as unknown as OrchestrationV2ThreadProjection;
+      return presentTuiThread(projected).activities[0]?.payload as { detail?: string };
+    };
+
+    it("names the key that stops the turn while the notice's run works", () => {
+      expect(stopNotice("running").detail).toBe("Esc stops this turn");
+      expect(stopNotice("running", "Loop").detail).toBe(
+        "Esc stops this turn · The agent is repeating itself.",
+      );
+    });
+
+    it("offers nothing once the notice's run has ended", () => {
+      expect(stopNotice("completed").detail).toBeUndefined();
+      expect(stopNotice("interrupted", "Loop").detail).toBe("The agent is repeating itself.");
+    });
+  });
 });

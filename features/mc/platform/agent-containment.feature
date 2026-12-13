@@ -78,8 +78,9 @@ Feature: Containing what an agent runs
       | on Linux under a systemd user manager | each agent runs in its own scope with the agents' limits        |
       | on macOS                              | agents are stopped by process group and run at a lower priority |
 
-  # A terminal that hands the MC a raised priority hands it to every agent too.
-  @backlog @mc
+  # A terminal that hands the MC a raised priority hands it to every agent too. Agents start
+  # at nice 10 (hal-c2/hal-c2#1481).
+  @mc
   Scenario Outline: Agents start below the user's own work whatever the MC's priority
     Given the MC runs <where> at a raised priority
     When a thread starts an agent
@@ -89,7 +90,12 @@ Feature: Containing what an agent runs
       | where                                   |
       | on Linux under a systemd user manager   |
       | on Linux without a systemd user manager |
-      | on macOS                                |
+
+    # The same exec chain runs on macOS, but has never run on a real Mac (hal-c2/hal-c2#1483).
+    @backlog
+    Examples:
+      | where    |
+      | on macOS |
 
   @backlog @mc
   Scenario Outline: A run that keeps using a lot is marked, and unmarked once it calms down

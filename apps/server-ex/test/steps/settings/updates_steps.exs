@@ -515,9 +515,10 @@ defmodule HalC2.Steps.Settings.Updates do
 
   # Starts the MC as the desktop app does, and the app's socket listening for control
   # messages; `plays` is what it answers a request with.
-  defp desktop_plays(%{desktop: %{}} = context, plays), do: %{context | plays: plays}
+  @doc false
+  def desktop_plays(%{desktop: %{}} = context, plays), do: %{context | plays: plays}
 
-  defp desktop_plays(context, plays) do
+  def desktop_plays(context, plays) do
     World.put_env("HAL_C2_DESKTOP_HOST", "1")
     Application.put_env(:hal_c2, :desktop_token, "desktop-update-token")
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :desktop_token) end)
@@ -561,7 +562,8 @@ defmodule HalC2.Steps.Settings.Updates do
   end
 
   # The next control message of `type` the desktop app is sent: its requestId.
-  defp control(context, type) do
+  @doc false
+  def control(context, type) do
     {frame, desktop} =
       Mc.await(
         context.desktop,
@@ -603,7 +605,8 @@ defmodule HalC2.Steps.Settings.Updates do
 
   # --- helpers -------------------------------------------------------------------------------
 
-  defp start_update(client, version) do
+  @doc false
+  def start_update(client, version) do
     id = System.unique_integer([:positive])
 
     client =
@@ -617,7 +620,8 @@ defmodule HalC2.Steps.Settings.Updates do
   end
 
   # The update's frames, through its `end` or error.
-  defp collect(client, id, frames) do
+  @doc false
+  def collect(client, id, frames) do
     {frame, client} = Mc.await(client, &(&1["id"] == id), 10_000)
     frames = frames ++ [frame]
     if frame["t"] in ["end", "error"], do: {frames, client}, else: collect(client, id, frames)

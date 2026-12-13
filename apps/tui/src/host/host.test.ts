@@ -219,6 +219,53 @@ describe("createHost", () => {
       host.destroy();
     });
 
+    // The project's hal-c2.json asks for a worktree; the project's folder turns out not to be
+    // a Git repository only after that (the file's read is held back until the refs answer).
+    // Both defaults inherit, so the file is read at all: a plain folder cannot hold a worktree.
+    it("keeps a plain folder's draft in the folder when hal-c2.json asks for a worktree", async () => {
+      let releaseFile!: () => void;
+      const fake = fakeClient({
+        getServerConfig: async () =>
+          ({
+            settings: { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: undefined },
+          }) as never,
+        listRefs: async () =>
+          ({
+            refs: [],
+            isRepo: false,
+            hasPrimaryRemote: false,
+            nextCursor: null,
+            totalCount: 0,
+          }) as never,
+        readFile: async (_cwd, path) => {
+          if (path !== "hal-c2.json") return null;
+          await new Promise<void>((resolve) => (releaseFile = resolve));
+          return { contents: JSON.stringify({ defaultThreadEnvMode: "worktree" }) } as never;
+        },
+      });
+      const host = createHost({
+        client: fake.client,
+        size: { columns: 140, rows: 40 },
+        log: () => {},
+        now: () => NOW,
+      });
+      fake.connect();
+      await host.idle();
+      host.dispatch("thread.new", { projectKey: "local:p1" });
+      // A macrotask turn runs every promise already settled: the refs are applied, and only then
+      // does the file arrive.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(host.state.get("newThread")).toMatchObject({ plainFolder: true });
+      releaseFile();
+      await host.idle();
+      expect(host.state.get("newThread")).toMatchObject({
+        plainFolder: true,
+        workspaceMode: "current",
+        worktreePath: null,
+      });
+      host.destroy();
+    });
+
     it("puts the highlight back on the current project when the search is cleared", () => {
       const fake = fakeClient({
         shellSnapshot: shell(undefined, [

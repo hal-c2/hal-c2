@@ -510,8 +510,26 @@ defmodule HalC2.PullRequests.GitHub do
       {:ok, _} ->
         {:error, {:failed, "The signed-in account could not be verified."}}
 
+      # A credential that may read pull requests can be refused `GET /user` (a plain 403,
+      # not a rate limit, which classifies apart): GraphQL names the same account.
+      {:error, {:failed, detail}} = error ->
+        if String.contains?(detail, "HTTP 403"),
+          do: graphql_viewer(cwd, host, error),
+          else: error
+
       error ->
         error
+    end
+  end
+
+  defp graphql_viewer(cwd, host, refusal) do
+    case graphql(%{cwd: cwd, host: host}, "query { viewer { databaseId login } }") do
+      {:ok, %{"viewer" => %{"databaseId" => id, "login" => login}}}
+      when is_integer(id) and id > 0 and is_binary(login) and login != "" ->
+        {:ok, %{"id" => Integer.to_string(id), "login" => login}}
+
+      _ ->
+        refusal
     end
   end
 
@@ -978,7 +996,7 @@ defmodule HalC2.PullRequests.GitHub do
   # the last few of each, enough to find the newest from a trusted author (`activity/2`).
   # The rollup's contexts ride the same read so a wake can name the checks
   # that failed (`failed_checks/1`); no extra host call is made for them.
-  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { state submittedAt authorAssociation author { __typename login } } }"
+  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { state submittedAt authorAssociation author { __typename login } } }"
   # Kept apart: an Enterprise host whose schema has no merge queue rejects the whole
   # document over these, so a chunk that fails for them is read again without them
   # (`summaries_chunk/2`).
@@ -1058,6 +1076,7 @@ defmodule HalC2.PullRequests.GitHub do
             "title" => title,
             "url" => url,
             "headBranch" => pr["headRefName"],
+            "headSha" => trimmed(pr["headRefOid"]),
             "baseBranch" => pr["baseRefName"],
             "state" => state(pr),
             "isDraft" => pr["isDraft"] == true,

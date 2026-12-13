@@ -30,11 +30,13 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   @run_shown ~w(/run/media /run/mnt /run/systemd/resolve /run/current-system)
   @proxy_port 39_281
 
+  # Every contained launch checks; a kept refusal is probed again, so a machine the user
+  # fixes sandboxes the next turn.
   @impl true
   def check do
     with {:ok, bwrap} <- HalC2.Bwrap.executable(@purpose),
          {:ok, _socat} <- socat() do
-      HalC2.Bwrap.namespaces(bwrap, @namespaces, @purpose)
+      HalC2.Bwrap.namespaces(bwrap, @namespaces, @purpose, retry: true)
     end
   end
 
@@ -72,43 +74,93 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
         Enum.any?([home, "/tmp", "/run"], &AgentSandbox.within?(path, &1))
       end)
 
-    binds = binds(Enum.map(ro, &{"--ro-bind-try", &1}) ++ Enum.map(rw, &{"--bind-try", &1}))
+    mounts =
+      binds(Enum.map(ro, &{"--ro-bind-try", &1}) ++ Enum.map(rw, &{"--bind-try", &1}), home)
 
     ~w(--die-with-parent --new-session) ++
       @namespaces ++
       ~w(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run) ++
       Enum.flat_map(@run_shown, &["--ro-bind-try", &1, &1]) ++
       ["--tmpfs", home] ++
-      Enum.flat_map(binds, fn {flag, path} -> [flag, path, path] end) ++
-      Enum.flat_map(spec.protected, &["--ro-bind-try", &1, &1]) ++
+      Enum.flat_map(mounts, fn {flag, where, _shows} -> [flag, where, where] end) ++
+      Enum.flat_map(protected(spec.protected, mounts, home), &["--ro-bind-try", &1, &1]) ++
       egress(spec.endpoint) ++
       ["--chdir", spec.workspace, "/bin/sh", "-c", bridge(spec, socat), "sh" | argv]
   end
 
-  # The binds in the order they apply: a folder before what is inside it, or the outer
-  # bind would hide it. A path inside another bound one that leads through a symlink is
-  # bound where the link leads, since bubblewrap cannot mount on a symlink (mise's
-  # `installs/<tool>/latest`); one read-only inside another read-only is left out.
-  defp binds(binds) do
-    paths = Enum.map(binds, &elem(&1, 1))
-
+  # The binds as {flag, where, what it shows}, in the order they apply. A path that leads
+  # through a symlink is bound where the link leads, so a program that resolves it (a
+  # realpath'd working folder) gets the same access there, and at the path itself as
+  # well, unless that crosses a symlink inside the sandbox (mise's
+  # `installs/<tool>/latest` in a bound folder): bubblewrap cannot mount on one, and it
+  # leads to the bind where it leads anyway.
+  #
+  # The order rule: a mount covers whatever was mounted inside it before it, so a folder
+  # comes before what is inside it (the shallower path first), and at the same place a
+  # writable bind wins over a read-only one. A read-only bind right inside another
+  # read-only one is left out; inside a writable one it stays, or it would be writable.
+  defp binds(binds, home) do
     binds
-    |> Enum.map(fn {flag, path} ->
-      inside? = Enum.any?(paths, &(&1 != path and AgentSandbox.within?(path, &1)))
+    |> Enum.flat_map(fn {flag, path} ->
       real = Paths.real(path)
-      {flag, if(inside? and real != path, do: real, else: path)}
+      for where <- Enum.uniq([real, path]), do: {flag, where, real}
     end)
+    |> Enum.sort_by(fn {flag, where, _} -> {depth(where), flag == "--ro-bind-try"} end)
     |> Enum.uniq_by(&elem(&1, 1))
-    |> then(fn binds ->
-      shown = for {"--ro-bind-try", path} <- binds, do: path
-
-      Enum.reject(binds, fn {flag, path} ->
+    |> Enum.reduce([], fn {_, where, real} = bind, mounts ->
+      if where == real or plain?(where, mounts, home), do: [bind | mounts], else: mounts
+    end)
+    |> Enum.reverse()
+    |> then(fn mounts ->
+      Enum.reject(mounts, fn {flag, where, _} = bind ->
         flag == "--ro-bind-try" and
-          Enum.any?(shown, &(&1 != path and AgentSandbox.within?(path, &1)))
+          match?({"--ro-bind-try", _, _}, covering(where, List.delete(mounts, bind)))
       end)
     end)
-    |> Enum.sort_by(fn {_, path} -> path |> Path.split() |> length() end)
   end
+
+  # The protected paths, read-only both where they are and where they lead.
+  defp protected(paths, mounts, home) do
+    for path <- paths,
+        real = Paths.real(path),
+        where <- Enum.uniq([real, path]),
+        where == real or plain?(where, mounts, home),
+        do: where
+  end
+
+  # Whether no part of `path` is a symlink inside the sandbox, with the binds `mounts`
+  # over the sandbox's own: the system shown read-only, and the empty tmpfs folders, in
+  # which bubblewrap makes the folders a bind needs. A mount is {flag, where, shows}.
+  defp plain?(path, mounts, home) do
+    base =
+      [{nil, "/", "/"}] ++
+        for(dir <- ["/tmp", "/run", home], do: {nil, dir, nil}) ++
+        for(dir <- @run_shown, do: {nil, dir, dir})
+
+    path
+    |> Path.split()
+    |> Enum.scan(&Path.join(&2, &1))
+    |> Enum.all?(fn part ->
+      case covering(part, mounts ++ base) do
+        # A tmpfs folder, or a mount's own place, which bubblewrap made a folder.
+        {_, where, shows} when shows == nil or where == part ->
+          true
+
+        {_, where, shows} ->
+          shown = Path.join(shows, Path.relative_to(part, where))
+          not match?({:ok, %File.Stat{type: :symlink}}, File.lstat(shown))
+      end
+    end)
+  end
+
+  # The deepest of `mounts` that `path` is at or inside.
+  defp covering(path, mounts) do
+    mounts
+    |> Enum.filter(fn {_, where, _} -> AgentSandbox.within?(path, where) end)
+    |> Enum.max_by(fn {_, where, _} -> depth(where) end, fn -> nil end)
+  end
+
+  defp depth(path), do: path |> Path.split() |> length()
 
   defp egress(%{socket: socket}), do: ["--ro-bind", Path.dirname(socket), @egress]
 

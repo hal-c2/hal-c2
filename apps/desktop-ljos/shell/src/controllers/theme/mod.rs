@@ -571,6 +571,17 @@ pub fn derive_palette(canvas: &str, accent: &str) -> Map<String, Json> {
     .unwrap_or_default()
 }
 
+/// The accent the system names for `appearance`, as `#rrggbb`.
+fn system_accent(engine: &Engine, appearance: &str) -> Option<String> {
+    let scheme = if appearance == DARK {
+        ljos::prelude::ColorScheme::Dark
+    } else {
+        ljos::prelude::ColorScheme::Light
+    };
+    let c = ljos::system::system_prefs(engine).accent?.in_scheme(scheme);
+    Some(format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b))
+}
+
 // --- The view -----------------------------------------------------------------
 
 /// One window's themes: what its `Themes` shows and its commands reach.
@@ -579,6 +590,8 @@ struct View {
     settings: Settings,
     object: Option<ObjectId>,
     system_dark: Cell<bool>,
+    /// Whether the standard look takes the system's accent (macOS).
+    follows_accent: Cell<bool>,
     appearance: RefCell<&'static str>,
     resolved_id: RefCell<String>,
     /// The cycle's toast, replaced however fast the shortcut is pressed.
@@ -794,6 +807,15 @@ impl View {
         }
         for (role, color) in object_of(data.fixed.get(appearance)) {
             colors.entry(role).or_insert(color);
+        }
+        // The standard look takes the accent the user picked for the
+        // system; a theme chosen keeps its own, and so does theme.json
+        // naming one, which lies over this.
+        if id == STANDARD_ID
+            && self.follows_accent.get()
+            && let Some(accent) = system_accent(engine, appearance)
+        {
+            color::with_accent(&mut colors, &accent);
         }
         // The interface rows of Settings → Appearance that are colours:
         // what diffs draw additions and deletions in, and how solid menus,
@@ -1667,6 +1689,7 @@ impl Controller for Themes {
             settings: Settings::of(engine),
             object,
             system_dark: Cell::new(ljos::color_scheme(engine) == ljos::prelude::ColorScheme::Dark),
+            follows_accent: Cell::new(cfg!(target_os = "macos")),
             appearance: RefCell::new(LIGHT),
             resolved_id: RefCell::new(STANDARD_ID.to_owned()),
             cycle_toast: RefCell::new(String::new()),
@@ -1728,6 +1751,24 @@ impl Controller for Themes {
                     });
                 },
             );
+        }
+        // And the system's accent, which the standard look takes.
+        if let Some(hints) = ljos::style_hints(engine) {
+            let weak = Rc::downgrade(&view);
+            let _ = engine.watch(hints, StyleHints::ACCENT_COLOR.index, move |engine, _| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                if !view.follows_accent.get() {
+                    return;
+                }
+                let resolve_later = view.clone();
+                view.bridge.defer(engine, move |engine| {
+                    resolve_later
+                        .bridge
+                        .if_open(engine, || resolve_later.resolve(engine));
+                });
+            });
         }
         view.resolve(engine);
         view.show_editing(engine);
@@ -1937,6 +1978,14 @@ impl Themes {
     /// The appearance drawn now.
     pub fn appearance(&self) -> &'static str {
         *self.view.appearance.borrow()
+    }
+
+    /// Whether the standard look takes the system's accent: on macOS from
+    /// the start, elsewhere when a host or test asks.
+    pub fn set_follows_system_accent(&self, engine: &Engine, follows: bool) {
+        if self.view.follows_accent.replace(follows) != follows {
+            self.view.resolve(engine);
+        }
     }
 
     /// The theme drawn now; [`STANDARD_ID`] for the standard look.

@@ -1,11 +1,14 @@
 import {
   CHAT_CONTENT_MAX_WIDTH,
   COMPOSER_MIN_EDITOR_ROWS,
+  RIGHT_PANEL_WIDTH,
+  SOURCE_CONTROL_PANEL_WIDTH,
   resolveChatColumnLayout,
   resolveChatVerticalLayout,
   type ChatColumnLayout,
   type ChatVerticalLayout,
 } from "../layout.ts";
+import { SOURCE_CONTROL_PANEL } from "./sourceControl.ts";
 
 /** Key-routing modes: the focus modes, the new-thread draft, and `list` (the thread list
  * has the keys; its "list" keymap is live). */
@@ -117,6 +120,7 @@ export function buildTuiLayoutState(input: TuiLayoutInput): TuiLayoutState {
     size.columns,
     input.rightPanel !== null,
     input.sidebarCollapsed,
+    input.rightPanel === SOURCE_CONTROL_PANEL ? SOURCE_CONTROL_PANEL_WIDTH : RIGHT_PANEL_WIDTH,
   );
   const contentWidth = Math.min(CHAT_CONTENT_MAX_WIDTH, columns.chatWidth);
   const popoverRows = input.popoverRows ?? 0;

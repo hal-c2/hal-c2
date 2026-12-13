@@ -956,6 +956,7 @@ defmodule HalC2.UpgradeTest do
         terminals: %{},
         lost: %{},
         unreached: %{},
+        services: %{},
         terminal_windows: %{},
         following: %{},
         trace: nil

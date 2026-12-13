@@ -317,6 +317,7 @@ pub fn install(engine: &Engine, config_dir: Option<PathBuf>) {
     *state.watcher.borrow_mut() = path.as_ref().and_then(|p| watch(p, &state.changes));
     *state.path.borrow_mut() = path;
     Bridge::of(engine).watch(engine, "theme", apply_base_theme);
+    platform_window::on_reduced_transparency(engine, show);
     if let Some(theme) = Bridge::of(engine).published(engine, "theme") {
         apply_base_theme(engine, &theme);
     }
@@ -763,6 +764,8 @@ fn show(engine: &Engine) {
     let d = Derived::of(&file, &base);
     let cx = Cx::new(engine, obj);
     let atom = |s: &str| Atom::from(s);
+    // Reduce Transparency: the window is solid, whatever the file asks.
+    let see_through = file.loaded && !platform_window::reduced_transparency(engine);
     engine.batch(|| {
         let _ = cx.set(ThemeStore::LOADED, file.loaded);
         let _ = cx.set(ThemeStore::BASE_LOADED, !base.theme.is_null());
@@ -794,21 +797,24 @@ fn show(engine: &Engine) {
         let _ = cx.set(ThemeStore::FONT_SIZE_PROMPT, d.prompt);
         let _ = cx.set(ThemeStore::FONT_SIZE_CODE, d.code);
         let _ = cx.set(ThemeStore::FONT_SIZE_TERMINAL, d.terminal);
-        let loaded = file.loaded;
         let _ = cx.set(
             ThemeStore::WINDOW_OPACITY,
-            if loaded { file.window_opacity } else { 1.0 },
+            if see_through {
+                file.window_opacity
+            } else {
+                1.0
+            },
         );
         let _ = cx.set(
             ThemeStore::WINDOW_TRANSPARENT,
-            loaded && file.window_transparent,
+            see_through && file.window_transparent,
         );
-        let _ = cx.set(ThemeStore::WINDOW_BLUR, loaded && file.window_blur);
+        let _ = cx.set(ThemeStore::WINDOW_BLUR, see_through && file.window_blur);
         let _ = cx.set(
             ThemeStore::WINDOW_LIQUID_GLASS,
-            loaded && file.window_liquid_glass,
+            see_through && file.window_liquid_glass,
         );
-        let _ = cx.set(ThemeStore::FRAMELESS, !loaded || file.frameless);
+        let _ = cx.set(ThemeStore::FRAMELESS, !file.loaded || file.frameless);
         let _ = cx.notify(ThemeStore::PALETTE.index);
     });
     // ShellRuntime::applyWindowTheme: what the window and the application

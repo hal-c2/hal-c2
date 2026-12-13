@@ -127,6 +127,24 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(&format!("{Q} opens in the browser"), |world, c, _| {
+        let address = c[0].clone();
+        world.wait_for_with(
+            move |w| w.opened_urls() == [address.clone()],
+            |w| format!("the browser opened {}", show(&json!(w.opened_urls()))),
+        )
+    });
+    // Nothing reached the browser.
+    steps.step("nothing opens", |world, _, _| {
+        world.sync()?;
+        let opened = world.opened_urls();
+        expect!(
+            opened.is_empty(),
+            "the browser opened {}",
+            show(&json!(opened))
+        );
+        Ok(())
+    });
     steps.step("nothing is opened", |world, _, _| {
         let mut opened: Vec<String> = world.opened_urls();
         for rpc in &world.mc.calls {

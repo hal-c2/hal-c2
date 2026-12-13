@@ -241,6 +241,103 @@ defmodule HalC2.Steps.SourceControl.Errors do
     context
   end
 
+  # Git refuses to switch to a branch another worktree holds: a message git words
+  # itself, which the MC names a cause for (`reason`) without quoting any of it.
+  step "a git command fails with a well-known error", context do
+    World.git!(context.cwd, ["branch", "feature/busy"])
+    elsewhere = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "busy-worktree"), "wt")
+    World.git!(context.cwd, ["worktree", "add", "-q", elsewhere, "feature/busy"])
+    context
+  end
+
+  step "the failure is shown", context do
+    {reply, context} =
+      World.call(context, "vcs.switchRef", %{"cwd" => context.cwd, "refName" => "feature/busy"})
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the message names the cause", context do
+    assert {:error, message, detail} = context.reply
+    assert detail["reason"] == "branch_checked_out_in_worktree"
+    assert message =~ "(branch_checked_out_in_worktree)"
+    context
+  end
+
+  # The remote's branch is rewritten and the checkout fetches without a forcing `+`, so
+  # git itself rejects the fetch as not a fast-forward.
+  step "git rejects a fetch of {string} as not a fast-forward", %{args: [branch]} = context do
+    World.git!(context.cwd, ["checkout", "-q", "-b", branch])
+    World.commit!(context.cwd, %{"src/tax.ts" => "export const tax = 1\n"}, "Add tax")
+    World.git!(context.cwd, ["push", "-q", "-u", "origin", branch])
+
+    World.git!(context.cwd, [
+      "config",
+      "remote.origin.fetch",
+      "refs/heads/*:refs/remotes/origin/*"
+    ])
+
+    other = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "rewriter"), "clone")
+    World.git!(context.cwd, ["clone", "-q", "--branch", branch, context.bare, other])
+    World.git!(other, ["reset", "-q", "--hard", "HEAD~1"])
+    World.commit!(other, %{"src/tax.ts" => "export const tax = 2\n"}, "Add tax again")
+    World.git!(other, ["push", "-q", "--force", "origin", branch])
+
+    {out, status} =
+      System.cmd("git", ["fetch", "origin"], cd: context.cwd, stderr_to_stdout: true)
+
+    assert status != 0 and out =~ "non-fast-forward"
+    context
+  end
+
+  # The MC fetches a branch's upstream whenever it refreshes the status.
+  step "the user fetches", context do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the failure does not say the remote has commits this branch doesn't have", context do
+    case context.reply do
+      {:error, message, _} -> refute message =~ "The remote has commits this branch doesn't have"
+      {:ok, _} -> :ok
+    end
+
+    context
+  end
+
+  # `gh api user` is refused with a plain 403; GraphQL still names the account.
+  step "the GitHub credential can read pull requests but is refused its user profile",
+       context do
+    HalC2.PullRequests.invalidate(%{})
+
+    context
+    |> HalC2.Steps.SourceControl.Shared.open_pull_request(42)
+    |> World.cli_rules([
+      %{
+        "args" => ["api user"],
+        "stderr" => "gh: Resource not accessible by personal access token (HTTP 403)\n",
+        "exit" => 1
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["viewer { databaseId login }"],
+        "stdout" => %{"data" => %{"viewer" => %{"databaseId" => 7, "login" => "monalisa"}}}
+      }
+    ])
+  end
+
+  step "the MC reads pull request {int}", %{args: [number]} = context do
+    assert number == context.pr_number
+    Map.put(context, :detail, HalC2.Steps.SourceControl.Shared.pr_detail!(context))
+  end
+
+  step "the account is confirmed another way and the pull request is read", context do
+    assert %{"title" => _} = context.detail
+    assert World.cli_calls(context, "api user") != []
+    assert World.cli_calls(context, "api graphql") |> Enum.any?(&(&1["stdin"] =~ "viewer {"))
+    context
+  end
+
   step "the user is told the repository could not be found on GitHub", context do
     assert {:error, message, detail} = context.reply
     assert detail["provider"] == "github"

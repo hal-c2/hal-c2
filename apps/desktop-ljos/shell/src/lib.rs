@@ -58,6 +58,7 @@ pub mod theme;
 pub mod this_machine;
 pub mod thread_view;
 pub mod time_zone;
+pub mod title_bar;
 pub mod window_mc;
 
 use std::path::{Path, PathBuf};
