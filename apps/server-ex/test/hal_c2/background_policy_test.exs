@@ -8,9 +8,12 @@ defmodule HalC2.BackgroundPolicyTest do
   @moduletag :tmp_dir
 
   # Settings read and write under the home, which the module before may have left
-  # holding a settings.json that cannot be read.
+  # holding a settings.json that cannot be read. The MC's own power probe reads no
+  # supplies but the ones a test makes: the host's own come and go (a USB-C source).
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
+    Application.put_env(:hal_c2, :power_supply_dir, Path.join(dir, "no-power-supplies"))
+    on_exit(fn -> Application.delete_env(:hal_c2, :power_supply_dir) end)
     start_supervised!(HalC2.Settings)
     start_supervised!(BackgroundPolicy)
     :ok
@@ -146,8 +149,7 @@ defmodule HalC2.BackgroundPolicyTest do
   # it, so a desktop whose clock is ten minutes off either way reads fresh, not stale forever.
   test "a report stamped ten minutes off the MC's clock, received now, reads fresh" do
     # The MC's own reading has no receive age.
-    assert {%{"source" => source}, nil} = BackgroundPolicy.host_power()
-    assert source in ["unknown", "node-linux"]
+    assert {%{"source" => "unknown"}, nil} = BackgroundPolicy.host_power()
 
     for minutes <- [-10, 10] do
       stop_supervised!(BackgroundPolicy)
