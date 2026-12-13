@@ -123,6 +123,11 @@ defmodule HalC2.Steps.Orchestration.Search do
     Map.put(context, :reply, reply)
   end
 
+  step "a client searches for a query of only accent marks", context do
+    {reply, context} = search(context, %{"query" => "\u0301 \u0301"})
+    Map.put(context, :reply, reply)
+  end
+
   step "a client searches for {string} with limit {int}", %{args: [query, limit]} = context do
     {reply, context} = search(context, %{"query" => query, "limit" => limit})
     Map.put(context, :reply, reply)

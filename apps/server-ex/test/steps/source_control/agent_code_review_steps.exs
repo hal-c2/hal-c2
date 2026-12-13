@@ -1276,6 +1276,45 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The fake GitHub's SSH, wrapped: each fetch says so in `held`, naming its process, and
+  # waits there for as long as the directory lasts.
+  step "the fetches of a review's checkout wait until they are let go", context do
+    dir = Mc.tmp_dir(context.mc, "held-fetch")
+    ssh = Path.join(dir, "ssh")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
+    while [ -d '#{dir}' ]; do sleep 0.05; done
+    """)
+
+    File.chmod!(ssh, 0o755)
+    World.put_env("GIT_SSH_COMMAND", ssh)
+    Map.put(context, :held_fetch, dir)
+  end
+
+  step "the checkout of \#{int} is being fetched", context do
+    held = Path.join(context.held_fetch, "held")
+
+    {_, 0} =
+      System.cmd("timeout", ["15", "sh", "-c", "until [ -e '#{held}' ]; do sleep 0.05; done"])
+
+    Map.put(context, :fetching, held |> File.read!() |> String.trim())
+  end
+
+  # The fetch's process is gone, or only waits to be reaped. Stop ends the run with an
+  # exit signal and returns before the run has gone, so this waits for it first.
+  step "nothing fetches \#{int} any more", context do
+    drain_plugin()
+
+    case File.read("/proc/#{context.fetching}/stat") do
+      {:ok, stat} -> assert stat |> String.split(") ", parts: 2) |> List.last() =~ ~r/^Z/
+      _ -> :ok
+    end
+
+    context
+  end
+
   step "the user's own checkout of {string} is not touched", context do
     assert checkout_state(context.root) == context.untouched
     context
@@ -2068,6 +2107,30 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
              %{"line" => 4, "position" => %{"kind" => "added", "newLine" => 4}}
            ] = review["comments"]
 
+    context
+  end
+
+  step "the reviews list shows \#{int} waiting without its summary or comments",
+       %{args: [number]} = context do
+    {_, context} = await_review(context, number, &(&1["status"] == "waiting"))
+    listed = review(context.reviews_last, number)
+    assert %{"status" => "waiting", "verdict" => "request-changes"} = listed
+    assert is_binary(listed["version"]) and listed["headline"] =~ "2"
+
+    for field <- ~w(summary comments general validation),
+        do: refute(Map.has_key?(listed, field), "the list has #{field}: #{inspect(listed)}")
+
+    context
+  end
+
+  step "opening the review of \#{int} reads its verdict, summary and comments",
+       %{args: [number]} = context do
+    {reply, context} = plugin(context, "review", %{"key" => key(context, number)})
+    assert {:ok, review} = reply
+    assert %{"verdict" => "request-changes", "status" => "waiting"} = review
+    assert review["summary"] == "The limits are never enforced."
+    assert [%{"line" => 1}, %{"line" => 4}] = review["comments"]
+    assert review["version"] == review(context.reviews_last, number)["version"]
     context
   end
 
@@ -3747,6 +3810,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     found = fn value ->
       with %{} <- value,
            %{} = review <- review(value, number),
+           review = opened(review),
            true <- !!fun.(review),
            do: review,
            else: (_ -> nil)
@@ -3768,6 +3832,19 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
 
       {found.(frame["value"]), context}
+    end
+  end
+
+  # `review` from the `reviews` list with its findings, which the list leaves out, read
+  # by the `review` call as the Reviews page reads the review it opens.
+  defp opened(review) do
+    case HalC2Plugins.CodeReview.call("review", %{"key" => review["key"]}, %{}) do
+      {:ok, full} ->
+        full = full |> JSON.encode!() |> JSON.decode!()
+        Map.merge(review, Map.take(full, ~w(summary comments general validation)))
+
+      _ ->
+        review
     end
   end
 

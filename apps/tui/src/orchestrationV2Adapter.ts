@@ -387,6 +387,25 @@ function itemSummary(item: OrchestrationV2TurnItem): string {
 /** The MC's result for a subagent that ended without one (desktop TimelineSummary's subagentDetail). */
 const SUBAGENT_PLACEHOLDER = /^Child task ended with status\b/i;
 
+/** The run states in which a notice's `interrupt` still stops something. */
+const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting"]);
+
+/** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
+const NOTICE_ACTION_HINTS: Record<string, string> = { interrupt: "Esc stops this turn" };
+
+/**
+ * What a notice's actions read as in the timeline: the key for each action it
+ * still offers. A notice offers `interrupt` only while its own run works.
+ */
+export function noticeActionHints(
+  item: Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+): string[] {
+  const run = projection.runs.find((candidate) => candidate.id === item.runId);
+  if (!run || !NOTICE_RUN_WORKING.has(run.status)) return [];
+  return (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? []);
+}
+
 function itemPayload(
   item: OrchestrationV2TurnItem,
   projection: OrchestrationV2ThreadProjection,
@@ -527,6 +546,18 @@ function itemPayload(
             childThreadId: item.workerThreadId,
           }
         : { title: itemSummary(item), status, data: item };
+    case "system_notice": {
+      // A titled notice's row shows its title, so the message moves to the detail.
+      const hints = noticeActionHints(item, projection);
+      // The key leads: the row clips its tail.
+      const detail = [
+        ...hints,
+        item.title?.trim() && item.title.trim() !== item.message ? item.message : "",
+      ]
+        .filter((part) => part !== "")
+        .join(" · ");
+      return { title: itemSummary(item), ...(detail ? { detail } : {}), status, data: item };
+    }
     case "error":
       if (item.retry) {
         return {

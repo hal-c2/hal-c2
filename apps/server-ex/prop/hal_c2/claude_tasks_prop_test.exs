@@ -25,6 +25,10 @@ defmodule HalC2.ClaudeTasksPropTest do
   # The fake's session, which names Claude's task list.
   @session "fake-session-1"
 
+  setup_all do
+    HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
+  end
+
   property "a Claude thread's task list is the list Claude keeps",
     numtests: HalC2.Prop.numtests(30),
     max_size: 20 do
@@ -33,7 +37,6 @@ defmodule HalC2.ClaudeTasksPropTest do
         start()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :claude_command)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))

@@ -1429,6 +1429,9 @@ defmodule HalC2.OrchestrationTest do
              HalC2.Search.threads(%{"query" => "hello"})
 
     assert {:ok, %{"matches" => []}} = HalC2.Search.threads(%{"query" => "100%"})
+
+    # Two characters, but only accent marks: no word is left to look for once folded.
+    assert {:error, "Invalid search" <> _} = HalC2.Search.threads(%{"query" => "\u0301 \u0301"})
   end
 
   test "a scheduled task sends its prompt into its thread when run" do

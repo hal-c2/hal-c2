@@ -63,6 +63,12 @@ const config = (environmentId: string) => ({
 export interface StreamSub {
   readonly offset: number | null;
   readonly handle: string | undefined;
+  /** The window the sub asked for (`{items}` or `{floor}`); absent: the whole thread. */
+  readonly window: { readonly items?: number; readonly floor?: number | null } | undefined;
+  /** The first run (ordinal) the snapshot held: null is the thread's start. */
+  floor?: number | null;
+  /** The snapshot's rows, as `kind:id`. */
+  rows?: string[];
   /** "snapshot": the whole thread; "events": what came after the offset; "refused". */
   answer: "snapshot" | "events" | "refused";
   /** The events this sub was sent, by sequence. */
@@ -134,6 +140,35 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
   const head = () => log.at(-1)?.[0] ?? 100;
   const send = (ws: ServerWebSocket<SocketData>, frame: unknown) => ws.send(JSON.stringify(frame));
 
+  // What the MC's `Streams.View` does for a window (view.ex `tail` and `in_window?`): the
+  // floor is the ordinal of the oldest of the newest runs that together hold `items`
+  // turn items (null: every run), and a turn item, message or node is held when its run is
+  // at or above the floor, a queued run whatever its ordinal, a rolled-back one never.
+  const windowFloor = (rows: ReadonlyArray<ThreadRow>, items: number): number | null => {
+    const counts = new Map<unknown, number>();
+    for (const [kind, , entity] of rows) {
+      if (kind === "turn-item") counts.set(entity.runId, (counts.get(entity.runId) ?? 0) + 1);
+    }
+    const runs = rows
+      .filter(([kind, , run]) => kind === "run" && run.status !== "rolled_back")
+      .map(([, id, run]) => ({ id, ordinal: Number(run.ordinal ?? 0) }))
+      .sort((a, b) => b.ordinal - a.ordinal);
+    let count = 0;
+    for (const [at, run] of runs.entries()) {
+      count += counts.get(run.id) ?? 0;
+      if (count >= items) return at === runs.length - 1 ? null : run.ordinal;
+    }
+    return null;
+  };
+
+  const inWindow = (rows: ReadonlyArray<ThreadRow>, floor: number | null, row: ThreadRow) => {
+    if (!["turn-item", "message", "node"].includes(row[0])) return true;
+    const run = rows.find(([kind, id]) => kind === "run" && id === row[2].runId)?.[2];
+    if (run === undefined) return true;
+    if (run.status === "rolled_back") return false;
+    return run.status === "queued" || floor === null || Number(run.ordinal ?? 0) >= floor;
+  };
+
   const snapshotRows = (): ThreadRow[] => {
     const entities = new Map<string, ThreadRow>();
     for (const row of options.rows) entities.set(`${row[0]}\u0000${row[1]}`, row);
@@ -157,7 +192,14 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     const offset = typeof frame.offset === "number" ? frame.offset : null;
     const handle = typeof frame.handle === "string" ? frame.handle : undefined;
     const resumes = offset !== null && handle === HANDLE && offset <= head();
-    const sub: StreamSub = { offset, handle, answer: resumes ? "events" : "snapshot", sent: [] };
+    const window = frame.window as StreamSub["window"];
+    const sub: StreamSub = {
+      offset,
+      handle,
+      window,
+      answer: resumes ? "events" : "snapshot",
+      sent: [],
+    };
     subs.push(sub);
     for (const entry of live) if (entry.ws === ws && entry.id === id) live.delete(entry);
     if (!online) {
@@ -167,15 +209,24 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     }
     const entry: Live = { ws, id, sub, at: resumes ? offset : head() };
     if (!resumes) {
+      let rows = snapshotRows();
+      let floor: number | null | undefined;
+      if (window !== undefined) {
+        floor =
+          window.items === undefined ? (window.floor ?? null) : windowFloor(rows, window.items);
+        rows = rows.filter((row) => inWindow(rows, floor!, row));
+        sub.floor = floor;
+      }
+      sub.rows = rows.map(([kind, rowId]) => `${kind}:${rowId}`);
       send(ws, {
         t: "snapshot",
         id,
-        rows: snapshotRows(),
+        rows,
         part: 0,
         done: true,
         offset: head(),
         at: Date.now(),
-        floor: null,
+        ...(floor === undefined ? { floor: null } : { floor }),
         handle: HANDLE,
       });
     }
