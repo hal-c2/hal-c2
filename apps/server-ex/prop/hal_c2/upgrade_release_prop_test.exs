@@ -4,15 +4,20 @@ defmodule HalC2.UpgradeReleasePropTest do
   in this VM, from a release root in a scratch home. Each update brings a new
   version of a GenServer, whose state it may keep in another shape, and of a
   supervisor, whose children it may add, drop or change, and may bring a module
-  loading a NIF. A process may hold a version's code meanwhile.
+  loading a NIF. A process may hold a version's code meanwhile. Each brings a
+  dependency at the version the MC runs, 1.0.0, built as the first release had it or
+  built anew (hal-c2#2258).
 
   The model: an update installs in place unless it brings native code or a process
   still runs the code of the update before the module it replaces, and then the MC
   restarts into the new version through its service instead. In place, the GenServer
   keeps its pid and its state migrated through every shape between, the supervisor
   runs exactly the new children, a child whose spec did not change keeps its pid, and
-  no process but the one holding it runs replaced code. A restart ends the case: this
-  VM cannot boot into the new release.
+  no process but the one holding it runs replaced code. The dependency runs the build
+  the update brought; one built anew goes in as `1.0.0+<build>`, the first build as
+  plain `1.0.0`, and the first release's directory and release file never change, so
+  going back boots what it ran. A restart ends the case: this VM cannot boot into the
+  new release.
 
   An update whose `code_change/3` raises fails past the point of no return, and the
   release handler restarts the node on the release it ran (`init:restart/0`), which
@@ -34,6 +39,8 @@ defmodule HalC2.UpgradeReleasePropTest do
   alias HalC2.Upgrade.Tree
 
   @ids [:a, :b, :c]
+  @dep :hal_c2_prop_dep
+  @probe :hal_c2_prop_dep_probe
   @continue "continueRunningThreads"
 
   property "an update installs in place, or restarts only when it must",
@@ -59,11 +66,11 @@ defmodule HalC2.UpgradeReleasePropTest do
   # --- model ------------------------------------------------------------------------
 
   # The version installed (0 the first), the counter's shape and the shapes its state
-  # migrated from, the supervisor's children, and whether a process holds the
-  # counter's code (`:current`, or `:old` once an update replaced it). `done` once the
-  # MC restarted.
+  # migrated from, the supervisor's children, the dependency's build running, and
+  # whether a process holds the counter's code (`:current`, or `:old` once an update
+  # replaced it). `done` once the MC restarted.
   def initial_state,
-    do: %{vsn: 0, shape: 0, history: [], children: %{}, holder: :none, done: false}
+    do: %{vsn: 0, shape: 0, history: [], children: %{}, dep: 0, holder: :none, done: false}
 
   # Once the MC restarted, all that is left is to see that it stayed where it was.
   def command(%{done: true}), do: {:call, __MODULE__, :version, []}
@@ -75,7 +82,7 @@ defmodule HalC2.UpgradeReleasePropTest do
         else: {:call, __MODULE__, :let_go, []}
 
     frequency([
-      {6, {:call, __MODULE__, :update, [boolean(), children(), boolean()]}},
+      {6, {:call, __MODULE__, :update, [boolean(), children(), boolean(), range(0, 2)]}},
       {1, {:call, __MODULE__, :update_native, [boolean()]}},
       {1, {:call, __MODULE__, :update_crash, [boolean()]}},
       {2, hold}
@@ -96,7 +103,7 @@ defmodule HalC2.UpgradeReleasePropTest do
   def next_state(%{holder: :old} = state, _result, {:call, _, :update, _}),
     do: %{state | done: true}
 
-  def next_state(state, _result, {:call, _, :update, [reshape, children, _continue]}) do
+  def next_state(state, _result, {:call, _, :update, [reshape, children, _continue, dep]}) do
     shape = if reshape, do: state.shape + 1, else: state.shape
     history = if reshape, do: state.history ++ [state.shape], else: state.history
     holder = if state.holder == :current, do: :old, else: state.holder
@@ -107,6 +114,7 @@ defmodule HalC2.UpgradeReleasePropTest do
         shape: shape,
         history: history,
         children: children,
+        dep: dep,
         holder: holder
     }
   end
@@ -117,7 +125,7 @@ defmodule HalC2.UpgradeReleasePropTest do
   def next_state(state, _result, {:call, _, :hold, []}), do: %{state | holder: :current}
   def next_state(state, _result, {:call, _, :let_go, []}), do: %{state | holder: :none}
 
-  def postcondition(%{holder: :old} = state, {:call, _, :update, [_, _, continue]}, result) do
+  def postcondition(%{holder: :old} = state, {:call, _, :update, [_, _, continue, dep]}, result) do
     # The install stops before anything changes and rolls back, and the MC restarts
     # into the new version instead.
     match?(%{reply: {:ok, _}, restarted: true, version_moved: false}, result) and
@@ -128,10 +136,11 @@ defmodule HalC2.UpgradeReleasePropTest do
       result.counter_state == {state.shape, state.history} and
       Map.new(result.children, fn {id, {value, _pid}} -> {id, value} end) == state.children and
       Map.new(result.children, fn {id, {_value, pid}} -> {id, pid} end) == result.before and
-      result.old_code == [result.holder]
+      result.old_code == [result.holder] and
+      result.dep_build == state.dep and dep_installed?(result, dep)
   end
 
-  def postcondition(state, {:call, _, :update, [reshape, children, _continue]}, result) do
+  def postcondition(state, {:call, _, :update, [reshape, children, _continue, dep]}, result) do
     shape = if reshape, do: state.shape + 1, else: state.shape
     history = if reshape, do: state.history ++ [state.shape], else: state.history
 
@@ -154,7 +163,8 @@ defmodule HalC2.UpgradeReleasePropTest do
       result.counter_state == {shape, history} and
       Map.new(result.children, fn {id, {value, _pid}} -> {id, value} end) == children and
       Enum.all?(kept) and Enum.all?(changed) and
-      Enum.sort(result.old_code) == Enum.sort(holders_of_old)
+      Enum.sort(result.old_code) == Enum.sort(holders_of_old) and
+      result.dep_build == dep and dep_installed?(result, dep)
   end
 
   def postcondition(_state, {:call, _, :update_native, [continue]}, result),
@@ -176,6 +186,17 @@ defmodule HalC2.UpgradeReleasePropTest do
   def postcondition(_state, {:call, _, :hold, []}, result), do: result == :lingering
   def postcondition(_state, {:call, _, :let_go, []}, result), do: result == :ok
 
+  # The new release names the dependency's first build as 1.0.0 and any other as
+  # 1.0.0+<build>, whose directory holds it; the first release still names 1.0.0, as
+  # first built.
+  defp dep_installed?(result, dep) do
+    {vsn, build} = result.dep_target
+    {base_vsn, base_build} = result.dep_base
+
+    if(dep == 0, do: vsn == "1.0.0", else: String.starts_with?(vsn, "1.0.0+")) and
+      build == md5(probe(dep)) and base_vsn == "1.0.0" and base_build == md5(probe(0))
+  end
+
   # A restart carries `continueRunningThreads` as asked to the boot it is for, which
   # takes it off the outcome; nothing else ever records it.
   defp continued?(result, continue),
@@ -188,7 +209,7 @@ defmodule HalC2.UpgradeReleasePropTest do
 
   # --- commands ---------------------------------------------------------------------
 
-  def update(reshape, children, continue) do
+  def update(reshape, children, continue, dep) do
     %{vsn: vsn, shape: shape} = Process.get(:versions)
     shape = if reshape, do: shape + 1, else: shape
     vsn = vsn + 1
@@ -203,7 +224,8 @@ defmodule HalC2.UpgradeReleasePropTest do
           {Services.counter(), Services.counter(vsn, shape)},
           {Services.sup(), Services.sup(vsn, children)}
         ],
-        continue
+        continue,
+        dep
       )
 
     if result.version_moved, do: Process.put(:versions, %{vsn: vsn, shape: shape})
@@ -216,7 +238,10 @@ defmodule HalC2.UpgradeReleasePropTest do
       counter_state: apply(Services.counter(), :state, []),
       children: children_now(),
       holder: Process.get(:holder),
-      old_code: old_code()
+      old_code: old_code(),
+      dep_build: apply(@probe, :build, []),
+      dep_target: dep_of(result.target),
+      dep_base: dep_of(release(0))
     })
   end
 
@@ -318,7 +343,7 @@ defmodule HalC2.UpgradeReleasePropTest do
 
   # Builds a bundle of the next version holding `modules` (`{module, beam}`) over the
   # running ones, puts it in the cache and asks the MC to update to it.
-  defp install(vsn, modules, continue) do
+  defp install(vsn, modules, continue, dep \\ Process.get(:dep)) do
     from = Upgrade.version()
     target = release(vsn)
     running = Process.get(:running)
@@ -330,7 +355,8 @@ defmodule HalC2.UpgradeReleasePropTest do
       for {mod, beam} <- [{Tree, tree} | modules],
           do: if(cur = running[mod], do: {mod, beam, cur}, else: {mod, beam})
 
-    archive = Mc.bundle(%{home: Process.get(:home)}, target, %{}, entries)
+    libs = %{@dep => {"1.0.0", [{@probe, probe(dep)}]}}
+    archive = Mc.bundle(%{home: Process.get(:home)}, target, manifest(target, libs), entries)
     :ok = Source.put(target, Upgrade.platform(), archive)
     reply = Upgrade.update(%{"targetVersion" => target, @continue => continue})
 
@@ -341,10 +367,12 @@ defmodule HalC2.UpgradeReleasePropTest do
 
     if moved do
       Process.put(:running, Map.merge(running, Map.new(modules)))
+      Process.put(:dep, dep)
     end
 
     %{
       reply: reply,
+      target: target,
       restarted: restarted,
       version_moved: moved,
       from: from,
@@ -373,6 +401,44 @@ defmodule HalC2.UpgradeReleasePropTest do
         do: :persistent_term.put({Upgrade, :version}, ran),
         else: :persistent_term.erase({Upgrade, :version})
     end
+  end
+
+  # The dependency's version in release `vsn`, and the build in its directory.
+  defp dep_of(vsn) do
+    root = Upgrade.release_root()
+    rel = HalC2.Upgrade.Release.rel_file(Path.join(root, "releases"), vsn)
+    {:ok, [{:release, _, _, apps}]} = :file.consult(String.to_charlist(rel))
+    {@dep, dep_vsn} = List.keyfind(apps, @dep, 0)
+    beam = Path.join([root, "lib", "#{@dep}-#{dep_vsn}", "ebin", "#{@probe}.beam"])
+    {to_string(dep_vsn), md5(String.to_charlist(beam))}
+  end
+
+  # `build() -> n.`, the dependency's `n`th build.
+  defp probe(n) do
+    forms = [
+      {:attribute, 1, :module, @probe},
+      {:attribute, 1, :export, [build: 0]},
+      {:function, 1, :build, 0, [{:clause, 1, [], [], [{:integer, 1, n}]}]}
+    ]
+
+    {:ok, @probe, beam} = :compile.forms(forms, [:binary])
+    beam
+  end
+
+  # Of a beam, or of the beam file at a path.
+  defp md5(beam) do
+    {:ok, {@probe, md5}} = :beam_lib.md5(beam)
+    md5
+  end
+
+  # The manifest of release `vsn` with the dependency; for a bundle, with `libs`.
+  defp manifest(vsn, libs \\ nil) do
+    manifest =
+      Mc.manifest(vsn)
+      |> put_in(["applications", "#{@dep}"], "1.0.0")
+      |> put_in(["dependencies", "#{@dep}"], "1.0.0")
+
+    if libs, do: Map.put(manifest, "libs", libs), else: manifest
   end
 
   defp start_version do
@@ -426,6 +492,7 @@ defmodule HalC2.UpgradeReleasePropTest do
     Process.put(:home, home)
     Process.put(:paths, :code.get_path())
     Process.put(:versions, %{vsn: 0, shape: 0})
+    Process.put(:dep, 0)
 
     # Version 0 of each service runs, and is in the running release.
     running = %{
@@ -442,7 +509,15 @@ defmodule HalC2.UpgradeReleasePropTest do
     Process.put(:running, running)
     root = Path.join(home, "release")
     HalC2.Test.Release.root(root, base, Mc.manifest(base))
-    HalC2.Test.Release.write(root, base, Map.to_list(running), Mc.manifest(base))
+    # The dependency as first built runs, from its directory in the release.
+    HalC2.Test.Release.lib(root, @dep, "1.0.0", [{@probe, probe(0)}])
+
+    HalC2.Test.Release.write(root, base, Map.to_list(running), manifest(base), [], [
+      {@dep, "1.0.0"}
+    ])
+
+    probe = Path.join([root, "lib", "#{@dep}-1.0.0", "ebin", "#{@probe}.beam"])
+    {:module, @probe} = :code.load_binary(@probe, String.to_charlist(probe), probe(0))
     System.put_env("RELEASE_ROOT", root)
     System.put_env("HAL_C2_SERVICE", "1")
     test = self()
@@ -482,6 +557,9 @@ defmodule HalC2.UpgradeReleasePropTest do
     :persistent_term.erase({Upgrade, :continue_threads})
     :code.set_path(Process.get(:paths))
     Mc.restore_modules()
+    :code.purge(@probe)
+    :code.delete(@probe)
+    :code.purge(@probe)
     File.rm_rf(Process.get(:home))
   end
 end

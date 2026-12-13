@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2fe68b09bdcf70d3cd4ee56d48ee48e3a757772424fbaef0b4fe3976cd33a8ef # shrinks to ops = [Change { mc: 1, thread: 0, live: true }, Snapshot { link: false, mask: 2 }, AddLink, Snapshot { link: true, mask: 2 }, RemoveLink { forget: true }]

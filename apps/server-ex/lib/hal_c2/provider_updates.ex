@@ -36,6 +36,8 @@ defmodule HalC2.ProviderUpdates do
     "pi" => "Pi"
   }
   @ttl :timer.hours(1)
+  # Version managers: their shims resolve into the manager's own Homebrew keg.
+  @version_managers ~w(mise rtx asdf volta fnm nvm n proto)
 
   @doc """
   The `versionAdvisory` for instance `instance` of `driver`, whose executable is at
@@ -66,12 +68,22 @@ defmodule HalC2.ProviderUpdates do
         end,
       "currentVersion" => if(current in [nil, "unknown"], do: nil, else: current),
       "latestVersion" => latest,
-      "updateCommand" => shown && Enum.join(shown, " "),
+      "updateCommand" => shown && shell_line(shown),
       "canUpdate" => update != nil,
       "canInstallVersion" => targeted(update, "0.0.0") != nil,
       "checkedAt" => checked_at(driver),
       "message" => nil
     }
+  end
+
+  # The argv as one line a shell runs as the same argv: an argument with a space, quote
+  # or other shell-special character is single-quoted.
+  defp shell_line(argv), do: Enum.map_join(argv, " ", &shell_word/1)
+
+  defp shell_word(word) do
+    if Regex.match?(~r/\A[A-Za-z0-9_@%+=:,.\/-]+\z/, word),
+      do: word,
+      else: "'" <> String.replace(word, "'", "'\\''") <> "'"
   end
 
   # Claude's own installer promotes releases on its own channel (`latest` or
@@ -296,8 +308,10 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # The program comes only from `update_command/2`: the provider's own binary,
-  # the npm beside it, or the proven `<prefix>/bin/brew`; list args, no shell.
+  # The program comes only from `update_command/2`: the provider's own binary, the
+  # npm beside it, the proven `<prefix>/bin/brew`, or the package manager that owns
+  # the install (vp, bun, pnpm), from its own root or, as a bare name, found by
+  # `resolve/2` on the provider's PATH; list args, no shell.
   # sobelow_skip ["CI.System"]
   defp run(driver, instance, target) do
     started = HalC2.Orchestration.Entities.now()
@@ -396,6 +410,8 @@ defmodule HalC2.ProviderUpdates do
   # stdout, each read up to 10,000 bytes, and of that the first 10,000 characters.
   # A command that runs too long is killed with the task that owns it.
   defp command(argv, env) do
+    argv = resolve(argv, env)
+
     timeout = Application.get_env(:hal_c2, :provider_update_timeout, :timer.minutes(5))
 
     task =
@@ -418,6 +434,18 @@ defmodule HalC2.ProviderUpdates do
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result
       _ -> {:timeout, nil}
+    end
+  end
+
+  # A bare program name is found on the PATH the update runs with, not the MC's own.
+  defp resolve([program | args] = argv, env) do
+    with {_, path} <- List.keyfind(env, "PATH", 0),
+         false <- String.contains?(program, "/"),
+         found when is_list(found) <-
+           :os.find_executable(String.to_charlist(program), String.to_charlist(path)) do
+      [to_string(found) | args]
+    else
+      _ -> argv
     end
   end
 
@@ -507,7 +535,13 @@ defmodule HalC2.ProviderUpdates do
       [{"npm_config_allow_scripts", "@xai-official/grok"}]
   end
 
-  defp update_env(_driver, _instance, _command), do: []
+  # Every other updater runs with the variables the instance's settings give its
+  # provider, its PATH included: a Node only that environment puts on the PATH is
+  # the one whose npm updates the install.
+  defp update_env("codex", instance, _command), do: HalC2.Codex.Home.instance_env(instance)
+
+  defp update_env(_driver, instance, _command),
+    do: Enum.to_list(HalC2.Settings.instance_env(instance))
 
   # The updater for an executable, as argv, or nil.
   defp update_command(_driver, nil), do: nil
@@ -542,8 +576,31 @@ defmodule HalC2.ProviderUpdates do
   defp update_command(driver, path) do
     real = real_path(path)
     package = @packages[driver]
+    keg = keg(real)
 
     cond do
+      # A version manager's shim resolves into the manager's own keg (Homebrew's
+      # mise): upgrading that keg would update the manager, not the provider.
+      keg in @version_managers ->
+        nil
+
+      # A global package manager that put the package where it lives owns it.
+      package != nil and String.contains?(real, "/.vite-plus/") ->
+        [sibling(real, "/.vite-plus/", "bin/vp", "vp"), "install", "-g", package <> "@latest"]
+
+      package != nil and String.contains?(real, "/.bun/install/global/node_modules/") ->
+        [sibling(real, "/.bun/", "bin/bun", "bun"), "add", "-g", package <> "@latest"]
+
+      package != nil and String.contains?(real, "/pnpm/global/") and
+          String.contains?(real, "/node_modules/") ->
+        ["pnpm", "add", "-g", package <> "@latest"]
+
+      # Node installed by Homebrew keeps its global packages in its own keg: npm owns
+      # them, not brew.
+      package != nil and is_binary(keg) and keg =~ ~r/\Anode(@\d+)?\z/ and
+          String.contains?(real, "/lib/node_modules/") ->
+        npm_install(real, package)
+
       String.contains?(real, "/Caskroom/") ->
         [
           "brew",
@@ -556,17 +613,7 @@ defmodule HalC2.ProviderUpdates do
         ["brew", "upgrade", real |> String.split("/Cellar/") |> Enum.at(1) |> first_segment()]
 
       String.contains?(real, "/lib/node_modules/") and package != nil ->
-        prefix = real |> String.split("/lib/node_modules/") |> hd()
-        npm = Path.join([prefix, "bin", "npm"])
-
-        [
-          if(File.exists?(npm), do: npm, else: "npm"),
-          "install",
-          "-g",
-          "--prefix",
-          prefix,
-          package <> "@latest"
-        ]
+        npm_install(real, package)
 
       # Claude's own installer puts `claude` in the user's `.local/bin`, linked to
       # the version it keeps under `.local/share/claude`; it updates itself.
@@ -582,6 +629,36 @@ defmodule HalC2.ProviderUpdates do
       true ->
         nil
     end
+  end
+
+  defp npm_install(real, package) do
+    prefix = real |> String.split("/lib/node_modules/") |> hd()
+    npm = Path.join([prefix, "bin", "npm"])
+
+    [
+      if(File.exists?(npm), do: npm, else: "npm"),
+      "install",
+      "-g",
+      "--prefix",
+      prefix,
+      package <> "@latest"
+    ]
+  end
+
+  # The formula or cask a Homebrew keg path belongs to, or nil.
+  defp keg(real) do
+    case Regex.run(~r{/(?:Cellar|Caskroom)/([^/]+)/}, real) do
+      [_, name] -> name
+      _ -> nil
+    end
+  end
+
+  # `rel` under the folder of `real` that `marker` names, when that file exists there,
+  # else the bare `name` for the PATH.
+  defp sibling(real, marker, rel, name) do
+    root = hd(String.split(real, marker)) <> String.trim_trailing(marker, "/")
+    candidate = Path.join(root, rel)
+    if File.exists?(candidate), do: candidate, else: name
   end
 
   # The npm install of `command` pinned to `version`, or nil when the installer

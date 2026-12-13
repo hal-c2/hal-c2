@@ -643,18 +643,39 @@ defmodule HalC2.Mcp.Tools do
 
   @doc """
   Only a caller that is itself running may change things. Read from its stream:
-  sidebar rows trail a run's end.
+  sidebar rows trail a run's end. A subagent the caller's own provider session
+  started still runs in the background after the turn and calls tools with the
+  thread's credential, so it keeps the caller running too: one whose run was on
+  the caller's provider instance and in the thread's current provider session.
+  Delegating checks its own parent run (`HalC2.Orchestration.Delegation`).
   """
   def live(%{row: me, instance: instance}) do
-    running =
-      stream(me["id"])
-      |> StreamState.list("run")
-      |> Enum.any?(&(&1["status"] in ~w(starting running waiting)))
+    state = stream(me["id"])
+    runs = StreamState.list(state, "run")
+    running = Enum.any?(runs, &(&1["status"] in ~w(starting running waiting)))
 
-    if me["archivedAt"] == nil and running and me["providerInstanceId"] in [nil, instance],
-      do: :ok,
-      else:
-        {:error, "parent_not_active", "The calling provider no longer owns an active thread run."}
+    if me["archivedAt"] == nil and me["providerInstanceId"] in [nil, instance] and
+         (running or background_subagent?(state, me["id"], runs, instance)),
+       do: :ok,
+       else:
+         {:error, "parent_not_active",
+          "The calling provider no longer owns an active thread run."}
+  end
+
+  defp background_subagent?(state, thread_id, runs, instance) do
+    session = (StreamState.get(state, "thread")[thread_id] || %{})["activeProviderThreadId"]
+    runs = Map.new(runs, &{&1["id"], &1})
+
+    session != nil and
+      state
+      |> StreamState.list("turn-item")
+      |> Enum.any?(fn item ->
+        run = runs[item["runId"]]
+
+        item["type"] == "subagent" and item["status"] in ~w(pending running waiting) and
+          run != nil and run["status"] != "rolled_back" and
+          run["providerInstanceId"] == instance and run["providerThreadId"] == session
+      end)
   end
 
   @doc "Environment-wide changes need an unarchived full-access/default caller."

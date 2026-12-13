@@ -135,7 +135,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
       if (pools.length === 0) {
         items.push({
           kind: "note",
-          text: "No limits to show. Sign in to a subscription provider, or add a usage hub.",
+          text: "No provider on the selected environments reports subscription limits.",
         });
       }
       for (const pool of pools) {

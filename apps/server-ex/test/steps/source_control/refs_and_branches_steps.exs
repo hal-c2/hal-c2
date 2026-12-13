@@ -253,4 +253,122 @@ defmodule HalC2.Steps.SourceControl.RefsAndBranches do
     assert File.read!(Path.join(context.cwd, file)) == context.kept_content
     context
   end
+
+  # Each way a user names a branch: the branch picker's switch, and a thread started
+  # in a new worktree from that branch (fetched from origin first, as by default).
+  step "the user switches to the branch {string}", %{args: [ref]} = context do
+    context |> before_option(ref) |> switch(ref)
+  end
+
+  step "the user creates a worktree for the branch {string}", %{args: [ref]} = context do
+    context = before_option(context, ref)
+    context = World.launch_in_worktree(context, nil, "list the files", %{"baseRef" => ref})
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    Map.put(context, :reply, {:error, snapshot["phase"], %{"detail" => snapshot["error"]}})
+  end
+
+  step "the MC refuses it as a branch name", context do
+    assert {:error, _, detail} = context.reply
+    message = detail["detail"] || detail["message"] || inspect(detail)
+    assert message =~ context.option_ref
+    assert message =~ ~r/not a valid (branch|ref) name/
+    context
+  end
+
+  step "nothing is checked out or created", context do
+    root = World.project(context).root
+    assert git(context, ~w(branch --show-current)) == "feature/tax"
+    assert git(context, ["for-each-ref", "--format=%(refname)"]) == context.refs_before
+    assert World.worktrees(root) == context.worktrees_before
+    refute File.exists?(Path.join(root, "pwned"))
+    refute File.exists?(Path.join(context.bare, "pwned"))
+    context
+  end
+
+  defp before_option(context, ref) do
+    Map.merge(context, %{
+      option_ref: ref,
+      refs_before: git(context, ["for-each-ref", "--format=%(refname)"]),
+      worktrees_before: World.worktrees(World.project(context).root)
+    })
+  end
+
+  # A git that says it is 2.25 and, like git before 2.36, has no `worktree list -z`.
+  step "the machine's git is 2.25", context do
+    script = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "old-git"), "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in
+      *" --version "*) echo "git version 2.25.1"; exit 0 ;;
+      *" worktree list "*" -z "*) echo "error: unknown switch \\`z'" >&2; exit 129 ;;
+    esac
+    exec '#{System.find_executable("git")}' "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    context
+  end
+
+  # As an agent does: the path from the branch list (`hal_c2_worktree_list`), launched
+  # into as an existing worktree.
+  step "an agent can still launch a thread in that worktree", context do
+    %{"worktreePath" => path, "name" => branch} =
+      Enum.find(refs(context), &(&1["worktreePath"] == context.other_worktree))
+
+    id = "th-old-git-#{System.unique_integer([:positive])}"
+
+    {reply, context} =
+      World.call(context, "orchestration.launchThread", %{
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => id,
+        "projectId" => World.project(context).id,
+        "title" => "Old git",
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{
+          "type" => "existing_worktree",
+          "worktreePath" => path,
+          "branch" => branch
+        }
+      })
+
+    assert {:ok, %{"threadId" => ^id}} = reply
+    assert %{"worktreePath" => ^path, "branch" => ^branch} = World.await_row(id, & &1)
+    context
+  end
+
+  # The thread shows the checkout's status (`subscribeVcsStatus`) with work of its own on
+  # the branch; then a terminal of the thread runs `command` behind the MC's back.
+  step "the user ran {string} in a terminal of the thread", %{args: [command]} = context do
+    World.commit!(context.cwd, %{"src/tax.ts" => "export const tax = 1\n"}, "Add tax")
+
+    assert %{"_tag" => "snapshot", "local" => %{"refName" => "feature/tax"}} =
+             snapshot = HalC2.Vcs.Watch.subscribe(context.cwd, self())
+
+    assert snapshot["remote"]["aheadOfDefaultCount"] == 1
+    {_, 0} = System.cmd("sh", ["-c", command], cd: context.cwd, stderr_to_stdout: true)
+    context
+  end
+
+  step "{string} is marked current", %{args: [name]} = context do
+    assert %{"current" => true} = Enum.find(refs(context), &(&1["name"] == name))
+    assert Enum.count(refs(context), & &1["current"]) == 1
+    context
+  end
+
+  step "the thread shows {string} with no ahead or behind counts or pull request left from {string}",
+       %{args: [branch, _old]} = context do
+    cwd = context.cwd
+    assert_receive {:hal_c2_vcs, ^cwd, %{"_tag" => "localUpdated", "local" => local}}, 5_000
+    assert local["refName"] == branch
+    assert_receive {:hal_c2_vcs, ^cwd, %{"_tag" => "remoteUpdated", "remote" => remote}}, 5_000
+
+    assert %{"aheadCount" => 0, "behindCount" => 0, "aheadOfDefaultCount" => 0, "pr" => nil} =
+             remote
+
+    context
+  end
 end

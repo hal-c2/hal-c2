@@ -230,4 +230,107 @@ defmodule HalC2.McpBridgeTest do
     assert Instructions.system_prompt(true) == Instructions.orchestration()
     assert Instructions.system_prompt(false) == nil
   end
+
+  # Upstream #29727: an event framed by a lone CR was lost or merged into the next.
+  describe "the HTTP transport's event stream" do
+    alias HalC2.Mcp.Bridge.Http
+
+    defp stream(chunks) do
+      {payloads, state} =
+        Enum.flat_map_reduce(chunks, nil, fn chunk, state -> Http.events(state, chunk) end)
+
+      payloads ++ Http.finish(state)
+    end
+
+    test "events end at a blank line whatever their line endings" do
+      for ending <- ["\n", "\r", "\r\n"] do
+        body =
+          "event: message#{ending}data: {\"id\":1}#{ending}#{ending}data: {\"id\":2}#{ending}#{ending}"
+
+        assert stream([body]) == [%{"id" => 1}, %{"id" => 2}], inspect(ending)
+      end
+    end
+
+    test "each event is given as soon as its blank line arrives" do
+      {first, state} = Http.events(nil, "data: {\"id\":1}\r\n\r\ndata: {\"id\"")
+      assert first == [%{"id" => 1}]
+      assert {[%{"id" => 2}], _} = Http.events(state, ":2}\r\n\r\n")
+    end
+
+    test "a CRLF split across chunks is one line end, not two" do
+      assert stream(["data: {\"id\":1}\r", "\n\r", "\ndata: {\"id\":2}\r\n\r\n"]) ==
+               [%{"id" => 1}, %{"id" => 2}]
+
+      # An empty chunk between the CR and the LF changes nothing.
+      {[], state} = Http.events(nil, "data: {\"id\":1}\r")
+      {[], state} = Http.events(state, "")
+      assert {[%{"id" => 1}], _} = Http.events(state, "\n\r\n")
+
+      # A lone CR ending a chunk still ends its line at once.
+      {[], state} = Http.events(nil, "data: {\"id\":1}\r")
+      assert {[%{"id" => 1}], _} = Http.events(state, "\r")
+    end
+
+    test "a plain JSON body, or a last event with no blank line, is given at the end" do
+      assert stream(["{\"id\":", "3}"]) == [%{"id" => 3}]
+      assert stream(["data: {\"id\":4}\n"]) == [%{"id" => 4}]
+      assert stream([": keep-alive\n\n", "data: not json\n\n"]) == []
+    end
+  end
+
+  # Upstream #25661: only Codex was told to drive devices through the device tools.
+  test "session instructions carry the device section only with the device capability" do
+    with_device = Instructions.for_session(capabilities: MapSet.new(["device"]))
+    without = Instructions.for_session(capabilities: MapSet.new(["preview"]))
+
+    assert with_device =~ Instructions.device()
+    assert Instructions.device() =~ "device_open"
+    refute without =~ "device_open"
+
+    assert Instructions.codex_context(capabilities: MapSet.new(["device"]))["hal_c2_tools"][
+             "value"
+           ] =~ "device_open"
+
+    refute Map.has_key?(Instructions.codex_context(capabilities: MapSet.new()), "hal_c2_tools")
+  end
+
+  describe "capabilities search" do
+    alias HalC2.Mcp.Tools.Threads
+
+    @codex %{"instanceId" => "codex", "driver" => "codex", "displayName" => "Codex"}
+    @models [
+      %{"slug" => "gpt-5.5", "name" => "GPT-5.5"},
+      %{"slug" => "gpt-code-1", "name" => "GPT Code"},
+      %{"slug" => "gpt-5.3-codex-spark", "name" => "GPT-5.3 Codex Spark", "isLegacy" => true}
+    ]
+
+    defp found(query),
+      do: for(m <- Threads.search(@models, @codex, query, &(!&1["isLegacy"])), do: m["slug"])
+
+    test "every word must match, legacy models included" do
+      assert found("gpt 5") == ["gpt-5.5", "gpt-5.3-codex-spark"]
+      assert found("SPARK gpt") == ["gpt-5.3-codex-spark"]
+      assert found("gpt nothing") == []
+    end
+
+    # Upstream #26502 and #26448.
+    test "a word naming the provider matches its models; one inside its name still filters" do
+      assert found("codex") == ["gpt-5.5", "gpt-code-1"]
+      assert found("Codex gpt 5") == ["gpt-5.5", "gpt-5.3-codex-spark"]
+      assert found("code") == ["gpt-code-1", "gpt-5.3-codex-spark"]
+      assert found(nil) == ["gpt-5.5", "gpt-code-1"]
+    end
+
+    # Upstream #18109.
+    test "a switched-off provider is reported only as switched off" do
+      off = %{
+        "enabled" => false,
+        "installed" => false,
+        "auth" => %{"status" => "unauthenticated"}
+      }
+
+      assert Threads.constraints(off) == ["Provider instance is disabled."]
+      assert Threads.constraints(%{off | "enabled" => true}) |> length() == 2
+    end
+  end
 end

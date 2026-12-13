@@ -69,10 +69,9 @@ ShellWindow {
     sidebarModes: false
     // AppKit keeps the traffic lights, window corners and resizing; the shell
     // draws under its transparent title bar and treats it as the top band.
+    // The shell hides AppKit's title there, so the window keeps its name for
+    // the Window menu and Mission Control.
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
-    // AppKit would draw the title over the toolbar; Qt has no way to hide
-    // it alone, so under the title bar the window goes untitled.
-    title: root.underTitleBar ? "" : (root.route !== null && root.route.title ? qsTr("%1 — %2").arg(root.route.title).arg(root.appName) : root.appName)
     height: 860
     width: 1360
 

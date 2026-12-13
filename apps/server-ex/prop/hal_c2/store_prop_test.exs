@@ -49,6 +49,9 @@ defmodule HalC2.StorePropTest do
   # messages: stream id => %{message id => {role, text, created_at, typed?}}, typed? nil
   # on one only an older MC wrote.
   # imported: stream id => %{message id => row}, the messages `storing_thread/2` stored.
+  # unfolded: {stream id, message id} => the folded text the store holds for a message
+  # when it is not its text's (nil for none): an older MC's writes, until a restart
+  # fills them from the text.
   # clock numbers message creation times, which search orders by.
   def initial_state,
     do: %{
@@ -59,6 +62,7 @@ defmodule HalC2.StorePropTest do
       shell: %{},
       messages: %{},
       imported: %{},
+      unfolded: %{},
       clock: 0,
       store_id: nil
     }
@@ -112,6 +116,7 @@ defmodule HalC2.StorePropTest do
             {1, {:call, __MODULE__, :restart, []}},
             {1, {:call, __MODULE__, :stalled_append, [batches(state), at()]}},
             {1, {:call, __MODULE__, :locked_append, [batches(state), at()]}},
+            {1, {:call, __MODULE__, :briefly_locked_append, [batches(state), at()]}},
             {1,
              {:call, __MODULE__, :locked_put_snapshot,
               [stream_id(), integer(0, max(state.seq, 1)), json_value()]}},
@@ -178,7 +183,7 @@ defmodule HalC2.StorePropTest do
   @stored_at 1_750_000_000_000
 
   # Texts are built from words that exercise LIKE's wildcards and escape, and mixed case.
-  @words ["alpha", "Beta", "a%b", "c_d", "bang!", " "]
+  @words ["alpha", "Beta", "a%b", "c_d", "bang!", " ", "Éclair", "naïve", "don’t", "ОШИБКА"]
   defp messages do
     resize(
       3,
@@ -197,12 +202,31 @@ defmodule HalC2.StorePropTest do
   defp message_ids, do: let(ids <- resize(3, list(oneof(@message_ids))), do: Enum.uniq(ids))
 
   defp text, do: let(words <- resize(3, list(oneof(@words))), do: Enum.join(words))
-  defp needle, do: oneof(["alpha", "beta", "BETA", "a%b", "c_d", "d!", "a", " ", "x"])
+
+  defp needle,
+    do:
+      oneof([
+        "alpha",
+        "beta",
+        "BETA",
+        "a%b",
+        "c_d",
+        "d!",
+        "a",
+        " ",
+        "x",
+        "eclair",
+        "ÉCLAIR",
+        "naive",
+        "don't",
+        "ошибка"
+      ])
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, result, {:call, mod, :stalled_append, args}),
-    do: next_state(state, result, {:call, mod, :append, args})
+  def next_state(state, result, {:call, mod, call, args})
+      when call in [:stalled_append, :briefly_locked_append],
+      do: next_state(state, result, {:call, mod, :append, args})
 
   def next_state(state, _result, {:call, _, :append, [batches, at]}) do
     Enum.reduce(batches, state, fn {kind, id, changes}, state ->
@@ -229,18 +253,24 @@ defmodule HalC2.StorePropTest do
 
   def next_state(state, _result, {:call, _, :index_messages, [id, messages, clock]}) do
     if known?(state, id) do
-      indexed =
+      {indexed, unfolded} =
         messages
         |> Enum.with_index(clock)
-        |> Enum.reduce(Map.get(state.messages, id, %{}), fn
-          {{mid, :deleted}, _n}, acc ->
-            Map.delete(acc, mid)
+        |> Enum.reduce({Map.get(state.messages, id, %{}), state.unfolded}, fn
+          {{mid, :deleted}, _n}, {acc, unfolded} ->
+            {Map.delete(acc, mid), unfolded}
 
-          {{mid, role, text, typed?}, n}, acc ->
-            Map.put(acc, mid, {role, text, created_at(n, id, mid), typed?})
+          {{mid, role, text, typed?}, n}, {acc, unfolded} ->
+            {Map.put(acc, mid, {role, text, created_at(n, id, mid), typed?}),
+             refold(unfolded, id, mid, acc[mid], text)}
         end)
 
-      %{state | messages: Map.put(state.messages, id, indexed), clock: clock + length(messages)}
+      %{
+        state
+        | messages: Map.put(state.messages, id, indexed),
+          unfolded: unfolded,
+          clock: clock + length(messages)
+      }
     else
       %{state | clock: clock + length(messages)}
     end
@@ -260,7 +290,20 @@ defmodule HalC2.StorePropTest do
         end
 
       row = {"user", text, created_at(clock, id, mid), typed?}
-      %{state | messages: Map.put(state.messages, id, Map.put(messages, mid, row))}
+
+      # It names no folded text: a new row has none, and a changed one has the trigger
+      # clear what it had.
+      unfolded =
+        case messages do
+          %{^mid => {_, ^text, _, _}} -> state.unfolded
+          _ -> Map.put(state.unfolded, {id, mid}, nil)
+        end
+
+      %{
+        state
+        | messages: Map.put(state.messages, id, Map.put(messages, mid, row)),
+          unfolded: unfolded
+      }
     else
       state
     end
@@ -299,11 +342,18 @@ defmodule HalC2.StorePropTest do
          end}
       end
 
-    rows = state.messages |> Map.get(id, %{}) |> Map.drop(Map.keys(prior)) |> Map.merge(stored)
+    kept = state.messages |> Map.get(id, %{}) |> Map.drop(Map.keys(prior))
+    rows = Map.merge(kept, stored)
+
+    unfolded =
+      Enum.reduce(stored, state.unfolded, fn {mid, {_, text, _, _}}, unfolded ->
+        refold(unfolded, id, mid, kept[mid], text)
+      end)
 
     %{
       state
       | messages: Map.put(state.messages, id, rows),
+        unfolded: unfolded,
         imported: Map.put(state.imported, id, stored),
         meta:
           if(read?,
@@ -313,6 +363,9 @@ defmodule HalC2.StorePropTest do
         clock: clock + length(@message_ids)
     }
   end
+
+  # Opening the store fills every folded text it lacks.
+  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | unfolded: %{}}
 
   def next_state(state, _result, {:call, _, :mark_read, []}),
     do: put_in(state.meta[@read_mark], "1")
@@ -328,6 +381,23 @@ defmodule HalC2.StorePropTest do
 
   def next_state(state, _result, _call), do: state
 
+  # The folded text the store holds once the MC indexed `text` over `row`, the message
+  # as it was (nil for none). The MC writes the text's fold, and the trigger clears it
+  # when the text changed and its fold did not.
+  defp refold(unfolded, id, mid, row, text) do
+    folded = HalC2.TextFold.fold(text)
+
+    case row do
+      {_, old, _, _} when old != text ->
+        if Map.get(unfolded, {id, mid}, HalC2.TextFold.fold(old)) == folded,
+          do: Map.put(unfolded, {id, mid}, nil),
+          else: Map.delete(unfolded, {id, mid})
+
+      _ ->
+        Map.delete(unfolded, {id, mid})
+    end
+  end
+
   def postcondition(state, {:call, mod, :stalled_append, args}, result),
     do: postcondition(state, {:call, mod, :append, args}, result)
 
@@ -336,6 +406,11 @@ defmodule HalC2.StorePropTest do
     # The last seq written, or the end of the log when nothing was.
     result == {:ok, state.seq + written}
   end
+
+  # A lock held past one try's wait is waited out: the store tries again, once the
+  # other writer lets go, and the append lands as any other does.
+  def postcondition(state, {:call, mod, :briefly_locked_append, args}, {result, retried}),
+    do: retried == 1 and postcondition(state, {:call, mod, :append, args}, result)
 
   def postcondition(_state, {:call, _, :append_failing, _}, result),
     do: match?({:error, _}, result)
@@ -383,14 +458,16 @@ defmodule HalC2.StorePropTest do
     Enum.sort(result) == Enum.sort(expected)
   end
 
-  # Search finds exactly the indexed texts that contain the needle, newest first.
+  # Search finds exactly the indexed texts that contain the needle, newest first, whatever
+  # their case, accents or apostrophes.
   def postcondition(state, {:call, _, :search_messages, [needle, limit]}, result) do
-    needle = String.downcase(needle)
+    needle = HalC2.TextFold.fold(needle)
 
     expected =
       for {id, messages} <- state.messages,
-          {_, {role, text, created_at, _typed?}} <- messages,
-          String.contains?(String.downcase(text), needle),
+          {mid, {role, text, created_at, _typed?}} <- messages,
+          folded = Map.get(state.unfolded, {id, mid}, HalC2.TextFold.fold(text)),
+          folded != nil and String.contains?(folded, needle),
           do: {id, role, text, created_at}
 
     result == expected |> Enum.sort_by(&elem(&1, 3), :desc) |> Enum.take(limit)
@@ -545,6 +622,28 @@ defmodule HalC2.StorePropTest do
 
   def locked_put_snapshot(id, seq, value), do: under_lock(fn -> put_snapshot(id, seq, value) end)
 
+  # Another writer holds the lock past the store's first try and lets go as the store
+  # says it will try again (`HalC2.Test.StoreLock`). Answers the append's result and
+  # how many retries the store logged.
+  def briefly_locked_append(batches, at) do
+    lock = HalC2.Test.StoreLock.hold_once(Store, Store.home_path())
+
+    try do
+      result = append(batches, at)
+      {result, count_retries(lock.ref, 0)}
+    after
+      HalC2.Test.StoreLock.release(lock)
+    end
+  end
+
+  defp count_retries(ref, n) do
+    receive do
+      {:store_retried, ^ref} -> count_retries(ref, n + 1)
+    after
+      0 -> n
+    end
+  end
+
   def locked_put_cold(id, reset?) do
     rows = [{"turn-item", "locked-i", "r0", 0, 1, %{"id" => "locked-i"}}]
     under_lock(fn -> Store.put_cold(Store, id, rows, reset?) end)
@@ -634,7 +733,7 @@ defmodule HalC2.StorePropTest do
   end
 
   def search_messages(needle, limit) do
-    escaped = String.replace(needle, ["!", "%", "_"], &("!" <> &1))
+    escaped = String.replace(HalC2.TextFold.fold(needle), ["!", "%", "_"], &("!" <> &1))
     Store.search_messages(Store.home_path(), "%" <> escaped <> "%", limit)
   end
 

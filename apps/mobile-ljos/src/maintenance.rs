@@ -38,6 +38,7 @@ use std::sync::Arc;
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::controller::{self, Controller, Init, Me};
 use hal_c2_shell::controllers::connection_health::{ConnectionHealth, server_behind};
+use hal_c2_shell::controllers::server_updates::server_update_scope_reason;
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::{Mc, SubId};
@@ -325,6 +326,18 @@ struct Waiting {
 #[derive(Default)]
 pub struct Core {
     pub session: Session,
+    /// One-line reason why this session cannot start `server.updateServer`
+    /// (empty when it holds `access:write` and `terminal:operate`, or when
+    /// the MC lists no scopes).
+    pub server_update_blocked: String,
+    /// The same for each other machine reached over a link of its own:
+    /// `server.updateServer` addressed there is authorized against that
+    /// link's session, read once per connection (see [`Core::begin_link_read`]).
+    pub link_server_update_blocked: HashMap<String, String>,
+    /// The link session reads in flight, by machine, and the count that
+    /// numbers them.
+    link_reading: HashMap<String, u64>,
+    link_reads: u64,
     /// The session read in flight: a read answers only while it is
     /// still this one (see [`Core::forget_session`]).
     pub session_read: u64,
@@ -356,6 +369,7 @@ impl Core {
     /// Start reading the session; the read's number.
     pub fn begin_session_read(&mut self) -> u64 {
         self.session = Session::Reading;
+        self.server_update_blocked.clear();
         self.session_read += 1;
         self.session_read
     }
@@ -365,6 +379,71 @@ impl Core {
     pub fn forget_session(&mut self) {
         self.session_read += 1;
         self.session = Session::Unknown;
+        self.server_update_blocked.clear();
+        self.link_server_update_blocked.clear();
+        self.link_reading.clear();
+    }
+
+    /// Starts reading the session of `machine`'s own link, unless it was
+    /// read or is being read; the number to answer with. Only a machine the
+    /// phone could update is read, as the desktop does: online, behind
+    /// (see [`Core::target`]) and on the update or desktop path. One that is
+    /// not is read when it is.
+    pub fn begin_link_read(&mut self, machine: &Machine, app_version: &str) -> Option<u64> {
+        let id = &machine.environment_id;
+        if machine.local
+            || !machine.online
+            || !matches!(path_of(&machine.capabilities), Path::Update | Path::Desktop)
+            || self.target(machine, app_version).is_empty()
+            || self.link_server_update_blocked.contains_key(id)
+            || self.link_reading.contains_key(id)
+        {
+            return None;
+        }
+        self.link_reads += 1;
+        self.link_reading.insert(id.clone(), self.link_reads);
+        Some(self.link_reads)
+    }
+
+    /// Takes the answer of link read `read` of `environment_id`, unless a
+    /// newer connection or an offline machine made it stale; whether it
+    /// was taken.
+    pub fn finish_link_read(&mut self, environment_id: &str, read: u64, reason: String) -> bool {
+        if self.link_reading.get(environment_id) != Some(&read) {
+            return false;
+        }
+        self.link_reading.remove(environment_id);
+        self.link_server_update_blocked
+            .insert(environment_id.to_owned(), reason);
+        true
+    }
+
+    /// Forgets what a machine that is gone or offline said: it is read
+    /// again when it is back.
+    pub fn settle_links(&mut self, machines: &[Machine]) {
+        let reachable = |id: &String| machines.iter().any(|m| &m.environment_id == id && m.online);
+        self.link_server_update_blocked
+            .retain(|id, _| reachable(id));
+        self.link_reading.retain(|id, _| reachable(id));
+    }
+
+    /// Why `machine` cannot be sent `server.updateServer` for want of a
+    /// scope, "" when it can: this session's own reason first, then the
+    /// machine's link's.
+    pub fn server_update_scope_blocked(&self, machine: &Machine) -> String {
+        if !matches!(path_of(&machine.capabilities), Path::Update | Path::Desktop) {
+            return String::new();
+        }
+        if !self.server_update_blocked.is_empty() {
+            return self.server_update_blocked.clone();
+        }
+        if machine.local {
+            return String::new();
+        }
+        self.link_server_update_blocked
+            .get(&machine.environment_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Whether `read` is still the session read in flight.
@@ -425,12 +504,22 @@ impl Core {
             .collect()
     }
 
+    /// Why a server update cannot be started on `machine`, "" when it can.
+    /// Provider updates stay gated on [`Core::blocked`] (`orchestration:operate`).
+    pub fn server_update_blocked(&self, machine: &Machine, ready: bool) -> String {
+        let why = self.blocked(machine, ready);
+        if !why.is_empty() {
+            return why;
+        }
+        self.server_update_scope_blocked(machine)
+    }
+
     pub fn updatable(&self, machines: &[Machine], app_version: &str, ready: bool) -> Vec<Machine> {
         machines
             .iter()
             .filter(|machine| {
                 let path = path_of(&machine.capabilities);
-                self.blocked(machine, ready).is_empty()
+                self.server_update_blocked(machine, ready).is_empty()
                     && !self.target(machine, app_version).is_empty()
                     && !self.updating.contains_key(&machine.environment_id)
                     && !self.reconnecting.contains_key(&machine.environment_id)
@@ -517,7 +606,7 @@ impl Core {
             else {
                 continue;
             };
-            if !self.blocked(machine, ready).is_empty()
+            if !self.server_update_blocked(machine, ready).is_empty()
                 || self.target(machine, app_version).is_empty()
             {
                 continue;
@@ -634,6 +723,7 @@ impl Core {
                 "online": machine.online,
                 "local": machine.local,
                 "blocked": why,
+                "serverUpdateBlocked": self.server_update_scope_blocked(machine),
                 "path": path_of(&machine.capabilities).name(),
                 "target": version,
                 "command": if version.is_empty() { String::new() } else { update_command(&version) },
@@ -772,6 +862,8 @@ impl Controller for Maintenance {
                     if ready && c.open {
                         c.read_session(engine);
                         c.read_providers(engine);
+                        let machines = c.machines(engine);
+                        c.read_links(&machines);
                     }
                     c.publish(engine);
                 });
@@ -841,6 +933,8 @@ impl Controller for Maintenance {
                     self.read_session(engine);
                 }
                 self.read_providers(engine);
+                let machines = self.machines(engine);
+                self.read_links(&machines);
             }
             "maintenance.close" => {
                 self.open = false;
@@ -873,7 +967,11 @@ impl Controller for Maintenance {
                     if let Some(machine) = machines
                         .iter()
                         .find(|m| m.environment_id == environment_id)
-                        .filter(|m| self.core.blocked(m, self.mc.is_ready()).is_empty())
+                        .filter(|m| {
+                            self.core
+                                .server_update_blocked(m, self.mc.is_ready())
+                                .is_empty()
+                        })
                         .cloned()
                     {
                         self.update_server(engine, &machine);
@@ -1022,7 +1120,7 @@ impl Maintenance {
                     if !c.core.session_read_is_current(read) {
                         return;
                     }
-                    c.core.session = match &result {
+                    let (session_state, server_update_blocked) = match &result {
                         Ok(session) if session.as_object().is_some_and(|s| !s.is_empty()) => {
                             let scopes = session.get("scopes");
                             // An MC that lists no scopes checks each
@@ -1037,10 +1135,15 @@ impl Maintenance {
                                             .as_array()
                                             .is_some_and(|list| list.iter().any(|s| s == OPERATE))
                                 });
-                            if may { Session::May } else { Session::MayNot }
+                            (
+                                if may { Session::May } else { Session::MayNot },
+                                server_update_scope_reason(session),
+                            )
                         }
-                        _ => Session::Failed,
+                        _ => (Session::Failed, String::new()),
                     };
+                    c.core.session = session_state;
+                    c.core.server_update_blocked = server_update_blocked;
                     if c.open && c.core.session == Session::May {
                         c.read_providers(engine);
                     }
@@ -1186,6 +1289,9 @@ impl Maintenance {
                     c.core
                         .releases
                         .insert(machine.environment_id.clone(), release);
+                    // A machine the release shows to be behind is read now.
+                    let machines = c.machines(engine);
+                    c.read_links(&machines);
                     c.publish(engine);
                 });
             },
@@ -1283,6 +1389,39 @@ impl Maintenance {
         let machines = self.machines(engine);
         for environment_id in self.core.settle(&machines) {
             self.end_reconnect(engine, &environment_id);
+        }
+        self.core.settle_links(&machines);
+        self.read_links(&machines);
+    }
+
+    /// Reads the session of each online machine reached over a link of its
+    /// own, for the scopes `server.updateServer` there needs. One that
+    /// cannot be read is let through for the MC to refuse.
+    fn read_links(&mut self, machines: &[Machine]) {
+        if !self.open || !self.mc.is_ready() {
+            return;
+        }
+        for machine in machines {
+            let Some(read) = self.core.begin_link_read(machine, &self.app_version) else {
+                continue;
+            };
+            let environment_id = machine.environment_id.clone();
+            let me = self.me.clone();
+            self.mc.get_on(
+                &environment_id.clone(),
+                "/api/auth/session",
+                Box::new(move |engine, result| {
+                    me.run(engine, move |c: &mut Maintenance, engine| {
+                        let reason = match &result {
+                            Ok(session) => server_update_scope_reason(session),
+                            Err(_) => String::new(),
+                        };
+                        if c.core.finish_link_read(&environment_id, read, reason) {
+                            c.publish(engine);
+                        }
+                    });
+                }),
+            );
         }
     }
 
@@ -1502,8 +1641,11 @@ impl Maintenance {
                 health.client_version()
             })
             .unwrap_or_default();
-            if !version.is_empty() {
+            if !version.is_empty() && version != self.app_version {
                 self.app_version = version;
+                // A machine the new version leaves behind is read now.
+                let machines = self.machines(engine);
+                self.read_links(&machines);
             }
         }
         let machines = self.machines(engine);
