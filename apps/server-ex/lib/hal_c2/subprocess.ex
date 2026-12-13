@@ -23,7 +23,8 @@ defmodule HalC2.Subprocess do
   `HalC2.Subprocess.Orphans` records each program so the next boot kills those. On Linux
   under a systemd user manager, agent programs also run in transient scopes of their own
   (`HalC2.Subprocess.Scopes`) unless `scope: false` is passed (for non-agent programs
-  such as the device hub or the plugin sandbox).
+  such as the device hub or the plugin sandbox). The same agent programs start at nice 10
+  everywhere (`HalC2.Subprocess.Priority`).
 
   With `:durable` (a thread id), the program runs detached instead and outlives the MC
   (`HalC2.Subprocess.Durable`); `adopt/3` connects a later MC to it. What crosses
@@ -42,6 +43,7 @@ defmodule HalC2.Subprocess do
 
   alias Exile.Process, as: Proc
   alias HalC2.Subprocess.Durable
+  alias HalC2.Subprocess.Priority
   alias HalC2.Subprocess.Sandboxed
   alias HalC2.Subprocess.Scopes
 
@@ -111,10 +113,12 @@ defmodule HalC2.Subprocess do
   end
 
   defp start_durable(thread_id, cmd, opts) do
+    agent? = Keyword.get(opts, :scope, true)
+
     cmd =
       if is_function(cmd, 1),
-        do: fn dir -> cmd.(dir) |> spawn_command() end,
-        else: spawn_command(cmd)
+        do: fn dir -> cmd.(dir) |> spawn_command() |> agent_priority(agent?) end,
+        else: cmd |> spawn_command() |> agent_priority(agent?)
 
     # Refused before launch: a durable program runs detached from the start.
     with :ok <- trackable(),
@@ -202,6 +206,7 @@ defmodule HalC2.Subprocess do
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
+    cmd = agent_priority(cmd, scope?)
     scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
     cmd = if scope, do: Scopes.wrap_argv(without_port_fds(cmd), scope), else: cmd
 
@@ -227,6 +232,11 @@ defmodule HalC2.Subprocess do
       {:ok, %__MODULE__{proc: proc, reader: reader, errors: errors, scope: scope}}
     end
   end
+
+  # Agent programs (all but those started with `scope: false`) start below the user's own
+  # work, whatever the MC's priority (`HalC2.Subprocess.Priority`).
+  defp agent_priority(cmd, true), do: Priority.wrap(cmd)
+  defp agent_priority(cmd, false), do: cmd
 
   # Windows cannot exec a command script (`.cmd`/`.bat`, which is how npm installs
   # its shims there) directly: `cmd.exe` runs it, as every Windows launcher does.
