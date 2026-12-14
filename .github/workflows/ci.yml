@@ -364,29 +364,29 @@ jobs:
 
       # Not `--slowest`: it turns on `--trace`, which runs one module at a time without timeouts.
       #
-      # A run that hangs (not a test: ExUnit fails one after 60 s) leaves a diagnosis. Past
-      # 30 minutes `timeout` sends SIGUSR1 to the VM, which `mix` execs into, so the BEAM
-      # writes ERL_CRASH_DUMP (every process with its stack and message queue) and exits;
-      # the step's own limit then sits under the job's, so the log survives (a job cancelled
-      # by its own timeout keeps none) and "Fail fast" still runs. Possible cause: #1682.
+      # A run that goes wrong as a whole (not one test: ExUnit fails that after 60 s) leaves
+      # a diagnosis through mc-watch.sh: the BEAM's crash dump (every process with its stack,
+      # message queue and memory) and the watcher's memory and disk samples, uploaded below.
+      # It makes the BEAM dump past 30 minutes, and as soon as free memory or disk runs low:
+      # runs have taken the whole runner down with them (#2675), and then neither this step's
+      # limit nor the job's leaves a log. The step's own limit, under the job's, covers a
+      # runner that still answers. Possible cause of a hang: #1682.
       - name: Test
         timeout-minutes: 33
-        run: |
-          timeout --signal=USR1 --kill-after=60 30m mix test || {
-            status=$?
-            [ "$status" = 124 ] && echo "::error::mix test hung; the BEAM's crash dump is the mc-crash-dump artifact"
-            exit "$status"
-          }
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-watch.sh mix test'
         env:
           HAL_C2_TEST_SLOWEST: 25
           ERL_CRASH_DUMP: ${{ runner.temp }}/erl_crash.dump
+          MC_WATCH_ARTIFACT: the mc-crash-dump artifact
 
       - name: Upload the crash dump
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mc-crash-dump
-          path: ${{ runner.temp }}/erl_crash.dump
+          path: |
+            ${{ runner.temp }}/erl_crash.dump
+            ${{ runner.temp }}/mc-watch.log
           if-no-files-found: ignore
           retention-days: 3
 
@@ -696,30 +696,30 @@ jobs:
         env:
           DIRS: ${{ matrix.dirs }}
           ERL_CRASH_DUMP: ${{ runner.temp }}/erl_crash.dump
+          MC_WATCH_ARTIFACT: the mc-scenarios-crash-dump-${{ strategy.job-index }} artifact
         run: |
           if [ "$DIRS" = rest ]; then
             globs=$(cd ../../features && find . -name '*.feature' -printf '%h\n' | sed 's|^\./||' | sort -u \
               | grep -vE "^($NAMED)(/|$)" | sed 's|$|/*.feature|' | paste -sd,)
           else
+            # shellcheck disable=SC2086 # one glob per directory in the list
             globs=$(printf '%s/**/*.feature\n' $DIRS | paste -sd,)
           fi
           echo "$globs"
           # scenario_home_test.exs runs here as well: this is the job whose `node` is
           # vite-plus's shim, which a scenario's $HOME must not cut off from its home (#1944).
-          # A hung run leaves a crash dump, as in the mc job's Test step.
-          HAL_C2_FEATURES="$globs" timeout --signal=USR1 --kill-after=60 30m \
-            mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs || {
-            status=$?
-            [ "$status" = 124 ] && echo "::error::the scenarios hung; the BEAM's crash dump is the mc-scenarios-crash-dump-${{ strategy.job-index }} artifact"
-            exit "$status"
-          }
+          # A hung run, or one that eats the runner, leaves a crash dump, as in the mc job's Test step.
+          HAL_C2_FEATURES="$globs" "$GITHUB_WORKSPACE"/.github/scripts/mc-watch.sh \
+            mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
 
       - name: Upload the crash dump
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mc-scenarios-crash-dump-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/erl_crash.dump
+          path: |
+            ${{ runner.temp }}/erl_crash.dump
+            ${{ runner.temp }}/mc-watch.log
           if-no-files-found: ignore
           retention-days: 3
 
