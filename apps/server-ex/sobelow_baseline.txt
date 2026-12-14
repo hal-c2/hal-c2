@@ -52,7 +52,6 @@ Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/acp/cata
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/cluster.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/devices.ex | shim
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/devices.ex | tmp
-Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/keybindings.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/machine_files/helper.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/migration.ex | to
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/migration.ex | to
@@ -130,7 +129,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/device
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/devices.ex | staging
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/environment.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/import/previous_install.ex | Elixir.Attachments
-Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/keybindings.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/plugins.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/plugins/host.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/portable_sessions.ex | Elixir.Path
@@ -425,7 +423,6 @@ Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/devices.
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/devices.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/devices.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/environment.ex | path
-Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/keybindings.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/migration.ex | path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/plugins.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/portable_sessions.ex | file

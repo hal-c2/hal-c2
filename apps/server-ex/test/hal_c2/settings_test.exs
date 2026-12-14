@@ -183,7 +183,9 @@ defmodule HalC2.SettingsTest do
     :ok = Settings.watch(self())
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
 
-    HalC2.Keybindings.write([%{"key" => "mod+k", "command" => "commandPalette.toggle"}])
+    path = HalC2.Keybindings.path()
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, JSON.encode!([%{"key" => "mod+k", "command" => "commandPalette.toggle"}]))
     {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
 
     assert_receive {:hal_c2_settings, _, %{}}

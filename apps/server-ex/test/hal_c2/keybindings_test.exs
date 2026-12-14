@@ -32,6 +32,30 @@ defmodule HalC2.KeybindingsTest do
       HalC2.Keybindings.remove(%{"key" => "mod+shift+j", "command" => "terminal.toggle"})
   end
 
+  # keybindings.json kept in a dotfiles repository and linked into place stays a link:
+  # an edit writes where the link leads, as a save of settings.json does.
+  test "a linked rules file stays a link through an upsert and a remove", %{
+    tmp_dir: dir,
+    path: path
+  } do
+    target = Path.join([dir, "dotfiles", "keybindings.json"])
+    File.mkdir_p!(Path.dirname(target))
+    File.write!(target, "[]")
+    File.ln_s!(target, path)
+    rule = %{"key" => "mod+j", "command" => "terminal.toggle"}
+
+    assert {:ok, %{"rules" => [^rule]}} = HalC2.Keybindings.upsert(rule)
+    assert {:ok, %{type: :symlink}} = File.lstat(path)
+    assert JSON.decode!(File.read!(target)) == [rule]
+    assert Bitwise.band(File.stat!(target).mode, 0o777) == 0o600
+
+    assert {:ok, %{"rules" => []}} = HalC2.Keybindings.remove(rule)
+    assert {:ok, %{type: :symlink}} = File.lstat(path)
+    assert JSON.decode!(File.read!(target)) == []
+    refute File.exists?(target <> ".hal-c2.tmp")
+    refute File.exists?(path <> ".hal-c2.tmp")
+  end
+
   test "a rules file that cannot be written fails the edit, and the settings server stays up",
        %{path: path} do
     {_, version} = HalC2.Settings.get()

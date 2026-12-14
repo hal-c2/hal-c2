@@ -102,6 +102,7 @@ defmodule HalC2.SettingsPropTest do
   # newest first. records: the shared keys' records, a local stamp taken from the
   # clock as :local. held: the document could not be read at start, so members'
   # records wait. rules: what keybindings.json holds, and bound whether there is one.
+  # link and rules_link: settings.json and keybindings.json are links into a dotfiles folder.
   def initial_state,
     do: %{
       doc: %{},
@@ -115,7 +116,8 @@ defmodule HalC2.SettingsPropTest do
       held: false,
       rules: [],
       bound: false,
-      link: false
+      link: false,
+      rules_link: false
     }
 
   def command(state) do
@@ -145,6 +147,8 @@ defmodule HalC2.SettingsPropTest do
             {2, {:call, __MODULE__, :saved, []}},
             {1, {:call, __MODULE__, :link_settings, [oneof([:direct, :climbing])]}},
             {3, {:call, __MODULE__, :link_intact, []}},
+            {1, {:call, __MODULE__, :link_rules, [oneof([:direct, :climbing])]}},
+            {3, {:call, __MODULE__, :rules_link_intact, []}},
             {2, {:call, __MODULE__, :watch, []}},
             {2, {:call, __MODULE__, :providers_burst, [range(1, 6)]}},
             {1, {:call, __MODULE__, :unwatch, []}},
@@ -247,6 +251,9 @@ defmodule HalC2.SettingsPropTest do
 
   def precondition(state, {:call, _, :link_intact, _}), do: state.link
 
+  def precondition(state, {:call, _, :link_rules, _}), do: state.bound and not state.rules_link
+  def precondition(state, {:call, _, :rules_link_intact, _}), do: state.rules_link
+
   def precondition(state, {:call, _, op, _})
       when op in [:put_on_read, :put_provider_changed, :add_instance],
       do: state.file != :garbage and not state.held
@@ -261,10 +268,12 @@ defmodule HalC2.SettingsPropTest do
 
   # settings.json as a symbolic link (into a dotfiles repository) stays one through every
   # save, restart and crash; only a file put over it from outside (an editor's atomic
-  # replace) or the user removing it ends it.
+  # replace) or the user removing it ends it. keybindings.json likewise, through every
+  # edit and member's rules: nothing here puts a file over it.
   def next_state(state, result, call), do: state |> advance(result, call) |> link_after(call)
 
   defp link_after(state, {:call, _, :link_settings, _}), do: %{state | link: true}
+  defp link_after(state, {:call, _, :link_rules, _}), do: %{state | rules_link: true}
 
   defp link_after(state, {:call, _, :external_edit, [_doc, in_place?]}),
     do: %{state | link: state.link and in_place?}
@@ -640,6 +649,9 @@ defmodule HalC2.SettingsPropTest do
   def postcondition(state, {:call, _, :link_intact, _}, result),
     do: result == {true, state.file}
 
+  def postcondition(state, {:call, _, :rules_link_intact, _}, result),
+    do: result == {true, state.rules}
+
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
   defp watching_after_crash(watching, :keep), do: watching
@@ -765,10 +777,15 @@ defmodule HalC2.SettingsPropTest do
   # its full path, or climbing out of another link (`hop/../settings.json`, `hop` leading
   # to a folder inside dotfiles), which the system reads as dotfiles/settings.json, not
   # as the settings.json the link itself is.
-  def link_settings(how) do
+  def link_settings(how), do: link("settings.json", how)
+
+  # The same for keybindings.json, which an edit and a member's rules both write.
+  def link_rules(how), do: link("keybindings.json", how)
+
+  defp link(file, how) do
     config = HalC2.Paths.config_dir()
-    path = Path.join(config, "settings.json")
-    target = Path.join([config, "dotfiles", "settings.json"])
+    path = Path.join(config, file)
+    target = Path.join([config, "dotfiles", file])
     File.mkdir_p!(Path.join([config, "dotfiles", "sub"]))
     File.rename!(path, target)
 
@@ -779,7 +796,7 @@ defmodule HalC2.SettingsPropTest do
       :climbing ->
         File.rm(Path.join(config, "hop"))
         File.ln_s!("dotfiles/sub", Path.join(config, "hop"))
-        File.ln_s!("hop/../settings.json", path)
+        File.ln_s!("hop/../" <> file, path)
     end
 
     :ok
@@ -799,6 +816,11 @@ defmodule HalC2.SettingsPropTest do
       end
 
     {link?, file}
+  end
+
+  def rules_link_intact do
+    link? = match?({:ok, %{type: :symlink}}, File.lstat(HalC2.Keybindings.path()))
+    {link?, HalC2.Keybindings.rules()}
   end
 
   # What `mix hal_c2.theme` does beside a live MC, replacing the file atomically, or
@@ -994,13 +1016,13 @@ defmodule HalC2.SettingsPropTest do
     :ok
   end
 
-  # A client's edit when the rules cannot be written: `<path>.hal-c2.tmp` is a directory.
+  # A client's edit when the rules cannot be written: `<path>.hal-c2.tmp` is a directory,
+  # beside where a link leads.
   def bind_unwritable(key) do
-    tmp = HalC2.Keybindings.path() <> ".hal-c2.tmp"
-    File.mkdir_p!(tmp)
+    File.mkdir_p!(tmp_beside("keybindings.json"))
     HalC2.Keybindings.upsert(rule(key))
   after
-    File.rm_rf!(HalC2.Keybindings.path() <> ".hal-c2.tmp")
+    File.rm_rf!(tmp_beside("keybindings.json"))
   end
 
   def rules, do: HalC2.Keybindings.rules()

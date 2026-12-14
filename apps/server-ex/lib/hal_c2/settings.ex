@@ -871,7 +871,7 @@ defmodule HalC2.Settings do
   # A rules file that cannot be written fails the edit, not the table every service reads.
   defp edit_keybindings_file(fun) do
     rules = fun.(HalC2.Keybindings.rules())
-    HalC2.Keybindings.write(rules)
+    write!(HalC2.Keybindings.path(), rules)
     {:ok, rules}
   rescue
     exception -> {:error, Exception.message(exception)}
