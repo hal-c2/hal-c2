@@ -225,7 +225,8 @@ defmodule HalC2.MermaidTest do
   end
 
   describe "the helper" do
-    @describetag skip: is_nil(Mermaid.helper()) && "the helper is not built: mise run build:mermaid"
+    @describetag skip:
+                   is_nil(Mermaid.helper()) && "the helper is not built: mise run build:mermaid"
 
     test "draws a flowchart as a picture with its size" do
       assert {:ok, %{"status" => "drawn", "kind" => "flowchart", "svg" => svg} = result} =
