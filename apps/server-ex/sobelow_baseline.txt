@@ -68,7 +68,6 @@ Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/portable_
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/portable_sessions.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/portable_sessions.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/secrets.ex | dir
-Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/space/files.ex | temp
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/thread_archive.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/thread_archive.ex | path
@@ -143,7 +142,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/runtim
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/scheduled_tasks.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/scratch.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/secrets.ex | dir
-Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/secrets.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/service.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/service.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/service.ex | Elixir.Path
@@ -195,7 +193,6 @@ Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/acp/antigr
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/acp/kimi.ex | path
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/agent_sessions.ex | path
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/environment/machine.ex | path
-Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/subprocess/durable.ex | path
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/terminal.ex | path
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/thread_archive.ex | path
@@ -267,7 +264,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_fi
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_file.ex | file
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/provider_secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/provider_usage_limits/acp.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/runtime_record.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/runtime_record.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/scheduled_tasks.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/secrets.ex | path

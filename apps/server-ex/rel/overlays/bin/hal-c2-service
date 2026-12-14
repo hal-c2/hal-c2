@@ -27,6 +27,16 @@ case "${1:-}" in
   project) shift && exec "$here/hal_c2" eval "HalC2.ProjectCommand.main(System.argv())" "$@" ;;
   doctor) shift && exec "$here/hal_c2" eval "HalC2.Doctor.main(System.argv())" "$@" ;;
   openshell) shift && exec "$here/hal_c2" eval "HalC2.OpenShell.Command.main(System.argv())" "$@" ;;
+  # Flags pass through to the MC. A bare word that names no command or directory is a
+  # mistyped command (upstream #15795), so it gets the usage instead of a server.
+  '' | -*) ;;
+  *)
+    if [ ! -d "$1" ]; then
+      echo "hal-c2-service: unknown command '$1'" >&2
+      echo "usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|threads|doctor|openshell|acp-mcp-bridge|acp-mcp-call] [args...]" >&2
+      exit 64
+    fi
+    ;;
 esac
 
 releases="$here/../releases"

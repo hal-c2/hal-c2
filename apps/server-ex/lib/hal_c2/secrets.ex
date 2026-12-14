@@ -24,19 +24,47 @@ defmodule HalC2.Secrets do
     :ok
   end
 
-  @doc "Creates a secret only if it does not exist: `:ok` or `:exists` (a replay guard)."
-  def create(name, value) do
-    File.mkdir_p!(dir())
+  @doc """
+  The stored secret `name`, created from `generate.()` the first time. A secret that
+  exists is never replaced, and every caller, however many race, gets the one stored:
+  the value is written whole beside it and linked into place, so no reader sees a
+  part of it. Raises `File.Error` when the secret cannot be stored.
+  """
+  # `name` is a caller's fixed key, such as connectors' `"mcp-fingerprint-key"`, never input.
+  # sobelow_skip ["Traversal.FileModule"]
+  def get_or_create(name, generate) do
+    case File.read(path(name)) do
+      {:ok, bytes} ->
+        bytes
 
-    case File.open(path(name), [:write, :exclusive, :binary]) do
-      {:ok, file} ->
-        IO.binwrite(file, value)
-        File.close(file)
-        File.chmod(path(name), 0o600)
-        :ok
+      {:error, :enoent} ->
+        :ok = put_new(name, generate.())
+        File.read!(path(name))
 
-      {:error, :eexist} ->
-        :exists
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "read", path: path(name)
+    end
+  end
+
+  # `File.ln/2` refuses a name that exists, so the first writer's value stays. `name` is
+  # `get_or_create/2`'s fixed key.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp put_new(name, value) do
+    dir = dir()
+    File.mkdir_p!(dir)
+    File.chmod(dir, 0o700)
+    tmp = Path.join(dir, ".#{name}.#{System.unique_integer([:positive])}.tmp")
+    File.write!(tmp, value)
+    File.chmod!(tmp, 0o600)
+
+    try do
+      case File.ln(tmp, path(name)) do
+        :ok -> :ok
+        {:error, :eexist} -> :ok
+        {:error, reason} -> raise File.Error, reason: reason, action: "link", path: path(name)
+      end
+    after
+      File.rm(tmp)
     end
   end
 
