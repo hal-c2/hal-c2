@@ -136,6 +136,13 @@ impl ShellBridge {
         Bridge(cx.this).open_web_link(cx.engine, &url)
     }
 
+    /// The host `openWebLink` would open `url` at, or "" when it would refuse
+    /// it, so a confirmation names the host the browser is handed.
+    #[qml(invokable)]
+    fn web_link_host(cx: &Cx, url: Value) -> String {
+        web_link_host(&cx.engine.to_js_string(&url))
+    }
+
     #[qml(invokable)]
     fn open_app(cx: &Cx, url: Value) -> bool {
         let url = cx.engine.to_js_string(&url);
@@ -995,9 +1002,12 @@ impl Bridge {
     /// comments, a review) in the browser: an http or https address only
     /// (`web_link`), never one of the app's own, a file or another app's.
     /// False when it is anything else, or nothing opened it.
+    /// When it opens nothing, an error toast says so: the callers (a brick's
+    /// link, a plugin's button) have no place of their own to.
     pub fn open_web_link(self, engine: &Engine, url: &str) -> bool {
         let Some(link) = web_link(url) else {
             eprintln!("hal-c2: not opening a link from untrusted text that is not a web address");
+            cannot_open(engine, "It is not a web address.");
             return false;
         };
         // As the url crate wrote it back: an opener that reads addresses its
@@ -1006,6 +1016,7 @@ impl Bridge {
         let opened = Platform::of(engine).open_url().open(link.as_str());
         if !opened {
             eprintln!("hal-c2: cannot open {url}");
+            cannot_open(engine, "Nothing on this device opened it.");
         }
         opened
     }
@@ -1164,6 +1175,23 @@ fn web_link(url: &str) -> Option<url::Url> {
     web.then(|| url::Url::parse(&url).ok())
         .flatten()
         .filter(|u| u.host_str().is_some_and(|h| !h.is_empty()))
+}
+
+/// The host of `web_link(url)`, as the url crate wrote it (a domain in its
+/// IDNA form, `xn--…` for any letter outside ASCII, so a look-alike reads as
+/// one), or "" when `url` is not a web link.
+pub fn web_link_host(url: &str) -> String {
+    web_link(url)
+        .and_then(|link| link.host_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Tells the user a link could not be opened, and why. Not the address: it
+/// is someone else's text, and the toast would show it whole.
+fn cannot_open(engine: &Engine, why: &str) {
+    crate::controller::with::<crate::controllers::toasts::Toasts, _>(engine, |toasts, engine| {
+        toasts.error(engine, "Couldn't open the link", why);
+    });
 }
 
 #[cfg(test)]
@@ -1344,5 +1372,38 @@ mod tests {
             assert_eq!(link.as_str(), opened, "{url}");
         }
         assert!(web_link("https://example.com%40evil.test/").is_none());
+    }
+
+    // The host the confirmation shows is the one the browser is handed, in
+    // its IDNA form, and none where `open_web_link` would refuse the address
+    // (#2382, #2384).
+    #[test]
+    fn a_web_links_host_is_the_one_the_browser_opens() {
+        for (url, host) in [
+            ("https://github.com/acme/shop/pull/42", "github.com"),
+            ("https://example.com:8443/docs", "example.com"),
+            ("https://example.com@evil.test/", "evil.test"),
+            ("https://evil.test\\@example.com/", "evil.test"),
+            // A Cyrillic "а" in place of the Latin one.
+            ("https://\u{430}pple.com/", "xn--pple-43d.com"),
+            ("https://B\u{FC}cher.example/", "xn--bcher-kva.example"),
+            ("https://[::1]:8080/", "[::1]"),
+        ] {
+            assert_eq!(web_link_host(url), host, "{url}");
+        }
+        for url in [
+            "https://example.com%40evil.test/",
+            "https://example.com:99999/",
+            "https://example.com:8o/",
+            "https://exa<mple.com/",
+            "https://exa|mple.com/",
+            "https://exa^mple.com/",
+            "https:// example.com/",
+            "https://user@/",
+            "file:///etc/hosts",
+            "",
+        ] {
+            assert_eq!(web_link_host(url), "", "{url} is refused");
+        }
     }
 }
