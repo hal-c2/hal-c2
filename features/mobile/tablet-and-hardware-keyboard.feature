@@ -453,7 +453,7 @@ Feature: Tablet layout and hardware keyboards
     When the user pairs a phone with it
     Then the user is told projects are added on the environment's machine
 
-  # The root's terminal switch, which mobile-qt's -DHAL_C2_TERMINAL=OFF set; mobile-ljos's runner sets it.
+  # The root's terminal switch, which mobile-qt's -DHAL_C2_TERMINAL=OFF set; mobile's runner sets it.
   @mobile
   Scenario: A build without the terminal offers none
     Given the app was built without the terminal

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Write the phone's third-party license manifest (apps/mobile/licenses/, gitignored) from its Cargo.lock; the next build compiles it into the app"
+#MISE dir="{{config_root}}/apps/mobile"
+set -euo pipefail
+exec node ../desktop/scripts/third-party-licenses.ts licenses/third-party-licenses.json --app mobile --offline
