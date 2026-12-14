@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36572
 #   https://github.com/pingdotgg/t3code/pull/26522
 #   https://github.com/pingdotgg/t3code/pull/21356
 #   https://github.com/pingdotgg/t3code/pull/21355
@@ -794,3 +795,10 @@ Feature: Attaching images and files to a message
     Then no extra preparing tile flashes in the attachment strip
     And only one copy of the image remains in the draft
     But a different image with the same filename, type and byte size is still attached once compressed
+
+  # Upstream #36572: keep file uploads when returning a draft to its environment.
+  @backlog @shared @priority-high
+  Scenario: Returning to the original environment restores a draft upload across reloads
+    Given a projectless draft has an uploaded file and uploading it to another environment failed
+    When the user returns to the original environment and reloads
+    Then the draft can send the original file without attaching it again

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25711
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -735,3 +736,11 @@ Feature: Usage
     When the MC scans Codex usage
     Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #25711: show saved totals before scanning history.
+  @backlog @mc @shared
+  Scenario: Saved usage totals appear while history refreshes
+    Given the MC has saved usage records and prices
+    When the user opens Usage during a history scan
+    Then the saved totals appear marked as refreshing
+    And current totals replace them when the scan finishes

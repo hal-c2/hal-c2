@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36660
 #   https://github.com/pingdotgg/t3code/pull/33134
 #   https://github.com/pingdotgg/t3code/pull/27595
 #   https://github.com/pingdotgg/t3code/pull/34607
@@ -3681,6 +3682,12 @@ Feature: Reviewing a pull request
     Given pull request 42 has a collapsed summary comment containing HTML tags and entities like "&amp;"
     When the user views the collapsed comment preview
     Then the preview shows plain decoded text with no raw HTML tags or entities
+
+  # Upstream #36660: preserve PR reference links across embedded media.
+  @backlog @shared
+  Scenario: Reference links cross embedded recordings
+    When a pull request description or comment separates a Markdown reference link from its definition with a recording
+    Then the link opens the destination from the first matching definition in the full text
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.

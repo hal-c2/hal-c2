@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27084
 #   https://github.com/pingdotgg/t3code/pull/26797
 #   https://github.com/pingdotgg/t3code/pull/25971
 #   https://github.com/pingdotgg/t3code/pull/23339
@@ -54,6 +55,13 @@ Feature: Device panel
   shows the one the user opens live through the MC, and passes the user's touches,
   keys and buttons to it. The screen always comes through the MC's device proxy, never
   straight from the device.
+
+  # Upstream #27084: explain missing npm during tool updates.
+  @backlog @plugin-devices @mc @desktop
+  Scenario: Device tool updates explain a missing package manager
+    Given neither npm nor pnpm is installed on the device host
+    When the user updates the device hub or agent tools
+    Then the failure explains that a package manager is required
 
   Rule: Choosing a device
 

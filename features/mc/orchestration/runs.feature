@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36635
+#   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -915,3 +917,24 @@ Feature: Runs and turns
     When reading its recovery state fails transiently
     Then recovery retries and resumes the run if a retry succeeds
     And if retries are exhausted, the run settles as failed with an error item instead of staying "starting"
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @mc @shared @priority-high
+  Scenario: Resume explains when the provider cannot continue natively
+    Given a stopped thread has no unsent request and its provider lacks native resume
+    When the user chooses Resume
+    Then the user sees why resume is unavailable and no message is added
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @mc @shared @priority-high
+  Scenario: Resume uses the original unsent request
+    Given a provider never accepted the request before the user stopped the turn
+    When the user chooses Resume
+    Then the composer retains the original request and the provider receives it
+
+  # Upstream #36635: a locked database no longer leaves a thread stuck in "starting".
+  @backlog @mc @shared @priority-high
+  Scenario: A temporary database lock cannot strand a turn in startup
+    Given a database lock prevented recording the outcome of a failed turn start
+    When the lock clears
+    Then the MC can retry or report failure and the thread leaves "starting"

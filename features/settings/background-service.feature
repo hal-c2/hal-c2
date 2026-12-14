@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25924
 #   https://github.com/pingdotgg/t3code/pull/34524
 #   https://github.com/pingdotgg/t3code/pull/29244
 #   https://github.com/pingdotgg/t3code/pull/23541 (dropped)
@@ -41,6 +42,14 @@ Feature: Background activity and the background service
     Given the installed service launcher is older than an update requires
     When the user installs the update
     Then the user is told which launcher ran, which version the update needs, and how to install it
+
+  # Upstream #25924: pause service restart when disk is full.
+  @backlog @mc
+  Scenario: A service waits for space before restarting
+    Given the MC home or database filesystem has less than 64 MiB free
+    When the service starts or its MC exits
+    Then the service checks space every 30 seconds without repeatedly launching the MC
+    And it starts the MC once both locations have enough space
 
   Rule: Background activity follows the user's profile
 

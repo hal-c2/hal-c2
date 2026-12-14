@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25472
 #   https://github.com/pingdotgg/t3code/pull/32927
 #   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
@@ -955,3 +956,10 @@ Feature: Worktrees and setup scripts
     When that worktree is removed on Windows or another platform
     Then the HEAD watch checks whether its git directory still exists and closes once it is gone
     And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #25472: setup scripts complete with shell line editors.
+  @backlog @mc @shared @priority-high
+  Scenario: A Bash line editor lets worktree setup finish
+    Given the worktree uses Bash with a multiline command editor enabled
+    When its multiline setup script succeeds
+    Then setup reports success and the waiting agent starts

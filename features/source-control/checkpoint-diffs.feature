@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36606
 #   https://github.com/pingdotgg/t3code/pull/29579
 #   https://github.com/pingdotgg/t3code/pull/19533
 #   https://github.com/pingdotgg/t3code/pull/18152
@@ -222,3 +223,9 @@ Feature: What each turn changed
     Given a checkpoint diff on POSIX touches a file whose name contains a literal backslash
     When the user views the Changes tree
     Then the file appears as a single file entry rather than splitting at the backslash into nested folders
+
+  # Upstream #36606: changed root files with a leading space open in the diff panel.
+  @backlog @mc @shared
+  Scenario: A leading space in a changed file's name survives selection
+    When the user opens the change to " leading.ts" at the repository root from a turn
+    Then the diff reveals " leading.ts" including its leading space

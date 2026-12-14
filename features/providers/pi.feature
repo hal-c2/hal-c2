@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26069
+#   https://github.com/pingdotgg/t3code/pull/36599
+#   https://github.com/pingdotgg/t3code/pull/36586
 #   https://github.com/pingdotgg/t3code/pull/27397
 #   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
@@ -1311,3 +1314,30 @@ Feature: Pi
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #36586: resumed threads run in the worktree after a handoff.
+  @backlog @shared
+  Scenario: Pi resumes in the worktree after a handoff
+    Given a thread has moved from its original checkout to a worktree
+    When the user resumes the thread with Pi
+    Then Pi works in that worktree
+
+  # Upstream #36599: async pi-subagents workflow, chain and parallel members show as subagents.
+  @backlog @shared
+  Scenario: Pi exposes members of asynchronous workflows
+    When Pi starts a background workflow, chain or parallel group
+    Then the thread shows each member as a subagent
+
+  # Upstream #26069: text generation uses the thinking level picked in Settings.
+  @backlog @shared
+  Scenario: Pi honours the thinking level for background generation
+    Given the project's Pi is at least 0.84.3 and the user saved a thinking level for text generation
+    When the MC generates text with Pi
+    Then Pi uses the chosen thinking level
+
+  # Upstream #26069: text generation uses the thinking level picked in Settings.
+  @backlog @shared
+  Scenario: An older Pi cannot change global thinking settings during generation
+    Given the configured Pi in the project is older than 0.84.3
+    When the user requests text generation with a saved thinking level
+    Then generation is refused with a request to update Pi

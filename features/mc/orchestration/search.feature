@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36632
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/29759
 #   https://github.com/pingdotgg/t3code/pull/30332
@@ -27,6 +28,7 @@ Feature: Searching threads by what was said
     When a client searches for "parser"
     Then "t1" is found
 
+  # Upstream #36632: Short unaccented prefixes match accented messages.
   # Upstream #30332: a query word under three letters was checked with a lower-casing that folds only
   # ASCII, so a short non-Latin word in another case or without its accent dropped the thread.
   @mc @priority-low

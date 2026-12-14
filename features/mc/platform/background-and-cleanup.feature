@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36649
 #   https://github.com/pingdotgg/t3code/pull/15738
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   apps/server-ex/lib/hal_c2/background_policy.ex (presets, leases, run_scope_work?)
@@ -231,3 +232,10 @@ Feature: Background work and storage cleanup on the MC
     When the MC sweeps storage
     Then artifacts older than 3 days are removed
     And newer ones stay
+
+  # Upstream #36649: deleted projects keep their worktree cleanup policy.
+  @backlog @mc @shared @priority-high
+  Scenario: Retained worktrees keep the deleted project's cleanup policy
+    Given a project overrides automatic worktree cleanup and its worktrees are retained on deletion
+    When the user deletes the project and the MC restarts
+    Then cleanup still follows the project's override for those worktrees

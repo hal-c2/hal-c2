@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28319
 #   https://github.com/pingdotgg/t3code/pull/23519
 #   https://github.com/pingdotgg/t3code/pull/19055
 #   https://github.com/pingdotgg/t3code/pull/19928
@@ -45,6 +46,12 @@
 Feature: Keybindings
   Every command has an id, and most have a default shortcut that only applies in a given
   context. "mod" is Command on macOS and Ctrl everywhere else.
+
+  # Upstream #28319: PageUp and PageDown shortcut labels no longer read Pageup and Pagedown.
+  @backlog @shared @priority-low
+  Scenario: Page keys keep their standard names
+    When the user reads shortcuts bound to PageUp and PageDown
+    Then the key names read "PageUp" and "PageDown"
 
   Rule: Every default binding runs its command in its context
 

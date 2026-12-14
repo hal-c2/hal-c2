@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35346
+#   https://github.com/pingdotgg/t3code/pull/24062
 #   https://github.com/pingdotgg/t3code/pull/30804
 #   https://github.com/pingdotgg/t3code/pull/26109
 #   https://github.com/pingdotgg/t3code/pull/26893
@@ -72,6 +74,41 @@ Feature: Updating the server, the desktop app and providers
   The app and the MC can live on different machines and update separately.
   Updates are offered where the user already is, report progress, and say
   clearly whether they worked.
+
+  # Upstream #24062: npm provider updates only offer versions npm will install.
+  @backlog @mc @shared
+  Scenario: Provider updates respect npm's minimum release age
+    Given npm would install an older version than the latest published release
+    When the user checks a global npm provider for updates
+    Then only the version npm would install is offered if it is newer than the installed one
+
+  # Upstream #24062: npm provider updates only offer versions npm will install.
+  @backlog @mc @shared
+  Scenario: An unsuccessful npm check leaves the available version unknown
+    When npm cannot check an installed provider's eligible releases
+    Then the user sees no advertised update based on the registry tag alone
+
+  # Upstream #35346: Update everything downloads a server's update while providers install.
+  @backlog @mc @desktop
+  Scenario: Updating everything can download an MC update while providers install
+    Given a remote MC supports staging an update on its current release channel
+    When the user updates everything including providers
+    Then the MC can download and check its update while providers install
+    But it waits for provider installs to finish before restarting
+
+  # Upstream #35346: Update everything downloads a server's update while providers install.
+  @backlog @mc @desktop
+  Scenario: A failed advance download still allows a regular MC update
+    Given an MC failed to download its update while providers were installing
+    When the provider installs finish
+    Then the regular MC update tries the download again
+
+  # Upstream #35346: Update everything downloads a server's update while providers install.
+  @backlog @mc @desktop
+  Scenario: An older MC waits for provider updates before any update request
+    Given the remote MC cannot stage an update separately
+    When the user updates everything
+    Then the MC receives no update request until the provider installs finish
 
   Rule: Updating a server
 

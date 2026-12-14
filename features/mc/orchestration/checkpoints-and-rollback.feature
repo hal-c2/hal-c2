@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36687
+#   https://github.com/pingdotgg/t3code/pull/23715
 #   https://github.com/pingdotgg/t3code/pull/28431
 #   https://github.com/pingdotgg/t3code/pull/23624
 #   https://github.com/pingdotgg/t3code/pull/18395
@@ -684,3 +686,17 @@ Feature: Checkpoints, diffs and rewinding
     When the user rewinds "t1" to run 1 restoring files
     Then the rewind fails
     And the leftover worktree folder and its untracked file are put back in place
+
+  # Upstream #23715: interrupted checkpoints no longer leak temporary packs.
+  @backlog @mc
+  Scenario: Interrupted checkpoints release unfinished packs
+    When a checkpoint times out or is cancelled while writing a temporary Git pack
+    Then the unfinished pack no longer takes up disk space
+    And the repository keeps its other packs
+
+  # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
+  @backlog @mc @priority-high
+  Scenario: An interrupted restore leaves no checkpoint files staged
+    Given restoring files from a checkpoint has begun changing the worktree
+    When the worker is stopped during the restore
+    Then temporary staging is cleared and HEAD remains unchanged

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36626
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -538,3 +539,10 @@ Feature: Picking, switching and creating branches
     Then the switch fails and no untracked local "feature" branch is left behind
     When the lock clears and the user selects "origin/feature" again
     Then local branch "feature" is checked out tracking "origin/feature"
+
+  # Upstream #36626: cached refs include a newly checked-out external branch.
+  @backlog @mc
+  Scenario: A branch checked out elsewhere appears as current
+    Given the list of branches was cached before a new branch was created and checked out outside HAL-C2
+    When an agent lists worktrees
+    Then the new branch appears as current

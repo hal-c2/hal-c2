@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28297
+#   https://github.com/pingdotgg/t3code/pull/36672
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -922,3 +924,16 @@ Feature: How clients reach an environment
     When the user opens SSH host suggestions in Add environment
     Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
     And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
+
+  # Upstream #36672: wait for a boot service's server instead of starting a second one.
+  @backlog @mc @desktop @priority-high
+  Scenario: SSH waits for a service that is still starting
+    Given the remote boot service is starting the MC but it cannot accept connections yet
+    When the user connects over SSH
+    Then the desktop waits for that MC without launching another
+
+  # Upstream #28297: SSH port field no longer turns 22.5 into port 22.
+  @backlog @desktop @priority-high
+  Scenario: An SSH port must be a complete decimal number
+    When the user adds an SSH environment with port "22.5"
+    Then the user sees an invalid port error and no connection is attempted

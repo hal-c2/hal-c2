@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28081
 #   https://github.com/pingdotgg/t3code/pull/24209
 #   https://github.com/pingdotgg/t3code/pull/22100
 #   https://github.com/pingdotgg/t3code/pull/24193
@@ -33,6 +34,13 @@ Feature: Appearance
 
   Background:
     Given the user is using HAL-C2 on the desktop
+
+  # Upstream #28081: theme changes no longer stop at windows without a title bar overlay.
+  @backlog @desktop @priority-low
+  Scenario: Theme changes reach every open window
+    Given the desktop has a separate preview window open
+    When the user changes from light to dark appearance
+    Then every open window adopts the dark appearance
 
   Rule: Light, dark and system
 

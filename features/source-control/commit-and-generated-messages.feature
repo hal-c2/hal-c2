@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36716
 #   https://github.com/pingdotgg/t3code/pull/34595
 #   https://github.com/pingdotgg/t3code/pull/29879
 #   https://github.com/pingdotgg/t3code/pull/24744
@@ -511,3 +512,10 @@ Feature: Committing with written or generated messages
     When the user commits only "sub/dir/a.txt"
     Then the commit holds only "sub/dir/a.txt"
     And "b.txt" remains uncommitted
+
+  # Upstream #36716: first commit dialog shows net file changes.
+  @backlog @mc @shared
+  Scenario: The first commit shows net changes
+    Given the user staged a new one-line file and replaced that line without staging again
+    When the user prepares the first commit with all changes
+    Then the file shows one addition and no deletions

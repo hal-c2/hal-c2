@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26555
+#   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/31149
 #   https://github.com/pingdotgg/t3code/pull/25911
 #   https://github.com/pingdotgg/t3code/pull/34461
@@ -1971,6 +1973,19 @@ Feature: Codex
     Then "Update Codex" is offered beside "Change account"
     And updating verifies the package checksum and keeps the previous install if the checksum does not match
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @shared @priority-high
+  Scenario: Codex resumes a stopped thread without a new user message
+    When the user resumes a stopped Codex turn whose input was accepted
+    Then Codex continues its saved session with an empty prompt
+
+  # Upstream #26555: a hung Codex app-server no longer blocks every later Codex run.
+  @backlog @shared @priority-high
+  Scenario: An unresponsive Codex startup releases later runs
+    When the Codex app-server fails to initialise within 30 seconds
+    Then the waiting run fails
+    And the next run starts a fresh app-server with the current settings
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

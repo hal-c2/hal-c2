@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1563,3 +1564,9 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @shared @priority-high
+  Scenario: OpenCode resumes a stopped thread without a new user message
+    When the user resumes a stopped OpenCode turn whose input was accepted
+    Then OpenCode continues its saved session with an empty prompt

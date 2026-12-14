@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25269
+#   https://github.com/pingdotgg/t3code/pull/35614
 #   https://github.com/pingdotgg/t3code/pull/26195
 #   https://github.com/pingdotgg/t3code/pull/27327
 #   https://github.com/pingdotgg/t3code/pull/26112
@@ -1287,3 +1289,16 @@ Feature: The thread list
     Given a collapsed project folder in the sidebar shows a hidden-thread count
     When the user moves keyboard focus to that folder's "New thread" button
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
+
+  # Upstream #35614: grouped projects no longer take one folder's name as their label.
+  @backlog @shared
+  Scenario: A repository group takes its name from the repository when project names differ
+    Given a group includes the repository root and its "design" folder under different spellings of "App" and "app"
+    When the user reads the group's threads
+    Then the group bears the repository name instead of "design"
+
+  # Upstream #25269: Narrator highlights the sidebar thread title where it is drawn.
+  @backlog @desktop @priority-low
+  Scenario: Narrator highlights the title it reads
+    When Windows Narrator reads a thread title in the sidebar
+    Then the highlight follows the visible title text

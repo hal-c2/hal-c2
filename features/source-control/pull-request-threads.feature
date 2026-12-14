@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27853
 #   https://github.com/pingdotgg/t3code/pull/29595
 #   https://github.com/pingdotgg/t3code/pull/23848
 #   https://github.com/pingdotgg/t3code/pull/25052
@@ -1241,3 +1242,11 @@ Feature: Threads that work on or link pull requests
     And a closed pull request offers reopen
     And a draft offers ready for review
     And a pull request from another repository acts through that repository's project
+
+  # Upstream #27853: PR checkout respects restricted fetch mappings.
+  @backlog @mc @shared
+  Scenario: Checking out a pull request preserves restricted fetch rules
+    Given a GitHub remote fetches only selected branches excluding the pull request branch
+    When the user checks out that pull request
+    Then the new local branch tracks its remote branch
+    And only that branch is added to the existing fetch mappings

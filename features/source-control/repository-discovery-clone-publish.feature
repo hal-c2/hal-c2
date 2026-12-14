@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28277
 #   https://github.com/pingdotgg/t3code/pull/27733
 #   https://github.com/pingdotgg/t3code/pull/27511
 #   https://github.com/pingdotgg/t3code/pull/26770
@@ -808,3 +809,10 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | https://github.com/acme/shop.git?ref=main    | acme/shop         |
       | https://github.com/acme/shop.git#readme      | acme/shop         |
       | https://github.com/acme/my.git.git           | acme/my.git       |
+
+  # Upstream #28277: the publish-repository path no longer submits on an IME composition Enter.
+  @backlog @shared @priority-high
+  Scenario: Confirming a composition cannot publish a repository
+    Given the user is composing a repository path with an input method
+    When the user presses Enter to accept a candidate
+    Then the path is updated and publishing waits for a separate confirmation

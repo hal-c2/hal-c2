@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36561
 #   https://github.com/pingdotgg/t3code/pull/34506
 #   https://github.com/pingdotgg/t3code/pull/27593
 #   https://github.com/pingdotgg/t3code/pull/28090
@@ -757,6 +758,19 @@ Feature: Subscription limits
     Given a Cursor account is on a unified usage plan
     When HAL-C2 reads its usage limits
     Then the plan is shown as a single unified meter rather than duplicated across pools
+
+  # Upstream #36561: distinct email-less hub accounts no longer collapse.
+  @backlog @plugin-cliproxyapi @mc @shared
+  Scenario: Anonymous hub accounts stay distinct across origins
+    Given two CLIProxyAPI hubs have accounts without email sharing a filename and source identifier
+    When the hubs have different remote origins or run locally on different machines
+    Then Usage Limits shows both quotas
+
+  # Upstream #36561: distinct email-less hub accounts no longer collapse.
+  @backlog @plugin-cliproxyapi @mc @shared
+  Scenario: One shared remote hub contributes an anonymous account once
+    When two environments report the same email-less account from the same remote hub
+    Then Usage Limits counts its quota once
 
   # Upstream #26164: new threads fall back when the default model's usage pool is exhausted
   @backlog

@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28024
+#   https://github.com/pingdotgg/t3code/pull/26732
+#   https://github.com/pingdotgg/t3code/pull/36642
+#   https://github.com/pingdotgg/t3code/pull/35333
+#   https://github.com/pingdotgg/t3code/pull/36569
+#   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -1496,10 +1502,12 @@ Feature: Claude
       | (reset after 4m 6s) (last error: all credentials cooling) | with a reset time of 13:04:06 |
       | All credentials are cooling down                          | without a reset time       |
 
+  # Upstream #36642: The later known reset wins.
   Scenario: A gateway cooldown does not move a later window's reset earlier
     When Claude ends a turn refused by a limit resetting in five hours and then by a gateway 429
     Then the thread's reset time is the later window's
 
+  # Upstream #36642: An unknown native reset stays unknown.
   Scenario: A gateway cooldown does not give an unknown window a reset time
     When Claude ends a turn refused by a limit with no reset time and then by a gateway 429
     Then the thread is marked as limited without a reset time
@@ -3154,3 +3162,49 @@ Feature: Claude
     When the user runs native "/clear" and Claude initializes a new session id
     Then the thread records the new session id
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @shared @priority-high
+  Scenario: Claude resumes a stopped thread from its last valid entry
+    When the user resumes an interrupted Claude turn whose input was accepted
+    Then Claude continues from the last valid history entry without interruption markers or another user message
+
+  # Upstream #36569: background subagents stop running when their Claude session is released.
+  @backlog @shared @priority-high
+  Scenario: Releasing a Claude session ends its background subagents
+    When the MC releases a Claude session with background subagents still running
+    Then the thread shows those subagents as interrupted
+
+  # Upstream #35333: subagent hover cards show reasoning effort again.
+  @backlog @shared
+  Scenario: Claude subagents show their own reasoning effort
+    Given a Claude subagent uses a different effort from its parent without an explicit effort in the Agent call
+    When the user inspects the completed subagent
+    Then its reported effort appears alongside its model
+
+  # Upstream #36642: recover Claude cooldown reset times from proxy errors.
+  @backlog @shared @priority-high
+  Scenario: A nested proxy error cannot set the pool's cooldown
+    Given a proxy reports that all credentials are cooling down with a reset only inside the last credential error
+    When Claude reports that limit
+    Then the pool's reset time remains unknown
+
+  # Upstream #36642: recover Claude cooldown reset times from proxy errors.
+  @backlog @shared @priority-high
+  Scenario: A proxy cooldown uses the outer reset
+    When Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour
+    Then the pool's cooldown ends in 5 minutes
+
+  # Upstream #26732: include managed Claude skills in the skill menu.
+  @backlog @shared
+  Scenario: Managed Claude skills take precedence
+    Given Claude's system skills include a skill also defined by the user and project
+    When the user chooses that skill in the composer
+    Then the managed version is offered and used
+
+  # Upstream #28024: honor custom Claude thinking choices.
+  @backlog @shared
+  Scenario: Custom Claude models honour explicit thinking choices
+    Given a custom Claude model is absent from the model catalogue
+    When the user explicitly enables or disables thinking
+    Then Claude receives that choice

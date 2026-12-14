@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26944
 #   https://github.com/pingdotgg/t3code/pull/26737
 #   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
@@ -460,3 +461,11 @@ Feature: Linking an MC to environments outside its cluster
     Given a settled parent thread older than the newest 25 has a task delegated to a linked environment
     When a client requests a trimmed shell snapshot
     Then the parent thread stays in the snapshot so the remote task remains nested under it
+
+  # Upstream #26944: end obsolete link cards after a matching retry succeeds.
+  # MCs join by clustering and have no link requests.
+  @dropped @mc @shared
+  Scenario: A successful link retry resolves older matching requests
+    Given a thread is waiting to link a machine by name
+    When a second request for the same machine and access succeeds
+    Then the earlier request stops asking for input

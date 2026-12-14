@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36696
 #   https://github.com/pingdotgg/t3code/pull/26324
 #   docs/user/appearance.md (Environment themes, Publish a theme)
 #   https://github.com/pingdotgg/t3code/pull/32405
@@ -15,6 +16,13 @@
 Feature: Environment themes and the desktop shell theme
   A machine can publish themes for the clients it serves, and set a default that connected
   clients switch to. The desktop shell also follows a theme file that theme managers write.
+
+  # Upstream #36696: theme CSS checks allow url() inside a quoted data: address.
+  # HAL-C2 publishes theme colours for QML and has no web stylesheet.
+  @dropped @mc
+  Scenario: A theme stylesheet can embed a gradient reference in an SVG
+    When a theme contains a quoted SVG data address with "url(%23g)" inside
+    Then the stylesheet is accepted without allowing remote resources
 
   Rule: Publishing themes from the MC
 

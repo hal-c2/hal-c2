@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28308
+#   https://github.com/pingdotgg/t3code/pull/36574
 #   https://github.com/pingdotgg/t3code/pull/28047
 #   https://github.com/pingdotgg/t3code/pull/14870
 #   https://github.com/pingdotgg/t3code/pull/34307
@@ -1272,3 +1274,24 @@ Feature: Editing the draft
     When the user opens Prompt Stash
     Then the stash panel fits inside the space above the composer without covering the editor
     And the user can scroll through every stashed entry and restore the last one
+
+  # Upstream #36574: a stale tab no longer erases finalized stashed images.
+  @backlog @shared @priority-high
+  Scenario: A stale window cannot erase a finished stash image
+    Given another window saw a stashed prompt before its image finished saving
+    When that window saves a stash change after the image is ready
+    Then restoring the prompt after a restart still brings back its image
+
+  # Upstream #36574: a stale tab no longer erases finalized stashed images.
+  @backlog @shared @priority-high
+  Scenario: A failed stash image save remains recoverable in the original window
+    Given the final save of a stashed image failed
+    When another window writes the pending stash entry
+    Then the original window can still restore the image
+
+  # Upstream #28308: stashing waits for pasted images to finish compressing.
+  @backlog @shared @priority-high
+  Scenario: Stashing waits for a pasted image to finish compressing
+    Given a draft has text and a pasted image still being compressed
+    When the user tries to stash it
+    Then the draft stays intact and the user is asked to stash again after compression

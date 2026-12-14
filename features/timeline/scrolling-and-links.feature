@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24045
 #   https://github.com/pingdotgg/t3code/pull/23486
 #   https://github.com/pingdotgg/t3code/pull/32830
 #   https://github.com/pingdotgg/t3code/pull/30709
@@ -1003,3 +1004,10 @@ Feature: Moving through a thread and following links
     Given a long thread was started by an agent with no user turn and has earlier messages and work rows
     When the user clicks "Load earlier turns" from the initial snapshot
     Then the MC resolves the cursor against the unfolded rows and returns the adjacent earlier page without dropping middle messages
+
+  # Upstream #24045: horizontal table scrolling preserves timeline follow.
+  @backlog @shared @priority-high
+  Scenario: Scrolling across a wide table keeps following the reply
+    Given the timeline is following a streaming reply
+    When the user scrolls horizontally across a table with a slight upward drift
+    Then the timeline keeps following new text

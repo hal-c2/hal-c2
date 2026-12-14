@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36671
 #   https://github.com/pingdotgg/t3code/pull/23537
 #   https://github.com/pingdotgg/t3code/pull/34315
 #   https://github.com/pingdotgg/t3code/pull/24829
@@ -134,6 +135,13 @@ Feature: In-app preview browser
   A thread can keep browser tabs beside it for the app it is building. The MC remembers each
   tab's page and state so every window and every reconnect sees the same tabs; the desktop draws
   the page itself.
+
+  # Upstream #36671: Browser Screenshot saves fresh pixels while T3 Code is hidden.
+  @backlog @desktop
+  Scenario: Browser Screenshot captures the current page while the desktop is hidden
+    Given the page has changed since the user hid HAL-C2
+    When the user invokes Browser Screenshot
+    Then the saved image shows the current page
 
   Rule: The MC keeps each thread's browser tabs
 

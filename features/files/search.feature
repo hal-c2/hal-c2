@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36588
 #   https://github.com/pingdotgg/t3code/pull/23182
 #   https://github.com/pingdotgg/t3code/pull/30569
 #   https://github.com/pingdotgg/t3code/pull/29167
@@ -28,6 +29,13 @@ Feature: Searching project files
   Background:
     Given a connected environment with the project "shop"
     And "shop" holds "src/cart.ts", "src/lib/cart-total.ts", "docs/shopping-cart.md" and "assets/logo.png"
+
+  # Upstream #36588: find files in newline-named nested worktrees.
+  @backlog @mc @shared
+  Scenario: Exact paths reach nested worktrees with newlines in their names
+    Given an ignored nested worktree has a newline in its directory name
+    When the user looks up a file by its exact project path
+    Then the file can be attached or opened from a thread link
 
   Rule: Finding files by name
 
