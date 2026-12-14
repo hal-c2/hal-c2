@@ -172,7 +172,7 @@ defmodule HalC2.StreamsColdTest do
     assert state.floor != nil
     assert rows(state) == whole
     # Migrated once: the older snapshot is gone and a hot one stands in its place.
-    assert {_, %StreamState{v: 4}} = Store.get_snapshot(path, "th")
+    assert {_, %StreamState{v: 5}} = Store.get_snapshot(path, "th")
     assert Store.legacy_snapshot(path, "th", 100_000_000) == nil
     assert rows(StreamState.load(path, "th")) == whole
   end
@@ -241,7 +241,7 @@ defmodule HalC2.StreamsColdTest do
     assert rows(state) == whole(path, "th")
     assert StreamState.migration(state) == nil
     assert Store.legacy_snapshot(path, "th", 100_000_000) == nil
-    assert {_, %StreamState{v: 4}} = Store.get_snapshot(path, "th")
+    assert {_, %StreamState{v: 5}} = Store.get_snapshot(path, "th")
 
     stop("th")
     assert rows(Streams.state("th")) == whole(path, "th")
