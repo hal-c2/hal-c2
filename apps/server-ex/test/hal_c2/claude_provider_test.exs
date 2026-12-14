@@ -226,8 +226,7 @@ defmodule HalC2.ClaudeProviderTest do
     # notices a load sent is told by tracing the process it runs in: `load/1`
     # announces from its caller.
     notify = {HalC2.Settings, :notify_providers, 0}
-    :erlang.trace_pattern(notify, true, [:global])
-    on_exit(fn -> :erlang.trace_pattern(notify, false, [:global]) end)
+    HalC2.Test.CallTrace.calls(notify, [[]])
 
     HalC2.Settings.watch(self())
     reports(@reported)
@@ -242,12 +241,9 @@ defmodule HalC2.ClaudeProviderTest do
   # Runs `Provider.load/0` in a traced process; how many provider notices it sent.
   defp traced_load do
     task = Task.async(fn -> receive(do: (:go -> Provider.load())) end)
-    :erlang.trace(task.pid, true, [:call, {:tracer, self()}])
     send(task.pid, :go)
     :ok = Task.await(task, :infinity)
-
-    ref = :erlang.trace_delivered(task.pid)
-    assert_receive {:trace_delivered, _, ^ref}
+    HalC2.Test.CallTrace.delivered(task.pid)
     count_notices(task.pid, 0)
   end
 

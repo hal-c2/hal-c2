@@ -125,6 +125,21 @@ export type ScheduledTaskUpsertSchedule = typeof ScheduledTaskUpsertSchedule.Typ
 export const ScheduledTaskRunStatus = Schema.Literals(["never", "running", "succeeded", "failed"]);
 export type ScheduledTaskRunStatus = typeof ScheduledTaskRunStatus.Type;
 
+/**
+ * Where runs go. `new_thread` starts a thread each run. The one-thread modes launch their
+ * thread on the first run and keep it; `fresh_session` starts each later run in a new
+ * provider conversation there.
+ */
+export const ScheduledTaskThreadMode = Schema.Literals(["new_thread", "continue", "fresh_session"]);
+export type ScheduledTaskThreadMode = typeof ScheduledTaskThreadMode.Type;
+
+/** MCs before thread modes omit it; their bound tasks continue the conversation. */
+export function scheduledTaskThreadMode(
+  task: Pick<ScheduledTask, "threadId" | "threadMode">,
+): ScheduledTaskThreadMode {
+  return task.threadMode ?? (task.threadId === null ? "new_thread" : "continue");
+}
+
 export const ScheduledTask = Schema.Struct({
   id: ScheduledTaskId,
   title: TrimmedNonEmptyString,
@@ -133,6 +148,7 @@ export const ScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   projectId: ProjectId,
   threadId: Schema.NullOr(ThreadId),
+  threadMode: Schema.optional(ScheduledTaskThreadMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -170,7 +186,16 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   enabled: Schema.Boolean,
   schedule: ScheduledTaskUpsertSchedule,
   projectId: ProjectId,
+  /**
+   * With `threadMode` or `unbindThread`: omitted or null keeps the stored thread, which a
+   * first run may have bound since the form opened. Without either, as older clients
+   * save: omitted or null unbinds.
+   */
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
+  /** True with no `threadId`: the user cleared the thread, so the next run starts one. */
+  unbindThread: Schema.optional(Schema.Boolean),
+  /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */
+  threadMode: Schema.optional(ScheduledTaskThreadMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,

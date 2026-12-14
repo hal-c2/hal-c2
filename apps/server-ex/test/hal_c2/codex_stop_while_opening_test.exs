@@ -31,18 +31,10 @@ defmodule HalC2.CodexStopWhileOpeningTest do
     File.write!(trace, "")
 
     # Codex opens its thread with `Connection.call/3`.
-    :erlang.trace_pattern(
+    HalC2.Test.CallTrace.calls(
       {HalC2.JsonRpc.Connection, :call, 3},
-      [{[:_, "thread/resume", :_], [], []}, {[:_, "thread/start", :_], [], []}],
-      [:global]
+      [[:_, "thread/resume", :_], [:_, "thread/start", :_]]
     )
-
-    :erlang.trace(:all, true, [:call, {:tracer, self()}])
-
-    on_exit(fn ->
-      :erlang.trace(:all, false, [:call])
-      :erlang.trace_pattern({HalC2.JsonRpc.Connection, :call, 3}, false, [:global])
-    end)
 
     # Starting the turn waits on the opening the fake holds, so it runs aside.
     sending = Task.async(fn -> World.post_message(context, @thread, "never sent") end)

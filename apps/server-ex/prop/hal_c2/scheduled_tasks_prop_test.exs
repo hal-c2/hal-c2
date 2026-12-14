@@ -38,6 +38,14 @@ defmodule HalC2.ScheduledTasksPropTest do
   is no task in the view is removed from it. A fresh snapshot that
   changes nothing tells nobody either.
 
+  Where a task's runs go is its destination: a thread and a thread mode. Picking a
+  thread binds it (a task that started a new thread each run then continues that
+  thread; one that continued or started fresh sessions keeps doing so); choosing a
+  mode with no thread keeps the bound thread, unless the mode is a new thread each
+  run, which unbinds it; unbinding keeps the mode. A save that names no thread and no
+  mode (a full save, and a partial one carrying `threadId: nil`) starts a new thread
+  each run, as saves always did. The destination survives a restart.
+
   A one-time task fires once, at its time, and then has no next run: an edit that
   leaves it on and aimed where it was (a new prompt, after the run) never fires it
   again, and a run missed while the MC was down fires as it starts. A save that turns
@@ -216,13 +224,23 @@ defmodule HalC2.ScheduledTasksPropTest do
             {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}},
             {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
             {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}},
-            {2, {:call, __MODULE__, :interrupted_move_boot, [oneof(known)]}}
+            {2, {:call, __MODULE__, :interrupted_move_boot, [oneof(known)]}},
+            {3, {:call, __MODULE__, :set_destination, [oneof(known), destination()]}}
           ]
         )
     )
   end
 
   defp boolean_enabled, do: frequency([{4, true}, {1, false}])
+
+  defp destination do
+    oneof([
+      {:pick, oneof(["th1", "th2"])},
+      {:mode, oneof(["new_thread", "continue", "fresh_session"])},
+      :unbind
+    ])
+  end
+
   defp existing, do: frequency([{4, false}, {1, true}])
 
   defp prompt, do: frequency([{8, "ok"}, {2, "fail"}, {1, "crash"}, {1, "hang"}])
@@ -271,6 +289,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   # exist once shrinking has dropped the call that saved it.
   def precondition(state, {:call, _, :stale_refresh, [id]}), do: Map.has_key?(state.tasks, id)
 
+  def precondition(state, {:call, _, :set_destination, [id, _choice]}),
+    do: Map.has_key?(state.tasks, id)
+
   def precondition(state, {:call, _, :interrupted_move_boot, [id]}),
     do: match?(%{enabled: true}, state.tasks[id])
 
@@ -283,6 +304,20 @@ defmodule HalC2.ScheduledTasksPropTest do
     case state.tasks[id] do
       nil -> state
       task -> put_in(state.tasks[id], %{task | prompt: prompt})
+    end
+  end
+
+  def next_state(state, _result, {:call, _, :set_destination, [id, choice]}) do
+    case state.tasks[id] do
+      nil -> state
+      task -> put_in(state.tasks[id], destination(task, choice))
+    end
+  end
+
+  def next_state(state, _result, {:call, _, :partial_upsert, [id]}) do
+    case state.tasks[id] do
+      nil -> state
+      task -> put_in(state.tasks[id], %{task | thread: nil, mode: "new_thread"})
     end
   end
 
@@ -396,12 +431,25 @@ defmodule HalC2.ScheduledTasksPropTest do
           next: next,
           prompt: prompt,
           status: if(existing, do: existing.status, else: "never"),
-          count: if(existing, do: existing.count, else: 0)
+          count: if(existing, do: existing.count, else: 0),
+          thread: nil,
+          mode: "new_thread"
         }
 
         put_in(state.tasks[id], task)
     end
   end
+
+  defp destination(task, {:pick, thread}),
+    do: %{
+      task
+      | thread: thread,
+        mode: if(task.mode == "new_thread", do: "continue", else: task.mode)
+    }
+
+  defp destination(task, {:mode, "new_thread"}), do: %{task | thread: nil, mode: "new_thread"}
+  defp destination(task, {:mode, mode}), do: %{task | mode: mode}
+  defp destination(task, :unbind), do: %{task | thread: nil}
 
   defp valid?({:interval, ms}), do: ms >= @min_interval
   defp valid?({:fixed, time, _}), do: time_of_day(time) != nil
@@ -474,7 +522,7 @@ defmodule HalC2.ScheduledTasksPropTest do
     for {id, task} <- Enum.sort(state.tasks),
         do:
           {id, task.enabled, task.next && iso(task.next), task.status, task.count, task.prompt,
-           task.prompt, task.enabled}
+           task.prompt, task.enabled, task.thread, task.mode}
   end
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
@@ -535,6 +583,9 @@ defmodule HalC2.ScheduledTasksPropTest do
       do: match?({:error, %{"_tag" => "ScheduledTaskError"}}, result),
       else: match?({:ok, %{"task" => %{"id" => ^id}}}, result)
   end
+
+  defp ok?(state, {:call, _, :set_destination, [id, _choice]}, result),
+    do: match?({:ok, %{"task" => %{"id" => ^id}}}, result) and Map.has_key?(state.tasks, id)
 
   defp ok?(state, {:call, _, :edit_prompt, [id, _prompt]}, result) do
     if state.tasks[id] == nil,
@@ -618,7 +669,7 @@ defmodule HalC2.ScheduledTasksPropTest do
       {prompt, enabled} = flow_behind(task["id"])
 
       {task["id"], task["enabled"], task["nextRunAt"], task["lastRunStatus"], task["runCount"],
-       task["prompt"], prompt, enabled}
+       task["prompt"], prompt, enabled, task["threadId"], task["threadMode"]}
     end
   end
 
@@ -678,6 +729,25 @@ defmodule HalC2.ScheduledTasksPropTest do
     flush()
 
     %{"id" => id, "runtimeMode" => "full-access", "threadId" => nil}
+    |> ScheduledTasks.upsert()
+    |> wrap()
+    |> finish()
+  end
+
+  # A save of the destination alone, as the editor's picker sends it: a thread, a
+  # mode with no thread, or an unbinding.
+  def set_destination(id, choice) do
+    flush()
+
+    fields =
+      case choice do
+        {:pick, thread} -> %{"threadId" => thread}
+        {:mode, mode} -> %{"threadId" => nil, "threadMode" => mode}
+        :unbind -> %{"threadId" => nil, "unbindThread" => true}
+      end
+
+    %{"id" => id, "requireExisting" => true}
+    |> Map.merge(fields)
     |> ScheduledTasks.upsert()
     |> wrap()
     |> finish()

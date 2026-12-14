@@ -350,6 +350,12 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
   end
 
   step "the turn fails", context do
+    if context[:self_settle],
+      do: HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "fails"),
+      else: codex_or_turn_fails(context)
+  end
+
+  defp codex_or_turn_fails(context) do
     if context[:codex_compaction] do
       # A Codex turn held by its scenario (`:codex_compaction` names its thread):
       # Codex ends it as failed.

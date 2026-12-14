@@ -53,6 +53,7 @@ defmodule HalC2.ScheduledTasks do
 
   alias HalC2.Flows
   alias HalC2.Flows.Live
+  alias HalC2.Flows.Nodes.AgentSend
   alias HalC2.Orchestration
 
   @min_interval 60_000
@@ -85,7 +86,10 @@ defmodule HalC2.ScheduledTasks do
   Saves a scheduled task, as the flow it is: a new one's flow is made (with the
   given `id`, or a fresh one), a saved one's flow is renamed, reconfigured and
   turned on or off to match. Fields a save does not carry keep their values,
-  as they always have, except `threadId`, which a save without one unbinds. A
+  as they always have. A save that says where runs go (`threadMode`, or
+  `unbindThread`) keeps the stored thread unless it names one, unbinds or picks
+  `new_thread` (`saved_thread/2`); an older client's save without a `threadId`
+  unbinds, as it always has. A
   saved task's sending node is sent only the fields the save carries, so an
   edit of the node in the flow editor between this save's read of the task
   and its write is kept rather than written back over. An unchanged schedule
@@ -102,7 +106,7 @@ defmodule HalC2.ScheduledTasks do
   # on/off state), so two at once could interleave those steps on the same
   # snapshot. Saves of other tasks are not held up. A flow-editor edit
   # takes no such lock; what keeps it is the partial sending config below
-  # (`partial_send_config/2`), merged into the node's current config by
+  # (`partial_send_config/3`), merged into the node's current config by
   # `HalC2.Flows.update_node/1` in its stream transaction.
   defp locked(id, fun), do: :global.trans({{__MODULE__, id}, self()}, fun, [node()])
 
@@ -119,6 +123,12 @@ defmodule HalC2.ScheduledTasks do
 
       Map.has_key?(input, "schedule") and invalid_schedule?(input["schedule"]) ->
         error("The schedule is not valid.", input["id"])
+
+      Map.has_key?(input, "threadMode") and not AgentSend.thread_mode?(input["threadMode"]) ->
+        error("The thread mode is not valid.", input["id"])
+
+      other_project?(input, parts) ->
+        error("That thread is in another project. Pick a thread in the task's project.", id)
 
       past_once?(input, parts) ->
         error(@past_run, input["id"])
@@ -158,6 +168,30 @@ defmodule HalC2.ScheduledTasks do
 
   defp past_run?(%{"type" => "once"} = schedule), do: next_run(schedule, now()) == nil
   defp past_run?(_schedule), do: false
+
+  # A task moved to a thread sends there with its own project's settings, so the
+  # thread must be in that project. A thread this MC's sidebar does not hold is left
+  # for the run to find.
+  defp other_project?(input, parts) do
+    existing = (parts && parts.send["config"]) || %{}
+
+    project =
+      if Map.has_key?(input, "projectId"), do: input["projectId"], else: existing["projectId"]
+
+    with thread when is_binary(thread) <- input["threadId"],
+         true <- thread != existing["threadId"],
+         {"thread", %{"projectId" => other}} when is_binary(other) <- thread_row(thread) do
+      other != project
+    else
+      _ -> false
+    end
+  end
+
+  defp thread_row(thread_id) do
+    HalC2.Shell.row(node(), thread_id)
+  rescue
+    ArgumentError -> nil
+  end
 
   defp refused_send(input, parts) do
     existing = (parts && parts.send["config"]) || %{}
@@ -480,7 +514,8 @@ defmodule HalC2.ScheduledTasks do
       "enabled" => flow["enabled"] == true or turning_on?(timer),
       "schedule" => HalC2.Flows.Nodes.Schedule.schedule(schedule["config"] || %{}),
       "projectId" => config["projectId"],
-      "threadId" => HalC2.Flows.NodeType.text(config, "threadId"),
+      "threadId" => AgentSend.thread(config),
+      "threadMode" => AgentSend.thread_mode(config),
       "workspaceStrategy" => config["workspaceStrategy"],
       "modelSelection" => config["modelSelection"],
       "runtimeMode" => config["runtimeMode"],
@@ -547,7 +582,7 @@ defmodule HalC2.ScheduledTasks do
       "nodeId" => parts.send["id"],
       "config" =>
         if(existing?,
-          do: partial_send_config(input, title),
+          do: partial_send_config(input, parts.send["config"] || %{}, title),
           else: saved_send_config(input, parts.send["config"] || %{}, title)
         )
     })
@@ -613,18 +648,20 @@ defmodule HalC2.ScheduledTasks do
   end
 
   # A save's full sending config over the node's: what the save carries
-  # wins, a `threadId` it leaves out unbinds, and who made the task stays
+  # wins, the thread is `saved_thread/2`'s, and who made the task stays
   # unless the save says. The task's title is its new threads'. Used to
   # refuse a save up front (`refused_send/2`) and to write a new task's
-  # node; a saved task's node gets `partial_send_config/2` instead.
+  # node; a saved task's node gets `partial_send_config/3` instead.
   defp saved_send_config(input, existing, title) do
     carried = fn key -> if Map.has_key?(input, key), do: input[key], else: existing[key] end
+    thread = saved_thread(input, existing)
 
     %{
       "scheduledTask" => true,
       "prompt" => carried.("prompt"),
       "projectId" => carried.("projectId"),
-      "threadId" => input["threadId"],
+      "threadId" => thread,
+      "threadMode" => saved_mode(input, existing, thread),
       "title" => title,
       "workspaceStrategy" => carried.("workspaceStrategy"),
       "modelSelection" => carried.("modelSelection"),
@@ -639,20 +676,64 @@ defmodule HalC2.ScheduledTasks do
   # carries, so `HalC2.Flows.update_node/1` merges them into the node's
   # config as it stands when the write lands — a flow-editor edit since
   # this save read the task is not written back over with the read's
-  # values. `threadId` is always sent (nil, deleting the key, when the
-  # save leaves it out: it unbinds), and so is the task's `title`; who
-  # made the task is sent only when the save says.
-  defp partial_send_config(input, title) do
+  # values, nor is the thread a one-thread task's first run bound since.
+  # The thread is sent when the save changes it (nil, deleting the key,
+  # unbinds), and so is the task's `title`; who made the task is sent
+  # only when the save says.
+  defp partial_send_config(input, existing, title) do
     carried = ~w(prompt projectId workspaceStrategy modelSelection runtimeMode interactionMode)
+    thread = saved_thread(input, existing)
+    mode = saved_mode(input, existing, thread)
+    # Like the prompt, the mode goes only when this save changes it.
+    destination =
+      if Map.has_key?(input, "threadMode") or mode != existing["threadMode"],
+        do: %{"threadMode" => mode},
+        else: %{}
+
+    destination =
+      if keeps_thread?(input), do: destination, else: Map.put(destination, "threadId", thread)
 
     config =
-      Enum.reduce(carried, %{"threadId" => input["threadId"], "title" => title}, fn key, acc ->
+      Enum.reduce(carried, Map.put(destination, "title", title), fn key, acc ->
         if Map.has_key?(input, key), do: Map.put(acc, key, input[key]), else: acc
       end)
 
     Enum.reduce(~w(createdBy creationSource), config, fn key, acc ->
       if input[key], do: Map.put(acc, key, input[key]), else: acc
     end)
+  end
+
+  # A save that says where runs go keeps the stored thread unless it names one,
+  # clears it (`unbindThread`) or picks a new thread each run; a form opened before
+  # a one-thread task's first run cannot unbind the thread that run made. An older
+  # client's save says nothing of that, and one without a `threadId` unbinds.
+  defp saved_thread(input, existing) do
+    cond do
+      is_binary(input["threadId"]) -> input["threadId"]
+      keeps_thread?(input) -> existing["threadId"]
+      true -> nil
+    end
+  end
+
+  defp keeps_thread?(input) do
+    not is_binary(input["threadId"]) and input["unbindThread"] != true and
+      input["threadMode"] != "new_thread" and
+      (Map.has_key?(input, "threadMode") or Map.has_key?(input, "unbindThread"))
+  end
+
+  # The save's mode, else the stored one: binding a task that started a thread each
+  # run makes it continue the thread's conversation, and clearing a one-thread
+  # task's thread (`unbindThread`) has its next run start the thread it keeps. An
+  # older client's save without a thread makes the task start a thread each run.
+  defp saved_mode(input, existing, thread) do
+    stored = existing["threadMode"]
+
+    cond do
+      Map.has_key?(input, "threadMode") -> input["threadMode"]
+      thread != nil -> if stored in [nil, "new_thread"], do: "continue", else: stored
+      input["unbindThread"] == true or keeps_thread?(input) -> stored || "new_thread"
+      true -> "new_thread"
+    end
   end
 
   # --- server ------------------------------------------------------------------

@@ -449,6 +449,11 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   scheduled tasks form edits and the node inspector leaves alone, and a
   `scheduledTask` marker, which is what makes the flow a scheduled task. The
   prompt is its `prompt` input when that is fed, else its config's.
+
+  A scheduled task's `threadMode` says where its runs go (`thread_mode/1`):
+  `new_thread` starts a thread each run; `continue` and `fresh_session` keep one
+  thread, which the first run starts and binds (its `threadId` written into the
+  node's config), and a `fresh_session` run starts a new conversation there.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -514,10 +519,36 @@ defmodule HalC2.Flows.Nodes.AgentSend do
 
     cond do
       prompt == nil -> {:error, "Write the prompt to send, or feed it in."}
-      thread = text(config, "threadId") -> deliver(thread, prompt, config, ctx)
+      thread = thread(config) -> deliver(thread, prompt, config, ctx)
       project = text(config, "projectId") -> launch(project, prompt, config, ctx)
       true -> {:error, "Choose the thread to send into, or the project to start one in."}
     end
+  end
+
+  @thread_modes ~w(new_thread continue fresh_session)
+
+  @doc """
+  Where a scheduled task's runs go: its config's `threadMode`, or for a node saved
+  before thread modes, `continue` into the thread it names and `new_thread` without one.
+  """
+  def thread_mode(config) do
+    case config["threadMode"] do
+      mode when mode in @thread_modes -> mode
+      _ -> if text(config, "threadId"), do: "continue", else: "new_thread"
+    end
+  end
+
+  @doc "Whether `mode` is one `thread_mode/1` can answer."
+  def thread_mode?(mode), do: mode in @thread_modes
+
+  @doc """
+  The thread a run sends into: the config's `threadId`, unless a scheduled task's runs
+  each start a thread of their own.
+  """
+  def thread(config) do
+    if config["scheduledTask"] == true and thread_mode(config) == "new_thread",
+      do: nil,
+      else: text(config, "threadId")
   end
 
   # The thread is not named on the run here, unlike a launched one: a cancelled
@@ -539,6 +570,7 @@ defmodule HalC2.Flows.Nodes.AgentSend do
       "dispatchMode" => %{"type" => "queue_after_active"}
     }
     |> with_task(config, ctx)
+    |> then(&if(fresh_session?(config), do: Map.put(&1, "freshSession", true), else: &1))
     |> Orchestration.dispatch()
     |> sent(thread_id, prompt)
   end
@@ -564,8 +596,29 @@ defmodule HalC2.Flows.Nodes.AgentSend do
       "creationSource" => config["creationSource"],
       "initialMessage" => initial
     })
+    |> bind(thread_id, config, ctx)
     |> sent(thread_id, prompt)
   end
+
+  defp fresh_session?(config),
+    do: config["scheduledTask"] == true and thread_mode(config) == "fresh_session"
+
+  # A one-thread task's first run keeps the thread it started: its later runs go
+  # there. Only the thread is written, so the rest of the node is as the user left it;
+  # a save that chose `new_thread` meanwhile wins, as `thread/1` reads the mode.
+  defp bind({:ok, _} = launched, thread_id, %{"scheduledTask" => true} = config, ctx) do
+    if thread_mode(config) != "new_thread" and Map.has_key?(ctx, :flow_id) do
+      HalC2.Flows.update_node(%{
+        "flowId" => ctx.flow_id,
+        "nodeId" => ctx.node_id,
+        "config" => %{"threadId" => thread_id}
+      })
+    end
+
+    launched
+  end
+
+  defp bind(launched, _thread_id, _config, _ctx), do: launched
 
   # A scheduled task's prompt carries its task's id (its flow's), as it always
   # has; the clients mark such a message as the task's.
