@@ -8,7 +8,8 @@ defmodule HalC2.StorageCleanup do
   (`HalC2.Scratch`), the one rule on by default, since nothing in them is anyone's
   to keep.
 
-  A sweep runs an hour apart and when the cleanup settings change. It is
+  A sweep runs an hour apart, when the cleanup settings change, and when an agent
+  session stops while a deleted thread's worktree waits on it (`session_stopped/1`). It is
   deliberately timid: a worktree goes only when one thread owns it (alone, or with
   the subagents it delegated to on its branch), all of them idle, nothing (a
   terminal, a provider session, another project, unpublished submodule work)
@@ -75,6 +76,14 @@ defmodule HalC2.StorageCleanup do
   """
   def report, do: GenServer.call(__MODULE__, :report)
 
+  @doc """
+  A thread's agent session stopped. Sweeps when a deleted thread's worktree may have
+  waited on it: the last sweep kept one the thread's worktree is in, or a thread
+  was deleted since the last sweep began under a rule that removes its worktree.
+  Any other stop leaves the sweep to its schedule.
+  """
+  def session_stopped(thread_id), do: GenServer.cast(__MODULE__, {:session_stopped, thread_id})
+
   @doc "The worktree rules for a project: its override, else the environment's."
   def rules(settings, project_id) do
     case HalC2.Settings.resolve(settings, project_id)["worktreeCleanup"] do
@@ -93,22 +102,39 @@ defmodule HalC2.StorageCleanup do
   def init(nil) do
     HalC2.Settings.watch(self())
     timer = schedule(Application.get_env(:hal_c2, :storage_cleanup_first_ms, 60_000))
-    {:ok, %{policy: current_policy(), timer: timer, report: nil}}
+    # `sizes` holds the unused folders measured, `waiting` the deleted threads'
+    # worktrees the last sweep kept, and `swept_at` when that sweep began.
+    {:ok,
+     %{
+       policy: current_policy(),
+       timer: timer,
+       report: nil,
+       sizes: %{},
+       waiting: MapSet.new(),
+       swept_at: nil
+     }}
   end
 
   @impl true
-  def handle_call(:sweep, _from, state), do: {:reply, :ok, %{state | report: run()}, :hibernate}
+  def handle_call(:sweep, _from, state), do: {:reply, :ok, run(state), :hibernate}
 
   def handle_call(:sweep_report, _from, state) do
-    report = run()
-    {:reply, report, %{state | report: report}, :hibernate}
+    state = run(state)
+    {:reply, state.report, state, :hibernate}
   end
 
   def handle_call(:report, _from, state), do: {:reply, state.report, state}
 
   @impl true
+  def handle_cast({:session_stopped, thread_id}, state) do
+    if waits_on?(thread_id, state),
+      do: {:noreply, run(state), :hibernate},
+      else: {:noreply, state}
+  end
+
+  @impl true
   def handle_info(:tick, state) do
-    {:noreply, %{state | report: run(), timer: schedule(:timer.hours(1))}, :hibernate}
+    {:noreply, %{run(state) | timer: schedule(:timer.hours(1))}, :hibernate}
   end
 
   # A changed policy is applied at once; other settings changes are not a reason to sweep.
@@ -117,7 +143,7 @@ defmodule HalC2.StorageCleanup do
 
     state =
       if state.policy != nil and policy != state.policy,
-        do: %{state | report: run()},
+        do: run(state),
         else: state
 
     {:noreply, %{state | policy: policy}, :hibernate}
@@ -143,17 +169,47 @@ defmodule HalC2.StorageCleanup do
     {settings["storageCleanup"], settings["worktreeCleanup"], Map.new(overrides)}
   end
 
-  defp run do
+  # Upstream #26038: a sweep on every stopped session ran back to back on busy machines.
+  defp waits_on?(thread_id, state),
+    do: in_waiting?(thread_id, state.waiting) or deleted_since?(state.swept_at)
+
+  defp in_waiting?(thread_id, waiting) do
+    case HalC2.Shell.query(mc: :local, kind: "thread", id: thread_id) do
+      [{_, {"thread", %{"worktreePath" => path}}}] when is_binary(path) ->
+        Enum.any?(waiting, &within?(Path.expand(path), &1))
+
+      _ ->
+        false
+    end
+  end
+
+  defp deleted_since?(swept_at) do
+    settings = HalC2.Settings.settings()
+
+    Enum.any?(
+      HalC2.Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
+      fn {_, {"thread", thread}} ->
+        deleted = millis(thread["deletedAt"])
+
+        deleted != nil and (swept_at == nil or deleted >= swept_at) and
+          rules(settings, thread["projectId"])["worktreeOnDelete"]
+      end
+    )
+  end
+
+  defp run(state) do
     settings = HalC2.Settings.settings()
     now = System.system_time(:millisecond)
 
-    report =
+    # A sweep that failed has not seen the deletions since the last.
+    {report, sizes, waiting, swept_at} =
       try do
-        worktrees(settings, now)
+        {report, sizes, waiting} = worktrees(settings, now, state.sizes)
+        {report, sizes, waiting, now}
       rescue
         error ->
           Logger.warning("worktree cleanup failed: #{Exception.message(error)}")
-          []
+          {[], state.sizes, state.waiting, state.swept_at}
       end
 
     HalC2.Scratch.clear_leftovers()
@@ -168,7 +224,7 @@ defmodule HalC2.StorageCleanup do
         ],
         do: files(dir, key, get_in(settings, ["storageCleanup", key]), now)
 
-    report
+    %{state | report: report, sizes: sizes, waiting: waiting, swept_at: swept_at}
   end
 
   # This MC's threads as `HalC2.Scratch.stale/4` reads them, a live session or a
@@ -186,7 +242,9 @@ defmodule HalC2.StorageCleanup do
 
   # --- worktrees -----------------------------------------------------------------
 
-  defp worktrees(settings, now) do
+  # `{report, sizes, waiting}`: the unused folders' sizes for the next sweep, and
+  # the deleted threads' worktrees it kept (not for want of a rule).
+  defp worktrees(settings, now, sizes) do
     root = worktrees_root()
     {projects, threads} = local_rows()
 
@@ -194,14 +252,25 @@ defmodule HalC2.StorageCleanup do
       {:ok, root} = real(root)
 
       # An empty sidebar has not been read yet, and every folder would look unused.
-      unused =
-        if HalC2.Shell.query(limit: 1) != [], do: unused(root, threads, projects, now), else: []
+      {unused, sizes} =
+        if HalC2.Shell.query(limit: 1) != [],
+          do: unused(root, threads, projects, now, sizes),
+          else: {[], sizes}
 
-      (threads(settings, root, projects, threads, now) ++ unused)
-      |> Enum.sort_by(&order/1)
-      |> Enum.take(@report_limit)
+      entries = threads(settings, root, projects, threads, now)
+      deleted = for thread <- threads, deleted?(thread), into: MapSet.new(), do: thread["id"]
+
+      waiting =
+        for %{"outcome" => outcome, "reason" => reason} = entry <- entries,
+            outcome != "removed" and reason != "No rules apply",
+            MapSet.member?(deleted, entry["threadId"]),
+            into: MapSet.new(),
+            do: entry["path"]
+
+      report = (entries ++ unused) |> Enum.sort_by(&order/1) |> Enum.take(@report_limit)
+      {report, sizes, waiting}
     else
-      []
+      {[], %{}, MapSet.new()}
     end
   end
 
@@ -213,24 +282,24 @@ defmodule HalC2.StorageCleanup do
   defp threads(settings, root, projects, threads, now) do
     if any_policy?(settings, projects) do
       {deleted, live} = Enum.split_with(threads, &(&1["deletedAt"] != nil))
-      groups = Enum.group_by(live, &path/1)
-      deleted_by_path = Enum.group_by(deleted, &path/1)
+      groups = Enum.group_by(live, &key/1)
+      deleted_by_path = Enum.group_by(deleted, &key/1)
 
       # A deleted thread still owns the worktree its remaining subagents share, but
       # only its deletion rule acts on it; otherwise the live threads' owner does.
       candidates =
-        for({path, group} <- groups) do
-          Enum.find(deleted_by_path[path] || [], fn thread ->
+        for({key, group} <- groups) do
+          Enum.find(deleted_by_path[key] || [], fn thread ->
             rules(settings, thread["projectId"])["worktreeOnDelete"] and
               owner([thread | group]) == thread
           end) || owner(group) || hd(group)
-        end ++ Enum.reject(deleted, &Map.has_key?(groups, path(&1)))
+        end ++ Enum.reject(deleted, &Map.has_key?(groups, key(&1)))
 
       context = %{settings: settings, projects: projects, root: root, now: now}
 
       {entries, _memo} =
         Enum.reduce(candidates, {[], %{}}, fn thread, {entries, memo} ->
-          group = groups[path(thread)] || []
+          group = groups[key(thread)] || []
           {entry, memo} = clean(thread, group, context, memo)
           {if(entry, do: [entry | entries], else: entries), memo}
         end)
@@ -243,8 +312,8 @@ defmodule HalC2.StorageCleanup do
 
   # Folders under `<root>/<repository>/` no thread (archived, deleted or a subagent's)
   # and no project uses, changed over an hour ago: reported, never removed, as
-  # nothing says whose they are. Measured on one budget per sweep; nil past it.
-  defp unused(root, threads, projects, now) do
+  # nothing says whose they are. `{entries, sizes}`; see `sizes/2` for the sizes.
+  defp unused(root, threads, projects, now, sizes) do
     used =
       Enum.map(threads, & &1["worktreePath"]) ++
         Enum.map(Map.values(projects), & &1["workspaceRoot"])
@@ -254,38 +323,72 @@ defmodule HalC2.StorageCleanup do
           is_binary(path),
           spelling <- [Path.expand(path), canonical(path)],
           into: MapSet.new(),
-          do: spelling
+          do: fold(spelling)
 
+    paths =
+      for repository <- children(root),
+          match?({:ok, %File.Stat{type: :directory}}, File.lstat(repository)),
+          path <- unused_in(repository, used, now) do
+        path
+      end
+      |> Enum.take(@report_limit)
+
+    sizes = sizes(paths, sizes)
+
+    entries =
+      for path <- paths do
+        worktree? =
+          match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(path, ".git")))
+
+        %{
+          "kind" => "unused",
+          "outcome" => "kept",
+          "reason" =>
+            if(worktree?,
+              do: "No thread uses this worktree",
+              else: "No thread uses this folder, and it isn't a git worktree"
+            ),
+          "path" => path,
+          "projectPath" => nil,
+          "threadId" => nil,
+          "threadTitle" => nil,
+          "bytes" => elem(sizes[path], 1)
+        }
+      end
+
+    {entries, sizes}
+  end
+
+  # The unused folders' sizes as `%{path => {mtime, bytes}}`, measured on one budget
+  # per sweep (nil past it, or where a folder could not be read). A size measured
+  # before stands while its folder's modification time does: nothing uses the
+  # folder, and a change deep inside it, which that time does not show, is rare.
+  # Folders the last budget did not finish go last, so one too large to measure
+  # does not keep the rest from being measured.
+  defp sizes(paths, previous) do
     deadline = System.monotonic_time(:millisecond) + @measure_ms
 
-    for repository <- children(root),
-        match?({:ok, %File.Stat{type: :directory}}, File.lstat(repository)),
-        path <- unused_in(repository, used, now) do
-      worktree? = match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(path, ".git")))
+    paths
+    |> Enum.sort_by(&match?({_, nil}, previous[&1]))
+    |> Map.new(fn path ->
+      stamp =
+        case File.lstat(path, time: :posix) do
+          {:ok, %File.Stat{mtime: mtime}} -> mtime
+          _ -> nil
+        end
 
-      %{
-        "kind" => "unused",
-        "outcome" => "kept",
-        "reason" =>
-          if(worktree?,
-            do: "No thread uses this worktree",
-            else: "No thread uses this folder, and it isn't a git worktree"
-          ),
-        "path" => path,
-        "projectPath" => nil,
-        "threadId" => nil,
-        "threadTitle" => nil,
-        "bytes" => walk([path], 0, deadline)
-      }
-    end
-    |> Enum.take(@report_limit)
+      case previous[path] do
+        {^stamp, bytes} when stamp != nil and bytes != nil -> {path, {stamp, bytes}}
+        _ -> {path, {stamp, walk([path], 0, deadline)}}
+      end
+    end)
   end
 
   # A folder holding one in use is looked into instead.
   defp unused_in(dir, used, now) do
     Enum.flat_map(children(dir), fn path ->
       cond do
-        MapSet.member?(used, path) -> []
+        MapSet.member?(used, fold(path)) -> []
         Enum.any?(used, &within?(&1, path)) -> unused_in(path, used, now)
         idle_folder?(path, now) -> [path]
         true -> []
@@ -327,6 +430,9 @@ defmodule HalC2.StorageCleanup do
   end
 
   defp path(thread), do: Path.expand(thread["worktreePath"])
+
+  # The worktree threads share: their path as the platform compares it.
+  defp key(thread), do: fold(path(thread))
 
   defp any_policy?(settings, projects) do
     ids = [nil | Map.keys(settings["projectSettingsOverrides"] || %{}) ++ Map.keys(projects)]
@@ -521,7 +627,8 @@ defmodule HalC2.StorageCleanup do
     terminal? =
       Enum.any?(HalC2.Terminal.Hub.summaries(), fn t ->
         t["status"] in ["starting", "running"] and
-          ((is_binary(t["worktreePath"]) and Path.expand(t["worktreePath"]) in paths) or
+          ((is_binary(t["worktreePath"]) and
+              Enum.any?(paths, &same?(&1, Path.expand(t["worktreePath"])))) or
              inside?.(t["cwd"] || "/"))
       end)
 
@@ -553,7 +660,11 @@ defmodule HalC2.StorageCleanup do
         HalC2.Pi.Registry,
         HalC2.Muse.Registry
       ],
-      &(Process.whereis(&1) != nil and Registry.lookup(&1, thread_id) != [])
+      fn registry ->
+        # A stopped runtime's entry can outlive it until the Registry sees it go.
+        Process.whereis(registry) != nil and
+          Enum.any?(Registry.lookup(registry, thread_id), fn {pid, _} -> Process.alive?(pid) end)
+      end
     )
   end
 
@@ -563,12 +674,13 @@ defmodule HalC2.StorageCleanup do
   defp checkout(path, root, branch, projects) do
     {:ok, parent} = real(Path.dirname(path))
     real_path = Path.join(parent, Path.basename(path))
+    resolved = with {:ok, real} <- real(path), do: real, else: (_ -> nil)
 
     cond do
-      real(path) != {:ok, real_path} ->
+      resolved == nil or not same?(resolved, real_path) ->
         "Worktree is a symbolic link"
 
-      not within?(real_path, root) or real_path == root ->
+      not within?(real_path, root) or same?(real_path, root) ->
         "Outside the managed worktree folder"
 
       holds_project?([path, real_path], projects) ->
@@ -911,7 +1023,7 @@ defmodule HalC2.StorageCleanup do
   defp changed_since(%{thread: thread, group: group, path: path} = look) do
     {projects, threads} = local_rows()
     deleted = deleted?(thread)
-    latest = Enum.filter(threads, &(not deleted?(&1) and path(&1) == path))
+    latest = Enum.filter(threads, &(not deleted?(&1) and same?(path(&1), path)))
     owner = owner(if deleted, do: [thread | latest], else: latest)
     previous = Map.new(group, &{&1["id"], &1})
 
@@ -1103,7 +1215,19 @@ defmodule HalC2.StorageCleanup do
     with {:ok, out} <- Git.ok(cwd, args), do: {:ok, String.trim(out)}
   end
 
-  defp within?(path, root), do: path == root or String.starts_with?(path, root <> "/")
+  defp within?(path, root) do
+    {path, root} = {fold(path), fold(root)}
+    path == root or String.starts_with?(path, root <> "/")
+  end
+
+  defp same?(path, other), do: fold(path) == fold(other)
+
+  # Windows names a folder whatever the case of its path (upstream #21545).
+  defp fold(path) do
+    if match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())),
+      do: String.downcase(path),
+      else: path
+  end
 
   defp real(path), do: HalC2.Paths.real(path)
 

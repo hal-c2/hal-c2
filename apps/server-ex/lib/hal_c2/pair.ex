@@ -334,9 +334,40 @@ defmodule HalC2.Pair do
         "The installed MC is not running. Start it, or leave --release out to pair with the MC this checkout runs."
   end
 
+  # The command to start is the one that names the same home, so following it pairs
+  # with what it starts (upstream #30689: one that used the default home failed the
+  # same way).
+  defp not_running({kind, dir}) when kind in [:root, :mc] do
+    var = if kind == :root, do: "HAL_C2_HOME", else: "HAL_C2_MC_HOME"
+
+    "No running server was found for the HAL-C2 home #{printable(dir)}. " <>
+      "Start one with `#{var}=#{shell_word(dir)} hal-c2-service`, " <>
+      "then run `#{command_name()}` again."
+  end
+
   defp not_running(_home),
     do:
       "The installed MC is not running at the home HAL_C2_HOME or HAL_C2_MC_HOME names. Start it, then run `#{command_name()}` again."
+
+  # A path as one shell word that names the same bytes: quoted as it is while it prints
+  # as it is, else `$'...'` with every other byte escaped, so a control or format
+  # character in a home neither reaches the terminal nor names another directory (as
+  # `printable/1`'s `?` would).
+  defp shell_word(text) do
+    cond do
+      text =~ ~r{\A[A-Za-z0-9_@%+=:,./-]+\z} ->
+        text
+
+      String.valid?(text) and not (text =~ ~r/\p{C}/u) ->
+        "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+      true ->
+        "$'" <> for(<<byte <- text>>, into: "", do: escaped(byte)) <> "'"
+    end
+  end
+
+  defp escaped(byte) when byte in 0x20..0x7E and byte not in [?', ?\\], do: <<byte>>
+  defp escaped(byte), do: "\\x" <> Base.encode16(<<byte>>, case: :lower)
 
   defp base(true, port, serve_port, _rest, running, dirs),
     do: HalC2.TailscaleServe.publish(port, serve_port, located_id(dirs, running), command_name())

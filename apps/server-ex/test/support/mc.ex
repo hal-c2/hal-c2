@@ -4926,6 +4926,16 @@ defmodule HalC2.Test.Mc.Host do
     end
   end
 
+  @doc """
+  Points the homes the MC reads a provider's or gh's sign-in from (`CODEX_HOME`,
+  `GH_CONFIG_DIR`) at the scenario's `~`, so a scenario never reads the machine's
+  real `~/.codex` or `~/.config/gh`. `$HOME` itself stays until `home/1`.
+  """
+  def provider_homes(context) do
+    put_test_env("CODEX_HOME", path(context, "/home/sam/.codex"))
+    put_test_env("GH_CONFIG_DIR", path(context, "/home/sam/.config/gh"))
+  end
+
   # The fake tools a scenario runs start through `#!/usr/bin/env python3` and the like,
   # which on a machine with mise shims is mise. Under the scenario's `$HOME` mise would
   # look for its installs and trust records there, and refuse the real user's config it

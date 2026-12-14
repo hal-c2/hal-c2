@@ -508,14 +508,15 @@ defmodule HalC2.Orchestration do
   # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
-      {limited?, before_start, target} =
+      {limited?, before_start, target, target_active?} =
         HalC2.Streams.transact(thread_id, :thread, fn state ->
           {resume, limited?} = cancel_scheduled_resume(state, command["runId"])
           {ended, before_start} = interrupt_preparing(state, command)
           target = stop_target(state, command["runId"])
 
           {stop_request(state, command) ++ resume ++ ended,
-           {limited?, before_start, target && target["id"]}}
+           {limited?, before_start, target && target["id"],
+            (target || %{})["status"] in @active_statuses}}
         end)
 
       # Stopping a turn also stops its delegated tasks from waking it later.
@@ -545,12 +546,14 @@ defmodule HalC2.Orchestration do
 
       # A run that ended interrupted under this stop is stopped, though its runtime
       # had no turn left to stop: one ended before its prompt went out
-      # (`TurnWriter.started/1`, #1737). So is a subagent whose task already ended,
+      # (`TurnWriter.started/1`, #1737). One that ended longer ago is not: stopping
+      # it again is refused. A subagent whose task already ended counts as stopped,
       # which a client that missed the end still showed working (hal-c2#2432).
       interrupted =
-        if interrupted != :ok and (child == :ended or stopped?(thread_id, target)),
-          do: :ok,
-          else: interrupted
+        if interrupted != :ok and
+             (child == :ended or (target_active? and stopped?(thread_id, target))),
+           do: :ok,
+           else: interrupted
 
       with :ok <- interrupted, do: {:ok, %{"sequence" => sequence(thread_id)}}
     end
@@ -1736,6 +1739,7 @@ defmodule HalC2.Orchestration do
   # token cannot tell the two sessions apart.
   defp stop_session(thread_id) do
     with :ok <- release_runtimes(thread_id) do
+      HalC2.StorageCleanup.session_stopped(thread_id)
       if session_running?(thread_id), do: :ok, else: HalC2.Mcp.revoke(thread_id)
     end
   end
