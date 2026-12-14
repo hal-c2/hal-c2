@@ -16,8 +16,8 @@ defmodule Mix.Tasks.HalC2.Threads.Import do
 
   @impl true
   def run(args) do
-    {opts, _} = OptionParser.parse!(args, strict: [release: :boolean])
-    Mix.Task.run("app.config")
+    {opts, _} =
+      OptionParser.parse!(Mix.Tasks.HalC2.Home.take_flags!(args), strict: [release: :boolean])
 
     # A checkout's own home is the dev profile; the installed MC's is the user's.
     if opts[:release] && Application.get_env(:hal_c2, :home) == :dev,

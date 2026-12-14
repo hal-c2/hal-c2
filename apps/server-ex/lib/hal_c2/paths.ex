@@ -242,6 +242,45 @@ defmodule HalC2.Paths do
     end
   end
 
+  @doc """
+  For a command with arguments of its own: takes `--home-dir` and `--base-dir` (and
+  their `--flag=dir` forms) out of `args`, wherever they stand, and makes the home
+  they choose this VM's (`home_flags/1` reads them). `{:ok, rest}` with the other
+  arguments untouched, or `{:error, message}`. The first thing every MC command that
+  reads a home does, so `pair`, `doctor` and the rest act on the home the MC runs
+  with, not the default.
+  """
+  def take_home_flags(args) do
+    {flags, rest} = split_home_flags(args, [], [])
+
+    with {:ok, home, []} <- home_flags(flags) do
+      if home, do: Application.put_env(:hal_c2, :home, home)
+      {:ok, rest}
+    end
+  end
+
+  @home_flags ~w(--home-dir --base-dir)
+
+  defp split_home_flags([], flags, rest), do: {Enum.reverse(flags), Enum.reverse(rest)}
+
+  defp split_home_flags([flag, dir | tail], flags, rest)
+       when flag in @home_flags and is_binary(dir) do
+    if String.starts_with?(dir, "-"),
+      do: split_home_flags([dir | tail], [flag | flags], rest),
+      else: split_home_flags(tail, [dir, flag | flags], rest)
+  end
+
+  defp split_home_flags([arg | tail], flags, rest) do
+    if arg in @home_flags or String.starts_with?(arg, ["--home-dir=", "--base-dir="]) do
+      case String.split(arg, "=", parts: 2) do
+        [flag, dir] -> split_home_flags(tail, [dir, flag | flags], rest)
+        [flag] -> split_home_flags(tail, [flag | flags], rest)
+      end
+    else
+      split_home_flags(tail, flags, [arg | rest])
+    end
+  end
+
   defp flag_home(flag, dir, rest) do
     {kind, name} = if flag == :home_dir, do: {:mc, "--home-dir"}, else: {:root, "--base-dir"}
 

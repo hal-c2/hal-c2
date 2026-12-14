@@ -14,6 +14,8 @@ defmodule Mix.Tasks.HalC2.Thread.List do
 
   @impl true
   def run(args) do
+    args = Mix.Tasks.HalC2.Home.take_flags!(args)
+
     case OptionParser.parse(args, strict: [json: :boolean]) do
       {opts, [], []} -> list(opts[:json])
       _ -> Mix.raise("usage: mix hal_c2.thread.list [--json]")

@@ -50,6 +50,10 @@ defmodule HalC2.Pair do
 
   @doc "The command as `{:ok, lines}` (the link first) or `{:error, message}`."
   def command(args) do
+    with {:ok, args} <- HalC2.Paths.take_home_flags(args), do: pair(args)
+  end
+
+  defp pair(args) do
     # Only what the store and the Tailscale check need (`:ssl` so an https
     # identity probe can succeed from a release `eval`). Starting `:hal_c2`
     # itself would bind the MC's port inside this `eval`.

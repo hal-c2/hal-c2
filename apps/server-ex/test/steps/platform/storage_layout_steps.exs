@@ -222,6 +222,24 @@ defmodule HalC2.Steps.Platform.StorageLayout do
       else: Storage.start_checkout(context, :worktree, args)
   end
 
+  # What `take_home_flags/1` makes of the flags: the home the command then resolves its
+  # files in, worked out here without changing this VM's own.
+  step ~r/^an operator runs "doctor" with (?<flag>--home-dir|--base-dir) "(?<dir>[^"]+)"$/,
+       %{args: [flag, dir]} = context do
+    {:ok, home, ["doctor"]} = Paths.home_flags(["doctor", flag, Storage.path(context, dir)])
+    Map.put(context, :command_dirs, Paths.mc_dirs(home, System.get_env(), Paths.user_home()))
+  end
+
+  step "the command looks only in {string}", %{args: [root]} = context do
+    root = Storage.path(context, root)
+
+    for {_kind, dir} <- context.command_dirs do
+      assert String.starts_with?(dir, root <> "/"), "#{dir} is not under #{root}"
+    end
+
+    context
+  end
+
   step "every kind lives under {string}", %{args: [root]} = context do
     root = Storage.path(context, root)
 

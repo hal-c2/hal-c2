@@ -16,6 +16,8 @@ defmodule Mix.Tasks.HalC2.Thread.Export do
 
   @impl true
   def run(args) do
+    args = Mix.Tasks.HalC2.Home.take_flags!(args)
+
     case OptionParser.parse(args, strict: [terminal_scrollback: :boolean]) do
       {opts, [thread, file], []} -> export(thread, file, opts)
       _ -> Mix.raise("usage: mix hal_c2.thread.export THREAD FILE [--terminal-scrollback]")

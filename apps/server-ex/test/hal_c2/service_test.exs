@@ -166,8 +166,51 @@ defmodule HalC2.ServiceTest do
       assert {:ok, "Background service: installed\n" <> _} =
                Service.command(["status", "--home-dir", flagged])
 
-      assert {:ok, "Background service: installed, needs an update" <> _} =
-               Service.command(["status"])
+      # No flag: `status` reads the home from the unit, so it is not a repair.
+      assert {:ok, "Background service: installed\n" <> _} = Service.command(["status"])
+    end
+
+    test "status, restart and uninstall without a flag act on the unit's home", %{
+      tmp_dir: dir,
+      log: log
+    } do
+      flagged = Path.join(dir, "flagged home's")
+      other = Path.join(dir, "other")
+      assert {:ok, _} = Service.command(["install", "--home-dir", flagged])
+      assert Service.installed_home() == {:mc, flagged}
+
+      # The home the VM had is not the service's.
+      Application.put_env(:hal_c2, :home, {:mc, other})
+      assert {:ok, "Background service: installed\n" <> _} = Service.command(["status"])
+      assert Application.get_env(:hal_c2, :home) == {:mc, flagged}
+
+      # restart clears the marker of the unit's home, not of another.
+      File.mkdir_p!(Path.join(flagged, "state"))
+      Service.mark_restart_pending("9.9.9")
+      Application.put_env(:hal_c2, :home, {:mc, other})
+      assert {:ok, "Background service restarted."} = Service.command(["restart"])
+      refute File.exists?(Path.join([flagged, "state", ".restart-pending"]))
+
+      assert {:ok, "Background service removed."} = Service.command(["uninstall"])
+      assert Service.installed_home() == nil
+      assert "systemctl --user disable --now hal-c2.service" in Storage.service_calls(log)
+    end
+
+    test "install without a flag does not take the unit's home", %{tmp_dir: dir} do
+      flagged = Path.join(dir, "flagged")
+      assert {:ok, _} = Service.command(["install", "--home-dir", flagged])
+      assert {:ok, _} = Service.command(["install"])
+      assert Service.installed_home() == nil
+    end
+
+    test "a LaunchAgent's home is read from its ProgramArguments", %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :service_platform, {:unix, :darwin})
+      Application.put_env(:hal_c2, :launchctl_command, Path.join([dir, "bin", "launchctl"]))
+      on_exit(fn -> Application.delete_env(:hal_c2, :launchctl_command) end)
+      flagged = Path.join(dir, "a & <b>")
+
+      assert {:ok, _} = Service.command(["install", "--base-dir", flagged])
+      assert Service.installed_home() == {:root, flagged}
     end
 
     test "is kept in a LaunchAgent too", %{tmp_dir: dir} do
@@ -186,6 +229,62 @@ defmodule HalC2.ServiceTest do
                Service.command(["install", "--home-dir", dir, "--base-dir", dir])
 
       assert {:error, "usage: " <> _} = Service.command(["install", "--home-dir", dir, "extra"])
+    end
+  end
+
+  describe "take_home_flags/1" do
+    test "take_home_flags/1 takes the flags out of a command's own arguments and sets the home",
+         %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, :dev)
+
+      assert HalC2.Paths.take_home_flags(["invite", "--tailscale"]) ==
+               {:ok, ["invite", "--tailscale"]}
+
+      assert Application.get_env(:hal_c2, :home) == :dev
+
+      assert HalC2.Paths.take_home_flags(["--home-dir", dir, "add", "--title", "T", "x"]) ==
+               {:ok, ["add", "--title", "T", "x"]}
+
+      assert Application.get_env(:hal_c2, :home) == {:mc, dir}
+
+      assert HalC2.Paths.take_home_flags(["doctor", "--base-dir=" <> dir, "--fix"]) ==
+               {:ok, ["doctor", "--fix"]}
+
+      assert Application.get_env(:hal_c2, :home) == {:root, dir}
+
+      # A switch after the flag is not its directory.
+      assert {:error, "--home-dir needs a directory."} =
+               HalC2.Paths.take_home_flags(["--home-dir", "--fix"])
+
+      assert {:error, "Give --home-dir or --base-dir, not both."} =
+               HalC2.Paths.take_home_flags(["--home-dir", dir, "--base-dir", dir])
+    end
+  end
+
+  describe "the other commands" do
+    # `doctor` names the store it looked for: the one in the flag's home.
+    test "act on the home a flag names", %{tmp_dir: dir} do
+      home = Path.join(dir, "flagged")
+
+      assert {:ok, "No store at " <> path} = HalC2.Doctor.command(["--home-dir", home, "--fix"])
+      assert String.starts_with?(path, Path.join(home, "data"))
+
+      assert {:ok, "No store at " <> path} = HalC2.Doctor.command(["--base-dir=" <> home])
+      assert String.starts_with?(path, Path.join([home, "data", "elixir"]))
+    end
+
+    test "refuse a flag they cannot read, before doing anything", %{tmp_dir: dir} do
+      expected = {:error, "Give --home-dir or --base-dir, not both."}
+      both = ["--home-dir", dir, "--base-dir", dir]
+
+      assert HalC2.Doctor.command(both) == expected
+      assert HalC2.Cluster.Command.command(["status" | both]) == expected
+      assert HalC2.OpenShell.Command.command(["status" | both]) == expected
+      assert HalC2.ProjectCommand.run(["list" | both]) == expected
+      assert HalC2.Pair.command(both) == expected
+
+      assert HalC2.Cluster.Command.command(["--home-dir"]) ==
+               {:error, "--home-dir needs a directory."}
     end
   end
 

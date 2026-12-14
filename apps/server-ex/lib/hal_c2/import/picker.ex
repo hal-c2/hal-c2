@@ -15,9 +15,11 @@ defmodule HalC2.Import.Picker do
   @doc "Runs the picker and prints its outcome; exits 1 on failure."
   def main(args) do
     outcome =
-      case args do
-        ["import"] -> run()
-        _ -> {:error, "Usage: hal-c2-service threads import"}
+      with {:ok, args} <- HalC2.Paths.take_home_flags(args) do
+        case args do
+          ["import"] -> run()
+          _ -> {:error, "Usage: hal-c2-service threads import"}
+        end
       end
 
     case outcome do
