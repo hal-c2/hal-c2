@@ -9,7 +9,7 @@
 # naming the target, even this machine's, keeps the flag off build scripts
 # and proc-macros, and puts the build under target/<triple>/. `cargo run` and
 # `cargo test` find the runtime and std through the library path they set.
-# Releases (release:desktop-ljos) stay static.
+# Releases (release:desktop) stay static.
 ljos_dylib=()
 if [[ $(uname -s) == Linux ]]; then
   export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C prefer-dynamic"
