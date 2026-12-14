@@ -11,6 +11,11 @@ defmodule HalC2.Vcs.Watch do
   that fell behind is fast-forwarded when the project says `defaultAutoPull`. An MC
   without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) only fetches when asked (`vcs.refreshStatus`).
+
+  The pull request is read in several places at once (a turn's end looks it up off this
+  process, `vcs.refreshStatus` reads it in its caller), so each read is stamped when it
+  begins (`stamp/0`) and one that began before the pull request held was read is dropped:
+  a slow check cannot hide a pull request a later one found.
   """
 
   use GenServer, restart: :temporary
@@ -65,11 +70,17 @@ defmodule HalC2.Vcs.Watch do
     :ok
   end
 
-  @doc "Hands freshly read status to the watcher, if any, to publish."
-  def publish(cwd, local, remote) do
-    if watch = lookup(cwd), do: GenServer.cast(watch, {:publish, local, remote})
+  @doc """
+  Hands freshly read status to the watcher, if any, to publish. `read_at` is the
+  `stamp/0` taken before the remote status was read.
+  """
+  def publish(cwd, local, remote, read_at) do
+    if watch = lookup(cwd), do: GenServer.cast(watch, {:publish, local, remote, read_at})
     :ok
   end
+
+  @doc "Orders reads of the pull request: take one before reading, for `publish/4`."
+  def stamp, do: System.unique_integer([:monotonic])
 
   def start_link(cwd),
     do: GenServer.start_link(__MODULE__, cwd, name: {:via, Registry, {@registry, cwd}})
@@ -86,6 +97,8 @@ defmodule HalC2.Vcs.Watch do
 
   @impl true
   def init(cwd) do
+    pr_read = stamp()
+
     {:ok,
      %{
        cwd: cwd,
@@ -94,6 +107,7 @@ defmodule HalC2.Vcs.Watch do
        remote: Vcs.remote_status(cwd, pr: true),
        timer: schedule_fetch(),
        pr_branch: Git.current_branch(cwd),
+       pr_read: pr_read,
        lookup: nil
      }}
   end
@@ -117,15 +131,19 @@ defmodule HalC2.Vcs.Watch do
   # A local change keeps the pull request last looked up while the checkout stays on the
   # branch it was looked up for (`pr_branch`); the timer refreshes it.
   def handle_cast(:refresh, state) do
+    read_at = stamp()
     branch = Git.current_branch(state.cwd)
+    same? = branch == state.pr_branch
 
     remote =
       with %{} = remote <- Vcs.remote_status(state.cwd) do
-        pr = if branch == state.pr_branch, do: state.remote && state.remote["pr"]
+        pr = if same?, do: state.remote && state.remote["pr"]
         Map.put(remote, "pr", pr)
       end
 
-    {:noreply, update(%{state | pr_branch: branch}, read_local(state), remote)}
+    # A switched branch has no pull request yet; none read before the switch is its.
+    pr_read = if same?, do: state.pr_read, else: read_at
+    {:noreply, update(%{state | pr_branch: branch, pr_read: pr_read}, read_local(state), remote)}
   end
 
   # A turn's end looks the pull request up afresh, off this process so subscribers are not
@@ -147,14 +165,23 @@ defmodule HalC2.Vcs.Watch do
   end
 
   # Only the pull request is the lookup's: counts a refresh published meanwhile stay.
-  def handle_cast({:pr_found, branch, found}, %{pr_branch: branch} = state) do
+  def handle_cast({:pr_found, branch, found, read_at}, %{pr_branch: branch} = state)
+      when read_at > state.pr_read do
     remote = Map.put(state.remote || found, "pr", found["pr"])
-    {:noreply, update(state, state.local, remote)}
+    {:noreply, update(%{state | pr_read: read_at}, state.local, remote)}
   end
 
-  def handle_cast({:pr_found, _other_branch, _remote}, state), do: {:noreply, state}
+  def handle_cast({:pr_found, _branch, _remote, _read_at}, state), do: {:noreply, state}
 
-  def handle_cast({:publish, local, remote}, state), do: {:noreply, update(state, local, remote)}
+  # A read that began before the pull request held was read keeps that pull request.
+  def handle_cast({:publish, local, remote, read_at}, state) do
+    if read_at > state.pr_read do
+      {:noreply, update(%{state | pr_read: read_at}, local, remote)}
+    else
+      held = state.remote && state.remote["pr"]
+      {:noreply, update(state, local, remote && Map.put(remote, "pr", held))}
+    end
+  end
 
   @impl true
   def handle_info(:fetch, state) do
@@ -163,10 +190,12 @@ defmodule HalC2.Vcs.Watch do
     state =
       if Application.get_env(:hal_c2, :auto_actions, true) and
            HalC2.BackgroundPolicy.run_scope_work?(scope) do
+        read_at = stamp()
         remote = Vcs.remote_status(state.cwd, fetch: true, pr: true)
         remote = maybe_auto_pull(state, remote)
+        branch = Git.current_branch(state.cwd)
 
-        update(%{state | pr_branch: Git.current_branch(state.cwd)}, state.local, remote)
+        update(%{state | pr_branch: branch, pr_read: read_at}, state.local, remote)
       else
         state
       end
@@ -218,12 +247,12 @@ defmodule HalC2.Vcs.Watch do
 
   defp start_lookup(state) do
     watcher = self()
-    {cwd, branch} = {state.cwd, state.pr_branch}
+    {cwd, branch, read_at} = {state.cwd, state.pr_branch, stamp()}
 
     {pid, ref} =
       spawn_monitor(fn ->
         if remote = Vcs.remote_status(cwd, pr: :fresh),
-          do: GenServer.cast(watcher, {:pr_found, branch, remote})
+          do: GenServer.cast(watcher, {:pr_found, branch, remote, read_at})
       end)
 
     %{state | lookup: {ref, false, pid}}

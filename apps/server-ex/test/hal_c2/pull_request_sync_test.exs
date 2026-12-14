@@ -362,6 +362,76 @@ defmodule HalC2.PullRequestSyncTest do
     assert thread(id)["branchPullRequest"] == nil
   end
 
+  # hal-c2#2640: the mark that brings the settled thread back lived only in memory.
+  test "a settled thread discovery could not decide is decided after a restart",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    branch_rules = [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => []}
+    ]
+
+    failing_summaries = %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "stderr" => "error connecting to api.github.com\n",
+      "exit" => 1
+    }
+
+    rules!(dir, branch_rules ++ [failing_summaries])
+    id = thread!("t-settled-restart", %{"branch" => "feature-5"})
+
+    kept = %{
+      "projectId" => "p1",
+      "repository" => "acme/widgets",
+      "number" => 5,
+      "url" => "#{@url}5"
+    }
+
+    expected = %{
+      "workspaceRoot" => root,
+      "branch" => "feature-5",
+      "worktreePath" => nil,
+      "linkedPullRequest" => nil,
+      "branchPullRequest" => nil
+    }
+
+    {:ok, _} = sync_branch(id, expected, kept)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
+    await_row(id, &(&1["settledOverride"] == "settled"))
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => id,
+        "branch" => "feature-6"
+      })
+
+    await_row(id, &(&1["branch"] == "feature-6"))
+    :ok = HalC2.Shell.sync()
+    _ = :sys.get_state(Discovery)
+    _ = :sys.get_state(Discovery)
+    assert thread(id)["branchPullRequest"] == kept
+
+    # The MC restarts before GitHub answers again.
+    :ok = stop_supervised(Discovery)
+    start_supervised!({Discovery, interval: nil})
+
+    rules!(dir, branch_rules ++ [summary_rule("MERGED", "2026-03-01T00:00:00Z")])
+    :atomics.add(clock, 1, 5 * 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert thread(id)["branchPullRequest"] == nil
+    # Decided, so the next start has nothing of it to retry.
+    assert HalC2.Store.metas(HalC2.Store.path(), "pr-discovery-retry:") == %{}
+  end
+
   test "a fresh branch look-up asks the branch alone, not the repository's open list",
        %{dir: dir, root: root} do
     rules!(dir, [
