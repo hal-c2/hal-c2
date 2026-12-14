@@ -261,7 +261,7 @@ SettingsPage {
     }
 
     // One connector's name/value entries (env for stdio, headers for HTTP).
-    component Entries: ColumnLayout {
+    component Entries: Item {
         id: entries
 
         required property int connectorIndex
@@ -270,77 +270,85 @@ SettingsPage {
         required property bool editable
 
         Layout.fillWidth: true
-        spacing: Theme.space.xs
+        implicitWidth: entriesCol.implicitWidth
+        implicitHeight: entriesCol.implicitHeight
 
-        Repeater {
-            model: entries.values
+        ColumnLayout {
+            id: entriesCol
 
-            delegate: RowLayout {
-                id: entry
+            width: parent.width
+            spacing: Theme.space.xs
 
-                required property int index
-                required property var modelData
+            Repeater {
+                model: entries.values
 
-                Layout.fillWidth: true
-                spacing: Theme.space.sm
+                delegate: RowLayout {
+                    id: entry
 
-                ShellTextField {
-                    objectName: "entryName"
-                    Layout.preferredWidth: 150
-                    enabled: entries.editable
-                    text: entry.modelData.name ?? ""
-                    placeholderText: entries.kind === "env" ? qsTr("VARIABLE") : qsTr("Header")
-                    Accessible.name: qsTr("Name")
-                    onEditingFinished: page.patchEntries(entries.connectorIndex, entries.kind,
-                        entries.values.map((e, i) => i === entry.index ? Object.assign({}, e, { name: text }) : e))
-                }
+                    required property int index
+                    required property var modelData
 
-                ShellTextField {
-                    objectName: "entryValue"
                     Layout.fillWidth: true
-                    enabled: entries.editable
-                    echoMode: entry.modelData.sensitive ? TextInput.Password : TextInput.Normal
-                    text: entry.modelData.valueRedacted ? "" : (entry.modelData.value ?? "")
-                    placeholderText: entry.modelData.valueRedacted ? qsTr("Secret set — type to replace") : qsTr("Value")
-                    Accessible.name: qsTr("Value")
-                    onEditingFinished: page.patchEntries(entries.connectorIndex, entries.kind,
-                        entries.values.map((e, i) => i === entry.index ? Object.assign({}, e, { value: text }) : e))
-                }
+                    spacing: Theme.space.sm
 
-                ShellCheckBox {
-                    objectName: "entrySecret"
-                    enabled: entries.editable
-                    checked: entry.modelData.sensitive ?? false
-                    text: qsTr("Secret")
-                    onToggled: page.patchEntries(entries.connectorIndex, entries.kind,
-                        entries.values.map((e, i) => i === entry.index ? Object.assign({}, e, { sensitive: checked }) : e))
-                }
+                    ShellTextField {
+                        objectName: "entryName"
+                        implicitWidth: 150
+                        enabled: entries.editable
+                        text: entry.modelData.name ?? ""
+                        placeholderText: entries.kind === "env" ? qsTr("VARIABLE") : qsTr("Header")
+                        Accessible.name: qsTr("Name")
+                        onEditingFinished: page.patchEntries(entries.connectorIndex, entries.kind,
+                            entries.values.map((e, i) => i === entry.index ? Object.assign({}, e, { name: text }) : e))
+                    }
 
-                ShellButton {
-                    objectName: "entryRemove"
-                    subtle: true
-                    enabled: entries.editable
-                    text: qsTr("Remove")
-                    onClicked: page.patchEntries(entries.connectorIndex, entries.kind,
-                        entries.values.filter((e, i) => i !== entry.index))
+                    ShellTextField {
+                        objectName: "entryValue"
+                        Layout.fillWidth: true
+                        enabled: entries.editable
+                        echoMode: entry.modelData.sensitive ? TextInput.Password : TextInput.Normal
+                        text: entry.modelData.valueRedacted ? "" : (entry.modelData.value ?? "")
+                        placeholderText: entry.modelData.valueRedacted ? qsTr("Secret set — type to replace") : qsTr("Value")
+                        Accessible.name: qsTr("Value")
+                        onEditingFinished: page.patchEntries(entries.connectorIndex, entries.kind,
+                            entries.values.map((e, i) => i === entry.index ? Object.assign({}, e, { value: text }) : e))
+                    }
+
+                    ShellCheckBox {
+                        objectName: "entrySecret"
+                        enabled: entries.editable
+                        checked: entry.modelData.sensitive ?? false
+                        text: qsTr("Secret")
+                        onToggled: page.patchEntries(entries.connectorIndex, entries.kind,
+                            entries.values.map((e, i) => i === entry.index ? Object.assign({}, e, { sensitive: checked }) : e))
+                    }
+
+                    ShellButton {
+                        objectName: "entryRemove"
+                        subtle: true
+                        enabled: entries.editable
+                        text: qsTr("Remove")
+                        onClicked: page.patchEntries(entries.connectorIndex, entries.kind,
+                            entries.values.filter((e, i) => i !== entry.index))
+                    }
                 }
             }
-        }
 
-        ShellButton {
-            objectName: "entryAdd"
-            subtle: true
-            enabled: entries.editable
-            text: entries.kind === "env" ? qsTr("Add variable") : qsTr("Add header")
-            onClicked: page.patchEntries(entries.connectorIndex, entries.kind,
-                entries.values.concat([{ name: "", value: "" }]))
+            ShellButton {
+                objectName: "entryAdd"
+                subtle: true
+                enabled: entries.editable
+                text: entries.kind === "env" ? qsTr("Add variable") : qsTr("Add header")
+                onClicked: page.patchEntries(entries.connectorIndex, entries.kind,
+                    entries.values.concat([{ name: "", value: "" }]))
+            }
         }
     }
 
     Repeater {
         model: page.connectors
 
-        delegate: ColumnLayout {
+        delegate: Item {
             id: connector
 
             required property int index
@@ -349,141 +357,173 @@ SettingsPage {
 
             objectName: "connector:" + (modelData.name || index)
             Layout.fillWidth: true
-            spacing: Theme.space.sm
+            implicitWidth: connectorCol.implicitWidth
+            implicitHeight: connectorCol.implicitHeight
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.space.md
+            ColumnLayout {
+                id: connectorCol
 
-                ShellTextField {
-                    objectName: "name"
+                width: parent.width
+                spacing: Theme.space.sm
+
+                RowLayout {
                     Layout.fillWidth: true
+                    spacing: Theme.space.md
+
+                    Item {
+                        Layout.fillWidth: true
+                        implicitWidth: page.projectScope ? projectNameLabel.implicitWidth : connectorNameField.implicitWidth
+                        implicitHeight: page.projectScope ? projectNameLabel.implicitHeight : connectorNameField.implicitHeight
+
+                        ShellTextField {
+                            id: connectorNameField
+
+                            objectName: "name"
+                            width: parent.width
+                            visible: !page.projectScope
+                            enabled: page.editable
+                            text: connector.modelData.name ?? ""
+                            placeholderText: qsTr("Server name, e.g. github")
+                            Accessible.name: qsTr("Connector name")
+                            onEditingFinished: page.patch(connector.index, { name: text })
+                        }
+
+                        Label {
+                            id: projectNameLabel
+
+                            objectName: "projectName"
+                            width: parent.width
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: page.projectScope
+                            text: connector.modelData.name ?? ""
+                            color: page.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    ShellSwitch {
+                        objectName: "projectEnabled"
+                        visible: page.projectScope
+                        enabled: page.ready
+                        checked: page.disabledHere.indexOf(connector.modelData.id) < 0
+                        Accessible.name: qsTr("On for this project")
+                        onToggled: page.setProjectEnabled(connector.modelData, checked)
+                    }
+
+                    ShellSwitch {
+                        objectName: "enabled"
+                        visible: !page.projectScope
+                        enabled: page.editable
+                        checked: connector.modelData.enabled !== false
+                        Accessible.name: qsTr("Enabled")
+                        onToggled: page.setEnabled(connector.modelData.id, checked)
+                    }
+
+                    ShellButton {
+                        objectName: "remove"
+                        visible: !page.projectScope
+                        subtle: true
+                        enabled: page.editable
+                        text: qsTr("Remove")
+                        onClicked: page.removeConnector(connector.modelData.id)
+                    }
+                }
+
+                RowLayout {
                     visible: !page.projectScope
-                    enabled: page.editable
-                    text: connector.modelData.name ?? ""
-                    placeholderText: qsTr("Server name, e.g. github")
-                    Accessible.name: qsTr("Connector name")
-                    onEditingFinished: page.patch(connector.index, { name: text })
-                }
-
-                Label {
-                    objectName: "projectName"
                     Layout.fillWidth: true
-                    visible: page.projectScope
-                    text: connector.modelData.name ?? ""
-                    color: page.foreground
-                    font.pixelSize: Theme.type.body.size
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
+                    spacing: Theme.space.md
+
+                    ShellComboBox {
+                        objectName: "transport"
+                        outline: true
+                        implicitWidth: 150
+                        enabled: page.editable
+                        model: [qsTr("Command"), qsTr("HTTP")]
+                        currentIndex: connector.http ? 1 : 0
+                        Accessible.name: qsTr("Transport")
+                        onActivated: index => page.patch(connector.index,
+                            { transport: index === 1 ? "http" : "stdio" })
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        implicitWidth: connector.http ? urlField.implicitWidth : stdioRow.implicitWidth
+                        implicitHeight: connector.http ? urlField.implicitHeight : stdioRow.implicitHeight
+
+                        RowLayout {
+                            id: stdioRow
+
+                            width: parent.width
+                            visible: !connector.http
+                            spacing: Theme.space.md
+
+                            ShellTextField {
+                                objectName: "command"
+                                Layout.fillWidth: true
+                                enabled: page.editable
+                                text: connector.modelData.command ?? ""
+                                placeholderText: qsTr("Command, e.g. github-mcp-server")
+                                Accessible.name: qsTr("Command")
+                                onEditingFinished: page.patch(connector.index, { command: text })
+                            }
+
+                            ShellTextField {
+                                objectName: "args"
+                                Layout.fillWidth: true
+                                enabled: page.editable
+                                text: page.joinArgs(connector.modelData.args)
+                                placeholderText: qsTr("Arguments, space separated; quote one with spaces")
+                                Accessible.name: qsTr("Arguments")
+                                onEditingFinished: page.patch(connector.index, { args: page.splitArgs(text) })
+                            }
+                        }
+
+                        ShellTextField {
+                            id: urlField
+
+                            objectName: "url"
+                            width: parent.width
+                            visible: connector.http
+                            enabled: page.editable
+                            text: connector.modelData.url ?? ""
+                            placeholderText: qsTr("https://…")
+                            Accessible.name: qsTr("URL")
+                            onEditingFinished: page.patch(connector.index, { url: text })
+                        }
+                    }
                 }
 
-                ShellSwitch {
-                    objectName: "projectEnabled"
-                    visible: page.projectScope
-                    enabled: page.ready
-                    checked: page.disabledHere.indexOf(connector.modelData.id) < 0
-                    Accessible.name: qsTr("On for this project")
-                    onToggled: page.setProjectEnabled(connector.modelData, checked)
+                Entries {
+                    visible: !page.projectScope && !connector.http
+                    connectorIndex: connector.index
+                    kind: "env"
+                    values: connector.modelData.env ?? []
+                    editable: page.editable
                 }
 
-                ShellSwitch {
-                    objectName: "enabled"
-                    visible: !page.projectScope
-                    enabled: page.editable
-                    checked: connector.modelData.enabled !== false
-                    Accessible.name: qsTr("Enabled")
-                    onToggled: page.setEnabled(connector.modelData.id, checked)
+                Entries {
+                    visible: !page.projectScope && connector.http
+                    connectorIndex: connector.index
+                    kind: "headers"
+                    values: connector.modelData.headers ?? []
+                    editable: page.editable
                 }
 
-                ShellButton {
-                    objectName: "remove"
-                    visible: !page.projectScope
-                    subtle: true
-                    enabled: page.editable
-                    text: qsTr("Remove")
-                    onClicked: page.removeConnector(connector.modelData.id)
+                Caption {
+                    objectName: "invalid"
+                    visible: !page.projectScope && !page.valid(connector.modelData)
+                    color: page.danger
+                    text: qsTr("Give it a name (not “hal-c2”) and a command or an http(s) address.")
                 }
-            }
-
-            RowLayout {
-                visible: !page.projectScope
-                Layout.fillWidth: true
-                spacing: Theme.space.md
-
-                ShellComboBox {
-                    objectName: "transport"
-                    outline: true
-                    implicitWidth: 150
-                    enabled: page.editable
-                    model: [qsTr("Command"), qsTr("HTTP")]
-                    currentIndex: connector.http ? 1 : 0
-                    Accessible.name: qsTr("Transport")
-                    onActivated: index => page.patch(connector.index,
-                        { transport: index === 1 ? "http" : "stdio" })
-                }
-
-                ShellTextField {
-                    objectName: "command"
-                    visible: !connector.http
-                    Layout.fillWidth: true
-                    enabled: page.editable
-                    text: connector.modelData.command ?? ""
-                    placeholderText: qsTr("Command, e.g. github-mcp-server")
-                    Accessible.name: qsTr("Command")
-                    onEditingFinished: page.patch(connector.index, { command: text })
-                }
-
-                ShellTextField {
-                    objectName: "args"
-                    visible: !connector.http
-                    Layout.fillWidth: true
-                    enabled: page.editable
-                    text: page.joinArgs(connector.modelData.args)
-                    placeholderText: qsTr("Arguments, space separated; quote one with spaces")
-                    Accessible.name: qsTr("Arguments")
-                    onEditingFinished: page.patch(connector.index, { args: page.splitArgs(text) })
-                }
-
-                ShellTextField {
-                    objectName: "url"
-                    visible: connector.http
-                    Layout.fillWidth: true
-                    enabled: page.editable
-                    text: connector.modelData.url ?? ""
-                    placeholderText: qsTr("https://…")
-                    Accessible.name: qsTr("URL")
-                    onEditingFinished: page.patch(connector.index, { url: text })
-                }
-            }
-
-            Entries {
-                visible: !page.projectScope && !connector.http
-                connectorIndex: connector.index
-                kind: "env"
-                values: connector.modelData.env ?? []
-                editable: page.editable
-            }
-
-            Entries {
-                visible: !page.projectScope && connector.http
-                connectorIndex: connector.index
-                kind: "headers"
-                values: connector.modelData.headers ?? []
-                editable: page.editable
-            }
-
-            Caption {
-                objectName: "invalid"
-                visible: !page.projectScope && !page.valid(connector.modelData)
-                color: page.danger
-                text: qsTr("Give it a name (not “hal-c2”) and a command or an http(s) address.")
             }
         }
     }
 
     RowLayout {
         visible: !page.projectScope
-        Layout.fillWidth: true
         spacing: Theme.space.sm
 
         ShellButton {

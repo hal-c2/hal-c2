@@ -9,7 +9,7 @@ import HalC2.Shell
 // one (a switch) as `control`, to their right; wide ones below. A control it
 // holds is named by the title and described by the description, unless it
 // names itself or says what it is (a check box's text).
-ColumnLayout {
+Item {
     id: field
 
     property string title
@@ -37,53 +37,80 @@ ColumnLayout {
     }
 
     Layout.fillWidth: true
-    spacing: Theme.space.sm
+    implicitWidth: fieldContent.implicitWidth
+    implicitHeight: fieldContent.implicitHeight
     Component.onCompleted: nameControls()
 
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.space.md
+    ColumnLayout {
+        id: fieldContent
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Theme.space.xxs
-
-            Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: field.title
-                color: field.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-                wrapMode: Text.Wrap
-            }
-
-            Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: field.description
-                color: field.muted
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
-            }
-        }
+        width: parent.width
+        spacing: Theme.space.sm
 
         RowLayout {
-            id: beside
+            Layout.fillWidth: true
+            spacing: Theme.space.md
 
-            Layout.alignment: Qt.AlignVCenter
-            visible: children.length > 0
-            spacing: Theme.space.sm
-            onChildrenChanged: Qt.callLater(field.nameControls)
+            Item {
+                Layout.fillWidth: true
+                implicitWidth: headingCol.implicitWidth
+                implicitHeight: headingCol.implicitHeight
+
+                ColumnLayout {
+                    id: headingCol
+
+                    width: parent.width
+                    spacing: Theme.space.xxs
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: field.title
+                        color: field.foreground
+                        font.pixelSize: Theme.type.body.size
+                        font.weight: Font.Medium
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: field.description
+                        color: field.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            Item {
+                Layout.alignment: Qt.AlignVCenter
+                visible: beside.children.length > 0
+                implicitWidth: beside.implicitWidth
+                implicitHeight: beside.implicitHeight
+
+                RowLayout {
+                    id: beside
+
+                    spacing: Theme.space.sm
+                    onChildrenChanged: Qt.callLater(field.nameControls)
+                }
+            }
         }
-    }
 
-    ColumnLayout {
-        id: below
+        Item {
+            Layout.fillWidth: true
+            visible: below.children.length > 0
+            implicitWidth: below.implicitWidth
+            implicitHeight: below.implicitHeight
 
-        Layout.fillWidth: true
-        visible: children.length > 0
-        spacing: Theme.space.sm
-        onChildrenChanged: Qt.callLater(field.nameControls)
+            ColumnLayout {
+                id: below
+
+                width: parent.width
+                spacing: Theme.space.sm
+                onChildrenChanged: Qt.callLater(field.nameControls)
+            }
+        }
     }
 }

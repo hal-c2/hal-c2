@@ -58,7 +58,7 @@ SettingsPage {
     // The hub or agent access: its switch, the tool's version, and an update
     // when one is offered. An inline component cannot see `page`: it is
     // handed the page's settings and colours.
-    component Toggle: ColumnLayout {
+    component Toggle: Item {
         id: toggle
 
         property string tool
@@ -78,95 +78,111 @@ SettingsPage {
 
         objectName: tool
         Layout.fillWidth: true
-        spacing: Theme.space.xs
+        implicitWidth: toggleCol.implicitWidth
+        implicitHeight: toggleCol.implicitHeight
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.space.md
+        ColumnLayout {
+            id: toggleCol
 
-            ColumnLayout {
+            width: parent.width
+            spacing: Theme.space.xs
+
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space.xxs
+                spacing: Theme.space.md
 
-                Label {
-                    text: toggle.title
-                    color: toggle.foreground
-                    font.pixelSize: Theme.type.body.size
-                    font.weight: Font.Medium
+                Item {
+                    Layout.fillWidth: true
+                    implicitWidth: toggleTextCol.implicitWidth
+                    implicitHeight: toggleTextCol.implicitHeight
+
+                    ColumnLayout {
+                        id: toggleTextCol
+
+                        width: parent.width
+                        spacing: Theme.space.xxs
+
+                        Label {
+                            text: toggle.title
+                            color: toggle.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                        }
+
+                        Label {
+                            objectName: "mixed"
+                            visible: toggle.entry?.mixed ?? false
+                            text: qsTr("Mixed across selected machines")
+                            color: toggle.warning
+                            font.pixelSize: Theme.type.meta.size
+                        }
+
+                        Caption {
+                            text: toggle.description
+                        }
+                    }
                 }
 
                 Label {
-                    objectName: "mixed"
-                    visible: toggle.entry?.mixed ?? false
-                    text: qsTr("Mixed across selected machines")
-                    color: toggle.warning
+                    objectName: "version"
+                    text: toggle.entry?.version ?? ""
+                    color: toggle.muted
+                    font.pixelSize: Theme.type.meta.size
+                    font.family: "monospace"
+                }
+
+                Label {
+                    objectName: "status"
+                    visible: text.length > 0
+                    text: toggle.entry?.status ?? ""
+                    color: toggle.muted
                     font.pixelSize: Theme.type.meta.size
                 }
 
-                Caption {
-                    text: toggle.description
+                ShellSwitch {
+                    objectName: "control"
+                    enabled: toggle.entry?.enabled ?? false
+                    checked: toggle.entry?.on ?? false
+                    Accessible.name: toggle.title
+                    onToggled: toggle.send(toggle.tool, { enabled: checked })
+                }
+            }
+
+            RowLayout {
+                spacing: Theme.space.sm
+                // From the state, not the buttons' `visible`: theirs follows
+                // this row's, so a row once hidden would stay hidden.
+                visible: (toggle.entry?.update ?? "") !== "" || (toggle.settings?.canCheck ?? false)
+
+                ShellButton {
+                    id: update
+                    objectName: "update"
+                    visible: (toggle.entry?.update ?? "") !== ""
+                    enabled: toggle.idle && !(toggle.settings?.busy ?? false)
+                    text: toggle.settings?.pending === "update-" + toggle.tool ? qsTr("Updating…") : (toggle.entry?.update ?? "")
+                    onClicked: toggle.send("update", { tool: toggle.tool })
+                }
+
+                ShellButton {
+                    id: check
+                    objectName: "check"
+                    visible: toggle.settings?.canCheck ?? false
+                    enabled: toggle.idle && !(toggle.settings?.busy ?? false)
+                    subtle: true
+                    text: toggle.settings?.pending === "check" ? qsTr("Checking…") : qsTr("Check versions")
+                    onClicked: toggle.send("check")
                 }
             }
 
             Label {
-                objectName: "version"
-                text: toggle.entry?.version ?? ""
-                color: toggle.muted
+                objectName: "updateError"
+                visible: toggle.settings?.updateError?.tool === toggle.tool
+                Layout.fillWidth: true
+                text: toggle.settings?.updateError?.message ?? ""
+                color: toggle.danger
                 font.pixelSize: Theme.type.meta.size
-                font.family: "monospace"
+                wrapMode: Text.Wrap
             }
-
-            Label {
-                objectName: "status"
-                visible: text.length > 0
-                text: toggle.entry?.status ?? ""
-                color: toggle.muted
-                font.pixelSize: Theme.type.meta.size
-            }
-
-            ShellSwitch {
-                objectName: "control"
-                enabled: toggle.entry?.enabled ?? false
-                checked: toggle.entry?.on ?? false
-                Accessible.name: toggle.title
-                onToggled: toggle.send(toggle.tool, { enabled: checked })
-            }
-        }
-
-        RowLayout {
-            spacing: Theme.space.sm
-            // From the state, not the buttons' `visible`: theirs follows
-            // this row's, so a row once hidden would stay hidden.
-            visible: (toggle.entry?.update ?? "") !== "" || (toggle.settings?.canCheck ?? false)
-
-            ShellButton {
-                id: update
-                objectName: "update"
-                visible: (toggle.entry?.update ?? "") !== ""
-                enabled: toggle.idle && !(toggle.settings?.busy ?? false)
-                text: toggle.settings?.pending === "update-" + toggle.tool ? qsTr("Updating…") : (toggle.entry?.update ?? "")
-                onClicked: toggle.send("update", { tool: toggle.tool })
-            }
-
-            ShellButton {
-                id: check
-                objectName: "check"
-                visible: toggle.settings?.canCheck ?? false
-                enabled: toggle.idle && !(toggle.settings?.busy ?? false)
-                subtle: true
-                text: toggle.settings?.pending === "check" ? qsTr("Checking…") : qsTr("Check versions")
-                onClicked: toggle.send("check")
-            }
-        }
-
-        Label {
-            objectName: "updateError"
-            visible: toggle.settings?.updateError?.tool === toggle.tool
-            Layout.fillWidth: true
-            text: toggle.settings?.updateError?.message ?? ""
-            color: toggle.danger
-            font.pixelSize: Theme.type.meta.size
-            wrapMode: Text.Wrap
         }
     }
 
@@ -263,24 +279,32 @@ SettingsPage {
             Layout.fillWidth: true
             spacing: Theme.space.md
 
-            ColumnLayout {
+            Item {
                 Layout.fillWidth: true
-                spacing: Theme.space.xxs
+                implicitWidth: channelTextCol.implicitWidth
+                implicitHeight: channelTextCol.implicitHeight
 
-                Label {
-                    text: host.modelData.label
-                    color: page.foreground
-                    font.pixelSize: Theme.type.meta.size
-                    font.weight: Font.Medium
-                }
+                ColumnLayout {
+                    id: channelTextCol
 
-                Caption {
-                    text: host.modelData.message
-                }
+                    width: parent.width
+                    spacing: Theme.space.xxs
 
-                Caption {
-                    visible: host.modelData.failed
-                    text: qsTr("Check the host connection and network access, then retry. Your device settings are saved.")
+                    Label {
+                        text: host.modelData.label
+                        color: page.foreground
+                        font.pixelSize: Theme.type.meta.size
+                        font.weight: Font.Medium
+                    }
+
+                    Caption {
+                        text: host.modelData.message
+                    }
+
+                    Caption {
+                        visible: host.modelData.failed
+                        text: qsTr("Check the host connection and network access, then retry. Your device settings are saved.")
+                    }
                 }
             }
 
@@ -534,7 +558,7 @@ SettingsPage {
         Repeater {
             model: awsSection.connections
 
-            delegate: ColumnLayout {
+            delegate: Item {
                 id: awsConnection
 
                 required property var modelData
@@ -544,133 +568,149 @@ SettingsPage {
 
                 objectName: "aws:" + connectionId
                 Layout.fillWidth: true
-                spacing: Theme.space.xxs
+                implicitWidth: accountCardCol.implicitWidth
+                implicitHeight: accountCardCol.implicitHeight
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.space.sm
+                ColumnLayout {
+                    id: accountCardCol
 
-                    ColumnLayout {
+                    width: parent.width
+                    spacing: Theme.space.xxs
+
+                    RowLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.space.xxs
+                        spacing: Theme.space.sm
 
-                        Label {
-                            text: awsConnection.modelData.name
-                            color: page.foreground
-                            font.pixelSize: Theme.type.body.size
-                            font.weight: Font.Medium
-                        }
+                        Item {
+                            Layout.fillWidth: true
+                            implicitWidth: accountTextCol.implicitWidth
+                            implicitHeight: accountTextCol.implicitHeight
 
-                        Caption {
-                            text: {
-                                const c = awsConnection.modelData;
-                                let detail = awsSection.typeLabel(c.type);
-                                if (c.type === "profile" && c.profile)
-                                    detail += " · " + c.profile;
-                                if (c.type === "assumeRole" && c.roleArn)
-                                    detail += " · " + c.roleArn;
-                                if (awsConnection.keys)
-                                    detail += " · " + (c.keysSet ? qsTr("key set") : qsTr("key not set"));
-                                if (c.region)
-                                    detail += " · " + c.region;
-                                return detail;
+                            ColumnLayout {
+                                id: accountTextCol
+
+                                width: parent.width
+                                spacing: Theme.space.xxs
+
+                                Label {
+                                    text: awsConnection.modelData.name
+                                    color: page.foreground
+                                    font.pixelSize: Theme.type.body.size
+                                    font.weight: Font.Medium
+                                }
+
+                                Caption {
+                                    text: {
+                                        const c = awsConnection.modelData;
+                                        let detail = awsSection.typeLabel(c.type);
+                                        if (c.type === "profile" && c.profile)
+                                            detail += " · " + c.profile;
+                                        if (c.type === "assumeRole" && c.roleArn)
+                                            detail += " · " + c.roleArn;
+                                        if (awsConnection.keys)
+                                            detail += " · " + (c.keysSet ? qsTr("key set") : qsTr("key not set"));
+                                        if (c.region)
+                                            detail += " · " + c.region;
+                                        return detail;
+                                    }
+                                }
                             }
                         }
+
+                        ShellButton {
+                            objectName: "verify"
+                            subtle: true
+                            enabled: page.awsEditable
+                            text: awsSection.busy("verify", awsConnection.connectionId) ? qsTr("Checking…") : qsTr("Verify")
+                            onClicked: Shell.dispatch("awsSettings.verify", {
+                                id: awsConnection.connectionId
+                            })
+                        }
+
+                        ShellButton {
+                            objectName: "signIn"
+                            visible: awsConnection.modelData.type === "profile" && awsSection.sso(awsConnection.modelData.profile)
+                            subtle: true
+                            enabled: page.awsEditable
+                            text: qsTr("Sign in")
+                            onClicked: Shell.dispatch("awsSettings.signIn", {
+                                id: awsConnection.connectionId
+                            })
+                        }
+
+                        ShellButton {
+                            objectName: "forgetKeys"
+                            visible: awsConnection.keys && awsConnection.modelData.keysSet
+                            subtle: true
+                            enabled: page.awsEditable
+                            text: qsTr("Forget key")
+                            onClicked: Shell.dispatch("awsSettings.forgetKeys", {
+                                id: awsConnection.connectionId
+                            })
+                        }
+
+                        ShellButton {
+                            objectName: "remove"
+                            subtle: true
+                            enabled: page.awsEditable && awsConnection.usedBy.length === 0
+                            toolTip: awsConnection.usedBy.length > 0 ? qsTr("%1 takes on its role with this connection.").arg(awsConnection.usedBy.join(", ")) : ""
+                            text: qsTr("Remove")
+                            onClicked: Shell.dispatch("awsSettings.remove", {
+                                id: awsConnection.connectionId
+                            })
+                        }
                     }
 
-                    ShellButton {
-                        objectName: "verify"
-                        subtle: true
-                        enabled: page.awsEditable
-                        text: awsSection.busy("verify", awsConnection.connectionId) ? qsTr("Checking…") : qsTr("Verify")
-                        onClicked: Shell.dispatch("awsSettings.verify", {
-                            id: awsConnection.connectionId
-                        })
-                    }
-
-                    ShellButton {
-                        objectName: "signIn"
-                        visible: awsConnection.modelData.type === "profile" && awsSection.sso(awsConnection.modelData.profile)
-                        subtle: true
-                        enabled: page.awsEditable
-                        text: qsTr("Sign in")
-                        onClicked: Shell.dispatch("awsSettings.signIn", {
-                            id: awsConnection.connectionId
-                        })
-                    }
-
-                    ShellButton {
-                        objectName: "forgetKeys"
-                        visible: awsConnection.keys && awsConnection.modelData.keysSet
-                        subtle: true
-                        enabled: page.awsEditable
-                        text: qsTr("Forget key")
-                        onClicked: Shell.dispatch("awsSettings.forgetKeys", {
-                            id: awsConnection.connectionId
-                        })
-                    }
-
-                    ShellButton {
-                        objectName: "remove"
-                        subtle: true
-                        enabled: page.awsEditable && awsConnection.usedBy.length === 0
-                        toolTip: awsConnection.usedBy.length > 0 ? qsTr("%1 takes on its role with this connection.").arg(awsConnection.usedBy.join(", ")) : ""
-                        text: qsTr("Remove")
-                        onClicked: Shell.dispatch("awsSettings.remove", {
-                            id: awsConnection.connectionId
-                        })
-                    }
-                }
-
-                Label {
-                    objectName: "identity"
-                    visible: text.length > 0
-                    Layout.fillWidth: true
-                    text: awsConnection.modelData.error ?? (awsConnection.modelData.accountId ? qsTr("Account %1 · %2").arg(awsConnection.modelData.accountId).arg(awsConnection.modelData.arn ?? "") : "")
-                    color: awsConnection.modelData.error ? page.danger : page.muted
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.WrapAnywhere
-                }
-
-                // A key forgotten is set again here, without making the
-                // connection anew.
-                RowLayout {
-                    visible: awsConnection.keys && !awsConnection.modelData.keysSet
-                    Layout.fillWidth: true
-                    spacing: Theme.space.sm
-
-                    ShellTextField {
-                        id: keyId
+                    Label {
+                        objectName: "identity"
+                        visible: text.length > 0
                         Layout.fillWidth: true
-                        enabled: page.aws?.editable ?? false
-                        echoMode: TextInput.Password
-                        maximumLength: 128
-                        placeholderText: qsTr("Access key ID")
-                        Accessible.name: qsTr("Access key ID for %1").arg(awsConnection.modelData.name)
+                        text: awsConnection.modelData.error ?? (awsConnection.modelData.accountId ? qsTr("Account %1 · %2").arg(awsConnection.modelData.accountId).arg(awsConnection.modelData.arn ?? "") : "")
+                        color: awsConnection.modelData.error ? page.danger : page.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.WrapAnywhere
                     }
 
-                    ShellTextField {
-                        id: secret
+                    // A key forgotten is set again here, without making the
+                    // connection anew.
+                    RowLayout {
+                        visible: awsConnection.keys && !awsConnection.modelData.keysSet
                         Layout.fillWidth: true
-                        enabled: page.aws?.editable ?? false
-                        echoMode: TextInput.Password
-                        maximumLength: 512
-                        placeholderText: qsTr("Secret access key")
-                        Accessible.name: qsTr("Secret access key for %1").arg(awsConnection.modelData.name)
-                    }
+                        spacing: Theme.space.sm
 
-                    ShellButton {
-                        objectName: "saveKeys"
-                        enabled: page.awsEditable && keyId.text.trim().length > 0 && secret.text.trim().length > 0
-                        text: qsTr("Save key")
-                        onClicked: {
-                            Shell.dispatch("awsSettings.saveKeys", {
-                                id: awsConnection.connectionId,
-                                accessKeyId: keyId.text,
-                                secretAccessKey: secret.text
-                            });
-                            keyId.clear();
-                            secret.clear();
+                        ShellTextField {
+                            id: keyId
+                            Layout.fillWidth: true
+                            enabled: page.aws?.editable ?? false
+                            echoMode: TextInput.Password
+                            maximumLength: 128
+                            placeholderText: qsTr("Access key ID")
+                            Accessible.name: qsTr("Access key ID for %1").arg(awsConnection.modelData.name)
+                        }
+
+                        ShellTextField {
+                            id: secret
+                            Layout.fillWidth: true
+                            enabled: page.aws?.editable ?? false
+                            echoMode: TextInput.Password
+                            maximumLength: 512
+                            placeholderText: qsTr("Secret access key")
+                            Accessible.name: qsTr("Secret access key for %1").arg(awsConnection.modelData.name)
+                        }
+
+                        ShellButton {
+                            objectName: "saveKeys"
+                            enabled: page.awsEditable && keyId.text.trim().length > 0 && secret.text.trim().length > 0
+                            text: qsTr("Save key")
+                            onClicked: {
+                                Shell.dispatch("awsSettings.saveKeys", {
+                                    id: awsConnection.connectionId,
+                                    accessKeyId: keyId.text,
+                                    secretAccessKey: secret.text
+                                });
+                                keyId.clear();
+                                secret.clear();
+                            }
                         }
                     }
                 }
@@ -882,19 +922,27 @@ SettingsPage {
         Layout.fillWidth: true
         spacing: Theme.space.md
 
-        ColumnLayout {
+        Item {
             Layout.fillWidth: true
-            spacing: Theme.space.xxs
+            implicitWidth: lastCol.implicitWidth
+            implicitHeight: lastCol.implicitHeight
 
-            Label {
-                text: qsTr("Import cookies")
-                color: page.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-            }
+            ColumnLayout {
+                id: lastCol
 
-            Caption {
-                text: qsTr("Bring cookies from a browser installed on the machine into a browser profile, so previews are signed in to the same sites. Importing is the Browser import plugin's; your profiles stay as they are without it.")
+                width: parent.width
+                spacing: Theme.space.xxs
+
+                Label {
+                    text: qsTr("Import cookies")
+                    color: page.foreground
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                }
+
+                Caption {
+                    text: qsTr("Bring cookies from a browser installed on the machine into a browser profile, so previews are signed in to the same sites. Importing is the Browser import plugin's; your profiles stay as they are without it.")
+                }
             }
         }
 

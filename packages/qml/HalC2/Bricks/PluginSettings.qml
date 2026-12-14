@@ -94,7 +94,7 @@ SettingsPage {
 
     component LongText: ShellTextArea {
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.max(96, implicitHeight)
+        Layout.minimumHeight: 96
     }
 
     Label {
@@ -138,7 +138,6 @@ SettingsPage {
     PluginPart {
         objectName: "pluginOwnSettings"
         Layout.fillWidth: true
-        Layout.preferredHeight: implicitHeight
         visible: page.ownPage.length > 0
         url: page.ownPage
         pluginId: page.pluginId
@@ -155,7 +154,7 @@ SettingsPage {
     Repeater {
         model: page.ownPage.length === 0 ? page.fields : []
 
-        delegate: ColumnLayout {
+        delegate: Item {
             id: field
 
             required property var modelData
@@ -163,89 +162,97 @@ SettingsPage {
 
             objectName: "pluginSetting:" + modelData.key
             Layout.fillWidth: true
-            spacing: Theme.space.sm
+            implicitWidth: fieldCol.implicitWidth
+            implicitHeight: fieldCol.implicitHeight
 
-            Label {
-                text: field.modelData.label
-                color: page.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-            }
+            ColumnLayout {
+                id: fieldCol
 
-            FieldText {
-                visible: text.length > 0
-                text: field.modelData.description ?? ""
-            }
+                width: parent.width
+                spacing: Theme.space.sm
 
-            ShellTextField {
-                objectName: "control"
-                Layout.fillWidth: true
-                visible: ["text", "secret", "number"].indexOf(field.modelData.type) >= 0
-                echoMode: field.modelData.type === "secret" ? TextInput.Password : TextInput.Normal
-                inputMethodHints: field.modelData.type === "number" ? Qt.ImhFormattedNumbersOnly : Qt.ImhNone
-                text: field.value === undefined || field.value === null ? "" : String(field.value)
-                Accessible.name: field.modelData.label
-                onTextEdited: {
-                    if (field.modelData.type !== "number")
-                        page.set(field.modelData.key, text);
-                    else if (text.trim().length === 0)
-                        // Cleared: the plugin's own default, as if it had never been set.
-                        page.set(field.modelData.key, null);
-                    else
-                        page.set(field.modelData.key, !isNaN(Number(text)) ? Number(text) : text);
+                Label {
+                    text: field.modelData.label
+                    color: page.foreground
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
                 }
-            }
 
-            LongText {
-                objectName: "control"
-                visible: ["longText", "list", "object"].indexOf(field.modelData.type) >= 0
-                placeholderText: field.modelData.type === "list" ? qsTr("One per line") : ""
-                text: {
-                    const value = field.value;
-                    if (field.modelData.type === "list")
-                        return (value ?? []).join("\n");
-                    if (field.modelData.type === "object")
-                        return value === undefined ? "" : JSON.stringify(value, null, 2);
-                    return value ?? "";
+                FieldText {
+                    visible: text.length > 0
+                    text: field.modelData.description ?? ""
                 }
-                Accessible.name: field.modelData.label
-                onTextChanged: {
-                    if (!activeFocus)
-                        return;
-                    if (field.modelData.type === "list") {
-                        page.set(field.modelData.key, text.split("\n").map(line => line.trim()).filter(line => line.length > 0));
-                    } else if (field.modelData.type === "object") {
-                        page.setJson(field.modelData.key, text);
-                    } else {
-                        page.set(field.modelData.key, text);
+
+                ShellTextField {
+                    objectName: "control"
+                    Layout.fillWidth: true
+                    visible: ["text", "secret", "number"].indexOf(field.modelData.type) >= 0
+                    echoMode: field.modelData.type === "secret" ? TextInput.Password : TextInput.Normal
+                    inputMethodHints: field.modelData.type === "number" ? Qt.ImhFormattedNumbersOnly : Qt.ImhNone
+                    text: field.value === undefined || field.value === null ? "" : String(field.value)
+                    Accessible.name: field.modelData.label
+                    onTextEdited: {
+                        if (field.modelData.type !== "number")
+                            page.set(field.modelData.key, text);
+                        else if (text.trim().length === 0)
+                            // Cleared: the plugin's own default, as if it had never been set.
+                            page.set(field.modelData.key, null);
+                        else
+                            page.set(field.modelData.key, !isNaN(Number(text)) ? Number(text) : text);
                     }
                 }
-            }
 
-            ShellSwitch {
-                objectName: "control"
-                visible: field.modelData.type === "boolean"
-                checked: field.value === true
-                Accessible.name: field.modelData.label
-                onToggled: page.set(field.modelData.key, checked)
-            }
+                LongText {
+                    objectName: "control"
+                    visible: ["longText", "list", "object"].indexOf(field.modelData.type) >= 0
+                    placeholderText: field.modelData.type === "list" ? qsTr("One per line") : ""
+                    text: {
+                        const value = field.value;
+                        if (field.modelData.type === "list")
+                            return (value ?? []).join("\n");
+                        if (field.modelData.type === "object")
+                            return value === undefined ? "" : JSON.stringify(value, null, 2);
+                        return value ?? "";
+                    }
+                    Accessible.name: field.modelData.label
+                    onTextChanged: {
+                        if (!activeFocus)
+                            return;
+                        if (field.modelData.type === "list") {
+                            page.set(field.modelData.key, text.split("\n").map(line => line.trim()).filter(line => line.length > 0));
+                        } else if (field.modelData.type === "object") {
+                            page.setJson(field.modelData.key, text);
+                        } else {
+                            page.set(field.modelData.key, text);
+                        }
+                    }
+                }
 
-            ShellComboBox {
-                readonly property var options: field.modelData.options ?? []
+                ShellSwitch {
+                    objectName: "control"
+                    visible: field.modelData.type === "boolean"
+                    checked: field.value === true
+                    Accessible.name: field.modelData.label
+                    onToggled: page.set(field.modelData.key, checked)
+                }
 
-                objectName: "control"
-                visible: field.modelData.type === "choice"
-                outline: true
-                implicitWidth: 220
-                model: options.map(option => option.label)
-                disabledRows: options.map((option, index) => option.disabled === true ? index : -1).filter(index => index >= 0)
-                currentIndex: options.findIndex(option => option.value === field.value)
-                Accessible.name: field.modelData.label
-                onActivated: index => {
-                    if (options[index].disabled === true)
-                        currentIndex = Qt.binding(() => options.findIndex(option => option.value === field.value));
-                    else
-                        page.set(field.modelData.key, options[index].value);
+                ShellComboBox {
+                    readonly property var options: field.modelData.options ?? []
+
+                    objectName: "control"
+                    visible: field.modelData.type === "choice"
+                    outline: true
+                    implicitWidth: 220
+                    model: options.map(option => option.label)
+                    disabledRows: options.map((option, index) => option.disabled === true ? index : -1).filter(index => index >= 0)
+                    currentIndex: options.findIndex(option => option.value === field.value)
+                    Accessible.name: field.modelData.label
+                    onActivated: index => {
+                        if (options[index].disabled === true)
+                            currentIndex = Qt.binding(() => options.findIndex(option => option.value === field.value));
+                        else
+                            page.set(field.modelData.key, options[index].value);
+                    }
                 }
             }
         }
