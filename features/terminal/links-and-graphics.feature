@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36174
+#   https://github.com/pingdotgg/t3code/pull/36777
+#   https://github.com/pingdotgg/t3code/pull/34552
+#   https://github.com/pingdotgg/t3code/pull/27948
 #   https://github.com/pingdotgg/t3code/pull/23527
 #   https://github.com/pingdotgg/t3code/pull/24013
 #   https://github.com/pingdotgg/t3code/pull/15020
@@ -26,6 +30,8 @@
 #   https://github.com/pingdotgg/t3code/pull/28189
 #   https://github.com/pingdotgg/t3code/pull/30603
 #   https://github.com/pingdotgg/t3code/pull/30526
+#   https://github.com/pingdotgg/t3code/pull/35404
+#   https://github.com/pingdotgg/t3code/pull/36025
 
 Feature: Links and rendering inside terminals
   A terminal shows the program's colours faithfully and turns web addresses and file paths in
@@ -55,6 +61,21 @@ Feature: Links and rendering inside terminals
     Scenario: Bold, italic, underlined and reversed text keep their style
       Given a program prints bold, italic, underlined and reversed text
       Then the terminal client shows each style
+
+    # Upstream #34552: rounded prompt caps were drawn from the font and fell short of the cell.
+    @backlog @desktop @priority-low
+    Scenario: Rounded prompt caps fill their cell
+      Given the shell prints a prompt whose segments end in rounded caps
+      Then each cap fills the height of its cell and meets its segment without a gap
+
+    # Upstream #27948: wide characters drifted off the grid when the font's wide characters are not
+    # exactly two cells wide.
+    @backlog @desktop
+    Scenario: Wide characters stay on the cell grid
+      Given the terminal font's wide characters are not exactly two cells wide
+      When the shell prints Japanese text followed by more text
+      Then each wide character sits in its two cells
+      And the text after it stays on its columns
 
   Rule: Web addresses in terminal output are links
 
@@ -192,12 +213,20 @@ Feature: Links and rendering inside terminals
         | node_modules/.pnpm/react@18.3.1/node_modules/react/index.js:12:5 | node_modules/.pnpm/react@18.3.1/node_modules/react/index.js |
         | app/routes/posts.$id.tsx:5                                       | app/routes/posts.$id.tsx                                    |
 
+    # Upstream #36174: a literal directory keeps its parenthesized suffix.
+    @backlog @desktop @priority-low
+    Scenario: A literal directory keeps its parenthesized suffix
+      Given the shell prompt names a directory "folder(42,7)"
+      When the user follows the directory link
+      Then the editor opens "folder(42,7)" with its full name
+
+    # Upstream #36174: TypeScript diagnostics open at the reported line and column.
     # Upstream #30603: the parentheses of a compiler's "(line,column)" still end the path.
     @backlog @desktop @priority-low
     Scenario: A compiler's line and column in parentheses are not part of the path
       Given the shell prints "src/foo.ts(3,10): error"
       When the user follows that path
-      Then "src/foo.ts" opens in the user's editor
+      Then "src/foo.ts" opens in the user's editor at line 3, column 10
 
     # Upstream #21199: relative backslash paths and quoted paths with spaces are file links,
     # keeping a line and column given inside or outside the quotes.
@@ -369,6 +398,16 @@ Feature: Links and rendering inside terminals
       Then the part still on screen is not a link
       And nothing is opened for a half-seen address
 
+    # Upstream #36025: OSC 8 hyperlinks using file:// URIs were misclassified or conflicted
+    # with literal relative file paths starting with "file:".
+    @backlog @desktop @priority-low
+    Scenario: OSC 8 file links open the target file while literal paths starting with file colon stay relative
+      Given terminal output emits an OSC 8 hyperlink to "file:///tmp/report.txt"
+      And another line prints a literal relative path "file:notes.txt"
+      When the user activates each link
+      Then the OSC 8 file URI opens "/tmp/report.txt"
+      And the literal "file:notes.txt" resolves as a relative path in the workspace
+
   Rule: The web terminal renders like a native terminal
 
     @desktop
@@ -429,6 +468,14 @@ Feature: Links and rendering inside terminals
       When half a second passes
       Then the terminal shows what the program has drawn so far
 
+    # Upstream #36777: the integrated terminal ignored OSC 10/11 color queries, causing CLIs to
+    # fall back to dark-theme colors on a light terminal background.
+    @backlog @shared
+    Scenario: The integrated terminal answers OSC 10 and 11 color queries from its active theme
+      Given the integrated terminal is shown in light mode
+      When a CLI in the terminal sends an OSC 11 background color query
+      Then the terminal replies with the active light background color so the CLI picks readable light-mode colors
+
   Rule: File locations in compiler output are links
 
     # Upstream #13408: the colon that ends a compiler's location is not part of the path.
@@ -449,3 +496,12 @@ Feature: Links and rendering inside terminals
       Given the shell prints "./src/café/menü.ts:3:1: error"
       When the user Ctrl-clicks the file location
       Then "./src/café/menü.ts" opens in the editor at line 3, column 1
+
+    # Upstream #35404: the path after the colon in an SCP-style Git remote such as
+    # "git@github.com:acme/widgets.git" was linked as a local file when that relative path existed.
+    @backlog @desktop
+    Scenario: SCP-style Git remotes are not turned into terminal file links
+      Given the project contains a file at "acme/widgets.git"
+      And the shell prints "git clone git@github.com:acme/widgets.git"
+      Then "acme/widgets.git" in that remote is not clickable as a local file link
+      But a real file path containing "@" such as "src/routes/+page@.svelte:12:3" stays a file link

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35884
 #   https://github.com/pingdotgg/t3code/pull/15920
 #   apps/server-ex/lib/hal_c2/import/v2.ex (Node V2 orchestration_events import)
 #   apps/server-ex/lib/mix/tasks/hal_c2.import.ex (the manual import task)
@@ -243,3 +244,10 @@ Feature: Bringing history over from the Node server
     When the user sends another message
     Then the provider receives the imported conversation as context again
     And once a run has completed, later messages no longer carry it
+
+  # Upstream #35884: migration 64 skips thread payloads that are not valid JSON.
+  @backlog @mc @priority-high
+  Scenario: One malformed thread record does not block the upgrade
+    Given one thread payload contains invalid JSON
+    When the MC upgrades thread records
+    Then the unreadable payload stays untouched and valid records are upgraded

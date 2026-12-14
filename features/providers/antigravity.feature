@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32182
+#   https://github.com/pingdotgg/t3code/pull/19659
+#   https://github.com/pingdotgg/t3code/pull/32446
+#   https://github.com/pingdotgg/t3code/pull/19660
+#   https://github.com/pingdotgg/t3code/pull/32503
+#   https://github.com/pingdotgg/t3code/pull/25211
+#   https://github.com/pingdotgg/t3code/pull/33143
+#   https://github.com/pingdotgg/t3code/pull/29057
+#   https://github.com/pingdotgg/t3code/pull/34486
 #   https://github.com/pingdotgg/t3code/pull/25292
 #   https://github.com/pingdotgg/t3code/pull/26929
 #   https://github.com/pingdotgg/t3code/pull/26928
@@ -50,6 +59,12 @@
 #   https://github.com/pingdotgg/t3code/pull/29594
 #   https://github.com/pingdotgg/t3code/pull/30079
 #   https://github.com/pingdotgg/t3code/pull/29823
+#   https://github.com/pingdotgg/t3code/pull/26374
+#   https://github.com/pingdotgg/t3code/pull/32425
+#   https://github.com/pingdotgg/t3code/pull/33991
+#   https://github.com/pingdotgg/t3code/pull/35171
+#   https://github.com/pingdotgg/t3code/pull/21249
+#   https://github.com/pingdotgg/t3code/pull/35409
 
 @plugin-antigravity @mc @priority-low
 Feature: Antigravity
@@ -1126,3 +1141,140 @@ Feature: Antigravity
     Then the composer shows "High" the way it shows other providers' effort
     And the effort shortcut changes the thinking level
     And the thread details name the thinking level as its effort
+
+  # Upstream #32446: installing Antigravity left Google account access unchecked until a refresh.
+  @backlog
+  Scenario: Antigravity checks account access once after it is installed
+    Given the user installs Antigravity from provider settings
+    When the installation finishes
+    Then the MC checks Google account access once and every client sees the result
+    And the check still runs when the client that started the installation has disconnected
+    And a failed or cancelled installation, or a disabled instance, is not checked
+
+  # Upstream #19660: a missing SOCKS dependency in Antigravity's runtime showed a generic refresh failure.
+  @backlog
+  Scenario: A refresh that fails for a missing SOCKS dependency says so
+    Given Antigravity's runtime cannot reach its models without a SOCKS proxy dependency
+    When the user refreshes Antigravity's models
+    Then the error explains that the runtime is missing its SOCKS proxy dependency
+    And the models listed before the refresh are kept
+
+  # Upstream #32503: the binary path accepts the agy CLI, which serves ACP itself and needs no helper.
+  @backlog
+  Scenario Outline: The Antigravity CLI works as the binary path
+    Given the user sets Antigravity's binary path to <path>
+    When the user starts an Antigravity thread
+    Then the CLI's own ACP server runs the thread without a helper file beside it
+
+    Examples:
+      | path                                             |
+      | "agy"                                            |
+      | "agy" on Windows, installed as "agy.exe"         |
+      | a version manager's "agy" shim, such as mise's   |
+
+  # Upstream #25211: a browser-suppression check slower than five seconds failed the session.
+  @backlog
+  Scenario: A slow start of Antigravity's browser check does not fail the thread
+    Given the machine is busy and Antigravity's browser check takes ten seconds to start
+    When the user starts an Antigravity thread
+    Then the thread opens
+
+  # Upstream #33143: the agy CLI rejected the managed runtime's Full access and Auto-accept edits modes.
+  @backlog
+  Scenario Outline: An Antigravity CLI thread opens in every permission mode
+    Given Antigravity's binary path is the "agy" CLI
+    When the user starts an Antigravity thread in <mode>
+    Then the thread opens
+    And <outcome>
+
+    Examples:
+      | mode              | outcome                                                     |
+      | full access       | a shell command runs without asking                         |
+      | auto-accept edits | a file edit applies without asking and a shell command asks |
+      | supervised        | a shell command asks for approval                           |
+
+  # Upstream #19659: Antigravity chat sessions dropped the form capability the adapter offers.
+  @backlog
+  Scenario: Antigravity is told its chats can ask the user to fill a form
+    When a thread starts an Antigravity session
+    Then Antigravity is told the clients can answer forms
+  # Upstream #26374: a stale Windows Crashpad pipe name inherited by the MC failed the install
+  # with "Antigravity browser suppression could not be verified."
+  @backlog
+  Scenario: Installing Antigravity on Windows ignores a stale crash reporter pipe
+    Given the MC runs on Windows with a crash reporter pipe name left over from an installer
+    When the user installs the Antigravity runtime
+    Then the install finishes
+    And the runtime, its sign-in and its browser check run without that pipe name
+  # Upstream #32425: Antigravity's limits were read from a host that no longer metered quota.
+  @backlog
+  Scenario: Antigravity's limits come from its metered quota
+    When the MC reads Antigravity's limits
+    Then they come from the host that meters its quota
+
+  # Upstream #33991: Gemini 4 Carbon's own quota read as the generic "Gemini · Weekly".
+  @backlog
+  Scenario: Gemini 4 Carbon is offered and its quota is named apart
+    Then Antigravity offers Gemini 4 Carbon, marked as new
+    And its weekly quota is labelled "Gemini 4 Carbon", apart from the default Gemini quota
+  # Upstream #29057: when the Antigravity runtime hung at startup, sign-in blamed the network.
+  @backlog @mc @plugin-antigravity
+  Scenario: Antigravity sign-in reports a hung runtime instead of blaming the network
+    Given the Antigravity runtime hangs during startup
+    When the user starts Antigravity sign-in
+    Then the failure reports that the Antigravity runtime did not respond rather than a network error
+
+  # Upstream #34486: Antigravity install failures hid network errors and unsupported 16 KiB-page Linux kernels.
+  @backlog @mc @plugin-antigravity
+  Scenario Outline: Antigravity installation names why it could not install
+    Given installing Antigravity encounters <cause>
+    When the user installs Antigravity
+    Then the error clearly names <explanation>
+
+    Examples:
+      | cause                                 | explanation                                      |
+      | a network or HTTP download failure    | the download or network failure                  |
+      | a Linux kernel using 16 KiB pages     | that 16 KiB-page Linux kernels are not supported |
+  # Upstream #35171: Antigravity's binary path override did not expand a leading "~/" to the
+  # user's home directory (Kiro and fx are not shipped as built-in providers in HAL-C2).
+  @backlog
+  Scenario: Antigravity expands a leading tilde in its custom binary path
+    Given Antigravity's binary path is set to "~/.local/bin/agy"
+    And an executable Antigravity runtime sits at that path in the user's home directory
+    When the MC checks Antigravity's status and starts a session
+    Then Antigravity is detected as installed and runs from the expanded home path
+
+  # Upstream #21249: managed Antigravity installs stayed stuck on the pinned version; fresh
+  # installs still use the pinned release, while installed runtimes can update to a newer
+  # verified upstream release and Reinstall does not downgrade.
+  @backlog @desktop
+  Scenario: A managed Antigravity install can update past its pinned version without downgrading on reinstall
+    Given a fresh managed Antigravity install starts on the pinned SHA-256-verified release
+    And a newer upstream Antigravity release is available from Google's release host and allowed by the manifest
+    When the user checks Antigravity in Settings
+    Then "Update Antigravity" is offered and updates the managed install after verifying the ACP handshake
+    And a release from an unexpected host or withdrawn by the manifest is rejected
+    And clicking Reinstall after updating re-checks the active version instead of downgrading to the pin
+
+  # Upstream #32182: large skill bodies leave Antigravity's discovery budget intact.
+  @backlog
+  Scenario: Large skill bodies leave Antigravity's discovery budget intact
+    Given the skill descriptions fit the scan budget but their bodies exceed it
+    When Antigravity discovers skills
+    Then all their names and descriptions are available
+
+  # Upstream #35409: managed Antigravity was pinned to an older ACP release without native /goal support and did not use Google's native CLI release channel.
+  @backlog @mc @plugin-antigravity
+  Scenario: Managed Antigravity installs and updates from the native CLI release channel
+    Given Antigravity uses a managed installation with an existing login and conversation history
+    When the MC installs or updates the managed Antigravity runtime
+    Then it downloads a checksum-verified release from the native CLI channel and launches "agy acp"
+    And the existing profile directory, login and conversation history are preserved
+
+  # Upstream #35409: Antigravity native /goal capability negotiation and unsupported goal-control guidance.
+  @backlog @mc @plugin-antigravity
+  Scenario: Antigravity advertises native goals and explains how to stop an active goal
+    Given an Antigravity runtime advertises native "/goal" support during startup
+    When a session finishes capability negotiation
+    Then native goal support is recorded for the thread
+    And an unsupported goal-stop control fails with guidance to interrupt the running turn before asking Antigravity to stop the goal
