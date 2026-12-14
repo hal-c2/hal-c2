@@ -1,4 +1,17 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28308
+#   https://github.com/pingdotgg/t3code/pull/36574
+#   https://github.com/pingdotgg/t3code/pull/36436
+#   https://github.com/pingdotgg/t3code/pull/36363
+#   https://github.com/pingdotgg/t3code/pull/36325
+#   https://github.com/pingdotgg/t3code/pull/36285
+#   https://github.com/pingdotgg/t3code/pull/31314
+#   https://github.com/pingdotgg/t3code/pull/28780
+#   https://github.com/pingdotgg/t3code/pull/28047
+#   https://github.com/pingdotgg/t3code/pull/14870
+#   https://github.com/pingdotgg/t3code/pull/34307
+#   https://github.com/pingdotgg/t3code/pull/26172
+#   https://github.com/pingdotgg/t3code/pull/27909
 #   https://github.com/pingdotgg/t3code/pull/27384
 #   https://github.com/pingdotgg/t3code/pull/25659
 #   https://github.com/pingdotgg/t3code/pull/23940
@@ -53,6 +66,13 @@
 #   https://github.com/pingdotgg/t3code/pull/23446
 #   https://github.com/pingdotgg/t3code/pull/27457
 #   https://github.com/pingdotgg/t3code/pull/30421
+#   https://github.com/pingdotgg/t3code/pull/22997
+#   https://github.com/pingdotgg/t3code/pull/29445
+#   https://github.com/pingdotgg/t3code/pull/27280
+#   https://github.com/pingdotgg/t3code/pull/34493
+#   https://github.com/pingdotgg/t3code/pull/34802
+#   https://github.com/pingdotgg/t3code/pull/35454
+#   https://github.com/pingdotgg/t3code/pull/35603
 
 Feature: Editing the draft
   The user edits the draft with the keys they are used to, in an outside
@@ -271,8 +291,8 @@ Feature: Editing the draft
     Then "word" is bold
     And the sidebar stays as it was
 
-  # Upstream #24063: the composer ignores the bold chord on an empty selection, even when the
-  # sidebar toggle is moved to another key.
+  # Upstream #24063, #29445: with the default binding, Mod+B at a caret toggles the sidebar;
+  # once the sidebar toggle is moved off Mod+B, Mod+B at a caret toggles bold for the next text.
   @backlog @desktop
   Scenario: The bold shortcut with only a caret toggles the sidebar instead of bolding
     Given rich text editing is on
@@ -280,6 +300,15 @@ Feature: Editing the draft
     When the user presses the bold shortcut
     Then the sidebar toggles
     And nothing in the draft turns bold
+
+  # Upstream #29445: remapping sidebar toggle off Mod+B lets Mod+B toggle bold at a caret.
+  @backlog @desktop
+  Scenario: The bold shortcut with only a caret toggles bold once the sidebar toggle is moved
+    Given rich text editing is on
+    And the sidebar toggle shortcut is moved off Mod+B
+    And the composer has focus with nothing selected
+    When the user presses Mod+B and types "urgent"
+    Then the draft contains "**urgent**"
 
   # Upstream #13409: the layout's letter decides the shortcut, so a Cyrillic or Greek layout bolds too.
   @backlog @desktop @priority-low
@@ -1156,3 +1185,181 @@ Feature: Editing the draft
     Given the draft's last line is "2."
     When the user starts a new line
     Then the line "2." is kept and a new line starts below it
+
+  # Upstream #28047: a Labs option, off by default, shows the next prompt Claude or Codex predicts.
+  @backlog @mc @desktop @plugin-claude @plugin-codex @priority-low
+  Scenario: The empty composer suggests the next prompt after a Claude or Codex turn
+    Given "Suggest next prompt" is on in Labs
+    When a Claude or Codex turn the user started completes
+    Then the empty composer shows the predicted next message as a hint, with Tab to take it
+    And Tab puts it in the draft to edit or send, and Escape dismisses it
+    And no suggestion shows while a question or approval waits, or for an agent's delegated thread
+  # Upstream #22997: completing a list marker inside existing text kept a paragraph on screen
+  # while the draft saved a list.
+  @backlog @desktop
+  Scenario: Completing a list marker in existing text turns the line into a list
+    Given rich text editing is on
+    And the draft's line reads "-item"
+    When the user types a space after "-"
+    Then the line is shown as a bulleted list item "item"
+  # Upstream #14870: typing a backtick over a selection put in literal markers.
+  @backlog @desktop
+  Scenario Outline: Typing a marker over selected text formats it
+    Given rich text editing is on
+    And the user selected "total" in the draft
+    When the user types "<marker>"
+    Then "total" is shown as <style>
+
+    Examples:
+      | marker | style   |
+      | `      | code    |
+      | *      | italics |
+      | _      | italics |
+  # Upstream #34307: indenting a code block whose first line was blank dropped the leading blank line from selection.
+  @backlog @desktop @priority-low
+  Scenario: Indenting a selected code block keeps a leading blank line selected
+    Given a composer code block starts with a blank first line followed by code
+    When the user selects the whole code block and presses Tab twice
+    Then the leading blank line stays included in the selection across both indents
+
+  # Upstream #26172: Linux middle-click paste ignored gtk-enable-primary-paste across composer, terminal and preview.
+  @backlog @desktop
+  Scenario: Middle-click paste on Linux follows gtk-enable-primary-paste
+    Given the user runs HAL-C2 on Linux with "gtk-enable-primary-paste" turned off
+    When the user middle-clicks in the composer, terminal or a preview page after selecting text
+    Then the primary selection is not pasted
+
+  # Upstream #27909: the composer suppressed arrow ligatures that sent messages displayed.
+  @backlog @desktop @priority-low
+  Scenario: The composer renders arrow ligatures consistently with sent messages
+    Given the interface font supports arrow ligatures such as "->" and "=>"
+    When the user types "->" or "=>" in the composer
+    Then the composer renders them with the same ligatures used in sent messages
+  # Upstream #27280: pasting text with Windows CRLF or bare CR line endings collapsed blank lines
+  # and landed the caret before the pasted text.
+  @backlog @shared @priority-high
+  Scenario Outline: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end
+    Given the composer is empty
+    When the user pastes text containing "<ending>" line endings and a blank line between two paragraphs
+    Then the draft keeps the blank line between the two paragraphs
+    And typing next appends after the pasted text
+
+    Examples:
+      | ending |
+      | CRLF   |
+      | CR     |
+
+  # Upstream #34493: composer formatting ran before app keybindings on Mod+B, Mod+I and Mod+E;
+  # an app keybinding wins when it handles the chord, and lets formatting run when it declines.
+  @backlog @desktop
+  Scenario: An app keybinding on a formatting chord runs instead of formatting the selection
+    Given a user keybinding binds Mod+I to an app action
+    And the user has selected "hello" in the composer
+    When the user presses Mod+I
+    Then the app action runs and "hello" is not italicised
+    But if the app keybinding declines the chord, "hello" is italicised as usual
+
+  # Upstream #34802: pressing Backspace right after a list shortcut deleted the list marker instead
+  # of undoing the list back to what the user typed.
+  @backlog @shared @priority-low
+  Scenario Outline: Backspace right after a list shortcut keeps the typed marker
+    Given the user types "<typed>" on a new line in the composer so it becomes a list
+    When the user presses Backspace immediately
+    Then the line is plain text reading "<typed>"
+
+    Examples:
+      | typed |
+      | -     |
+      | *     |
+      | +     |
+      | 1.    |
+  # Upstream #35454: when vertical space above the composer was short (e.g. with a bottom
+  # terminal open), Prompt Stash kept its full height and overlapped the composer editor.
+  @backlog @desktop
+  Scenario: Prompt Stash shrinks and scrolls above the composer when vertical space is short
+    Given the user has 20 stashed prompts and little vertical space above the composer
+    When the user opens Prompt Stash
+    Then the stash panel fits inside the space above the composer without covering the editor
+    And the user can scroll through every stashed entry and restore the last one
+
+  # Upstream #36574: a stale tab no longer erases finalized stashed images.
+  @backlog @shared @priority-high
+  Scenario: A stale window cannot erase a finished stash image
+    Given another window saw a stashed prompt before its image finished saving
+    When that window saves a stash change after the image is ready
+    Then restoring the prompt after a restart still brings back its image
+
+  # Upstream #36574: a stale tab no longer erases finalized stashed images.
+  @backlog @shared @priority-high
+  Scenario: A failed stash image save remains recoverable in the original window
+    Given the final save of a stashed image failed
+    When another window writes the pending stash entry
+    Then the original window can still restore the image
+
+  # Upstream #28308: stashing waits for pasted images to finish compressing.
+  @backlog @shared @priority-high
+  Scenario: Stashing waits for a pasted image to finish compressing
+    Given a draft has text and a pasted image still being compressed
+    When the user tries to stash it
+    Then the draft stays intact and the user is asked to stash again after compression
+
+  # Upstream #36285: a new line after closed formatting starts plain.
+  @backlog @shared @priority-high
+  Scenario: A new line after closed formatting starts plain
+    Given the user just closed inline code or bold text
+    When the user presses Shift+Return and types more text
+    Then the new line is plain and the previous formatting remains
+
+  # Upstream #36325: dismissing composer suggestions leaves a touch keyboard hidden.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Dismissing composer suggestions leaves a touch keyboard hidden
+    Given a tablet user has composer suggestions open with the keyboard hidden
+    When the user dismisses the suggestions
+    Then the keyboard stays hidden
+
+  # Upstream #36363: pasted links and paths keep literal underscores.
+  @backlog @shared @priority-high
+  Scenario: Pasted links and paths keep literal underscores
+    Given the user pastes a URL and path containing paired underscores
+    When the user reopens the draft
+    Then both strings retain every underscore as literal text
+
+  # Upstream #36436: a middle click outside the composer leaves the Linux draft alone.
+  @backlog @desktop @priority-high
+  Scenario: A middle click outside the composer leaves the Linux draft alone
+    Given the composer has focus and Linux has selected text
+    When the user middle-clicks empty space in the conversation
+    Then the draft receives no pasted text
+
+  # Upstream #35603: gitignore fenced code blocks in the rich-text composer were not highlighted as ini the way chat messages highlight them.
+  @backlog @desktop @priority-low
+  Scenario: A gitignore code fence in the rich-text composer highlights as ini
+    Given the user writes a fenced code block tagged "gitignore" in the rich-text composer
+    Then the composer highlights it using the "ini" grammar, matching chat messages
+
+  # Upstream #31314: pressing Up arrow in an empty composer stripped thread and machine mentions
+  # from recalled prompts instead of restoring their reference records.
+  @backlog @desktop
+  Scenario: Up-arrow prompt recall keeps thread and machine mentions
+    Given the user sent a prompt containing a thread mention and a machine mention
+    When the user presses Up arrow in an empty composer to recall that prompt
+    Then the recalled prompt restores both the thread mention and the machine mention as live references
+    And stepping to a recalled prompt without mentions clears those attached references
+
+  # Upstream #28780: stashing a prompt that mentioned a machine dropped the environment context
+  # on restore and left an empty draft behind; restoring a stash with a machine while answering
+  # an agent question is refused so the entry is kept.
+  @backlog @desktop
+  Scenario: A stashed prompt keeps its machine mentions
+    Given the draft mentions the environment "build-box"
+    When the user stashes the prompt
+    Then the source draft is cleared
+    When the user restores the stashed prompt in another thread
+    Then the "build-box" environment mention is restored and sent with the message
+
+  @backlog @desktop @priority-low
+  Scenario: Restoring a stashed prompt with a machine mention is refused while answering a question
+    Given the user stashed a prompt that mentions the environment "build-box"
+    And the agent is waiting for an answer to a question
+    When the user tries to restore the stashed prompt
+    Then restoring is refused with an explanation and the stashed entry is kept

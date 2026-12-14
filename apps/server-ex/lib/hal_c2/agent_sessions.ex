@@ -615,10 +615,30 @@ defmodule HalC2.AgentSessions do
     _, _ -> :error
   end
 
+  @doc """
+  Whether `message`, of the thread stream `state`, was imported from an agent's
+  history: it carries the import's id, and its timeline item is the import's.
+  """
+  def imported?(state, %{"id" => id, "threadId" => thread_id})
+      when is_binary(id) and is_binary(thread_id) do
+    case String.split(id, thread_id <> ":", parts: 2) do
+      ["", suffix] ->
+        StreamState.get(state, "turn-item")[import_item_id(thread_id, suffix)] != nil
+
+      _ ->
+        false
+    end
+  end
+
+  def imported?(_state, _message), do: false
+
+  defp import_item_id(thread_id, suffix),
+    do: "agent-session-import:turn-item:#{thread_id}:#{suffix}"
+
   defp message_changes(thread_id, index, message) do
     suffix = index |> Integer.to_string() |> String.pad_leading(6, "0")
     message_id = "#{thread_id}:#{suffix}"
-    item_id = "agent-session-import:turn-item:#{thread_id}:#{suffix}"
+    item_id = import_item_id(thread_id, suffix)
     at = message.created_at
 
     entity = %{

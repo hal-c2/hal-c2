@@ -23,6 +23,9 @@
 #   https://github.com/pingdotgg/t3code/pull/24719
 #   https://github.com/pingdotgg/t3code/pull/27500
 #   https://github.com/pingdotgg/t3code/pull/30743
+#   https://github.com/pingdotgg/t3code/pull/33209
+#   https://github.com/pingdotgg/t3code/pull/33923
+#   https://github.com/pingdotgg/t3code/pull/36477
 
 Feature: Welcome wizard
   A new installation, or a first visit to the hosted app, walks the user through connecting
@@ -460,6 +463,14 @@ Feature: Welcome wizard
       When the wizard checks agents
       Then only Claude Code and Codex are listed
 
+    # Upstream #36477: during onboarding, finishing an agent install command in the setup
+    # terminal did not recheck agent availability until the user closed the terminal or refreshed.
+    @backlog @desktop
+    Scenario: Onboarding rechecks an agent as soon as its install command finishes
+      Given the user is on the Check your agents onboarding step with an agent not yet installed
+      When the agent's install command finishes inside the setup terminal while the terminal stays open
+      Then onboarding immediately rechecks that agent and updates its status to installed
+
   @priority-low
   Rule: Import your projects
 
@@ -747,6 +758,14 @@ Feature: Welcome wizard
       When the import finishes
       Then the app opens in "api"
 
+    # Upstream #33923: projects only worked on inside linked git worktrees were filtered out of Welcome page suggestions.
+    @backlog @mc @shared
+    Scenario: Repositories worked on in linked git worktrees are offered on the Welcome page
+      Given the user's recent agent history only has sessions inside an external linked git worktree of a repository
+      When the Welcome page builds its list of projects to import
+      Then the repository's main checkout is offered as a project to import
+      And HAL-C2's own managed worktrees remain excluded
+
   Rule: Moving through the wizard
 
     @desktop
@@ -789,3 +808,61 @@ Feature: Welcome wizard
       Given a selected computer is still connecting and the user has not focused anything
       When that computer connects
       Then focus moves to the Continue action
+
+  # Upstream #33209: first run became one Welcome page for the computer being set up, in place
+  # of the three-step wizard above, which still passes until the page replaces it.
+  Rule: One Welcome page
+
+    # Upstream #33209: new users could not tell which agents they had or what each needed.
+    @backlog @shared
+    Scenario: The Welcome page lists this computer's agents with the one action each needs
+      Given a fresh installation where Codex is signed in, Claude needs a sign-in and Cursor needs an update
+      When the user opens HAL-C2
+      Then the Welcome page lists Codex as "Ready", Claude with "Sign in" and Cursor with "Update"
+      And no step about connecting other computers is shown
+
+    # Upstream #33209: every other agent is offered A to Z, with none featured.
+    @backlog @shared
+    Scenario: Adding more agents lists every other agent and the ACP Registry
+      Given the Welcome page is open
+      When the user chooses "Add more agents"
+      Then every agent not found on this computer is listed A to Z with the ACP Registry
+      And no agent is featured above the others
+
+    # Upstream #33209: the list of other agents opens by itself when nothing was found.
+    @backlog @shared @priority-low
+    Scenario: The other agents are listed at once when no agent was found
+      Given a fresh installation with no agent installed
+      When the user opens HAL-C2
+      Then the Welcome page already lists the agents the user can add
+
+    # Upstream #33209: one checkbox imports recent projects and their threads.
+    @backlog @shared
+    Scenario: One checkbox imports recent projects and their threads
+      Given Claude Code, Codex and Pi have recent projects on this computer
+      When the user leaves "Import recent projects" checked and starts
+      Then those projects and their threads are imported
+      And "Review all" lets the user pick from everything found instead
+
+    # Upstream #33209: Start waits for an agent that is ready.
+    @backlog @shared
+    Scenario: Start waits for one ready agent
+      Given the Welcome page is open and no agent is ready yet
+      Then Start is not available
+      When the user signs in to Claude from the page
+      Then Start is available
+      And "Start without an agent" was available all along
+
+    # Upstream #33209: the page can be opened again after first run.
+    @backlog @shared @priority-low
+    Scenario: The Welcome page opens again from Settings
+      Given the user finished first run
+      When the user opens the Welcome page from Settings, About
+      Then the Welcome page is shown with this computer's agents
+
+    # Upstream #33209: the page's phone band offers a store QR code and pairing over T3 Connect.
+    # HAL-C2 Connect was removed; a phone pairs with the MC by a pairing link from Settings.
+    @dropped @desktop
+    Scenario: The Welcome page sets up the phone through a hosted account
+      When the user looks at the Welcome page's phone band
+      Then a QR code opens the phone's app store and both sign in to the same hosted account

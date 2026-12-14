@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30823
 #   https://github.com/pingdotgg/t3code/pull/25301
 #   packages/shared/src/devHome.ts (the ~/.hal-c2 and ~/.t3 homes and T3CODE_HOME being replaced)
 #   apps/server/src/config.ts (userdata and dev state dirs, caches, worktrees, runtime)
@@ -13,6 +14,7 @@
 #   docs/user/background-service.md (service install, status, uninstall)
 #   docs/internals/glossary.md (HAL-C2 home)
 #   docs/operations/development.md (never run against the live ~/.t3/userdata or ~/.hal-c2/userdata)
+#   https://github.com/pingdotgg/t3code/pull/35684
 
 Feature: Moving in from T3 Code and the old HAL-C2 home
   A user coming from T3 Code has "~/.t3", and an early HAL-C2 user has "~/.hal-c2". The
@@ -300,6 +302,14 @@ Feature: Moving in from T3 Code and the old HAL-C2 home
       And a copy that cannot be removed is logged and the start goes on
 
 
+    # Upstream #30823: a malformed timestamp on a legacy V1 thread row crashed MC startup after upgrade.
+    @backlog @mc
+    Scenario: A malformed timestamp on a legacy thread row does not block MC startup
+      Given an existing legacy database contains a thread row with a malformed timestamp
+      When the MC starts up and migrates legacy records
+      Then startup succeeds without crashing on the malformed timestamp
+
+
   Rule: Background services installed before still work
 
     @mc
@@ -360,3 +370,11 @@ Feature: Moving in from T3 Code and the old HAL-C2 home
       And no HAL-C2 home is configured
       When the user runs "hal-c2-mc install"
       Then the service definition names no HAL-C2 home and no T3CODE_HOME
+
+    # Upstream #35684: running uninstall against one home silently left another home's background service installed without telling the user.
+    @backlog @mc
+    Scenario: Uninstalling one home names any other home's background service it leaves installed
+      Given a background service is installed for a different HAL-C2 home
+      When the user runs uninstall targeting this HAL-C2 home
+      Then the other home's background service is left installed
+      And the output names that other home and tells the user to pass "--base-dir" to remove it

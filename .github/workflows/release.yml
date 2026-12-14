@@ -92,7 +92,7 @@ jobs:
             version="${GITHUB_REF_NAME#v}"
             [ "$version" = "$file_version" ] || { echo "tag names $version, apps/server-ex/VERSION names $file_version" >&2; exit 1; }
 
-            # ci.yml's main check and desktop-ljos.yml green on this exact
+            # ci.yml's main check and desktop.yml green on this exact
             # commit. The proof-coverage gate (MIX_ENV=proof `mix proof
             # --only "test:test the model covers the code"`) is one of
             # ci.yml's mc_check steps, which the main check runs, so it is
@@ -183,7 +183,7 @@ jobs:
           cache: false
           run-install: false
 
-      # As desktop-ljos.yml's jobs: fontconfig and ALSA to link, a font for
+      # As desktop.yml's jobs: fontconfig and ALSA to link, a font for
       # the packaged desktop's --check to lay out against.
       - name: Install system packages (Linux)
         if: matrix.os == 'linux'
@@ -196,10 +196,10 @@ jobs:
       - name: Install the desktop's tools
         if: matrix.desktop != 'none'
         shell: bash
-        working-directory: apps/desktop-ljos
+        working-directory: apps/desktop
         run: mise install
 
-      # release:package depends on release:desktop-ljos, which depends on
+      # release:package depends on release:desktop, which depends on
       # release:mc, so a row with a desktop builds the MC there, once.
       - name: Build the MC release and bundle
         if: matrix.desktop == 'none'
@@ -334,7 +334,7 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.sha }}
           path: src
-          sparse-checkout: apps/desktop-ljos/shell/macos/entitlements.plist
+          sparse-checkout: apps/desktop/shell/macos/entitlements.plist
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -386,7 +386,7 @@ jobs:
           # Node, the MC's ERTS with beam.smp) get entitlements.plist, which
           # lets the JIT runtimes among them map JIT pages; libraries take
           # no entitlements.
-          entitlements="$PWD/src/apps/desktop-ljos/shell/macos/entitlements.plist"
+          entitlements="$PWD/src/apps/desktop/shell/macos/entitlements.plist"
           sign() { codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$@"; }
           # 1. Every Mach-O file on its own; their order does not matter, as
           #    no bundle is sealed until step 2 (a bundle's own executable is

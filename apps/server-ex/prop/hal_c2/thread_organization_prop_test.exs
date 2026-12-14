@@ -4,8 +4,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
   (`features/mc/orchestration/thread-organization.feature`): settle, the automatic
   settle `HalC2.Orchestration.Settlement` sends, unsettle, snooze, unsnooze, pin, unpin,
   the two reorders and turning auto-settle off and on; with archive, unarchive and delete, a message that starts a turn
-  (which brings a settled or snoozed thread back), an interrupt that ends it, and a
-  restart of the streams.
+  (which brings a settled or snoozed thread back), an interrupt that ends it, a user
+  message stamped by a client whose clock is off (which holds the thread from settling
+  while it waits for its turn, within two minutes either way of now), and a restart of
+  the streams.
 
   It also links pull requests and asks `Settlement.settled_at/4` whether a thread settles
   on its merge: a pull request linked after it already merged is only a record and never
@@ -49,6 +51,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
   @wait_ms 10_000
   # The settled time an automatic settle carries: the thread's last activity.
   @auto_settled_at "2026-01-01T00:00:00.000Z"
+  # How far from now a client's clock stamped a user message (`stamp/3`).
+  @stamped %{m5: -300_000, m30: -30_000, p30: 30_000, p5: 300_000}
   @organization ~w(settledOverride settledAt unsettledAt snoozedUntil snoozedAt pinnedAt
                    pinOrderKey activeOrderKey archivedAt deletedAt autoSettleDisabledAt)
   @stamps ~w(settledAt unsettledAt snoozedAt pinnedAt archivedAt deletedAt autoSettleDisabledAt)
@@ -102,9 +106,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   # threads: id -> %{status: :live | :archived | :deleted, running, override: nil |
   #   "settled" | "active", unsettled (whether unsettledAt is set), until: nil | :tomorrow
-  #   | :next_week, pinned, pin_key, active_key, auto_off (auto-settle turned off), pr:
-  #   nil | :open | :record (linked after it merged) | {:merged, typed} (typed: the user
-  #   wrote after the merge)}
+  #   | :next_week, pinned, pin_key, active_key, auto_off (auto-settle turned off),
+  #   newest: the time of the newest user message as nil | :m5 | :m30 | :now | :p30 |
+  #   :p5 (five minutes or 30 seconds before or after the sends, which all fall at
+  #   :now), ran (a turn was ever requested), pr: nil | :open | :record (linked after it
+  #   merged) | {:merged, at, typed} (at: when it merged, on the same scale as newest;
+  #   typed: the user wrote after the merge)}
   # next: numbers the messages and snoozes sent.
   # snoozes: every snooze sent, as `[tid, until, id]`, for a retry to repeat.
   # decided: command id -> the reply its receipt holds.
@@ -134,17 +141,19 @@ defmodule HalC2.ThreadOrganizationPropTest do
       {2, {:call, __MODULE__, :auto_settle_set, [tid, boolean()]}},
       {1, {:call, __MODULE__, :archive, [tid]}},
       {1, {:call, __MODULE__, :unarchive, [tid]}},
-      {1, {:call, __MODULE__, :delete, [tid]}}
+      {1, {:call, __MODULE__, :delete, [tid]}},
+      {4, {:call, __MODULE__, :stamp, [tid, oneof(Map.keys(@stamped)), "u#{next}"]}}
     ]
 
     live = for {t, %{status: s}} <- threads, s != :deleted, do: t
     idle = for {t, %{running: false}} <- threads, t in live, do: t
     running = for {t, %{running: true}} <- threads, do: t
-    candidates = for t <- idle, threads[t].status == :live, not threads[t].pinned, do: t
+    # A running thread too: the sweep's snapshot may be older than the turn.
+    candidates = for t <- live, threads[t].status == :live, not threads[t].pinned, do: t
     unlinked = for t <- live, threads[t].status == :live, threads[t].pr == nil, do: t
     open = for t <- live, threads[t].status == :live, threads[t].pr == :open, do: t
     # Threads whose pull request merged: the ones a wake, a stop and a decision test.
-    merged = for t <- live, match?({:merged, _}, threads[t].pr), do: t
+    merged = for t <- live, match?({:merged, _, _}, threads[t].pr), do: t
 
     frequency(
       always ++
@@ -196,7 +205,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: match?(%{running: true}, threads[tid])
 
   def precondition(%{threads: threads}, {:call, _, :auto_settle, [tid]}),
-    do: match?(%{status: :live, running: false, pinned: false}, threads[tid])
+    do: match?(%{status: :live, pinned: false}, threads[tid])
 
   def precondition(%{snoozes: snoozes}, {:call, _, :retry_snooze, args}), do: args in snoozes
 
@@ -219,11 +228,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
           pin_key: nil,
           active_key: nil,
           auto_off: false,
+          newest: nil,
+          ran: false,
           pr: nil
         })
   end
 
-  def next_state(state, _result, {:call, _, fun, _} = call) when fun in [:send, :wake],
+  def next_state(state, _result, {:call, _, fun, _} = call) when fun in [:send, :wake, :stamp],
     do: %{apply_command(state, call) | next: state.next + 1}
 
   def next_state(state, _result, {:call, _, :snooze, [tid, until, id, crash]}) do
@@ -280,11 +291,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   # The user writing after a merge is their coming back to the thread; an agent's wake
   # is not.
   defp organized(thread, fun, _) when fun in [:send, :wake] do
-    pr =
-      case thread.pr do
-        {:merged, _} when fun == :send -> {:merged, true}
-        pr -> pr
-      end
+    pr = if fun == :send, do: typed(thread.pr, :now), else: thread.pr
 
     %{
       thread
@@ -292,18 +299,49 @@ defmodule HalC2.ThreadOrganizationPropTest do
         running: true,
         override: nil,
         until: nil,
-        unsettled: thread.unsettled or thread.override == "settled"
+        unsettled: thread.unsettled or thread.override == "settled",
+        newest: later(thread.newest, :now),
+        ran: true
     }
   end
+
+  defp organized(thread, :stamp, [_, at, _]),
+    do: %{thread | newest: later(thread.newest, at), pr: typed(thread.pr, at)}
 
   defp organized(thread, :interrupt, _), do: %{thread | running: false}
 
   defp organized(thread, :link_pr, [_, finished]),
     do: %{thread | pr: if(finished, do: :record, else: :open)}
 
-  defp organized(thread, :merge_pr, _), do: %{thread | pr: {:merged, false}}
+  # `merge_pr/1` merges no earlier than now or the newest message the user wrote. A wake
+  # only ever falls at :now, so the newest user message stands in for the newest typed one.
+  defp organized(thread, :merge_pr, _),
+    do: %{thread | pr: {:merged, later(thread.newest, :now), false}}
 
   defp unplace(thread), do: %{thread | pin_key: nil, active_key: nil}
+
+  # The user wrote a message stamped `at` after the merge: one stamped at the merge's own
+  # time comes later than it, since the merge took that time from an earlier message or
+  # from the moment before it.
+  defp typed({:merged, merged_at, typed}, at),
+    do: {:merged, merged_at, typed or later(merged_at, at) == at}
+
+  defp typed(pr, _at), do: pr
+
+  @order [nil, :m5, :m30, :now, :p30, :p5]
+  defp later(a, b),
+    do: Enum.max_by([a, b], &Enum.find_index(@order, fn at -> at == &1 end))
+
+  # Whether the newest user message still waits for its turn: within two minutes of
+  # now, and no turn requested since. A turn requested at :now came after a message at
+  # :m30 and before one at :p30.
+  defp held?(%{newest: :m30, ran: ran}), do: not ran
+  defp held?(%{newest: :p30}), do: true
+  defp held?(_thread), do: false
+
+  # The same at `decide/1`'s now, three minutes on: only a message stamped five minutes
+  # ahead is still within two minutes of it, and no turn can have been requested since.
+  defp held_later?(thread), do: thread.newest == :p5
 
   # A snooze decided now: a recording that failed decides nothing, and anything else
   # leaves a receipt with its reply.
@@ -345,9 +383,18 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: if(state.threads[tid], do: {:error, "Thread #{tid} already exists."}, else: :ok)
 
   defp expected_reply(state, {:call, _, :auto_settle, [tid]}) do
-    if state.threads[tid].override == nil and not state.threads[tid].auto_off,
-      do: :ok,
-      else: {:error, "Thread #{tid} changed before automatic settlement."}
+    thread = state.threads[tid]
+
+    cond do
+      thread.override != nil or thread.auto_off ->
+        {:error, "Thread #{tid} changed before automatic settlement."}
+
+      thread.running or held?(thread) ->
+        {:error, "Thread #{tid} has active or blocked work and cannot be settled."}
+
+      true ->
+        :ok
+    end
   end
 
   defp expected_reply(state, {:call, _, fun, [tid | _]}) do
@@ -382,8 +429,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
             ],
        do: {:error, "Thread #{tid} is archived."}
 
-  defp refusal(%{running: true}, :settle, tid),
-    do: {:error, "Thread #{tid} has active or blocked work and cannot be settled."}
+  defp refusal(thread, :settle, tid) when thread.running or thread.newest in [:m30, :p30],
+    do:
+      if(thread.running or held?(thread),
+        do: {:error, "Thread #{tid} has active or blocked work and cannot be settled."},
+        else: :ok
+      )
 
   defp refusal(%{pinned: false}, :pin_reorder, tid),
     do: {:error, "Thread #{tid} is not pinned and cannot be reordered."}
@@ -427,7 +478,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     expected =
       thread.status == :live and not thread.running and thread.override == nil and
         not thread.auto_off and not thread.pinned and thread.until == nil and
-        thread.pr == {:merged, false}
+        match?({:merged, _, false}, thread.pr) and not held_later?(thread)
 
     unless settles == expected,
       do:
@@ -666,6 +717,40 @@ defmodule HalC2.ThreadOrganizationPropTest do
       "snapshotAt" => snapshot_at,
       "settledAt" => @auto_settled_at
     })
+  end
+
+  # A user message no turn took, stamped `at` from now by its client.
+  def stamp(tid, at, id) do
+    observe(fn ->
+      case StreamState.get(current(tid), "thread")[tid] do
+        nil ->
+          {:error, "unknown thread #{tid}"}
+
+        thread ->
+          if JS.get(thread, "deletedAt"),
+            do: {:error, "Thread #{tid} is deleted."},
+            else: commit_stamp(tid, at, id)
+      end
+    end)
+  end
+
+  defp commit_stamp(tid, at, id) do
+    stamp = JS.iso(System.os_time(:millisecond) + @stamped[at])
+
+    message = %{
+      "id" => id,
+      "threadId" => tid,
+      "role" => "user",
+      "text" => "stamped #{at}",
+      "createdBy" => "user",
+      "attachments" => [],
+      "streaming" => false,
+      "createdAt" => stamp,
+      "updatedAt" => stamp
+    }
+
+    {:ok, _} = HalC2.Streams.commit(tid, :thread, [{"message", id, %{"s" => message}}])
+    {:ok, %{}}
   end
 
   def send(tid, msg) do
