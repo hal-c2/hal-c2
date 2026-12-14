@@ -5,7 +5,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   filter, a duplicate key and turned on or off, takes requests that match, that its
   filter turns away, and that carry a forged signature, while the clock moves, the
   service restarts, its URL is given a new token and the task is deleted and made
-  again.
+  again, and edited by a client that sends back the schedule it read, sends none, or
+  sends a timed one in its place.
 
   The promises modelled: a request is checked in order — a wrong token or no task is
   not found, a bad signature is refused (401), a filtered one and one for a paused task
@@ -14,7 +15,10 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   counts toward the 60); anything else runs the task once. The log keeps the last 50
   accepted and the last 20 ignored, at most 10 ignored written a minute. A restart
   forgets the minute's counts and keeps the log and the keys. A new token turns the
-  old one away at once. A task deleted and made again under the same id has a new URL
+  old one away at once. A client's edit that sends the schedule as read, or none, keeps
+  the trigger, its signature, filter, duplicate key and URL; one that sends a timed
+  schedule without saying it replaces the webhook is refused and changes nothing. A
+  task deleted and made again under the same id has a new URL
   and starts with nothing counted, logged or seen.
 
   Runs go to a fake that reports each firing to the test and returns at once, and
@@ -116,6 +120,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     else
       frequency([
         {2, save},
+        {2, {:call, __MODULE__, :edit, [oneof([:as_read, :omitted, :timed])]}},
         {10, {:call, __MODULE__, :deliver, [oneof([:match, :miss, :forged]), key()]}},
         {1, {:call, __MODULE__, :burst, []}},
         {3, {:call, __MODULE__, :advance, [advance()]}},
@@ -143,6 +148,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def next_state(state, _result, {:call, _, :advance, [ms]}), do: %{state | now: state.now + ms}
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | hits: [], logged: []}
   def next_state(state, _result, {:call, _, :rotate, []}), do: state
+  def next_state(state, _result, {:call, _, :edit, _}), do: state
 
   def next_state(state, _result, {:call, _, :delete, []}),
     do: %{initial_state() | now: state.now}
@@ -172,6 +178,12 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def postcondition(_state, {:call, _, :delete, []}, old), do: old == :not_found
 
   def postcondition(_state, {:call, _, :save, _}, result), do: result == :ok
+
+  # Saved unless it sent a timed schedule, and the URL still runs the task either way;
+  # the deliveries after it check the rest is kept.
+  def postcondition(_state, {:call, _, :edit, [kind]}, result),
+    do: result == {kind != :timed, true}
+
   def postcondition(_state, _call, _result), do: true
 
   # What one request does to the model, and its outcome.
@@ -274,6 +286,33 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       Process.put(@token, path |> String.split("/") |> List.last())
       :ok
     end
+  end
+
+  # A client's edit of the task as it lists it: a new title, and the schedule as read,
+  # none, or the daily one a client without webhook forms would show.
+  def edit(kind) do
+    flush()
+    {:ok, %{"tasks" => [task]}} = ScheduledTasks.list()
+
+    input = %{
+      "id" => @id,
+      "requireExisting" => true,
+      "title" => "Renamed",
+      "prompt" => task["prompt"],
+      "enabled" => task["enabled"],
+      "projectId" => "p1",
+      "threadId" => nil
+    }
+
+    input =
+      case kind do
+        :as_read -> Map.put(input, "schedule", task["schedule"])
+        :omitted -> input
+        :timed -> Map.put(input, "schedule", %{"type" => "fixed_time", "timeOfDay" => "09:00"})
+      end
+
+    saved = match?({:ok, _}, ScheduledTasks.upsert(input))
+    {saved, match?({:ok, _}, ScheduledTasks.webhook(@id, Process.get(@token)))}
   end
 
   def deliver(kind, key) do

@@ -574,6 +574,7 @@ settings/scheduled-tasks.feature: An incomplete task cannot be saved [without a 
 settings/scheduled-tasks.feature: An open editor says when its task was deleted elsewhere
 settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
 settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
+settings/scheduled-tasks.feature: Editing a webhook task from a client without webhook forms keeps its trigger
 settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
 settings/scheduled-tasks.feature: The base branch is picked from the project's branches
 settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off

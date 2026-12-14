@@ -31,6 +31,8 @@ export interface TaskDraft {
   readonly runAt: string;
   /** The saved one-time run, sent back as it was while the field still shows it. */
   readonly savedRunAt: string | null;
+  /** A trigger this editor has no form for (a webhook): saved back as it was read. */
+  readonly keptSchedule: ScheduledTask["schedule"] | null;
   /** 0 is Sunday; a fixed-time task runs on at least one day. */
   readonly weekdays: ReadonlyArray<number>;
   readonly projectId: string;
@@ -44,10 +46,10 @@ export interface TaskDraft {
   readonly interactionMode: ProviderInteractionMode;
 }
 
-export type ScheduleMode = "fixed" | "interval" | "once";
+export type ScheduleMode = "fixed" | "interval" | "once" | "kept";
 
 const SCHEDULE_ORDER: ReadonlyArray<ScheduleMode> = ["fixed", "interval", "once"];
-const SCHEDULE_LABEL: Record<ScheduleMode, string> = {
+const SCHEDULE_LABEL: Record<Exclude<ScheduleMode, "kept">, string> = {
   fixed: "At a time of day",
   interval: "Every few minutes",
   once: "Once, at a date and time",
@@ -115,6 +117,7 @@ export function newTaskDraft(input: {
     timeOfDay: "09:00",
     runAt: tomorrowMorning(),
     savedRunAt: null,
+    keptSchedule: null,
     weekdays: WEEKDAYS,
     projectId: input.projectId,
     threadId: null,
@@ -136,14 +139,26 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
     title: task.title,
     prompt: task.prompt,
     enabled: task.enabled,
+    // A timed schedule would drop a webhook's URL and secret (the MC refuses one), so a
+    // trigger without a form here is carried through untouched.
     scheduleMode:
-      schedule.type === "interval" ? "interval" : schedule.type === "once" ? "once" : "fixed",
+      schedule.type === "interval"
+        ? "interval"
+        : schedule.type === "once"
+          ? "once"
+          : schedule.type === "fixed_time"
+            ? "fixed"
+            : "kept",
     // A task from an older version may run more often than a minute; saving raises it.
     intervalMinutes:
       schedule.type === "interval" ? String(Math.max(1, schedule.everyMs / 60_000)) : "15",
     timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay : "09:00",
     runAt: schedule.type === "once" ? localDateTime(new Date(schedule.runAt)) : tomorrowMorning(),
     savedRunAt: schedule.type === "once" ? schedule.runAt : null,
+    keptSchedule:
+      schedule.type === "interval" || schedule.type === "once" || schedule.type === "fixed_time"
+        ? null
+        : schedule,
     weekdays:
       schedule.type === "fixed_time" && schedule.weekdays && schedule.weekdays.length > 0
         ? schedule.weekdays
@@ -183,7 +198,9 @@ export function draftToUpsert(
     };
   }
   let schedule: Record<string, unknown>;
-  if (draft.scheduleMode === "interval") {
+  if (draft.scheduleMode === "kept" && draft.keptSchedule !== null) {
+    schedule = { ...draft.keptSchedule };
+  } else if (draft.scheduleMode === "interval") {
     const minutes = Number(draft.intervalMinutes.trim());
     if (draft.intervalMinutes.trim() === "" || !Number.isFinite(minutes) || minutes < 1) {
       return {
@@ -269,6 +286,9 @@ const sameDays = (days: ReadonlyArray<number>, other: ReadonlyArray<number>) =>
   days.length === other.length && other.every((day) => days.includes(day));
 
 export function scheduleLabel(schedule: ScheduledTask["schedule"]): string {
+  if (schedule.type === "webhook") return "On a webhook";
+  if (schedule.type !== "fixed_time" && schedule.type !== "interval" && schedule.type !== "once")
+    return "Other trigger";
   if (schedule.type === "once") return `Once, ${new Date(schedule.runAt).toLocaleString()}`;
   if (schedule.type === "interval") {
     const minutes = schedule.everyMs / 60_000;
@@ -795,20 +815,33 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         : {}),
     });
     items.push({ kind: "blank" });
-    items.push({
-      kind: "row",
-      id: "field-scheduleMode",
-      label: "Schedule",
-      value: SCHEDULE_LABEL[draft.scheduleMode],
-      run: () =>
-        change({
-          scheduleMode:
-            SCHEDULE_ORDER[
-              (SCHEDULE_ORDER.indexOf(draft.scheduleMode) + 1) % SCHEDULE_ORDER.length
-            ]!,
-        }),
-    });
-    if (draft.scheduleMode === "fixed") {
+    const mode = draft.scheduleMode;
+    if (mode === "kept") {
+      items.push({
+        kind: "row",
+        id: "field-scheduleMode",
+        label: "Schedule",
+        value: draft.keptSchedule === null ? "Other trigger" : scheduleLabel(draft.keptSchedule),
+      });
+      items.push({
+        kind: "note",
+        text: "This app cannot change this trigger yet; saving keeps it.",
+        tone: "dim",
+      });
+    } else {
+      items.push({
+        kind: "row",
+        id: "field-scheduleMode",
+        label: "Schedule",
+        value: SCHEDULE_LABEL[mode],
+        run: () =>
+          change({
+            scheduleMode:
+              SCHEDULE_ORDER[(SCHEDULE_ORDER.indexOf(mode) + 1) % SCHEDULE_ORDER.length]!,
+          }),
+      });
+    }
+    if (mode === "fixed") {
       items.push(text("timeOfDay", "Time", draft.timeOfDay, "timeOfDay", "09:00"));
       for (const day of DAY_ORDER) {
         items.push({
@@ -820,9 +853,9 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           run: () => change({ weekdays: toggleDay(draft.weekdays, day) }),
         });
       }
-    } else if (draft.scheduleMode === "once") {
+    } else if (mode === "once") {
       items.push(text("runAt", "Runs at", draft.runAt, "runAt", "2026-06-01 09:00"));
-    } else {
+    } else if (mode === "interval") {
       items.push(
         text("intervalMinutes", "Every (minutes)", draft.intervalMinutes, "intervalMinutes", "15"),
       );

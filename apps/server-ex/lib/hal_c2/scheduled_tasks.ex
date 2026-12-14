@@ -79,6 +79,7 @@ defmodule HalC2.ScheduledTasks do
   # What a run changes on a task; a flow's timer record holds them.
   @run_fields ~w(nextRunAt lastRunAt lastRunStatus lastRunError runCount)
   @webhook_runs "Webhook tasks run when their URL receives a request."
+  @keeps_webhook "This task runs on a webhook, which this app cannot edit. Update the app to change its schedule."
   # A webhook task's limits: deliveries that pass its checks in a minute, ignored
   # ones logged in a minute, the log's two halves, and how long a duplicate key holds.
   @webhook_rate 60
@@ -113,6 +114,12 @@ defmodule HalC2.ScheduledTasks do
   edit of the node in the flow editor between this save's read of the task
   and its write is kept rather than written back over. An unchanged schedule
   keeps its pending run.
+
+  A save that would turn a webhook task into a timed one is refused unless it
+  says so with `replaceWebhook: true`: the change drops the task's URL and
+  secret, and a client without webhook forms sends back the schedule it can
+  show. A save that leaves the schedule out, or carries the webhook schedule
+  it read, keeps the trigger.
   """
   def upsert(input) do
     id = input["id"] || HalC2.Environment.uuid4()
@@ -150,6 +157,9 @@ defmodule HalC2.ScheduledTasks do
 
       Map.has_key?(input, "schedule") and invalid_schedule?(input["schedule"]) ->
         error("The schedule is not valid.", input["id"])
+
+      replaces_webhook?(input, parts) ->
+        error(@keeps_webhook, input["id"])
 
       Map.has_key?(input, "threadMode") and not AgentSend.thread_mode?(input["threadMode"]) ->
         error("The thread mode is not valid.", input["id"])
@@ -224,6 +234,12 @@ defmodule HalC2.ScheduledTasks do
   end
 
   defp webhook_input(_id, input, _parts), do: {:ok, input, nil}
+
+  defp replaces_webhook?(input, parts) do
+    parts != nil and Map.has_key?(input, "schedule") and not webhook?(input["schedule"]) and
+      input["replaceWebhook"] != true and
+      webhook?(HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}))
+  end
 
   defp webhook?(%{"type" => "webhook"}), do: true
   defp webhook?(_schedule), do: false

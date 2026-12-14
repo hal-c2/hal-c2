@@ -371,6 +371,40 @@ fn editing_a_one_time_task_keeps_it_one_time() {
     );
 }
 
+// HAL-C2 #2637: the editor has no webhook form; a timed schedule in its place
+// would drop the task's URL and secret.
+#[test]
+fn editing_a_webhook_task_keeps_its_trigger_and_workspace() {
+    let hook = json!({"type": "webhook",
+        "signature": {"header": "X-Hub-Signature-256", "encoding": "hex", "prefix": "sha256="},
+        "filters": [{"path": "body.action", "op": "equals", "value": "opened"}]});
+    let mut webhook = task("a", true);
+    webhook["schedule"] = hook.clone();
+    webhook["workspaceStrategy"] =
+        json!({"type": "worktree", "baseRef": "release", "startFromOrigin": true});
+    let (hub, _dir) = ready(&[webhook]);
+    assert_eq!(
+        state(&hub)["environments"][0]["tasks"][0]["schedule"],
+        "On a webhook"
+    );
+    hub.dispatch(
+        "scheduledTasks.edit",
+        json!({"environmentId": "env-1", "id": "a"}),
+    );
+    let editing = state(&hub)["editor"].clone();
+    assert_eq!(editing["draft"]["scheduleMode"], "kept");
+    assert_eq!(editing["draft"]["workspaceMode"], "worktree");
+    assert_eq!(editing["scheduleLabel"], "On a webhook");
+
+    hub.dispatch("scheduledTasks.save", json!({"draft": draft(&editing)}));
+    let sent = last(&hub, "env-1", UPSERT);
+    assert_eq!(sent["schedule"], hook);
+    assert_eq!(
+        sent["workspaceStrategy"],
+        json!({"type": "worktree", "baseRef": "release", "startFromOrigin": true})
+    );
+}
+
 #[test]
 fn a_link_opens_the_section_and_then_the_task() {
     let (hub, _dir) = clustered();

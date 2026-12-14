@@ -95,7 +95,9 @@ const WebhookPath = TrimmedNonEmptyString.check(
   Schema.makeFilter(
     (value) => WEBHOOK_PATH.test(value) || "Expected a path under body, headers or query.",
   ),
-).annotate({ description: "Where a value comes from, such as body.action or headers.x-github-event." });
+).annotate({
+  description: "Where a value comes from, such as body.action or headers.x-github-event.",
+});
 
 export const ScheduledTaskWebhookFilter = Schema.Struct({
   path: WebhookPath,
@@ -240,6 +242,10 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   id: Schema.optional(ScheduledTaskId),
   requireExisting: Schema.optional(Schema.Boolean).annotate({
     description: "Reject the save if the task no longer exists, for edits from a client form.",
+  }),
+  replaceWebhook: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Allow a timed schedule to replace a webhook task's trigger, which drops its URL and secret. Without it the save is refused.",
   }),
   commandId: Schema.optional(CommandId),
   title: TrimmedNonEmptyString,

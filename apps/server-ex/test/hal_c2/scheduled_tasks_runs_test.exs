@@ -395,4 +395,72 @@ defmodule HalC2.ScheduledTasksRunsTest do
     await_idle("hook")
     assert %{"runCount" => 2, "lastRunStatus" => "succeeded"} = task("hook")
   end
+
+  # A client without webhook forms sent back the schedule it could show, a daily
+  # 09:00, which silently made the task timed and dropped its URL and secret.
+  test "a client save keeps a webhook task's trigger unless it says it replaces it" do
+    signature = %{"header" => "X-Hub-Signature-256", "encoding" => "hex", "prefix" => "sha256="}
+    filters = [%{"path" => "body.action", "op" => "equals", "value" => "opened"}]
+
+    base = %{
+      "id" => "hook",
+      "title" => "hook",
+      "prompt" => "go",
+      "enabled" => true,
+      "projectId" => "p1",
+      "requireExisting" => true
+    }
+
+    {:ok, _} =
+      ScheduledTasks.upsert(
+        base
+        |> Map.delete("requireExisting")
+        |> Map.put("schedule", %{
+          "type" => "webhook",
+          "signature" => Map.put(signature, "secret", "s3cret"),
+          "filters" => filters
+        })
+      )
+
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+    daily = %{"type" => "fixed_time", "timeOfDay" => "09:00"}
+
+    assert {:error, %{"message" => message}} =
+             ScheduledTasks.upsert(%{base | "title" => "renamed"} |> Map.put("schedule", daily))
+
+    assert message =~ "runs on a webhook"
+    assert %{"title" => "hook", "schedule" => %{"type" => "webhook"}} = task("hook")
+
+    # The schedule as read, and no schedule at all, keep the trigger and its secrets.
+    read = task("hook")["schedule"]
+
+    assert {:ok, _} =
+             ScheduledTasks.upsert(Map.put(%{base | "title" => "renamed"}, "schedule", read))
+
+    assert {:ok, _} = ScheduledTasks.upsert(%{base | "title" => "renamed", "prompt" => "triage"})
+
+    assert %{
+             "title" => "renamed",
+             "prompt" => "triage",
+             "schedule" => %{
+               "type" => "webhook",
+               "signature" => ^signature,
+               "filters" => ^filters
+             },
+             "webhook" => %{"hasSecret" => true}
+           } = task("hook")
+
+    assert {:ok, %{"path" => ^path}} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+
+    # Saying so replaces it, and the URL goes with it.
+    assert {:ok, _} =
+             ScheduledTasks.upsert(
+               base
+               |> Map.put("schedule", daily)
+               |> Map.put("replaceWebhook", true)
+             )
+
+    assert %{"schedule" => %{"type" => "fixed_time", "timeOfDay" => "09:00"}} = task("hook")
+    assert {:error, _} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+  end
 end

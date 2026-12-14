@@ -1224,6 +1224,48 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
+  step "a client saves the task with a new title and a daily 09:00 schedule", context do
+    edit(context, %{"title" => "Opened pull requests", "schedule" => at("09:00")})
+  end
+
+  step "the save is refused because the task runs on a webhook", context do
+    assert {:error, message, %{"_tag" => "ScheduledTaskError"}} = context.reply
+    assert message =~ "runs on a webhook"
+    context
+  end
+
+  step "the task still runs on its webhook, signed and filtered", context do
+    assert_still_hooked(context, context.task["title"])
+  end
+
+  step "a client saves the task with a new title and the schedule it read", context do
+    context =
+      edit(context, %{"title" => "Opened pull requests", "schedule" => task(context)["schedule"]})
+
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the task is renamed and still runs on its webhook, signed and filtered", context do
+    assert_still_hooked(context, "Opened pull requests")
+  end
+
+  step "a client saves the task with a daily 09:00 schedule that replaces the webhook", context do
+    context = edit(context, %{"schedule" => at("09:00"), "replaceWebhook" => true})
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the task runs at 09:00 and has no webhook URL", context do
+    assert %{"schedule" => %{"type" => "fixed_time", "timeOfDay" => "09:00"}} = task(context)
+
+    {reply, context} =
+      World.call(context, "scheduledTasks.webhookUrl", %{"id" => context.task["id"]})
+
+    assert {:error, _, _} = reply
+    context
+  end
+
   # Fifty requests that pass its filter, one minute apart so the rate limit stays clear.
   step "a webhook task with 50 logged deliveries that ran", context do
     context = save_hook(context, %{"filters" => [filter("body.action equals opened")]})
@@ -1385,6 +1427,25 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context = edit(context, %{"schedule" => Map.merge(task(context)["schedule"], fields)})
     assert {:ok, %{"task" => task}} = context.reply
     Map.put(context, :task, task)
+  end
+
+  # The task keeps `title`, its URL, its signature's secret and its filter.
+  defp assert_still_hooked(context, title) do
+    assert %{
+             "title" => ^title,
+             "schedule" => %{"type" => "webhook", "signature" => signed, "filters" => filters},
+             "webhook" => %{"hasSecret" => true}
+           } = task(context)
+
+    assert Map.take(signed, Map.keys(signature())) == signature()
+    assert filters == [filter("body.action equals opened")]
+
+    {reply, context} =
+      World.call(context, "scheduledTasks.webhookUrl", %{"id" => context.task["id"]})
+
+    assert {:ok, %{"path" => path}} = reply
+    assert path == context.hook
+    context
   end
 
   defp signature,

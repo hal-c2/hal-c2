@@ -649,6 +649,43 @@ step("saving it runs every minute", async (ctx: TasksWorld) => {
   expect(words(pageText(ctx))).toContain("Every 1 min");
 });
 
+// HAL-C2 #2637: the editor has no webhook form; it carries the trigger through.
+const WEBHOOK = {
+  type: "webhook",
+  signature: { header: "X-Hub-Signature-256", encoding: "hex", prefix: "sha256=" },
+  filters: [{ path: "body.action", op: "equals", value: "opened" }],
+};
+
+step("a scheduled task that runs on a webhook", (ctx: TasksWorld) => {
+  seed(ctx, task("task-hook", "Triage", "api", { schedule: WEBHOOK, nextRunAt: null }));
+});
+
+step("the user opens the task for editing", async (ctx: TasksWorld) => {
+  await openTasks(ctx);
+  expect(words(pageText(ctx))).toContain("On a webhook");
+  await chooseRow(ctx, "Triage");
+  expect(sectionState(ctx).title).toBe("scheduled tasks · Triage");
+});
+
+step("the editor says it cannot change the task's trigger", async (ctx: TasksWorld) => {
+  const page = words(pageText(ctx));
+  expect(page).toContain("Schedule On a webhook");
+  expect(page).toContain("This app cannot change this trigger yet; saving keeps it.");
+  expect(page).not.toContain("Monday");
+  expect(await paneWords(ctx)).toContain("This app cannot change this trigger yet");
+});
+
+step("the user renames the task and saves it", async (ctx: TasksWorld) => {
+  await setField(ctx, "Title", "Triage pull requests");
+  await save(ctx);
+});
+
+step("the task still runs on its webhook", (ctx: TasksWorld) => {
+  const saved = savedTask(ctx);
+  expect(saved.title).toBe("Triage pull requests");
+  expect(saved.schedule as unknown).toEqual(WEBHOOK);
+});
+
 step('a task "Release notes" saved to run once at 2099-06-01T09:00:30Z', (ctx: TasksWorld) => {
   seed(
     ctx,

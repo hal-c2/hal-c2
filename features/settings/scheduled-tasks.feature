@@ -959,6 +959,28 @@ Feature: Scheduled tasks
       When a client saves the task with an empty list of filters
       Then the task has no filters
 
+    # HAL-C2 #2637: a client without webhook forms sent a timed schedule back, which dropped the
+    # task's URL and secret. Only a save that says it replaces the webhook may.
+    @mc @priority-high
+    Scenario: A save that would replace a webhook with a timed schedule is refused
+      Given a signed webhook task with a filter
+      When a client saves the task with a new title and a daily 09:00 schedule
+      Then the save is refused because the task runs on a webhook
+      And the task still runs on its webhook, signed and filtered
+      When a client saves the task with a new title and the schedule it read
+      Then the task is renamed and still runs on its webhook, signed and filtered
+      When a client saves the task with a daily 09:00 schedule that replaces the webhook
+      Then the task runs at 09:00 and has no webhook URL
+
+    # HAL-C2 #2637: the editors have no webhook form yet; they carry the trigger through untouched.
+    @shared
+    Scenario: Editing a webhook task from a client without webhook forms keeps its trigger
+      Given a scheduled task that runs on a webhook
+      When the user opens the task for editing
+      Then the editor says it cannot change the task's trigger
+      When the user renames the task and saves it
+      Then the task still runs on its webhook
+
     # Upstream #22194: ignored requests are logged at most 10 a minute and kept apart from real deliveries.
     @mc @priority-low
     Scenario: A stream of filtered deliveries does not push real deliveries out of the log
