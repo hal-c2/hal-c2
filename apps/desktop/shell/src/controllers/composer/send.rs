@@ -168,7 +168,12 @@ fn sticky_error(engine: &Engine, title: &str, description: &str, action: Action)
 fn expired(excerpts: &[Excerpt]) -> usize {
     excerpts
         .iter()
-        .filter(|e| e.citation.is_empty() && e.review.is_empty() && e.text.trim().is_empty())
+        .filter(|e| {
+            e.citation.is_empty()
+                && e.review.is_empty()
+                && e.thread.is_empty()
+                && e.text.trim().is_empty()
+        })
         .count()
 }
 
@@ -378,6 +383,10 @@ impl Composer {
                 _ if queue != alternate => "queue",
                 _ => "steer",
             };
+            // A provider that cannot take a steer is only offered the queue.
+            if matches!(mode, "steer" | "restart") && !self.can_steer(engine) {
+                mode = "queue";
+            }
         }
         self.send_turn(engine, &target, &text, mode, plan_follow_up, true)
     }

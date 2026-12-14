@@ -1,6 +1,6 @@
 //! `Runtime` (src/runtime.rs), desktop-qt's ShellRuntime, over the
-//! `ShellLoader` each window's root is: the user's `<config>/shell.qml` in
-//! place of the built-in shell, the fallback when it does not load,
+//! `ShellLoader` each window's root is: the user's `<config>/shell.ljos` or
+//! `shell.qml` in place of the built-in shell, the fallback when it does not load,
 //! `<config>/qml` on the import path, and every window's shell made again
 //! in its own scope. A save applied while the app runs is Ljós's user QML
 //! (`App::user_qml`), which features/desktop/user-shell.feature drives.
@@ -122,6 +122,76 @@ fn the_users_shell_qml_replaces_the_built_in_shell() {
     assert_eq!(read(&hub, "usingUserShell"), "true");
     assert_eq!(read(&hub, "lastError"), "");
     assert_eq!(generation(&hub), 1);
+}
+
+/// A user shell in Ljós's API (DIALECT §4.23 in ljos-ui).
+const LJOS_SHELL: &str = "import Ljos.Ui\nWindow { objectName: \"mine in ljos\" }\n";
+
+/// The loader's source: the name of the user's shell it was given.
+fn source(hub: &Hub, loader: ObjectId) -> String {
+    match hub.engine.read_by_name(loader, "source") {
+        Value::Url(url) => url.as_str().to_owned(),
+        other => hub.engine.to_js_string(&other).to_string(),
+    }
+}
+
+#[test]
+fn a_shell_ljos_is_the_one_the_loader_is_given_before_a_shell_qml() {
+    let (hub, dir) = hub();
+    write(
+        &dir.path().join("config/shell.qml"),
+        "import QtQuick\nWindow { objectName: \"mine\" }\n",
+    );
+    write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
+    let loader = open(&hub, &dir);
+    assert!(
+        source(&hub, loader).ends_with("shell.ljos"),
+        "{}",
+        source(&hub, loader)
+    );
+    assert_eq!(
+        read(&hub, "userShellPath"),
+        dir.path().join("config/shell.ljos").to_string_lossy()
+    );
+
+    // Without it, the `shell.qml` is the user's shell again.
+    std::fs::remove_file(dir.path().join("config/shell.ljos")).unwrap();
+    compile(&hub, &dir);
+    runtime::reload(&hub.engine);
+    assert!(
+        source(&hub, loader).ends_with("shell.qml"),
+        "{}",
+        source(&hub, loader)
+    );
+    assert_eq!(shown(&hub), "mine");
+    assert_eq!(
+        read(&hub, "userShellPath"),
+        dir.path().join("config/shell.qml").to_string_lossy()
+    );
+}
+
+#[test]
+#[ignore = "the pinned Ljós compiles no .ljos file: hal-c2/hal-c2#2400"]
+fn the_users_shell_ljos_replaces_the_built_in_shell() {
+    let (hub, dir) = hub();
+    write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
+    open(&hub, &dir);
+    assert_eq!(shown(&hub), "mine in ljos");
+    assert_eq!(read(&hub, "usingUserShell"), "true");
+    assert_eq!(read(&hub, "lastError"), "");
+
+    // Written beside a `shell.qml` while the app runs, a reload shows it.
+    let (hub, dir) = self::hub();
+    write(
+        &dir.path().join("config/shell.qml"),
+        "import QtQuick\nWindow { objectName: \"mine\" }\n",
+    );
+    open(&hub, &dir);
+    assert_eq!(shown(&hub), "mine");
+    write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
+    compile(&hub, &dir);
+    runtime::reload(&hub.engine);
+    assert_eq!(shown(&hub), "mine in ljos");
 }
 
 #[test]

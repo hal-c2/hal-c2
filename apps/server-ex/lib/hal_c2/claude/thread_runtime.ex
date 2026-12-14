@@ -828,7 +828,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: {:noreply, Durable.save_due(state, &flush(&1, :timer))}
 
   def handle_info({:claude, _session, {:message, message}}, state) do
-    message = result_meta(message)
+    message = message |> result_meta() |> arrived()
     {:noreply, receive_message(message, budget(state, message))}
   end
 
@@ -2211,6 +2211,15 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp result?(message), do: match?(%{"type" => "result"}, message)
 
+  # A result keeps when it reached the MC (`"arrivedAt"`, epoch seconds): a wake's waits
+  # for its run, and a cooldown it names counts from its arrival, not its replay (#1849).
+  defp arrived(%{"type" => "result"} = result), do: Map.put(result, "arrivedAt", now_s())
+  defp arrived(message), do: message
+
+  # The MC's clock in epoch seconds; `:claude_clock` stands in for it in tests.
+  defp now_s,
+    do: (Application.get_env(:hal_c2, :claude_clock) || fn -> System.system_time(:second) end).()
+
   defp echoes_prompt?(result, prompt) do
     echoed = List.wrap(result["user_message_uuids"]) ++ List.wrap(result["user_message_uuid"])
     Enum.any?([prompt.uuid | Map.get(prompt, :steers, [])], &(&1 in echoed))
@@ -3528,8 +3537,8 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # A gateway (9router and the like) wraps Claude's 429 as a 503 `rate_limit_error` that
   # names its cooldown, "(reset after 1h 2m 3s)", or reports the 429 directly with the
-  # same words. The reset is that long from now; a cooldown of zero or one that cannot be
-  # read is no usage limit. A 503 must name the rate limit, or it is a provider error.
+  # same words. The reset is that long from when the result arrived; a cooldown of zero or
+  # one that cannot be read is no usage limit. A 503 must name the rate limit, or it is a provider error.
   defp gateway_reset(result, status) when status in [429, 503] do
     text =
       Enum.join(
@@ -3540,7 +3549,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     with true <- status == 429 or text =~ "rate_limit_error",
          [_, cooldown] <- Regex.run(~r/\(reset after ((?:\d+[hms] ?)+)\)/, text),
          seconds when seconds > 0 <- cooldown_seconds(cooldown) do
-      reset_at(System.system_time(:second) + seconds)
+      reset_at((result["arrivedAt"] || now_s()) + seconds)
     else
       _ -> nil
     end

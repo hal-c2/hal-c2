@@ -236,10 +236,13 @@ fn revision(source: &[u8]) -> String {
     format!("{hash}:{}", source.len())
 }
 
-/// Whether `name` is a plugin file name: `[\w.-]+\.qml`.
+/// The extensions of a plugin file: Qt's QML and Ljós's API.
+const PLUGIN_FILES: [&str; 2] = ["qml", "ljos"];
+
+/// Whether `name` is a plugin file name: `[\w.-]+\.(qml|ljos)`.
 fn is_plugin_file(name: &str) -> bool {
-    name.len() > ".qml".len()
-        && name.ends_with(".qml")
+    name.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && PLUGIN_FILES.contains(&ext))
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
@@ -348,7 +351,12 @@ impl Plugin {
             .flatten()
             .flatten()
             .map(|entry| entry.path())
-            .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "qml"))
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|e| PLUGIN_FILES.iter().any(|p| e == *p))
+            })
             .collect();
         paths.sort();
         let watched: Vec<String> = paths
@@ -470,7 +478,7 @@ impl Plugin {
             self.toast(
                 engine,
                 "error",
-                "A plugin URL is an http(s) address of a .qml file.",
+                "A plugin URL is an http(s) address of a .qml or .ljos file.",
                 "",
             );
             return;

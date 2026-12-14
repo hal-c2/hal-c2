@@ -14,4 +14,7 @@ for name in "${names[@]}"; do
   [[ -f tests/$name.rs ]] || { echo "prop:mobile: no property test tests/$name.rs in apps/mobile." >&2; exit 1; }
   targets+=(--test "$name")
 done
-exec mise exec -- cargo test -q -p hal_c2_mobile "${targets[@]}"
+# On Linux, Ljós from its shared runtime (_lib/ljos-dylib.sh).
+# shellcheck source=SCRIPTDIR/../_lib/ljos-dylib.sh
+source "$(dirname "$0")/../_lib/ljos-dylib.sh"
+exec mise exec -- cargo test -q -p hal_c2_mobile "${ljos_dylib[@]+"${ljos_dylib[@]}"}" "${targets[@]}"

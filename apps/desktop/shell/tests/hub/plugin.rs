@@ -218,6 +218,7 @@ fn only_an_http_address_of_a_qml_file_is_installed() {
     for url in [
         "ftp://x.example/a.qml",
         "https://x.example/a.js",
+        "https://x.example/.ljos",
         "nonsense",
         "",
     ] {
@@ -226,9 +227,34 @@ fn only_an_http_address_of_a_qml_file_is_installed() {
     }
     assert_eq!(
         toast_titles(&hub)[0],
-        "A plugin URL is an http(s) address of a .qml file."
+        "A plugin URL is an http(s) address of a .qml or .ljos file."
     );
     assert!(pending.borrow().is_empty());
+}
+
+#[test]
+fn a_plugin_in_ljos_is_listed_and_installed_as_one_in_qml_is() {
+    let dir = config_dir("ljos");
+    std::fs::write(dir.join("plugins/a.ljos"), "Plugin { id: \"a\" }").unwrap();
+    std::fs::write(dir.join("plugins/b.qml"), "Plugin { id: \"b\" }").unwrap();
+    std::fs::write(dir.join("plugins/c.lts"), "not a plugin").unwrap();
+    let hub = hub(&dir);
+    assert_eq!(files(&hub), ["a.ljos", "b.qml"]);
+
+    let url = "https://plugins.example/tools/hello.ljos";
+    let pending = fetcher(&hub);
+    hub.dispatch("plugins.install", json!({"url": url}));
+    answer_question(&hub, true);
+    assert_eq!(pending.borrow()[0].0, url);
+    answer(&hub, &pending, Ok(b"Plugin { id: \"hello\" }".to_vec()));
+    assert_eq!(files(&hub), ["a.ljos", "b.qml", "hello.ljos"]);
+    loaded(
+        &hub,
+        &dir,
+        &[("a", "a.ljos"), ("b", "b.qml"), ("hello", "hello.ljos")],
+        &[],
+    );
+    assert_eq!(toast_titles(&hub), ["Plugin \"hello\" loaded."]);
 }
 
 #[test]
