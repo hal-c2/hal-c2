@@ -8,7 +8,7 @@ as they are and puts a Rust `HalC2.Shell` under them. It is the port of the reti
 - `shell/` is the app (`hal-c2-ljos`): the native `Shell`, `Theme` and `Runtime` singletons, the
   controllers behind `Shell.state` (desktop-qt's NativeController and NativeShell), and the seam to the MC.
 - `mc/` is the MC client, desktop-qt's McClient in Rust.
-- `qml/` is the entry (`Main.qml`) and the QML half of `HalC2.Shell`: stubs for what is not ported yet, each
+- `qml/` is the entry (`Main.ljos`) and the QML half of `HalC2.Shell`: stubs for what is not ported yet, each
   naming the C++ class it stands in for, holding only what the bricks read.
 
 `shell/build.rs` compiles both QML trees into the shell's pack, against `HalC2.Shell`'s native types, as one
@@ -50,7 +50,7 @@ only name the Node the MC runs its JavaScript sidecars on). `--mc-origin URL --m
 one. `--home-dir DIR` keeps the client cache under `DIR` instead of the XDG directories. A render waits for the MC's first snapshot, or shows
 what the cache kept; `--action` dispatches shell actions first to show a given place (`usage.open` by default).
 
-`qml/Main.qml` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
+`qml/Main.ljos` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
 there is none or it does not load, with the error in its overlay: `HalC2/Bricks/GlassShell.qml` on macOS and
 `HalC2/Bricks/DefaultShell.qml` elsewhere. A `shell.ljos` (Ljós's API) is given to the loader before a
 `shell.qml`, and the loaders, plugins and pack take `.ljos` files beside `.qml` ones; the pinned Ljós does not

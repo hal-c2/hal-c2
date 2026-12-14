@@ -2,7 +2,7 @@
 #   plugins/planner/plugin.json (settings, actions and their prompts, permissions, page, thread kind)
 #   plugins/planner/mc/planner.ex (the plan, views, agent runs, proposals, agent tools)
 #   plugins/planner/mc/sync.ex (GitHub issues, milestones, sub-issues, dependencies and boards)
-#   plugins/planner/ui/PlannerPage.qml, PlannerSettings.qml, PlannerHeader.qml, PlannerRowMark.qml
+#   plugins/planner/ui/PlannerPage.qml, PlannerSettings.qml, PlannerHeader.ljos, PlannerRowMark.ljos
 #   plugins/planner/mc/slack.ex (status updates, proposals and slash commands in Slack)
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (Host.issues, Host.pull_requests, Host.launch_thread, Host.slack)
 #   docs/user/planner.md

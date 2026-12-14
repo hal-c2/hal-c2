@@ -1,6 +1,7 @@
 # Shell examples
 
-Each folder is a complete rice: a `shell.qml` layout composed from the
+Each folder is a complete rice: a `shell.qml` layout (`shell.ljos` in Ljós's
+own API, as `folders` is) composed from the
 `HalC2.Bricks` module and a `theme.json` in the theme file format (plus the
 shell-only `window`, `radius` and `fonts` keys). Copy one into your config dir
 and the app reloads on save:
@@ -78,7 +79,7 @@ are Ljós's macOS controls, which it has on every platform.
 the system's appearance changes, and its theme takes the accent you pick in
 System Settings.
 
-What you can reach from `shell.qml`: `ShellWindow` as the root (window
+What you can reach from the shell: `ShellWindow` as the root (window
 colour, opacity and frame from the theme, `sidebarCollapsed`, `route`,
 `settingsActive` and `settingsSection`, the error overlay and the window
 commands built in), the bricks (`TitleBar`, `Sidebar`, `SettingsNav`,
@@ -97,5 +98,5 @@ lists them after Threads (its `pages` is empty while there are none, so show
 it only when there are), and a `PluginPages` shows the selected one while
 `route.tab` is not `"threads"`, in place of the thread, composer and right panel.
 
-A broken `shell.qml` never locks you out: the built-in shell takes over with
+A broken shell never locks you out: the built-in shell takes over with
 the error shown in an overlay.

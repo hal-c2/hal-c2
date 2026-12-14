@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "dev-qml")]
 use ljos::dev::Compiled;
 
-/// The key of the entry, `qml/Main.qml`: the ShellLoader that shows the
+/// The key of the entry, `qml/Main.ljos`: the ShellLoader that shows the
 /// user's shell, else the built-in `HalC2/Bricks/GlassShell.qml` on
 /// macOS and `HalC2/Bricks/DefaultShell.qml` elsewhere.
 pub const DEFAULT_SHELL: &str = "Main";

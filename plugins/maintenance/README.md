@@ -27,8 +27,8 @@ plugin API: copy the folder into an MC's `plugins` folder to install it.
   pull request body made of it, and `schedule.ex` when a run is due, all as
   plain functions.
 - `ui/`: one QML file per part. `MaintenancePage.qml` is the **Maintenance**
-  page, `MaintenanceSettings.qml` its settings page, and `MaintenanceHeader.qml`
-  and `MaintenanceRowMark.qml` show a run above and beside its thread.
+  page, `MaintenanceSettings.qml` its settings page, and `MaintenanceHeader.ljos`
+  and `MaintenanceRowMark.ljos` show a run above and beside its thread.
 - `skill/`: the `maintain` skill and the roles it names, vendored (see below).
 - `assets/`: the icon.
 
@@ -73,6 +73,8 @@ The page, header and row mark, against a fake MC part, from a hal-c2
 checkout's root:
 
 ```bash
-QT_QPA_PLATFORM=offscreen qmltestrunner -import apps/desktop/shell/tests/imports -import packages/qml \
-  -input <this folder>/test
+ljos test --import apps/desktop/shell/tests/imports --import packages/qml <this folder>/test
 ```
+
+The header and row mark are `.ljos` files, which Qt's `qmltestrunner` cannot
+load; the page and settings tests still run under it as well.

@@ -50,6 +50,6 @@
     }
   ],
   "contributes": {
-    "slots": [{ "slot": "composer.actions", "qml": "ui/DictationButton.qml" }]
+    "slots": [{ "slot": "composer.actions", "qml": "ui/DictationButton.ljos" }]
   }
 }
