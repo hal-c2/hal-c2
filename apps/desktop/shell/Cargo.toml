@@ -116,7 +116,7 @@ fancy-regex = "0.19"
 hal-c2-syntax = { path = "../../../native/syntax" }
 # The Terminal item's screen (see terminal/mod.rs): libghostty-vt, through
 # Ljós Hof's session. Pinned to a commit of hal-c2/ljos-hof main.
-hof_vt = { git = "https://github.com/hal-c2/ljos-hof", rev = "b9e94eab2402cad81747eac1e1c8d5585ec072e7" }
+hof_vt = { git = "https://github.com/hal-c2/ljos-hof", rev = "272941800d197e7eb341b8a84bd2ff6cb87c969e" }
 # The thread view (thread_view/): desktop-qt's QRegularExpression patterns
 # and QTextDocument's markdown as text.
 regex = "1"
