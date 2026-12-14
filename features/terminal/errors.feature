@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35849
 #   packages/contracts/src/terminal.ts (TerminalCwdError, TerminalSessionLookupError, TerminalNotRunningError, TerminalHistoryError)
 #   apps/server-ex/lib/hal_c2/terminal.ex (check_cwd, lookup_error, not_running_error, start_shell failures, closed-race handling)
 #   apps/server/src/terminal/Manager.ts (resolveProviderInstanceTerminalEnvironment, list ordering)
@@ -18,6 +19,12 @@ Feature: Terminal failures
   words and nothing else in the thread breaks.
 
   Rule: The MC explains why a terminal cannot open
+
+    # Upstream #35849: show recovery guidance when a project folder is missing.
+    @backlog @mc @shared
+    Scenario: A missing terminal folder comes with recovery advice
+      When the user opens a terminal after the project folder was moved
+      Then the error names the missing path and suggests restoring the folder there before retrying
 
     @mc
     Scenario Outline: A terminal refuses to open in a folder it cannot use

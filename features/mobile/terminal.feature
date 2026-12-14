@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36584
+#   https://github.com/pingdotgg/t3code/pull/32666
 #   https://github.com/pingdotgg/t3code/pull/22161
 #   https://github.com/pingdotgg/t3code/pull/24928
 #   https://github.com/pingdotgg/t3code/pull/18063
@@ -11,8 +13,11 @@
 #   apps/mobile/modules/hal-c2-terminal
 #   apps/mobile/src/features/threads/ThreadGitControls.tsx (terminal menu: scripts, sessions, new terminal)
 #   apps/mobile/src/features/threads/ThreadRouteScreen.tsx (terminal needs a workspace folder)
+#   https://github.com/pingdotgg/t3code/pull/25828
 # Terminal sessions are specified in features/terminal/. This file covers using a terminal
 # with a touch keyboard on a small screen.
+#   https://github.com/pingdotgg/t3code/pull/36023
+#   https://github.com/pingdotgg/t3code/pull/36115
 
 Feature: Using a terminal on a phone
   The phone can open the thread's terminals, type with an accessory row for the keys a
@@ -216,6 +221,7 @@ Feature: Using a terminal on a phone
     When the user touches the terminal while it is scrolling
     Then it stops
 
+  # Upstream #32666: an Android hardware keyboard's arrows, Tab, Shift+Tab and Escape sent nothing to the terminal.
   @mobile
   Scenario Outline: A keyboard attached to a tablet types control keys into the terminal
     Given a hardware keyboard is attached to a tablet
@@ -605,3 +611,49 @@ Feature: Using a terminal on a phone
     Then the user is told the terminal is shown as plain text
     And the shell's output is shown and can be selected
     And the user can still type into it
+
+  # Upstream #25828: output such as a sign-in address could not be selected or copied.
+  @backlog @mobile
+  Scenario: A long press on the terminal offers Paste and Select Text
+    Given the terminal shows a sign-in address wrapped over two lines
+    When the user long-presses the terminal
+    Then the user is offered "Paste" and "Select Text"
+    When the user chooses "Select Text"
+    Then the visible output opens as text the user can select and copy
+    And the wrapped address is one link
+
+  # Upstream #25828: the toolbar's Paste scrolled off screen.
+  @backlog @mobile @priority-low
+  Scenario: The paste button stays on screen beside the keyboard toggle
+    When the user scrolls the accessory row to its end
+    Then the paste button is still shown beside the button that hides the keyboard
+
+  # Upstream #25828: many title changes or bells in a session froze the app.
+  @backlog @mobile @priority-high
+  Scenario: A shell that rings the bell many times does not freeze the app
+    Given the shell has changed its title or rung the bell more than 64 times
+    When the shell prints more output and the user closes the terminal
+    Then the output is shown and the terminal closes without the app freezing
+
+  # Upstream #36584: launch terminal commands after the measured resize.
+  @backlog @mobile
+  Scenario: A launch command waits for the current terminal size
+    When the phone opens a terminal with a command that depends on its width
+    Then the command waits for the latest resize on that attachment to succeed
+    And an earlier or failed resize cannot start it
+
+  # Upstream #36023: changing terminal font size on Android did not send updated cell pixel
+  # dimensions when rows and columns stayed the same, leaving graphics-aware programs out of sync.
+  @backlog @mobile @priority-low
+  Scenario: Changing terminal text size on Android updates pixel dimensions even when grid size stays fixed
+    Given an open terminal on Android
+    When the user changes the terminal text size and the row and column counts stay unchanged
+    Then the terminal reports the updated cell pixel dimensions to the running program
+
+  # Upstream #36115: changing iOS terminal font size, appearance, or theme tore down and replayed
+  # retained output, causing flicker and duplicate prompt lines.
+  @backlog @mobile @priority-low
+  Scenario: Changing iOS terminal font size, appearance, or theme updates in place without replaying output
+    Given an open terminal on iOS with prior scrollback output
+    When the user changes the terminal font size, light or dark appearance, or color theme
+    Then the terminal updates its styling in place without replaying retained output

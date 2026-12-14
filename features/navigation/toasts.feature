@@ -12,6 +12,7 @@
 #   @base-ui/react toast store (limit, expanded on hover or focus, timers held while expanded)
 #   Shared domain: desktop/native-toasts.feature owns which toasts the Qt shell raises itself and
 #   which it leaves to the page; timeline/notifications.feature owns alerts about threads.
+#   https://github.com/pingdotgg/t3code/pull/36527
 
 Feature: Toasts
   Something the user did that failed is reported in a toast. A toast goes away on its own and
@@ -149,3 +150,12 @@ Feature: Toasts
     When the user sends a sixth prompt
     Then a toast asks the user to star the project on GitHub
     And closing it in any way keeps it from coming back
+
+  # Upstream #36527: routine copy, save, update and setup actions stopped raising success toasts
+  # and media progress toasts now close on completion, while errors and denied-permission alerts stay.
+  @backlog @desktop @mobile
+  Scenario: Routine copy, save and update actions succeed quietly without success toasts
+    Given the user performs a routine action such as copying text, saving settings or completing a quick setup step
+    When the action succeeds
+    Then no routine success toast is shown while errors and denied-permission alerts still raise toasts
+    And an in-progress media toast closes cleanly when the media action completes

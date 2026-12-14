@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36896
 #   https://github.com/pingdotgg/t3code/pull/24617
 #   https://github.com/pingdotgg/t3code/pull/17789
 #   https://github.com/pingdotgg/t3code/pull/15783
@@ -16,6 +17,8 @@
 #   https://github.com/pingdotgg/t3code/pull/15355
 #   https://github.com/pingdotgg/t3code/pull/15388
 #   https://github.com/pingdotgg/t3code/pull/22202
+#   https://github.com/pingdotgg/t3code/pull/36371
+#   https://github.com/pingdotgg/t3code/pull/34953
 Feature: Threads settle on their own
   A thread that is done, because its pull request merged or closed or because
   nobody has touched it for days, settles itself. Anything that shows the thread
@@ -329,3 +332,26 @@ Feature: Threads settle on their own
     When settle on merge is evaluated
     Then it compares against the last message the user wrote, so the thread settles
     And a message the user writes after the merge keeps it active
+
+  # Upstream #36896: a self-settle survives a queued message steered into the turn.
+  @backlog @mc @shared @priority-high
+  Scenario: Sending a queued message into the current turn preserves its pending settle
+    Given the agent asked to settle the thread after this turn
+    When the user sends a queued message into that turn and the turn ends
+    Then the thread settles
+
+  # Upstream #36371: each auto-settle and PR-discovery sweep reread every due idle branch without
+  # a pull request in one burst, causing spikes when many idle branches existed.
+  @backlog @mc @priority-low
+  Scenario: Auto-settle caps how many due idle branches without a pull request are rechecked per tick
+    Given a workspace has many idle branches without an associated pull request that are all due for discovery
+    When an auto-settle sweep tick runs
+    Then the sweep rechecks only a bounded batch of those idle branches per tick and leaves the rest for later ticks
+
+  # Upstream #34953: the settlement sweep re-polled quiet open pull requests on every pass instead
+  # of backing off to 5 minutes until activity, merge, or a manual refresh occurs.
+  @backlog @mc @priority-low
+  Scenario: Settlement sweep checks quiet open pull requests at most once every five minutes
+    Given a thread is linked to an open pull request whose state has not changed
+    When settlement sweeps run repeatedly within five minutes
+    Then the sweep skips re-reading the quiet pull request until five minutes elapse, the user refreshes, or the pull request settles

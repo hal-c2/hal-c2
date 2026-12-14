@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28322
 #   https://github.com/pingdotgg/t3code/pull/17677
 #   https://github.com/pingdotgg/t3code/pull/15107
 #   https://github.com/pingdotgg/t3code/pull/17092
@@ -828,3 +829,10 @@ Feature: Pairing a phone with environments
     When the user switches "Alpha" off in the list of environments
     Then "Alpha" is off and "Beta" stays on
     And "Alpha"'s details are not opened
+
+  # Upstream #28322: removing an environment no longer fails when a queued message can't be read.
+  @backlog @mobile @priority-high
+  Scenario: Unreadable local drafts cannot prevent removing an environment
+    Given a queued message or composer draft on the phone cannot be read
+    When the user removes its environment
+    Then removal succeeds and the cleanup failure is logged

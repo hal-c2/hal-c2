@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36755
 #   https://github.com/pingdotgg/t3code/pull/19336
 #   https://github.com/pingdotgg/t3code/pull/18168
 #   https://github.com/pingdotgg/t3code/pull/11368
@@ -278,3 +279,12 @@ Feature: Usage limit sources
     Given the user manages the providers of the machine "workstation"
     When the user adds a hub
     Then the hub is kept on "workstation" and not on any other machine
+
+  # Upstream #36755: pressing Enter in the Add CLIProxyAPI hub dialog did nothing because the
+  # Add hub footer button sat outside the form as a plain button.
+  @backlog @desktop @priority-low
+  Scenario: Pressing Enter in the Add CLIProxyAPI hub dialog submits a complete form
+    Given the user opens the "Add hub" dialog in Usage providers and fills in the Hub URL and Management key
+    When the user presses Enter in any of the hub text fields
+    Then the dialog submits and adds the hub
+    And pressing Enter while required fields are empty does not submit
