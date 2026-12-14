@@ -786,7 +786,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: ./.github/workflows/desktop-ljos.yml
+    uses: ./.github/workflows/desktop.yml
 
   phone:
     name: Phone
@@ -795,7 +795,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: ./.github/workflows/mobile-ljos.yml
+    uses: ./.github/workflows/mobile.yml
 
   # What the run says as one check: a skipped job passes; a failed or cancelled one does
   # not, and the check's annotations name it. Main's ruleset requires it. On a pull request

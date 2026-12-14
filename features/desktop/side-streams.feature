@@ -1,10 +1,10 @@
 # Sources:
-#   apps/desktop-ljos/shell/src/streams.rs (each of the shell's threads hands the window its news through a named stream of fixed size)
-#   apps/desktop-ljos/shell/src/mc.rs (the MC's messages wait for room rather than being dropped)
-#   apps/desktop-ljos/mc/src/driver.rs (what the shell sends its MC waits in a bounded queue too)
-#   apps/desktop-ljos/shell/src/device/mod.rs (a device screen's newest picture replaces the one the window has not drawn)
-#   apps/desktop-ljos/shell/src/folders/watch.rs (file changes are gathered per file, and an overflow rereads the folder)
-#   apps/desktop-ljos/shell/tests/features (runs these scenarios against a fake MC)
+#   apps/desktop/shell/src/streams.rs (each of the shell's threads hands the window its news through a named stream of fixed size)
+#   apps/desktop/shell/src/mc.rs (the MC's messages wait for room rather than being dropped)
+#   apps/desktop/mc/src/driver.rs (what the shell sends its MC waits in a bounded queue too)
+#   apps/desktop/shell/src/device/mod.rs (a device screen's newest picture replaces the one the window has not drawn)
+#   apps/desktop/shell/src/folders/watch.rs (file changes are gathered per file, and an overflow rereads the folder)
+#   apps/desktop/shell/tests/features (runs these scenarios against a fake MC)
 #   Shared domain: desktop/native-connection.feature connects the shell to its MC.
 
 Feature: What the shell's own threads hand its window is bounded
