@@ -121,8 +121,9 @@ defmodule HalC2.PreviewForward.Pipe do
   @impl true
   def terminate(_reason, %{socket: nil}), do: :ok
 
-  # A writer left with chunks writes them to a socket the app has closed
-  # (`exit_on_close`), or one this end closes now.
+  # A writer still running here has chunks nobody can take: the app closed its
+  # socket (`exit_on_close`), or this end is closing it now. It is killed
+  # rather than left to write; a normal close flushes first (`:flushed`).
   def terminate(_reason, %{socket: socket, writer: writer}) do
     if writer do
       Process.unlink(writer)
