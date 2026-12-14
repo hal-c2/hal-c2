@@ -93,6 +93,11 @@ pub(crate) fn flag_of(world: &World, name: &str, property: &str) -> bool {
 }
 
 /// A run of the thread, running, with the message that asked for it.
+/// The run `working` started.
+pub(crate) fn working_run(world: &mut World) -> String {
+    composing(world).run.clone()
+}
+
 pub(crate) fn working(world: &mut World) -> Outcome {
     let run = stream::start_running(world)?;
     composing(world).run = run.clone();

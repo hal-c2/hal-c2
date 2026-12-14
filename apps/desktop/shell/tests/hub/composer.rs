@@ -516,6 +516,191 @@ fn a_thread_the_mc_has_no_provider_for_is_not_switched_by_the_first_send() {
     assert!(sent[0].get("modelSelection").is_none(), "{sent:?}");
 }
 
+/// A hub on t1 running r1, its stream live, whose provider session is
+/// `steers` or not.
+pub fn running_with_session(steers: bool) -> Hub {
+    use crate::composer_queue::Streams;
+    let hub = on_threads(&["t1"]);
+    let mut row = thread_row("t1");
+    row[3]["activeRunId"] = json!("r1");
+    shell(&hub, vec![project(json!({})), row]);
+    let mut streams = Streams::default();
+    streams.answer(&hub);
+    use_session(&hub, &mut streams, 1, steers);
+    hub
+}
+
+/// Run `n` of t1 starts on provider session `n`, which `steers` or not;
+/// the runs before it are over, their sessions left behind as the MC
+/// leaves them (detached, never deleted).
+pub fn use_session(hub: &Hub, streams: &mut crate::composer_queue::Streams, n: u32, steers: bool) {
+    for earlier in 1..n {
+        streams.set(
+            hub,
+            "t1",
+            "run",
+            &format!("r{earlier}"),
+            json!({"status": "completed"}),
+        );
+    }
+    let (run, thread, session) = (format!("r{n}"), format!("pt{n}"), format!("s{n}"));
+    streams.set(
+        hub,
+        "t1",
+        "provider-session",
+        &session,
+        json!({"id": session, "capabilities": {"turns": {"supportsActiveSteering": steers}}}),
+    );
+    streams.set(
+        hub,
+        "t1",
+        "provider-thread",
+        &thread,
+        json!({"id": thread, "providerSessionId": session}),
+    );
+    streams.set(
+        hub,
+        "t1",
+        "run",
+        &run,
+        json!({"id": run, "ordinal": n, "status": "running", "providerThreadId": thread}),
+    );
+}
+
+#[test]
+fn a_session_that_cannot_steer_is_only_offered_the_queue() {
+    let hub = running_with_session(false);
+    let composer = hub.published("composer");
+    assert_eq!(composer["canSteer"], false);
+    assert_eq!(composer["followUpBehavior"], "queue");
+    // A send, even one asking for a steer or a restart, queues.
+    for intent in ["steer", "restart", ""] {
+        hub.dispatch(
+            "composer.text.set",
+            json!({"target": "env-1:t1", "text": "more", "cursor": 4}),
+        );
+        hub.dispatch("composer.submit", json!({"intent": intent}));
+        hub.mc.answer(&hub.engine, DISPATCH, Ok(json!({})));
+    }
+    let sent = commands(&hub);
+    assert_eq!(sent.len(), 3);
+    for command in sent {
+        assert_eq!(command["dispatchMode"]["type"], "queue_after_active");
+    }
+}
+
+#[test]
+fn a_session_that_steers_is_offered_the_steer() {
+    let hub = running_with_session(true);
+    let composer = hub.published("composer");
+    assert_eq!(composer["canSteer"], true);
+    assert_eq!(composer["followUpBehavior"], "steer");
+    send(&hub, "now");
+    assert_eq!(commands(&hub)[0]["deliveryIntent"], "steer");
+}
+
+#[test]
+fn a_thread_that_moved_from_a_provider_that_cannot_steer_to_one_that_can_is_offered_the_steer() {
+    use crate::composer_queue::Streams;
+    let hub = on_threads(&["t1"]);
+    let mut row = thread_row("t1");
+    row[3]["activeRunId"] = json!("r2");
+    shell(&hub, vec![project(json!({})), row]);
+    let mut streams = Streams::default();
+    streams.answer(&hub);
+    use_session(&hub, &mut streams, 1, false);
+    assert_eq!(hub.published("composer")["canSteer"], false);
+    // The first provider's session stays in the stream, detached.
+    use_session(&hub, &mut streams, 2, true);
+    let composer = hub.published("composer");
+    assert_eq!(composer["canSteer"], true);
+    assert_eq!(composer["followUpBehavior"], "steer");
+}
+
+/// A hub on t1 with a second thread, "Thread t2", and the draft "look @".
+fn mentioning_a_thread() -> Hub {
+    let hub = on_threads(&["t1", "t2"]);
+    hub.dispatch(
+        "composer.text.set",
+        json!({"target": "env-1:t1", "text": "look @", "cursor": 6}),
+    );
+    hub
+}
+
+#[test]
+fn choosing_a_thread_from_the_at_menu_carries_it_as_a_chip() {
+    let hub = mentioning_a_thread();
+    let offered = hub.published("composer")["suggestions"].clone();
+    assert!(
+        offered
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["id"] == "thread:env-1:t2" && item["label"] == "Thread t2"),
+        "{offered}"
+    );
+    // Not the thread it is typed in.
+    assert!(!offered.to_string().contains("thread:env-1:t1"));
+    hub.dispatch("composer.suggest.select", json!({"id": "thread:env-1:t2"}));
+    let composer = hub.published("composer");
+    let chips = composer["threadContexts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(chips.len(), 1, "{composer}");
+    assert_eq!(chips[0]["label"], "Thread t2");
+    assert_eq!(chips[0]["threadId"], "t2");
+    let id = chips[0]["id"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(
+        composer["text"],
+        format!("look [@Thread t2](hal-c2-context://v1/thread/thread_{id}) ")
+    );
+    // Choosing it again reuses the reference.
+    hub.dispatch(
+        "composer.text.set",
+        json!({"target": "env-1:t1", "text": "and @", "cursor": 5}),
+    );
+    hub.dispatch("composer.suggest.select", json!({"id": "thread:env-1:t2"}));
+    assert_eq!(
+        hub.published("composer")["threadContexts"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_chip_takes_its_link_out_of_the_draft_when_removed() {
+    let hub = mentioning_a_thread();
+    hub.dispatch("composer.suggest.select", json!({"id": "thread:env-1:t2"}));
+    let id = hub.published("composer")["threadContexts"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    hub.dispatch("composer.terminalContext.remove", json!({"id": id}));
+    let composer = hub.published("composer");
+    assert_eq!(composer["threadContexts"], json!([]));
+    assert_eq!(composer["text"].as_str().map(str::trim), Some("look"));
+}
+
+#[test]
+fn a_send_names_the_carried_thread_in_its_context() {
+    let hub = mentioning_a_thread();
+    hub.dispatch("composer.suggest.select", json!({"id": "thread:env-1:t2"}));
+    hub.dispatch("composer.submit", json!({}));
+    let sent = commands(&hub);
+    let record = &sent[0]["context"]["records"][0];
+    assert_eq!(record["kind"], "thread");
+    assert_eq!(record["threadId"], "t2");
+    assert_eq!(record["title"], "Thread t2");
+    assert!(
+        sent[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hal-c2-context://v1/thread/thread_")
+    );
+}
+
 fn publish_providers(hub: &Hub, providers: Vec<Json>) {
     hub.mc.frame(
         &hub.engine,
