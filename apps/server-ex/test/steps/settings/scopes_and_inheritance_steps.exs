@@ -745,7 +745,7 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
 
   step "it is replaced in one step so a crash never leaves half a file", context do
     # Written beside itself and renamed over: no temporary file is left behind.
-    refute File.exists?(settings_path() <> ".tmp")
+    refute File.exists?(settings_path() <> ".hal-c2.tmp")
     assert {:ok, %{}} = JSON.decode(File.read!(settings_path()))
     context
   end

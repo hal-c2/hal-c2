@@ -261,7 +261,7 @@ Feature: Where HAL-C2 keeps its files
 
     # Upstream #30689: `t3 pair --base-dir` with no server running for that home said to start
     # one with a command that used the default home, so following it failed the same way.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Pairing a home with no server running names the start command for that home
       Given no server is running for the HAL-C2 home "/srv/sandbox"
       When the user runs "hal-c2 pair" for the HAL-C2 home "/srv/sandbox"
@@ -411,14 +411,14 @@ Feature: Where HAL-C2 keeps its files
       Then the threads, settings, provider sign-ins and secrets are all still there
       And downloaded tools are fetched again when they are next needed
 
-    @backlog @mc
+    @mc
     Scenario: A settings file that is a symbolic link stays one when saved
       Given settings.json is a symbolic link into a dotfiles repository
       When settings are saved
       Then the target file is rewritten and the link remains
 
     # Upstream #25604: a save through exactly 40 links was refused though the system reads such a path.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: A save follows as many links as the system does
       Given settings.json is reached through a chain of <count> symbolic links
       When settings are saved

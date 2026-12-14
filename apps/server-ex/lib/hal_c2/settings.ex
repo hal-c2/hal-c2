@@ -871,7 +871,7 @@ defmodule HalC2.Settings do
   # A rules file that cannot be written fails the edit, not the table every service reads.
   defp edit_keybindings_file(fun) do
     rules = fun.(HalC2.Keybindings.rules())
-    HalC2.Keybindings.write(rules)
+    write!(HalC2.Keybindings.path(), rules)
     {:ok, rules}
   rescue
     exception -> {:error, Exception.message(exception)}
@@ -1342,26 +1342,67 @@ defmodule HalC2.Settings do
   defp publish(settings, version, held),
     do: :ets.insert(__MODULE__, [{:settings, {settings, version}}, {:held, held}])
 
-  # Written to a temporary file and renamed, so a crash never leaves half a file.
+  # Written to a temporary file and renamed, so a crash never leaves half a file. A
+  # settings file that is a symbolic link (into a dotfiles repository) is written where
+  # the link leads: the temporary file sits beside that target and replaces it, so the
+  # link stays and the save is as atomic as one without a link. The temporary file is
+  # `<file>.hal-c2.tmp`, a name that says whose it is: beside a link's target a plain
+  # `<file>.tmp` can be the user's own, and staging there would overwrite it.
   defp write!(path, settings), do: path |> stage!(settings) |> commit!()
 
+  # Where a save of `path` lands: the end of its links, as many as Linux follows (40).
+  defp target!(path) do
+    HalC2.Paths.canonical(path, 40) ||
+      raise File.Error, reason: :eloop, action: "write", path: path
+  end
+
   defp stage!(path, settings) do
+    path = target!(path)
     File.mkdir_p!(Path.dirname(path))
-    tmp = path <> ".tmp"
+    tmp = path <> ".hal-c2.tmp"
     File.write!(tmp, JSON.encode_to_iodata!(settings))
     File.chmod!(tmp, 0o600)
     {tmp, path}
   end
 
   # Each of `files` written beside itself, then all moved into place in order, so one
-  # that cannot be written moves none. Whatever fails, nothing is left beside them.
-  defp write_all!(files) do
-    files |> Enum.map(fn {path, data} -> stage!(path, data) end) |> Enum.each(&commit!/1)
-  rescue
-    exception ->
-      for {path, _} <- files, do: File.rm(path <> ".tmp")
-      reraise exception, __STACKTRACE__
+  # that cannot be written moves none. Whatever fails, nothing this call wrote is left
+  # beside them, and nothing it did not write is removed: a link's target can sit in a
+  # dotfiles folder whose other files are the user's.
+  # `files` are this MC's own: the settings, shared settings and keybindings files.
+  defp write_all!(files), do: files |> stage_all!([]) |> commit_all!()
+
+  defp stage_all!([], staged), do: Enum.reverse(staged)
+
+  defp stage_all!([{path, data} | rest], staged) do
+    moves =
+      try do
+        [stage!(path, data) | staged]
+      rescue
+        exception ->
+          unstage(staged)
+          reraise exception, __STACKTRACE__
+      end
+
+    stage_all!(rest, moves)
   end
+
+  defp commit_all!([]), do: :ok
+
+  defp commit_all!([move | rest] = left) do
+    try do
+      commit!(move)
+    rescue
+      exception ->
+        unstage(left)
+        reraise exception, __STACKTRACE__
+    end
+
+    commit_all!(rest)
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp unstage(moves), do: for({tmp, _path} <- moves, do: File.rm(tmp))
 
   defp commit!({tmp, path}), do: File.rename!(tmp, path)
 end
