@@ -28,6 +28,7 @@
 #   apps/web/src/components/ChatView.tsx (typing and pasting with nothing focused, focus on returning
 #     to the window, page keys from the composer)
 #   https://github.com/pingdotgg/t3code/pull/29179
+#   https://github.com/pingdotgg/t3code/pull/26692
 
 Feature: Keyboard focus and keyboard-only use
   Everything a user can do with the pointer can be done from the keyboard, and focus lands
@@ -448,6 +449,13 @@ Feature: Keyboard focus and keyboard-only use
         | before | after |
         | off    | on    |
         | on     | off   |
+
+    # Upstream #26692: entering the message composer announced "Message" twice to screen readers.
+    @backlog @desktop @priority-low
+    Scenario: Screen readers announce the composer once without duplicating "Message"
+      Given a screen reader is active
+      When focus moves into the message composer
+      Then the composer's accessible label is announced once without repeating "Message"
 
   # Upstream #23780: a screen reader's heading wrap landed mid-thread, because only rows near the
   # view were there to be read.

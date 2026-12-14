@@ -12,6 +12,7 @@
 #   apps/web/src/routes/__root.tsx (the "Invalid keybindings configuration" warning and its "Open keybindings.json")
 #   https://github.com/pingdotgg/t3code/pull/29678
 #   https://github.com/pingdotgg/t3code/pull/34799
+#   https://github.com/pingdotgg/t3code/pull/23775
 
 Feature: Customising keybindings
   Custom rules live in keybindings.json in the HAL-C2 home. Each rule names a key, a command and
@@ -116,6 +117,14 @@ Feature: Customising keybindings
       Given two clients are connected to the MC
       When both add a different keybinding rule at the same moment
       Then keybindings.json holds both rules
+
+    # Upstream #23775: touching or revalidating an unchanged keybindings.json (for example an
+    # atime update) emitted a redundant keybindings change event.
+    @backlog @mc
+    Scenario: Revalidating an unchanged keybindings file emits no redundant update
+      Given keybindings.json has already been loaded by connected clients
+      When the MC revalidates keybindings.json and its resolved rules have not changed
+      Then no redundant keybindings change event is broadcast to clients
 
   Rule: Clients merge custom rules with the defaults
 

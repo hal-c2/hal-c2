@@ -23,6 +23,7 @@
 # Delivery itself is the web-push plugin's (@plugin-web-push, features/plugins/web-push.feature):
 # the core decides an alert is due, the plugin carries it to the phone. The @mc scenarios below
 # run with that plugin on, as it ships.
+#   https://github.com/pingdotgg/t3code/pull/26557
 
 Feature: Push notifications and live agent activity
   A phone is told when an agent finishes, fails, needs approval or asks a question, and can
@@ -760,3 +761,14 @@ Feature: Push notifications and live agent activity
     Given the phone already announced a finished thread
     When another thread changes or a subagent disappears
     Then the phone receives no second alert for the finished thread
+
+  # Upstream #26557: when OS notification permission was granted but fetching a push token failed,
+  # registration sent notificationsEnabled: false and still reported "Notifications enabled" on a
+  # fresh device, or disabled notifications on an already-registered device during refresh.
+  @backlog @mobile
+  Scenario: Push-token lookup failures do not misreport or disable notifications
+    Given notification permission is granted on the phone
+    When reading the device push token fails during initial registration
+    Then settings do not claim notifications are enabled without a valid push token
+    When reading the device push token fails transiently on an already-registered device
+    Then the device keeps its previously registered push token and notifications remain enabled

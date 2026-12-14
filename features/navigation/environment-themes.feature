@@ -12,6 +12,8 @@
 #   apps/desktop-qt/src/ThemeStore.cpp
 #   apps/desktop-qt/src/native/ThemeController.cpp (follows the themes its own MC publishes)
 #   https://github.com/pingdotgg/t3code/pull/34700
+#   https://github.com/pingdotgg/t3code/pull/35247
+#   https://github.com/pingdotgg/t3code/pull/36042
 
 Feature: Environment themes and the desktop shell theme
   A machine can publish themes for the clients it serves, and set a default that connected
@@ -129,6 +131,32 @@ Feature: Environment themes and the desktop shell theme
     Scenario: Extra connections do not impose their themes
       Given the user connected a second environment that publishes "sunrise"
       Then "sunrise" is not offered
+
+    # Upstream #36042: launching the app with a published environment theme selected flashed the
+    # default palette until the server reconnected and re-published the theme.
+    @backlog @desktop
+    Scenario: A selected published environment theme paints from the first frame on launch
+      Given the user previously selected a published environment theme "nightfall"
+      When the desktop app launches again before the MC finishes reconnecting
+      Then the first painted frame already uses the cached "nightfall" theme palette
+
+    # Upstream #35247: agents can read available themes and styling guidance, publish or switch
+    # environment themes (including custom styling) and switch light/dark/system mode, while clients
+    # reject remote loads inside theme styling rules.
+    @backlog @mc @desktop
+    Scenario: An agent reads themes, applies a new theme, and switches light or dark mode
+      Given an agent has environment settings permission on the MC
+      When the agent reads the server's themes and styling guide
+      And applies a new theme with palette colors and custom styling rules or switches to dark mode
+      Then the theme is published on the MC and connected clients switch to it immediately
+
+    # Upstream #35247: theme custom styling dropped remote URLs, @import, and image-set loads so an
+    # imported theme or prompt-injected agent cannot exfiltrate screen state to another host.
+    @backlog @desktop @priority-high
+    Scenario: Theme custom styling rejects remote resource loads
+      Given a theme includes custom styling rules referencing remote URLs or external imports
+      When a client applies that theme
+      Then any rule that could load a remote resource is dropped while safe inline styling still applies
 
   Rule: A default theme set on the server
 

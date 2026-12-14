@@ -146,6 +146,8 @@
 #   https://github.com/pingdotgg/t3code/pull/24573
 #   https://github.com/pingdotgg/t3code/pull/35645
 #   https://github.com/pingdotgg/t3code/pull/35664
+#   https://github.com/pingdotgg/t3code/pull/36490 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/24658 (dropped)
 
 Feature: In-app preview browser
   A thread can keep browser tabs beside it for the app it is building. The MC remembers each
@@ -2927,6 +2929,24 @@ Feature: In-app preview browser
       When five minutes pass with no tab open
       Then the browser behind agent tabs quits, and the next tab starts a fresh one
 
+
+    # Upstream #36490: `t3 browser setup` checked only that the AppArmor profile file existed on
+    # disk and skipped loading it into the kernel when it was unloaded.
+    # Dropped: the MC runs no headless browser of its own, so there is no browser setup or AppArmor profile.
+    @dropped @mc
+    Scenario: Browser setup reloads an AppArmor profile that is on disk but not loaded
+      Given a Linux host has the browser AppArmor profile on disk but not loaded in the kernel
+      When the operator runs browser setup
+      Then browser setup loads the AppArmor profile into the kernel instead of treating it as already ready
+
+    # Upstream #24658: server-hosted Playwright browser tabs rendered light despite the default
+    # appearance setting, and server-adopted popups lost the opener's appearance preference.
+    # Dropped: the MC runs no browser of its own; desktop browser tabs follow System/default appearance per #35038.
+    @dropped @mc
+    Scenario: Server-hosted browser tabs and popups follow the default appearance
+      Given the default browser appearance is set to dark or system
+      When the MC opens a server-hosted browser tab or adopts a popup from it
+      Then the server-hosted tab and popup use the configured appearance instead of forcing light
 
     # Upstream #19579: the phone closes a thread's browser tabs; the last one closed returns to the thread,
     # and a user without permission to operate previews cannot close them.

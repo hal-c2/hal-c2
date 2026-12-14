@@ -57,6 +57,7 @@
 #   https://github.com/pingdotgg/t3code/pull/19553
 #   https://github.com/pingdotgg/t3code/pull/34916
 #   https://github.com/pingdotgg/t3code/pull/35119
+#   https://github.com/pingdotgg/t3code/pull/24478
 
 Feature: Repository status and working tree changes
   The checkout behind a thread reports its branch, its uncommitted changes and how it stands
@@ -616,6 +617,7 @@ Feature: Repository status and working tree changes
     Then git is asked once for the checkout's status
     And all five get the same answer
 
+  # Upstream #24478: overlapping VCS status refreshes share one follow-up refresh instead of running once per caller.
   # Upstream #27103: every refresh a subscriber asked for ran the checkout's git commands again.
   @mc @backlog @priority-low
   Scenario: A burst of refreshes reads the checkout at most twice

@@ -86,6 +86,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35070
 #   https://github.com/pingdotgg/t3code/pull/35376
 #   https://github.com/pingdotgg/t3code/pull/35865
+#   https://github.com/pingdotgg/t3code/pull/25801
+#   https://github.com/pingdotgg/t3code/pull/27882
+#   https://github.com/pingdotgg/t3code/pull/24215
 
 @plugin-github @plugin-forgejo
 Feature: Browsing pull requests
@@ -2611,3 +2614,27 @@ Feature: Browsing pull requests
     Given the user is viewing the Pull Requests list
     When a thread is linked to or unlinked from a pull request
     Then the pull request's linked-thread count updates immediately from the link change event without polling
+
+  # Upstream #25801: on Windows, Azure DevOps CLI commands inherited a non-UTF-8 code page and
+  # corrupted non-ASCII characters and emoji in PR titles, descriptions and comments.
+  @backlog @mc
+  Scenario: Azure DevOps CLI runs in UTF-8 on Windows so non-ASCII pull request text is preserved
+    Given HAL-C2 runs on Windows against an Azure DevOps repository
+    When the MC reads or writes a pull request title, description or comment containing non-ASCII text and emoji
+    Then the Azure CLI runs in UTF-8 mode and preserves those characters without mojibake
+
+  # Upstream #27882: when one environment failed while loading the Pull Requests page across
+  # multiple environments, the warning and error banners omitted which environment failed.
+  @backlog @desktop
+  Scenario: Pull request list errors name the environment that failed
+    Given the Pull Requests page loads from two environments "Local" and "Build Box"
+    And "Build Box" is unreachable when pull requests are loaded
+    Then the warning banner and empty error state prefix the failure message with "Build Box:"
+
+  # Upstream #24215: GitLab merge requests with long descriptions exceeded the CLI buffer limit
+  # and caused the merge request list to fail as Unavailable.
+  @backlog @mc
+  Scenario: GitLab merge requests with very long descriptions still load in the list
+    Given a GitLab project has merge requests whose descriptions total several megabytes
+    When the user opens the pull request list for that project
+    Then the merge requests load normally up to 16 MiB of output instead of failing as Unavailable

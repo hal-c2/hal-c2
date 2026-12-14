@@ -48,6 +48,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29635
 #   https://github.com/pingdotgg/t3code/pull/36057
 #   https://github.com/pingdotgg/t3code/pull/29306
+#   https://github.com/pingdotgg/t3code/pull/24623
 
 Feature: The desktop app runs its own MC
   Started on its own, the Qt desktop app starts an MC on this machine and connects to
@@ -224,6 +225,16 @@ Feature: The desktop app runs its own MC
       When the desktop app starts
       Then it detects the active home lock before spawning a new MC and attaches to the existing owner
 
+
+    # Upstream #24623: a GUI-launched POSIX desktop app lacked ANDROID_HOME / ANDROID_SDK_ROOT
+    # from the user's login shell, yet must not override an explicit launch environment value.
+    @backlog @desktop
+    Scenario: A GUI-launched POSIX desktop app inherits the login shell's Android SDK location when unset
+      Given the desktop app is launched from a POSIX GUI session with neither ANDROID_HOME nor ANDROID_SDK_ROOT set
+      And the user's login shell sets ANDROID_HOME or ANDROID_SDK_ROOT
+      When the desktop app starts its local environment
+      Then it inherits the login shell's Android SDK variable
+      But if ANDROID_HOME or ANDROID_SDK_ROOT was already set in the launch environment it is left unchanged
 
   Rule: Starting again reuses the environment
 

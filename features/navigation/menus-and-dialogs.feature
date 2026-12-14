@@ -13,6 +13,8 @@
 #   Shared domain: navigation/windows.feature owns the context menus the shell draws itself;
 #   navigation/command-palette.feature owns the palette's own keys.
 #   https://github.com/pingdotgg/t3code/pull/32643
+#   https://github.com/pingdotgg/t3code/pull/36250
+#   https://github.com/pingdotgg/t3code/pull/24889
 
 Feature: Menus, pickers and confirmations
   A menu, picker or popover closes when the user asks it to and gives focus back to what
@@ -164,3 +166,19 @@ Feature: Menus, pickers and confirmations
       Given the window is short and the "Transcribe with" list opens up to the window's top edge
       When the user clicks "Off", which lies over the title bar
       Then "Off" is chosen and the list closes
+
+    # Upstream #36250: clicking on the desktop window header drag strip outside an open popover
+    # or menu did not dismiss the overlay.
+    @backlog @desktop
+    Scenario: Clicking over the desktop window header closes an open overlay
+      Given a menu, popover or picker overlay is open in the desktop app
+      When the user clicks outside the overlay on the window's top header strip
+      Then the overlay closes
+
+    # Upstream #24889: opening a message link's context menu from the keyboard (Menu key or
+    # Shift+F10) left no menu item selected for screen readers and keyboard navigation.
+    @backlog @desktop
+    Scenario: Keyboard-opened context menus on message links select their first item
+      Given focus is on a link inside a thread message
+      When the user opens its context menu from the keyboard
+      Then the first menu item is selected immediately for keyboard navigation and screen readers

@@ -55,6 +55,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33093
 #   https://github.com/pingdotgg/t3code/pull/30556
 #   https://github.com/pingdotgg/t3code/pull/35055
+#   https://github.com/pingdotgg/t3code/pull/31170
+#   https://github.com/pingdotgg/t3code/pull/23439
 
 @plugin-github @plugin-forgejo
 Feature: Acting on a pull request
@@ -1809,3 +1811,19 @@ Feature: Acting on a pull request
     Given a Forgejo repository permits only fast-forward merges
     When the user merges an eligible pull request
     Then the target advances to the head without a merge commit
+
+  # Upstream #31170: local pull request checkout on Azure DevOps passed an unsupported --detect
+  # flag to the Azure CLI and failed.
+  @backlog @mc
+  Scenario: Local pull request checkout succeeds on Azure DevOps
+    Given an Azure DevOps repository has an open pull request
+    When the user checks out that pull request locally
+    Then the checkout succeeds without passing unsupported flags to the Azure CLI
+
+  # Upstream #23439: creating a GitLab merge request from a fork branch targeted the wrong project
+  # instead of creating the merge request in the source fork project targeting the upstream project.
+  @backlog @mc
+  Scenario: Creating a GitLab merge request from a fork targets the upstream project
+    Given a local branch pushes to a GitLab fork whose upstream repository is another GitLab project
+    When the user creates a merge request from that fork branch
+    Then the MC creates the merge request in the fork project targeting the resolved upstream project

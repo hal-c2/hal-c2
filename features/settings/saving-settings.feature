@@ -11,6 +11,7 @@
 #   settings/scopes-and-inheritance.feature holds the MC's side of the document.
 #   https://github.com/pingdotgg/t3code/pull/23427
 #   https://github.com/pingdotgg/t3code/pull/35110
+#   https://github.com/pingdotgg/t3code/pull/35741
 
 Feature: Saving settings from the desktop
   The desktop reads and saves the MC's settings document, and keeps what belongs to this
@@ -107,6 +108,14 @@ Feature: Saving settings from the desktop
       Given a client has asked for its settings and not yet received them
       When another client changes a setting
       Then the first client receives its settings followed by that change
+
+    # Upstream #35741: making two rapid consecutive changes to project settings could let the
+    # second write overwrite the first with stale state.
+    @backlog @desktop
+    Scenario: Rapid consecutive changes to project settings are both preserved
+      Given the user has project settings open for "shop"
+      When the user changes two project settings in quick succession before the first save finishes
+      Then the saves are serialised so both changes persist and the second save does not revert the first
 
   Rule: This device's preferences stay on this device
 

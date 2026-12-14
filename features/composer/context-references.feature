@@ -85,6 +85,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36104
 #   https://github.com/pingdotgg/t3code/pull/27851
 #   https://github.com/pingdotgg/t3code/pull/27414
+#   https://github.com/pingdotgg/t3code/pull/35701
 
 Feature: Referencing files, skills, commands and context
   The user pulls things into a message by typing a trigger character or by
@@ -1337,3 +1338,11 @@ Feature: Referencing files, skills, commands and context
     Given the user opens the "/" command menu or "$" skill picker and an item has a long description
     When the user hovers or arrow-keys onto that suggestion
     Then a tooltip displays the complete description without shifting menu rows or stealing editor focus
+
+  # Upstream #35701: truncating a long reply context label sliced UTF-16 code units and could
+  # split an emoji surrogate pair in half.
+  @backlog @desktop @mobile
+  Scenario: Shortening a reply context label stops before splitting an emoji
+    Given the user replies to a long message whose cutoff boundary falls inside an emoji
+    When the composer displays the shortened reply context label
+    Then the label truncates cleanly before the emoji instead of emitting a broken surrogate half

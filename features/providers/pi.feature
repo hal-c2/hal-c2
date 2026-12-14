@@ -67,6 +67,7 @@
 #   https://github.com/pingdotgg/t3code/commit/f03db4fbef59c42113e37c32897bf4d25d31cb2b
 #   https://github.com/pingdotgg/t3code/pull/28798
 #   https://github.com/pingdotgg/t3code/pull/24110
+#   https://github.com/pingdotgg/t3code/pull/23506
 
 @plugin-pi @mc @priority-low
 # Pi has no built-in subagents, so the subagents setting (features/settings/subagents.feature) has nothing to turn off here.
@@ -1390,3 +1391,11 @@ Feature: Pi
     When the user opens a text-generation model picker
     Then that extension-only Pi model is omitted while remaining available in the new-thread model picker
     And if a saved text-generation selection points to a Pi provider that cannot run without extensions, the MC falls back to a ready provider
+
+  # Upstream #23506: Pi extension info notifications were rendered in the timeline with the
+  # orange warning alert style instead of an informational style.
+  @backlog @mc @desktop @mobile
+  Scenario: Pi info notifications render with an informational style rather than as warnings
+    Given a Pi extension emits a system notification with level "info"
+    When the notification appears in the thread timeline
+    Then it is styled as an informational notice rather than an orange warning alert

@@ -79,6 +79,8 @@
 #   https://github.com/pingdotgg/t3code/pull/29462
 #   https://github.com/pingdotgg/t3code/pull/28481
 #   https://github.com/pingdotgg/t3code/pull/35599
+#   https://github.com/pingdotgg/t3code/pull/36445
+#   https://github.com/pingdotgg/t3code/pull/36472
 
 Feature: Updating the server, the desktop app and providers
   The app and the MC can live on different machines and update separately.
@@ -1220,6 +1222,15 @@ Feature: Updating the server, the desktop app and providers
       Then the updater takes the newer nightly from the fixed pointer without needing to scan the release API
       And when neither the feed nor the pointer offers a newer build it still falls back to scanning the release list
 
+    # Upstream #36445: the Update everything machine list had no table semantics and truncated
+    # long machine names without exposing the full name to screen readers.
+    @backlog @desktop @priority-low
+    Scenario: Screen readers read the Update everything machine list as a table
+      Given updates are available across several connected machines including one with a long name
+      When a screen reader user inspects the Update everything machine list
+      Then the list is exposed as a table with column headers, rows and cells
+      And each machine cell exposes the machine's full untruncated name
+
   Rule: Updating providers
 
     @mc
@@ -1566,6 +1577,15 @@ Feature: Updating the server, the desktop app and providers
       And the updater ends its output with a hint to run its diagnostics
       When the user updates Claude
       Then the update fails with a message naming "release host unreachable"
+
+
+    # Upstream #36472: mise updates looked up only short tool names and missed tools configured
+    # by their backend name (such as "npm:@openai/codex").
+    @backlog @mc
+    Scenario: mise updates a provider tool configured by its backend name
+      Given a provider is installed through mise under its backend name rather than a short alias
+      When the user updates that provider
+      Then the MC matches the configured mise tool and runs the upgrade with that backend name
 
   Rule: Maintaining an environment from a phone
 

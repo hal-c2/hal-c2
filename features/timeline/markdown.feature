@@ -135,6 +135,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35552
 #   https://github.com/pingdotgg/t3code/pull/35535
 #   https://github.com/pingdotgg/t3code/pull/29511
+#   https://github.com/pingdotgg/t3code/pull/36461
 
 Feature: Formatted messages
   Messages are written in Markdown. The timeline shows headings, lists, quotes, code and
@@ -2136,3 +2137,11 @@ Feature: Formatted messages
     And an assistant message contains a math equation with a bare "%" character
     When the message is rendered in the timeline
     Then the equation typesets by escaping the bare percent sign instead of falling back to raw TeX
+
+  # Upstream #36461: long-pressing a blockquote on iOS lifted a transparent preview directly over
+  # adjacent thread text instead of painting an opaque card surface.
+  @backlog @mobile
+  Scenario: Long-pressing a blockquote on iOS keeps its preview legible over the thread
+    Given an assistant reply on iOS contains a multi-line blockquote beside surrounding paragraphs
+    When the user long-presses the blockquote to open its copy menu
+    Then the lifted blockquote preview renders on an opaque surface and does not overlap surrounding thread text unreadably

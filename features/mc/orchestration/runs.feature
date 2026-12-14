@@ -50,6 +50,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34912
 #   https://github.com/pingdotgg/t3code/pull/35013
 #   https://github.com/pingdotgg/t3code/pull/35948
+#   https://github.com/pingdotgg/t3code/pull/23650
 Feature: Runs and turns
   Sending a message to an idle thread starts a run. The engine records the
   message, the run, its attempt and its root node, starts the provider turn, and
@@ -995,3 +996,11 @@ Feature: Runs and turns
     When the stop request finishes
     Then the MC waits for both the provider turn and the run attempt to settle
     And the recorded outcome keeps the usage-limit failure instead of overwriting it as cancelled
+
+  # Upstream #23650: when an invalid provider event failed schema decoding, logging the error
+  # triggered a second schema validation failure that obscured the original cause.
+  @backlog @mc
+  Scenario: An invalid provider event reports its event type and original validation cause cleanly
+    Given a provider emits an event that fails schema validation
+    When the MC handles that invalid provider event
+    Then it reports the event type and original validation error without raising a secondary schema failure

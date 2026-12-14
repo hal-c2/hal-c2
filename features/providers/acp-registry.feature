@@ -124,6 +124,8 @@
 #   https://github.com/pingdotgg/t3code/pull/25879
 #   https://github.com/pingdotgg/t3code/pull/28822
 #   https://github.com/pingdotgg/t3code/pull/24012
+#   https://github.com/pingdotgg/t3code/pull/30544
+#   https://github.com/pingdotgg/t3code/pull/23584
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -3054,3 +3056,19 @@ Feature: ACP registry agents
     When the MC converts the elicitation form into a pending user-input request
     Then the request presents one question keeping the original header, question text and choice labels and descriptions
     And a custom answer routes back through "q0__other" while preserving cancellation and attachment references
+
+  # Upstream #30544: owned ACP .cmd shim launches on Windows detached stdio pipes and hung
+  # during agent startup.
+  @backlog @mc
+  Scenario: Owned ACP .cmd shims on Windows keep stdio pipes attached
+    Given HAL-C2 runs on Windows and starts an owned ACP registry agent packaged behind a ".cmd" shim
+    When the MC spawns that ACP agent process
+    Then the process stays attached to its stdio pipes so ACP requests and responses flow without hanging
+
+  # Upstream #23584: pasting or typing more than 120 characters into ACP Registry search sent an
+  # oversized query and failed server schema validation.
+  @backlog @desktop
+  Scenario: ACP Registry search clamps queries longer than 120 characters
+    Given the user opens the ACP Registry search box
+    When the user pastes or submits a search query longer than 120 characters
+    Then the query is clamped to the 120-character limit and searches cleanly without a validation error

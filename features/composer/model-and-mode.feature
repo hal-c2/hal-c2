@@ -58,6 +58,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28459
 #   https://github.com/pingdotgg/t3code/pull/16546
 #   https://github.com/pingdotgg/t3code/pull/23479
+#   https://github.com/pingdotgg/t3code/pull/24619
 
 Feature: Choosing the model, effort, permissions and workspace for a turn
   Before sending, the user decides which model runs the turn, how hard it
@@ -1184,3 +1185,11 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Given the current model uses high effort and another model has no remembered traits
     When the user switches to that other model
     Then the composer uses the new model's defaults
+
+  # Upstream #24619: seeded default composer models could overwrite the model or traits already
+  # selected on a thread that had started.
+  @backlog @desktop
+  Scenario: Seeded default models yield to a started thread's selection
+    Given a thread has already started with a chosen provider model and traits
+    When default composer models are seeded or refreshed
+    Then the started thread keeps its selected model and traits instead of being overwritten by the seeded default

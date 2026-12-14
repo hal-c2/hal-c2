@@ -42,6 +42,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35400
 #   https://github.com/pingdotgg/t3code/pull/33877
 #   https://github.com/pingdotgg/t3code/pull/23627
+#   https://github.com/pingdotgg/t3code/pull/36072
 
 Feature: Picking, switching and creating branches
   The user moves a thread's checkout between refs, or makes a new one, from the thread
@@ -587,3 +588,11 @@ Feature: Picking, switching and creating branches
     Given a new worktree starts from a branch whose label begins with "From "
     When the branch label is shown in the composer or thread details panel
     Then the space between "From" and the branch name is preserved even when the name is middle-truncated
+
+  # Upstream #36072: refreshing the current branch waited behind a slow detailed git status diff
+  # instead of reading HEAD directly and publishing the branch update right away.
+  @backlog @mc @priority-low
+  Scenario: Branch refresh publishes the new HEAD immediately without waiting for detailed Git status
+    Given a detailed Git status diff is taking a long time to finish in a large checkout
+    When the branch changes and a branch refresh runs
+    Then the MC reads HEAD directly and publishes the updated branch immediately without waiting for the detailed status diff

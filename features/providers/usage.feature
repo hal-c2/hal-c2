@@ -51,6 +51,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35423
 #   https://github.com/pingdotgg/t3code/pull/35497
 #   https://github.com/pingdotgg/t3code/pull/36237
+#   https://github.com/pingdotgg/t3code/pull/24319
 
 Feature: Usage
   Usage adds up token use and estimated API-equivalent cost from the provider CLIs' own
@@ -784,3 +785,11 @@ Feature: Usage
     Given Cursor is signed in with Cursor account usage enabled and the user belongs to a Cursor team
     When the MC syncs Cursor account usage history
     Then team usage events are discovered and merged with personal usage events without duplicating entries
+
+  # Upstream #24319: when Windows and a WSL backend pointed at the same shared provider transcript
+  # directory, Usage counted those sessions twice.
+  @backlog @mc @desktop
+  Scenario: Shared Windows and WSL provider transcript directories are counted once in Usage
+    Given Windows and a WSL environment both read transcripts from the same underlying provider directory
+    When the user views Usage across environments
+    Then each shared transcript is counted only once

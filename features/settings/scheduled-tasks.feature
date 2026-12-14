@@ -48,6 +48,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28585
 #   https://github.com/pingdotgg/t3code/pull/29851
 #   https://github.com/pingdotgg/t3code/pull/23111
+#   https://github.com/pingdotgg/t3code/pull/23578
 
 Feature: Scheduled tasks
   A scheduled task sends a saved prompt to a project on a timer, either at
@@ -440,6 +441,16 @@ Feature: Scheduled tasks
       Given a task "Check Sentry"
       When the user deletes the task
       Then it no longer runs and is no longer listed
+
+    # Upstream #23578: deleting a scheduled task on desktop removed it immediately without
+    # confirmation, unlike mobile.
+    @backlog @desktop
+    Scenario: Deleting a scheduled task on the desktop asks to confirm first
+      Given a scheduled task "Check Sentry"
+      When the user starts deleting "Check Sentry" on the desktop
+      Then a confirmation dialog names "Check Sentry" and warns that deleting it cannot be undone
+      When the user cancels the confirmation
+      Then "Check Sentry" remains listed and scheduled
 
     @shared @priority-low
     Scenario: A link to a task that is gone says so

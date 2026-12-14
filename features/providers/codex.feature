@@ -132,6 +132,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35883
 #   https://github.com/pingdotgg/t3code/pull/36223
 #   https://github.com/pingdotgg/t3code/pull/27928
+#   https://github.com/pingdotgg/t3code/pull/36501
 
 @plugin-codex @mc
 Feature: Codex
@@ -2087,6 +2088,14 @@ Feature: Codex
     Then the model controls offer a Cyber Access choice that defaults to Standard unless Daybreak is configured or required
     And each started turn sends the selected cyber access program to Codex
     And custom models or API-key logins with cyber access disabled do not show the selector
+
+  # Upstream #36501: intentionally stopping a dev server started by a Codex agent woke Codex
+  # with a crash notification as if the background command had died unexpectedly.
+  @backlog @mc
+  Scenario: Intentionally stopping an agent-started server does not wake Codex as a crash
+    Given a Codex thread started a background dev server
+    When the user or HAL-C2 intentionally stops that background server
+    Then Codex is not woken with a command-crashed notification
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

@@ -34,6 +34,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29814
 #   https://github.com/pingdotgg/t3code/pull/28832
 #   https://github.com/pingdotgg/t3code/pull/22947
+#   https://github.com/pingdotgg/t3code/pull/36559
 
 Feature: Unread and status in the thread list
   Each thread says whether it needs the user, is busy, or has finished work the user has
@@ -469,3 +470,11 @@ Feature: Unread and status in the thread list
     When the continuation starts on its own
     Then the Working timer keeps counting from when the work started
     But a message the user sends to an idle thread starts a fresh timer
+
+  # Upstream #36559: opening an unread thread while disconnected failed to mark it read and never
+  # retried after reconnecting unless another update arrived for that thread.
+  @backlog @desktop @mobile
+  Scenario: Opening an unread thread while disconnected marks it read after reconnecting
+    Given the user opens an unread thread while the connection to its environment is offline
+    When the client reconnects and no further activity arrives on that thread
+    Then the client retries marking the thread as visited and clears its unread badge

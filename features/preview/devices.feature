@@ -50,6 +50,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28258
 #   https://github.com/pingdotgg/t3code/pull/35468
 #   https://github.com/pingdotgg/t3code/pull/35994
+#   https://github.com/pingdotgg/t3code/pull/25121
 
 Feature: Device panel
   A thread's Device tab lists the simulators and emulators of the thread's environment,
@@ -743,6 +744,15 @@ Feature: Device panel
       When the stream closes because the Simlock lease expired or was terminated
       Then the viewer stops attempting to reconnect
       And it keeps showing the lease end reason rather than a generic disconnect message
+
+    # Upstream #25121: adb screencap on Android devices such as multi-display foldables can
+    # emit text warnings around the PNG bytes, producing a corrupt 0x0 screenshot.
+    @backlog @mc @desktop @plugin-devices
+    Scenario: Android screenshots ignore surrounding adb warnings and fail clearly without a valid PNG
+      Given an Android device's screencap output includes warning lines around the PNG payload
+      When a user or agent captures a screenshot of that Android device
+      Then HAL-C2 extracts the valid PNG image and returns it cleanly
+      And if no complete PNG is present in the output, the capture fails with a clear error instead of returning an empty image
 
   Rule: Driving a device
 

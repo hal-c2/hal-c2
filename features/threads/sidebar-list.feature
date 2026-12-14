@@ -81,6 +81,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28703
 #   https://github.com/pingdotgg/t3code/pull/23517
 #   https://github.com/pingdotgg/t3code/pull/35659
+#   https://github.com/pingdotgg/t3code/pull/36543
 
 Feature: The thread list
   The thread list shows every thread the user can act on, grouped by how much attention
@@ -1369,3 +1370,11 @@ Feature: The thread list
     Given a browser tab holds a legacy web localStorage state with "expandedProjectCwds"
     When the web client persists its updated sidebar state
     Then folders absent from the legacy expanded list stay collapsed on the next reload
+
+  # Upstream #36543: moving a thread to another project (for example promoting a scratch folder)
+  # left the source and destination projects' settled thread counts stale until a full reload.
+  @backlog @desktop @mobile
+  Scenario: Moving a thread between projects updates both projects' settled counts
+    Given project "scratch" and project "shop" display per-project settled thread counts
+    When a settled thread moves from "scratch" to "shop"
+    Then both projects' settled counts refresh immediately to reflect the move

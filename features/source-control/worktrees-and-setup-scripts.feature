@@ -54,6 +54,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34774
 #   https://github.com/pingdotgg/t3code/pull/33687
 #   https://github.com/pingdotgg/t3code/pull/29461
+#   https://github.com/pingdotgg/t3code/pull/24604
 
 Feature: Worktrees and setup scripts
   A thread can start in its own worktree. The MC creates it from a base ref, runs the
@@ -1008,3 +1009,11 @@ Feature: Worktrees and setup scripts
     When a worktree setup or settle script runs
     Then the MC runs the script with Nushell-compatible exit-code reporting
     And the setup stage completes and reports the script's real exit code instead of hanging
+
+  # Upstream #24604: fetching a remote base branch while creating a worktree timed out too
+  # quickly on slow connections or large repositories.
+  @backlog @mc
+  Scenario: Slow remote base-branch fetches while creating a worktree have up to five minutes
+    Given creating a worktree needs to fetch its remote base branch over a slow network
+    When the fetch takes longer than a minute but finishes within five minutes
+    Then the base-branch fetch completes and the worktree is created instead of timing out prematurely
