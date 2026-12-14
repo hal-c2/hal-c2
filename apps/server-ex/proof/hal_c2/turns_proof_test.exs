@@ -123,6 +123,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.fail_prepared/5" => @preparing,
       "HalC2.Orchestration.retry_prepared/2" => @preparing,
       "HalC2.Orchestration.delegated?/1" => "reads a thread's lineage",
+      "HalC2.Orchestration.requested_settle/5" =>
+        "settles a thread an agent asked to settle when its turn ended, in the end's own transaction: sidebar organization, no run changes",
       "HalC2.Orchestration.cancel_queued/1" =>
         "the model has no cancel of one queued run: it only shortens the queue",
       # A restart whose interrupted run never ends fails its message; one transaction,

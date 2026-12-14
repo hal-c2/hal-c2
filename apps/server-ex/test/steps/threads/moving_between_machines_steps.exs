@@ -2391,9 +2391,12 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
         "message" => text
       })
 
+    # Shared with mc/orchestration/mcp-thread-tools.feature, which reads the result.
+    context = Map.put(context, :mcp_result, result)
+
     case result do
       {:ok, %{"threadId" => ^id, "runId" => run}} -> Map.put(context, :remote_run, run)
-      _ -> Map.put(context, :mcp_result, result)
+      _ -> context
     end
   end
 

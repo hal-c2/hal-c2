@@ -592,14 +592,14 @@ Feature: Agents working with threads through MCP tools
     And the list names no single project
     And the agent of "caller" can read and unsnooze each listed thread
 
-  @backlog @mc
+  @mc
   Scenario: Agents are told how to link to a thread in their answers
     When an agent reads the orchestration instructions
     Then they say a thread is linked by its id with a thread link, not by a copied title
 
   # Upstream #27139: Claude followed its own tool's description and ran an agent asked for "in the
   # background" as its native subagent.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Agents are told work asked for in the background goes to delegate_task
     When an agent reads the orchestration instructions
     Then they say a subagent asked for in the background is started with delegate_task
@@ -607,7 +607,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #24784: every thread tool result carries the thread's link ready-made, so agents
   # do not build it from a bare id or a title.
-  @backlog @mc
+  @mc
   Scenario Outline: A thread tool returns a ready link for each thread it names
     When the agent of "caller" <calls>
     Then each thread in the result carries a thread link holding its exact id
@@ -793,7 +793,7 @@ Feature: Agents working with threads through MCP tools
     Then the refusal carries the reason the MC gave, up to 1000 characters
 
   # Upstream #17145: "fix it and then settle this thread" was refused because the asking turn was still running.
-  @backlog @mc
+  @mc
   Scenario Outline: An agent that settles its own thread settles it when its turn ends
     Given the agent in "Ship checkout" asks to settle "Ship checkout" during its turn
     Then the answer says the thread settles when the turn ends
@@ -809,7 +809,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #31815: a notification that started another turn before the settle committed
   # dropped the agent's settle request, leaving the thread active.
-  @backlog @mc
+  @mc
   Scenario Outline: A settle the agent asked for waits through automatic follow-ups
     Given the agent in "Ship checkout" asked to settle its own thread during its turn
     And <follow-up> starts another turn before the thread settles
@@ -826,7 +826,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #31815: the settle request is kept in the run's saved events and retried from them,
   # so it is no longer lost with the MC's memory.
-  @backlog @mc
+  @mc
   Scenario: A settle waiting on the agent's turn survives an MC restart
     Given the agent in "Ship checkout" asked to settle its own thread during its turn
     And the MC restarts before the turn ends
@@ -835,7 +835,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #33255: links in thread tool results dropped the title the MC knew, so a client
   # without that environment showed a generic label.
-  @backlog @mc
+  @mc
   Scenario Outline: A thread link from a thread tool carries the thread's title
     Given thread "t2" is titled "Fix (checkout)"
     When the agent of "caller" <calls>
@@ -880,7 +880,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #26765: agents read "settle this thread" as "finish up" and ended the turn without
   # settling, since only the tool's description said what settling is.
-  @backlog @mc
+  @mc
   Scenario: Agents are told that settling a thread is done with the organize tool
     When an agent reads the orchestration instructions
     Then they say a request to settle a thread is carried out with the thread organize tool

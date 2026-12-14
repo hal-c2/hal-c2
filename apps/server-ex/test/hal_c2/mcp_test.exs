@@ -952,6 +952,74 @@ defmodule HalC2.McpTest do
     assert {:ok, %{"threadId" => ^id}} = launch.("feature/gone", %{"clientRequestId" => "k1"})
   end
 
+  describe "an agent settling its own thread during its turn" do
+    setup %{dir: dir} do
+      gate = Path.join(dir, "gate")
+      File.mkdir_p!(gate)
+      env = ["env", "FAKE_CODEX_GATE=#{gate}", "python3", "-u", @fake_codex]
+      Application.put_env(:hal_c2, :codex_command, env)
+      %{gate: gate}
+    end
+
+    test "settles it when the turn completes", %{gate: gate} do
+      {caller, tool} = caller("answer from gate file ship")
+
+      assert {:ok, %{"settlesWhenTurnEnds" => true, "message" => message}} =
+               tool.("hal_c2_thread_organize", %{"action" => "settle"})
+
+      assert message =~ "settles when this turn ends"
+      thread = own_thread(caller)
+      assert %{"requestedAt" => _} = thread["settleRequest"]
+      assert thread["settledOverride"] != "settled"
+
+      File.write!(Path.join(gate, "ship"), "Done.")
+      await_statuses(caller, ["completed"])
+      thread = own_thread(caller)
+      assert thread["settledOverride"] == "settled" and thread["settledAt"]
+      assert thread["settleRequest"] == nil
+    end
+
+    test "drops the request when the turn is interrupted" do
+      {caller, tool} = caller("answer from gate file ship")
+
+      {:ok, %{"settlesWhenTurnEnds" => true}} =
+        tool.("hal_c2_thread_organize", %{"action" => "settle"})
+
+      {:ok, _} =
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => caller})
+
+      await_statuses(caller, ["interrupted"])
+      thread = own_thread(caller)
+      assert thread["settledOverride"] != "settled"
+      assert thread["settleRequest"] == nil
+    end
+
+    test "settles another thread at once" do
+      {_caller, tool} = caller("answer from gate file ship")
+      other = launch("hello", %{"title" => "Other"})
+      await_statuses(other, ["completed"])
+      await_row(other)
+
+      assert {:ok, result} =
+               tool.("hal_c2_thread_organize", %{"threadId" => other, "action" => "settle"})
+
+      refute result["settlesWhenTurnEnds"]
+      assert own_thread(other)["settledOverride"] == "settled"
+    end
+  end
+
+  test "a thread link names the exact id under the title, its brackets escaped" do
+    environment = HalC2.Environment.id()
+
+    assert HalC2.Mcp.Tools.thread_link("t-1", "Fix [checkout] \\ (now)") ==
+             "[Fix \\[checkout\\] \\\\ (now)](hal-c2://thread/#{environment}/t-1)"
+
+    assert HalC2.Mcp.Tools.thread_link("t-1", nil) == "[t-1](hal-c2://thread/#{environment}/t-1)"
+    assert HalC2.Mcp.Tools.thread_link("t-1", "") == "[t-1](hal-c2://thread/#{environment}/t-1)"
+  end
+
+  defp own_thread(id), do: id |> current() |> StreamState.get("thread") |> Map.fetch!(id)
+
   # A running thread of the project and a function calling tools as its agent.
   defp caller(text, overrides \\ %{}) do
     thread_id = launch(text, overrides)
