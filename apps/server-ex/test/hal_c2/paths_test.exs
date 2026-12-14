@@ -119,12 +119,22 @@ defmodule HalC2.PathsTest do
     test "resolve a relative directory from the current one" do
       assert {:ok, {:mc, dir}, []} = Paths.home_flags(["--home-dir", "scratch/mc"])
       assert dir == Path.join(File.cwd!(), "scratch/mc")
+
+      last = Path.join(File.cwd!(), "last")
+
+      assert {:ok, {:mc, ^last}, []} =
+               Paths.home_flags(["--home-dir", "first", "--home-dir", "last"])
     end
 
     test "refuse both flags, a missing directory, an old home and an unknown flag",
          %{tmp_dir: dir} do
       assert {:error, "Give --home-dir or --base-dir, not both."} =
                Paths.home_flags(["--home-dir", dir, "--base-dir", dir])
+
+      # A repeated flag keeps its last directory, as the release wrapper reads it, so
+      # three flags are still the two kinds.
+      assert {:error, "Give --home-dir or --base-dir, not both."} =
+               Paths.home_flags(["--home-dir", dir, "--base-dir", dir, "--home-dir", dir])
 
       assert {:error, "--home-dir needs a directory."} = Paths.home_flags(["--home-dir"])
       assert {:error, "--base-dir needs a directory."} = Paths.home_flags(["--base-dir", " "])
