@@ -588,8 +588,9 @@ defmodule HalC2.Web.Socket do
   defp rpc(state, id, environment, "server.reportDesktopUpdateStatus", payload)
        when is_map(payload) do
     if desktop_host?(state) do
+      started = System.system_time(:millisecond)
       HalC2.DesktopUpdate.report(payload)
-      send(self(), {:rpc_reply, id, {:ok, %{}}})
+      reply_traced(id, "server.reportDesktopUpdateStatus", started, {:ok, %{}})
       state
     else
       scoped_rpc(state, id, environment, "server.reportDesktopUpdateStatus", payload)
@@ -661,6 +662,7 @@ defmodule HalC2.Web.Socket do
   defp local_scopes(method, payload), do: HalC2.Rpc.required_scopes(method, payload)
 
   defp check_scopes(state, id, environment, method, payload, scopes) do
+    started = System.system_time(:millisecond)
     scope = Enum.find(scopes, fn scope -> not allowed?(state, scope) end)
 
     if scope == nil do
@@ -672,9 +674,15 @@ defmodule HalC2.Web.Socket do
         "message" => "#{scope} is required"
       }
 
-      send(self(), {:rpc_reply, id, {:error, error}})
+      reply_traced(id, method, started, {:error, error})
       state
     end
+  end
+
+  # A reply this process makes itself, traced as `run_rpc/5` traces the rest.
+  defp reply_traced(id, method, started, reply) do
+    trace_rpc(method, started, reply)
+    send(self(), {:rpc_reply, id, reply})
   end
 
   @session_methods HalC2.Rpc.session_methods()
@@ -692,16 +700,50 @@ defmodule HalC2.Web.Socket do
     timeout = rpc_timeout(method)
 
     Task.start(fn ->
+      started = System.system_time(:millisecond)
+
       reply =
         case HalC2.Shell.mc_for(environment) do
           nil -> {:error, "unknown environment"}
           mc -> call_mc(state, socket, mc, method, payload, timeout)
         end
 
+      trace_rpc(method, started, reply)
       send(socket, {:rpc_reply, id, reply})
     end)
 
     state
+  end
+
+  # Reading diagnostics would otherwise fill the trace with the reads of it.
+  @untraced_methods ~w(server.getTraceDiagnostics server.getProcessDiagnostics
+                       server.getProcessResourceHistory server.signalProcess)
+
+  defp trace_rpc(method, started, reply) do
+    with {name, attributes, exit} <- rpc_span(method, reply),
+         do: HalC2.Traces.finished(name, attributes, started, exit)
+  end
+
+  @doc """
+  The span a request answered over a socket leaves: `{name, attributes, exit}`, or nil for
+  the diagnostics reads. A failure's cause is the error the client is sent.
+  """
+  def rpc_span(method, _reply) when method in @untraced_methods, do: nil
+
+  def rpc_span(method, reply) do
+    exit =
+      case reply do
+        {:error, %{} = detail} ->
+          %{"_tag" => "Failure", "cause" => to_string(detail["message"] || detail["_tag"])}
+
+        {:error, message} ->
+          %{"_tag" => "Failure", "cause" => to_string(message)}
+
+        _ ->
+          %{"_tag" => "Success"}
+      end
+
+    {"ws.rpc." <> method, %{"rpc.method" => method, "rpc.transport" => "websocket"}, exit}
   end
 
   # Activity leases belong to this socket and its session.

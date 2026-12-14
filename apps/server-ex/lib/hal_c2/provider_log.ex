@@ -11,7 +11,13 @@ defmodule HalC2.ProviderLog do
   method, status and error fields. Logging never changes what the provider's
   runtime receives. Credentials never reach the file: a value that starts with `Bearer `, or
   is under a key ending in authorization, apikey, token, password or secret (JSON carried as
-  text included), is logged as `[REDACTED]`.
+  text included), is logged as `[REDACTED]`, and so is a credential in an address
+  (`HalC2.Redact`).
+
+  Events outside any thread go to `events._global.log`. A log rotates at 10 MiB and a thread
+  keeps ten files (`HalC2.Traces.rotate/3`); `HalC2.ProviderLog.Retention` removes files older
+  than 14 days, then the oldest until all of them fit in 512 MiB, sparing the files written
+  since its last check or within the last hour. Claude's thinking-token counters are left out.
   """
 
   require Logger
@@ -35,25 +41,40 @@ defmodule HalC2.ProviderLog do
 
   def enabled?, do: Application.get_env(:hal_c2, :provider_event_log, false) == true
 
-  @doc "The log file for a thread's provider events."
+  @max_bytes 10 * 1024 * 1024
+  @backups 9
+  # The longest segment kept as it is. A segment cut short keeps this much of the ID and
+  # the whole hash of it, 225 bytes: longer than any kept as it is, so the two never meet,
+  # and with `events.`, `.log` and a backup's `.10` still within a 255-byte file name.
+  @max_segment 200
+  @kept_prefix 160
+
+  @doc "The folder the provider event logs are in."
+  def dir, do: Path.join([HalC2.Paths.state_dir(), "logs", "provider"])
+
+  @doc """
+  The log file for a thread's provider events, `events._global.log` for events outside any
+  thread. An ID too long for a file name keeps its start and a hash of the whole ID, so
+  delegated threads whose IDs share a long prefix still get a log each.
+  """
   def path(thread_id) do
     segment =
       case thread_id && String.replace(thread_id, ~r/[^A-Za-z0-9_.-]+/, "-") do
-        segment when segment in [nil, ""] -> "_global"
-        segment -> segment
+        segment when segment in [nil, ""] ->
+          "_global"
+
+        segment when byte_size(segment) > @max_segment ->
+          hash = :crypto.hash(:sha256, thread_id) |> Base.encode16(case: :lower)
+          binary_part(segment, 0, @kept_prefix) <> "-" <> hash
+
+        segment ->
+          segment
       end
 
-    Path.join([
-      HalC2.Paths.state_dir(),
-      "logs",
-      "provider",
-      "events.#{segment}.log"
-    ])
+    Path.join(dir(), "events.#{segment}.log")
   end
 
-  @doc "Logs one raw line a provider sent for `thread_id`, when logging is on."
-  def native(nil, _line), do: :ok
-
+  @doc "Logs one raw line a provider sent for `thread_id` (nil: no thread), when logging is on."
   def native(thread_id, line) do
     if enabled?() do
       with {:ok, event} <- JSON.decode(line),
@@ -78,19 +99,24 @@ defmodule HalC2.ProviderLog do
 
     at = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
     path = path(thread_id)
-    File.mkdir_p!(Path.dirname(path))
-
-    # Provider logs hold terminal content: a log this MC creates is its owner's alone.
-    HalC2.Paths.create_private!(path)
-
     line = ["[", at, "] NTIVE: ", payload, ?\n]
 
-    HalC2.Diagnostics.Attribution.write(
-      "provider-event-log",
-      "native.append",
-      IO.iodata_length(line),
-      fn -> File.write!(path, line, [:append]) end
-    )
+    # Counted in as a writer of the log and its backups, which the rotation may move, so no
+    # retention check removes any of them under the write.
+    HalC2.ProviderLog.Retention.writing(path, fn ->
+      File.mkdir_p!(Path.dirname(path))
+      HalC2.Traces.rotate(path, @max_bytes, @backups)
+
+      # Provider logs hold terminal content: a log this MC creates is its owner's alone.
+      HalC2.Paths.create_private!(path)
+
+      HalC2.Diagnostics.Attribution.write(
+        "provider-event-log",
+        "native.append",
+        IO.iodata_length(line),
+        fn -> File.write!(path, line, [:append]) end
+      )
+    end)
   end
 
   @doc """
@@ -152,7 +178,8 @@ defmodule HalC2.ProviderLog do
 
   # A bearer token anywhere else in a string, such as a command line or tool output.
   defp redact_value(value) when is_binary(value) do
-    Regex.replace(@bearer, redact_text(value), "Bearer [REDACTED]")
+    value = value |> redact_text() |> HalC2.Redact.text()
+    Regex.replace(@bearer, value, "Bearer [REDACTED]")
   end
 
   defp redact_value(value), do: value
@@ -190,6 +217,9 @@ defmodule HalC2.ProviderLog do
     do: false
 
   def persist?(%{"type" => "message.part.delta"}), do: false
+
+  # Claude estimates its thinking tokens as it goes; its usage and result records keep the count.
+  def persist?(%{"type" => "system", "subtype" => "thinking_tokens"}), do: false
   def persist?(_event), do: true
 
   @doc "The event itself when it fits the record budget, else its summary."
