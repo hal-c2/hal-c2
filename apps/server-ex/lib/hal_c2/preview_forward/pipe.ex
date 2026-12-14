@@ -5,10 +5,16 @@ defmodule HalC2.PreviewForward.Pipe do
   two ends send each other `{:preview_forward, :data, chunk}` (at most
   `@chunk` bytes) and answer each with `{:preview_forward, :ack}`; an end
   reads its socket only while fewer than `@window` of its chunks are unacked,
-  so a slow reader slows the writer instead of filling a mailbox. Each end
-  monitors the other: a socket closed or an end gone closes the other socket,
-  after the bytes already sent (distribution keeps a pair's messages ahead of
-  the `:DOWN`).
+  so a slow reader slows the writer instead of filling a mailbox.
+
+  An end writes the chunks it gets from a writer process of its own, which
+  acks each once written. An app that writes before it reads (an echo, a big
+  response) leaves a write waiting until the end reads, which it must still
+  do meanwhile, and take its acks (#2621).
+
+  Each end monitors the other: a socket closed or an end gone closes the other
+  socket, after the bytes already sent (distribution keeps a pair's messages
+  ahead of the `:DOWN`).
   """
 
   use GenServer, restart: :temporary
@@ -21,11 +27,31 @@ defmodule HalC2.PreviewForward.Pipe do
   def start_link(side), do: GenServer.start_link(__MODULE__, side)
 
   @impl true
-  def init({:accept, grant}),
-    do: {:ok, %{side: :accept, grant: grant, socket: nil, peer: nil, unacked: 0, armed: false}}
+  def init({:accept, grant}) do
+    {:ok,
+     %{
+       side: :accept,
+       grant: grant,
+       socket: nil,
+       peer: nil,
+       writer: nil,
+       unacked: 0,
+       armed: false,
+       closing: false
+     }}
+  end
 
   def init({:dial, port, peer}) do
-    state = %{side: :dial, socket: nil, peer: peer, unacked: 0, armed: false}
+    state = %{
+      side: :dial,
+      socket: nil,
+      peer: peer,
+      writer: nil,
+      unacked: 0,
+      armed: false,
+      closing: false
+    }
+
     Process.monitor(peer)
     {:ok, state, {:continue, {:dial, port}}}
   end
@@ -33,7 +59,7 @@ defmodule HalC2.PreviewForward.Pipe do
   @impl true
   def handle_continue({:dial, port}, state) do
     case dial(port) do
-      {:ok, socket} -> {:noreply, arm(%{state | socket: socket})}
+      {:ok, socket} -> {:noreply, arm(writer(%{state | socket: socket}))}
       {:error, _} -> {:stop, :normal, state}
     end
   end
@@ -48,7 +74,7 @@ defmodule HalC2.PreviewForward.Pipe do
     case :erpc.call(node(grant), HalC2.PreviewForward, :dial, [grant, self()], @dial_timeout) do
       {:ok, peer} ->
         Process.monitor(peer)
-        {:noreply, arm(%{state | peer: peer})}
+        {:noreply, arm(writer(%{state | peer: peer}))}
 
       {:error, _} ->
         {:stop, :normal, state}
@@ -58,18 +84,18 @@ defmodule HalC2.PreviewForward.Pipe do
     :exit, _ -> {:stop, :normal, state}
   end
 
+  # Once the other end is gone what the app writes has nowhere to go.
+  def handle_info({:tcp, socket, _data}, %{socket: socket, closing: true} = state),
+    do: {:noreply, arm(%{state | armed: false})}
+
   # A read is one chunk: the socket's buffer is `@chunk` bytes.
   def handle_info({:tcp, socket, data}, %{socket: socket} = state) do
     send(state.peer, {:preview_forward, :data, data})
     {:noreply, arm(%{state | unacked: state.unacked + 1, armed: false})}
   end
 
-  # An app that has closed its end refuses the chunk, which is dropped: the pipe ends
-  # when it reads the close, after what the app wrote before it (a pipe that ended on
-  # the refusal would drop those bytes, such as a dev server's last response).
   def handle_info({:preview_forward, :data, chunk}, state) do
-    _ = :gen_tcp.send(state.socket, chunk)
-    send(state.peer, {:preview_forward, :ack})
+    send(state.writer, {:write, chunk})
     {:noreply, state}
   end
 
@@ -82,19 +108,33 @@ defmodule HalC2.PreviewForward.Pipe do
   def handle_info({:tcp_error, socket, _}, %{socket: socket} = state),
     do: {:stop, :normal, state}
 
-  # The other end is gone: what it sent is already written.
-  def handle_info({:DOWN, _ref, :process, _, _}, state), do: {:stop, :normal, state}
+  # The other end is gone, after all it sent: the writer writes what is left
+  # and says so. Meanwhile what the app writes is read and dropped, so an app
+  # that writes before it reads gets to read it.
+  def handle_info({:DOWN, _ref, :process, _, _}, state) do
+    send(state.writer, :close)
+    {:noreply, arm(%{state | closing: true})}
+  end
+
+  def handle_info({:preview_forward, :flushed}, state), do: {:stop, :normal, state}
 
   @impl true
   def terminate(_reason, %{socket: nil}), do: :ok
 
-  def terminate(_reason, %{socket: socket}) do
+  # A writer left with chunks writes them to a socket the app has closed
+  # (`exit_on_close`), or one this end closes now.
+  def terminate(_reason, %{socket: socket, writer: writer}) do
+    if writer do
+      Process.unlink(writer)
+      Process.exit(writer, :kill)
+    end
+
     :gen_tcp.shutdown(socket, :write)
     :gen_tcp.close(socket)
   end
 
-  defp arm(%{armed: false, unacked: unacked, socket: socket} = state)
-       when unacked < @window and socket != nil do
+  defp arm(%{armed: false, unacked: unacked, closing: closing, socket: socket} = state)
+       when (unacked < @window or closing) and socket != nil do
     # A socket already gone says so only here.
     with {:error, _} <- :inet.setopts(socket, active: :once),
          do: send(self(), {:tcp_closed, socket})
@@ -103,6 +143,30 @@ defmodule HalC2.PreviewForward.Pipe do
   end
 
   defp arm(state), do: state
+
+  defp writer(%{socket: socket, peer: peer} = state) do
+    pipe = self()
+    %{state | writer: spawn_link(fn -> write(socket, peer, pipe) end)}
+  end
+
+  @doc false
+  # The writer: each chunk written to `socket` and acked to `peer`, until
+  # `:close`, which it tells `pipe` of once the chunks before it are written.
+  # An app that has closed its end refuses a chunk, which is dropped: the pipe
+  # ends when it reads the close, after what the app wrote before it (a pipe
+  # that ended on the refusal would drop those bytes, such as a dev server's
+  # last response).
+  def write(socket, peer, pipe) do
+    receive do
+      {:write, chunk} ->
+        _ = :gen_tcp.send(socket, chunk)
+        send(peer, {:preview_forward, :ack})
+        write(socket, peer, pipe)
+
+      :close ->
+        send(pipe, {:preview_forward, :flushed})
+    end
+  end
 
   # `localhost` on this machine: IPv4 first, as most dev servers bind, then
   # IPv6. Tests running two MCs on one machine give the thread's MC a loopback

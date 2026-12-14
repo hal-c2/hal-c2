@@ -19,9 +19,13 @@ defmodule HalC2.Test.DevServer do
 
   @socket [:binary, active: false, reuseaddr: true, packet: :raw]
 
-  @doc "An echo server on `ip` at `port` (0 for a free one)."
-  def echo(ip, port, owner),
-    do: unreserved(port, fn -> hold(owner, fn -> echo_listen(ip, port, owner) end) end)
+  @doc """
+  An echo server on `ip` at `port` (0 for a free one). `opts` go to its
+  listen socket, such as small `recbuf` and `sndbuf` for an echo that waits
+  in its writes after a few KiB.
+  """
+  def echo(ip, port, owner, opts \\ []),
+    do: unreserved(port, fn -> hold(owner, fn -> echo_listen(ip, port, owner, opts) end) end)
 
   @doc "An HTTP server with a websocket echo on `ip` at `port` (0 for a free one)."
   def websocket(ip, port, owner) do
@@ -185,8 +189,8 @@ defmodule HalC2.Test.DevServer do
     end
   end
 
-  defp echo_listen(ip, port, owner) do
-    {:ok, listen} = :gen_tcp.listen(port, [{:ip, ip} | @socket])
+  defp echo_listen(ip, port, owner, opts) do
+    {:ok, listen} = :gen_tcp.listen(port, [{:ip, ip} | @socket] ++ opts)
     {:ok, port} = :inet.port(listen)
     spawn_link(fn -> accept(listen, owner) end)
     port

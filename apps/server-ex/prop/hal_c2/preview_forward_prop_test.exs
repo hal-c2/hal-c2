@@ -4,14 +4,18 @@ defmodule HalC2.PreviewForwardPropTest do
   thread's tabs and the ports they name, the forwards listening, and the
   connections open through them. Commands open, navigate and close tabs, ask
   for forwards (at a dev server's port, a port nothing listens on, a port no
-  tab names, the MC's own cluster port), connect through them, carry bytes,
-  close a connection from either end, kill a forward's grant or listener, and
+  tab names, the MC's own cluster port), connect through them, carry bytes
+  (a round trip, or a stream far bigger than the buffers sent while it is
+  read), close a connection from either end, kill a forward's grant or listener, and
   restart `HalC2.Preview`, which holds the tabs.
 
   The promise: a port is forwarded exactly while one of the thread's tabs
   names it and it is not the MC's own; asked again it is the same forward on
   the same port; and a forward that ends, however it ends, closes every
   connection through it.
+
+  The `:api` dev server has small buffers, so its echo waits in its writes
+  until the forward reads them, while the forward writes to it (#2621).
 
   As in `test/hal_c2/preview_forward_test.exs`, the forward goes to this MC
   itself, and the dev servers listen on 127.0.0.2, where the thread's MC is
@@ -92,6 +96,7 @@ defmodule HalC2.PreviewForwardPropTest do
           do: [],
           else: [
             {5, {:call, __MODULE__, :round_trip, [conn(state)]}},
+            {2, {:call, __MODULE__, :stream, [conn(state)]}},
             {2, {:call, __MODULE__, :close_conn, [conn(state), oneof([:browser, :dev_server])]}}
           ]
         )
@@ -123,7 +128,9 @@ defmodule HalC2.PreviewForwardPropTest do
   def precondition(state, {:call, _, kill, [key]}) when kill in [:kill_grant, :kill_listener],
     do: is_map_key(state.forwards, key)
 
-  def precondition(state, {:call, _, :round_trip, [slot]}), do: is_map_key(state.conns, slot)
+  def precondition(state, {:call, _, call, [slot]}) when call in [:round_trip, :stream],
+    do: is_map_key(state.conns, slot)
+
   def precondition(state, {:call, _, :close_conn, [slot, _]}), do: is_map_key(state.conns, slot)
   def precondition(_state, _call), do: true
 
@@ -196,7 +203,10 @@ defmodule HalC2.PreviewForwardPropTest do
     do: result == {:error, :closed} and listening_as_modelled?(state)
 
   def postcondition(_state, {:call, _, :connect, _}, result), do: result == :ok
-  def postcondition(_state, {:call, _, :round_trip, _}, result), do: result == :ok
+
+  def postcondition(_state, {:call, _, call, _}, result) when call in [:round_trip, :stream],
+    do: result == :ok
+
   def postcondition(_state, {:call, _, :close_conn, _}, result), do: result == :ok
 
   # Every call that can end forwards: the ones the model ends have stopped
@@ -272,6 +282,23 @@ defmodule HalC2.PreviewForwardPropTest do
     case :gen_tcp.recv(socket, byte_size(data), 5_000) do
       {:ok, ^data} -> :ok
       other -> other
+    end
+  end
+
+  # A megabyte sent while its echo is read, as a browser uploads while the
+  # response comes: the forward writes to the dev server while the dev server
+  # writes back.
+  def stream(slot) do
+    {socket, _} = Process.get({:conn, slot})
+    data = :crypto.strong_rand_bytes(1_000_000)
+    sender = Task.async(fn -> :gen_tcp.send(socket, data) end)
+    echoed = :gen_tcp.recv(socket, byte_size(data), 10_000)
+    sent = Task.yield(sender, 1_000) || Task.shutdown(sender, :brutal_kill)
+
+    case {sent, echoed} do
+      {{:ok, :ok}, {:ok, ^data}} -> :ok
+      {{:ok, :ok}, other} -> other
+      {other, _} -> {:send, other}
     end
   end
 
@@ -369,8 +396,8 @@ defmodule HalC2.PreviewForwardPropTest do
   # The dev servers' ports, and one nothing listens on, for this case.
   defp start_dev_servers do
     servers =
-      for name <- [:web, :api] do
-        {port, server} = DevServer.echo(@dev, 0, self())
+      for {name, opts} <- [web: [], api: [recbuf: 4096, sndbuf: 4096]] do
+        {port, server} = DevServer.echo(@dev, 0, self(), opts)
         Process.put({:port, name}, port)
         server
       end
