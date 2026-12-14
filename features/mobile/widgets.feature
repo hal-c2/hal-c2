@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/21163
 #   https://github.com/pingdotgg/t3code/pull/15941
 #   apps/mobile/src/features/widgets/ (SubscriptionUsage and AgentActivity widgets)
 #   apps/mobile/modules/hal-c2-subscription-widget
@@ -7,6 +8,7 @@
 #   apps/mobile/src/widgets/ (subscriptionUsageSnapshot.ts, SubscriptionUsage.tsx, AgentActivity.tsx, SubscriptionUsageCoordinator.tsx, useSubscriptionUsage.ts)
 #   https://github.com/pingdotgg/t3code/pull/13474 (Android usage widget scrolls, counts its limits, leaves out unconfigured providers)
 #   https://github.com/pingdotgg/t3code/pull/12047
+#   https://github.com/pingdotgg/t3code/pull/22993
 # Provider usage limits are specified in features/providers/. This file covers the
 # home screen and lock screen widgets that show them on a phone.
 
@@ -161,6 +163,7 @@ Feature: Home screen and lock screen widgets
     When a screen reader focuses that limit
     Then it reads the provider, the limit, the percentage remaining and when it resets together
 
+  # Upstream #21163: the iOS Home Screen activity widget stayed blank; it now lists the agents.
   @backlog @mobile
   Scenario: The activity widget lists the agents that need the user first
     Given one agent needs approval, one is working and one is done
@@ -238,3 +241,12 @@ Feature: Home screen and lock screen widgets
     Given a live agent status that has not updated for ten minutes
     Then in-flight rows read "Out of date" and the header "Agent status out of date"
     And completed and failed rows keep their state
+
+  # Upstream #22993: a session reset already in the past was taken as the whole provider's
+  # expiry, so the widget cleared every row, a valid weekly limit included.
+  @backlog @mobile
+  Scenario: A limit whose reset has passed does not empty the usage widget
+    Given Claude's session limit reset a minute ago and its weekly limit resets in 3 days
+    When the usage widget updates
+    Then the session limit reads "Reset" with the percentage Claude last reported
+    And the weekly limit is still shown

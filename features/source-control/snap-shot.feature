@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36218
 #   https://github.com/pingdotgg/t3code/pull/22624
 #   https://github.com/pingdotgg/t3code/pull/15538
 #   https://github.com/pingdotgg/t3code/pull/11325
@@ -742,3 +743,10 @@ Feature: Snap Shot captures another app's window into the draft
     When the captured window and the draft are on different displays
     Then the flying image is shown across each display it passes over
     And a failing display does not cut the flight short on the others
+
+  # Upstream #36218: the first KWin reply identifies the captured window.
+  @backlog
+  Scenario: The first KWin reply identifies the captured window
+    Given Snap Shot is ready on KDE Plasma
+    When KWin replies immediately to the first capture request
+    Then the capture identifies the foreground window without a retry

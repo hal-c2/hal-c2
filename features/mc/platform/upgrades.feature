@@ -1,9 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/19449
+#   https://github.com/pingdotgg/t3code/pull/34603
 #   https://github.com/pingdotgg/t3code/pull/19649
 #   https://github.com/pingdotgg/t3code/pull/23113
 #   https://github.com/pingdotgg/t3code/pull/19311 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/22253
 #   https://github.com/pingdotgg/t3code/pull/29464 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/33058 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/19652 (dropped)
 #   apps/server-ex/lib/hal_c2/upgrade.ex (plan, release upgrade, restart with exit 75, outcome)
 #   apps/server-ex/lib/hal_c2/upgrade/release.ex (release_handler: unpack, relup, install, permanent, rollback, NIFs)
 #   apps/server-ex/lib/hal_c2/upgrade/appup.ex (appups from the release diff: code_change, soft purge)
@@ -27,6 +31,9 @@
 #   docs/internals/server-updates.md
 #   docs/user/updating.md
 #   docs/user/background-service.md (hal-c2 update, channels)
+#   https://github.com/pingdotgg/t3code/pull/14875
+#   https://github.com/pingdotgg/t3code/pull/34773
+#   https://github.com/pingdotgg/t3code/pull/34854
 
 Feature: MC self-update and release upgrades
   An MC moves to another version in place as an OTP release upgrade, and restarts into
@@ -576,3 +583,62 @@ Feature: MC self-update and release upgrades
     Given the desktop app prepared an update and received a token
     When it commits that token
     Then its bundled server restarts into the new version
+
+  # Upstream #33058: when the database could not be cloned, its service launcher copied the live
+  # database before stopping the server, to shorten the downtime of that copy. The MC upgrades in
+  # place and copies no database before it stops.
+  @dropped @mc
+  Scenario: An update copies a large database before the server stops
+    Given the MC's database is on a filesystem that cannot clone files
+    When the user updates the MC
+    Then the database is copied while the old version still serves
+
+  # Upstream #19652: an update installed a new runtime, so the service unit had to be repointed
+  # from the runtime that first installed it before that one was pruned. Dropped: the MC
+  # upgrades its release in place, so its service unit never names a runtime to move off.
+  @dropped @mc
+  Scenario: An update points the service unit at the runtime it committed
+    Given the MC was installed as a service and then updated twice
+    When the oldest runtime is pruned and the service restarts
+    Then the service starts the runtime of the last update
+  # Upstream #19449: a service installed by the protocol-2 launcher migrates its install state.
+  # Dropped: the MC upgrades itself in place under bin/hal-c2-service and has no launcher
+  # protocol or install state to migrate.
+  @dropped @mc
+  Scenario: A service installed by an older launcher protocol keeps working
+    Given the service was installed by a launcher speaking an older protocol
+    When the service starts
+    Then its install state is migrated
+
+  # Upstream #34603: "Update server" failed on launchers older than the update request it sent.
+  # Dropped: the MC upgrades itself in place, with no launcher between the client and the update.
+  @dropped @mc
+  Scenario: Updating the server works under an older launcher
+    Given the server runs under a launcher from an older release
+    When a client asks the server to update
+    Then the update goes through that launcher
+  # Upstream #14875: upstream's Node service launcher reconciled the "t3" shell symlink to the new
+  # versioned runtime directory after a committed update. The MC upgrades in place through release
+  # upgrades with no Node service launcher or versioned runtime symlinks.
+  @dropped @mc
+  Scenario: A committed self-update moves the command symlink to the new runtime version
+    Given a managed self-update commits a new versioned runtime directory
+    Then the owned launcher symlink on PATH is updated atomically to point to the new runtime
+
+  # Upstream #34773: preflight did not check database migration compatibility, letting a downgrade or
+  # conflicting schema history switch over and fail on startup.
+  @backlog @mc @priority-high
+  Scenario: Upgrade preflight refuses a version whose database migration history is incompatible
+    Given the MC staged a target version whose migration history conflicts with the current database
+    When a client asks the MC to update
+    Then preflight refuses the update before switching over and explains the migration mismatch
+    And the running MC keeps serving without interruption
+
+  # Upstream #34854: stopping the background service during a pre-update SQLite backup let the
+  # copy keep running until completion instead of aborting cleanly and leaving the update pending.
+  @backlog @mc
+  Scenario: Stopping the service during a pre-update backup cancels the copy and keeps the update pending
+    Given the MC is applying an update and copying its database for the pre-update backup
+    When the service receives a stop signal before the backup finishes
+    Then the backup copy stops promptly and its partial backup folder is removed
+    And the update remains pending for the next restart
