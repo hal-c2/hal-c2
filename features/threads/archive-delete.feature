@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30428
 #   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
@@ -357,3 +358,11 @@ Feature: Archiving and deleting threads
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
     Then the session of "t1" is let go and its MCP credentials no longer work
+
+  # Upstream #30428: opening a project from search or falling back after deleting the open thread
+  # could land on a task delegated from a linked environment instead of a normal user thread.
+  @backlog @shared
+  Scenario: Opening a project or deleting the open thread skips tasks delegated from another environment
+    Given a project has both ordinary user threads and a thread delegated from a linked environment
+    When the user opens the project from the command palette or deletes the currently open thread
+    Then the client selects the latest ordinary thread in that project and skips the delegated task thread

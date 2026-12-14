@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30969
 #   https://github.com/pingdotgg/t3code/pull/22295
 #   https://github.com/pingdotgg/t3code/pull/13359
 #   https://github.com/pingdotgg/t3code/pull/19685
@@ -348,6 +349,14 @@ Feature: Terminal sessions
       When a terminal opens
       Then the shell sees TERM_PROGRAM "hal-c2" and TERM_PROGRAM_VERSION the MC's version
       But a value the user set for either is kept
+
+    # Upstream #30969: normalizing $SHELL split on the first space, breaking login shell paths
+    # that contain a space such as "/Users/Jane Doe/.local/bin/fish".
+    @backlog @mc
+    Scenario: Terminals start a $SHELL whose path contains spaces
+      Given the user's "$SHELL" path contains a space such as "/Users/Jane Doe/.local/bin/fish"
+      When the MC opens an integrated terminal
+      Then it starts that shell path intact while still splitting trailing flags like "/bin/bash -l"
 
   Rule: Clients open and hide the terminal without stopping it
 

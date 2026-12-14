@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30898
 #   https://github.com/pingdotgg/t3code/pull/34279
 #   https://github.com/pingdotgg/t3code/pull/29328
 #   https://github.com/pingdotgg/t3code/pull/30802
@@ -319,3 +320,11 @@ Feature: Launching a thread with its first message
     Given the project "demo" is checked out on branch "feature/payments"
     When a thread is launched in the project folder without specifying a branch
     Then the thread records "feature/payments" as its branch
+
+  # Upstream #30898: CLI thread commands in --json mode printed migration or startup log warnings
+  # to stdout ahead of the JSON payload, breaking scripted JSON callers.
+  @backlog @mc
+  Scenario: CLI thread commands in --json mode keep non-error log warnings out of stdout
+    Given the local database or runtime would normally emit an info or warning log during startup
+    When a user or script runs a CLI thread command with "--json"
+    Then warnings below error level are suppressed so stdout contains only valid parseable JSON

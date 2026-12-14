@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23134
 #   https://github.com/pingdotgg/t3code/pull/34460
 #   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
@@ -797,3 +798,11 @@ Feature: Repository status and working tree changes
     When the MC runs git commands for a project checkout
     Then inherited Git repository override variables are cleared so commands operate on the project's own repository
     And command-specific Git environment variables passed explicitly still apply
+
+  # Upstream #23134: when Git config set status.showUntrackedFiles=no, status reported a clean
+  # working tree even while the Diff panel showed a new untracked file.
+  @backlog @mc
+  Scenario: Working-tree status includes untracked files even when Git config hides them
+    Given a repository has "status.showUntrackedFiles=no" in Git config and a new untracked file exists
+    When the MC reads working-tree status
+    Then the status includes the untracked file so Commit reflects the change

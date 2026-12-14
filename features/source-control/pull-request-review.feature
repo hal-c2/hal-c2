@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30571
+#   https://github.com/pingdotgg/t3code/pull/30700
 #   https://github.com/pingdotgg/t3code/pull/33134
 #   https://github.com/pingdotgg/t3code/pull/27595
 #   https://github.com/pingdotgg/t3code/pull/34607
@@ -3681,6 +3683,22 @@ Feature: Reviewing a pull request
     Given pull request 42 has a collapsed summary comment containing HTML tags and entities like "&amp;"
     When the user views the collapsed comment preview
     Then the preview shows plain decoded text with no raw HTML tags or entities
+
+  # Upstream #30571: a line containing inline triple-backtick code in a pull request description
+  # toggled fence tracking and broke later media embeds and fenced code blocks.
+  @backlog @shared
+  Scenario: Inline triple-backtick code does not break media embeds or code blocks in pull request descriptions
+    Given a pull request description has a line with inline triple-backtick code followed by a standalone image or video link and a fenced code block
+    When the pull request description is rendered
+    Then the standalone media link renders as an embed and media links inside the fenced code block stay inside the code block
+
+  # Upstream #30700: removing a GitLab reaction only checked the first page of award emojis and
+  # reported success without deleting reactions on later pages.
+  @backlog @mc @priority-low
+  Scenario: Removing a GitLab reaction finds and deletes awards beyond the first page
+    Given a GitLab merge request or note has more than one page of award emojis and the viewer's reaction is on a later page
+    When the user removes that reaction
+    Then the MC pages through the award list until it locates and deletes the viewer's award
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.

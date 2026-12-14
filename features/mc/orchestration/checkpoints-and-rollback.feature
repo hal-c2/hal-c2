@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24140
+#   https://github.com/pingdotgg/t3code/pull/30829
 #   https://github.com/pingdotgg/t3code/pull/28431
 #   https://github.com/pingdotgg/t3code/pull/23624
 #   https://github.com/pingdotgg/t3code/pull/18395
@@ -684,3 +686,20 @@ Feature: Checkpoints, diffs and rewinding
     When the user rewinds "t1" to run 1 restoring files
     Then the rewind fails
     And the leftover worktree folder and its untracked file are put back in place
+
+  # Upstream #24140: deleting threads left their checkpoint refs in Git forever, slowing fetches
+  # as thousands of orphaned checkpoint refs accumulated.
+  @backlog @mc
+  Scenario: Deleting threads prunes their owned checkpoint refs during storage cleanup
+    Given a thread created checkpoints and is later deleted with no surviving active or archived fork depending on those refs
+    When storage cleanup runs
+    Then the MC prunes the checkpoint refs owned by the deleted thread while preserving refs needed by active, archived, or forked threads
+
+  # Upstream #30829: restoring a checkpoint restored only superproject gitlinks and left edits
+  # an agent made inside populated git submodules behind.
+  @backlog @mc @priority-high
+  Scenario: Checkpoint capture and restore include edits inside populated git submodules
+    Given a workspace contains a populated git submodule and a checkpoint is captured before a turn
+    And the agent modifies files inside that git submodule
+    When the user restores the checkpoint
+    Then both the superproject and the populated git submodule are reverted to their captured state

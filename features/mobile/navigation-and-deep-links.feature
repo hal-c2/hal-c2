@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36975
 #   https://github.com/pingdotgg/t3code/pull/27576
 #   https://github.com/pingdotgg/t3code/pull/27089
 #   https://github.com/pingdotgg/t3code/pull/24262
@@ -442,3 +443,12 @@ Feature: Navigating the phone app and opening links into it
       | apps    | environment | This app cannot be shown.  |
       | apps    | thread      | This app cannot be shown.  |
       | apps    | item        | This app cannot be shown.  |
+
+  # Upstream #36975: opening a thread via notification or deep link while the Usage tab was
+  # selected left the iOS tab bar visible over the thread composer.
+  @backlog @mobile @priority-low
+  Scenario: Opening a thread from the Usage tab hides the iOS tab bar
+    Given the user is viewing the Usage tab on iOS
+    When a notification tap or deep link opens a thread
+    Then the iOS tab bar is hidden while the thread is open so it does not cover the composer
+    And navigating back returns to the Usage tab with the tab bar visible again

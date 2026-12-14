@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30976
 #   https://github.com/pingdotgg/t3code/pull/27588
 #   https://github.com/pingdotgg/t3code/pull/18143
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -453,3 +454,10 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Given the agent of "caller" clones a repository that takes five minutes to transfer
     Then the clone keeps running until git finishes
     And a clone that does time out fails saying it timed out
+
+  # Upstream #30976: MCP list tools rejected a limit above their hidden maximum with a schema error
+  # instead of clamping it to the maximum like hal_c2_thread_read does.
+  @backlog @mc
+  Scenario: MCP list tools clamp oversized limit arguments instead of failing
+    When an agent calls "hal_c2_project_list", "hal_c2_queue_list", or "hal_c2_preview_list" with a limit above its maximum
+    Then the MC clamps the limit to the tool's upper bound and returns results instead of failing argument validation

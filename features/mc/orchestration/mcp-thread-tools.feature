@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36961
+#   https://github.com/pingdotgg/t3code/pull/30226
 #   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
@@ -922,3 +924,19 @@ Feature: Agents working with threads through MCP tools
     When the search returns matching threads
     Then the result includes "currentThreadId" set to "t1" beside the matches
     And when called outside a thread context "currentThreadId" is null
+
+  # Upstream #36961: thread list included threads delegated from a linked environment alongside
+  # ordinary user threads.
+  @backlog @mc
+  Scenario: Thread list omits tasks delegated from a linked environment
+    Given a project contains ordinary threads and a task thread delegated from a linked environment
+    When an agent calls "hal_c2_thread_list"
+    Then the delegated task thread is omitted from the listing
+
+  # Upstream #30226: launching a thread with a worktree strategy via MCP started from local baseRef
+  # even when newWorktreesStartFromOrigin was enabled.
+  @backlog @mc
+  Scenario: Launching a thread in a worktree via MCP honours the new-worktree origin setting
+    Given the server setting to start new worktrees from origin is enabled and "origin/main" is ahead of local "main"
+    When an agent calls "hal_c2_thread_launch" with a worktree strategy targeting "main"
+    Then the new worktree starts from the fetched "origin/main" rather than the stale local "main"

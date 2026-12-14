@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30718
+#   https://github.com/pingdotgg/t3code/pull/30940
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1328,3 +1330,19 @@ Feature: HAL-C2 Connect
   Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
     Given connecting to the HAL-C2 Connect address fails local DNS resolution
     Then the error checks public DNS and reports whether the host exists there
+
+  # Dropped: HAL-C2 Connect guest links are not part of HAL-C2.
+  # Upstream #30718: guest messages already placed by "Load earlier turns" returned as stale
+  # "Sent" footer bubbles after reconnecting.
+  @dropped @desktop
+  Scenario: Guest messages placed by loading earlier history stay out of the guest footer after reconnect
+    Given a guest viewer loaded earlier turns containing a previously sent guest message
+    When the guest session reconnects
+    Then that message does not reappear as a stale "Sent" bubble in the footer
+
+  # Dropped: HAL-C2 Connect built-in relay is not part of HAL-C2.
+  # Upstream #30940: built-in relay connection spans exported environment.label (the computer name).
+  @dropped @shared
+  Scenario: Built-in relay connection spans omit the machine's label
+    When a client records a built-in relay connection-attempt telemetry span
+    Then the span retains the environment ID and target metadata but omits "environment.label"

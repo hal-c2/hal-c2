@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/22629
 #   https://github.com/pingdotgg/t3code/pull/24716
 #   https://github.com/pingdotgg/t3code/pull/21658
 #   https://github.com/pingdotgg/t3code/pull/21070
@@ -513,3 +514,11 @@ Feature: Managing environments on a client
     Given sshd on the MC listens only on the machine's Tailscale IPv4 address
     When the MC advertises its SSH names
     Then it advertises the Tailscale MagicDNS name and omits mDNS names
+
+  # Upstream #22629: WSL environments showed inconsistent labels locally versus remotely, making
+  # it hard to tell which Windows host a WSL backend belonged to.
+  @backlog @mc @shared @priority-low
+  Scenario: WSL environments include their Windows host name in their label on every client
+    Given an MC runs inside a WSL distro on a Windows host
+    When any local or remote client lists connected environments
+    Then the WSL environment is labelled with both its Windows host name and WSL designation

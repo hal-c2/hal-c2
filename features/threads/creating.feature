@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30597
 #   https://github.com/pingdotgg/t3code/pull/26495
 #   https://github.com/pingdotgg/t3code/pull/27722
 #   https://github.com/pingdotgg/t3code/pull/23967
@@ -650,3 +651,11 @@ Feature: Creating threads
       | state    |
       | removed  |
       | archived |
+
+  # Upstream #30597: a disconnected environment's scratch workspace was not recognized as scratch
+  # and showed up as a second "No project" entry in thread-creation selectors.
+  @backlog @shared
+  Scenario: A disconnected machine's scratch folder does not appear as a second "No project" entry
+    Given two environments are configured and one of them is disconnected with a scratch workspace
+    When the user opens the "New thread in..." selector or draft project picker
+    Then the disconnected machine's scratch folder is not listed as a duplicate "No project" entry

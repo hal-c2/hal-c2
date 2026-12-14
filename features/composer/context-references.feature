@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23166
+#   https://github.com/pingdotgg/t3code/pull/30583
 #   https://github.com/pingdotgg/t3code/pull/34181
 #   https://github.com/pingdotgg/t3code/pull/32702
 #   https://github.com/pingdotgg/t3code/pull/34479
@@ -1280,3 +1282,22 @@ Feature: Referencing files, skills, commands and context
     And pull request 11 updated at "2026-04-01T10:00:00Z"
     When the user types "#"
     Then pull request 11 is offered before pull request 10
+
+  # Upstream #23166: when the composer held only an attached thread context chip and no text,
+  # the Send button stayed disabled even though Enter could send it.
+  @backlog @desktop
+  Scenario: Send is enabled when the composer holds only a thread context reference
+    Given the composer contains an attached thread context reference and no other text
+    Then the Send button is enabled
+    When the user clicks Send
+    Then the turn is sent with that thread context reference
+
+  # Upstream #30583: pasting the same thread URL twice left the second paste as raw text, and
+  # pasting a different thread whose context ID collided resolved to the wrong thread.
+  @backlog @desktop
+  Scenario: Pasting thread links into the composer preserves thread identity across repeated and colliding pastes
+    Given the composer already has an attached reference to thread "t1"
+    When the user pastes a readable link to thread "t1" a second time
+    Then the pasted link becomes a thread reference reusing "t1" rather than staying raw text
+    When the user pastes a thread reference from another environment whose local context ID collides with "t1"
+    Then the pasted reference resolves to its own environment and thread rather than overwriting "t1"

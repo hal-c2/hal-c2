@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/21838
 #   https://github.com/pingdotgg/t3code/pull/32713
 #   https://github.com/pingdotgg/t3code/pull/25947
 #   https://github.com/pingdotgg/t3code/pull/34509
@@ -1801,3 +1802,11 @@ Feature: Acting on a pull request
     Given a project checkout is a fork whose GitHub base repository is the upstream repository
     When the user creates a pull request from a branch pushed to the fork
     Then the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds
+
+  # Upstream #21838: a server in WSL invoking the Windows Azure CLI could not let the CLI inspect
+  # the Linux checkout to detect its Azure DevOps organization and project.
+  @backlog @mc @priority-low
+  Scenario: Azure DevOps pull request commands derive organization and project scope from checkout remotes
+    Given an MC runs in an environment such as WSL where the Azure CLI cannot inspect the checkout directory directly
+    When the MC runs an Azure DevOps pull request command that needs repository scope
+    Then it derives the organization and project explicitly from Git remotes instead of relying on CLI auto-detection

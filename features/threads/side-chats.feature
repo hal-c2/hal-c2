@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36932
 #   https://github.com/pingdotgg/t3code/pull/32315
 #   https://github.com/pingdotgg/t3code/pull/29752
 #   https://github.com/pingdotgg/t3code/pull/26901
@@ -218,3 +219,11 @@ Feature: Side chats beside a thread
     Given a parent thread has prior turns and is currently running a turn
     When the user starts a side chat on the same model
     Then the side chat inherits the parent's history without showing a same-model context handoff row
+
+  # Upstream #36932: while a turn was running, typing a /btw or /side draft still showed the
+  # steer or queue icon on the submit button instead of the normal send arrow.
+  @backlog @shared @desktop @mobile @priority-low
+  Scenario: Side-chat drafts with /btw or /side show the send arrow while a turn runs
+    Given a thread is currently running a turn with either Steer or Queue mode selected
+    When the user types a draft starting with "/btw " or "/side "
+    Then the submit button shows the normal send arrow rather than the steer or queue icon

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31246
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -864,3 +865,12 @@ Feature: The MC working with its host machine
     Given the MC runs on Windows
     When the user opens "C:/work/shop" in the file manager
     Then File Explorer opens the folder "C:\work\shop"
+
+  # Upstream #31246: Open in preferred editor and Reveal in Finder/Explorer passed literal "~/..."
+  # paths without expanding "~" when the project directory was outside the user's home folder.
+  @backlog @mc
+  Scenario: Open in editor and Reveal expand home-relative file links from projects outside the home folder
+    Given a project is located outside the user's home directory (for example under "/Volumes" or "/tmp")
+    And an agent message links a home-relative file such as "~/notes.md"
+    When the user clicks Open in preferred editor or Reveal in file manager on that link
+    Then the MC expands "~/" to the user's home directory before launching the editor or file manager

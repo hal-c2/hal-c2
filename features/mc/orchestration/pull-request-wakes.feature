@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34638
+#   https://github.com/pingdotgg/t3code/pull/30312
 #   https://github.com/pingdotgg/t3code/pull/34624
 #   https://github.com/pingdotgg/t3code/pull/25437
 #   https://github.com/pingdotgg/t3code/pull/24871
@@ -630,3 +632,19 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the thread receives a single combined wake covering all three pull requests
     And if one of those pull requests is unwatched, closed, merged or moves to a new head before a queued combined wake runs, the delivered wake is rebuilt with only the remaining current pull requests
     And if all of them have become stale before promotion, the queued wake is cancelled
+
+  # Upstream #34638: GitLab merge request watches lacked a cheap watch fingerprint and performed
+  # full multi-request reads on every poll while a pipeline ran.
+  @backlog @mc
+  Scenario: GitLab merge request watches check a single-query fingerprint before performing full reads
+    Given a thread is watching an open GitLab merge request whose state and checks have not changed
+    When the watcher polls the merge request
+    Then it checks a single-query GraphQL fingerprint first and skips the full multi-call read when nothing changed
+
+  # Upstream #30312: GitLab merge request watches discarded detailed_merge_status "need_rebase" and
+  # never woke the watching thread when a rebase became required.
+  @backlog @mc
+  Scenario: GitLab merge request watches wake the thread when a rebase becomes required
+    Given a thread is watching an open GitLab merge request whose head SHA and CI checks stay unchanged
+    When GitLab begins reporting that the merge request requires a rebase
+    Then the watch detects the change and wakes the thread with the rebase-required update

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36929
+#   https://github.com/pingdotgg/t3code/pull/37004
 #   https://github.com/pingdotgg/t3code/pull/27733
 #   https://github.com/pingdotgg/t3code/pull/27511
 #   https://github.com/pingdotgg/t3code/pull/26770
@@ -808,3 +810,20 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | https://github.com/acme/shop.git?ref=main    | acme/shop         |
       | https://github.com/acme/shop.git#readme      | acme/shop         |
       | https://github.com/acme/my.git.git           | acme/my.git       |
+
+  # Upstream #36929: repository paths whose segments were percent-encoded differently between a
+  # Git remote and a pull request or commit URL failed to match the same project.
+  @backlog @mc
+  Scenario: Repository paths match regardless of how their segments are percent-encoded
+    Given a project's remote URL and a pull request or commit URL name the same repository with different percent-encoding or casing
+    When the MC resolves the canonical repository key for both URLs
+    Then both resolve to the same canonical repository key so the pull request or commit matches the project
+
+  # Upstream #37004: with "Clone into host folders" enabled, cloning a URI-escaped HTTPS or SSH
+  # repository URL kept literal "%20" in the folder path instead of matching ghq's decoded path.
+  @backlog @mc @priority-low
+  Scenario: Cloning into host folders decodes percent-encoded HTTPS and SSH URI paths
+    Given "Clone into host folders" is enabled
+    When the user clones "https://example.invalid/Research%20Tools/cli.git"
+    Then the target clone folder decodes the URI path once to "example.invalid/Research Tools/cli"
+    And SCP-style paths keep literal characters while malformed percent escapes fail safely

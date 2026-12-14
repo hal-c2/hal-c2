@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36922
+#   https://github.com/pingdotgg/t3code/pull/36977
+#   https://github.com/pingdotgg/t3code/pull/30966
 #   https://github.com/pingdotgg/t3code/pull/32190
 #   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
@@ -2015,3 +2018,29 @@ Feature: Formatted messages
     Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
     When the table is rendered on the phone
     Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #36922: artifact template cards stayed left-to-right even when their display name was
+  # written in Arabic or Hebrew.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Arabic and Hebrew artifact template cards lay out right to left
+    Given an assistant reply contains a Codex artifact template card whose display name is in Arabic or Hebrew
+    When the card is rendered in the timeline
+    Then the card lays out right to left according to its own display name
+    And a card with an English display name stays left to right even inside a right-to-left reply
+
+  # Upstream #36977: Windows Markdown link and image destinations containing an ampersand lost the
+  # path separator before the next segment when character references were decoded.
+  @backlog @shared
+  Scenario: Windows Markdown link and image destinations keep path separators beside ampersands
+    Given an assistant reply contains a Markdown link or image pointing to "C:\R&D folder\.t3\shot.png"
+    When the Markdown destination is parsed
+    Then the Windows path separators are preserved intact while valid Markdown character references decode once
+
+  # Upstream #30966: paragraph-mode response streaming treated a line starting with inline
+  # triple-backtick code as an unclosed code fence and froze updates until turn completion.
+  @backlog @mc @shared @priority-high
+  Scenario: Streamed replies keep updating after a line that starts with inline triple-backtick code
+    Given response streaming is set to paragraph mode
+    When an assistant streams a paragraph whose line starts with inline triple-backtick code followed by more paragraphs
+    Then that line is not treated as an opening code fence
+    And subsequent paragraphs continue streaming incrementally as they arrive

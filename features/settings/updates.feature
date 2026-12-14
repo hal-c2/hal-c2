@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31154
+#   https://github.com/pingdotgg/t3code/pull/31324
 #   https://github.com/pingdotgg/t3code/pull/30804
 #   https://github.com/pingdotgg/t3code/pull/26109
 #   https://github.com/pingdotgg/t3code/pull/26893
@@ -1075,6 +1077,22 @@ Feature: Updating the server, the desktop app and providers
       And the latest 10 entries in the release feed are all preview builds newer than the latest nightly
       When the user checks for updates
       Then the updater pages the release list to find the newest non-draft nightly release and offers it
+
+    # Upstream #31154: periodic update polls transitioned an available or downloaded update back to
+    # checking, flickering the sidebar button and re-announcing the same release on every poll.
+    @backlog @desktop @priority-low
+    Scenario: A waiting desktop update is not re-announced on periodic background polls
+      Given a desktop update is already available or downloaded and waiting for the user
+      When a periodic background update check runs and finds the same release
+      Then the update state stays available or downloaded without flickering to checking or re-announcing the update
+
+    # Upstream #31324: after a desktop update download failed, returning to the available state
+    # showed the generic release message in the About retry tooltip instead of the download error.
+    @backlog @desktop @priority-low
+    Scenario: A failed desktop update download shows the failure in its retry tooltip
+      Given downloading a known desktop update release failed and the updater returned to available state for retry
+      When the user inspects the retry action tooltip in About settings
+      Then the tooltip describes the download failure rather than the generic update-available message
 
   Rule: Updating providers
 

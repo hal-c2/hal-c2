@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30646
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -3154,3 +3155,11 @@ Feature: Claude
     When the user runs native "/clear" and Claude initializes a new session id
     Then the thread records the new session id
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
+
+  # Upstream #30646: Claude's /goal Stop hook did not know about HAL-C2 delegated child tasks and
+  # kept re-prompting the parent while a delegated task was still going to wake the thread.
+  @backlog
+  Scenario: Claude goals do not re-prompt while a delegated task is still running to wake the thread
+    Given a Claude thread has an active goal and a delegated task that will wake the thread when it finishes
+    When the Claude turn reaches its Stop hook while that delegated task is still pending
+    Then the Stop hook defers goal re-prompting until the delegated task completes

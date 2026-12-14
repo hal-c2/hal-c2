@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30806
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1632,3 +1633,11 @@ Feature: Tool calls and file changes
     When the user views the timeline
     Then each work row aligns its timestamp with the right edge of the worked-for timestamp
     And entries without expandable details omit a disclosure chevron
+
+  # Upstream #30806: pretty-printing JSON tool output parsed through JavaScript Number and
+  # silently rounded integers beyond 2^53 such as 64-bit IDs.
+  @backlog @shared
+  Scenario: Tool output displays integers beyond 2^53 without rounding
+    Given a tool returns JSON text containing a 64-bit integer such as 9007199254740993 or 1234567890123456789
+    When the work log formats that tool output for display
+    Then the exact integer digits are preserved without floating-point rounding

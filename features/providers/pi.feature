@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/21512
 #   https://github.com/pingdotgg/t3code/pull/27397
 #   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
@@ -1311,3 +1312,12 @@ Feature: Pi
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #21512: cold-resuming a Pi session spawned a default session and then called
+  # switch_session, unnecessarily reloading extensions even when the target session could be attached directly.
+  @backlog
+  Scenario: Pi cold-resumes a persisted session directly without reloading extensions
+    Given a Pi thread has a persisted session file and needs a cold resume after restart
+    When the Pi adapter spawns the session process
+    Then it attaches directly to the persisted session without an extra switch_session extension reload
+    And if that initial persisted process exits before its first RPC succeeds, it retires it and retries once fresh

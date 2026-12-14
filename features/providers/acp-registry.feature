@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36950
+#   https://github.com/pingdotgg/t3code/pull/30846
+#   https://github.com/pingdotgg/t3code/pull/36978
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/33604
 #   https://github.com/pingdotgg/t3code/pull/34246
@@ -2892,3 +2895,27 @@ Feature: ACP registry agents
     When the user sends a follow-up message
     Then the MC retries the prompt until the agent accepts it and completes the turn
     And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
+
+  # Upstream #36950: ACP registry models only showed reasoning levels for the session's active
+  # model, leaving other models without an effort control until a session had run on them.
+  @backlog
+  Scenario: ACP registry models show the reasoning levels advertised for each model before running on it
+    Given an ACP registry provider advertises different reasoning levels across its available models
+    When the user switches between models in a draft or thread before running a turn on the newly selected model
+    Then the reasoning effort control shows the reasoning levels advertised for the selected model
+
+  # Upstream #30846: sending session/cancel immediately after prompting could overtake an
+  # in-flight session/prompt request before it reached the agent's outgoing queue.
+  @backlog @priority-high
+  Scenario: Cancelling an ACP turn waits until the prompt is queued so cancel does not overtake it
+    Given a user starts a prompt on an ACP agent and immediately clicks Stop
+    When the provider dispatches session/cancel
+    Then it waits until the active session/prompt request is queued (bounded by the cancel timeout) and prevents a subsequent prompt from cutting ahead
+
+  # Upstream #36978: an ACP v2 agent replacing or removing an identified plan on a later turn
+  # lost the target plan ID so removals did nothing and replacements duplicated entries.
+  @backlog
+  Scenario: ACP agents replace and remove identified plans across subsequent turns
+    Given an ACP agent created an identified plan during an earlier turn
+    When the agent updates that plan ID to replace or remove it on a later turn
+    Then the existing identified plan is replaced or removed cleanly instead of being ignored or duplicated

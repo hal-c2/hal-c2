@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36862
 #   https://github.com/pingdotgg/t3code/pull/21276
 #   https://github.com/pingdotgg/t3code/pull/27850
 #   https://github.com/pingdotgg/t3code/pull/18388
@@ -887,3 +888,13 @@ Feature: Browsing a thread's files on a phone
     Given the user opens a long HTML file preview on iOS
     When the user flicks to scroll down
     Then the preview coasts smoothly with normal iOS scroll deceleration instead of stopping dead
+
+  # Upstream #36862: opening a slow-loading chat image on iOS pushed a blank Quick Look page that
+  # broke paging and dismissal and swallowed the first tap after closing.
+  @backlog @mobile
+  Scenario: The iOS image viewer still pages and dismisses cleanly after a slow open
+    Given a message contains multiple images on iOS and downloading the tapped image takes longer than 250 ms
+    When the user taps an image thumbnail to open the image viewer
+    Then a loading indicator appears over the thumbnail until the file is ready on disk
+    And once opened, the image viewer pages cleanly across sibling images and dismisses reliably
+    And tapping a thumbnail immediately after closing the viewer opens it again without losing the tap

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30311
 #   https://github.com/pingdotgg/t3code/pull/28219
 #   https://github.com/pingdotgg/t3code/pull/29947
 #   https://github.com/pingdotgg/t3code/pull/34487
@@ -1274,3 +1275,11 @@ Feature: Adding projects
       Given the HAL-C2 scratch directory is a symlink to another path on disk
       When the user starts a thread with No project
       Then the thread stays under No project rather than appearing as a separate project
+
+    # Upstream #30311: scratch thread folder names split on every non-ASCII letter, turning
+    # Vietnamese words like "tìm kiếm skill" into "t-m-ki-m-skill".
+    @backlog @mc @priority-low
+    Scenario: Scratch folder names fold Latin diacritics so Vietnamese words stay readable
+      Given the user starts a No project thread whose first message is "tìm kiếm skill" or contains "đ"/"Đ"
+      When the MC derives the scratch folder name
+      Then Latin diacritics are folded to ASCII (with "đ" mapped to "d") so the folder name reads "tim-kiem-skill"

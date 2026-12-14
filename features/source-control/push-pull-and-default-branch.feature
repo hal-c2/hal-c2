@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30059
 #   https://github.com/pingdotgg/t3code/pull/33581
 #   https://github.com/pingdotgg/t3code/pull/22107
 #   https://github.com/pingdotgg/t3code/pull/18716
@@ -314,3 +315,11 @@ Feature: Pushing, pulling and guarding the default branch
     Given a repository uses slow checkout filters such as Git LFS that take longer than 30 seconds
     When the MC runs an automatic pull or refreshes a pull request branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
+
+  # Upstream #30059: clicking Pull waited behind queued background status fetches for other open
+  # repositories instead of claiming its own queued fetch and starting immediately.
+  @backlog @mc
+  Scenario: Pulling a repository does not wait behind queued background fetches for other repositories
+    Given several repositories have background status fetches queued ahead of the active repository
+    When the user triggers Pull on the active repository
+    Then Pull claims its queued background fetch and starts immediately while still waiting if a fetch for the same repository is already running

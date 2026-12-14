@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31314
 #   https://github.com/pingdotgg/t3code/pull/28047
 #   https://github.com/pingdotgg/t3code/pull/14870
 #   https://github.com/pingdotgg/t3code/pull/34307
@@ -1272,3 +1273,12 @@ Feature: Editing the draft
     When the user opens Prompt Stash
     Then the stash panel fits inside the space above the composer without covering the editor
     And the user can scroll through every stashed entry and restore the last one
+
+  # Upstream #31314: pressing Up arrow in an empty composer stripped thread and machine mentions
+  # from recalled prompts instead of restoring their reference records.
+  @backlog @desktop
+  Scenario: Up-arrow prompt recall keeps thread and machine mentions
+    Given the user sent a prompt containing a thread mention and a machine mention
+    When the user presses Up arrow in an empty composer to recall that prompt
+    Then the recalled prompt restores both the thread mention and the machine mention as live references
+    And stepping to a recalled prompt without mentions clears those attached references

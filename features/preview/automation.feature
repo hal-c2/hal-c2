@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36944
+#   https://github.com/pingdotgg/t3code/commit/ed101ef641fe75e1a86c7ff7ef34a09955765307
 #   https://github.com/pingdotgg/t3code/pull/28255
 #   https://github.com/pingdotgg/t3code/pull/34580
 #   https://github.com/pingdotgg/t3code/pull/26055
@@ -1497,3 +1499,19 @@ Feature: Agents drive the preview browser
     Given the desktop lets go of an agent's tab while the MC is setting it up
     When the agent opens another tab
     Then the new tab is set up and ready
+
+    # Upstream #36944: CSS-scaled preview webviews rasterized at their narrowed on-screen size,
+    # causing agent preview snapshots and recordings in narrow or mini previews to lose detail.
+    @backlog @desktop
+    Scenario: Agent preview snapshots and recordings keep full resolution in narrow and mini previews
+      Given a desktop preview tab is rendered at a narrow or mini viewport scale while its logical page size is larger
+      When an agent captures a preview snapshot or recording of that tab
+      Then the captured image keeps full logical-page detail rather than being degraded to the shrunk on-screen scale
+
+    # Upstream ed101ef641fe75e1a86c7ff7ef34a09955765307: closing a desktop-hosted preview tab
+    # unmounted the surface before the server could unload the page.
+    @backlog @mc @desktop
+    Scenario: Closing a desktop-hosted preview tab unloads the page before removing the tab
+      Given a desktop window hosts a live preview tab
+      When that preview tab is closed
+      Then the MC runs page unload while the desktop surface is still mounted and removes the tab afterward

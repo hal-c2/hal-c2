@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37010
 #   https://github.com/pingdotgg/t3code/pull/26522
 #   https://github.com/pingdotgg/t3code/pull/21356
 #   https://github.com/pingdotgg/t3code/pull/21355
@@ -794,3 +795,11 @@ Feature: Attaching images and files to a message
     Then no extra preparing tile flashes in the attachment strip
     And only one copy of the image remains in the draft
     But a different image with the same filename, type and byte size is still attached once compressed
+
+  # Upstream #37010: overlapping image pastes could reverse their inline references in the prompt
+  # when the first image finished preparing before the second.
+  @backlog @desktop @priority-low
+  Scenario: Overlapping image pastes keep their order in the prompt
+    Given the user pastes two images into the composer in quick succession while both are still preparing
+    When the first image finishes preparing before or after the second
+    Then the two inline image references appear in the composer in the order the user pasted them

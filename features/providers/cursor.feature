@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30631
+#   https://github.com/pingdotgg/t3code/pull/30539
+#   https://github.com/pingdotgg/t3code/pull/31203
+#   https://github.com/pingdotgg/t3code/pull/36918
 #   https://github.com/pingdotgg/t3code/pull/32448
 #   https://github.com/pingdotgg/t3code/pull/34553
 #   https://github.com/pingdotgg/t3code/pull/28018
@@ -921,3 +925,36 @@ Feature: Cursor
     Given a discovered Cursor skill "release" is marked for user invocation only
     When the user sends a prompt invoking "$release" or "/release"
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
+
+  # Upstream #30631: when Cursor emitted a standalone transport failure diagnostic as assistant
+  # text, HAL-C2 recognized the failure but replaced the diagnostic text with a generic message.
+  @backlog
+  Scenario: Cursor preserves recognized transport failure diagnostics when failing a turn
+    Given Cursor emits a recognized transport diagnostic such as a closed stream error during a turn
+    When the adapter fails the turn with a transport error
+    Then the recorded failure keeps Cursor's diagnostic message instead of replacing it with a generic fallback
+
+  # Upstream #30539: Cursor Task subagent progress only appeared after completion because nested
+  # tool-call-delta / taskUpdate events were ignored while the child ran.
+  @backlog @shared
+  Scenario: Cursor streams Task subagent thinking, tools, and text into child threads live
+    Given a running Cursor turn spawns a Task subagent and emits live taskUpdate deltas
+    When the user opens the child thread while the Task is still running
+    Then the child thread displays mid-flight thinking, tool calls, and assistant text live without duplicating them on completion
+
+  # Upstream #31203: Cursor provider snapshots omitted /compact from advertised slash commands,
+  # hiding it from the slash menu and disabling the context-meter compact action.
+  @backlog
+  Scenario: Cursor advertises manual compaction in its provider slash commands
+    Given a thread is using the Cursor provider
+    When the client inspects Cursor's advertised slash commands
+    Then "/compact" is advertised so the slash menu and context-meter compaction action are available
+
+  # Upstream #36918: resuming a stopped Cursor turn was unsupported instead of calling Cursor's
+  # native ResumeAction from the latest checkpoint (or replaying if stopped before the first checkpoint).
+  @backlog
+  Scenario: Resuming a stopped Cursor turn uses Cursor's native resume action
+    Given a Cursor turn was stopped after reaching its first checkpoint
+    When the user resumes the stopped turn
+    Then Cursor continues natively via its resume action from the latest checkpoint without sending a duplicate user message
+    And if the turn was stopped before the first checkpoint, resuming replays the original user message

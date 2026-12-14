@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30492
+#   https://github.com/pingdotgg/t3code/pull/21461
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1563,3 +1565,19 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #30492: in OpenCode 2 Code Mode, pages published via html_render inside an execute
+  # script were never rendered inline in the thread.
+  @backlog @shared
+  Scenario: Pages published by an OpenCode Code Mode script render inline in the thread
+    Given an OpenCode 2 thread with Code Mode enabled runs an execute script that calls "html_render" on the thread's MCP server
+    When the execute step completes
+    Then each published page renders inline in the thread once per turn without duplicating on reconnect
+
+  # Upstream #21461: a root OpenCode turn could finish while native child continuation events
+  # were still queued, closing ingestion early and dropping the child continuation.
+  @backlog @mc
+  Scenario: Queued OpenCode native child continuations finish draining before ingestion closes
+    Given a root OpenCode turn completes while native child continuation work is still queued in the adapter
+    When the MC processes the root turn completion
+    Then ingestion stays open until the owned pending child continuations drain cleanly

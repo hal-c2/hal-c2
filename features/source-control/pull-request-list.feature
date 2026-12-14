@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34088
 #   https://github.com/pingdotgg/t3code/pull/27941
 #   https://github.com/pingdotgg/t3code/pull/32932
 #   https://github.com/pingdotgg/t3code/pull/27100
@@ -2579,3 +2580,11 @@ Feature: Browsing pull requests
       | query       |
       | author=4089 |
       | labels=4089 |
+
+  # Upstream #34088: when two linked environments cloned the same repository and the lower-ID
+  # environment went offline, the Pull Requests page kept assigning the repo to the offline machine.
+  @backlog @desktop
+  Scenario: An unreachable environment does not hide pull requests for repositories shared with a reachable environment
+    Given two environments both have a project for the same Git repository and the one that would sort first is offline or unreachable
+    When the user opens the Pull Requests page
+    Then the repository is assigned to the reachable environment so its pull requests remain visible

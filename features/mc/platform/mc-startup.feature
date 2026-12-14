@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30667
 #   https://github.com/pingdotgg/t3code/pull/23356
 #   https://github.com/pingdotgg/t3code/pull/33068
 #   https://github.com/pingdotgg/t3code/pull/27465
@@ -720,3 +721,11 @@ Feature: Starting the MC
     When the MC starts and clients probe its environment endpoint before migrations finish
     Then the MC responds promptly with HTTP 503 and a Retry-After header instead of hanging
     And each migration logs its "N of M" progress and commits on its own so a restart resumes at the next migration
+
+  # Upstream #30667: when the desktop's login-shell PATH probe timed out at launch (such as while
+  # waking from sleep), it never probed again and provider CLIs stayed missing until relaunch.
+  @backlog @desktop
+  Scenario: Desktop recovers provider discovery after a failed login-shell PATH probe without relaunching
+    Given the desktop app's initial login-shell PATH probe fails or times out at launch
+    When the shell environment becomes responsive later in the same app run
+    Then the desktop retries the shell PATH probe and publishes the discovered PATH so provider CLIs are found without relaunching

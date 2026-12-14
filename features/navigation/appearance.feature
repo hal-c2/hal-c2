@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/22795
+#   https://github.com/pingdotgg/t3code/pull/31318
 #   https://github.com/pingdotgg/t3code/pull/24209
 #   https://github.com/pingdotgg/t3code/pull/22100
 #   https://github.com/pingdotgg/t3code/pull/24193
@@ -223,6 +225,14 @@ Feature: Appearance
       When the user chooses the "Dusk" card
       Then the first light variant becomes the light theme
       And the first dark variant becomes the dark theme
+
+    # Upstream #31318: legacy theme alias lookup read inherited Object.prototype properties such
+    # as "constructor", preventing a published environment theme with that ID from being selected.
+    @backlog @desktop @priority-low
+    Scenario: Published environment themes whose IDs match JavaScript property names stay selectable
+      Given the MC publishes an environment theme whose ID is "constructor"
+      When the user selects that theme in Appearance settings and reloads
+      Then the published "constructor" theme is applied and restored instead of falling back to the default palette
 
   Rule: Interface
 
@@ -679,3 +689,11 @@ Feature: Appearance
     When they pick one
     Then only that family is checked as monospace
     And a proportional pick is refused and the previous font stays
+
+    # Upstream #22795: in short windows, the font picker kept a fixed inner height so its list
+    # clipped fonts at the bottom and hid top entries when scrolling back up.
+    @backlog @desktop @priority-low
+    Scenario: The font picker scrolls to every font in a short window
+      Given the Settings window is shorter than the full font list
+      When the user opens the font picker and scrolls to the bottom and back to the top
+      Then every font from the default entry to the last entry is reachable without clipping

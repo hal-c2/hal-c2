@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31090
 #   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
@@ -613,3 +614,11 @@ Feature: Importing history from agents already used on this machine
     And the user later added more turns to that native transcript outside HAL-C2
     When the MC scans for sessions to re-import
     Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
+
+  # Upstream #31090: imported Codex desktop sessions beginning with an injected
+  # external_codex_apps_open_page context block used that markup as the thread title.
+  @backlog @mc @priority-low
+  Scenario: Imported Codex session titles skip leading injected page-context blocks
+    Given a Codex desktop session begins with an injected page-context record before the user's real prompt
+    When the MC derives a title while importing that session
+    Then it skips the injected page-context preamble and derives the title from the user's actual prompt
