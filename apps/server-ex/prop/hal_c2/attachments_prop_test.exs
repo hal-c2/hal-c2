@@ -7,10 +7,15 @@ defmodule HalC2.AttachmentsPropTest do
   can also resend a message the thread already has (`duplicate/1`): the resend claims
   again, the MC answers "sent" without recording it, and the resend's copies go.
 
-  The promise: a claim takes every upload a message names or none of them; a message
-  holds copies of its own, so two messages naming one upload never share a file; a
-  refused message's copies are gone and its uploads can be sent again; and the copies an
-  accepted or undecided message names are never lost, overwritten or left over.
+  Another thread may name a message's copy (`claim_elsewhere/1`), and an upload may
+  stop arriving and lie unfinished past an hour (`abandon/0`).
+
+  The promise: a claim takes every upload a message names or none of them, and a
+  message naming one attachment twice takes none; a message holds copies of its own, so
+  two messages naming one upload never share a file; another thread cannot claim a
+  thread's copy; a refused message's copies are gone and its uploads can be sent again;
+  unfinished bytes are swept; and the copies an accepted or undecided message names are
+  never lost, overwritten or left over.
   """
 
   use ExUnit.Case, async: false
@@ -57,7 +62,8 @@ defmodule HalC2.AttachmentsPropTest do
       [
         {3, {:call, __MODULE__, :upload, [oneof(Enum.to_list(@uploads))]}},
         {1, {:call, __MODULE__, :discard, [oneof(Enum.to_list(@uploads))]}},
-        {5, {:call, __MODULE__, :claim, [state.next, resize(3, non_empty(list(name)))]}}
+        {5, {:call, __MODULE__, :claim, [state.next, resize(3, non_empty(list(name)))]}},
+        {1, {:call, __MODULE__, :abandon, []}}
       ] ++
         if(undecided == [],
           do: [],
@@ -65,7 +71,10 @@ defmodule HalC2.AttachmentsPropTest do
         ) ++
         if(sent == [],
           do: [],
-          else: [{3, {:call, __MODULE__, :duplicate, [oneof(sent)]}}]
+          else: [
+            {3, {:call, __MODULE__, :duplicate, [oneof(sent)]}},
+            {1, {:call, __MODULE__, :claim_elsewhere, [oneof(sent)]}}
+          ]
         )
     )
   end
@@ -83,7 +92,7 @@ defmodule HalC2.AttachmentsPropTest do
   def precondition(state, {:call, _, :decide, [m, _]}),
     do: match?(%{phase: :claimed}, state.messages[m])
 
-  def precondition(state, {:call, _, :duplicate, [m]}),
+  def precondition(state, {:call, _, call, [m]}) when call in [:duplicate, :claim_elsewhere],
     do: match?(%{phase: :sent}, state.messages[m])
 
   def precondition(_state, _call), do: true
@@ -96,15 +105,18 @@ defmodule HalC2.AttachmentsPropTest do
 
   def next_state(state, _result, {:call, _, :claim, [m, names]}) do
     phase = if claimable?(state, names), do: :claimed, else: :failed
-    %{state | messages: Map.put(state.messages, m, %{phase: phase}), next: m + 1}
+    message = %{phase: phase, first: file(state, hd(names), m)}
+    %{state | messages: Map.put(state.messages, m, message), next: m + 1}
   end
 
   def next_state(state, _result, {:call, _, :decide, [m, outcome]}) do
     phase = if outcome == :accept, do: :sent, else: :refused
-    %{state | messages: Map.put(state.messages, m, %{phase: phase})}
+    %{state | messages: Map.update!(state.messages, m, &%{&1 | phase: phase})}
   end
 
-  def next_state(state, _result, {:call, _, :duplicate, [_m]}), do: state
+  def next_state(state, _result, {:call, _, call, _})
+      when call in [:duplicate, :claim_elsewhere, :abandon],
+      do: state
 
   def postcondition(state, {:call, _, :claim, [_, names]} = call, result) do
     result == if(claimable?(state, names), do: :ok, else: :error) and
@@ -114,12 +126,24 @@ defmodule HalC2.AttachmentsPropTest do
   def postcondition(state, call, result),
     do: result == :ok and holds(next_state(state, result, call))
 
+  # One attachment named twice is refused: a name is an upload, or a sent message's copy,
+  # and two names are one attachment when they stand for the same file.
   defp claimable?(state, names) do
-    Enum.all?(names, fn
-      {:upload, u} -> MapSet.member?(state.pending, u)
-      {:copy, _} -> true
-    end)
+    files = Enum.map(names, &file(state, &1, nil))
+
+    Enum.uniq(files) == files and
+      Enum.all?(names, fn
+        {:upload, u} -> MapSet.member?(state.pending, u)
+        {:copy, _} -> true
+      end)
   end
+
+  # The file a name stands for: an upload's own, or the file a sent message's first
+  # attachment is. A message names a thread's own copy as it is, so a copy of a copy is
+  # still the first copy's file.
+  defp file(_state, {:upload, u}, nil), do: {:upload, u}
+  defp file(_state, {:upload, _}, m), do: {:copy, m}
+  defp file(state, {:copy, from}, _), do: state.messages[from].first
 
   # --- the real calls ---------------------------------------------------------------
 
@@ -164,6 +188,36 @@ defmodule HalC2.AttachmentsPropTest do
   def decide(m, :refuse) do
     {attachments, claimed} = get({:message, m})
     Attachments.release(attachments, claimed)
+  end
+
+  # Another thread names a message's copy as if it were its own upload: refused, and
+  # nothing is copied.
+  def claim_elsewhere(m) do
+    before = Path.wildcard(Path.join(Attachments.dir(), "*"))
+
+    case Attachments.claim("elsewhere", [attachment({:copy, m})]) do
+      {:error, _} -> if Path.wildcard(Path.join(Attachments.dir(), "*")) == before, do: :ok
+      {:ok, _} -> :claimed
+    end
+  end
+
+  # Bytes of an upload that stopped arriving two hours ago; the next upload URL sweeps
+  # them (the sweep runs at most every 15 minutes, so this starts a fresh window).
+  def abandon do
+    part = Path.join(Attachments.dir(), "pending-#{System.unique_integer([:positive])}.png.part")
+    File.mkdir_p!(Attachments.dir())
+    File.write!(part, "half")
+    File.touch!(part, System.os_time(:second) - 2 * 60 * 60)
+    :persistent_term.erase({Attachments, :swept})
+
+    {:ok, _} =
+      Attachments.create_upload_url(%{
+        "name" => "x.png",
+        "mimeType" => "image/png",
+        "sizeBytes" => 1
+      })
+
+    if File.exists?(part), do: :kept, else: :ok
   end
 
   # The resend claims what the message named, finds the message already recorded and

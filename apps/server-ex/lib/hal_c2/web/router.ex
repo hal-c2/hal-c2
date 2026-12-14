@@ -874,16 +874,17 @@ defmodule HalC2.Web.Router do
     end
   end
 
-  # The trailing segment is the file's name, for the client; the token decides what is served.
-  get "/api/assets/:token", do: serve_asset(conn, token)
-  get "/api/assets/:token/*_name", do: serve_asset(conn, token)
+  # The trailing segment is the file's name, for the client; the token decides what
+  # is served, and answers only to the name it was signed with.
+  get "/api/assets/:token", do: serve_asset(conn, token, nil)
+  get "/api/assets/:token/*name", do: serve_asset(conn, token, Enum.join(name, "/"))
 
-  defp serve_asset(conn, token) do
+  defp serve_asset(conn, token, name) do
     headers = for {k, v} <- conn.req_headers, k in ["range", "if-range"], into: %{}, do: {k, v}
 
     with {:ok, mc} <- HalC2.Attachments.issuer(token),
          {:ok, status, resp_headers, body} <-
-           remote(mc, HalC2.Attachments, :serve, [token, headers]) do
+           remote(mc, HalC2.Attachments, :serve, [token, headers, name]) do
       conn = merge_resp_headers(conn, resp_headers)
 
       case body do
