@@ -5510,6 +5510,21 @@ defmodule HalC2.OrchestrationTest do
                Enum.filter(replies(state), &(&1 == "Hello from codex"))
     end
 
+    test "a fork's command item does not replace the one it inherited" do
+      source_id = launch("list the files")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "msg-fork-ls", "list the files")
+      state = await_statuses(fork_id, ["completed", "completed"])
+
+      commands =
+        for i <- StreamState.list(state, "turn-item"), i["type"] == "command_execution", do: i
+
+      assert [_, _] = commands
+      assert Enum.all?(commands, &String.starts_with?(&1["id"], "turn-item:codex:cmd-1-"))
+    end
+
     # An MCP app's document is an attachment of its thread, removed with it.
     test "a fork keeps an MCP app's document when its source is deleted" do
       source_id = launch("hello")
