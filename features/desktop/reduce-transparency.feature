@@ -1,10 +1,10 @@
 # Sources:
-#   apps/desktop-ljos/shell/src/platform_window.rs (the window's backdrop and transparency)
-#   apps/desktop-ljos/shell/src/theme.rs (theme.json's window flags)
+#   apps/desktop/shell/src/platform_window.rs (the window's backdrop and transparency)
+#   apps/desktop/shell/src/theme.rs (theme.json's window flags)
 #   Apple Human Interface Guidelines, "Accessibility": Reduce Transparency replaces translucent
 #     materials with solid ones
-#   Proved today by apps/desktop-ljos/shell/src/platform_window.rs's unit test and
-#   apps/desktop-ljos/shell/tests/hub/backdrop_prop.rs; no Gherkin step sets the pref yet.
+#   Proved today by apps/desktop/shell/src/platform_window.rs's unit test and
+#   apps/desktop/shell/tests/hub/backdrop_prop.rs; no Gherkin step sets the pref yet.
 
 @desktop @backlog-desktop
 Feature: Reduce Transparency makes the window solid

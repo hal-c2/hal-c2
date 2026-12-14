@@ -43,9 +43,7 @@ defmodule HalC2.ExileSpawnFailureTest do
     codex = Path.join(dir, "codex-#{System.unique_integer([:positive])}")
     File.write!(codex, "#!/bin/sh\necho codex-cli 9.9.9\n")
     File.chmod!(codex, 0o755)
-    command = Application.get_env(:hal_c2, :codex_command)
-    Application.put_env(:hal_c2, :codex_command, [codex, "app-server"])
-    on_exit(fn -> Application.put_env(:hal_c2, :codex_command, command) end)
+    HalC2.Test.Env.put_app(:codex_command, [codex, "app-server"])
 
     test = self()
     spawn(fn -> send(test, {:entry, HalC2.Codex.Provider.entry("codex")}) end)

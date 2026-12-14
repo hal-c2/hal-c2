@@ -9,7 +9,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
 } from "@hal-c2/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@hal-c2/shared/testing";
 
 import { v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { deriveThreadCheckpointSummaries, diffCheckpoints } from "./threadCheckpoints.ts";

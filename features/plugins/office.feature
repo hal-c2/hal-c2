@@ -301,8 +301,44 @@ Feature: Office
       When the thread is waiting
       Then its person sits back at its desk
       And now and then, at random, it walks to the break room for a short while
-      And drinks coffee, plays the arcade, sits on the couch or chats there
+      And drinks coffee, makes toast, plays the arcade, sits on the couch or chats there
       And then walks back to its desk, sometimes with a cup
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: A thread that fails in view can set its computer on fire
+      Given the office is open with a thread working, typing, at its desk
+      When the thread fails
+      Then now and then its desk catches fire, its screen glowing orange
+      And its person shouts, runs for the fire extinguisher by the break room's door and takes it off its bracket
+      And sprays the fire from its seat until it is out and smoking
+      And hangs the extinguisher back on its bracket
+      When the thread is a cat or a dog
+      Then it stays put and the fire burns out by itself
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: A failed thread's person tries to fix its dead computer
+      Given the office has a thread that failed
+      Then no fire is lit for a failure the office already had when it was opened
+      And its screen is dead
+      And its person stands at its desk, smacking the computer, which flickers, stamping and muttering at it
+      And says things like "Have you tried turning it off and on again?" now and then
+      But a cat or a dog just sits there
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: Toast burns now and then
+      Given someone on a break uses the toaster in the break room
+      Then now and then the toast catches fire
+      And that person shouts, fetches the fire extinguisher, puts the fire out and hangs it back
+      And nobody uses the toaster while it burns
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: Coffee
+      Given the office has a thread working, thinking
+      Then its person sits at its desk with a coffee, now and then taking a sip
+      When it gets to typing
+      Then it puts the cup down
+      And someone resting at its desk sometimes has a mug there too
+      And the coffee machine is the break room's favourite
 
     @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: Waiting people slack off on their screens

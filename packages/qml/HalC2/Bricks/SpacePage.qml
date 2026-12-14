@@ -33,6 +33,63 @@ Rectangle {
     property string insertAfter: ""
     // The chart a `/visualize` replaces ("" for a new one).
     property string replacing: ""
+    property string highlightedBlockId: ""
+    property int lastRevealSeq: 0
+    // The mark stays until the reader moves the list or another page opens: a timer would end it
+    // before a slow client had shown it.
+
+    function applyReveal() {
+        if (!visible || blocks.height <= 0)
+            return;
+        const seq = Spaces.revealSeq;
+        const blockId = Spaces.revealBlockId;
+        if (seq === 0 || seq === lastRevealSeq || blockId === "")
+            return;
+        const row = Spaces.blocks.indexOf(blockId);
+        if (row < 0)
+            return;
+        lastRevealSeq = seq;
+        highlightedBlockId = blockId;
+        Qt.callLater(() => {
+            if (Spaces.revealSeq !== seq || Spaces.revealBlockId !== blockId)
+                return;
+            const currentRow = Spaces.blocks.indexOf(blockId);
+            if (currentRow < 0)
+                return;
+            blocks.forceLayout();
+            blocks.positionViewAtIndex(currentRow, ListView.Center);
+        });
+    }
+
+    // A hit on this page with no block to show (its title, or a block since deleted) takes the mark
+    // off and goes to the top; pageId does not change then, so it is read from the reveal ending.
+    function revealChanged() {
+        if (Spaces.revealBlockId === "" && highlightedBlockId !== "") {
+            highlightedBlockId = "";
+            blocks.positionViewAtBeginning();
+            return;
+        }
+        applyReveal();
+    }
+
+    onVisibleChanged: if (visible) applyReveal()
+    Component.onCompleted: applyReveal()
+
+    Connections {
+        target: Spaces
+        function onPageIdChanged() {
+            page.highlightedBlockId = "";
+            blocks.positionViewAtBeginning();
+            page.applyReveal();
+        }
+        function onRevealSeqChanged() { page.applyReveal(); }
+        function onRevealBlockIdChanged() { page.revealChanged(); }
+    }
+
+    Connections {
+        target: Spaces.blocks
+        function onCountChanged() { page.applyReveal(); }
+    }
     readonly property string insertAfterText: {
         const row = Spaces.blocks.indexOf(page.insertAfter);
         return row < 0 ? "" : Spaces.blocks.get(row).text;
@@ -682,6 +739,8 @@ Rectangle {
             id: blocks
 
             objectName: "spaceBlocks"
+            onMovementStarted: page.highlightedBlockId = ""
+            onHeightChanged: if (height > 0) page.applyReveal()
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -710,6 +769,7 @@ Rectangle {
                 conflictText: model.conflictText ?? ""
                 conflictSummary: model.conflictSummary ?? ""
                 readOnly: page.trashed
+                highlighted: blockId === page.highlightedBlockId
                 previousId: index > 0 ? Spaces.blocks.get(index - 1).id : ""
                 beforePreviousId: index > 1 ? Spaces.blocks.get(index - 2).id : ""
                 nextId: index + 1 < Spaces.blocks.count ? Spaces.blocks.get(index + 1).id : ""

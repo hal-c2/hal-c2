@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36608
+#   https://github.com/pingdotgg/t3code/pull/36604
+#   https://github.com/pingdotgg/t3code/pull/36242
+#   https://github.com/pingdotgg/t3code/pull/32122
+#   https://github.com/pingdotgg/t3code/pull/31788
+#   https://github.com/pingdotgg/t3code/pull/37025
+#   https://github.com/pingdotgg/t3code/pull/31090
+#   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
 #   https://github.com/pingdotgg/t3code/pull/23192
@@ -12,6 +20,7 @@
 #   https://github.com/pingdotgg/t3code/pull/20278
 #   https://github.com/pingdotgg/t3code/pull/30174
 #   https://github.com/pingdotgg/t3code/pull/30652
+#   https://github.com/pingdotgg/t3code/pull/32880
 #   apps/server-ex/lib/hal_c2/agent_sessions.ex (agentSessions.scan, agentSessions.import)
 #   apps/server/src/project/AgentSessionScanner.ts and its import service
 #   apps/server/src/project/AgentSessionImporter.ts (modified or moved threads), AgentSessionJson.ts (streaming selection and limits)
@@ -21,6 +30,7 @@
 #     AgentSessionImportProjectChangedError)
 #   Entities written: thread (historyOrigin v1_import, settled), provider-thread with the
 #     native session reference, messages
+#   https://github.com/pingdotgg/t3code/pull/34809
 Feature: Importing history from agents already used on this machine
   Claude Code and Codex keep a transcript per session. The MC finds the folders
   those sessions ran in, offers them as projects, and imports a project's recent
@@ -65,7 +75,7 @@ Feature: Importing history from agents already used on this machine
     Then candidate "app" carries a key for that remote shared by every clone
 
   # Upstream #23747: an origin URL written on the remote's section header line was missed, or the next remote's was used.
-  @mc @backlog
+  @mc
   Scenario: A remote URL on its section's header line is the repository identity
     Given "~/code/app" has the git config line '[remote "origin"] url = git@github.com:a/b.git' followed by an "upstream" remote
     When a client scans for agent sessions
@@ -73,7 +83,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #30174: a "bare = true" continued onto the next line with a backslash was missed, so
   # the linked checkouts of that bare repository were skipped as ordinary linked worktrees.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A linked checkout of a bare repository is offered
     Given an agent session ran in "~/code/app", a linked checkout of a bare repository
     And the bare repository's git config writes "bare = true" <how>
@@ -88,7 +98,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #23690: a git config that never opens (a FIFO, or a macOS-protected folder) pinned a
   # shared file worker per scan until the whole server stopped answering.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: A scan is not held up by a git config that never opens
     Given "~/code/app" has <config>
     When a client scans for agent sessions four times
@@ -123,7 +133,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #23219: the first follow-up to an imported Claude Code session tried to create the
   # session again and failed with "Session ID … is already in use".
-  @mc @backlog @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: The first message to an imported Claude session resumes it
     Given a Claude Code terminal conversation was imported as a thread
     When the user sends the first follow-up in that thread
@@ -298,7 +308,7 @@ Feature: Importing history from agents already used on this machine
       | has no message in it that the MC understands  |
 
   # Legacy: apps/server/src/project/AgentSessionJson.ts (TranscriptJsonLimitError, depth 128)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A transcript with a record nested absurdly deep is skipped whole
     Given a session's transcript has a record nested more than 128 levels deep
     When a client imports the agent sessions of "demo"
@@ -306,7 +316,7 @@ Feature: Importing history from agents already used on this machine
     And no part of it is imported
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (readTranscript, sameTranscriptIdentity)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A transcript that changes while it is being read is not imported
     Given an agent is still writing a session's transcript
     When a client imports the agent sessions of "demo" and the transcript changes during the read
@@ -314,7 +324,7 @@ Feature: Importing history from agents already used on this machine
     And no half-read thread is created
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (MAX_IMPORTED_TRANSCRIPT_BYTES, MAX_IMPORT_HISTORY_BYTES, MAX_IMPORT_RECORDS)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A transcript past its import budget is skipped whole
     Given a session's transcript <excess>
     When a client imports the agent sessions of "demo"
@@ -328,14 +338,14 @@ Feature: Importing history from agents already used on this machine
       | has more than 100,000 records                          |
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (importReadLock)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Imports from several clients read one transcript at a time
     Given two clients import agent sessions at the same moment
     Then the transcripts are read one after another, not together
     And both imports finish with their own results
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (MAX_TRANSCRIPT_SCAN_BYTES, MAX_METADATA_BYTES_PER_SOURCE, MAX_DISCOVERY_OPERATIONS_PER_SOURCE)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Scanning a huge history stops at its read budget instead of reading everything
     Given an agent home holds tens of thousands of transcripts and a transcript whose folder is not in its first megabyte
     When a client scans for agent sessions
@@ -343,8 +353,23 @@ Feature: Importing history from agents already used on this machine
     And a transcript whose folder was not found is not offered
     And the result says it was truncated
 
+  # Review of #2394: one header read that crashed or hung stopped the whole scan.
+  @mc @priority-low
+  Scenario: A transcript that cannot be read does not hold up a scan
+    Given a session ran in "~/code/app" while one transcript's read crashes and another's never returns
+    When a client scans for agent sessions
+    Then "app" is still offered, within the read timeout
+    And the result says it was truncated
+
+  # Review of #2394: the saved-name index was read whole while imports waited on it.
+  @mc @plugin-codex @priority-low
+  Scenario: A saved-name index past a transcript's read budget names nothing
+    Given a Codex conversation the user named "Cart totals" in an index past a transcript's record budget
+    When it is imported
+    Then its thread title is "Fix the login bug"
+
   # Legacy: apps/server/src/orchestration/decider.ts (reserved imported-session message ids)
-  @mc @backlog
+  @mc
   Scenario: A new message cannot take an id from the imported-history namespace
     Given an imported thread "t1" exists
     When a client sends a message to "t1" with the id "import:session-1:0"
@@ -458,7 +483,7 @@ Feature: Importing history from agents already used on this machine
     Then there is one candidate "app" counting the sessions of both
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (directoryIdentity)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Folders that differ only in case stay apart on a disk that tells them apart
     Given "~/code/App" and "~/code/app" are different folders on a case-sensitive disk
     And sessions ran in each
@@ -506,7 +531,7 @@ Feature: Importing history from agents already used on this machine
     And the import reports 1 imported and 0 skipped
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (prepareRecentThreads: snapshotCwd)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A transcript replaced by one from another folder is not imported into this project
     Given a client scanned "demo" at "~/code/app"
     And a transcript counted for "demo" was replaced before the import by one that ran in "~/code/lib"
@@ -562,7 +587,7 @@ Feature: Importing history from agents already used on this machine
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (MAX_IMPORT_BYTES, MAX_IMPORT_TRANSCRIPTS)
   # Upstream #23192: the 100,000-record limit is each transcript's own, not a budget they share.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: An import stops taking sessions once it has read its overall budget
     Given project "demo" has recent sessions whose transcripts together hold more than 4 GiB
     When a client imports agent sessions for "demo"
@@ -571,16 +596,102 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #23192: transcripts shared one 100,000-record allowance, so the last of four valid
   # conversations was skipped until a retry.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Each transcript gets its own record limit
     Given project "demo" has Codex transcripts of 20,000, 20,000, 20,000 and 58,000 records
     When a client imports agent sessions for "demo"
     Then all four conversations are imported
 
   # Upstream #21464: large Windows file ids collided, so a replaced transcript looked imported.
+  # Stays backlog: the MC runs on Linux and macOS, where a transcript's identity is its inode
+  # and device as Erlang integers, which never lose precision past 2^53; there is no Windows
+  # MC to run it on.
   @backlog @mc @priority-low
   Scenario: A transcript replaced at the same path is imported again on Windows
     Given an imported session's transcript is replaced by another of the same size and time
     And Windows gives the two files ids that differ only past 2^53
     When the MC scans for sessions
     Then the replacement is imported
+
+  # Upstream #32880: a Codex chat started with no project lives in Codex's scratch folder, and
+  # moving it into a project in Codex still left it out of the import.
+  @backlog @mc @plugin-codex
+  Scenario: A Codex chat moved into a project from its scratch folder is imported into that project
+    Given a Codex chat was started with no project in Codex's scratch folder
+    And the user later moved it into the project rooted at "~/code/shop" in Codex
+    When the MC scans for sessions
+    Then the chat is offered for import into the project at "~/code/shop"
+  # Upstream #27215: each scan read every transcript again, so once enough were imported, older
+  # transcripts fell behind the scan's budget and were never offered.
+  @backlog @mc
+  Scenario: Transcripts already imported do not use up the scan's budget
+    Given enough transcripts were imported that reading them all again exceeds the scan's budget
+    And an older transcript was never imported
+    When the MC scans for sessions again
+    Then the transcripts already imported are not read again
+    And the older transcript is offered
+  # Upstream #34809: re-importing a continued native transcript marked the new revision as imported
+  # without appending its new messages to the thread.
+  @backlog @mc @priority-high
+  Scenario: Re-import does not mark a continued transcript as imported without bringing in its new messages
+    Given a native session was previously imported into a HAL-C2 thread
+    And the user later added more turns to that native transcript outside HAL-C2
+    When the MC scans for sessions to re-import
+    Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An import retry cannot certify incomplete history
+    Given a native session import saved its messages but failed before recording completion
+    When the session gains messages and the user retries the import
+    Then the changed session is skipped and remains unconfirmed
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An unchanged partial import can finish without duplicate history
+    Given an import saved its messages but failed before recording completion
+    When the user retries with identical message counts, roles and text
+    Then the session is marked imported and each message appears once
+
+  # Upstream #36608: repeated imports reach older worktree history.
+  @backlog @mc @shared
+  Scenario: Repeated imports reach older worktree sessions
+    Given the newest native sessions were imported from worktrees of the project
+    When the user imports another batch for the project
+    Then older sessions are reached and the earlier imports keep their worktree directories
+
+  # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
+  @backlog @mc @shared @priority-high
+  Scenario: Import keeps sessions from linked worktrees in their own checkout
+    Given the welcome count includes a session from a linked worktree
+    When the user imports the repository's sessions and continues that thread
+    Then the agent resumes in the linked worktree where the session ran
+
+  # Upstream #37025: count only newly imported agent threads.
+  @backlog @mc @shared @priority-high
+  Scenario: An import counts only newly created threads
+    Given one session was imported before and another has an existing thread needing repair
+    When the user imports both alongside one new session
+    Then the import reports one new thread
+
+  # Upstream #31788: preserve Git remote headers after comments.
+  @backlog @mc
+  Scenario: A trailing backslash in a Git comment leaves the next remote intact
+    Given a Git configuration lists another remote before a comment ending in a backslash
+    When the import scan reads the origin section immediately after that comment
+    Then it associates the checkout with origin
+
+  # Upstream #32122: session import no longer counts unused sessions as failures.
+  @backlog @mc @shared @priority-high
+  Scenario: Unused sessions take no import slots
+    Given a hundred recent transcripts contain only metadata and an older one contains a conversation
+    When the user imports the project's sessions
+    Then the conversation imports with no skipped or failed sessions
+
+  # Upstream #31090: imported Codex desktop sessions beginning with an injected
+  # external_codex_apps_open_page context block used that markup as the thread title.
+  @backlog @mc @priority-low
+  Scenario: Imported Codex session titles skip leading injected page-context blocks
+    Given a Codex desktop session begins with an injected page-context record before the user's real prompt
+    When the MC derives a title while importing that session
+    Then it skips the injected page-context preamble and derives the title from the user's actual prompt

@@ -1,4 +1,27 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35951
+#   https://github.com/pingdotgg/t3code/pull/35869
+#   https://github.com/pingdotgg/t3code/pull/35862
+#   https://github.com/pingdotgg/t3code/pull/35844
+#   https://github.com/pingdotgg/t3code/pull/35866
+#   https://github.com/pingdotgg/t3code/pull/35836
+#   https://github.com/pingdotgg/t3code/pull/35805
+#   https://github.com/pingdotgg/t3code/pull/26959
+#   https://github.com/pingdotgg/t3code/pull/34474
+#   https://github.com/pingdotgg/t3code/pull/35839
+#   https://github.com/pingdotgg/t3code/pull/34004
+#   https://github.com/pingdotgg/t3code/pull/33836
+#   https://github.com/pingdotgg/t3code/pull/36950
+#   https://github.com/pingdotgg/t3code/pull/30846
+#   https://github.com/pingdotgg/t3code/pull/36978
+#   https://github.com/pingdotgg/t3code/pull/36719
+#   https://github.com/pingdotgg/t3code/pull/28851
+#   https://github.com/pingdotgg/t3code/pull/28797
+#   https://github.com/pingdotgg/t3code/pull/29422
+#   https://github.com/pingdotgg/t3code/pull/19659
+#   https://github.com/pingdotgg/t3code/pull/33604
+#   https://github.com/pingdotgg/t3code/pull/34246
+#   https://github.com/pingdotgg/t3code/pull/29141
 #   https://github.com/pingdotgg/t3code/pull/28253
 #   https://github.com/pingdotgg/t3code/pull/25559
 #   https://github.com/pingdotgg/t3code/pull/32411
@@ -89,6 +112,27 @@
 #   https://github.com/pingdotgg/t3code/pull/30361
 #   https://github.com/pingdotgg/t3code/pull/30719
 #   https://github.com/pingdotgg/t3code/pull/30701
+#   https://github.com/pingdotgg/t3code/pull/33677
+#   https://github.com/pingdotgg/t3code/pull/33768
+#   https://github.com/pingdotgg/t3code/pull/22155
+#   https://github.com/pingdotgg/t3code/pull/25397
+#   https://github.com/pingdotgg/t3code/pull/26543
+#   https://github.com/pingdotgg/t3code/pull/34245
+#   https://github.com/pingdotgg/t3code/pull/34526
+#   https://github.com/pingdotgg/t3code/pull/34531
+#   https://github.com/pingdotgg/t3code/pull/34782
+#   https://github.com/pingdotgg/t3code/pull/34825
+#   https://github.com/pingdotgg/t3code/pull/34867
+#   https://github.com/pingdotgg/t3code/pull/35199
+#   https://github.com/pingdotgg/t3code/pull/35458
+#   https://github.com/pingdotgg/t3code/pull/35463
+#   https://github.com/pingdotgg/t3code/pull/36122
+#   https://github.com/pingdotgg/t3code/pull/23217
+#   https://github.com/pingdotgg/t3code/pull/25879
+#   https://github.com/pingdotgg/t3code/pull/28822
+#   https://github.com/pingdotgg/t3code/pull/24012
+#   https://github.com/pingdotgg/t3code/pull/30544
+#   https://github.com/pingdotgg/t3code/pull/23584
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -1630,6 +1674,25 @@ Feature: ACP registry agents
       | answers every question  | accepted, with the answers |
       | dismisses the questions | cancelled                  |
 
+  # Upstream #19659: titled multi-selects became questions and answers kept the form's declared types.
+  @backlog
+  Scenario: A form's answers go back with the types the form declared
+    When "acme" asks the user for a form with a multi-select of "PostgreSQL" and "SQLite", a yes-or-no field and a number field
+    Then the multi-select is one question that takes several of its options
+    And "acme" is sent a list for the multi-select, true or false for the yes-or-no field and a number for the number field
+    And options whose values differ only by spaces or quotes stay apart
+
+  # Upstream #19659: a required field left invalid cancels; a form the clients cannot show is declined.
+  @backlog
+  Scenario Outline: A form that cannot be answered goes back to the agent
+    Given "acme" asked the user to fill a form <form>
+    Then "acme" is told the form was <told>
+
+    Examples:
+      | form                                              | told      |
+      | and the user left a required number invalid       | cancelled |
+      | with a field kind no question can show            | declined  |
+
   # Upstream #20417: Droid's answer text showed as another question, and the answer cancelled it.
   @backlog
   Scenario: A Factory Droid question with options and its own answer field is one question
@@ -2719,3 +2782,363 @@ Feature: ACP registry agents
     When a tool there streams its output in several parts and then reports only that it completed
     Then the child thread shows the tool's whole output in the order it arrived
     And output that arrives after the user stopped the turn keeps the tool shown as interrupted
+
+  # Upstream #33677: pages an OMP agent rendered with its html_render tool were not shown.
+  @backlog
+  Scenario: A page an ACP agent renders is shown in the thread
+    When an ACP agent renders a page with its html_render tool
+    Then the page is shown in the thread
+
+  # Upstream #33768: an ACP agent's commands past the 128th were dropped.
+  @backlog
+  Scenario: An ACP agent's commands are all kept
+    When an ACP agent offers 200 commands
+    Then all 200 can be picked in the composer
+  # Upstream #22155: importing an ACP session opened an empty thread; its loaded history was
+  # never read.
+  @backlog
+  Scenario: An imported ACP session shows the history it had
+    Given an ACP agent has a session with three earlier turns
+    When the user imports that session from Settings
+    Then the new thread shows those turns, with the agent's thoughts as reasoning
+    And if the history cannot be read, the thread is still usable and Settings offers the import again
+  # Upstream #25397: each health check of a registry agent left an empty session in the agent's
+  # own history.
+  @backlog
+  Scenario: Checking a registry agent leaves no session in its history
+    Given the agent "acme" keeps a history of its sessions
+    When the MC checks "acme"
+    Then the session the check opened is deleted
+    And "acme"'s history holds no session from the check
+
+  # Upstream #26543: a binary agent was looked for only under the registry's newest version, so an
+  # installed agent read as unprepared once the registry moved on.
+  @backlog @priority-high
+  Scenario: An installed binary agent stays ready after the registry publishes a newer version
+    Given the registry agent "devin" is installed on the environment as a binary
+    When the registry publishes a newer version of "devin"
+    Then "devin" is still ready to run
+    And its threads still start
+
+  # Upstream #34245: every Copilot request carried every MC tool's schema, since Copilot over ACP
+  # has no tool search of its own.
+  @backlog @priority-low
+  Scenario: Copilot gets the MC's optional tools on demand
+    Given a Copilot thread with the MC's tools
+    When Copilot lists its tools
+    Then it is given the core tools and a way to find the others
+    And a tool it finds that way can be called
+  # Upstream #33604: when an agent's message was interrupted by its thinking and then went on, only
+  # the text after the interruption was kept.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: A message an ACP agent goes on with after thinking keeps its earlier text
+    Given an ACP agent streams "First. " in a message, then a thought, then " Second." in the same message
+    When the user looks at the reply
+    Then the message reads "First. Second." in its first place in the thread
+
+  # Upstream #34246: Refresh kept serving the agent's models from before it added one.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: Refreshing an ACP Registry agent lists a model it added since
+    Given the ACP Registry agent "devin" has added a model since HAL-C2 last read its models
+    When the user refreshes the provider
+    Then the new model is offered
+  # Upstream #29141: Hermes renames the HAL-C2 MCP server, so html_render pages and tool labels were lost.
+  @backlog @mc @plugin-acp-registry
+  Scenario: Hermes html_render pages and HAL-C2 tool labels show in the thread
+    Given Hermes is configured as a custom ACP command
+    When Hermes publishes an HTML page or calls a HAL-C2 MCP tool
+    Then the published HTML page displays inline in the thread
+    And HAL-C2 tool rows show their normal HAL-C2 labels while unrelated MCP servers keep their own names
+  # Upstream #34526: approving non-execute ACP permission kinds such as switch_mode or other still
+  # granted terminal/create permission.
+  @backlog @priority-high
+  Scenario: Only an approved execute permission grants terminal creation to an ACP agent
+    Given an ACP agent has not been granted execute permission in the current turn
+    When the user approves a "switch_mode" or "other" permission request from that agent
+    And the agent requests to create a terminal
+    Then terminal creation is not auto-granted by that approval
+
+  # Upstream #34531: ACP registry archive installation ran chmod on extracted binaries before
+  # checking symlink containment inside the install root.
+  @backlog @priority-high
+  Scenario: Installing an ACP registry archive never changes permissions outside its install root
+    Given an ACP registry archive contains a symlink pointing to a file outside the install root
+    When the MC installs the archive
+    Then installation fails as an invalid archive
+    And the target file outside the install root is left untouched
+
+  # Upstream #34782: a transient error when writing a session config option permanently marked the
+  # option unsupported instead of retrying; only an explicit invalid-params refusal does.
+  @backlog
+  Scenario: ACP retries a session config option after a transient write failure
+    Given writing a session config option to an ACP agent fails with a transient error
+    When the next turn starts in that session
+    Then the MC retries writing that config option
+    But if the agent explicitly refuses the option as invalid parameters, the MC stops retrying it
+
+  # Upstream #34825: ACP terminal/wait_for_exit hung forever when the command exited but a
+  # background child kept stdout or stderr open.
+  @backlog @priority-high
+  Scenario: An ACP terminal wait returns when the command exits even if a background child holds its pipes
+    Given an ACP agent runs a command that spawns a background child holding stdout open
+    When the main command exits
+    Then waiting for the terminal's exit answers after a short output-drain grace period instead of hanging
+  # Upstream #34867: ACP single-choice ask forms paired with an "<id>__other" free-text field
+  # showed two steps per question; single-choice pairs now fold into one step while multi-select
+  # fields keep both fields so selections and custom input both come back.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: ACP single-choice questions with a free-text companion show one step per question
+    Given an ACP agent asks a form containing a single-choice field and its free-text "__other" companion
+    When the form is presented to the user
+    Then the pair is folded into one question step with a custom text choice
+    And a multi-select field with a "__other" companion still keeps both fields so options and custom text are both returned
+  # Upstream #35199: starting a new Copilot ACP session could silently fall back to Copilot's
+  # stored default model or effort when Copilot emitted its own config_option_update before
+  # the model and effort options were written.
+  @backlog
+  Scenario: A new Copilot thread runs the model and effort shown in the composer
+    Given Copilot CLI runs over ACP and its stored CLI default differs from the composer's shown model and effort
+    When the user starts a new Copilot thread and sends a message without re-picking the model or effort
+    Then the MC writes the composer's shown model and effort to the new Copilot session before the prompt runs
+    And the session runs with that model and effort rather than Copilot's stored default
+
+  # Upstream #35458: live session options reported by one ACP registry model overwrote every
+  # other model's descriptors on that agent, and provider refreshes dropped per-model history.
+  @backlog
+  Scenario: Each model on an ACP registry agent keeps its own session options
+    Given an ACP registry agent offers different reasoning options for Opus and GPT-5.4
+    When the user runs a session on Opus, then a session on GPT-5.4, and refreshes the provider
+    Then selecting Opus in a new thread still shows Opus's own reasoning options rather than GPT-5.4's
+
+  # Upstream #35463: sending a follow-up right after an ACP turn ended failed the thread when
+  # the agent still rejected prompts as busy; the MC now retries once a second until idle or stopped.
+  @backlog
+  Scenario: An ACP follow-up sent while the agent is still busy is retried until idle
+    Given an ACP agent finished its turn but briefly rejects new prompts as "Agent is already processing"
+    When the user sends a follow-up message
+    Then the MC retries the prompt until the agent accepts it and completes the turn
+    And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
+
+  # Upstream #26959: agents get T3's runtime notes once per session, not on every message.
+  @backlog
+  Scenario: An ACP session receives runtime notes once per revision
+    Given an ACP agent received the runtime notes with its first prompt
+    When another prompt arrives in that session
+    Then the agent receives the notes again only if they changed
+
+  # Upstream #35805: ACP terminal MCP calls answer interleaved server requests.
+  @backlog
+  Scenario: An MCP ping can finish during an ACP terminal call
+    Given an MCP server waits for a ping reply before returning a tool result
+    When an ACP agent calls the tool from its terminal
+    Then the MC replies on the same session and the agent receives the result
+
+  # Upstream #35836: ACP streamed chunks compare message ids exactly.
+  @backlog @shared
+  Scenario: ACP message identifiers preserve whitespace
+    When an agent streams chunks under "reply" and " reply "
+    Then the conversation shows two separate messages
+
+  # Upstream #35866: compaction is refused when Kiro does not advertise _kiro/session/compact.
+  @backlog @shared
+  Scenario: Kiro compaction requires advertised support
+    Given Kiro did not advertise its compact session extension
+    When the user requests compaction
+    Then the request is refused as unsupported without starting a failing turn
+
+  # Upstream #35844: linked terminal output no longer reopens a completed tool call.
+  @backlog @shared
+  Scenario: Late terminal output leaves a completed ACP call complete
+    Given the agent marked a tool call complete
+    When its linked terminal prints more output
+    Then the call still shows as complete
+
+  # Upstream #35862: root tool content replacements replace streamed output.
+  @backlog @shared
+  Scenario: A full ACP tool result replaces streamed content
+    Given a tool in the root session streamed partial output
+    When the agent replaces its content with the final result
+    Then only the final result appears as output
+
+  # Upstream #35862: root tool content replacements replace streamed output.
+  @backlog @shared
+  Scenario: A streamed ACP diff preserves preceding text
+    When an ACP tool streams text followed by a patch
+    Then the output includes the text followed by the patch
+
+  # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
+  @backlog @shared
+  Scenario: ACP v2 can clear earlier tool details
+    When the agent clears the title and content of a tool call with explicit null values in ACP v2
+    Then the old title and content disappear
+
+  # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
+  @backlog @shared
+  Scenario: ACP tool input replacement discards obsolete arguments
+    When an ACP v2 agent replaces a tool's input with only a new path
+    Then the displayed arguments contain only that path
+
+  # Upstream #35951: ACP threads accept a model change after their session detaches.
+  @backlog @shared @priority-high
+  Scenario: A detached ACP thread accepts a different model
+    Given settling detached the session but kept the native conversation
+    When the user chooses another model and sends a message
+    Then the next session uses that model for the same conversation
+
+  # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
+  @backlog @shared
+  Scenario: An ACP v1 null name preserves the tool's identity
+    When an ACP v1 agent sends a null name while updating a named tool call
+    Then the call keeps its original name
+
+  # Upstream #34004: give Command Code T3's MCP endpoint over HTTP.
+  @backlog
+  Scenario: Command Code reaches MCP on Windows from a path with spaces
+    Given HAL-C2 is installed under "Program Files" on Windows
+    When a Command Code session starts
+    Then the agent can use HAL-C2 tools over HTTP
+
+  # Upstream #35839: reject elicitation modes the client did not advertise.
+  @backlog @priority-high
+  Scenario: ACP refuses an unadvertised elicitation mode
+    Given the client advertised only form requests
+    When an ACP agent requests a URL response
+    Then the request fails with invalid parameters (-32602) without asking the user
+
+  # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
+  @backlog @shared @priority-high
+  Scenario: Approving a Devin plan preserves permission checks
+    Given Devin offers bypass before its accept-edits option
+    When the user approves the plan
+    Then Devin receives accept-edits and permission checks remain in force
+
+  # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
+  @backlog @priority-high
+  Scenario: Automatic Devin plan approval also avoids bypass
+    Given Devin offers bypass before accept-edits in Full access
+    When the MC automatically approves the plan
+    Then it selects accept-edits
+
+  # Upstream #33836: a uv-installed agent launches its managed command, not a same-named one on PATH.
+  @backlog @mc
+  Scenario: A registry agent uses its own uv command before a namesake on PATH
+    Given the registry installed "fast-agent-acp" with uv and PATH offers an unrelated "fast-agent"
+    When the user starts the registry agent "fast-agent"
+    Then the MC runs the managed "fast-agent-acp"
+
+  # Upstream #36122: GitHub Copilot ACP sessions kept a turn open until async background shells
+  # exited instead of settling when Copilot finished its reply.
+  @backlog @mc
+  Scenario: Copilot ACP runs end when the assistant reply finishes even if async shells keep running
+    Given Copilot CLI runs over ACP and launches an asynchronous background shell during a turn
+    When Copilot finishes its assistant reply and signals idle while the background shell is still alive
+    Then the turn settles as finished without waiting for the async shell to exit
+
+  # Upstream #23217: unread ACP notifications were bounded only by message count, allowing very
+  # large notifications to consume excessive memory before a listener drained them.
+  @backlog @mc @priority-low
+  Scenario: Unread ACP notifications are bounded by total byte size as well as count
+    Given an ACP agent emits unread notifications whose combined byte size exceeds the retention budget
+    When the MC buffers those notifications
+    Then oldest unread notifications are evicted so total retained bytes stay within the budget
+
+  # Upstream #25879: OpenCode ACP elicitation forms pairing qN (oneOf choices) with qN_custom split into two optionless questions.
+  @backlog @mc @plugin-acp-registry
+  Scenario: OpenCode ACP elicitation forms fold choices and custom-answer fields into one question
+    Given an OpenCode ACP agent sends an elicitation form with a "q0" "oneOf" choice property and a matching "q0_custom" free-form property
+    When the MC converts the elicitation form into a pending user-input request
+    Then the request contains a single question with the advertised choices and a custom-answer option
+
+  # Upstream #28822: typing /compact on an ACP agent that advertised /compact failed as unsupported instead of forwarding to the agent.
+  @backlog @mc @plugin-acp-registry
+  Scenario: An ACP agent that advertises /compact handles context compaction
+    Given a thread uses an ACP agent whose advertised commands include "/compact"
+    When the user runs "/compact" in the thread
+    Then the MC forwards "/compact" to the ACP agent instead of rejecting it as unsupported
+
+  # Upstream #24012: OMP ACP single-choice elicitation forms pairing qN (oneOf choices) with qN__other split into two questions and lost choice descriptions.
+  @backlog @mc @plugin-acp-registry
+  Scenario: OMP ACP elicitation forms fold qN and qN__other into one question
+    Given an OMP ACP agent sends a single-choice elicitation form pairing "q0" with "q0__other"
+    When the MC converts the elicitation form into a pending user-input request
+    Then the request presents one question keeping the original header, question text and choice labels and descriptions
+    And a custom answer routes back through "q0__other" while preserving cancellation and attachment references
+
+  # Upstream #30544: owned ACP .cmd shim launches on Windows detached stdio pipes and hung
+  # during agent startup.
+  @backlog @mc
+  Scenario: Owned ACP .cmd shims on Windows keep stdio pipes attached
+    Given HAL-C2 runs on Windows and starts an owned ACP registry agent packaged behind a ".cmd" shim
+    When the MC spawns that ACP agent process
+    Then the process stays attached to its stdio pipes so ACP requests and responses flow without hanging
+
+  # Upstream #23584: pasting or typing more than 120 characters into ACP Registry search sent an
+  # oversized query and failed server schema validation.
+  @backlog @desktop
+  Scenario: ACP Registry search clamps queries longer than 120 characters
+    Given the user opens the ACP Registry search box
+    When the user pastes or submits a search query longer than 120 characters
+    Then the query is clamped to the 120-character limit and searches cleanly without a validation error
+
+  # Upstream #36950: ACP registry models only showed reasoning levels for the session's active
+  # model, leaving other models without an effort control until a session had run on them.
+  @backlog
+  Scenario: ACP registry models show the reasoning levels advertised for each model before running on it
+    Given an ACP registry provider advertises different reasoning levels across its available models
+    When the user switches between models in a draft or thread before running a turn on the newly selected model
+    Then the reasoning effort control shows the reasoning levels advertised for the selected model
+
+  # Upstream #30846: sending session/cancel immediately after prompting could overtake an
+  # in-flight session/prompt request before it reached the agent's outgoing queue.
+  @backlog @priority-high
+  Scenario: Cancelling an ACP turn waits until the prompt is queued so cancel does not overtake it
+    Given a user starts a prompt on an ACP agent and immediately clicks Stop
+    When the provider dispatches session/cancel
+    Then it waits until the active session/prompt request is queued (bounded by the cancel timeout) and prevents a subsequent prompt from cutting ahead
+
+  # Upstream #36978: an ACP v2 agent replacing or removing an identified plan on a later turn
+  # lost the target plan ID so removals did nothing and replacements duplicated entries.
+  @backlog
+  Scenario: ACP agents replace and remove identified plans across subsequent turns
+    Given an ACP agent created an identified plan during an earlier turn
+    When the agent updates that plan ID to replace or remove it on a later turn
+    Then the existing identified plan is replaced or removed cleanly instead of being ignored or duplicated
+
+  # Upstream #36719: ACP process-tree teardown on Linux called lstat on /proc entries and threw
+  # ENOENT when short-lived processes exited mid-scan, poisoning the ACP session.
+  @backlog @mc @plugin-acp-registry
+  Scenario: ACP teardown on Linux survives short-lived processes exiting during the /proc scan
+    Given an ACP thread is stopped on Linux while unrelated short-lived processes exit concurrently
+    When the MC scans /proc to tear down the ACP process tree
+    Then vanished /proc entries are skipped without ENOENT and a follow-up message in the session succeeds
+
+  # Upstream #28851: an empty or whitespace-only line on stdout from an ACP agent threw
+  # AcpProtocolParseError and ended the session.
+  @backlog @mc @plugin-acp-registry
+  Scenario: A blank line on stdout from an ACP agent is ignored without ending the session
+    Given an ACP agent session is running a turn
+    When the agent writes a blank or whitespace-only line between JSON-RPC messages on stdout
+    Then the blank line is skipped and the session continues normally
+    And a malformed non-blank line still fails the session
+
+  # Upstream #28797: ACP turns ending with stop reasons refusal, max_tokens or max_turn_requests
+  # were recorded as completed instead of failed.
+  @backlog @mc @plugin-acp-registry
+  Scenario Outline: ACP turns stopped by refusal or limits fail instead of showing as completed
+    Given an ACP turn is running
+    When the agent ends the prompt with stop reason "<reason>"
+    Then the turn fails with code "<reason>" and an explanation instead of showing as completed
+
+    Examples:
+      | reason            |
+      | refusal           |
+      | max_tokens        |
+      | max_turn_requests |
+
+  # Upstream #29422: streaming ACP subagent replies rewrote the database and pushed full messages
+  # on every chunk instead of coalescing on a flush interval and flushing on completion or replace.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: Streaming ACP subagent replies coalesce intermediate chunks before persisting
+    Given an ACP agent streams a long subagent reply across many consecutive chunks
+    Then the first chunk emits promptly while intermediate chunks are coalesced on a flush interval
+    And subagent completion or a replace update flushes the final text before the terminal status

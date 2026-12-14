@@ -4,6 +4,7 @@
 #   hal-c2/hal-c2#2001 (remote project sandbox toggle writes the owning MC, or disables when offline)
 #   "Clean-Room Requirements and System Design" (Tiered Containment Broker, the OS tier)
 #   docs/user/project-settings.md (Agent sandbox)
+#   hal-c2/hal-c2#1995 (git over SSH through the egress proxy)
 #   apps/server-ex/lib/hal_c2/agent_sandbox.ex, agent_sandbox/bubblewrap.ex,
 #     agent_sandbox/seatbelt.ex, agent_sandbox/proxy.ex, apps/server-ex/lib/hal_c2/bwrap.ex
 #   apps/server-ex/lib/hal_c2/subprocess.ex (:contain)
@@ -22,8 +23,13 @@
 #     toolchains on PATH and the provider's own folders, writes only to the thread's checkout
 #     (and its repository's git folder), the provider's folders and the thread's temp folder.
 #   - The network is the sandbox's own: the only way out is the MC's egress proxy, which allows
-#     the provider's API hosts, the git forges over HTTPS, the MC itself and the project's own
-#     hosts. socat carries the proxy into the sandbox.
+#     the provider's API hosts, the git forges over HTTPS and SSH, the MC itself and the project's
+#     own hosts. socat carries the proxy into the sandbox.
+#   - git over SSH goes through the same proxy and allowlist (#1995): GIT_SSH_COMMAND's
+#     ProxyCommand speaks CONNECT to it, so an SSH host is allowed by its port (github.com:22).
+#     The push signs with the user's SSH agent, whose socket alone is bound in; the private keys
+#     and the ssh config stay hidden, and only known_hosts is shown, read-only. The microVM has
+#     no SSH bridge yet.
 #   - A turn the machine cannot sandbox fails and says why; it never runs unsandboxed.
 #   - A provider's own sandbox (Codex, Cursor, Claude, Muse) still runs inside HAL-C2's.
 #   - Windows has no OS sandbox yet; macOS writes a Seatbelt profile, not yet proven on a Mac.
@@ -66,6 +72,25 @@ Feature: Running agents in a sandbox
     When a sandboxed agent of "shop" connects to the test host
     Then the proxy refuses it
     And connecting directly fails too
+
+  # The forge is a fake on the MC's machine that greets in SSH and records the client's
+  # greeting: reaching it at all proves the push went through the proxy, since the sandbox has
+  # no other way out.
+  @mc
+  Scenario: A sandboxed agent pushes over SSH to an allowed forge
+    Given "shop" runs its agents in a sandbox
+    And "shop" allows its agents to reach a test forge over SSH
+    And the user's SSH agent is running
+    When a sandboxed agent of "shop" pushes over SSH to the test forge
+    Then the test forge hears the push's SSH greeting
+    And the push could reach the user's SSH agent but not their SSH keys
+
+  @mc
+  Scenario: A sandboxed agent cannot push over SSH to a host that is not allowed
+    Given "shop" runs its agents in a sandbox
+    When a sandboxed agent of "shop" pushes over SSH to the test forge
+    Then the proxy refuses the push
+    And the test forge hears nothing
 
   # A refusal by the allowlist shows in the thread once per turn and host, however often the
   # agent retries (#1997, HalC2.AgentSandbox.Refusals); a host that cannot be reached is the
@@ -162,8 +187,8 @@ Feature: Running agents in a sandbox
 
   # CLIENT SCENARIOS (settings row, composer indicator) go below this line.
 
-  # Desktop: apps/desktop-ljos/shell/tests/features (steps/project_settings.rs). The phone shows
-  # the same ProjectSettings brick from the desktop shell's controller (apps/desktop-ljos/shell/src/controllers/project_settings.rs),
+  # Desktop: apps/desktop/shell/tests/features (steps/project_settings.rs). The phone shows
+  # the same ProjectSettings brick from the desktop shell's controller (apps/desktop/shell/src/controllers/project_settings.rs),
   # which no test drives yet. The TUI's rows: apps/tui/src/host/sections/projects.test.ts.
   @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: The user turns a project's agent sandbox on and back off
@@ -181,7 +206,7 @@ Feature: Running agents in a sandbox
     Then "shop" lets its agents reach "example.com", "*.example.org" and "host:8443"
 
   # A refused host's notice (HalC2.AgentSandbox.Refusals) in the turn: packages/qml Timeline.qml's
-  # Allow, desktop-ljos steps/sandbox_refusal.rs. The TUI prints the notice's message but offers
+  # Allow, desktop steps/sandbox_refusal.rs. The TUI prints the notice's message but offers
   # no notice actions yet (nor a plugin notice's Stop, features/plugins/turn-hooks.feature).
   @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: A host the sandbox refused offers to allow it from the thread

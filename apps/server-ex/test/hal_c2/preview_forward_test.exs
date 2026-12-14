@@ -30,9 +30,7 @@ defmodule HalC2.PreviewForwardTest do
     end
 
     test "the MC's own ports are not forwarded, though a tab names them" do
-      previous = Application.get_env(:hal_c2, :port)
-      Application.put_env(:hal_c2, :port, 3781)
-      on_exit(fn -> Application.put_env(:hal_c2, :port, previous) end)
+      HalC2.Test.Env.put_app(:port, 3781)
 
       for port <- [HalC2.Web.port(), HalC2.Cluster.dist_port()] do
         tab(port)

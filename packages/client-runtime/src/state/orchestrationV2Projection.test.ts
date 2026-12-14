@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,

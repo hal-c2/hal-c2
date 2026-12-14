@@ -5,10 +5,13 @@
 #   packages/qml/HalC2/Bricks/ShellWindow.qml (title, settings and cluster from `route`)
 #   apps/desktop-qt/tests/native/tst_Features.cpp (runs these scenarios against a fake MC)
 #   https://github.com/pingdotgg/t3code/pull/13516 (launch-at-settings Back dropped; see the scenario below)
+#   https://github.com/pingdotgg/t3code/pull/32963
+#   https://github.com/pingdotgg/t3code/pull/33396
 #   Shared domain: settings/search-and-navigation.feature owns leaving settings and moving
 #   between sections, navigation/windows.feature the window title, and
 #   composer/sending-turns.feature that the composer acts on the thread the window shows.
 #   This file owns that the Qt shell decides where the window is.
+#   https://github.com/pingdotgg/t3code/pull/30173
 
 Feature: The desktop shell decides where the window is
   Once connected, the Qt shell owns the route: the thread, draft, new thread, settings section,
@@ -111,6 +114,7 @@ Feature: The desktop shell decides where the window is
       Then a circle peeks in from that edge as the swipe goes, with a solid arrow once it is far enough
       And the window shows "env-a:t1"
 
+    # Upstream #30173: sustained vertical two-finger scrolls with slight sideways drift no longer accumulate into back/forward navigation.
     # Upstream #27430: a swipe that is cancelled, or never commits, does not move through the history.
     @backlog @desktop @priority-low
     Scenario Outline: A trackpad swipe that is not meant as navigation leaves the history alone
@@ -129,6 +133,24 @@ Feature: The desktop shell decides where the window is
     # new draft that "Back with nowhere to return to" records in settings/search-and-navigation.feature.
     @dropped @desktop
     Scenario: Back from settings opened at launch goes to the thread list
+
+    # Upstream #32963: tilting a mouse wheel on Windows and Linux showed the swipe arrow and switched
+    # threads; swipe navigation follows macOS gestures and runs on macOS only.
+    @backlog @desktop @priority-low
+    Scenario: Tilting a mouse wheel off macOS does not move through the history
+      Given the desktop runs on Linux
+      And the user opened "env-a:t1" and then "env-a:t2" from the sidebar
+      When the user tilts the mouse wheel left over the thread
+      Then the window still shows "env-a:t2"
+
+    # Upstream #33396: a flick that scrolled an overflowing tab strip to its end kept its momentum
+    # and went back a page.
+    @backlog @desktop @priority-low
+    Scenario: Flicking a tab strip to its end does not go back
+      Given the desktop runs on macOS
+      And the right panel's tabs overflow their strip
+      When the user flicks the tabs to their left end with two fingers
+      Then the window stays where it was
 
   # The embedded page is gone, and with it its own links, back button and reloads.
   @dropped

@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26069
+#   https://github.com/pingdotgg/t3code/pull/36599
+#   https://github.com/pingdotgg/t3code/pull/36586
+#   https://github.com/pingdotgg/t3code/pull/36429
+#   https://github.com/pingdotgg/t3code/pull/28557
+#   https://github.com/pingdotgg/t3code/pull/32321
+#   https://github.com/pingdotgg/t3code/pull/31870
+#   https://github.com/pingdotgg/t3code/pull/21512
+#   https://github.com/pingdotgg/t3code/pull/27397
+#   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
 #   https://github.com/pingdotgg/t3code/pull/32231
 #   https://github.com/pingdotgg/t3code/pull/32389
@@ -42,6 +52,8 @@
 #   https://github.com/pingdotgg/t3code/pull/29768
 #   https://github.com/pingdotgg/t3code/pull/30025
 #   https://github.com/pingdotgg/t3code/pull/23901
+#   https://github.com/pingdotgg/t3code/pull/32585
+#   https://github.com/pingdotgg/t3code/pull/33982
 #   docs/user/pi.md
 #   docs/internals/providers.md (Pi RPC mode, forks through the CLI in the destination directory)
 #   apps/server-ex/lib/hal_c2/pi.ex, apps/server-ex/lib/hal_c2/pi/thread_runtime.ex (Pi RPC mode)
@@ -50,6 +62,13 @@
 #   apps/server/src/orchestration-v2/Adapters/piHalC2McpInjection.ts, apps/server/src/provider/PiCommands.ts
 #   apps/server/src/orchestration-v2/Adapters/piHalC2McpExtensionSource.ts (approval hook, HAL-C2 tools bridge, OpenRouter output cap)
 #   apps/server/src/provider/Layers/piThinkingCapabilities.ts, apps/server/src/textGeneration/PiTextGeneration.ts
+#   https://github.com/pingdotgg/t3code/pull/26322
+#   https://github.com/pingdotgg/t3code/pull/34528
+#   https://github.com/pingdotgg/t3code/pull/34726
+#   https://github.com/pingdotgg/t3code/commit/f03db4fbef59c42113e37c32897bf4d25d31cb2b
+#   https://github.com/pingdotgg/t3code/pull/28798
+#   https://github.com/pingdotgg/t3code/pull/24110
+#   https://github.com/pingdotgg/t3code/pull/23506
 
 @plugin-pi @mc @priority-low
 # Pi has no built-in subagents, so the subagents setting (features/settings/subagents.feature) has nothing to turn off here.
@@ -1243,3 +1262,150 @@ Feature: Pi
     When the MC starts Pi only to check its status, write a title or fork a session
     Then that Pi process starts without refreshing its catalog or logins
     And the user's next Pi turn still signs in
+
+  # Upstream #27397: the thinking picker was blank for a Pi model with levels but no default level.
+  @backlog @shared @mobile
+  Scenario: Pi's thinking control is named before a level is chosen
+    Given a Pi model offers low, high and max thinking without a default level
+    When the user picks that model
+    Then the composer's thinking control reads "Thinking" and no level is marked chosen
+    And once the user picks "High" the control reads "High"
+
+  # Upstream #33177: Pi models that advertise service tiers get the speed picker, and the tier reaches the model.
+  @backlog @shared @mobile
+  Scenario: A Pi model's service tiers are offered as its speed
+    Given a Pi model advertises "Fast" and "Ultrafast" service tiers
+    When the user picks "Ultrafast" for the thread and sends a message
+    Then Pi's request to the model asks for the "Ultrafast" tier
+    And "Standard" asks for no tier
+    And switching to a model without that tier stops asking for it
+  # Upstream #32585: Pi models whose provider id has a slash could not be picked.
+  @backlog
+  Scenario: A Pi model whose provider id has a slash can be picked
+    Given Pi offers a model from the provider "openrouter/anthropic"
+    When the user picks it
+    Then the thread runs on it
+
+  # Upstream #33982: a steer Pi had queued but not read yet showed as steered.
+  @backlog
+  Scenario: A steer Pi has not read yet shows as waiting
+    Given Pi is running a long command
+    When the user steers it
+    Then the steer shows as waiting until Pi reads it
+    And it shows as steered once Pi reads it
+  # Upstream #26322: reverting failed once Pi's session had been released by a restart, an idle
+  # release or a crash.
+  @backlog
+  Scenario: Reverting a Pi turn works after Pi's session was released
+    Given a Pi thread with three turns whose Pi session was released
+    When the user reverts to the end of the first turn
+    Then Pi continues from the first turn
+  # Upstream #34528: Pi tool-call approval keys truncated inputs at 4,000 characters without hashing
+  # the full input, so two long commands sharing a 4,000-character prefix shared a session grant.
+  @backlog @priority-high
+  Scenario: Long Pi tool calls that differ only after 4,000 characters do not share an approval grant
+    Given the user approved a Pi tool call longer than 4,000 characters with "Always allow this session"
+    When Pi requests another tool call with the same first 4,000 characters and a different ending
+    Then the user is asked to approve the second call separately
+
+  # Upstream #34726: Pi usage and session import expanded "~" against the host process HOME instead
+  # of the Pi instance's configured HOME or USERPROFILE.
+  @backlog
+  Scenario: Pi usage and session import read the instance's configured home directory
+    Given a Pi instance has a custom HOME directory in its environment settings
+    When the MC reads Pi's usage limits or imports Pi sessions for that instance
+    Then it resolves "~" paths against the instance's configured HOME rather than the MC's own HOME
+  # Upstream f03db4fbef59c42113e37c32897bf4d25d31cb2b: a Pi extension input dialog with a blank
+  # or whitespace-only title emitted an invalid empty question header/text and failed the turn.
+  @backlog
+  Scenario: A Pi extension dialog with a blank title falls back to a default heading
+    Given a Pi extension sends an input dialog whose title is blank or whitespace
+    When the MC turns that dialog into a user input request
+    Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #36586: resumed threads run in the worktree after a handoff.
+  @backlog @shared
+  Scenario: Pi resumes in the worktree after a handoff
+    Given a thread has moved from its original checkout to a worktree
+    When the user resumes the thread with Pi
+    Then Pi works in that worktree
+
+  # Upstream #36599: async pi-subagents workflow, chain and parallel members show as subagents.
+  @backlog @shared
+  Scenario: Pi exposes members of asynchronous workflows
+    When Pi starts a background workflow, chain or parallel group
+    Then the thread shows each member as a subagent
+
+  # Upstream #26069: text generation uses the thinking level picked in Settings.
+  @backlog @shared
+  Scenario: Pi honours the thinking level for background generation
+    Given the project's Pi is at least 0.84.3 and the user saved a thinking level for text generation
+    When the MC generates text with Pi
+    Then Pi uses the chosen thinking level
+
+  # Upstream #26069: text generation uses the thinking level picked in Settings.
+  @backlog @shared
+  Scenario: An older Pi cannot change global thinking settings during generation
+    Given the configured Pi in the project is older than 0.84.3
+    When the user requests text generation with a saved thinking level
+    Then generation is refused with a request to update Pi
+
+  # Upstream #36429: a Pi shell command records only its start and final output.
+  @backlog @shared
+  Scenario: A Pi shell command records only its start and final output
+    Given a running Pi command produces many partial updates
+    When the command finishes
+    Then the command history contains just the start and completion with the final output
+
+  # Upstream #31870: Pi agents get T3CODE_THREAD_ID like Claude, Codex and ACP sessions.
+  @backlog
+  Scenario: Commands started by Pi know their thread
+    Given two Pi threads work in the same folder
+    When each launches a command
+    Then each command inherits its own thread identifier in the environment
+
+  # Upstream #32321: recognize OmO's builtin tool search.
+  @backlog
+  Scenario: OmO can find optional tools through its built-in search
+    Given OmO identifies its built-in search as "<builtin:tool-search>"
+    When a Pi agent searches for browser tools
+    Then the available preview tools appear in the results
+
+  # Upstream #28557: model list loads when the server's folder has a project MCP config.
+  @backlog @shared
+  Scenario: Pi model discovery ignores project MCP prompts
+    Given the MC started in a folder with an unapproved project MCP configuration
+    When the user lists Pi models
+    Then all available models appear without requiring project approval
+
+  # Upstream #28798: when a Pi input handler consumed a regular prompt with disposition "handled" without starting a run, the run stayed Running forever.
+  @backlog @mc
+  Scenario: A Pi prompt consumed by an input handler settles cleanly
+    Given a Pi extension registers an input handler that consumes a prompt without starting an agent turn
+    When the user sends a prompt that the handler consumes
+    Then the run settles cleanly instead of remaining in the Running state
+
+  # Upstream #24110: Pi text generation runs with --no-extensions --no-tools, so models registered only by Pi extensions failed with Model not found when chosen for text generation.
+  @backlog @mc @desktop
+  Scenario: Extension-only Pi models are excluded from text-generation pickers and dispatch
+    Given Pi has a model registered only by an extension or provider package
+    When the user opens a text-generation model picker
+    Then that extension-only Pi model is omitted while remaining available in the new-thread model picker
+    And if a saved text-generation selection points to a Pi provider that cannot run without extensions, the MC falls back to a ready provider
+
+  # Upstream #23506: Pi extension info notifications were rendered in the timeline with the
+  # orange warning alert style instead of an informational style.
+  @backlog @mc @desktop @mobile
+  Scenario: Pi info notifications render with an informational style rather than as warnings
+    Given a Pi extension emits a system notification with level "info"
+    When the notification appears in the thread timeline
+    Then it is styled as an informational notice rather than an orange warning alert
+
+  # Upstream #21512: cold-resuming a Pi session spawned a default session and then called
+  # switch_session, unnecessarily reloading extensions even when the target session could be attached directly.
+  @backlog
+  Scenario: Pi cold-resumes a persisted session directly without reloading extensions
+    Given a Pi thread has a persisted session file and needs a cold resume after restart
+    When the Pi adapter spawns the session process
+    Then it attaches directly to the persisted session without an extra switch_session extension reload
+    And if that initial persisted process exits before its first RPC succeeds, it retires it and retries once fresh

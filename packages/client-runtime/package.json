@@ -70,7 +70,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vp test run"
+    "test": "bun test"
   },
   "dependencies": {
     "@hal-c2/contracts": "workspace:*",

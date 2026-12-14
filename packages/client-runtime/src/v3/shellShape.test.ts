@@ -1,6 +1,6 @@
 import { OrchestrationProjectShell, OrchestrationV2ThreadShell } from "@hal-c2/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 import { v2Project, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import { ShellRows, ShellShapeFold, type ShellRow } from "./shellShape.ts";

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35815
 #   Clean-room design doc, UN-FR-04/UN-FR-05 (spec.txt): MCP servers registered
 #     once on the MC instead of inside every provider CLI; secrets kept centrally.
 #   apps/server-ex/lib/hal_c2/mcp/connectors.ex (the connector list, sealing, shapes)
@@ -193,3 +194,9 @@ Feature: MCP connectors configured once for every agent
     Given project "demo" has a .mcp.json with a stdio server "lint" running "lint-mcp"
     When a Claude thread starts its agent
     Then the Claude agent is given no connector "lint"
+
+  # Upstream #35815: read MCP event streams whatever the case of the content type.
+  @backlog @mc
+  Scenario: MCP event streams accept mixed case media types
+    When a connector responds with "Text/Event-Stream; charset=utf-8"
+    Then the MC reads the streamed messages

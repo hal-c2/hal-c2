@@ -483,7 +483,15 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   def step({:head, client, _hosts, _acc}, {:called, _error}), do: close([client])
 
-  # A refusal told to its thread (`HalC2.AgentSandbox.Refusals.record/3`).
+  # A refusal told to its thread (`HalC2.AgentSandbox.Refusals.record/3`), then to the
+  # agent: the thread shows it before the agent can act on the 403, and the notices of
+  # an agent's refusals keep the order it asked in.
+  def step({:refused, client, message}, {:called, _result}) do
+    refuse(client, "403 Forbidden", message)
+    close([client])
+  end
+
+  # A connection a release upgrade found already refused and closed.
   def step(:refused, {:called, _result}), do: {:done, :ok}
 
   def step({:connect, client, _host, _port, rest}, {:called, {:ok, upstream}}) do
@@ -549,20 +557,18 @@ defmodule HalC2.AgentSandbox.Proxy do
             [String.to_charlist(host), port, [:binary, active: false], @connect_timeout]},
            {:connect, client, host, port, rest}}
         else
-          refuse(
-            client,
-            "403 Forbidden",
+          message =
             "HAL-C2's agent sandbox does not allow #{host}:#{port}. Add it to the project's allowed hosts in Settings."
-          )
-
-          close([client])
 
           # Only a refusal by the allowlist is the thread's to see; one that could not be
           # reached is the agent's own error.
-          if thread_id,
-            do:
-              {:call, {HalC2.AgentSandbox.Refusals, :record, [thread_id, host, port]}, :refused},
-            else: {:done, :ok}
+          if thread_id do
+            {:call, {HalC2.AgentSandbox.Refusals, :record, [thread_id, host, port]},
+             {:refused, client, message}}
+          else
+            refuse(client, "403 Forbidden", message)
+            close([client])
+          end
         end
 
       {:error, :not_connect} ->
