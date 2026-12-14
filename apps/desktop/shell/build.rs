@@ -71,17 +71,21 @@ fn write_assets(dirs: &[&Path], out: &Path) {
     std::fs::write(out, text).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
 }
 
-/// Writes `out`, the key of each QML file under `dirs`: what a pack that
-/// compiled them all holds, so a release's `--check` can tell a file left
-/// out (`hal_c2_shell::unpacked`).
+/// The extensions of a component file: Qt's QML and Ljós's API
+/// (docs/DIALECT.md §4.23 in ljos-ui), both keyed by the name without it.
+const COMPONENTS: [&str; 2] = ["qml", "ljos"];
+
+/// Writes `out`, the key of each component file under `dirs`: what a pack
+/// that compiled them all holds, so a release's `--check` can tell a file
+/// left out (`hal_c2_shell::unpacked`).
 fn write_qml_files(dirs: &[&Path], out: &Path) {
     let mut found = Vec::new();
     for dir in dirs {
-        walk_ext(dir, dir, &["qml"], &mut found);
+        walk_ext(dir, dir, &COMPONENTS, &mut found);
     }
     let mut keys: Vec<String> = found
         .into_iter()
-        .map(|(key, _)| key.strip_suffix(".qml").unwrap_or(&key).to_owned())
+        .map(|(key, _)| component_key(&key).to_owned())
         .collect();
     keys.sort();
     let mut text = String::from("&[\n");
@@ -90,6 +94,14 @@ fn write_qml_files(dirs: &[&Path], out: &Path) {
     }
     text.push_str("]\n");
     std::fs::write(out, text).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+}
+
+/// A component file's key: its path without `.qml` or `.ljos`.
+fn component_key(path: &str) -> &str {
+    COMPONENTS
+        .iter()
+        .find_map(|ext| path.strip_suffix(ext)?.strip_suffix('.'))
+        .unwrap_or(path)
 }
 
 fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) {

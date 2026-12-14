@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use hal_c2_shell::runtime::USER_SHELL;
+use hal_c2_shell::runtime::user_shell_name;
 use hal_c2_shell::single_instance;
 use hal_c2_shell::storage::{Platform, Profile, StoragePaths, resolve};
 
@@ -299,7 +299,7 @@ pub fn register(steps: &mut Steps) {
     steps.step(&format!("it keeps (.+) at {Q}"), |world, c, _| {
         let started = layout(world).started.first().cloned().unwrap_or_default();
         let kept = match c[0].as_str() {
-            "the user's shell" => started.shell.join(USER_SHELL),
+            "the user's shell" => started.shell.join(user_shell_name(&started.shell)),
             "the user's shell theme" => started.shell.join("theme.json"),
             "the user's extra QML modules" => started.shell.join("qml"),
             what => fail!("the desktop app keeps no {what}"),

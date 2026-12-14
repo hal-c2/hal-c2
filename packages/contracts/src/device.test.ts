@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "../../shared/src/testing/effect.ts";
 import { deviceToolInstallMessage } from "./device.ts";
 
 describe("device tool install progress", () => {

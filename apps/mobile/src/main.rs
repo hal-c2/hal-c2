@@ -26,7 +26,7 @@
 //!
 //! The phone runs the QML build.rs compiled into it (its pack), with
 //! the user's `<config>/qml` and `<config>/shell.qml` laid over it, as
-//! the desktop does: Main.qml is a ShellLoader of `shell.qml`, the
+//! the desktop does: Main.ljos is a ShellLoader of `shell.qml`, the
 //! built-in MobileShell when there is none, and each save is applied
 //! as the app runs (desktop's src/runtime.rs). A build with the
 //! `dev-qml` feature compiles the QML at start-up instead, from this
@@ -50,7 +50,7 @@ use ljos::prelude::{Engine, Platform};
 use ljos::render::{Fonts, Picture};
 use ljos::{App, ColorSpace, ShellConfig};
 
-/// The entry: Main.qml, the ShellLoader (desktop's src/runtime.rs).
+/// The entry: Main.ljos, the ShellLoader (desktop's src/runtime.rs).
 const ROOT: &str = hal_c2_shell::runtime::MAIN;
 /// How long a render waits for a paired MC's first snapshot before it
 /// shows what the cache kept.
@@ -233,13 +233,17 @@ fn with_qml(app: App, options: &Options) -> Result<App, String> {
     // A picture is of the shell as built: only a run follows the user's
     // files, and a picture taken here would pass as the user's shell.
     let picture = options.screenshot.is_some() || options.render.is_some();
-    if let Some(config) = options.start.launch.config_dir.as_deref()
-        && picture
-        && config.join(hal_c2_shell::runtime::USER_SHELL).is_file()
+    if let Some(shell) = options
+        .start
+        .launch
+        .config_dir
+        .as_deref()
+        .filter(|_| picture)
+        .and_then(hal_c2_shell::runtime::user_shell)
     {
         eprintln!(
             "hal-c2-mobile: the picture is of the built-in shell, not {}",
-            config.join(hal_c2_shell::runtime::USER_SHELL).display()
+            shell.display()
         );
     }
     Ok(app.source(hal_c2_mobile::pack()).root(ROOT))
@@ -330,7 +334,7 @@ fn report_warnings(engine: &Engine) {
 fn render_to(app: App, options: &Options, out: &PathBuf) -> Result<(), String> {
     ljos::render::set_fonts(Fonts::Bundled);
     let engine = app.build_engine();
-    // As the window's shell does: the `Window` Main.qml's loader shows
+    // As the window's shell does: the `Window` Main.ljos's loader shows
     // gets a window of its own, where its popups find their overlay.
     // Before it is made: a `Window` made unhosted stays an item of the
     // loader for good.
@@ -360,7 +364,7 @@ fn render_to(app: App, options: &Options, out: &PathBuf) -> Result<(), String> {
     hal_c2_shell::controllers::threads::set_wake(&engine, wired.local_cache.waker());
     hal_c2_shell::theme::set_application_font(&engine);
     hal_c2_shell::runtime::open(&engine)?;
-    // The window a picture is of: what Main.qml's ShellLoader shows.
+    // The window a picture is of: what Main.ljos's ShellLoader shows.
     let root = hal_c2_shell::runtime::window(&engine).ok_or_else(|| {
         let why = hal_c2_shell::runtime::user_shell_failed(&engine).unwrap_or_default();
         format!("no shell to draw: {why}")

@@ -14,6 +14,7 @@ use ljos::prelude::{ColorScheme, Engine};
 use serde_json::{Map, Value, json};
 
 use super::add_project;
+use super::appearance_rows::font_of;
 use super::connection_health::remove_saved_environment;
 use super::settings::{fake_config, publish_themes};
 use crate::brick::{self, Brick};
@@ -206,6 +207,35 @@ fn write_theme_file(world: &World, content: &[u8]) -> Outcome {
 
 fn write_theme_json(world: &World, theme: Value) -> Outcome {
     write_theme_file(world, theme.to_string().as_bytes())
+}
+
+/// A font this computer has that is not the desktop's own, so a label in it
+/// is told apart from one in the desktop's font.
+fn installed_font(world: &World) -> Outcome<String> {
+    let desktop = head(&theme::desktop_font_family(world.engine()));
+    let Some(family) = ljos::font_families().into_iter().find(|f| *f != desktop) else {
+        fail!("this computer lists no font but the desktop's {desktop}");
+    };
+    Ok(family)
+}
+
+/// The first family of a CSS-like list, as `font_of` reads a label's.
+fn head(list: &str) -> String {
+    list.split(',').next().unwrap_or_default().trim().to_owned()
+}
+
+/// Waits for the label on screen to be drawn in `family`.
+fn label_in(world: &mut World, family: String) -> Outcome {
+    let brick = brick::shown(world)?;
+    world.wait_for_with(
+        move |w| font_of(brick, w, "label").is_ok_and(|f| f.0 == family),
+        move |w| {
+            format!(
+                "the label's font; it is {}",
+                font_of(brick, w, "label").unwrap_or_default().0
+            )
+        },
+    )
 }
 
 fn shell_running(world: &mut World) -> Outcome {
@@ -524,6 +554,46 @@ pub fn register(steps: &mut Steps) {
             theme::file_loaded(w.engine()) && drawn_canvas(w) == shell_canvas()
         })
     });
+    steps.step(
+        "the shell theme names a font this computer has as its interface font",
+        |world, _, _| {
+            shell_running(world)?;
+            let family = installed_font(world)?;
+            write_theme_json(world, json!({"fonts": {"ui": format!("\"{family}\"")}}))?;
+            world.wait_for("the shell theme to load", move |w| {
+                theme::file_loaded(w.engine())
+                    && theme::application_font_family(w.engine()) == family
+            })
+        },
+    );
+    steps.step("the label is written in that font", |world, _, _| {
+        let family = installed_font(world)?;
+        label_in(world, family)
+    });
+    steps.step(
+        &format!("the shell theme names its interface font as {Q} and then that font"),
+        |world, c, _| {
+            shell_running(world)?;
+            let family = installed_font(world)?;
+            let list = format!("{}, \"{family}\"", c[0]);
+            write_theme_json(world, json!({"fonts": {"ui": list}}))?;
+            world.wait_for("the shell theme to read the list", |w| {
+                theme::file_loaded(w.engine())
+                    && theme::application_font_family(w.engine()).is_empty()
+            })
+        },
+    );
+    steps.step(
+        "the interface is drawn in the system font",
+        |world, _, _| {
+            // The list resolves to "", the desktop's own font, the one the shell started from...
+            let family = theme::application_font_family(world.engine());
+            expect!(family.is_empty(), "the interface font is {family}");
+            // ...and the label that took the installed font is drawn in it again.
+            let desktop = head(&theme::desktop_font_family(world.engine()));
+            label_in(world, desktop)
+        },
+    );
     steps.step(
         "a theme manager writes a new canvas color into the shell theme file",
         |world, _, _| write_theme_json(world, json!({"colors": {"canvas": SHELL_CANVAS}})),

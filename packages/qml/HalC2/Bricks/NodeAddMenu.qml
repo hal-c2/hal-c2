@@ -124,24 +124,32 @@ ShellPopover {
                     color: row.highlighted || row.hovered ? Theme.palette.color("accentSurface", "#27272a") : "transparent"
                 }
 
-                contentItem: ColumnLayout {
-                    spacing: 0
+                contentItem: Item {
+                    implicitWidth: delegateCol.implicitWidth
+                    implicitHeight: delegateCol.implicitHeight
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: row.modelData.label
-                        color: menu.foreground
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.type.body.size
-                    }
+                    ColumnLayout {
+                        id: delegateCol
 
-                    Label {
-                        Layout.fillWidth: true
-                        visible: text.length > 0
-                        text: row.modelData.description
-                        color: menu.muted
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.type.caption.size
+                        width: parent.width
+                        spacing: 0
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: row.modelData.label
+                            color: menu.foreground
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.type.body.size
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: row.modelData.description
+                            color: menu.muted
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.type.caption.size
+                        }
                     }
                 }
             }

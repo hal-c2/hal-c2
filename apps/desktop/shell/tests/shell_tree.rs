@@ -111,3 +111,57 @@ fn same_value(warning: &str) -> bool {
         .and_then(|(_, rest)| rest.split_once("; dynamic gave "))
         .is_some_and(|(compiled, dynamic)| dynamic.starts_with(&format!("{compiled};")))
 }
+
+/// `RouteView.qml` replaces dynamic `Qt.resolvedUrl(brick + ".qml")` with a
+/// static `Component` switch so `ljos migrate` can lower it. Every `brick` in
+/// `js/centreViews.js` must have a matching `case` + `Component` in
+/// `RouteView.qml`, and vice versa.
+#[test]
+fn route_view_matches_centre_views_js() {
+    use std::collections::BTreeSet;
+
+    let bricks_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/qml/HalC2/Bricks");
+    let views_js = std::fs::read_to_string(bricks_dir.join("js/centreViews.js"))
+        .expect("centreViews.js is readable");
+    let route_qml = std::fs::read_to_string(bricks_dir.join("RouteView.qml"))
+        .expect("RouteView.qml is readable");
+
+    let js_bricks: BTreeSet<String> = views_js
+        .lines()
+        .filter_map(|line| {
+            let after = line.split_once("brick: \"")?.1;
+            let name = after.split_once('"')?.0;
+            Some(name.to_owned())
+        })
+        .collect();
+    assert!(
+        !js_bricks.is_empty(),
+        "parsed at least one brick from js/centreViews.js"
+    );
+
+    let route_cases: BTreeSet<String> = route_qml
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            let after = trimmed.strip_prefix("case \"")?;
+            let name = after.split_once("\":")?.0;
+            Some(name.to_owned())
+        })
+        .collect();
+
+    let missing_in_route: Vec<&String> = js_bricks.difference(&route_cases).collect();
+    let extra_in_route: Vec<&String> = route_cases.difference(&js_bricks).collect();
+    assert!(
+        missing_in_route.is_empty() && extra_in_route.is_empty(),
+        "RouteView.qml switch and js/centreViews.js brick list diverged:\n  missing in RouteView.qml: {missing_in_route:?}\n  extra in RouteView.qml:   {extra_in_route:?}"
+    );
+
+    for brick in &js_bricks {
+        let needle = format!("{brick} {{}}");
+        assert!(
+            route_qml.contains(&needle),
+            "RouteView.qml is missing a Component instantiating `{needle}`"
+        );
+    }
+}

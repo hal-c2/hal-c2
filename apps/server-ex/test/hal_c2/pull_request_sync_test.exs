@@ -208,7 +208,7 @@ defmodule HalC2.PullRequestSyncTest do
     Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
     on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
 
-    open = %{"number" => 9, "url" => "#{@url}9", "state" => "OPEN"}
+    open = %{"number" => 9, "url" => "#{@url}9", "state" => "OPEN", "headRefName" => "feature-9"}
 
     rules!(dir, [
       %{"repository" => "acme/widgets", "pulls" => []},
@@ -247,6 +247,7 @@ defmodule HalC2.PullRequestSyncTest do
       "number" => 5,
       "url" => "#{@url}5",
       "state" => "MERGED",
+      "headRefName" => "feature-5",
       "mergedAt" => "2026-09-01T00:00:00Z"
     }
 
@@ -286,7 +287,9 @@ defmodule HalC2.PullRequestSyncTest do
       %{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature-5")]},
       %{
         "args" => ["pr list", "--head feature-5"],
-        "stdout" => [%{"number" => 5, "url" => "#{@url}5", "state" => "OPEN"}]
+        "stdout" => [
+          %{"number" => 5, "url" => "#{@url}5", "state" => "OPEN", "headRefName" => "feature-5"}
+        ]
       }
     ])
 

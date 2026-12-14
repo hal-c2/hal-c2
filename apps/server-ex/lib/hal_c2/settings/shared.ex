@@ -28,7 +28,8 @@ defmodule HalC2.Settings.Shared do
   # palettes this machine's desktop publishes).
   @document ~w(defaultRuntimeMode defaultThreadEnvMode newWorktreesStartFromOrigin
                worktreeSubmodules worktreeCleanup responseStreamingMode
-               sidebarAutoSettleAfterDays sidebarAutoSettleOnMerge snoozeLimitedThreads
+               sidebarAutoSettleAfterDays sidebarAutoSettleOnMerge
+               sidebarAutoSettleKeepPullRequests snoozeLimitedThreads
                autoResumeLimitedThreads sourceControlWritingStyle pullRequestMergeMethod
                usagePriceOverrides)
   @units ["keybindings" | @document]

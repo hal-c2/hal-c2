@@ -309,10 +309,8 @@ defmodule HalC2.GitActionsTest do
 
     File.chmod!(claude, 0o755)
 
-    previous_gh = Application.get_env(:hal_c2, :gh_command)
-    Application.put_env(:hal_c2, :gh_command, gh)
+    HalC2.Test.Env.put_app(:gh_command, gh)
     Application.put_env(:hal_c2, :text_claude_command, claude)
-    on_exit(fn -> Application.put_env(:hal_c2, :gh_command, previous_gh) end)
 
     git!(repo, ["remote", "add", "upstream", origin])
     git!(repo, ~w(push -q origin main:effect-atom))
@@ -362,9 +360,7 @@ defmodule HalC2.GitActionsTest do
 
     File.chmod!(gh, 0o755)
     fake_claude!(dir)
-    previous_gh = Application.get_env(:hal_c2, :gh_command)
-    Application.put_env(:hal_c2, :gh_command, gh)
-    on_exit(fn -> Application.put_env(:hal_c2, :gh_command, previous_gh) end)
+    HalC2.Test.Env.put_app(:gh_command, gh)
 
     git!(repo, ~w(push -q origin main:dev))
     git!(repo, ~w(fetch -q origin))
@@ -812,9 +808,7 @@ defmodule HalC2.GitActionsTest do
     File.chmod!(gh, 0o755)
     fake_claude!(dir)
 
-    previous_gh = Application.get_env(:hal_c2, :gh_command)
-    Application.put_env(:hal_c2, :gh_command, gh)
-    on_exit(fn -> Application.put_env(:hal_c2, :gh_command, previous_gh) end)
+    HalC2.Test.Env.put_app(:gh_command, gh)
     log
   end
 

@@ -16,7 +16,12 @@ Rectangle {
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#8b8b93")
     property Window window: null
-    readonly property bool framelessChrome: window !== null && Theme.frameless
+    // macOS: the strip lies under the title bar (DefaultLayout.titleBand), so
+    // it is the window's drag handle there too, and its tabs start
+    // `leadingInset` in, clear of the traffic lights.
+    property bool titleBand: false
+    property real leadingInset: 0
+    readonly property bool framelessChrome: window !== null && (Theme.frameless || titleBand)
     // Whether the strip carries the window buttons. A layout that draws them
     // once, in the window's corner, turns this off and says with
     // `trailingInset` how much of the strip's right end they cover.
@@ -49,7 +54,7 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: Theme.space.sm
+        anchors.leftMargin: Math.max(Theme.space.sm, strip.leadingInset)
         anchors.rightMargin: strip.trailingInset
         spacing: Theme.space.xxs
 

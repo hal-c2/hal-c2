@@ -132,7 +132,7 @@ Feature: Storage cleanup
       Then the subagent's worktree is removed
       But it is kept while the subagent or any thread between it and "parent" is still working
 
-    @backlog @mc
+    @mc
     Scenario: Delete now runs when settled retention is the only rule on
       Given the only cleanup rule on is deleting worktrees of settled threads
       When the user chooses Delete now in Storage settings
@@ -172,7 +172,7 @@ Feature: Storage cleanup
     # Upstream #27175: in a repository with no remote, unchanged-worktree cleanup failed with
     # "No git remote is configured" and left the worktrees behind.
     # Upstream #35941: the unchanged rule waits for settlement or archive.
-    @backlog @mc
+    @mc
     Scenario Outline: Unchanged worktrees of a repository without a remote are compared with its checkout
       Given "api" has no remote and its own checkout is on <checkout>
       And the user turned on deleting unchanged worktrees
@@ -230,7 +230,7 @@ Feature: Storage cleanup
         | "Uncommitted changes"          | only an ignored ".env" file | adds an untracked file      |
         | "Any local files", the default | only "node_modules"         | adds an ignored ".env" file |
 
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Delete now runs the cleanup rules at once and says what happened
       Given the user turned on worktree cleanup rules
       When the user chooses Delete now in Storage settings
@@ -449,7 +449,7 @@ Feature: Storage cleanup
 
     # Upstream #24689: a new worktree whose first prompt hit a usage limit was removed as unchanged
     # while the thread waited for the reset.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario Outline: A worktree waiting for its usage limit to reset is kept
       Given the user turned on deleting unchanged worktrees
       And a thread in a new worktree with no commits stopped on a usage limit and <waits>
@@ -491,7 +491,7 @@ Feature: Storage cleanup
       Then the file the link points to is untouched
       And the link is left in place
     # Upstream #24097: any link above the folder made every sweep report "No expired files"
-    @backlog @mc
+    @mc
     Scenario Outline: Cleanup runs when the HAL-C2 home is reached through a link
       Given the user turned on deleting <kind> after 30 days
       And <link>
@@ -568,7 +568,7 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the worktree is kept
 
-    @backlog @mc
+    @mc
     Scenario Outline: A folder in the managed worktrees no thread uses is reported and kept
       Given <kind> in the MC's worktrees directory that no thread, deleted or not, uses
       And it was last changed more than an hour ago
@@ -583,7 +583,7 @@ Feature: Storage cleanup
         | a linked git worktree | No thread uses this worktree                                |
         | a plain folder        | No thread uses this folder, and it isn't a git worktree     |
 
-    @backlog @mc
+    @mc
     Scenario Outline: A folder in the managed worktrees is not reported as unused
       Given a folder in the MC's worktrees directory that <situation>
       When the MC sweeps storage

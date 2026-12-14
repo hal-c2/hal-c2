@@ -2,6 +2,11 @@
 //! module (`Shell`, `Theme`, `Runtime`) and the controllers behind it, for
 //! the bricks in packages/qml.
 
+// The shared runtime (the `dylib` feature): linked here, so every program
+// over this crate, the app's and the tests', takes `ljos` from inside it.
+#[cfg(feature = "dylib")]
+use ljos_dylib as _;
+
 pub mod assets;
 pub mod attachment_files;
 pub mod bridge;
@@ -95,7 +100,7 @@ pub fn pack() -> ljos::MapSource {
 }
 
 /// The user's `<config>` over the pack, as a release lays it (`App::user_qml`):
-/// its `qml` as modules on the import path, `shell.qml` what Main.qml's
+/// its `qml` as modules on the import path, `shell.qml` what Main.ljos's
 /// ShellLoader shows, and the MC's plugins in the cache loaded beside them.
 /// hal-c2 reads `theme.json` itself (src/theme.rs). None without a config
 /// dir.
