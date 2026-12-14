@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33192
 #   https://github.com/pingdotgg/t3code/pull/18850
 #   https://github.com/pingdotgg/t3code/pull/14786
 #   https://github.com/pingdotgg/t3code/pull/14595
@@ -10,6 +11,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23780
 #   https://github.com/pingdotgg/t3code/pull/25877
 #   https://github.com/pingdotgg/t3code/pull/26690
+#   https://github.com/pingdotgg/t3code/pull/32569
 #   docs/user/keyboard-focus.md
 #   packages/qml/HalC2/Bricks/Sidebar.qml (list keyboard navigation)
 #   packages/qml/HalC2/Bricks/SettingsNav.qml
@@ -25,6 +27,8 @@
 #   apps/desktop-qt/src/native/CommandPaletteController.cpp (a background update keeps the query and highlight)
 #   apps/web/src/components/ChatView.tsx (typing and pasting with nothing focused, focus on returning
 #     to the window, page keys from the composer)
+#   https://github.com/pingdotgg/t3code/pull/29179
+#   https://github.com/pingdotgg/t3code/pull/26692
 
 Feature: Keyboard focus and keyboard-only use
   Everything a user can do with the pointer can be done from the keyboard, and focus lands
@@ -211,6 +215,21 @@ Feature: Keyboard focus and keyboard-only use
       Then the composer still has keyboard focus
       And a screen reader hears that the sidebar is shown
 
+    # Upstream #33192: a prompt answered in the conversation took its focused control away, leaving focus nowhere.
+    @backlog @desktop
+    Scenario: Answering a prompt in the conversation puts focus back in the composer
+      Given the agent asks for a password in the conversation
+      When the user submits the password
+      Then the composer has keyboard focus
+
+    # Upstream #29179: returning to a thread with an open terminal moved focus away from the composer even when the composer had focus on leave.
+    @backlog @desktop
+    Scenario: Returning to a thread restores composer or terminal focus as left
+      Given a thread has an open terminal pane and focus is in the composer
+      When the user switches to another thread and then returns
+      Then focus returns to the composer rather than jumping to the terminal pane
+      And if focus was in the terminal pane when leaving, returning restores focus to the terminal pane
+
   Rule: Keyboard-only thread list
 
     @desktop @backlog-desktop
@@ -385,6 +404,13 @@ Feature: Keyboard focus and keyboard-only use
         | Minimize |
         | Maximize |
 
+    # Upstream #32569: closing the right panel by its shortcut left focus on the panel's toggle.
+    @backlog @desktop
+    Scenario: Closing the right panel returns focus to where it was
+      Given the user is typing in the composer
+      When the user opens the right panel with its shortcut and closes it again
+      Then focus is back in the composer
+
   Rule: The conversation and the palette are announced
 
     # Proved by tst_CommandPalette.qml (test_rowsAreNamedListItems), not yet by a step (hal-c2/hal-c2#213).
@@ -423,6 +449,13 @@ Feature: Keyboard focus and keyboard-only use
         | before | after |
         | off    | on    |
         | on     | off   |
+
+    # Upstream #26692: entering the message composer announced "Message" twice to screen readers.
+    @backlog @desktop @priority-low
+    Scenario: Screen readers announce the composer once without duplicating "Message"
+      Given a screen reader is active
+      When focus moves into the message composer
+      Then the composer's accessible label is announced once without repeating "Message"
 
   # Upstream #23780: a screen reader's heading wrap landed mid-thread, because only rows near the
   # view were there to be read.

@@ -1,4 +1,25 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29409
+#   https://github.com/pingdotgg/t3code/pull/36703
+#   https://github.com/pingdotgg/t3code/pull/36685
+#   https://github.com/pingdotgg/t3code/pull/36689
+#   https://github.com/pingdotgg/t3code/pull/36664
+#   https://github.com/pingdotgg/t3code/pull/36613
+#   https://github.com/pingdotgg/t3code/pull/36595
+#   https://github.com/pingdotgg/t3code/pull/36602
+#   https://github.com/pingdotgg/t3code/pull/31929
+#   https://github.com/pingdotgg/t3code/pull/33125
+#   https://github.com/pingdotgg/t3code/pull/34329
+#   https://github.com/pingdotgg/t3code/pull/35122
+#   https://github.com/pingdotgg/t3code/pull/36738
+#   https://github.com/pingdotgg/t3code/pull/36767
+#   https://github.com/pingdotgg/t3code/pull/29802
+#   https://github.com/pingdotgg/t3code/pull/33294
+#   https://github.com/pingdotgg/t3code/pull/33461
+#   https://github.com/pingdotgg/t3code/pull/27353
+#   https://github.com/pingdotgg/t3code/pull/34360
+#   https://github.com/pingdotgg/t3code/pull/34578
+#   https://github.com/pingdotgg/t3code/pull/34480
 #   https://github.com/pingdotgg/t3code/pull/22339
 #   https://github.com/pingdotgg/t3code/pull/27497
 #   https://github.com/pingdotgg/t3code/pull/22412
@@ -96,6 +117,32 @@
 #   https://github.com/pingdotgg/t3code/pull/30601
 #   https://github.com/pingdotgg/t3code/pull/30706
 #   https://github.com/pingdotgg/t3code/pull/29360
+#   https://github.com/pingdotgg/t3code/pull/30812
+#   https://github.com/pingdotgg/t3code/pull/33479
+#   https://github.com/pingdotgg/t3code/pull/21661 (covered: a file opens in the user's editor when the thread runs on this computer)
+#   https://github.com/pingdotgg/t3code/pull/31868
+#   https://github.com/pingdotgg/t3code/pull/29051
+#   https://github.com/pingdotgg/t3code/pull/34331
+#   https://github.com/pingdotgg/t3code/pull/32040
+#   https://github.com/pingdotgg/t3code/pull/34530
+#   https://github.com/pingdotgg/t3code/pull/30738
+#   https://github.com/pingdotgg/t3code/pull/27557
+#   https://github.com/pingdotgg/t3code/pull/34724
+#   https://github.com/pingdotgg/t3code/pull/34722
+#   https://github.com/pingdotgg/t3code/pull/34992
+#   https://github.com/pingdotgg/t3code/pull/35144
+#   https://github.com/pingdotgg/t3code/pull/35448
+#   https://github.com/pingdotgg/t3code/pull/35539
+#   https://github.com/pingdotgg/t3code/pull/32693
+#   https://github.com/pingdotgg/t3code/pull/35548
+#   https://github.com/pingdotgg/t3code/pull/33903
+#   https://github.com/pingdotgg/t3code/pull/33956
+#   https://github.com/pingdotgg/t3code/pull/29314
+#   https://github.com/pingdotgg/t3code/pull/35666
+#   https://github.com/pingdotgg/t3code/pull/36466
+#   https://github.com/pingdotgg/t3code/pull/34569
+#   https://github.com/pingdotgg/t3code/pull/36545
+#   https://github.com/pingdotgg/t3code/pull/36552
 
 Feature: Viewing and editing files
   The user can read any text file in a project, preview media, and make small edits that
@@ -106,7 +153,70 @@ Feature: Viewing and editing files
     Given a connected environment with the project "shop"
     And "shop" holds the text file "src/app.ts"
 
+  # Upstream #36602: preserve saved notebook traceback frame boundaries.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Notebook tracebacks keep separate frames
+    When the user previews a saved notebook error whose frames lack trailing newlines
+    Then each frame starts on its own line without extra blank lines between terminated frames
+
+  # Upstream #36595: preserve literal entities in EPUB CDATA.
+  @backlog @desktop @mobile @priority-low
+  Scenario: EPUB examples preserve literal entities
+    When the user previews an EPUB that shows "&amp;" inside CDATA
+    Then the example reads "&amp;" exactly as written
+
+  # Upstream #36613: open colon-number project folders correctly in VS Code.
+  @backlog @mc @desktop @priority-low
+  Scenario: VS Code opens a folder whose name ends in a colon and digits
+    When the user opens the existing project folder "build:2026" in VS Code
+    Then a new window opens the entire folder "build:2026"
+
+  # Upstream #36664: saved files show external edits after a failed reload.
+  @backlog @desktop @mobile @priority-high
+  Scenario: A failed reload after saving does not hide later changes
+    Given a file was saved but reloading it failed
+    When another editor changes the file and the next reload succeeds
+    Then the external changes appear unless the user has newer unsaved edits
+
+  # Upstream #36689: show repeated table rows and cells in ODT previews.
+  @backlog @desktop @mobile @priority-low
+  Scenario: ODT tables show repeated rows and cells
+    When the user previews an ODT table with repeated rows and cells
+    Then the table reads as if each row and cell had been written out
+
+  # Upstream #36685: ODS time cells without display text show their value.
+  @backlog @desktop @mobile @priority-low
+  Scenario: ODS time cells display their stored value
+    When the user previews a sheet containing only time cells without display text
+    Then the sheet shows the stored times
+
+  # Upstream #36703: notebook previews strip ANSI colors from saved tracebacks.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Notebook errors omit terminal colour codes
+    When the user previews a saved IPython traceback with ANSI colours
+    Then the error text is readable without the escape sequences
+
   Rule: Reading
+
+    # Upstream #29409: reopened files show host edits instead of the first read.
+    @backlog @mc @shared @priority-high
+    Scenario: A reopened file reflects host edits
+      Given the user closed a file and an agent edited it on the host
+      When the user reopens the file
+      Then the viewer shows the new text
+
+    # Upstream #34329: show TAR hard links in archive previews.
+    @backlog @desktop @mobile @priority-low
+    Scenario: A broken TAR hard link explains why it cannot be previewed
+      When the user previews a TAR hard link whose target is missing
+      Then the preview reports the missing target
+
+    # Upstream #34329: show TAR hard links in archive previews.
+    @backlog @desktop @mobile @priority-low
+    Scenario: A TAR hard link previews the earlier file it names
+      Given "alias.txt" in a TAR archive links to an earlier "original.txt"
+      When the user previews "alias.txt"
+      Then it has the same contents and size as "original.txt"
 
     @mc
     Scenario: Reading a text file returns its contents
@@ -985,6 +1095,8 @@ Feature: Viewing and editing files
       Then the host's file manager shows "docs/notes.md" selected in its folder
       And no app opens "docs/notes.md" itself
 
+    # Upstream #21661: Open in treated a background service on the same machine as remote and fell
+    # back to SSH links. A client opens locally whenever the thread's MC is on this computer.
     @desktop @tui
     Scenario: A file opens in the user's editor when the thread runs on this computer
       Given the thread runs on this computer, which has the editor "VS Code"
@@ -1111,7 +1223,243 @@ Feature: Viewing and editing files
       Then the first opens as an image and the second as a browser document
       And a file whose name merely contains a URL-looking query or fragment is not treated as one
 
+    # Upstream #30812: TextEdit ends paragraphs with a backslash, and the preview ran them into one line.
+    @backlog @shared @priority-low
+    Scenario: A rich text preview keeps paragraphs that end with a backslash
+      Given "docs/letter.rtf" was saved by TextEdit with three paragraphs
+      When the user opens "docs/letter.rtf"
+      Then the preview shows three paragraphs
+    # Upstream #33479: on Linux the only "zed" on the path was the OpenZFS event daemon, and Zed was
+    # still offered as the default editor and ran the daemon.
+    @backlog @mc @desktop @priority-low
+    Scenario: The OpenZFS "zed" daemon is not offered as the Zed editor
+      Given the environment's host is Linux with only the OpenZFS "zed" on its path
+      When the user looks at the editors to open "src/app.ts" in
+      Then "Zed" is not offered
+    # Upstream #31868: an office file of one page, sheet, slide or row was counted in the plural.
+    @backlog @desktop @priority-low
+    Scenario Outline: An office file of one <unit> says "1 <unit>"
+      When the user opens "<path>" rendered
+      Then its count reads "1 <unit>"
+
+      Examples:
+        | path             | unit  |
+        | docs/memo.docx   | page  |
+        | data/one.xlsx    | sheet |
+        | docs/single.pptx | slide |
+
+    # Upstream #29051: Japanese, Chinese and Korean text in Word and PowerPoint files rendered
+    # as empty boxes.
+    @backlog @desktop @priority-low
+    Scenario: Japanese text in an office file is shown
+      Given "docs/plan.docx" holds a table of Japanese text in Yu Gothic
+      When the user opens "docs/plan.docx" rendered
+      Then the Japanese text is shown
+
+    # Upstream #34331: selecting cells across thousands of merged cells crashed the spreadsheet.
+    @backlog @desktop @priority-low
+    Scenario: A selection across many merged cells is shown and copied
+      Given "data/budget.xlsx" has 15,000 merged cell ranges
+      When the user selects cells that run into them
+      Then the selection grows over the merged ranges it touches
+      And it can be copied
+
+    # Upstream #32040: a Word file with a long table showed only its first page, and long
+    # documents lost their styles and lists.
+    @backlog @desktop @priority-low
+    Scenario: A Word file with a long table is shown whole
+      Given "docs/report.docx" has a 300-row table followed by more pages
+      When the user opens "docs/report.docx" rendered
+      Then every page is shown with its table, styles and lists
+    # Upstream #34360: opening a file left focus on the breadcrumb or the tree row, so the user
+    # could not type in it and find did nothing.
+    @backlog @desktop
+    Scenario: Opening a file puts the keyboard in it
+      When the user opens "src/cart.ts" from quick open, a tab, a link or the file tree
+      Then the keyboard is in the file
+      And pressing Ctrl+F searches "src/cart.ts"
+
+    # Upstream #34578: VS Code split the SSH destination at a "+" in the user name.
+    @backlog @desktop @priority-low
+    Scenario: A remote workspace opens in VS Code for an SSH user whose name has a plus
+      Given the thread's environment is reachable over SSH as "vm+demo" at "devbox"
+      When the user opens the thread's workspace in "VS Code"
+      Then VS Code connects to "devbox" as "vm+demo"
+    # Upstream #34480: opening another project in VS Code replaced the project already open in VS Code.
+    @backlog @mc
+    Scenario: Opening a project workspace in VS Code opens a new VS Code window
+      Given Project A is already open in a VS Code window
+      When the user opens Project B's workspace in VS Code
+      Then VS Code opens Project B in a new window instead of replacing Project A's window
+
+    # Upstream #30738: pressing Mod+A in a rendered Markdown file preview selected the whole app
+    # instead of only the rendered file.
+    @backlog @desktop @priority-low
+    Scenario: Select All inside a rendered Markdown preview selects only the preview
+      Given "README.md" is open in rendered Markdown preview
+      When the user focuses the preview and presses Mod+A
+      Then only the rendered Markdown preview's content is selected and nothing outside it
+
+    # Upstream #27557: browsers on iPad, iPhone and Android could not open vscode:// SSH links.
+    # HAL-C2 has no web client; phones and tablets run the native mobile client, which never offers
+    # desktop editors.
+    @dropped @mobile
+    Scenario: Remote SSH workspaces do not offer VS Code on mobile web browsers
+      Given a user opens the web client on an iPad, iPhone or Android browser
+      And the connected environment advertises an SSH route
+      Then "Open in VS Code" is not offered
+
+    # Upstream #34724: file breadcrumbs split POSIX paths on backslashes, breaking folder names
+    # that contain a literal backslash.
+    @backlog @shared @priority-low
+    Scenario: File breadcrumbs keep backslashes inside POSIX folder names
+      Given a POSIX project contains a folder named "foo\bar" with file "notes.txt"
+      When the user opens "foo\bar/notes.txt" in the file viewer
+      Then the breadcrumbs show "foo\bar" as one folder segment rather than splitting on the backslash
+      And Windows absolute paths still split on backslashes as usual
+
+    # Upstream #34722: Word (.docx) previews missed embedded metafile/SVG images, fell back poorly on
+    # missing glyphs, ignored document list fonts, and dropped picture bullets.
+    @backlog @desktop @priority-low
+    Scenario: Word previews render embedded images, fallback glyphs, list fonts and picture bullets
+      Given "docs/spec.docx" contains embedded images, characters needing fallback fonts, styled lists and picture bullets
+      When the user previews "docs/spec.docx"
+      Then its embedded images, fallback glyphs, list labels and picture bullets render in the preview
+    # Upstream #34992: CSV/TSV and large-text previews displayed "1 rows", "1 columns" and "1 lines".
+    @backlog @desktop @priority-low
+    Scenario: File previews use singular units for 1 row, 1 column and 1 line
+      Given a CSV file with 1 row and 1 column and a large text preview with 1 line
+      When the user opens them in the file viewer
+      Then the summary reads "1 row", "1 column" and "1 line" instead of plural units
+    # Upstream #35448: on mobile, file-type checks stripped from "?" or "#" before reading the
+    # extension, breaking audio playback and Markdown Preview for filenames containing "#" or "?".
+    @backlog @mobile
+    Scenario: Mobile file previews recognise audio and Markdown files with "#" or "?" in their path
+      Given a project has "notes/clip#1.wav", "notes/clip?1.wav" and "docs/draft#1.md"
+      When the user opens them in the mobile file viewer
+      Then the WAV files open in the audio player instead of failing as text files
+      And "docs/draft#1.md" offers Markdown Preview and Source actions
+
+    # Upstream #35539: after `tailscale down`, `tailscale status --json` still kept Self.DNSName,
+    # so remote "Open in" targets kept advertising the unreachable tailnet host ahead of mDNS.
+    @backlog @mc
+    Scenario: Remote "Open in" targets stop advertising the tailnet name after Tailscale stops
+      Given an environment's host has SSH listening and Tailscale stopped with a stale MagicDNS name
+      When the MC resolves remote open targets for the environment
+      Then the unreachable tailnet hostname is omitted and only reachable targets such as ".local" remain
+      And once Tailscale returns to running the tailnet target is advertised again on the next refresh
+
+    # Upstream #31929: notebook error previews no longer show terminal color codes.
+    @backlog @desktop @mobile
+    Scenario: Notebook tracebacks are readable as plain text
+      Given a saved notebook error contains terminal colour codes
+      When the user previews the notebook
+      Then the traceback keeps its line breaks without showing the colour codes
+
+    # Upstream #32693: PDFs, DOCX, XLSX, and binary media previews reloaded on every unrelated
+    # agent workspace event, resetting scroll position and active page or sheet.
+    @backlog @desktop
+    Scenario: Open document previews keep their page and scroll position across unrelated agent work
+      Given the user has a multi-page PDF open in the file viewer scrolled to page 4
+      When an agent edits other files in the workspace without changing that PDF
+      Then the PDF preview stays on page 4 without reloading
+      But when the PDF file itself changes on disk the preview reloads
+
+    # Upstream #35548: read-only spreadsheet previews had fixed column widths and row heights with no drag resize.
+    @backlog @desktop
+    Scenario: Columns and rows in a spreadsheet preview can be resized by dragging
+      Given the user opens a read-only ".xlsx" spreadsheet in the file viewer
+      When the user drags a column header border or row header border
+      Then a resize guide follows the drag and updates the column width or row height on release
+      And pressing Escape during a drag cancels it and restores the previous size
+
+    # Upstream #33903: Select All and Copy in a virtualized read-only file preview only copied the lines currently rendered in the viewport.
+    @backlog @desktop
+    Scenario: Selecting all and copying in a long read-only file copies the whole file
+      Given the user opens a long read-only file in the file viewer and scrolls to the middle
+      When the user selects all and copies
+      Then the clipboard receives the entire file's contents rather than only the visible lines
+
+    # Upstream #33956: Find in a long PDF waited until every page was scanned before jumping to the first match.
+    @backlog @desktop
+    Scenario: Find in a long PDF jumps to the first match before scanning the rest
+      Given the user opens a long multi-page PDF in the file viewer
+      When the user searches for text that appears on an early page
+      Then the viewer jumps to the first match as soon as it is found
+      And the search status continues to show "Searching..." until the full scan finishes with the final count
+
+    # Upstream #35666: PDF preview only mounted one viewport of pages below the visible bottom instead of two.
+    @backlog @desktop @priority-low
+    Scenario: PDF preview prerenders pages two viewports below the visible area
+      Given the user is reading a multi-page PDF in the file viewer
+      When the viewer renders the visible pages
+      Then pages up to two full viewports below the visible bottom are prerendered ahead of scrolling
+
+    # Upstream #36466: copying a selection or Select All in a virtualised file preview dropped
+    # off-screen lines or altered LF/CRLF/CR line endings.
+    @backlog @desktop
+    Scenario: Copying a file preview selection preserves every selected line and its line endings
+      Given a long file is open in the file preview with mixed or CRLF line endings
+      When the user selects across scrolled lines or chooses Select All and copies
+      Then the clipboard receives the exact selected lines with their original line endings intact
+
+    # Upstream #34569: an HTML file outside the workspace turned blank with "Not Found" in the
+    # preview after an agent replaced it atomically with a new inode.
+    @backlog @desktop
+    Scenario: An edited HTML preview outside the workspace refreshes instead of turning blank
+      Given an HTML report outside the workspace is open in the file preview
+      When an agent atomically replaces that file on disk and the workspace updates
+      Then the preview renews its file URL and displays the updated HTML instead of "Not Found"
+
+    # Upstream #36738: semicolon-separated CSV files were always split on commas, scrambling rows
+    # with decimal commas such as "1;2,5".
+    @backlog @shared @priority-low
+    Scenario: Semicolon-separated CSV files preview as tables with decimal commas intact
+      Given a CSV file whose first record has more unquoted semicolons than commas, such as "a;b" and "1;2,5"
+      When the user previews the CSV file
+      Then the table splits columns on semicolons and keeps "2,5" in a single cell
+      And a CSV whose first record ties or has more commas still splits on commas
+
+    # Upstream #36767: RTF previews dropped named spaces, hyphens and joiners, merging adjacent words.
+    @backlog @desktop @priority-low
+    Scenario: RTF previews preserve named spaces, hyphens and joiners
+      Given an RTF file containing named space, hyphen and joiner control words
+      When the user previews the RTF file
+      Then the rendered preview preserves those characters without merging words
+
+    # Upstream #29802: PDF find did not match curly apostrophes or quotation marks when the user
+    # typed straight quotes.
+    @backlog @desktop @priority-low
+    Scenario: PDF find matches curly quotes when the user searches with straight quotes
+      Given a PDF page contains typeset text with curly apostrophes or double quotes such as "don’t"
+      When the user searches the PDF for "don't"
+      Then the page is matched and the text is highlighted at the right position
+
+    # Upstream #33294: OpenDocument presentation (.odp) previews printed each slide's speaker notes
+    # inline as slide text.
+    @backlog @desktop @priority-low
+    Scenario: OpenDocument presentation previews omit speaker notes
+      Given an ".odp" presentation whose slides include speaker notes
+      When the user previews the presentation
+      Then slide content is shown without printing the speaker notes
+
+    # Upstream #33461: on macOS without Zed.app (as well as Linux), editor discovery still fell
+    # back to OpenZFS's "zed" daemon on PATH.
+    @backlog @mc @desktop @priority-low
+    Scenario: OpenZFS "zed" is skipped on macOS as well as Linux when Zed is not installed
+      Given the environment's host is macOS without Zed.app installed
+      And only the OpenZFS "zed" binary sits in an sbin directory or beside "zpool" on PATH
+      When the user opens the "Open in" menu for a project
+      Then "Zed" is not offered as an editor
+
   Rule: Editing
+
+    # Upstream #35122: typing in the file editor no longer jumps to the prompt.
+    @backlog @desktop @priority-high
+    Scenario: Typing in a file after sending a comment stays in the file
+      Given the user sent a comment on a line of an open file
+      When the user types "QW" in that file
+      Then both letters go into the file and the composer stays empty
 
     @mc
     Scenario: Writing a file creates any missing folders
@@ -1283,6 +1631,18 @@ Feature: Viewing and editing files
       When the user unticks "Ship cart"
       Then "TODO.md" records "Ship cart" as open
 
+    # Upstream #27353: a task stayed ticked in the rendered view after its source was unticked or a row above it removed.
+    @backlog @desktop @priority-low
+    Scenario Outline: The rendered view's ticks follow the file when <change>
+      Given "TODO.md" has the ticked task "Done item" above the open task "Pending item" in the rendered view
+      When <change> outside the rendered view
+      Then every task shown is ticked only if the file has it ticked
+
+      Examples:
+        | change                        |
+        | "Done item" is removed        |
+        | "Done item" is unticked       |
+
     # Upstream #22339: ticking a task in a preview that showed only the first megabyte saved that part as the whole file.
     @backlog @desktop @mobile @priority-high
     Scenario: A Markdown preview of only part of a file cannot tick its tasks
@@ -1433,6 +1793,38 @@ Feature: Viewing and editing files
       When the user ticks "Ship cart" and adds a task above it before the read is answered
       Then "TODO.md" holds the user's edit and no task was ticked
 
+    # Upstream #35144: changing code font size or family while a file editor stayed open left
+    # carets and selections drawn at the old glyph width.
+    @backlog @desktop
+    Scenario: Carets and selections stay aligned after changing the code font
+      Given "package.json" is open for editing
+      When the user changes the code font size or family in Appearance and returns to the file
+      And clicks a character column or drags a selection in the editor
+      Then the caret and selection align with the rendered characters at the new font metrics
+
+    # Upstream #29314: reading and writing workspace files trimmed leading and trailing spaces from filenames.
+    @backlog @mc
+    Scenario: Reading and saving a file whose name has leading or trailing spaces keeps the exact name
+      Given a project contains a file named " draft.txt "
+      When a client reads and saves " draft.txt "
+      Then the MC reads and writes " draft.txt " without trimming its name onto "draft.txt"
+
+    # Upstream #36545: reading a non-UTF-8 workspace file for editing silently decoded invalid
+    # bytes to U+FFFD and corrupted the file on autosave.
+    @backlog @mc
+    Scenario: Opening a non-UTF-8 workspace file for editing is refused instead of corrupting it
+      Given a workspace file contains bytes that are not valid UTF-8
+      When a client requests to read that file for editing
+      Then the MC refuses it as a binary file so invalid bytes are never silently replaced with U+FFFD
+
+    # Upstream #36552: saving a UTF-8 file that started with a BOM stripped the BOM, and lenient
+    # JSON parsing rejected files with a leading BOM.
+    @backlog @mc
+    Scenario: Saving an edited UTF-8 file preserves its BOM and lenient JSON accepts a leading BOM
+      Given a workspace text file and a workspace JSON file each begin with a UTF-8 byte-order mark
+      When the user edits and saves the text file and the MC parses the JSON file
+      Then the saved text file retains its leading UTF-8 BOM and the JSON file parses cleanly
+
   Rule: Paths stay inside the project
 
     @mc
@@ -1530,7 +1922,22 @@ Feature: Viewing and editing files
       When a client writes "docs/todo.txt" in "shop"
       Then "notes/todo.txt" exists with the written contents
 
+    # Upstream #34530: file metadata lookups could probe the server's own state database or
+    # secrets directory when they sat inside a project tree.
+    @backlog @mc @priority-high
+    Scenario: File metadata lookups refuse to disclose the MC's own state files
+      Given the MC's secrets directory or state database sits under a path requested for metadata
+      When a client asks for metadata on that path
+      Then the MC returns nothing for it
+
   Rule: Viewing attachments
+
+    # Upstream #33125: Back identifies the media it closes to screen reader users.
+    @backlog @desktop @priority-low
+    Scenario: Back identifies the media it closes to screen reader users
+      Given the user has expanded a video from a thread
+      When a screen reader announces how to go back
+      Then it identifies the video as what will close
 
     @desktop @mobile
     Scenario Outline: An attachment opens in a viewer for its kind

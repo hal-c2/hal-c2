@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35715
+#   https://github.com/pingdotgg/t3code/pull/36437
+#   https://github.com/pingdotgg/t3code/pull/36266
 #   https://github.com/pingdotgg/t3code/pull/27376
 #   https://github.com/pingdotgg/t3code/pull/20764
 #   https://github.com/pingdotgg/t3code/pull/17396
@@ -8,6 +11,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25686
 #   https://github.com/pingdotgg/t3code/pull/27540
 #   https://github.com/pingdotgg/t3code/pull/28298
+#   https://github.com/pingdotgg/t3code/pull/33395
 #   apps/web/src/components/settings/settingsSearch.ts
 #   apps/web/src/components/settings/useAvailableSettingsSearchItems.ts
 #   apps/web/src/components/settings/SettingsSidebarNav.tsx
@@ -34,6 +38,8 @@
 #   apps/desktop-qt/src/native/DraftController.cpp (back to nowhere lands on a draft)
 #   apps/tui/src/components/SettingsView.tsx
 #   apps/tui/src/keymap.ts
+#   https://github.com/pingdotgg/t3code/pull/30841
+#   https://github.com/pingdotgg/t3code/pull/35101
 
 Feature: Settings search and navigation
   Settings are grouped into sections the user can move between, and one search finds any
@@ -86,6 +92,20 @@ Feature: Settings search and navigation
       Given the user opened settings from a thread
       When the user goes back
       Then the thread is shown again
+
+    # Upstream #36266: clicks outside Settings or Usage dismiss it.
+    @backlog @desktop @priority-low
+    Scenario: Clicking outside Settings or Usage returns to the thread
+      Given the user opened Settings or Usage over a thread
+      When the user clicks outside it near the top of the window
+      Then the thread is visible again
+
+    # Upstream #36437: closed Settings and Usage stay out of navigation history.
+    @backlog @desktop @tui
+    Scenario: Closed Settings and Usage stay out of navigation history
+      Given the user visits a second thread and opens Settings or Usage
+      When the user closes it and goes back then forward
+      Then navigation visits the first and second threads without reopening the closed page
 
     @desktop
     Scenario: Moving between sections is one step back
@@ -147,6 +167,27 @@ Feature: Settings search and navigation
       When the user presses escape
       Then the conversation is shown again
 
+    # Upstream #33395: "/" and mod+f focused the settings search only when the layout typed
+    # exactly "/" or "f", so neither worked on a Russian or Ukrainian layout.
+    @backlog @desktop @priority-low
+    Scenario Outline: The settings search shortcuts follow the physical key on a <layout> layout
+      Given the user's keyboard layout is <layout>
+      And the user is in settings with focus outside a text field
+      When the user presses <keys>
+      Then the settings search has focus
+
+      Examples:
+        | layout  | keys                             |
+        | Russian | mod and the key where US has "f" |
+        | Russian | the key where US has "/"         |
+    # Upstream #30841: the sections list had one Tab stop and hid its group headings, so a screen
+    # reader could not browse it or Tab past the open section.
+    @backlog @desktop @priority-low
+    Scenario: A screen reader browses and Tabs through the settings sections
+      Given a screen reader is in browse mode in settings
+      Then it reads the section groups as headings and each section as a link
+      And Tab moves through every section in turn
+
   # Upstream #25651: the desktop's settings regrouped by concern, under headed groups.
   # Upstream #25686: the phone's settings follow the same groups.
   # HAL-C2's own sections (Cluster and the like) join the group of their concern.
@@ -195,7 +236,20 @@ Feature: Settings search and navigation
       Then they are in one "Advanced" fold at the end of the section
       And a settings search for one of them opens the fold
 
+    # Upstream #35101: the first and last Settings navigation groups had no heading and left
+    # their group unlabeled for screen readers.
+    @backlog @desktop @priority-low
+    Scenario: Every settings navigation group has an accessible name for screen readers
+      When the user navigates Settings with a screen reader
+      Then every navigation group exposes a heading name, including visually hidden headings for the unnamed groups
+
   Rule: Searching settings
+
+    # Upstream #35715: find scheduled tasks in Settings search.
+    @backlog @shared
+    Scenario: Settings search finds scheduled tasks
+      When the user searches settings for "scheduled" and opens Scheduled tasks
+      Then the user reaches the scheduled tasks settings
 
     @desktop
     Scenario: Search results show each setting with its section

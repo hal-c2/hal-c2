@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35928
+#   https://github.com/pingdotgg/t3code/pull/35774
+#   https://github.com/pingdotgg/t3code/pull/31695
+#   https://github.com/pingdotgg/t3code/pull/36951
+#   https://github.com/pingdotgg/t3code/pull/29466
+#   https://github.com/pingdotgg/t3code/pull/29490
 #   https://github.com/pingdotgg/t3code/pull/26706
 #   https://github.com/pingdotgg/t3code/pull/25259
 #   https://github.com/pingdotgg/t3code/pull/17440
@@ -11,6 +17,9 @@
 #   https://github.com/pingdotgg/t3code/pull/30941
 #   https://github.com/pingdotgg/t3code/pull/27763
 #   https://github.com/pingdotgg/t3code/pull/30159
+#   https://github.com/pingdotgg/t3code/pull/33554
+#   https://github.com/pingdotgg/t3code/pull/33325
+#   https://github.com/pingdotgg/t3code/pull/32587
 #   apps/web/src/components/settings/DeviceHostsSettings.tsx
 #   apps/web/src/components/settings/DeviceHostEditor.tsx
 #   apps/web/src/components/settings/deviceHostsSettings.logic.ts (updateDeviceHosts)
@@ -23,6 +32,9 @@
 #     and their tests, DeviceMultiHost.test.ts (the SSH transport, remote helper lifecycle, skipping a host
 #     that is this machine, several hosts side by side; all dropped with SSH hosts, a remote machine is
 #     an MC of the cluster)
+#   https://github.com/pingdotgg/t3code/pull/27564
+#   https://github.com/pingdotgg/t3code/pull/35991
+#   https://github.com/pingdotgg/t3code/pull/24566 (dropped)
 
 @plugin-devices
 Feature: Device hosts
@@ -63,6 +75,20 @@ Feature: Device hosts
       And it names no error type and shows no stack trace
 
   Rule: Managing SSH device hosts from settings
+
+    # Upstream #35928: interrupted SSH device bootstrap no longer leaks its forward.
+    # Dropped because clustered MCs host devices without SSH tunnels.
+    @dropped @mc
+    Scenario: Interrupted SSH device setup releases its tunnel
+      When an SSH device connection is interrupted as it becomes ready
+      Then the tunnel closes and a retry opens a new connection
+
+    # Upstream #35774: IPv4-mapped loopback SSH device targets count as this machine.
+    # Dropped because SSH device hosts have moved to clustered MCs.
+    @dropped @mc
+    Scenario: Mapped loopback device targets count as local
+      When an SSH device target resolves to "::ffff:127.0.0.1"
+      Then it is treated as this machine
 
     @dropped @desktop
     Scenario: Adding a device host saves it on every selected environment
@@ -146,10 +172,60 @@ Feature: Device hosts
       Then the forward is kept
       And it is reconnected only after three health checks in a row are missed
 
+    # Upstream #33554: an SSH device host's tunnel was used before it was ready.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: An SSH device host's tunnel is used only once it is ready
+      Given the MC opens a tunnel to the device host "mac-mini"
+      When a device is opened before the tunnel answers
+      Then the device waits for the tunnel instead of failing
+
+    # Upstream #33325: an Intel Mac device host got the wrong helper archive.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: An Intel Mac device host gets a helper built for it
+      Given the device host "old-mac" is an Intel Mac
+      When the MC sets the host up
+      Then it installs the helper built for Intel Macs
+
+    # Upstream #31695: SSH device host probe failures say what ssh refused.
+    # HAL-C2 uses cluster MCs in place of SSH device hosts.
+    @dropped @mc @desktop
+    Scenario: An SSH device test reports the SSH diagnostic
+      Given SSH refuses a device host because host key verification failed
+      When the user tests the connection
+      Then the failure names the host key problem
+
+    # Upstream #32587: two launches on one SSH device host at once broke each other.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: Two devices launched at once on one SSH device host both start
+      Given the device host "mac-mini" is set up
+      When two threads launch a device on it at the same moment
+      Then both devices start
+
+    # Upstream #24566: SSH device host probes reported hosts with only adb as Android-capable
+    # instead of requiring a complete Android SDK matching the host's shared setup.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: An SSH device host is reported Android-capable only with a complete Android SDK
+      Given an SSH device host has adb installed without a complete Android SDK
+      When the MC probes the SSH device host
+      Then the host is not reported as Android-capable
+
   # Upstream #21846: an EAS Simulator host runs iOS simulators in Expo's cloud for one
   # environment, which holds the Expo credential and starts the sessions. Sessions bill the
   # Expo account until they stop, so every session is bounded. Not an SSH host and not a
   # machine of the cluster, so this is not dropped with SSH hosts.
+    # Dropped with SSH device hosts above: on HAL-C2 remote machines join as cluster MCs rather
+    # than SSH device hosts, so there is no SSH host Node version preflight.
+    # Upstream #35991: SSH device host testing rejects remote Node versions below agent-device's 22.12 floor.
+    @dropped @mc
+    Scenario: Testing an SSH device host rejects remote Node versions below 22.12
+      Given an SSH device host whose remote machine runs Node 20
+      When the user tests that SSH device host
+      Then the test fails stating that Node 22.12 or newer is required for agent-device
+
   Rule: EAS Simulator hosts
 
     # Upstream #21842: a host holds a label, an optional EAS project and its session bounds.
@@ -287,6 +363,31 @@ Feature: Device hosts
       When the user opens the Integrations settings for "Old"
       Then no EAS Simulator section is shown
 
+    # Upstream #36951: Expo renamed EAS Simulator to Expo Simulators and updated session limits
+    # to paid accounts with 115-minute sessions and 30-minute idle shutdown.
+    @backlog @desktop @priority-low
+    Scenario: Cloud Expo simulator hosts are labelled Expo Simulators with current session limit help
+      When the user manages or opens an Expo cloud simulator host in Settings or the Devices panel
+      Then the UI labels the feature "Expo Simulators", each device an "Expo Simulator", and fields as "Expo host" and "Expo project"
+      And the session limit help states that Expo Simulators requires a paid Expo account with sessions up to 115 minutes and 30-minute idle stop
+
+    # Upstream #29466: variant app.config.js files failed EAS project detection with "No EAS
+    # project to run the session under".
+    @backlog @mc @priority-low
+    Scenario: Expo Simulators finds the Expo project of variant app.config.js configurations
+      Given a thread's project defines its Expo project ID inside a variant "app.config.js"
+      When the user starts an Expo Simulator session for that thread
+      Then the MC resolves the Expo project from the variant config instead of failing with no project found
+
+    # Upstream #29490: HAL-C2 pre-checked the Expo owner's device-run-sessions gate and could
+    # refuse accounts that Expo's own session API would allow.
+    @backlog @mc @priority-low
+    Scenario: Expo Simulators lets Expo's API decide account access directly
+      Given the user starts an Expo Simulator session on an account
+      When the MC requests the session from Expo
+      Then it submits the session request directly without a separate client-side access pre-check
+      And any refusal returned by Expo is still recorded and shown to the user
+
   # Upstream #25259: a Simlock pool leases iOS simulators and Android emulators from a gateway the
   # user runs; HAL-C2 never installs Simlock. It is an alpha behind Labs.
   @priority-low
@@ -416,3 +517,12 @@ Feature: Device hosts
       Given the user opened an Android emulator from the Simlock pool
       Then they can go Home, Back and to Recents
       And rotation, appearance, text size and screenshots are not offered
+
+    # Upstream #27564: a Simlock device that failed to open said only "The device host sent no
+    # details" though the device tool had said why.
+    @backlog @desktop @mobile
+    Scenario: A Simlock device that fails to open says what the pool reported
+      Given the Simlock gateway answers an open with "404 Not Found"
+      When the user opens a device from the Simlock pool
+      Then the failure shows "404 Not Found"
+      And an agent opening the device is told the same

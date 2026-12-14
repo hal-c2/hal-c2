@@ -403,8 +403,14 @@ defmodule HalC2.Orchestration.Settlement do
       (row["status"] == "failed" and snoozed_at == nil)
   end
 
-  # A just-sent message waits a moment for the run that takes it.
-  defp queued_turn_start?(row, now) do
+  @doc """
+  Whether the newest user message of sidebar row `row` still waits, at `now` (ms),
+  for the run that takes it: no run requested, started or completed since, within
+  two minutes either way of now (a client's clock may be off; older or further ahead
+  is stale), and its session has not failed. Manual settling (`HalC2.Orchestration`)
+  and automatic settling both read it.
+  """
+  def queued_turn_start?(row, now) do
     message = epoch_ms(row["latestUserMessageAt"])
 
     cond do

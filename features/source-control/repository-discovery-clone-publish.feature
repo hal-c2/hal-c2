@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28277
+#   https://github.com/pingdotgg/t3code/pull/35209
+#   https://github.com/pingdotgg/t3code/pull/36929
+#   https://github.com/pingdotgg/t3code/pull/37004
+#   https://github.com/pingdotgg/t3code/pull/27733
 #   https://github.com/pingdotgg/t3code/pull/27511
 #   https://github.com/pingdotgg/t3code/pull/26770
 #   https://github.com/pingdotgg/t3code/pull/16316
@@ -32,7 +37,12 @@
 #   https://github.com/pingdotgg/t3code/pull/29688
 #   https://github.com/pingdotgg/t3code/pull/30142
 #   https://github.com/pingdotgg/t3code/pull/29457
+#   https://github.com/pingdotgg/t3code/pull/32681
+#   https://github.com/pingdotgg/t3code/pull/33439
 #   https://github.com/hal-c2/hal-c2/issues/1851
+#   https://github.com/pingdotgg/t3code/pull/34857
+#   https://github.com/pingdotgg/t3code/pull/36290
+#   https://github.com/pingdotgg/t3code/pull/36547
 
 Feature: Finding hosting tools, cloning and publishing repositories
   The MC finds which version control and hosting tools it can use and whether they are
@@ -67,6 +77,14 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Given the GitHub CLI is installed but not signed in
     When the user asks which source control tools are available
     Then GitHub is reported not authenticated and the user is told to run gh auth login
+
+  # Upstream #27733: GitHub reads sent the GitHub CLI's placeholder token straight to GitHub, past its configured Unix socket.
+  @backlog @mc @plugin-github @priority-low
+  Scenario: GitHub requests go through the Unix socket the GitHub CLI is set to use
+    Given the GitHub CLI is set to reach GitHub through a credential proxy's Unix socket
+    When the user opens the pull requests of a GitHub project
+    Then the MC's GitHub requests go through that socket
+    And the pull requests are listed
 
   # Upstream #27511: an expired glab login failed as "GitLab CLI command failed.", and the pull
   # request list only said it could not load.
@@ -757,3 +775,90 @@ Feature: Finding hosting tools, cloning and publishing repositories
     When the user looks at the project picker
     Then "shop-fork" is grouped and labelled by the fork
     And pull request features still target the repository in "upstream"
+
+  # Upstream #32681: a repository page copied from the browser, such as a branch or file page, was
+  # handed to git as is, and the suggested folder was named after the branch.
+  @backlog @mc
+  Scenario Outline: A repository page address clones the repository into its own folder
+    When the user adds a project by cloning "<page>"
+    Then "<repository>" is cloned
+    And the suggested folder is named "<folder>"
+
+    Examples:
+      | page                                             | repository                      | folder |
+      | https://github.com/acme/shop/tree/main           | https://github.com/acme/shop    | shop   |
+      | https://github.com/acme/shop/blob/main/README.md | https://github.com/acme/shop    | shop   |
+      | https://gitlab.com/group/shop/-/tree/main        | https://gitlab.com/group/shop   | shop   |
+      | https://codeberg.org/acme/shop/src/branch/main   | https://codeberg.org/acme/shop  | shop   |
+      | https://bitbucket.org/acme/shop/src/main         | https://bitbucket.org/acme/shop | shop   |
+
+  # Upstream #33439: a failed or cancelled clone left its project and an empty folder; after a
+  # restart that project had no Retry, and every new clone into the folder failed.
+  @backlog @mc
+  Scenario: Cloning into the empty folder of a failed clone's project reuses that project
+    Given the clone of "acme/shop" into "~/code/shop" failed and left the folder empty
+    And the MC restarted since
+    When the user clones "acme/shop" into "~/code/shop" again
+    Then the clone runs for the project the failed clone left
+    And no second project is added for that folder
+  # Upstream #34857: a query string or fragment after ".git" broke repository identity
+  # normalisation, and a repo named "*.git" had both ".git" suffixes stripped.
+  @backlog @mc @priority-low
+  Scenario Outline: Normalising a remote URL keeps repository identity across query strings and ".git" suffixes
+    Given a checkout has the remote URL "<url>"
+    When the MC identifies its repository
+    Then the repository identity is "<identity>"
+
+    Examples:
+      | url                                          | identity          |
+      | https://github.com/acme/shop.git?ref=main    | acme/shop         |
+      | https://github.com/acme/shop.git#readme      | acme/shop         |
+      | https://github.com/acme/my.git.git           | acme/my.git       |
+
+  # Upstream #28277: the publish-repository path no longer submits on an IME composition Enter.
+  @backlog @shared @priority-high
+  Scenario: Confirming a composition cannot publish a repository
+    Given the user is composing a repository path with an input method
+    When the user presses Enter to accept a candidate
+    Then the path is updated and publishing waits for a separate confirmation
+
+  # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
+  @backlog @mc @shared
+  Scenario: A pasted GitLab URL selects the project on its own host
+    Given the user adds a GitLab project
+    When the user pastes "https://git.example.org/group/sub/app"
+    Then the MC looks up "group/sub/app" on "git.example.org" and offers its clone addresses
+
+  # Upstream #36290: for Forgejo servers hosted under a URL subpath, the sign-in hint told users
+  # to run fj auth login even though fj cannot target subpath servers and loops back to the error.
+  @backlog @mc @plugin-forgejo
+  Scenario: Forgejo sign-in hint points subpath-hosted servers to tea
+    Given a Forgejo server is hosted under a URL subpath such as "https://git.example.com/forgejo"
+    And the user is not signed in to that host
+    When the MC reports the sign-in hint for that Forgejo host
+    Then the hint directs the user to sign in with "tea" instead of looping on "fj"
+
+  # Upstream #36547: bracketed IPv6 SCP-style remotes (such as git@[2001:db8::1]:org/repo.git)
+  # failed to normalise to the same repository identity as ssh://git@[2001:db8::1]/org/repo.git.
+  @backlog @mc
+  Scenario: Bracketed IPv6 SCP remotes match equivalent ssh:// repository identities
+    Given a repository remote is configured as "git@[2001:db8::1]:acme/shop.git"
+    When the MC normalises its repository identity
+    Then it matches the identity produced for "ssh://git@[2001:db8::1]/acme/shop.git"
+
+  # Upstream #36929: repository paths whose segments were percent-encoded differently between a
+  # Git remote and a pull request or commit URL failed to match the same project.
+  @backlog @mc
+  Scenario: Repository paths match regardless of how their segments are percent-encoded
+    Given a project's remote URL and a pull request or commit URL name the same repository with different percent-encoding or casing
+    When the MC resolves the canonical repository key for both URLs
+    Then both resolve to the same canonical repository key so the pull request or commit matches the project
+
+  # Upstream #37004: with "Clone into host folders" enabled, cloning a URI-escaped HTTPS or SSH
+  # repository URL kept literal "%20" in the folder path instead of matching ghq's decoded path.
+  @backlog @mc @priority-low
+  Scenario: Cloning into host folders decodes percent-encoded HTTPS and SSH URI paths
+    Given "Clone into host folders" is enabled
+    When the user clones "https://example.invalid/Research%20Tools/cli.git"
+    Then the target clone folder decodes the URI path once to "example.invalid/Research Tools/cli"
+    And SCP-style paths keep literal characters while malformed percent escapes fail safely

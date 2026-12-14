@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36395
 #   apps/server-ex/lib/hal_c2/web/router.ex (CORS, /.well-known/hal-c2/environment, GET /, /mcp,
 #     /api/pull-requests/diff, 404 fallback)
 #   apps/server-ex/test/hal_c2/features_backlog_test.exs (hosted-web-app)
@@ -181,3 +182,11 @@ Feature: The MC's HTTP surface and what it hosts
     When the client disconnects before the MC finishes writing
     Then the MC drops that connection
     And every other client keeps being served
+
+  # Upstream #36395: other sites cannot embed the signed-in web client.
+  # Dropped because the MC serves no web client.
+  @dropped @mc
+  Scenario: Other sites cannot embed the signed-in web client
+    Given the user has signed into the hosted web app
+    When another site tries to frame it
+    Then the browser refuses to display the app in the frame

@@ -172,7 +172,7 @@ Feature: Organizing threads in the engine
 
   # A message from a client whose clock is off still counts as waiting for its turn,
   # but only within two minutes either way; older or further ahead is stale data.
-  @backlog @mc
+  @mc
   Scenario Outline: A message no turn has picked up holds the thread only within two minutes of now
     Given the user's newest message on "t1" is stamped <stamped> and no turn has picked it up
     When a client settles "t1"
@@ -185,7 +185,7 @@ Feature: Organizing threads in the engine
       | 5 minutes ago       | thread "t1" is settled by override                                        |
       | 5 minutes from now  | thread "t1" is settled by override                                        |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A message a turn has picked up, or whose session failed, no longer holds the thread
     Given the user's newest message on "t1" arrived 30 seconds ago
     And <condition>
@@ -197,7 +197,7 @@ Feature: Organizing threads in the engine
       | a turn requested after that message has ended               |
       | the provider session of "t1" is in an error state           |
 
-  @backlog @mc
+  @mc
   Scenario: A message imported from an agent's history never holds a thread
     Given the newest message on "t1" was imported from an agent session a minute ago
     When a client settles "t1"
@@ -240,17 +240,19 @@ Feature: Organizing threads in the engine
     Then thread "t1" is settled by override
     And the question is dismissed
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Automatic settling never dismisses a pending question
     Given thread "t1" waits only for an answer to a question the provider does not block on
     When the MC settles "t1" automatically
     Then the command fails with "Thread t1 has active or blocked work and cannot be settled."
 
-  @backlog @mc @priority-high
+  # Brought back as a message brings it back (and as upstream's projector unsettles on
+  # activity): the override is cleared, not held active, so the thread can settle again.
+  @mc @priority-high
   Scenario Outline: A settled thread is brought back when the agent needs the user
     Given thread "t1" is settled
     When the provider raises <need> on "t1"
-    Then thread "t1" is active by override
+    Then thread "t1" is no longer settled
     And the request is pending on "t1"
 
     Examples:
@@ -258,11 +260,19 @@ Feature: Organizing threads in the engine
       | an approval request            |
       | a question for the user        |
 
+  # Nobody could answer it, so it is dismissed at once and shown to no one: nothing waits
+  # on the user, and the thread stays where they put it.
+  @mc
+  Scenario: A question nobody could answer leaves a settled thread settled
+    Given thread "t1" is settled
+    When the provider raises a question nobody could answer on "t1"
+    Then thread "t1" is still settled
+
   @backlog @mc
   Scenario Outline: A settled thread is brought back when its agent session comes alive
     Given thread "t1" is settled
     When the provider session of "t1" becomes <status>
-    Then thread "t1" is active by override
+    Then thread "t1" is no longer settled
 
     Examples:
       | status   |
@@ -287,12 +297,12 @@ Feature: Organizing threads in the engine
     When the provider session of "t1" becomes running
     Then thread "t1" is still snoozed until tomorrow 09:00
 
-  @backlog @mc
+  @mc
   Scenario: Automatic settling is refused when the user settled or unsettled the thread first
     Given the MC decided to settle "t1" automatically
     And a client unsettles "t1" before the MC's settle is applied
     When the MC's automatic settle is applied
-    Then the command fails with "thread t1 changed before automatic settlement"
+    Then the command fails with "Thread t1 changed before automatic settlement."
 
   # Upstream #26035: a subagent copied its parent's pin and opt-out of automatic settling, so it never settled.
   @backlog @mc
