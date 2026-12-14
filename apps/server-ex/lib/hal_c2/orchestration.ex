@@ -787,6 +787,37 @@ defmodule HalC2.Orchestration do
     with :ok <- result, do: {:ok, %{"sequence" => sequence(thread_id)}}
   end
 
+  # An agent settling its own thread during its turn (Upstream #17145): the turn asking
+  # is still running, so the request is kept on the thread (`settleRequest`) and carried
+  # out when the turn ends (`requested_settle/5`). With no turn running it settles, or
+  # is refused, at once.
+  def dispatch(
+        %{"type" => "thread.settle", "whenTurnEnds" => true, "threadId" => thread_id} = command
+      ) do
+    at = Entities.now()
+
+    result =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        if settle_waits?(state, StreamState.get(state, "thread")[thread_id]),
+          do:
+            {[
+               upsert(
+                 state,
+                 "thread",
+                 thread_id,
+                 &Map.put(&1, "settleRequest", %{"requestedAt" => at})
+               )
+             ], :waits},
+          else: {[], :now}
+      end)
+
+    case result do
+      :waits -> {:ok, %{"sequence" => sequence(thread_id), "settlesWhenTurnEnds" => true}}
+      :now -> dispatch(Map.delete(command, "whenTurnEnds"))
+      error -> error
+    end
+  end
+
   # Commands that set fields on the thread itself.
   def dispatch(%{"type" => type, "threadId" => thread_id} = command)
       when type in @thread_updates do
@@ -794,57 +825,7 @@ defmodule HalC2.Orchestration do
 
     result =
       archive_lease(type, thread_id, fn ->
-        HalC2.Streams.transact(thread_id, :thread, fn state ->
-          case StreamState.get(state, "thread")[thread_id] do
-            nil ->
-              {[], {:error, "unknown thread #{thread_id}"}}
-
-            # A deleted thread is gone for good; deleting it again changes nothing.
-            %{"deletedAt" => deleted} when deleted != nil and type == "thread.delete" ->
-              {[], {:ok, nil, %{}}}
-
-            %{"deletedAt" => deleted} when deleted != nil ->
-              {[], {:error, "Thread #{thread_id} is deleted."}}
-
-            # Read-only while it moves: the destination takes the thread as the move found
-            # it, and a change made here meanwhile would be lost. A visit only marks it read.
-            %{"moving" => %{"label" => to}} = thread when type != "thread.visit" ->
-              {[],
-               {:error, "#{thread["title"]} is moving to #{to}. Try again once it has arrived."}}
-
-            # The thread lives where it moved: a change to the record left here would be lost.
-            # Deleting its project still deletes the record.
-            %{"movedTo" => %{} = moved} = thread when type not in ~w(thread.visit thread.delete) ->
-              {[], {:error, "#{thread["title"]} has moved to #{moved["label"]}."}}
-
-            # A pick made against what the thread no longer runs on is refused first.
-            thread ->
-              case HalC2.Orchestration.Selection.stale(command, thread) ||
-                     refusal(type, command, thread, state) ||
-                     with(
-                       %{} = fields <- thread_fields(type, command, thread, at),
-                       %{} = recovery <- limit_recovery(state, command, thread, at),
-                       do: Map.merge(fields, recovery)
-                     ) do
-                {:error, _} = error ->
-                  {[], error}
-
-                fields ->
-                  change =
-                    state
-                    |> upsert("thread", thread_id, &Map.merge(&1, fields))
-                    |> quiet_read_state(type)
-
-                  # A deleted thread's sessions stop before the thread goes.
-                  changes =
-                    deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
-
-                  changes = Enum.reject(changes, &is_nil/1)
-                  extra = link_reply(type, command, thread, changes, at)
-                  {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
-              end
-          end
-        end)
+        HalC2.Streams.transact(thread_id, :thread, &thread_update(&1, command, thread_id, at))
       end)
 
     with {:ok, moved, extra} <- result do
@@ -3681,7 +3662,7 @@ defmodule HalC2.Orchestration do
 
       {changes, {:ok, decided} = result} ->
         saved = if steered?(command, decided), do: steered_selection(state, thread_id, command)
-        {Enum.reject([woken(state, thread_id) | changes] ++ [saved], &is_nil/1), result}
+        {Enum.reject([woken(state, thread_id, command) | changes] ++ [saved], &is_nil/1), result}
 
       refused ->
         refused
@@ -3833,7 +3814,9 @@ defmodule HalC2.Orchestration do
   end
 
   # A message brings a settled or snoozed thread back to the active list: it is neither settled nor held active by hand any more.
-  defp woken(state, thread_id) do
+  # A message wakes the thread. One from the user also drops a settle its agent asked
+  # for during its turn (`requested_settle/5`): the user wants more work.
+  defp woken(state, thread_id, command) do
     thread = StreamState.get(state, "thread")[thread_id]
 
     unsettled =
@@ -3853,7 +3836,17 @@ defmodule HalC2.Orchestration do
         do: %{"snoozedUntil" => nil, "snoozedAt" => nil},
         else: %{}
 
-    upsert(state, "thread", thread_id, &(&1 |> Map.merge(unsettled) |> Map.merge(unsnoozed)))
+    request =
+      if thread["settleRequest"] != nil and not agent_message?(command),
+        do: %{"settleRequest" => nil},
+        else: %{}
+
+    upsert(
+      state,
+      "thread",
+      thread_id,
+      &(&1 |> Map.merge(unsettled) |> Map.merge(unsnoozed) |> Map.merge(request))
+    )
   end
 
   defp sequence(thread_id), do: HalC2.Streams.sequence(thread_id)
@@ -4558,7 +4551,8 @@ defmodule HalC2.Orchestration do
       "pinOrderKey" => nil,
       "activeOrderKey" => nil,
       "snoozedUntil" => nil,
-      "snoozedAt" => nil
+      "snoozedAt" => nil,
+      "settleRequest" => nil
     }
   end
 
@@ -4577,7 +4571,13 @@ defmodule HalC2.Orchestration do
 
   defp thread_fields("thread.unsettle", _, thread, at) do
     unsettled_at = if thread["settledOverride"] == "active", do: thread["unsettledAt"], else: at
-    %{"settledOverride" => "active", "settledAt" => nil, "unsettledAt" => unsettled_at}
+
+    %{
+      "settledOverride" => "active",
+      "settledAt" => nil,
+      "unsettledAt" => unsettled_at,
+      "settleRequest" => nil
+    }
   end
 
   # Every snooze is stamped afresh, even to the wake time the thread already has; a
@@ -5009,6 +5009,130 @@ defmodule HalC2.Orchestration do
   end
 
   defp refusal(_type, _command, _thread, _state), do: nil
+
+  # What `command`, one of `@thread_updates`, changes in `state`, the thread's stream, and
+  # its reply: the transaction `dispatch/1` runs, and the one a settle the agent asked
+  # for during its turn runs once the turn ends (`requested_settle/5`).
+  defp thread_update(state, %{"type" => type} = command, thread_id, at) do
+    case StreamState.get(state, "thread")[thread_id] do
+      nil ->
+        {[], {:error, "unknown thread #{thread_id}"}}
+
+      # A deleted thread is gone for good; deleting it again changes nothing.
+      %{"deletedAt" => deleted} when deleted != nil and type == "thread.delete" ->
+        {[], {:ok, nil, %{}}}
+
+      %{"deletedAt" => deleted} when deleted != nil ->
+        {[], {:error, "Thread #{thread_id} is deleted."}}
+
+      # Read-only while it moves: the destination takes the thread as the move found
+      # it, and a change made here meanwhile would be lost. A visit only marks it read.
+      %{"moving" => %{"label" => to}} = thread when type != "thread.visit" ->
+        {[], {:error, "#{thread["title"]} is moving to #{to}. Try again once it has arrived."}}
+
+      # The thread lives where it moved: a change to the record left here would be lost.
+      # Deleting its project still deletes the record.
+      %{"movedTo" => %{} = moved} = thread when type not in ~w(thread.visit thread.delete) ->
+        {[], {:error, "#{thread["title"]} has moved to #{moved["label"]}."}}
+
+      # A pick made against what the thread no longer runs on is refused first.
+      thread ->
+        case HalC2.Orchestration.Selection.stale(command, thread) ||
+               refusal(type, command, thread, state) ||
+               with(
+                 %{} = fields <- thread_fields(type, command, thread, at),
+                 %{} = recovery <- limit_recovery(state, command, thread, at),
+                 do: Map.merge(fields, recovery)
+               ) do
+          {:error, _} = error ->
+            {[], error}
+
+          fields ->
+            change =
+              state
+              |> upsert("thread", thread_id, &Map.merge(&1, fields))
+              |> quiet_read_state(type)
+
+            # A deleted thread's sessions stop before the thread goes.
+            changes =
+              deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
+
+            changes = Enum.reject(changes, &is_nil/1)
+            extra = link_reply(type, command, thread, changes, at)
+            {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
+        end
+    end
+  end
+
+  # A settle asked for during a turn waits for it: a turn of the thread is going, and the
+  # thread is neither gone, archived nor moving.
+  defp settle_waits?(state, %{} = thread) do
+    thread["deletedAt"] == nil and thread["archivedAt"] == nil and thread["moving"] == nil and
+      thread["movedTo"] == nil and
+      Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses))
+  end
+
+  defp settle_waits?(_state, _thread), do: false
+
+  @doc """
+  What the end of run `run_id` with `status` does to a settle the thread's agent asked
+  for during its turn (`dispatch/1` with `whenTurnEnds`), as changes to `state`, the
+  stream before the run ends. A completed run settles the thread, unless a follow-up the
+  MC started for the agent (a background command's notification, a delegated task's
+  delivery) is still to run: the request then waits for that one. A run that failed or
+  was interrupted, or the user's own work in the queue, drops it, as does any message
+  from the user (`woken/3`).
+  """
+  def requested_settle(state, thread_id, run_id, status, at) do
+    thread = StreamState.get(state, "thread")[thread_id]
+
+    others =
+      state
+      |> StreamState.list("run")
+      |> Enum.filter(&(&1["id"] != run_id and &1["status"] in ["queued" | @active_statuses]))
+
+    cond do
+      thread == nil or thread["settleRequest"] == nil ->
+        []
+
+      status != "completed" or blocking_request?(state) or
+          Enum.any?(others, &(not agent_run?(state, &1))) ->
+        [upsert(state, "thread", thread_id, &Map.put(&1, "settleRequest", nil))]
+
+      others != [] ->
+        []
+
+      # It settles as `thread.settle` would once the run has ended: the same guards and
+      # refusals, and the same cleanup (the background questions it dismisses). A thread
+      # archived, deleted or moving meanwhile, or one that cannot settle, drops it.
+      true ->
+        command = %{"type" => "thread.settle", "threadId" => thread_id}
+
+        case thread_update(run_ended(state, run_id, at), command, thread_id, at) do
+          {changes, {:ok, _moved, _extra}} ->
+            changes
+
+          {_, {:error, _}} ->
+            [upsert(state, "thread", thread_id, &Map.put(&1, "settleRequest", nil))]
+        end
+    end
+  end
+
+  # `state` once run `run_id` has completed, in memory only.
+  defp run_ended(state, run_id, at) do
+    case upsert(
+           state,
+           "run",
+           run_id,
+           &Map.merge(&1, %{"status" => "completed", "completedAt" => at})
+         ) do
+      {kind, id, patch} ->
+        StreamState.apply_event(state, %{seq: state.seq, kind: kind, entity: id, patch: patch})
+
+      nil ->
+        state
+    end
+  end
 
   defp unsettleable(thread_id),
     do: "Thread #{thread_id} has active or blocked work and cannot be settled."

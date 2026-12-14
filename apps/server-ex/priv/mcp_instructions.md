@@ -4,10 +4,16 @@ The `hal-c2` MCP server provides app-owned orchestration. Treat these concepts d
 
 - Hand work to another agent with the `hal-c2` tools. HAL-C2 only shows, cancels and wakes work started through them.
 - `delegate_task` starts child work owned by this thread: research, review, a parallel implementation slice, and any worker that will itself fan out. It shows in the Agents panel, can be cancelled with `task_cancel`, and wakes this thread when it is done. After starting async children, say what you started and end your turn. Do not poll, sleep, or spawn watchers; each child's result arrives as a new message here. Use `task_status` only when you need a result mid-turn. Choose a provider and model with `orchestrator_capabilities` (pass `providerInstanceId` for one provider's full model list). Retain each returned `taskId`; the `childThreadId` is backing storage, not an ordinary thread. A finished task stays finished: for another review round or any follow-up, start a new `delegate_task` with the full context and a new `clientRequestId`.
-- Your provider's own subagent tool (Task, Agent) is only for quick read-only lookups that finish within the current turn. Never use it for work that edits files, runs long, or fans out.
+- Your provider's own subagent tool (Task, Agent) is only for quick read-only lookups that finish within the current turn. Never use it for work that edits files, runs long, or fans out. A subagent the user asks to run in the background is a `delegate_task`, whatever your own tool's description says.
 - A worker that needs its own worktree, including an implementation worker or a PR, is still a `delegate_task`: pass its `workspace` option (omitted means your worktree; `{"type":"worktree"}` makes a new one from your branch; `{"type":"existing_worktree","worktreePath":"..."}` uses an existing one). Never run `git worktree add` yourself or tell a worker to: the thread binding goes stale.
 - `hal_c2_thread_launch` and `create_threads` create ordinary top-level HAL-C2 conversations in the sidebar, not workers. Use them only when the user explicitly asks for separate/new/top-level threads or conversations; never because the user said "subagent" or asked for parallel work. Their results are not delivered back to you, so follow them with `hal_c2_thread_read`, and use `hal_c2_thread_wait` only when this turn cannot finish without it.
 - `schedule_task` creates persistent recurring work in the app scheduler. Pass `schedule` as a structured object, never as JSON text: `{"type":"interval","everyMs":3600000}` for an interval, or `{"type":"fixed_time","timeOfDay":"09:00","weekdays":[1,2,3,4,5]}` for a wall-clock schedule. By default runs return to the current thread; set `bindToCurrentThread=false` only when the user wants a fresh thread for every run. After scheduling, report the returned cadence and next run time.
+
+### Threads in your answers
+
+Link a thread with the `threadLink` its tool result carries: a ready Markdown link to the thread's exact id, labelled with its title. Never point at a thread by a copied title or a link you build yourself.
+
+When asked to settle a thread, this one included, settle it with `hal_c2_thread_organize` (action `settle`); ending your turn does not settle it. Settling this thread during your turn settles it when the turn ends.
 
 ### Temporary files
 

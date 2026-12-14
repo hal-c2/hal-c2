@@ -1127,7 +1127,10 @@ defmodule HalC2.Orchestration.TurnWriter do
           %{"lastError" => failure_message(failure), "updatedAt" => at}
         ),
       is_map(failure) && status == "failed" && failure_item(stream, ids, failure, at)
-    ] ++ held_queue(stream, status, failure) ++ stopped_limit(stream, ids, status, failure)
+    ] ++
+      held_queue(stream, status, failure) ++
+      stopped_limit(stream, ids, status, failure) ++
+      Orchestration.requested_settle(stream, ids.thread, ids.run, status, at)
   end
 
   defp provider_turn_running?(stream, id),

@@ -330,6 +330,61 @@ defmodule HalC2.OrchestrationSettleTest do
     assert thread(thread_id)["settledOverride"] == "settled"
   end
 
+  # A settle the agent asked for during its turn is carried out when the turn ends, as a
+  # `thread.settle` then: a thread archived, deleted or moving meanwhile is left as it is,
+  # and the request dropped.
+  test "a settle asked for during a turn keeps to the guards of a settle when it ends", %{
+    thread_id: thread_id
+  } do
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"run", "run-1",
+         %{
+           "s" => %{
+             "id" => "run-1",
+             "threadId" => thread_id,
+             "ordinal" => 1,
+             "status" => "running"
+           }
+         }}
+      ])
+
+    edit = fn fields ->
+      state = stream(thread_id)
+      change = Orchestration.upsert(state, "thread", thread_id, &Map.merge(&1, fields))
+      {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [change])
+    end
+
+    at = HalC2.Projection.JS.iso(System.os_time(:millisecond))
+
+    for state <- [
+          %{"archivedAt" => at},
+          %{"deletedAt" => at},
+          %{"moving" => %{"label" => "Elsewhere"}}
+        ] do
+      edit.(Map.put(state, "settleRequest", %{"requestedAt" => at}))
+
+      assert [{"thread", ^thread_id, patch}] =
+               Orchestration.requested_settle(
+                 stream(thread_id),
+                 thread_id,
+                 "run-1",
+                 "completed",
+                 at
+               )
+
+      assert patch == %{"s" => %{"settleRequest" => nil}}
+      edit.(Map.new(state, fn {key, _} -> {key, nil} end))
+    end
+
+    # Untouched, it settles: the request the last round left is still there.
+
+    changes =
+      Orchestration.requested_settle(stream(thread_id), thread_id, "run-1", "completed", at)
+
+    assert [{"thread", ^thread_id, %{"s" => %{"settledOverride" => "settled"}}}] = changes
+  end
+
   # The sweep's command is the MC's own, so it never dismisses what a manual settle
   # would: a question answered by message stays pending.
   test "an automatic settle leaves a background question pending", %{thread_id: thread_id} do

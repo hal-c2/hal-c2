@@ -26,6 +26,7 @@ defmodule HalC2.Mcp.Tools.Threads do
       stream: 1,
       text_page: 3,
       thread: 1,
+      thread_link: 2,
       unrestricted: 2,
       writable: 2
     ]
@@ -102,6 +103,7 @@ defmodule HalC2.Mcp.Tools.Threads do
         {:ok,
          %{
            "threadId" => id,
+           "threadLink" => thread_link(id, thread["title"]),
            "projectId" => thread["projectId"],
            "modelSelection" => thread["modelSelection"],
            "runId" => run && run["id"],
@@ -255,12 +257,24 @@ defmodule HalC2.Mcp.Tools.Threads do
          :ok <- live(caller),
          :ok <- no_escalation(me, row),
          {:ok, command} <- organize_command(action, args),
-         {:ok, %{"sequence" => sequence}} <-
+         {:ok, %{"sequence" => sequence} = done} <-
            command
            |> Map.merge(%{"commandId" => command_id(), "threadId" => row["id"]})
+           |> own_settle(row["id"] == me["id"])
            |> Orchestration.dispatch()
-           |> orchestration(),
-         do: {:ok, %{"sequence" => sequence}}
+           |> orchestration() do
+      if done["settlesWhenTurnEnds"],
+        do:
+          {:ok,
+           %{
+             "sequence" => sequence,
+             "settlesWhenTurnEnds" => true,
+             "message" =>
+               "The thread settles when this turn ends, unless the turn fails or is " <>
+                 "interrupted, or the user sends another message first."
+           }},
+        else: {:ok, %{"sequence" => sequence}}
+    end
   end
 
   def run("hal_c2_thread_transfers", args, %{row: me}) do
@@ -510,6 +524,7 @@ defmodule HalC2.Mcp.Tools.Threads do
 
     %{
       "threadId" => thread_id,
+      "threadLink" => thread_link(thread_id, thread["title"]),
       "runId" => run && run["id"],
       "status" => (run && run["status"]) || "idle",
       "title" => thread["title"],
@@ -786,6 +801,13 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   defp organize_command(action, _args),
     do: {:error, "invalid_request", "Unknown action #{action}."}
+
+  # An agent settling its own thread asks from inside its running turn, so the settle
+  # waits for that turn to end rather than being refused (Upstream #17145).
+  defp own_settle(%{"type" => "thread.settle"} = command, true),
+    do: Map.put(command, "whenTurnEnds", true)
+
+  defp own_settle(command, _own), do: command
 
   defp first_message(thread_id) do
     HalC2.Streams.read(thread_id, fn state ->
