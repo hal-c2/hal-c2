@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36357
 #   https://github.com/pingdotgg/t3code/pull/23617
 #   https://github.com/pingdotgg/t3code/pull/23626
 #   https://github.com/pingdotgg/t3code/pull/24331
@@ -433,3 +434,10 @@ Feature: Answering the agent's questions from the composer
     And the user adds a review comment on "src/auth.ts" lines 10 to 14 to the answer
     When the user submits the answer
     Then the agent receives the file path, line range, comment text and diff lines of that review comment
+
+  # Upstream #36357: a preview annotation reaches the agent with the answer.
+  @backlog @mc @shared @priority-high
+  Scenario: A preview annotation reaches the agent with the answer
+    Given the user attaches a preview annotation with a long comment to a free-text answer
+    When the user submits the answer
+    Then the agent receives the selected element and the complete comment alongside the answer

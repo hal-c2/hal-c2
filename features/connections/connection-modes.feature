@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36351
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -922,3 +923,10 @@ Feature: How clients reach an environment
     When the user opens SSH host suggestions in Add environment
     Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
     And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
+
+  # Upstream #36351: a renamed SSH connection still manages the server it started.
+  @backlog @desktop
+  Scenario: A renamed SSH connection still manages the server it started
+    Given the desktop launched the remote MC through an SSH alias
+    When the user renames the alias and reconnects to the same host
+    Then the desktop still recognizes the running MC as its own to update or stop

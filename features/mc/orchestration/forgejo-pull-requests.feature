@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36387
 #   https://github.com/pingdotgg/t3code/pull/33675
 #   apps/server-ex/lib/hal_c2/pull_requests/forgejo.ex (summaries over Forgejo's REST API)
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (summaries/1 routes Forgejo links to it)
@@ -49,3 +50,10 @@ Feature: A thread hears about a pull request it owns on Forgejo
     Given the thread "fix" is on the branch of "acme/shop#7"
     And "acme/shop#7" was merged and its branch deleted
     Then thread "fix" shows "acme/shop#7" as merged
+
+  # Upstream #36387: Gitea branch checks share the repository's pull request list.
+  @backlog @mc @plugin-forgejo
+  Scenario: Gitea branch checks share the repository's pull request list
+    Given a Gitea repository has 120 pull requests and two pushed branches with none
+    When the MC looks up both branches together
+    Then at most four list requests suffice across both lookups

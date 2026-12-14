@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36251
 #   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
@@ -922,3 +923,17 @@ Feature: Agents working with threads through MCP tools
     When the search returns matching threads
     Then the result includes "currentThreadId" set to "t1" beside the matches
     And when called outside a thread context "currentThreadId" is null
+
+  # Upstream #36251: a send that needs an unrecoverable worktree fails before launch.
+  @backlog @mc @priority-high
+  Scenario: A send that needs an unrecoverable worktree fails before launch
+    Given an idle thread whose missing worktree cannot be recreated
+    When an agent sends it a new message
+    Then the send reports the restore failure and no turn starts
+
+  # Upstream #36251: steering a live turn needs no worktree restore.
+  @backlog @mc @priority-high
+  Scenario: Steering a live turn needs no worktree restore
+    Given a thread still running after its worktree disappeared
+    When an agent steers that turn
+    Then the running provider receives the message even if the checkout cannot be recreated

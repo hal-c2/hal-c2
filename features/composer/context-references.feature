@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36435
 #   https://github.com/pingdotgg/t3code/pull/34181
 #   https://github.com/pingdotgg/t3code/pull/32702
 #   https://github.com/pingdotgg/t3code/pull/34479
@@ -648,6 +649,13 @@ Feature: Referencing files, skills, commands and context
       | situation                                  |
       | a Claude thread                            |
       | a Codex draft that carries an image        |
+
+  # Upstream #36435: a bare @ lists workspace files before a search term.
+  @backlog @shared @priority-high
+  Scenario: A bare @ lists workspace files before a search term
+    Given the open project's workspace contains files
+    When the user types "@" in the composer
+    Then the user can choose a workspace file immediately
 
   @desktop @mobile @backlog-mobile
   Scenario: A bare @ opens the menu and says nothing matches

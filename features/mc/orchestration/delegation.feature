@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36411
+#   https://github.com/pingdotgg/t3code/pull/34924
+#   https://github.com/pingdotgg/t3code/pull/32307
+#   https://github.com/pingdotgg/t3code/pull/32331
+#   https://github.com/pingdotgg/t3code/pull/34958
 #   https://github.com/pingdotgg/t3code/pull/32573
 #   https://github.com/pingdotgg/t3code/pull/33426
 #   https://github.com/pingdotgg/t3code/pull/33420
@@ -328,6 +333,13 @@ Feature: Delegating tasks to subagents
     When the agent in "parent" delegates a task and waits 1 second
     And the subagent is still working after 1 second
     Then the wait returns the task as working and says the wait timed out
+
+  # Upstream #34924: running delegates leave the agent free to continue independent work.
+  @backlog @mc @priority-high
+  Scenario: Running delegates leave the agent free to continue independent work
+    Given an agent has other work after starting an asynchronous delegate
+    When the agent receives a still-running task result
+    Then the guidance says to continue that work without waiting or polling and end the turn when done
 
   # Upstream #24782: a running task's result tells the agent its completion wakes it, so it ends its turn.
   # Upstream #24887: the hint says not to wait on the task or poll it.
@@ -1621,3 +1633,39 @@ Feature: Delegating tasks to subagents
     When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
     Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
     And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
+
+  # Upstream #34958: a follow-up waits for the subagent's own delegates.
+  @backlog @mc @priority-high
+  Scenario: A follow-up waits for the subagent's own delegates
+    Given a finished subagent starts another delegate during a follow-up
+    When the subagent ends its turn with an interim answer
+    Then the follow-up stays open until the subagent processes the delegate's result
+    And the parent receives only the final answer
+
+  # Upstream #32331: a failure tracking a remote delegate settles its task.
+  @backlog @mc @priority-high
+  Scenario: A failure tracking a remote delegate settles its task
+    Given an agent delegated work to another MC in the cluster
+    When tracking the remote task repeatedly fails unexpectedly
+    Then the parent receives a failure and the task leaves the running list
+
+  # Upstream #32307: Stop clears a finished task held open by stale native activity.
+  @backlog @mc @shared @priority-high
+  Scenario: Stop clears a finished task held open by stale native activity
+    Given a delegated child finished with no live work but a native subagent still appears active
+    When the user stops the task
+    Then the task leaves the parent's running list
+
+  # Upstream #36411: a follow-up waits for background work the child is awaiting.
+  @backlog @mc @priority-high
+  Scenario: A follow-up waits for background work the child is awaiting
+    Given a delegated child starts a background command during a follow-up
+    When its turn ends while it awaits the command
+    Then the follow-up stays open through the child's wake and delivers the final answer
+
+  # Upstream #36411: a follow-up awaiting a background command can still be cancelled.
+  @backlog @mc @priority-high
+  Scenario: A follow-up awaiting a background command can still be cancelled
+    Given the child's follow-up turn ended while waiting for a background command
+    When the parent cancels the follow-up
+    Then the command stops and the follow-up reports cancellation

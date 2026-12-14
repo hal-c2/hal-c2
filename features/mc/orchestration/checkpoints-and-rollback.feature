@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36308
 #   https://github.com/pingdotgg/t3code/pull/28431
 #   https://github.com/pingdotgg/t3code/pull/23624
 #   https://github.com/pingdotgg/t3code/pull/18395
@@ -684,3 +685,10 @@ Feature: Checkpoints, diffs and rewinding
     When the user rewinds "t1" to run 1 restoring files
     Then the rewind fails
     And the leftover worktree folder and its untracked file are put back in place
+
+  # Upstream #36308: reverting restores files marked skip-worktree.
+  @backlog @mc @shared @priority-high
+  Scenario: Reverting restores files marked skip-worktree
+    Given a tracked file marked skip-worktree changed after a checkpoint
+    When the user restores the checkpoint's files
+    Then the file on disk matches the checkpoint

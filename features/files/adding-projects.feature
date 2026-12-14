@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36366
 #   https://github.com/pingdotgg/t3code/pull/28219
 #   https://github.com/pingdotgg/t3code/pull/29947
 #   https://github.com/pingdotgg/t3code/pull/34487
@@ -245,6 +246,13 @@ Feature: Adding projects
       When the user presses Tab
       Then the path reads "~/Creations/"
       And the folders inside "Creations" are listed
+
+    # Upstream #36366: a worktree container cannot be added as a checkout.
+    @backlog @mc @shared
+    Scenario: A worktree container cannot be added as a checkout
+      Given a folder holds a bare repository and its worktrees but has no checkout of its own
+      When the user adds the containing folder as a project
+      Then the folder is refused and an actual worktree can be added
 
     @tui
     Scenario: Adding a folder that is already a project opens it instead

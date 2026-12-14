@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32182
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/32446
 #   https://github.com/pingdotgg/t3code/pull/19660
@@ -1253,3 +1254,10 @@ Feature: Antigravity
     Then "Update Antigravity" is offered and updates the managed install after verifying the ACP handshake
     And a release from an unexpected host or withdrawn by the manifest is rejected
     And clicking Reinstall after updating re-checks the active version instead of downgrading to the pin
+
+  # Upstream #32182: large skill bodies leave Antigravity's discovery budget intact.
+  @backlog
+  Scenario: Large skill bodies leave Antigravity's discovery budget intact
+    Given the skill descriptions fit the scan budget but their bodies exceed it
+    When Antigravity discovers skills
+    Then all their names and descriptions are available

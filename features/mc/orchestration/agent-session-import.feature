@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36242
 #   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
@@ -613,3 +614,10 @@ Feature: Importing history from agents already used on this machine
     And the user later added more turns to that native transcript outside HAL-C2
     When the MC scans for sessions to re-import
     Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
+
+  # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
+  @backlog @mc @shared @priority-high
+  Scenario: Import keeps sessions from linked worktrees in their own checkout
+    Given the welcome count includes a session from a linked worktree
+    When the user imports the repository's sessions and continues that thread
+    Then the agent resumes in the linked worktree where the session ran

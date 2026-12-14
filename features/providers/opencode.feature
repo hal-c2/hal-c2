@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36430
+#   https://github.com/pingdotgg/t3code/pull/36386
+#   https://github.com/pingdotgg/t3code/pull/23120
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1563,3 +1566,24 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #23120: a native OpenCode fork counts shared usage once.
+  @backlog @shared
+  Scenario: A native OpenCode fork counts shared usage once
+    Given an OpenCode fork copied earlier replies under new message IDs
+    When the user checks usage across both threads
+    Then only requests after the fork add tokens and cost to the original totals
+
+  # Upstream #36386: a resumed OpenCode call gets its own completion report.
+  @backlog @shared @priority-high
+  Scenario: A resumed OpenCode call gets its own completion report
+    Given the completion report for an earlier call to the same child was lost
+    When the resumed child reports its result
+    Then both calls leave the running list and the resumed call shows its own result
+
+  # Upstream #36430: OpenCode 1.x reports context usage without a selected variant.
+  @backlog @shared
+  Scenario: OpenCode 1.x reports context usage without a selected variant
+    Given the model catalog lists a context limit and the thread uses the default variant
+    When an OpenCode 1.x turn reports its usage
+    Then the thread shows used tokens against the model's limit

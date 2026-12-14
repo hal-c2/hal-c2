@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36262
 #   https://github.com/pingdotgg/t3code/pull/27576
 #   https://github.com/pingdotgg/t3code/pull/27089
 #   https://github.com/pingdotgg/t3code/pull/24262
@@ -442,3 +443,10 @@ Feature: Navigating the phone app and opening links into it
       | apps    | environment | This app cannot be shown.  |
       | apps    | thread      | This app cannot be shown.  |
       | apps    | item        | This app cannot be shown.  |
+
+  # Upstream #36262: a Settings link returns a running app to Settings.
+  @backlog @mobile
+  Scenario: A Settings link returns a running app to Settings
+    Given the phone is showing About
+    When the user follows a link to Settings
+    Then Settings opens at its starting page and Back returns home

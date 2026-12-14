@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36276
 #   https://github.com/pingdotgg/t3code/pull/29828
 #   apps/web/src/components/Sidebar.tsx (SidebarDraftBlock, SidebarDraftRow: which drafts are
 #   listed, the open draft's frozen row, newest first, the row's preview)
@@ -32,6 +33,13 @@ Feature: Drafts on the desktop
     And the MC has the project "p1" titled "proj-1"
     And the MC has the project "p2" titled "proj-2"
     And the desktop shell is connected to its MC
+
+  # Upstream #36276: removing a checkout preserves its open draft.
+  @backlog @shared @priority-high
+  Scenario: Removing a checkout preserves its open draft
+    Given a grouped project has a draft in one of two checkouts
+    When the user removes that checkout from the project
+    Then the same prompt is ready to send in the remaining checkout
 
   Rule: A new thread opens its project's draft
 

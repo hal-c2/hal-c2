@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36302
 #   https://github.com/pingdotgg/t3code/pull/29575
 #   https://github.com/pingdotgg/t3code/pull/27960
 #   https://github.com/pingdotgg/t3code/pull/29579
@@ -788,3 +789,10 @@ Feature: Reviewing working tree and branch changes
     Given the user scrolled far down the diff tab of a thread with many changed files
     When the user switches to a thread in another repository and returns
     Then the diff tab keeps loading files until the saved scroll position is reachable and restores it
+
+  # Upstream #36302: review omits oversized untracked files before reading them.
+  @backlog @mc @shared
+  Scenario: Review omits oversized untracked files before reading them
+    Given a checkout has tracked edits and both small and oversized untracked files
+    When the user reviews changes
+    Then the ordinary changes appear with an omission notice for the oversized file

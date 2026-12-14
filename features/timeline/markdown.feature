@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24637
+#   https://github.com/pingdotgg/t3code/pull/36304
+#   https://github.com/pingdotgg/t3code/pull/36298
 #   https://github.com/pingdotgg/t3code/pull/32190
 #   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
@@ -1545,9 +1548,16 @@ Feature: Formatted messages
     When the user chooses "Copy image" from the media's menu
     Then the menu item is not available
 
+  # Upstream #24637: a host video blocked by file access explains how to recover.
+  @backlog @shared
+  Scenario: A host video blocked by file access explains how to recover
+    Given the user lacks file access to a video in a reply
+    When the user tries to play it
+    Then the reply explains the missing access and how to obtain it without offering a futile retry
+
   @desktop @backlog
   Scenario: A video that cannot be played offers a retry and its original
-    Given the agent's reply embeds a video whose file cannot be played
+    Given the agent's reply embeds an accessible video that temporarily fails to play
     When the user reads the reply
     Then the video is replaced by "Video unavailable" with its name
     And it offers "Retry video" and a way to open the original
@@ -2015,3 +2025,18 @@ Feature: Formatted messages
     Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
     When the table is rendered on the phone
     Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #36298: a hosted thread address nested in a link stays literal.
+  # Dropped because HAL-C2 has no hosted web thread routes.
+  @dropped @shared
+  Scenario: A hosted thread address nested in a link stays literal
+    Given a web link includes a hosted thread URL in its query
+    When the user follows the link
+    Then the complete outer address opens unchanged
+
+  # Upstream #36304: reference links resolve across folded text and artifacts.
+  @backlog @shared @priority-high
+  Scenario: Reference links resolve across folded text and artifacts
+    Given a reply defines a reference after a fold and an artifact
+    When the user expands the reply
+    Then links before and inside the fold open the defined destination

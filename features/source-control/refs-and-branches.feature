@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34446
+#   https://github.com/pingdotgg/t3code/pull/36347
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -538,3 +540,17 @@ Feature: Picking, switching and creating branches
     Then the switch fails and no untracked local "feature" branch is left behind
     When the lock clears and the user selects "origin/feature" again
     Then local branch "feature" is checked out tracking "origin/feature"
+
+  # Upstream #36347: the previous branch can be selected after an outside checkout.
+  @backlog @mc @shared
+  Scenario: The previous branch can be selected after an outside checkout
+    Given the thread last showed main but the shell switched to topic
+    When the user chooses main in the thread
+    Then the checkout returns to main
+
+  # Upstream #34446: a screen reader announces the current thread's branch.
+  @backlog @desktop @priority-high
+  Scenario: A screen reader announces the current thread's branch
+    Given the user is reading thread details with a screen reader
+    When the user switches to a thread on another branch
+    Then the reader identifies the branch and reads its current name in full

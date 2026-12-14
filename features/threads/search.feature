@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24637
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -292,3 +293,10 @@ Feature: Searching threads
     Given a turn has an empty assistant text reply alongside an inline HTML render or MCP app
     When the user searches the thread for "empty response"
     Then that turn is not matched as "(empty response)"
+
+  # Upstream #24637: video playback errors are excluded from thread search.
+  @backlog @shared @priority-low
+  Scenario: Video playback errors are excluded from thread search
+    Given a video has a generated failure description
+    When the user searches the thread for words found only in that description
+    Then the search returns no match

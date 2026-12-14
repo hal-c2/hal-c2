@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32330
 #   https://github.com/pingdotgg/t3code/pull/21527
 #   https://github.com/pingdotgg/t3code/pull/26540
 #   https://github.com/pingdotgg/t3code/pull/26565
@@ -868,3 +869,10 @@ Feature: Staying useful through backgrounding and bad connections
     When the user opens the composer slash menu or a catalog digest changes
     Then the phone loads the current skills and slash commands on demand
     And an older MC that ignores the mobile flags still works with full payloads
+
+  # Upstream #32330: a lost launch reply never restores an accepted first message.
+  @backlog @mc @mobile @priority-high
+  Scenario: A lost launch reply never restores an accepted first message
+    Given the MC accepted a new thread's first message but the phone lost the reply
+    When the phone reconnects and finds the thread
+    Then the sent message appears once and the composer stays empty

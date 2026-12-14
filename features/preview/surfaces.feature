@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36389
+#   https://github.com/pingdotgg/t3code/pull/36315
+#   https://github.com/pingdotgg/t3code/pull/33276
+#   https://github.com/pingdotgg/t3code/pull/34943
 #   https://github.com/pingdotgg/t3code/pull/23537
 #   https://github.com/pingdotgg/t3code/pull/34315
 #   https://github.com/pingdotgg/t3code/pull/24829
@@ -134,6 +138,34 @@ Feature: In-app preview browser
   A thread can keep browser tabs beside it for the app it is building. The MC remembers each
   tab's page and state so every window and every reconnect sees the same tabs; the desktop draws
   the page itself.
+
+  # Upstream #36315: a floating preview keeps its starting proportions during resize.
+  @backlog @desktop @priority-low
+  Scenario: A floating preview keeps its starting proportions during resize
+    Given the user is resizing a floating preview
+    When the source page changes dimensions
+    Then the resize keeps the initial aspect ratio
+
+  # Upstream #36315: leaving the window ends a preview resize.
+  @backlog @desktop @priority-low
+  Scenario: Leaving the window ends a preview resize
+    Given the user is resizing a floating preview
+    When the window loses focus and the pointer moves again
+    Then the preview keeps its last size
+
+  # Upstream #36389: a remote browser tab recovers after a renderer crash.
+  @backlog @mc @desktop
+  Scenario: A remote browser tab recovers after a renderer crash
+    Given the user is viewing a page in the MC's browser
+    When the page renderer crashes
+    Then the same tab returns to its last address and accepts navigation again
+
+  # Upstream #36389: a service worker can request a badge without losing the page.
+  @backlog @mc @desktop @priority-low
+  Scenario: A service worker can request a badge without losing the page
+    Given a page in the MC's browser has a service worker
+    When the worker asks to set an app badge
+    Then the page stays usable
 
   Rule: The MC keeps each thread's browser tabs
 
@@ -764,6 +796,13 @@ Feature: In-app preview browser
       When the agent restarts the dev server and the user reloads the tab
       Then the page reloads without the user leaving the thread
 
+    # Upstream #34943: new browser tabs start with default zoom and appearance.
+    @backlog @desktop @priority-low
+    Scenario: New browser tabs start with default zoom and appearance
+      Given the user enlarged a page and forced dark mode
+      When the user opens a new tab
+      Then the new page starts at 100% and follows the system appearance
+
     @desktop
     Scenario Outline: The user zooms a page through the preset steps
       Given a browser tab at <from> zoom
@@ -1337,6 +1376,7 @@ Feature: In-app preview browser
       Then nothing is pasted from the user's clipboard
       And no HAL-C2 shortcut runs
 
+    # Upstream #33276: mouse history navigation stays in the browser tab.
     # Upstream #22522: the mouse's Back over a preview switched threads instead of moving the page.
     @backlog @desktop @priority-low
     Scenario: The mouse's back and forward buttons move through the tab's history

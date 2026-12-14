@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36429
 #   https://github.com/pingdotgg/t3code/pull/27397
 #   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
@@ -1311,3 +1312,10 @@ Feature: Pi
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #36429: a Pi shell command records only its start and final output.
+  @backlog @shared
+  Scenario: A Pi shell command records only its start and final output
+    Given a running Pi command produces many partial updates
+    When the command finishes
+    Then the command history contains just the start and completion with the final output

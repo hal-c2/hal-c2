@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36323
 #   https://github.com/pingdotgg/t3code/pull/32448
 #   https://github.com/pingdotgg/t3code/pull/34553
 #   https://github.com/pingdotgg/t3code/pull/28018
@@ -921,3 +922,10 @@ Feature: Cursor
     Given a discovered Cursor skill "release" is marked for user invocation only
     When the user sends a prompt invoking "$release" or "/release"
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
+
+  # Upstream #36323: Cursor shows token usage and context fill.
+  @backlog @shared @priority-high
+  Scenario: Cursor shows token usage and context fill
+    Given a Cursor turn reports token counts and the model's context limit
+    When the user checks the thread's usage
+    Then the user sees the token totals and how much of the context window is in use

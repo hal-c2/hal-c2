@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/31149
 #   https://github.com/pingdotgg/t3code/pull/25911
 #   https://github.com/pingdotgg/t3code/pull/34461
@@ -1971,6 +1972,13 @@ Feature: Codex
     Then "Update Codex" is offered beside "Change account"
     And updating verifies the package checksum and keeps the previous install if the checksum does not match
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
+
+  # Upstream #36331: an acknowledged Codex Stop still needs a turn completion.
+  @backlog @shared @priority-high
+  Scenario: An acknowledged Codex Stop still needs a turn completion
+    Given Codex acknowledges Stop but never reports that the turn ended
+    When the stop deadline expires
+    Then the thread offers Force stop without reporting the turn as stopped
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

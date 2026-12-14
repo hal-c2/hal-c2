@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36321
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1632,3 +1633,10 @@ Feature: Tool calls and file changes
     When the user views the timeline
     Then each work row aligns its timestamp with the right edge of the worked-for timestamp
     And entries without expandable details omit a disclosure chevron
+
+  # Upstream #36321: an image opened in an expanded tool belongs to its group.
+  @backlog @shared
+  Scenario: An image opened in an expanded tool belongs to its group
+    Given a group of tool calls viewed three images
+    When the user opens the second from its expanded call
+    Then the user can go back to the first or forward to the third

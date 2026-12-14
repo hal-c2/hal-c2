@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36420
 #   https://github.com/pingdotgg/t3code/pull/33189
 #   https://github.com/pingdotgg/t3code/pull/34306
 #   https://github.com/pingdotgg/t3code/pull/27419
@@ -617,3 +618,10 @@ Feature: Streaming the agent's reply
     Then the row says "Starting Claude" (or "Starting" when no provider session is known) instead of "Thinking"
     And as soon as the provider emits its first turn update, the label changes to "Thinking"
     And runs still preparing a workspace keep showing workspace setup instead
+
+  # Upstream #36420: working time follows the MC's clock.
+  @backlog @mc @shared @priority-high
+  Scenario: Working time follows the MC's clock
+    Given the client's clock is an hour behind the MC
+    When a turn has been running for thirty seconds on the MC
+    Then the thread shows thirty seconds of work and keeps counting

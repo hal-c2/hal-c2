@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34942
+#   https://github.com/pingdotgg/t3code/pull/27658
 #   https://github.com/pingdotgg/t3code/pull/23391
 #   https://github.com/pingdotgg/t3code/pull/20825
 #   https://github.com/pingdotgg/t3code/pull/19641
@@ -321,6 +323,20 @@ Feature: Starting a task from a phone
     Given an Unsent draft on the phone belongs to a project that was removed
     When the user opens the draft and chooses another project for it
     Then the draft moves to the chosen project with its text and attachments intact
+
+  # Upstream #27658: a pull request draft keeps its worktree across machines.
+  @backlog @mobile @priority-high
+  Scenario: A pull request draft keeps its worktree across machines
+    Given the user starts work on pull request 42 in a new worktree
+    When the user switches to another machine hosting that repository
+    Then the draft still starts a new worktree from pull request 42
+
+  # Upstream #34942: a clone prompt cannot switch repositories through a matching folder.
+  @backlog @mobile @priority-high
+  Scenario: A clone prompt cannot switch repositories through a matching folder
+    Given a prompt link names a different repository from the project at its destination
+    When the user submits the clone request
+    Then the prompt stays out of the unrelated project
 
 # Upstream #24741: New thread starts in the current or last project, else the picker.
 Rule: New thread starts in the project the user is working in

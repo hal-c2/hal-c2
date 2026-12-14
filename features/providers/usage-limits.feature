@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36238
 #   https://github.com/pingdotgg/t3code/pull/34506
 #   https://github.com/pingdotgg/t3code/pull/27593
 #   https://github.com/pingdotgg/t3code/pull/28090
@@ -757,6 +758,13 @@ Feature: Subscription limits
     Given a Cursor account is on a unified usage plan
     When HAL-C2 reads its usage limits
     Then the plan is shown as a single unified meter rather than duplicated across pools
+
+  # Upstream #36238: a proxied usage limit follows the hub's reset time.
+  @backlog @mc @shared @plugin-cliproxyapi
+  Scenario: A proxied usage limit follows the hub's reset time
+    Given the CLIProxyAPI hub reports that all accounts are cooling down for an hour
+    When a turn hits that limit
+    Then the thread offers to resume in an hour using the hub's reset
 
   # Upstream #26164: new threads fall back when the default model's usage pool is exhausted
   @backlog

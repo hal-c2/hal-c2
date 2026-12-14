@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36379
 #   https://github.com/pingdotgg/t3code/pull/14753
 #   https://github.com/pingdotgg/t3code/pull/18443
 #   https://github.com/pingdotgg/t3code/pull/17654
@@ -304,3 +305,10 @@ Feature: Preparing a new thread's worktree
     Given renaming a new worktree's temporary branch fails during workspace preparation
     When the thread proceeds on the temporary branch
     Then a durable "Branch not renamed" notice is posted in the thread
+
+  # Upstream #36379: a draft opened during a clone adopts the discovered default branch.
+  @backlog @mc @shared @priority-high
+  Scenario: A draft opened during a clone adopts the discovered default branch
+    Given the user starts a new worktree draft while a repository is cloning
+    When the clone finishes with staging as its default branch and the user sends
+    Then the worktree starts from staging without asking for a base again

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36369
 #   https://github.com/pingdotgg/t3code/pull/25883
 #   https://github.com/pingdotgg/t3code/pull/32941
 #   https://github.com/pingdotgg/t3code/pull/31069
@@ -416,6 +417,27 @@ Feature: Storage cleanup
         | is set to resume at the reset                 |
         | is snoozed until a reset that has not come    |
         | auto-resume is on but nothing is scheduled yet |
+
+    # Upstream #36369: cleanup removes idle No project folders.
+    @backlog @mc @shared
+    Scenario: Cleanup removes idle No project folders
+      Given an empty No project folder has passed the cleanup delay and its thread has settled
+      When storage cleanup runs
+      Then the folder is removed and the thread history remains
+
+    # Upstream #36369: default cleanup protects files in a No project folder.
+    @backlog @mc @shared @priority-high
+    Scenario: Default cleanup protects files in a No project folder
+      Given an old No project folder contains a file the user created
+      When cleanup runs with uncommitted changes protected
+      Then the folder and file remain
+
+    # Upstream #36369: cleanup leaves busy No project folders alone.
+    @backlog @mc @shared @priority-high
+    Scenario: Cleanup leaves busy No project folders alone
+      Given a No project thread has work running or queued
+      When the user runs storage cleanup
+      Then the folder is kept and the result explains that work is pending
 
     @mc @priority-high
     Scenario: Cleanup never follows a symbolic link out of the folder it cleans

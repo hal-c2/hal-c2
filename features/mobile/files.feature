@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32343
 #   https://github.com/pingdotgg/t3code/pull/21276
 #   https://github.com/pingdotgg/t3code/pull/27850
 #   https://github.com/pingdotgg/t3code/pull/18388
@@ -887,3 +888,10 @@ Feature: Browsing a thread's files on a phone
     Given the user opens a long HTML file preview on iOS
     When the user flicks to scroll down
     Then the preview coasts smoothly with normal iOS scroll deceleration instead of stopping dead
+
+  # Upstream #32343: an HTML preview can play video inline on iPhone.
+  @backlog @mobile @priority-low
+  Scenario: An HTML preview can play video inline on iPhone
+    Given a local HTML page requests inline video playback
+    When the user plays it in the iPhone file preview
+    Then the page's own playback controls remain available

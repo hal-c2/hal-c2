@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36367
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -735,3 +736,10 @@ Feature: Usage
     When the MC scans Codex usage
     Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
+  @backlog @mc @shared @plugin-codex
+  Scenario: A repeated Codex usage snapshot adds no second charge
+    Given Codex repeats an earlier cumulative total after newer usage records
+    When the user checks the usage report
+    Then the repeated snapshot adds no tokens and later increases count only once

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36309
 #   https://github.com/pingdotgg/t3code/pull/24803
 #   https://github.com/pingdotgg/t3code/pull/14626
 #   https://github.com/pingdotgg/t3code/pull/18854
@@ -642,3 +643,10 @@ Feature: Pull requests linked to a thread
     When the sync sweep runs 15 minutes after the last read
     Then the host is asked about "acme/app#12"
     And a read a client asks for reaches the host at once
+
+  # Upstream #36309: a feature branch does not inherit the fork's main pull request.
+  @backlog @mc @shared
+  Scenario: A feature branch does not inherit the fork's main pull request
+    Given a feature branch tracks the fork's main branch which has an open pull request
+    When the user views the feature branch
+    Then the thread does not claim the main branch's pull request

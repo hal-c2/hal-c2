@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36303
 #   https://github.com/pingdotgg/t3code/pull/32400
 #   https://github.com/pingdotgg/t3code/pull/32401
 #   https://github.com/pingdotgg/t3code/pull/33095
@@ -361,3 +362,19 @@ Feature: Settling threads
     Given thread "Cart totals" is linked to pull request 42, which merges as the thread is settled
     When the user settles "Cart totals"
     Then "Cart totals" shows pull request 42 as merged
+
+  # Upstream #36303: auto-settle days save when editing ends.
+  @backlog @shared @priority-low
+  Scenario: Auto-settle days save when editing ends
+    Given the user is changing the delay from 14 to 30 days
+    When the user types the first digit
+    Then the saved delay remains 14 days
+    When the user finishes entering 30 and leaves the setting
+    Then the saved delay is 30 days
+
+  # Upstream #36303: Escape discards an unfinished auto-settle delay.
+  @backlog @desktop @tui @priority-low
+  Scenario: Escape discards an unfinished auto-settle delay
+    Given the user has partly edited a delay of 14 days
+    When the user presses Escape
+    Then Settings stays open with the delay restored to 14 days

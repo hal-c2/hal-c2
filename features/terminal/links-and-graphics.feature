@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36174
 #   https://github.com/pingdotgg/t3code/pull/34552
 #   https://github.com/pingdotgg/t3code/pull/27948
 #   https://github.com/pingdotgg/t3code/pull/23527
@@ -210,12 +211,20 @@ Feature: Links and rendering inside terminals
         | node_modules/.pnpm/react@18.3.1/node_modules/react/index.js:12:5 | node_modules/.pnpm/react@18.3.1/node_modules/react/index.js |
         | app/routes/posts.$id.tsx:5                                       | app/routes/posts.$id.tsx                                    |
 
+    # Upstream #36174: a literal directory keeps its parenthesized suffix.
+    @backlog @desktop @priority-low
+    Scenario: A literal directory keeps its parenthesized suffix
+      Given the shell prompt names a directory "folder(42,7)"
+      When the user follows the directory link
+      Then the editor opens "folder(42,7)" with its full name
+
+    # Upstream #36174: TypeScript diagnostics open at the reported line and column.
     # Upstream #30603: the parentheses of a compiler's "(line,column)" still end the path.
     @backlog @desktop @priority-low
     Scenario: A compiler's line and column in parentheses are not part of the path
       Given the shell prints "src/foo.ts(3,10): error"
       When the user follows that path
-      Then "src/foo.ts" opens in the user's editor
+      Then "src/foo.ts" opens in the user's editor at line 3, column 10
 
     # Upstream #21199: relative backslash paths and quoted paths with spaces are file links,
     # keeping a line and column given inside or outside the quotes.
