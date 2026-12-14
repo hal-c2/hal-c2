@@ -226,19 +226,22 @@ Pane {
                 required property string fileName
                 required property string filePath
                 required property bool isDirectory
+                readonly property bool emphasized: highlighted && folderRow.Window.active
+                readonly property color selectedForeground: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
                 implicitWidth: tree.width
-                implicitHeight: 38
+                // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                implicitHeight: Theme.control.md
                 text: fileName
                 highlighted: explorer.selectedPath === filePath
                 palette: explorer.palette
                 contentItem: RowLayout {
                     spacing: 8
-                    ShellIcon { name: folderRow.isDirectory ? (folderRow.expanded ? "folder-open" : "folder") : "file-text"; size: 16; color: Theme.palette.color(folderRow.isDirectory ? "accent" : "textMuted", "#3b82f6") }
-                    Label { Layout.fillWidth: true; text: folderRow.fileName; color: explorer.palette.text; font.pixelSize: Theme.type.body.size; elide: Text.ElideRight }
+                    ShellIcon { name: folderRow.isDirectory ? (folderRow.expanded ? "folder-open" : "folder") : "file-text"; size: 16; color: folderRow.emphasized ? folderRow.selectedForeground : Theme.palette.color("accent", "#346bf1") }
+                    Label { Layout.fillWidth: true; text: folderRow.fileName; color: folderRow.emphasized ? folderRow.selectedForeground : explorer.palette.text; font.pixelSize: Theme.type.body.size; elide: Text.ElideRight }
                 }
                 background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: folderRow.highlighted ? Theme.palette.color("sidebarRowSelected", "#25314d") : folderRow.hovered ? Theme.palette.color("surface", "#18181b") : "transparent"
+                    radius: 6
+                    color: folderRow.highlighted ? (folderRow.Window.active ? Theme.palette.color("selectedContentBackground", Theme.palette.color("accent", "#346bf1")) : Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowSelected", "#25314d"))) : folderRow.hovered ? Theme.palette.color("sidebarRowHover", "#18181b") : "transparent"
                 }
                 onClicked: explorer.selectedPath = filePath
                 TapHandler {

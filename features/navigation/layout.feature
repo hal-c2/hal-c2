@@ -14,6 +14,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25389
 #   https://github.com/pingdotgg/t3code/pull/27892
 #   packages/qml/HalC2/Bricks/DefaultShell.qml
+#   packages/qml/HalC2/Bricks/Sidebar.qml (the More menu)
 #   packages/qml/HalC2/Bricks/ShellWindow.qml (sidebarCollapsed, settingsActive)
 #   apps/desktop-qt/src/native/LayoutController.cpp (sidebar.toggle, remembered on the device)
 #   packages/qml/HalC2/Bricks/Workspace.qml (header strip: run action, open in editor, git actions)
@@ -97,6 +98,15 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user opens settings
       Then the thread list stays as it was
       And the settings sections are shown beside the settings page
+
+    # #2467: the footer's Settings and Space buttons moved into the sidebar's top
+    # "More" menu, as a Mac source list keeps its actions in the toolbar.
+    @desktop
+    Scenario: The sidebar's More menu holds the app's pages and settings
+      When the user opens the sidebar's More menu
+      Then it offers Space, Flows, Pull requests, Usage, Add project and Settings
+      And the sidebar has no footer of buttons
+      And the More menu offers the desktop update while one is shown
 
     @desktop
     Scenario: The sidebar snaps rather than animating its width

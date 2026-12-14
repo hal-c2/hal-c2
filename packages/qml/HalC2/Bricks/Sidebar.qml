@@ -14,7 +14,6 @@ Rectangle {
     // A rice that puts project scope and the app's places elsewhere (an icon
     // rail, say) turns these off so the brick is just the thread list.
     property bool showScope: true
-    property bool showFooter: true
     // The brand band ("HAL-C2" plus the collapse toggle) is shown above the
     // sidebar; a rice with its own title bar leaves it off.
     // When frameless it doubles as the window's drag handle.
@@ -111,7 +110,8 @@ Rectangle {
     readonly property var rows: buildRows(model, collapsed)
     readonly property color foreground: Theme.palette.color("sidebarForeground", "#e4e4e7")
     readonly property color muted: Theme.palette.color("sidebarMutedForeground", "#8b8b93")
-    readonly property color iconColor: Theme.palette.color("iconMuted", "#8b8b93")
+    // HIG: sidebar icons use the theme accent colour.
+    readonly property color iconColor: Theme.palette.color("accent", "#346bf1")
     readonly property color hairline: Theme.palette.color("sidebarBorder", "#27272a")
 
     // Update rows in place so live publications keep hover, focus and scroll.
@@ -337,17 +337,16 @@ Rectangle {
             onClicked: sidebar.newThread()
         }
 
-        Item {
-            Layout.fillHeight: true
-        }
-
         RailButton {
             objectName: "railSettings"
-            visible: sidebar.showFooter
             iconName: "settings"
             toolTip: qsTr("Settings")
             Accessible.name: qsTr("Settings")
             onClicked: Shell.dispatch("settings.open")
+        }
+
+        Item {
+            Layout.fillHeight: true
         }
     }
 
@@ -487,6 +486,80 @@ Rectangle {
                     toolTip: sidebar.newThreadHint
                     onClicked: sidebar.newThread()
                 }
+
+                ShellButton {
+                    id: sidebarMenuButton
+
+                    subtle: true
+                    implicitHeight: Theme.control.lg
+                    iconName: "ellipsis"
+                    iconSize: Theme.icon.md
+                    iconTint: sidebar.iconColor
+                    objectName: "sidebarMenuButton"
+                    Accessible.name: qsTr("More")
+                    toolTip: qsTr("More")
+                    onClicked: sidebarMenu.open()
+
+                    ShellMenu {
+                        id: sidebarMenu
+                        objectName: "sidebarMenu"
+
+                        y: parent.height + Theme.space.xs
+
+                        ShellMenuItem {
+                            objectName: "spaceMenuItem"
+                            iconName: "book"
+                            text: qsTr("Space")
+                            onTriggered: Shell.dispatch("space.open")
+                        }
+
+                        ShellMenuItem {
+                            objectName: "flowsMenuItem"
+                            iconName: "git-fork"
+                            text: qsTr("Flows")
+                            onTriggered: Shell.dispatch("flows.open")
+                        }
+
+                        ShellMenuItem {
+                            objectName: "pullRequestsMenuItem"
+                            iconName: "git-pull-request"
+                            text: qsTr("Pull requests")
+                            onTriggered: Shell.dispatch("pullRequests.open")
+                        }
+
+                        ShellMenuItem {
+                            objectName: "usageMenuItem"
+                            iconName: "chart-no-axes-column"
+                            text: qsTr("Usage")
+                            onTriggered: Shell.dispatch("usage.open")
+                        }
+
+                        ShellMenuSeparator {}
+
+                        ShellMenuItem {
+                            objectName: "addProjectMenuItem"
+                            iconName: "folder-plus"
+                            text: qsTr("Add project…")
+                            onTriggered: sidebar.addProject()
+                        }
+
+                        ShellMenuItem {
+                            objectName: "checkUpdatesMenuItem"
+                            visible: Shell.state.desktopUpdate?.shown === true
+                            enabled: Shell.state.desktopUpdate?.disabled !== true
+                            iconName: "refresh-cw"
+                            text: Shell.state.desktopUpdate?.label ?? qsTr("Check for updates")
+                            onTriggered: Shell.dispatch("desktopUpdate.press")
+                        }
+
+                        ShellMenuItem {
+                            objectName: "settingsMenuItem"
+                            iconName: "settings"
+                            text: qsTr("Settings…")
+                            onTriggered: Shell.dispatch("settings.open")
+                        }
+                    }
+                }
             }
 
             RowLayout {
@@ -504,7 +577,7 @@ Rectangle {
                     chevronSize: Theme.icon.md
                     iconName: "folder"
                     iconSize: Theme.icon.md
-                    iconTint: sidebar.muted
+                    iconTint: sidebar.iconColor
                     // Muted at full strength: dimmer, it falls below 4.5:1 on the sidebar.
                     tint: sidebar.muted
                     text: sidebar.scopeLabel
@@ -992,7 +1065,8 @@ Rectangle {
                 width: ListView.view.width
                 // Pooled by `reuseItems`: hidden, but still a child of the list.
                 Accessible.ignored: !visible
-                implicitHeight: kind === "header" ? Theme.control.lg + Theme.space.xs : kind === "divider" ? Theme.space.md : kind === "more" ? Theme.control.lg : kind === "project" ? (projectLoader.item ? projectLoader.item.implicitHeight : 0) : rowLoader.item ? rowLoader.item.implicitHeight : 0
+                // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                implicitHeight: kind === "header" ? Theme.control.md + Theme.space.xs : kind === "divider" ? Theme.space.md : kind === "more" ? Theme.control.md : kind === "project" ? (projectLoader.item ? projectLoader.item.implicitHeight : 0) : rowLoader.item ? rowLoader.item.implicitHeight : 0
 
                 // Collapsible section header: "Snoozed 1 ›", the chevron
                 // turning down while the shelf is open.
@@ -1034,10 +1108,12 @@ Rectangle {
                         spacing: Theme.space.xs
 
                         Text {
+                            objectName: "headerLabel"
                             text: entry.kind === "header" ? entry.modelData.label : ""
                             color: parent.ink
-                            font.pixelSize: Theme.type.meta.size
-                            font.weight: Font.Medium
+                            font.pixelSize: Theme.type.caption.size
+                            font.weight: Theme.type.caption.weight
+                            font.capitalization: Font.MixedCase
                         }
 
                         Text {
@@ -1045,7 +1121,7 @@ Rectangle {
                             visible: entry.kind === "header"
                             text: entry.kind === "header" ? entry.modelData.count : ""
                             color: parent.ink
-                            font.pixelSize: Theme.type.meta.size
+                            font.pixelSize: Theme.type.caption.size
                         }
 
                         ShellChevron {
@@ -1091,7 +1167,7 @@ Rectangle {
                         anchors.fill: parent
                         anchors.topMargin: Theme.space.xxs
                         anchors.bottomMargin: Theme.space.xxs
-                        radius: Theme.radiusMd
+                        radius: 6
                         color: moreHover.hovered ? Qt.alpha(sidebar.muted, 0.08) : "transparent"
                         border.width: entry.focused ? 1 : 0
                         border.color: Theme.palette.color("focus", "#3b82f6")
@@ -1301,51 +1377,29 @@ Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space.md
             Layout.rightMargin: Theme.space.md
-            visible: sidebar.showFooter && warning !== null
+            visible: warning !== null
             text: warning !== null ? warning.title + ". " + warning.description : ""
             color: Theme.palette.color("warning", "#fbbf24")
             font.pixelSize: Theme.type.meta.size
             wrapMode: Text.Wrap
         }
 
+        // Only transient update prompts and plugin contributions sit at the
+        // bottom; critical navigation and settings controls live in the top
+        // menu/toolbar instead of pinned to the sidebar footer.
         RowLayout {
+            readonly property var desktopUpdate: Shell.state.desktopUpdate ?? null
+            readonly property bool hasPendingUpdate: desktopUpdate !== null && desktopUpdate.shown === true && desktopUpdate.details === true
+
+            objectName: "sidebarFooterRow"
             Layout.fillWidth: true
             Layout.margins: Theme.space.sm
             spacing: Theme.space.xs
-            visible: sidebar.showFooter
+            visible: hasPendingUpdate || footerSlot.shown.length > 0
 
-            FooterButton {
-                iconName: "settings"
-                Accessible.name: qsTr("Settings")
-                onClicked: Shell.dispatch("settings.open")
-            }
-
-            FooterButton {
-                iconName: "git-pull-request"
-                Accessible.name: qsTr("Pull requests")
-                onClicked: Shell.dispatch("pullRequests.open")
-            }
-
-            FooterButton {
-                iconName: "chart-no-axes-column"
-                Accessible.name: qsTr("Usage")
-                onClicked: Shell.dispatch("usage.open")
-            }
-
-            SidebarUpdateButton {}
-
-            FooterButton {
-                objectName: "spaceButton"
-                iconName: "book"
-                Accessible.name: qsTr("Space")
-                onClicked: Shell.dispatch("space.open")
-            }
-
-            FooterButton {
-                objectName: "flowsButton"
-                iconName: "git-fork"
-                Accessible.name: qsTr("Flows")
-                onClicked: Shell.dispatch("flows.open")
+            SidebarUpdateButton {
+                id: updateButton
+                visible: parent.hasPendingUpdate
             }
 
             Item {
@@ -1354,19 +1408,13 @@ Rectangle {
 
             // What plugins add to the footer (the terminal client's "sidebar.footer").
             PluginSlot {
+                id: footerSlot
                 objectName: "sidebarFooterSlot"
                 name: "sidebar.footer"
                 visible: shown.length > 0
                 Layout.alignment: Qt.AlignVCenter
             }
         }
-    }
-
-    component FooterButton: ShellButton {
-        subtle: true
-        implicitHeight: Theme.control.lg
-        iconSize: Theme.icon.md
-        iconTint: sidebar.iconColor
     }
 
     component RailButton: ShellButton {

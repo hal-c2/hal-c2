@@ -112,10 +112,9 @@ ColumnLayout {
         objectName: "threadList"
         Layout.fillWidth: true
         Layout.fillHeight: true
-        // Search is the command palette's and the footer's places are the
-        // desktop's; the bar above has what a phone starts from here.
+        // Search is the command palette's; the bar above has what a phone
+        // starts from here.
         showScope: false
-        showFooter: false
         // The phone does not mark the build's stage yet (features/navigation/appearance.feature).
         showStage: false
         // The list is the whole screen: two-line rows, never the desktop's
