@@ -539,7 +539,10 @@ fn the_plugin_status_stays_put_when_the_connection_notice_opens() {
     let clock = named(&hub, root, "statusClock");
     let notice = named(&hub, root, "glassConnection");
     let closed = scene(&hub, clock).0;
-    assert!(right(&hub, clock) <= scene(&hub, notice).0, "before the chip");
+    assert!(
+        right(&hub, clock) <= scene(&hub, notice).0,
+        "before the chip"
+    );
 
     hub.engine
         .write_by_name(notice, "open", Value::Bool(true))
@@ -547,7 +550,10 @@ fn the_plugin_status_stays_put_when_the_connection_notice_opens() {
     hub.advance(0);
     assert_eq!(scene(&hub, clock).0, closed, "where it was");
     let content = named(&hub, root, "glassContent");
-    assert!(closed >= scene(&hub, content).0, "inside the content: {closed}");
+    assert!(
+        closed >= scene(&hub, content).0,
+        "inside the content: {closed}"
+    );
 }
 
 // A computer with a long name: the chip's word elides, so the chip, and the
@@ -590,8 +596,14 @@ fn a_long_computer_name_keeps_the_chip_in_its_room() {
         let width = number(&hub, notice, "width");
         assert!(width <= maximum, "open {open}: {width} within {maximum}");
         let (x, _) = scene(&hub, notice);
-        assert!(x >= scene(&hub, content).0, "open {open}: starts inside the content: {x}");
-        assert!(x + width <= trailing, "open {open}: ends before the trailing group");
+        assert!(
+            x >= scene(&hub, content).0,
+            "open {open}: starts inside the content: {x}"
+        );
+        assert!(
+            x + width <= trailing,
+            "open {open}: ends before the trailing group"
+        );
     }
     let tip = text(&hub, notice, "tip");
     assert!(tip.contains(label), "the tooltip has the whole name: {tip}");
@@ -700,7 +712,10 @@ fn a_user_toolbar_shows_under_the_band() {
     assert_eq!(number(&hub, toolbar, "height"), 32.0);
     let content = named(&hub, root, "glassContent");
     assert_eq!(scene(&hub, toolbar).0, scene(&hub, content).0);
-    assert_eq!(number(&hub, toolbar, "width"), number(&hub, content, "width"));
+    assert_eq!(
+        number(&hub, toolbar, "width"),
+        number(&hub, content, "width")
+    );
 }
 
 // A user's shell fills the navigation panel: beside the thread list in a
@@ -771,7 +786,11 @@ fn the_inspector_is_a_sheet_when_the_docked_columns_leave_no_room() {
 
     hub.dispatch("folders.toggle", json!({}));
     hub.advance(0);
-    assert_eq!(text(&hub, root, "inspectorOverlay"), "false", "docked again");
+    assert_eq!(
+        text(&hub, root, "inspectorOverlay"),
+        "false",
+        "docked again"
+    );
 }
 
 // Escape over the sidebar's sheet puts away only what shows: an inspector
@@ -791,7 +810,11 @@ fn dismissing_the_sidebar_keeps_a_hidden_inspector_open() {
     );
     hub.dispatch("thread.open", json!({"key": "env-1:t1"}));
     hub.dispatch("rightPanel.toggle", json!({}));
-    assert_eq!(hub.published("panel")["isOpen"], true, "the inspector is open");
+    assert_eq!(
+        hub.published("panel")["isOpen"],
+        true,
+        "the inspector is open"
+    );
     // A plugin's page takes the thread's place, hiding the inspector.
     let mut route = hub.published("route");
     route["tab"] = json!("plugin:clock");
@@ -802,11 +825,19 @@ fn dismissing_the_sidebar_keeps_a_hidden_inspector_open() {
 
     hub.dispatch("sidebar.toggle", json!({}));
     hub.advance(0);
-    assert_eq!(text(&hub, root, "overlayActive"), "true", "the sidebar's sheet");
+    assert_eq!(
+        text(&hub, root, "overlayActive"),
+        "true",
+        "the sidebar's sheet"
+    );
     hub.engine
         .invoke_by_name(root, "dismissOverlays", &[])
         .expect("dismissOverlays");
     hub.advance(0);
     assert_eq!(text(&hub, root, "overlayActive"), "false", "put away");
-    assert_eq!(hub.published("panel")["isOpen"], true, "the inspector stays open");
+    assert_eq!(
+        hub.published("panel")["isOpen"],
+        true,
+        "the inspector stays open"
+    );
 }

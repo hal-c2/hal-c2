@@ -77,5 +77,8 @@ fn a_row_without_a_summary_keeps_no_empty_line() {
     assert!(!flag(summary, "visible"), "no summary line");
     assert!(flag(meta, "visible"), "the status line shows");
     let gap = number(&hub, meta, "y") - (number(&hub, title, "y") + number(&hub, title, "height"));
-    assert!((0.0..=4.0).contains(&gap), "the status starts {gap}px under the title");
+    assert!(
+        (0.0..=4.0).contains(&gap),
+        "the status starts {gap}px under the title"
+    );
 }
