@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/14884
+#   https://github.com/pingdotgg/t3code/pull/33535
 #   packages/contracts/src/orchestrationV2.ts (runtime-request.respond, runtime-request.updated,
 #     thread.user-input.dismiss, plan.updated, turn-item.updated, node.updated)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime-request.respond, thread.user-input.dismiss,
@@ -439,3 +440,12 @@ Feature: Approvals, questions and plans
     When two devices send a message to "t1" referring to plan "p2" of "t2" at once
     Then one message is sent and the other fails with "Proposed plan p2 is not active."
     And plan "p2" is completed
+
+  # Upstream #33535: detaching a thread's session left its approval request pending, so a later
+  # answer went to a session that no longer existed.
+  @backlog @mc @priority-high
+  Scenario: Detaching a session cancels its pending approval
+    Given the agent is waiting for the user to approve a command
+    When the thread's provider session is detached
+    Then the approval request is cancelled
+    And no client still offers to answer it

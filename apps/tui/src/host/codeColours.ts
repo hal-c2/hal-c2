@@ -1,4 +1,9 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
 import {
+  addDefaultParsers,
   getTreeSitterClient,
   infoStringToFiletype,
   SyntaxStyle,
@@ -15,8 +20,33 @@ import type { Palette } from "../theme.ts";
 // showing the same code never reads it again, and a theme change only maps the scopes to
 // the new palette. A block still being written is read up to its last finished line; the
 // line being written waits, and while a longer read is under way the lines read before
-// keep their colours. Languages OpenTUI ships no grammar for, and code past `MAX_CHARS`,
-// stay plain. Replies, pages and the file viewer share one of these.
+// keep their colours. Languages without a grammar, and code past `MAX_CHARS`, stay plain.
+// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them. Replies, pages and the file viewer share one of these.
+
+/**
+ * The grammars OpenTUI ships none of. They sit next to the bundle (`dist/grammars`, copied
+ * by the build) and at `apps/tui/grammars` when running from source.
+ */
+function grammarsDir(): string {
+  const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+  const bundled = NodePath.join(here, "grammars");
+  return NodeFS.existsSync(bundled) ? bundled : NodePath.join(here, "../../grammars");
+}
+
+// Registered before the first reading starts OpenTUI's worker, which takes the parsers it
+// is given then.
+const grammars = grammarsDir();
+addDefaultParsers(
+  (["python", "elixir", "qml"] as const).map((filetype) => ({
+    filetype,
+    queries: { highlights: [NodePath.join(grammars, filetype, "highlights.scm")] },
+    wasm: NodePath.join(
+      grammars,
+      filetype,
+      `tree-sitter-${filetype === "qml" ? "qmljs" : filetype}.wasm`,
+    ),
+  })),
+);
 
 /** Code read at most; what follows shows plain (the desktop's CodeHighlighter::kMaxChars). */
 export const MAX_CHARS = 512 * 1024;

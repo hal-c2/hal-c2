@@ -24,7 +24,7 @@ Rectangle {
     // How wide the page lays its content out, whatever that content asks for.
     readonly property real contentWidth: column.width
 
-    readonly property var route: Shell.state.route ?? null
+    readonly property var route: Shell.state.settingsRoute ?? null
     readonly property int targetSeq: route !== null && route.targetSeq !== undefined ? route.targetSeq : 0
 
     // The search result opened here, while it is one the page holds (Pages.targetOf).

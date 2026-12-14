@@ -262,6 +262,7 @@ Feature: RPC parity with the TypeScript server
       | hal-c2.threadFamily       | a thread's family as shell rows, its lineage and subagent tree     |
       | hal-c2.upsertKeybinding   | the keybindings after the change                              |
       | hal-c2.removeKeybinding   | the keybindings after the removal                             |
+      | hal-c2.deleteStorageNow   | the sweep's results and the space it recovered                |
 
     # The socket twins of the environment HTTP API's /api/auth/* routes (environmentHttp.ts),
     # which has no RPC contract; replies are the routes' bodies.

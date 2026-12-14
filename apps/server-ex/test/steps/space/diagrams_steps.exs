@@ -128,11 +128,11 @@ defmodule HalC2.Steps.Space.Diagrams do
     {result, context}
   end
 
-  # The real renderer, counted. The helper must be built (`vp run build:mermaid`).
+  # The real renderer, counted. The helper must be built (`mise run build:mermaid`).
   defp start_renderer(%{drawings: _} = context), do: context
 
   defp start_renderer(context) do
-    assert HalC2.Mermaid.helper(), "build the Mermaid helper first: vp run build:mermaid"
+    assert HalC2.Mermaid.helper(), "build the Mermaid helper first: mise run build:mermaid"
     drawings = :counters.new(1, [])
 
     draw = fn request ->

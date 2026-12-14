@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Build the resource-monitor helper (native/resource-monitor) the MC runs"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml

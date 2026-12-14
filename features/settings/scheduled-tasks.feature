@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27220
+#   https://github.com/pingdotgg/t3code/pull/36628
+#   https://github.com/pingdotgg/t3code/pull/36789
+#   https://github.com/pingdotgg/t3code/pull/29756
+#   https://github.com/pingdotgg/t3code/pull/31379
 #   https://github.com/pingdotgg/t3code/pull/29476
 #   https://github.com/pingdotgg/t3code/pull/24149
 #   https://github.com/pingdotgg/t3code/pull/23414
@@ -44,6 +49,9 @@
 #   https://github.com/pingdotgg/t3code/pull/31764
 #   https://github.com/pingdotgg/t3code/pull/30326
 #   https://github.com/pingdotgg/t3code/pull/28585
+#   https://github.com/pingdotgg/t3code/pull/29851
+#   https://github.com/pingdotgg/t3code/pull/23111
+#   https://github.com/pingdotgg/t3code/pull/23578
 
 Feature: Scheduled tasks
   A scheduled task sends a saved prompt to a project on a timer, either at
@@ -54,6 +62,12 @@ Feature: Scheduled tasks
 
   Background:
     Given an MC with a project "api"
+
+  # Upstream #27220: scheduled-task edits made in quick succession are no longer lost.
+  @backlog @mobile @priority-high
+  Scenario: Saving immediately preserves consecutive phone edits
+    When the user changes a scheduled task's prompt and schedule in quick succession and saves immediately on the phone
+    Then reopening the task shows both changes
 
   Rule: The MC runs tasks on their schedule
 
@@ -169,6 +183,15 @@ Feature: Scheduled tasks
     Scenario: The task editor says deleting a one-thread task's thread deletes the task
       When the user picks the destination "One thread" for the task "Check Sentry"
       Then the editor says deleting its thread deletes the task too
+
+    # Upstream #31379: a task's destination was read-only, so moving it meant deleting and recreating it.
+    @backlog @mc @shared @mobile
+    Scenario: A task is moved to another thread in its project
+      Given the task "Check Sentry" runs into the thread "Sentry triage" and has run three times
+      When the user picks the thread "Ops log" in the same project as its destination
+      Then its next run goes into "Ops log"
+      And it keeps its schedule, prompt and three past runs
+      And the destination can be searched among the project's threads or set back to "New thread each run"
 
     @mc
     Scenario: A task saved before tasks were flows becomes a flow when the MC starts
@@ -422,6 +445,16 @@ Feature: Scheduled tasks
       When the user deletes the task
       Then it no longer runs and is no longer listed
 
+    # Upstream #23578: deleting a scheduled task on desktop removed it immediately without
+    # confirmation, unlike mobile.
+    @backlog @desktop
+    Scenario: Deleting a scheduled task on the desktop asks to confirm first
+      Given a scheduled task "Check Sentry"
+      When the user starts deleting "Check Sentry" on the desktop
+      Then a confirmation dialog names "Check Sentry" and warns that deleting it cannot be undone
+      When the user cancels the confirmation
+      Then "Check Sentry" remains listed and scheduled
+
     @shared @priority-low
     Scenario: A link to a task that is gone says so
       When the user follows a link to a task that was deleted
@@ -642,6 +675,46 @@ Feature: Scheduled tasks
       When the user starts a new task and types its prompt
       And the list finishes loading
       Then the new task's editor stays open with the prompt the user typed
+
+    # Upstream #29851: a task an agent saved at "9:05" opened with an empty time, and saving fell back to 09:00.
+    @backlog @shared @priority-low
+    Scenario: Editing a task saved with a one-digit hour shows its time
+      Given an agent scheduled a daily task at "9:05"
+      When the user edits the task
+      Then its time reads "09:05"
+      And saving it without changes keeps its next run
+    # Upstream #23111: fixed-time tasks run in the server's time zone, but their labels gave a
+    # bare time that a remote client could read as its own.
+    @backlog @shared
+    Scenario: A fixed time task says which time zone its time is in
+      Given the MC's time zone is "America/Los_Angeles" and a task runs daily at 16:31
+      When the user looks at the task from a client in another time zone
+      Then the task reads "Daily at 16:31 PDT"
+
+    # Upstream #36628: a scheduled task bound to an existing thread left its Model picker enabled
+    # and displayed the task's unused stored model even though bound runs use the thread's model.
+    @backlog @shared
+    Scenario: A scheduled task bound to a thread locks its Model field to the bound thread's model
+      Given thread "go" uses model "Multi turn" and the task default model is "Showcase"
+      When the user creates or edits a scheduled task bound to continue thread "go"
+      Then the Model picker is disabled and displays "Multi turn"
+
+    # Upstream #36789: clearing or leaving an incomplete fixed run time in the scheduled task
+    # editor silently saved 09:00 instead of refusing with a validation error.
+    @backlog @desktop
+    Scenario: Clearing a fixed-time scheduled task's run time refuses to save instead of defaulting to 09:00
+      Given the user is editing a fixed-time scheduled task set to 14:30
+      When the user clears or leaves the Run at time incomplete and clicks Save
+      Then saving is blocked with "Invalid run time" asking the user to pick a time
+      And the editor stays open and 14:30 is preserved
+
+    # Upstream #29756: mobile's scheduled task list chose minutes before rounding, reading
+    # "Next run in 60 minutes" between 59m30s and 60m before the run.
+    @backlog @mobile @priority-low
+    Scenario: Mobile scheduled tasks due in 59.5 minutes read "Next run in 1 hour"
+      Given a scheduled task's next run is 59 minutes and 40 seconds away
+      When the user views Scheduled tasks on mobile
+      Then the next-run label reads "Next run in 1 hour" rather than "Next run in 60 minutes"
 
   Rule: A thread shows the tasks that send to it
 

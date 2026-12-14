@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35806
+#   https://github.com/pingdotgg/t3code/pull/35056
+#   https://github.com/pingdotgg/t3code/pull/35245
+#   https://github.com/pingdotgg/t3code/pull/24421
+#   https://github.com/pingdotgg/t3code/pull/29672
+#   https://github.com/pingdotgg/t3code/pull/34512
 #   https://github.com/pingdotgg/t3code/pull/26099
 #   https://github.com/pingdotgg/t3code/pull/23873 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/22572
@@ -18,7 +24,7 @@
 #   apps/desktop-qt/host/main.ts (desktop host: MC lifecycle, the ready line)
 #   apps/desktop-qt/host/elixirMc.ts (the MC's access token, found through its runtime record when attached)
 #   apps/desktop-qt/host/main.test.ts (these scenarios, by name, against a fake MC)
-#   apps/desktop-ljos/shell/src/mc_launcher.rs (the same host in process, its unit tests by scenario name)
+#   apps/desktop/shell/src/mc_launcher.rs (the same host in process, its unit tests by scenario name)
 #   apps/desktop-qt/src/BackendProcess.cpp (host process, ready/error lines, stdin close on exit)
 #   apps/desktop-qt/src/main.cpp (--url attach mode, --home-dir, --screenshot scripted runs on NativeShell::ready)
 #   apps/desktop-qt/tests/native/features/ConnectionSteps.cpp (the scripted screenshot)
@@ -40,6 +46,9 @@
 #   https://github.com/pingdotgg/t3code/pull/28368
 #   https://github.com/pingdotgg/t3code/pull/28464
 #   https://github.com/pingdotgg/t3code/pull/29635
+#   https://github.com/pingdotgg/t3code/pull/36057
+#   https://github.com/pingdotgg/t3code/pull/29306
+#   https://github.com/pingdotgg/t3code/pull/24623
 
 Feature: The desktop app runs its own MC
   Started on its own, the Qt desktop app starts an MC on this machine and connects to
@@ -56,6 +65,13 @@ Feature: The desktop app runs its own MC
     Then the app closes
 
   Rule: Starting the desktop app starts its MC and connects to it
+
+    # Upstream #35056: wait for the server's database upgrade instead of reporting a failed start.
+    @backlog @mc @desktop @priority-high
+    Scenario: Desktop startup waits for a database upgrade
+      Given the local MC is still upgrading its database after three minutes
+      When the desktop checks startup progress
+      Then it keeps waiting for the upgrade without reporting startup failure
 
     @desktop @backlog-desktop
     Scenario: Starting the desktop app starts an MC with the desktop's HAL-C2 home
@@ -201,6 +217,25 @@ Feature: The desktop app runs its own MC
       Then the start fails saying an MC already runs on those files
       And the desktop app starts no MC of its own
 
+    # Upstream #34512: launching the desktop app when another MC already owns the HAL-C2 home
+    # probed too late and risked spawning a second MC or losing a stale lock.
+    @backlog @desktop
+    Scenario: Starting the desktop app checks home ownership before spawning a local MC
+      Given another MC process already owns the HAL-C2 home on a non-default port
+      When the desktop app starts
+      Then it detects the active home lock before spawning a new MC and attaches to the existing owner
+
+
+    # Upstream #24623: a GUI-launched POSIX desktop app lacked ANDROID_HOME / ANDROID_SDK_ROOT
+    # from the user's login shell, yet must not override an explicit launch environment value.
+    @backlog @desktop
+    Scenario: A GUI-launched POSIX desktop app inherits the login shell's Android SDK location when unset
+      Given the desktop app is launched from a POSIX GUI session with neither ANDROID_HOME nor ANDROID_SDK_ROOT set
+      And the user's login shell sets ANDROID_HOME or ANDROID_SDK_ROOT
+      When the desktop app starts its local environment
+      Then it inherits the login shell's Android SDK variable
+      But if ANDROID_HOME or ANDROID_SDK_ROOT was already set in the launch environment it is left unchanged
+
   Rule: Starting again reuses the environment
 
     # The address was the served web app's, whose saved state lived per origin.
@@ -316,6 +351,22 @@ Feature: The desktop app runs its own MC
       When the desktop app is killed
       Then the MC shuts down cleanly even though nothing reads its output
       And the next MC started for that home starts without finding it still held
+
+    # Upstream #24421: signalling the local MC's process group on Linux AppImage also killed the AppImage mounter.
+    @backlog @desktop
+    Scenario: Shutting down the local MC keeps a Linux AppImage mounted until the MC exits
+      Given the desktop app runs from a Linux AppImage with a local MC
+      When the desktop app shuts down the local MC
+      Then the AppImage mount stays alive while the MC finishes shutting down
+
+
+    # Upstream #36057: quitting a Linux AppImage unmounted its squashfs while Chromium helper
+    # zygotes were still alive, causing SIGBUS crashes on exit.
+    @backlog @desktop @priority-low
+    Scenario: Quitting a Linux AppImage stops browser helper processes before the image unmounts
+      Given the desktop app runs from a Linux AppImage
+      When the user quits the desktop app
+      Then browser helper child processes are terminated before the AppImage unmounts
 
   Rule: Start-up failures say what went wrong
 
@@ -510,6 +561,13 @@ Feature: The desktop app runs its own MC
 
   Rule: The app fits the desktop it runs on
 
+    # Upstream #35245: tolerate disk-full console output.
+    @backlog @desktop @priority-low
+    Scenario: The desktop keeps running when its console runs out of space
+      Given console output is redirected to a full disk
+      When the desktop writes a diagnostic message
+      Then the user can keep working without an application error
+
     # Upstream #16670: older xdg-open could not find a quoted Exec path; the path is quoted only when it must be.
     # Legacy: apps/desktop/src/app/DesktopLinuxUrlHandler.ts
     @backlog @desktop @priority-low
@@ -638,6 +696,14 @@ Feature: The desktop app runs its own MC
       When the user starts the app on Linux with the password store "gnome-libsecret" on the command line
       Then secrets are kept in the GNOME keyring
 
+    # Upstream #29672: updating a Linux AppImage left the previous AppImage runtime and FUSE mount running.
+    @backlog @desktop
+    Scenario: A Linux AppImage update stops the previous runtime and releases its mount
+      Given the desktop app runs from a Linux AppImage
+      When an in-app update installs a newer AppImage and relaunches
+      Then the previous AppImage runtime exits and its FUSE mount is released
+
+
   Rule: A scripted screenshot shows what the user would see
 
     @desktop
@@ -656,7 +722,16 @@ Feature: The desktop app runs its own MC
 
   Rule: What only a browser tab did has no replacement
 
+    # Upstream #35806: "Try again" recovers from a failed page chunk load.
+    # Dropped because the native desktop ships without web page scripts.
+    @dropped @desktop
+    Scenario: Try again recovers a failed web page import
+      Given a failed page script download is cached and the script becomes available
+      When the user chooses Try again
+      Then the web client reloads and opens the page
+
     # Legacy: apps/web/src/lib/chunkReloadGuard.ts. The native app ships whole; nothing loads lazily from a server.
+    # Upstream #29306: stopped a lazy web chunk that fails after boot from reloading the page in a loop.
     @dropped @desktop
     Scenario: A page that went stale after an update reloads once by itself
       Given a web page was loaded before the app was updated

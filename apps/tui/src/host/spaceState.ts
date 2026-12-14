@@ -134,6 +134,8 @@ export interface TuiSpaceRow {
   readonly text: string;
   readonly line: StyledText;
   readonly selected: boolean;
+  /** Briefly true when the user jumped to this block from Space search. */
+  readonly highlighted?: boolean;
   /** A page's depth in the tree. */
   readonly depth?: number;
   readonly blockKind?: SpaceBlockKind;
@@ -459,6 +461,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let spaceError: string | null = null;
   let unsubscribeSpace: (() => void) | null = null;
   let pageId: string | null = null;
+  let pendingReveal: {
+    readonly pageId: string;
+    readonly blockId: string;
+    readonly title: string;
+  } | null = null;
+  let highlightedBlockId: string | null = null;
+  let centerReveal = false;
   let viewersPage: string | null = null;
   let viewers = "";
   let unsubscribeViewers: (() => void) | null = null;
@@ -1381,9 +1390,23 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       ...(open ? updateRows(open) : []),
       ...siteRows(id),
     ];
+    const decorateHighlighted = (blockRowList: TuiSpaceRow[], blockId: string): TuiSpaceRow[] => {
+      if (highlightedBlockId !== blockId) return blockRowList;
+      return blockRowList.map((row) => ({
+        ...row,
+        highlighted: true,
+        line: {
+          chunks: row.line.chunks.map((part, idx) =>
+            idx === 0
+              ? { ...part, fg: palette.accent, bg: palette.selectedBg }
+              : { ...part, bg: palette.selectedBg },
+          ),
+        },
+      }));
+    };
     const items = listItems(blocks);
     for (const [index, block] of blocks.entries()) {
-      rows.push(...blockRows(block, items[index]));
+      rows.push(...decorateHighlighted(blockRows(block, items[index]), block.id));
       for (const comment of comments.filter((entry) => entry.blockId === block.id)) {
         rows.push(commentRow(comment));
       }
@@ -1488,6 +1511,49 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return { status: "ready", message: "" };
   };
 
+  // A search hit's mark stays until the reader moves the selection (which also covers paging) or
+  // another page or view opens; the reveal that sets it never clears it.
+  const clearHighlight = () => {
+    highlightedBlockId = null;
+  };
+
+  const markHighlighted = (blockId: string) => {
+    highlightedBlockId = blockId;
+  };
+
+  const settlePendingReveal = () => {
+    if (!pendingReveal) return;
+    if (view !== "page" || pageId !== pendingReveal.pageId) {
+      pendingReveal = null;
+      return;
+    }
+    const target = pendingReveal.blockId;
+    // A deferred link can settle on a page trashed in the meantime: say so, mark nothing.
+    const opened = pageById(pageId);
+    if (opened && !isLive(opened)) {
+      const label = pendingReveal.title.trim() || opened.title.trim();
+      pendingReveal = null;
+      options.status(
+        label ? `"${label}" is in the trash.` : "Linked page is in the trash.",
+        "info",
+      );
+      return;
+    }
+    if (blocksOf(pageId).some((block) => block.id === target)) {
+      pendingReveal = null;
+      selected.page = `block:${target}`;
+      centerReveal = true;
+      markHighlighted(target);
+      return;
+    }
+    if (space.ready) {
+      pendingReveal = null;
+      selected.page = null;
+      selectedIndex.page = 0;
+      top = 0;
+    }
+  };
+
   const publish = () => {
     followViewers();
     syncPrompt();
@@ -1495,6 +1561,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       options.publish(CLOSED);
       return;
     }
+    settlePendingReveal();
     settleSelection();
     const rows = allRows();
     let { status, message } = feedState();
@@ -1557,7 +1624,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
     const first = rows.findIndex((row) => row.selected);
     const last = rows.findLastIndex((row) => row.selected);
-    if (first >= 0 && last - first + 1 > room) {
+    if (centerReveal && first >= 0) {
+      centerReveal = false;
+      const span = last - first + 1;
+      top = span >= room ? first : Math.max(0, Math.floor((first + last) / 2 - room / 2));
+    } else if (first >= 0 && last - first + 1 > room) {
       top = Math.max(first, Math.min(top, last - room + 1));
     } else if (first >= 0) {
       if (first < top) top = first;
@@ -1761,9 +1832,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /** Opens a page; `key` is its row in the tree (a trashed page's is `trash:<id>`). */
-  const openPage = (id: string, key = `page:${id}`) => {
+  const openPage = (
+    id: string,
+    key = `page:${id}`,
+    blockId: string | null = null,
+    title = "",
+    resetSelection = false,
+  ) => {
     generation += 1;
-    if (pageId !== id) {
+    clearHighlight();
+    pendingReveal = blockId && blockId.length > 0 ? { pageId: id, blockId, title } : null;
+    // A search hit without a block lands at the page top even when that page is already open.
+    if (pageId !== id || (resetSelection && !pendingReveal)) {
       selected.page = null;
       selectedIndex.page = 0;
       nextKind = "paragraph";
@@ -1785,6 +1865,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   /** Opens a deck; `key` is its row in the list (a trashed deck's is `decktrash:<id>`). */
   const openDeck = (id: string, key = `deck:${id}`) => {
     generation += 1;
+    clearHighlight();
+    pendingReveal = null;
     if (deckId !== id) {
       selected.deck = null;
       selectedIndex.deck = 0;
@@ -1873,6 +1955,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   const leaveSpace = () => {
     generation += 1;
+    clearHighlight();
+    pendingReveal = null;
     closeHistory();
     closeSearch();
     closeLinks();
@@ -1964,6 +2048,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   const move = (delta: number) => {
+    clearHighlight();
     const rows = allRows();
     const keys = entryKeys(rows);
     if (keys.length === 0) return;
@@ -2175,11 +2260,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     targetPageId: string | null | undefined,
     title?: string,
     beforeOpen?: () => void,
+    blockId?: string | null,
+    fromSearch = false,
   ) => {
     const target = pageById(targetPageId ?? null);
     if (target && isLive(target)) {
       beforeOpen?.();
-      openPage(target.id);
+      openPage(target.id, `page:${target.id}`, blockId ?? null, title ?? "", fromSearch);
+      return;
+    }
+    if (!target && !space.ready && targetPageId) {
+      beforeOpen?.();
+      openPage(targetPageId, `page:${targetPageId}`, blockId ?? null, title ?? "", fromSearch);
       return;
     }
     if (target) {
@@ -2363,7 +2455,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (view === "search") {
       if (entry?.kind === "searchHit") {
         const hit = searchState?.results.find((item) => item.pageId === entry.id);
-        openLinkedPage(entry.id, hit?.title, closeSearch);
+        openLinkedPage(entry.id, hit?.title, closeSearch, hit?.blockId ?? null, true);
       }
       return;
     }
@@ -3750,6 +3842,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const keys = entryKeys(allRows());
     const index = keys.indexOf(key);
     if (index < 0) return;
+    if (key !== selected[view]) clearHighlight();
     selected[view] = key;
     selectedIndex[view] = index;
     publish();
@@ -4146,6 +4239,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       unsubscribeViewers = null;
       unsubscribeSpaces?.();
       unsubscribeSpaces = null;
+      clearHighlight();
+      pendingReveal = null;
       closeHistory();
       closeSearch();
       closeLinks();

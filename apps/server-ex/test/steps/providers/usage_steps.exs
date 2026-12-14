@@ -258,7 +258,7 @@ defmodule HalC2.Steps.Providers.Usage do
 
   step "that model's cost is marked unpriced", context do
     assert %{"costSource" => "unpriced", "costUsd" => 0, "unpricedRecords" => 1} =
-             bucket(context.usage, "claude", "claude-mystery-9")
+             bucket(context.usage, "claude", context[:unpriced_model] || "claude-mystery-9")
 
     assert bucket(context.usage, "claude", "claude-fable-5")["costSource"] == "modelPriced"
     context
@@ -899,14 +899,502 @@ defmodule HalC2.Steps.Providers.Usage do
     context
   end
 
+  # --- counting Codex once ----------------------------------------------------------------------
+
+  step "a Codex turn reported 3 requests of 1000 tokens each and a running total of 3000 tokens",
+       context do
+    at = now() - 60_000
+
+    codex(context.usage_dirs.codex, "both", "gpt-turn", [
+      codex_count(at, output: 1000, total: 1000),
+      codex_count(at + 1000, output: 1000, total: 2000),
+      codex_count(at + 2000, output: 1000, total: 3000)
+    ])
+
+    context
+  end
+
+  step "the user opens usage", context do
+    summary(context)
+  end
+
+  step "the turn counts 3000 tokens", context do
+    assert bucket(context.usage, "codex", "gpt-turn")["totals"]["outputTokens"] == 3000
+    context
+  end
+
+  step "a Codex turn was interrupted after a request of 390 tokens finished", context do
+    Map.put(context, :codex_lines, [codex_request(now() - 60_000, output: 390)])
+  end
+
+  step "the next turn used 120 tokens, its running total counting both", context do
+    at = now() - 30_000
+
+    lines =
+      context.codex_lines ++
+        [codex_request(at, output: 120), codex_count(at, output: 120, total: 510)]
+
+    codex(context.usage_dirs.codex, "interrupted", "gpt-turn", lines)
+    context
+  end
+
+  step "Codex counts 510 tokens", context do
+    assert bucket(context.usage, "codex", "gpt-turn")["totals"]["outputTokens"] == 510
+    context
+  end
+
+  step "Usage reports no malformed records", context do
+    assert Enum.all?(context.usage["sources"], &(&1["malformedRecords"] == 0))
+    context
+  end
+
+  step "a Codex subagent's transcript starts with its parent's running total of 5000 tokens",
+       context do
+    Map.put(context, :fork_at, now() - 60_000)
+  end
+
+  step "its first request used 800 tokens", context do
+    at = context.fork_at
+
+    codex(
+      context.usage_dirs.codex,
+      "fork",
+      "gpt-turn",
+      [
+        codex_count(at, output: 5000, total: 5000),
+        codex_count(at + 5000, output: 800, total: 5800)
+      ],
+      %{"forked_from_id" => "codex-parent", "timestamp" => iso(at)}
+    )
+
+    context
+  end
+
+  step "that request counts 800 tokens", context do
+    assert bucket(context.usage, "codex", "gpt-turn")["totals"]["outputTokens"] == 800
+    context
+  end
+
+  step "the inherited 5000 tokens are not counted again", context do
+    assert output(context.usage, "codex") == 300 + 800
+    context
+  end
+
+  step "a Codex session re-sends the same token count at a stream boundary", context do
+    at = now() - 60_000
+
+    codex(context.usage_dirs.codex, "repeat", "gpt-turn", [
+      codex_count(at, output: 50, total: 50),
+      codex_count(at + 1000, output: 50, total: 50),
+      codex_count(at + 2000, output: 20, total: 70)
+    ])
+
+    context
+  end
+
+  step "the repeated count adds nothing to the totals", context do
+    assert bucket(context.usage, "codex", "gpt-turn")["totals"]["outputTokens"] == 70
+    context
+  end
+
+  step "a Codex session reported a request of 120 tokens and then a running total of 240 tokens",
+       context do
+    at = now() - 60_000
+
+    lines = [
+      codex_count(at, output: 120, total: 120),
+      codex_count(at + 1000, output: 120, total: 240)
+    ]
+
+    Map.merge(context, %{codex_lines: lines, codex_at: at})
+  end
+
+  step "it re-sends its first count and then reports a running total of 360 tokens", context do
+    at = context.codex_at
+
+    codex(
+      context.usage_dirs.codex,
+      "resend",
+      "gpt-turn",
+      context.codex_lines ++
+        [
+          codex_count(at, output: 120, total: 120),
+          codex_count(at + 2000, output: 120, total: 360)
+        ]
+    )
+
+    summary(context)
+  end
+
+  step "the session counts 360 tokens", context do
+    assert bucket(context.usage, "codex", "gpt-turn")["totals"]["outputTokens"] == 360
+    context
+  end
+
+  step "no record is skipped", context do
+    codex = source(context.usage, "codex", Path.join(context.usage_dirs.codex, "sessions"))
+    assert %{"status" => "ok", "malformedRecords" => 0, "skippedFiles" => 0} = codex
+    context
+  end
+
+  step "a Codex transcript holds a tool output of several hundred megabytes that records 10,000 tokens",
+       context do
+    # The line limit is test-sized; the record is the same shape at any size.
+    World.put_app_env(:usage_max_line_bytes, 4096)
+    at = now() - 60_000
+
+    output = %{
+      "type" => "response_item",
+      "timestamp" => iso(at),
+      "payload" => %{"type" => "function_call_output", "output" => String.duplicate("x", 50_000)}
+    }
+
+    codex(context.usage_dirs.codex, "huge", "gpt-turn", [
+      output,
+      codex_count(at, output: 10_000, total: 10_000)
+    ])
+
+    context
+  end
+
+  step "a Claude transcript records 2,000 tokens", context do
+    claude(context.usage_dirs.claude, "big", [
+      claude_line("big-1", now() - 60_000, output: 2000, session: "big")
+    ])
+
+    context
+  end
+
+  step "the usage counts all 12,000 tokens", context do
+    assert output(context.usage, "codex") + output(context.usage, "claude") ==
+             300 + 500 + 12_000
+
+    context
+  end
+
+  step "a Codex rollout saved compressed as {string}", %{args: [".jsonl.zst"]} = context do
+    plain =
+      codex(context.usage_dirs.codex, "packed", "gpt-turn", [
+        codex_count(now() - 60_000, output: 77, total: 77)
+      ])
+
+    File.write!(plain <> ".zst", IO.iodata_to_binary(:zstd.compress(File.read!(plain))))
+    File.rm!(plain)
+    context
+  end
+
+  step "its tokens are counted like an uncompressed rollout's", context do
+    assert bucket(context.usage, "codex", "gpt-turn")["totals"]["outputTokens"] == 77
+    context
+  end
+
+  # --- machine identity -------------------------------------------------------------------------
+
+  step "the MC runs in a container whose HAL-C2 home is kept on a volume", context do
+    # The id the container's first scan saved in its HAL-C2 home.
+    path = Path.join(HalC2.Paths.data_dir(), "usage-host-id")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "first-container\n")
+    context
+  end
+
+  step "the container is recreated with a new hostname", context do
+    # This machine's hostname is not the saved one: it stands for the new container's.
+    {:ok, host} = :net.gethostname()
+    refute to_string(host) == "first-container"
+    summary(context)
+  end
+
+  step "the kept provider history keeps this machine's identity and is counted once", context do
+    assert Enum.all?(
+             context.usage["sources"],
+             &(&1["fingerprint"]["hostId"] == "first-container")
+           )
+
+    assert output(context.usage, "codex") == 300
+    context
+  end
+
+  step "an operator-set host id overrides the saved one", context do
+    previous = System.get_env("HAL_C2_HOST_ID")
+    System.put_env("HAL_C2_HOST_ID", "operator-host")
+
+    context =
+      try do
+        summary(context)
+      after
+        if previous,
+          do: System.put_env("HAL_C2_HOST_ID", previous),
+          else: System.delete_env("HAL_C2_HOST_ID")
+      end
+
+    assert Enum.all?(context.usage["sources"], &(&1["fingerprint"]["hostId"] == "operator-host"))
+    assert output(context.usage, "codex") == 300
+    context
+  end
+
+  # --- incomplete scans -------------------------------------------------------------------------
+
+  step "one Claude transcript cannot be read and the others can", context do
+    path =
+      claude(context.usage_dirs.claude, "locked", [
+        claude_line("locked-1", now() - 60_000, output: 70, session: "locked")
+      ])
+
+    # Counted once while readable; then it grows and can no longer be opened.
+    context = summary(context)
+
+    File.write!(
+      path,
+      JSON.encode!(claude_line("locked-2", now() - 50_000, output: 5, session: "locked")) <> "\n",
+      [:append]
+    )
+
+    File.chmod!(path, 0o000)
+    ExUnit.Callbacks.on_exit(fn -> File.chmod(path, 0o644) end)
+    Map.put(context, :locked, path)
+  end
+
+  step "Claude's usage is marked incomplete, saying how many transcripts could not be read",
+       context do
+    claude = source(context.usage, "claude", Path.join(context.usage_dirs.claude, "projects"))
+    assert claude["status"] == "partial"
+    assert claude["message"] =~ "1 transcript could not be read"
+    context
+  end
+
+  step "it counts the readable transcripts and the usage saved from the unreadable one",
+       context do
+    assert output(context.usage, "claude") == 500 + 70
+    context
+  end
+
+  step "a later scan that reads everything is no longer marked incomplete", context do
+    File.chmod!(context.locked, 0o644)
+    context = summary(context)
+
+    assert source(context.usage, "claude", Path.join(context.usage_dirs.claude, "projects"))[
+             "status"
+           ] == "ok"
+
+    assert output(context.usage, "claude") == 500 + 70 + 5
+    context
+  end
+
+  step "a Claude transcript can be read but some of its records could not be understood",
+       context do
+    path =
+      claude(context.usage_dirs.claude, "garbled", [
+        claude_line("garbled-1", now() - 60_000, output: 40, session: "garbled")
+      ])
+
+    File.write!(path, ~s({"type":"assistant","message":{"usage":{"output_tokens":) <> "\n", [
+      :append
+    ])
+
+    Map.put(context, :garbled, path)
+  end
+
+  step "Claude's usage is marked incomplete", context do
+    claude = source(context.usage, "claude", Path.join(context.usage_dirs.claude, "projects"))
+    assert %{"status" => "partial", "malformedRecords" => 1} = claude
+    assert output(context.usage, "claude") == 500 + 40
+    context
+  end
+
+  step "it stays marked incomplete after a later scan that reads only what was added since",
+       context do
+    context = World.trace_usage_reads(context)
+
+    File.write!(
+      context.garbled,
+      JSON.encode!(claude_line("garbled-2", now() - 30_000, output: 3, session: "garbled")) <>
+        "\n",
+      [:append]
+    )
+
+    context = summary(context)
+
+    reads = World.usage_reads()
+
+    # The MC reads the resolved path; the scratch home may sit behind a symlink.
+    garbled = real_path(context.garbled)
+
+    {_, "claude", {offset, _, _, _}} =
+      List.keyfind(reads, garbled, 0) || flunk("#{garbled} not read again: #{inspect(reads)}")
+
+    assert offset > 0
+
+    claude = source(context.usage, "claude", Path.join(context.usage_dirs.claude, "projects"))
+    assert %{"status" => "partial", "malformedRecords" => 1} = claude
+    assert output(context.usage, "claude") == 500 + 40 + 3
+    context
+  end
+
+  step "an environment where Grok has never written a history folder", context do
+    context
+  end
+
+  step "the MC counted Grok usage there before", context do
+    # Counted while the folder was there; then the folder is gone.
+    context = summary(context)
+    assert output(context.usage, "grok") == 200
+    File.rm_rf!(context.usage_dirs.grok)
+    context
+  end
+
+  step "the environment says it has no transcript directory for Grok", context do
+    grok = source(context.usage, "grok", Path.join(context.usage_dirs.grok, "sessions"))
+    assert grok["message"] =~ "No transcript directory"
+    context
+  end
+
+  step "the Grok usage counted before is still in the totals", context do
+    assert output(context.usage, "grok") == 200
+    context
+  end
+
+  # --- makers and resellers ---------------------------------------------------------------------
+
+  step "the price table lists {string} from Google and at 2.7 times that from a reseller",
+       %{args: [model]} = context do
+    rates(context, %{
+      "gemini/#{model}" => %{"input_cost_per_token" => 1.0e-6, "output_cost_per_token" => 4.0e-6},
+      "kyma/#{model}" => %{"input_cost_per_token" => 2.7e-6, "output_cost_per_token" => 1.08e-5}
+    })
+  end
+
+  step "the price table lists {string} from two model makers at different prices",
+       %{args: [model]} = context do
+    rates(context, %{
+      "openai/#{model}" => %{"input_cost_per_token" => 1.0e-6, "output_cost_per_token" => 4.0e-6},
+      "mistral/#{model}" => %{"input_cost_per_token" => 2.0e-6, "output_cost_per_token" => 6.0e-6}
+    })
+  end
+
+  step "a turn recorded the model {string}", %{args: [model]} = context do
+    claude(context.usage_dirs.claude, "maker", [
+      claude_line("maker-1", now() - 60_000, model: model, input: 100, output: 10)
+    ])
+
+    Map.put(context, :unpriced_model, model)
+  end
+
+  step "that model is priced at Google's rate", context do
+    assert %{"costSource" => "modelPriced", "costUsd" => cost} =
+             bucket(context.usage, "claude", context.unpriced_model)
+
+    assert_in_delta cost, 100 * 1.0e-6 + 10 * 4.0e-6, 1.0e-12
+    context
+  end
+
+  # --- shared scans -----------------------------------------------------------------------------
+
+  step "the user opened Usage in two clients at the same moment", context do
+    context |> hold_scans() |> ask_usage("first") |> scan_started()
+  end
+
+  step "both ask for the same window and time zone", context do
+    context |> ask_usage("second") |> queued() |> release_scan()
+  end
+
+  step "the transcripts are scanned once and both get the same totals", context do
+    {first, context} = await_usage(context, "first")
+    {second, context} = await_usage(context, "second")
+    assert {:ok, %{"buckets" => [_ | _]} = usage} = first
+    assert second == {:ok, usage}
+    refute_received {:usage_scan, _}
+    context
+  end
+
+  step "a usage scan is under way", context do
+    context |> hold_scans() |> ask_usage("first") |> scan_started()
+  end
+
+  step "the user saves a custom price and asks for usage", context do
+    context
+    |> save_prices(%{
+      "gpt-5.6-sol" => %{"inputCostPerMillionTokens" => 1, "outputCostPerMillionTokens" => 1000}
+    })
+    |> ask_usage("second")
+    |> queued()
+    |> release_scan()
+  end
+
+  step "the new request gets totals priced with the new price", context do
+    {{:ok, before}, context} = await_usage(context, "first")
+    # The changed price is a different request, so it gets a scan of its own.
+    context = context |> scan_started() |> release_scan()
+    {{:ok, usage}, context} = await_usage(context, "second")
+
+    assert bucket(before, "codex", "gpt-5.6-sol")["costUsd"] ==
+             2000 * 1.0e-6 + 300 * 8.0e-6
+
+    assert_in_delta bucket(usage, "codex", "gpt-5.6-sol")["costUsd"],
+                    2000 * 1.0e-6 + 300 * 1.0e-3,
+                    1.0e-9
+
+    context
+  end
+
+  step "two clients wait on the same usage scan", context do
+    test = self()
+
+    # The first caller is a process of its own, so it can leave mid-scan.
+    caller =
+      spawn(fn -> send(test, {:first_caller, HalC2.Usage.summary(default_input())}) end)
+
+    context
+    |> hold_scans()
+    |> Map.put(:first_caller, caller)
+    |> scan_started()
+    |> ask_usage("second")
+    |> queued()
+  end
+
+  step "the client that started it disconnects", context do
+    ref = Process.monitor(context.first_caller)
+    Process.exit(context.first_caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    release_scan(context)
+  end
+
+  step "the other client still receives the totals", context do
+    {reply, context} = await_usage(context, "second")
+    assert {:ok, usage} = reply
+    assert output(usage, "codex") == 300
+    refute_received {:first_caller, _}
+    context
+  end
+
+  step "the price table has to be fetched and the source is slow", context do
+    # A fetch that never finishes, and no time to wait for it: the scan must not wait.
+    World.put_app_env(:usage_rates_fetch, fn ->
+      receive do: (:never -> {:error, :never})
+    end)
+
+    World.put_app_env(:usage_rates_timeout_ms, 0)
+    context
+  end
+
+  step "the transcripts are scanned while the table is fetched", context do
+    # The fetch never finishes, so a reply at all is the scan not waiting on it.
+    assert output(context.usage, "codex") == 300
+    assert output(context.usage, "claude") == 500
+    context
+  end
+
+  step "a fetch that takes longer than 10 seconds is treated as failed", context do
+    assert context.usage["pricing"]["status"] == "unavailable"
+    assert Enum.all?(context.usage["buckets"], &(&1["costSource"] == "unpriced"))
+    assert HalC2.Usage.rates_timeout_ms() == 10_000
+    context
+  end
+
   # --- helpers ----------------------------------------------------------------------------------
 
   defp summary(context, input \\ nil) do
-    today = day(now())
-
-    input =
-      input ||
-        %{"sinceDay" => day(now() - 6 * 86_400_000), "untilDay" => today, "timeZone" => "UTC"}
+    input = input || default_input()
 
     {reply, context} = World.call(context, "server.getUsageSummary", input)
 
@@ -914,6 +1402,81 @@ defmodule HalC2.Steps.Providers.Usage do
       {:ok, usage} -> Map.merge(context, %{reply: reply, usage: usage})
       _ -> Map.put(context, :reply, reply)
     end
+  end
+
+  defp default_input,
+    do: %{
+      "sinceDay" => day(now() - 6 * 86_400_000),
+      "untilDay" => day(now()),
+      "timeZone" => "UTC"
+    }
+
+  # Every scan from here on waits at its start for `release_scan/1`, telling the test
+  # `{:usage_scan, pid}` when it gets there.
+  defp hold_scans(context) do
+    test = self()
+
+    World.put_app_env(:usage_scan_gate, fn ->
+      send(test, {:usage_scan, self()})
+
+      # A test that failed mid-scenario must not leave the MC stuck.
+      receive do
+        :usage_scan_go -> :ok
+      after
+        60_000 -> :ok
+      end
+    end)
+
+    context
+  end
+
+  defp scan_started(context) do
+    assert_receive {:usage_scan, usage}, 30_000
+    Map.put(context, :held_scan, usage)
+  end
+
+  defp release_scan(context) do
+    send(context.held_scan, :usage_scan_go)
+    context
+  end
+
+  # Asks for the default window on socket `name` without waiting for the reply.
+  defp ask_usage(context, name) do
+    client = World.client(context, name)
+    id = System.unique_integer([:positive])
+    client = Mc.rpc(client, context.mc.environment, id, "server.getUsageSummary", default_input())
+
+    context
+    |> World.put_client(name, client)
+    |> Map.update(:asked, %{name => id}, &Map.put(&1, name, id))
+  end
+
+  defp await_usage(context, name) do
+    id = context.asked[name]
+    {frame, client} = Mc.await(World.client(context, name), Mc.reply?(id))
+
+    reply =
+      case frame do
+        %{"t" => "rpc.result", "result" => result} -> {:ok, result}
+        %{"error" => error} -> {:error, error}
+      end
+
+    {reply, World.put_client(context, name, client)}
+  end
+
+  # Returns once the request just asked has reached the scanning process, so it is
+  # waiting behind the scan the test holds.
+  defp queued(context) do
+    usage = context.held_scan
+    :erlang.trace(usage, true, [:receive, {:tracer, self()}])
+
+    try do
+      assert_receive {:trace, ^usage, :receive, {:"$gen_call", _, {:summary, _, _}}}, 30_000
+    after
+      :erlang.trace(usage, false, [:receive])
+    end
+
+    context
   end
 
   defp save_prices(context, prices) do
@@ -987,8 +1550,7 @@ defmodule HalC2.Steps.Providers.Usage do
       )
 
   defp source(usage, provider, dir) do
-    {real, 0} = System.cmd("realpath", ["-m", dir])
-    real = String.trim(real)
+    real = real_path(dir)
 
     Enum.find(
       usage["sources"],
@@ -996,6 +1558,11 @@ defmodule HalC2.Steps.Providers.Usage do
           &1["fingerprint"]["resolvedHomePath"] == real)
     ) ||
       flunk("no #{provider} source for #{real}: #{inspect(usage["sources"])}")
+  end
+
+  defp real_path(path) do
+    {real, 0} = System.cmd("realpath", ["-m", path])
+    String.trim(real)
   end
 
   defp claude(home, name, lines) do
@@ -1026,30 +1593,63 @@ defmodule HalC2.Steps.Providers.Usage do
     }
   end
 
-  defp codex(home, name, model, counts) do
+  defp codex(home, name, model, counts, meta \\ %{}) do
     path = Path.join([home, "sessions", "2026", "09", "26", "rollout-#{name}.jsonl"])
     File.mkdir_p!(Path.dirname(path))
-    meta = %{"type" => "session_meta", "payload" => %{"id" => "codex-#{name}"}}
+    {at, meta} = Map.pop(meta, "timestamp")
+
+    meta =
+      %{"type" => "session_meta", "payload" => Map.put(meta, "id", "codex-#{name}")}
+      |> then(&if at, do: Map.put(&1, "timestamp", at), else: &1)
+
     turn = %{"type" => "turn_context", "payload" => %{"model" => model}}
     File.write!(path, Enum.map_join([meta, turn | counts], &(JSON.encode!(&1) <> "\n")))
     path
   end
 
+  # One request's `last_token_usage`; `total:` adds a running total of that many output
+  # tokens (and the request's own input), as Codex reports both.
   defp codex_count(at, opts) do
+    last = codex_usage(opts)
+
+    info =
+      case opts[:total] do
+        nil ->
+          %{"last_token_usage" => last}
+
+        total ->
+          %{"last_token_usage" => last, "total_token_usage" => %{last | "output_tokens" => total}}
+      end
+
     %{
       "type" => "event_msg",
       "timestamp" => iso(at),
-      "payload" => %{
-        "type" => "token_count",
-        "info" => %{
-          "last_token_usage" => %{
-            "input_tokens" => opts[:input],
-            "cached_input_tokens" => opts[:cached] || 0,
-            "output_tokens" => opts[:output]
-          }
-        }
-      }
+      "payload" => %{"type" => "token_count", "info" => info}
     }
+  end
+
+  # A request Codex finished but wrote only as its own record (no `token_count`).
+  defp codex_request(at, opts) do
+    %{
+      "type" => "token_usage_record",
+      "timestamp" => iso(at),
+      "payload" => %{"usage" => codex_usage(opts)}
+    }
+  end
+
+  defp codex_usage(opts) do
+    %{
+      "input_tokens" => opts[:input],
+      "cached_input_tokens" => opts[:cached] || 0,
+      "output_tokens" => opts[:output]
+    }
+  end
+
+  # The Background's table plus `entries`, fetched fresh on the next scan.
+  defp rates(context, entries) do
+    path = Path.join(context.mc.home, "rates.json")
+    File.write!(path, JSON.encode!(Map.merge(@rates, entries)))
+    context
   end
 
   defp grok(home, session, lines) do

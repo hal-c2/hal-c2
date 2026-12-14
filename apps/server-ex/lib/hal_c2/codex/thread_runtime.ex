@@ -537,8 +537,10 @@ defmodule HalC2.Codex.ThreadRuntime do
       fork: plan[:fork]
     }
 
-    with {:ok, state} <- connect(state, turn),
-         {:ok, state} <- ensure_native_thread(state, turn),
+    with {:ok, state} <-
+           HalC2.ProjectEnvironment.once(fn ->
+             with {:ok, state} <- connect(state, turn), do: ensure_native_thread(state, turn)
+           end),
          state = Map.delete(state, :fresh_start),
          {:ok, %{"thread" => %{"id" => id}}} <- rewind(state, plan) do
       {:reply, {:ok, %{"nativeThreadRef" => Entities.provider_ref(id)}},
@@ -1136,13 +1138,17 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # A model a turn's native thread opened on is that turn's: one whose turn never
   # started (`native_turn_started/3`) is not the next turn's on the same thread.
+  # Its connect and native thread share one project environment load
+  # (`HalC2.ProjectEnvironment.once/1`).
   defp begin_turn(state, turn) do
     state = state |> Map.delete(:opened_model) |> goal_thread(turn)
 
-    case Goals.command(turn) do
-      nil -> begin_native_turn(state, turn)
-      command -> begin_goal_turn(state, turn, command)
-    end
+    HalC2.ProjectEnvironment.once(fn ->
+      case Goals.command(turn) do
+        nil -> begin_native_turn(state, turn)
+        command -> begin_goal_turn(state, turn, command)
+      end
+    end)
   end
 
   defp begin_native_turn(state, turn) do

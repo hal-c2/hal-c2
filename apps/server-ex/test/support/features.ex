@@ -150,7 +150,7 @@ defmodule HalC2.Test.Features do
       IO.puts(
         :stderr,
         "skipping #{feature.file}: it needs /dev/fuse, fusermount3 and the helper " <>
-          "(vp run build:machine-files): #{reason}"
+          "(mise run build:machine-files): #{reason}"
       )
 
       %{feature | tags: ["skip" | feature.tags]}

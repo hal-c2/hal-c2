@@ -10,6 +10,8 @@ defmodule HalC2.ClusterAuthorizationTest do
     def start(_dir, _id), do: :ok
     def connected, do: Application.get_env(:hal_c2, :fake_connected, [])
 
+    def allow(_ids), do: :ok
+
     def disconnect(mc),
       do: Application.put_env(:hal_c2, :fake_connected, connected() -- [mc])
 

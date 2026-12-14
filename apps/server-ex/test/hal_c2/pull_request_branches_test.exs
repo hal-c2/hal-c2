@@ -144,4 +144,141 @@ defmodule HalC2.PullRequestBranchesTest do
     assert_received :open
     refute_received {:branch, _}
   end
+
+  test "the last pull request a branch's read found outlasts a failure, for its own head only" do
+    test = self()
+
+    pr = %{
+      "number" => 7,
+      "state" => "open",
+      "url" => "https://github.com/o/r/pull/7",
+      "headIdentity" => "h1"
+    }
+
+    fetch = fn _cwd, _branch ->
+      send(test, {:fetching, self()})
+
+      receive do
+        {:answer, answer} -> answer
+      end
+    end
+
+    start_supervised!({Branches, fetch: fetch})
+
+    answer = fn answer ->
+      reader = Task.async(fn -> Branches.lookup("/a", "x", fresh: true) end)
+      assert_receive {:fetching, pid}
+      send(pid, {:answer, answer})
+      Task.await(reader)
+    end
+
+    answer.({:ok, pr})
+    answer.({:error, {:failed, "offline"}})
+    :ok = Branches.forget("/b")
+    assert Branches.last_known("/a", "x", "h1") == pr
+    assert Branches.last_known("/a", "x", "h2") == nil
+    assert Branches.last_known("/b", "x", "h1") == nil
+
+    # A read that finds none forgets what an earlier read found.
+    :ok = Branches.forget("/a")
+    answer.({:ok, pr})
+    answer.({:ok, nil})
+    assert Branches.last_known("/a", "x", "h1") == nil
+  end
+
+  # A forget means "ask again" (a git action, a hand refresh): the pull request already
+  # shown must stay for a host that cannot be reached. Only removing the checkout drops it.
+  test "forgetting keeps the last one found, and dropping the checkout does not" do
+    pr = %{"number" => 7, "state" => "open", "url" => "https://github.com/o/r/pull/7"}
+    found = Map.put(pr, "headIdentity", "h1")
+
+    start_supervised!({Branches, fetch: fn _cwd, _branch -> {:ok, found} end})
+
+    {_, _} = Branches.lookup("/a", "x")
+    :ok = Branches.forget("/a")
+    :ok = Branches.forget()
+    :ok = Branches.forget_pull_request("O/R", 7)
+    assert Branches.last_known("/a", "x", "h1") == found
+
+    {_, _} = Branches.lookup("/b", "x")
+    :ok = Branches.drop_checkout("/a")
+    assert Branches.last_known("/a", "x", "h1") == nil
+    assert Branches.last_known("/b", "x", "h1") == found
+    # Dropped with what is held: it is asked again.
+    assert {_, true} = Branches.lookup("/a", "x")
+  end
+
+  # The worktree is gone by the time it is dropped, and the path it was polled under
+  # may be spelled another way: through a symlink, with a trailing slash or `..`.
+  @tag :tmp_dir
+  test "dropping a checkout matches it however its path is spelled", %{tmp_dir: tmp} do
+    found = %{"number" => 7, "url" => "https://github.com/o/r/pull/7", "headIdentity" => "h1"}
+    real = Path.join(tmp, "real")
+    File.mkdir_p!(Path.join(real, "wt"))
+    File.ln_s!(real, Path.join(tmp, "link"))
+    start_supervised!({Branches, fetch: fn _cwd, _branch -> {:ok, found} end})
+
+    polled = Path.join(tmp, "link/wt")
+    {_, _} = Branches.lookup(polled, "x")
+    {_, _} = Branches.lookup(polled <> "/", "x")
+    {_, _} = Branches.lookup(Path.join(real, "other/../wt"), "y")
+    File.rm_rf!(Path.join(real, "wt"))
+
+    :ok = Branches.drop_checkout(Path.join(real, "wt") <> "/")
+    assert Branches.last_known(polled, "x", "h1") == nil
+    assert Branches.last_known(polled <> "/", "x", "h1") == nil
+    assert Branches.last_known(Path.join(real, "other/../wt"), "y", "h1") == nil
+  end
+
+  @tag :tmp_dir
+  test "a look-up through a symlinked spelling reads the same held entry", %{tmp_dir: tmp} do
+    found = %{"number" => 7, "url" => "https://github.com/o/r/pull/7"}
+    File.mkdir_p!(Path.join(tmp, "real/wt"))
+    File.ln_s!(Path.join(tmp, "real"), Path.join(tmp, "link"))
+    start_supervised!({Branches, fetch: fn _cwd, _branch -> {:ok, found} end})
+
+    assert {_, true} = Branches.lookup(Path.join(tmp, "link/wt"), "x")
+    assert {_, false} = Branches.lookup(Path.join(tmp, "real/wt") <> "/", "x")
+    :ok = Branches.forget(Path.join(tmp, "link/wt"))
+    assert {_, true} = Branches.lookup(Path.join(tmp, "real/wt"), "x")
+  end
+
+  test "past the cap the oldest last one found goes" do
+    found = %{"number" => 7, "url" => "https://github.com/o/r/pull/7", "headIdentity" => "h1"}
+    start_supervised!({Branches, known_max: 2, fetch: fn _cwd, _branch -> {:ok, found} end})
+
+    for cwd <- ["/a", "/b", "/a", "/c"], do: Branches.lookup(cwd, "x", fresh: true)
+
+    assert Branches.last_known("/a", "x", "h1") == found
+    assert Branches.last_known("/b", "x", "h1") == nil
+    assert Branches.last_known("/c", "x", "h1") == found
+  end
+
+  # The background status poll matches a branch's open pull request from the
+  # repository's list and never reads the branch alone: the match is what is shown
+  # while the host cannot be reached.
+  test "a pooled match naming the branch's head is kept as the last one found" do
+    pull = %{
+      "number" => 7,
+      "state" => "open",
+      "url" => "https://github.com/o/r/pull/7",
+      "headRef" => "x",
+      "crossRepository" => false
+    }
+
+    start_supervised!(
+      {Branches,
+       fetch: fn _cwd, _branch -> flunk("the branch alone is not asked") end,
+       fetch_open: fn _cwd, _host, _repository -> {:ok, %{pulls: [pull], complete: true}} end}
+    )
+
+    assert {{:ok, ^pull}, true} = Branches.lookup_pooled("/a", "github.com", "o/r", "x")
+    assert Branches.last_known("/a", "x", nil) == nil
+
+    assert {{:ok, ^pull}, false} =
+             Branches.lookup_pooled("/a", "github.com", "o/r", "x", identity: "h1")
+
+    assert Branches.last_known("/a", "x", "h1") == Map.put(pull, "headIdentity", "h1")
+    assert Branches.last_known("/a", "x", "h2") == nil
+  end
 end

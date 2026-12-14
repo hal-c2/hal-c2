@@ -1,4 +1,4 @@
-import { assert, describe } from "@effect/vitest";
+import { assert, describe } from "@hal-c2/shared/testing";
 
 import { createOxlintRuleHarness } from "../test/utils.ts";
 
@@ -8,9 +8,9 @@ const rule = createOxlintRuleHarness("hal-c2/no-manual-effect-runtime-in-tests",
 
 describe("hal-c2/no-manual-effect-runtime-in-tests", () => {
   rule.valid(
-    "allows @effect/vitest effect tests",
+    "allows @hal-c2/shared/testing effect tests",
     `
-      import { it } from "@effect/vitest";
+      import { it } from "@hal-c2/shared/testing";
       import * as Effect from "effect/Effect";
 
       it.effect("runs an Effect", () => Effect.succeed("ok"));
@@ -43,7 +43,7 @@ describe("hal-c2/no-manual-effect-runtime-in-tests", () => {
         });
       `,
       (output) => {
-        assert.match(output, /Use @effect\/vitest with it\.effect/);
+        assert.match(output, /Use @hal-c2\/shared\/testing with it\.effect/);
       },
     );
   }

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29378
 #   https://github.com/pingdotgg/t3code/pull/24245
 #   https://github.com/pingdotgg/t3code/pull/24275
 #   https://github.com/pingdotgg/t3code/pull/27440
@@ -844,3 +845,11 @@ Feature: Attachments and assets served by the MC
     When the client reads its download URL
     Then the name is cleaned for the plain header
     And the full name is carried in the encoded one
+
+  # Upstream #29378: file reads and draft media assets expanded "~/" as home-relative on Windows
+  # but treated "~\" as workspace-relative.
+  @backlog @mc @priority-low
+  Scenario: Windows home-relative paths using a backslash expand consistently for file reads and draft media
+    Given the MC runs on Windows and a file exists under the user's home directory
+    When a client reads a file or requests a draft media asset using a "~\" home-relative path
+    Then the path expands to the user's home directory rather than a literal "~" folder in the workspace

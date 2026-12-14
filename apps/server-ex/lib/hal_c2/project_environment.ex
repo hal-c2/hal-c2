@@ -43,6 +43,7 @@ defmodule HalC2.ProjectEnvironment do
   @timeout_ms 10_000
   @max_output 4_000_000
   @default_file ".env"
+  @once {__MODULE__, :once}
 
   # The files that make a mise config apply to a directory, looked for in it and
   # every directory above it.
@@ -101,11 +102,58 @@ defmodule HalC2.ProjectEnvironment do
   defp temp_folder(_context), do: []
 
   @doc """
+  Runs `fun` with every `load/2` in it of the same source and working directory
+  reading the first one's result, so a turn's start loads its project environment
+  once: for the provider's variables (`for_turn/3`) and for the `${VAR}`s of the
+  project's `.mcp.json` (`HalC2.Mcp.ProjectConfig`). Each adapter wraps its turn
+  start in it. The loads live in the calling process only while `fun` runs, never
+  in a runtime's state, which is saved on hand-over; a nested call shares the
+  outer one's.
+  """
+  def once(fun) do
+    if Process.get(@once) do
+      fun.()
+    else
+      Process.put(@once, %{})
+
+      try do
+        fun.()
+      after
+        Process.delete(@once)
+      end
+    end
+  end
+
+  @doc """
   The project environment for `cwd` under the resolved `settings`, as
-  `{variables, warnings}`: nothing and no warning when it is off.
+  `{variables, warnings}`: nothing and no warning when it is off. Inside `once/1`
+  a load of the same source and directory is read back, not run again.
   """
   @spec load(map, Path.t()) :: {env, [String.t()]}
   def load(settings, cwd) do
+    case Process.get(@once) do
+      %{} = loads ->
+        key = {source(settings), file(settings), real(cwd)}
+
+        case loads do
+          %{^key => loaded} ->
+            loaded
+
+          _ ->
+            loaded = load_now(settings, cwd)
+            Process.put(@once, Map.put(loads, key, loaded))
+            loaded
+        end
+
+      nil ->
+        load_now(settings, cwd)
+    end
+  end
+
+  # Muse names its working directory by its real path, the thread its checkout.
+  defp real(cwd), do: HalC2.Paths.canonical(cwd) || Path.expand(cwd)
+
+  defp load_now(settings, cwd) do
     case source(settings) do
       "auto" ->
         deadline = System.monotonic_time(:millisecond) + timeout()

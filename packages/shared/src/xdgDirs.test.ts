@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "./testing/effect.ts";
 
 import { halC2HomeRoot, isLegacyHome, resolveHalC2Dirs } from "./xdgDirs.ts";
 

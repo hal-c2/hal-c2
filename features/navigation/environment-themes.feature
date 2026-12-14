@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36696
+#   https://github.com/pingdotgg/t3code/pull/36656
+#   https://github.com/pingdotgg/t3code/pull/26324
 #   docs/user/appearance.md (Environment themes, Publish a theme)
 #   https://github.com/pingdotgg/t3code/pull/32405
 #   apps/server-ex/lib/hal_c2/environment_themes.ex
@@ -9,10 +12,20 @@
 #   docs/internals/desktop-qt.md (theme.json ricing contract)
 #   apps/desktop-qt/src/ThemeStore.cpp
 #   apps/desktop-qt/src/native/ThemeController.cpp (follows the themes its own MC publishes)
+#   https://github.com/pingdotgg/t3code/pull/34700
+#   https://github.com/pingdotgg/t3code/pull/35247
+#   https://github.com/pingdotgg/t3code/pull/36042
 
 Feature: Environment themes and the desktop shell theme
   A machine can publish themes for the clients it serves, and set a default that connected
   clients switch to. The desktop shell also follows a theme file that theme managers write.
+
+  # Upstream #36696: theme CSS checks allow url() inside a quoted data: address.
+  # HAL-C2 publishes theme colours for QML and has no web stylesheet.
+  @dropped @mc
+  Scenario: A theme stylesheet can embed a gradient reference in an SVG
+    When a theme contains a quoted SVG data address with "url(%23g)" inside
+    Then the stylesheet is accepted without allowing remote resources
 
   Rule: Publishing themes from the MC
 
@@ -80,8 +93,19 @@ Feature: Environment themes and the desktop shell theme
       Then the published themes together stay within 192 KB
       And the files that do not fit are not published
 
+    # Upstream #36656: theme CSS raised its cap from 20,000 to 50,000 characters and derived the
+    # per-file (316,384 bytes) and total published theme size limits from that cap.
+    @backlog @mc @priority-low
+    Scenario: A published theme may include up to 50,000 characters of custom CSS
+      Given a theme definition carries up to 50,000 characters of custom CSS
+      When the MC validates and publishes that theme
+      Then the theme is accepted within the expanded per-file and total published size caps
+      And a theme whose custom CSS exceeds 50,000 characters is rejected
+
   Rule: Following published themes
 
+    # Upstream #26324: with no environment of its own, the desktop ignored themes from this machine's
+    # service. HAL-C2's desktop always pairs with an MC, and follows the themes that MC publishes.
     @desktop
     Scenario: Selecting a published theme follows its updates
       Given the user selected the published theme "nightfall"
@@ -117,6 +141,32 @@ Feature: Environment themes and the desktop shell theme
     Scenario: Extra connections do not impose their themes
       Given the user connected a second environment that publishes "sunrise"
       Then "sunrise" is not offered
+
+    # Upstream #36042: launching the app with a published environment theme selected flashed the
+    # default palette until the server reconnected and re-published the theme.
+    @backlog @desktop
+    Scenario: A selected published environment theme paints from the first frame on launch
+      Given the user previously selected a published environment theme "nightfall"
+      When the desktop app launches again before the MC finishes reconnecting
+      Then the first painted frame already uses the cached "nightfall" theme palette
+
+    # Upstream #35247: agents can read available themes and styling guidance, publish or switch
+    # environment themes (including custom styling) and switch light/dark/system mode, while clients
+    # reject remote loads inside theme styling rules.
+    @backlog @mc @desktop
+    Scenario: An agent reads themes, applies a new theme, and switches light or dark mode
+      Given an agent has environment settings permission on the MC
+      When the agent reads the server's themes and styling guide
+      And applies a new theme with palette colors and custom styling rules or switches to dark mode
+      Then the theme is published on the MC and connected clients switch to it immediately
+
+    # Upstream #35247: theme custom styling dropped remote URLs, @import, and image-set loads so an
+    # imported theme or prompt-injected agent cannot exfiltrate screen state to another host.
+    @backlog @desktop @priority-high
+    Scenario: Theme custom styling rejects remote resource loads
+      Given a theme includes custom styling rules referencing remote URLs or external imports
+      When a client applies that theme
+      Then any rule that could load a remote resource is dropped while safe inline styling still applies
 
   Rule: A default theme set on the server
 
@@ -245,6 +295,15 @@ Feature: Environment themes and the desktop shell theme
         | no default theme is set         | the environment theme is not set                 |
         | no theme is published           | none is published and where to put one           |
 
+    # Upstream #34700: running the theme CLI with no --base-dir or home override always wrote to
+    # userdata even when only a default-home dev server was running.
+    @backlog @mc @priority-low
+    Scenario: The theme command updates a running dev server in the default home
+      Given no explicit base directory is given and no userdata server is running
+      And a dev server is running with a live process in dev/server-runtime.json
+      When the server operator runs "hal-c2 theme set nightfall"
+      Then the theme is applied to the running dev server
+
   Rule: The desktop shell theme file
 
     @desktop
@@ -252,6 +311,17 @@ Feature: Environment themes and the desktop shell theme
       Given the desktop shell is running
       When a theme manager writes a new canvas color into the shell theme file
       Then the app uses the new canvas color
+
+    # A shell theme names its fonts as a CSS list. The list is tried in order, so a system font
+    # named before an installed family wins: macOS's -apple-system stack drew in Helvetica Neue.
+    @desktop
+    Scenario: A shell theme's font list stops at the system font
+      Given the desktop shell is running
+      And a label that names no font is on screen
+      And the shell theme names a font this computer has as its interface font
+      And the label is written in that font
+      When the shell theme names its interface font as "No Such Face, system-ui" and then that font
+      Then the interface is drawn in the system font
 
     @desktop
     Scenario: A malformed shell theme file keeps the last good theme

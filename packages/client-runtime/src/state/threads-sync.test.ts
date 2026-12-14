@@ -9,7 +9,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
 } from "@hal-c2/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@hal-c2/shared/testing";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

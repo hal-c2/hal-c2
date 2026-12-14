@@ -11,7 +11,7 @@ import HalC2.Shell
 SettingsPage {
     id: page
 
-    readonly property string path: (Shell.state.route?.section ?? "").replace(/^\/settings\/plugin\//, "")
+    readonly property string path: (Shell.state.settingsRoute?.section ?? "").replace(/^\/settings\/plugin\//, "")
     readonly property string environment: path.slice(0, Math.max(0, path.lastIndexOf("/")))
     readonly property string pluginId: path.slice(path.lastIndexOf("/") + 1)
     readonly property var entry: {

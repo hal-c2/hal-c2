@@ -15,7 +15,7 @@
 #   apps/server-ex/README.md (Run, Release: where the MC keeps its state)
 #   apps/server-ex/lib/hal_c2/subprocess/orphans.ex (the pids of its programs)
 #   apps/desktop-qt/src/StoragePaths.cpp, apps/desktop-qt/src/main.cpp (--home-dir, --dev, shell config dir, web profile, --base-dir for the hosted server)
-#   mise-tasks/desktop-ljos/_default (`mise run desktop` starts the shell with --dev)
+#   mise-tasks/desktop/_default (`mise run desktop` starts the shell with --dev)
 #   packages/shared/src/desktopAppControlSocket.ts, apps/desktop/src/app/DesktopAppActivation.ts (desktop app control socket)
 #   apps/desktop/src/wsl/DesktopWslEnvironment.ts (wsl-runtime inside a distro)
 #   apps/tui/src/shellConfigDir.ts (HAL_C2_TUI_SHELL_DIR, config/shell/tui)
@@ -25,6 +25,7 @@
 #   docs/user/install.md (Coming from T3 Code)
 #   https://github.com/pingdotgg/t3code/pull/15009
 #   https://github.com/pingdotgg/t3code/pull/30689
+#   https://github.com/pingdotgg/t3code/pull/36518
 
 Feature: Where HAL-C2 keeps its files
   HAL-C2 follows the XDG Base Directory layout on every platform. Settings, data the
@@ -427,6 +428,14 @@ Feature: Where HAL-C2 keeps its files
         | count | outcome                                               |
         | 40    | the file at the end is rewritten and the links remain |
         | 41    | the save is refused, as reading the path would be     |
+
+    # Upstream #36518: on Linux btrfs filesystems, SQLite database directories suffered severe
+    # copy-on-write fragmentation unless the directory was marked No_COW before creating databases.
+    @backlog @mc @priority-low
+    Scenario: Database directories on btrfs are marked No_COW before SQLite files are created
+      Given the MC stores its SQLite databases on a Linux btrfs filesystem
+      When the MC prepares its database directories before creating database files
+      Then those directories have the btrfs No_COW attribute set so new SQLite files avoid copy-on-write fragmentation
 
   Rule: The desktop app's and the hosted server's files are sorted by kind
 

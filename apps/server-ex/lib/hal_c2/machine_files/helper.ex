@@ -11,7 +11,7 @@ defmodule HalC2.MachineFiles.Helper do
   require Logger
 
   @name "hal-c2-machine-files"
-  # Built by `vp run build:machine-files` in a checkout; a release bundles it in priv/bin.
+  # Built by `mise run build:machine-files` in a checkout; a release bundles it in priv/bin.
   @checkout Path.expand("../../../../../native/machine-files/target", __DIR__)
 
   @doc """
