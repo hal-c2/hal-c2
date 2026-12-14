@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31946
 #   https://github.com/pingdotgg/t3code/pull/26737
 #   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
@@ -460,3 +461,11 @@ Feature: Linking an MC to environments outside its cluster
     Given a settled parent thread older than the newest 25 has a task delegated to a linked environment
     When a client requests a trimmed shell snapshot
     Then the parent thread stays in the snapshot so the remote task remains nested under it
+
+  # Upstream #31946: thread_not_found points agents at linked environments.
+  # MCs join through clustering and have no environment links.
+  @dropped @mc
+  Scenario: A missing thread suggests checking linked environments
+    Given an agent has access to a linked environment
+    When it requests an unknown thread without naming the environment
+    Then the error suggests checking the linked environments

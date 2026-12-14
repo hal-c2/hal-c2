@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35913
 #   https://github.com/pingdotgg/t3code/pull/27588
 #   https://github.com/pingdotgg/t3code/pull/18143
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -453,3 +454,10 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Given the agent of "caller" clones a repository that takes five minutes to transfer
     Then the clone keeps running until git finishes
     And a clone that does time out fails saying it timed out
+
+  # Upstream #35913: read_pull_request_guide reads no-checkout hosts through the caller's project.
+  @backlog @mc
+  Scenario: An agent reads a public review guide without a matching checkout
+    Given no local project matches a public pull request on a host that supports remote reads
+    When the agent requests its review guide
+    Then the MC reads the guide using the caller's project

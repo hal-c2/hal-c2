@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29625
+#   https://github.com/pingdotgg/t3code/pull/31781
 #   https://github.com/pingdotgg/t3code/pull/34460
 #   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
@@ -797,3 +799,17 @@ Feature: Repository status and working tree changes
     When the MC runs git commands for a project checkout
     Then inherited Git repository override variables are cleared so commands operate on the project's own repository
     And command-specific Git environment variables passed explicitly still apply
+
+  # Upstream #31781: recognize SSH remotes with a single path component.
+  @backlog @mc
+  Scenario: A single repository name can identify an SSH remote
+    Given the repository fetches from "gitserver:repo.git"
+    When the MC identifies the remote
+    Then it recognizes SSH with host "gitserver"
+
+  # Upstream #29625: branch PRs stay matched when a remote has a second push URL.
+  @backlog @mc @shared
+  Scenario: A second remote URL leaves branch discovery on the fetch host
+    Given origin lists a GitHub URL followed by a GitLab mirror
+    When the user checks the current branch
+    Then the branch still shows its GitHub pull request

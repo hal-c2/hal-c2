@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29764
+#   https://github.com/pingdotgg/t3code/pull/32183
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1328,3 +1330,19 @@ Feature: HAL-C2 Connect
   Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
     Given connecting to the HAL-C2 Connect address fails local DNS resolution
     Then the error checks public DNS and reports whether the host exists there
+
+  # Upstream #32183: slow APNs requests no longer delay other devices.
+  # HAL-C2 does not use the hosted push relay.
+  @dropped @mc @mobile
+  Scenario: A slow Apple push leaves other devices independent
+    Given the relay has notifications for two devices
+    When Apple delays delivery to the first device
+    Then the relay proceeds with the second device
+
+  # Upstream #29764: guests of a forked thread can expand the commands it inherited.
+  # HAL-C2 does not offer hosted guest links.
+  @dropped @mc
+  Scenario: A guest can inspect commands inherited by a shared fork
+    Given the shared fork includes a command from its source thread
+    When a guest expands the inherited command
+    Then the guest sees its output

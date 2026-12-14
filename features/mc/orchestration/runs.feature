@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31640
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -915,3 +916,10 @@ Feature: Runs and turns
     When reading its recovery state fails transiently
     Then recovery retries and resumes the run if a retry succeeds
     And if retries are exhausted, the run settles as failed with an error item instead of staying "starting"
+
+  # Upstream #31640: preserve run start time when steering restarts a turn.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer that restarts a turn keeps the run clock
+    Given a run started five minutes ago
+    When a steer starts a replacement attempt
+    Then every client counts those five minutes in the run's elapsed time

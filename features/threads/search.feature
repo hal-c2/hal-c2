@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31593
+#   https://github.com/pingdotgg/t3code/pull/37022
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -292,3 +294,17 @@ Feature: Searching threads
     Given a turn has an empty assistant text reply alongside an inline HTML render or MCP app
     When the user searches the thread for "empty response"
     Then that turn is not matched as "(empty response)"
+
+  # Upstream #37022: show drag preview inside sidebar search results.
+  @backlog @desktop @priority-low
+  Scenario: Dragging a search result immediately identifies the thread
+    Given the user searched for a thread
+    When the user starts dragging a match as context
+    Then the thread being dragged is identified even within the results
+
+  # Upstream #31593: file mentions of __init__.py keep their name as the label.
+  @backlog @mc @shared
+  Scenario: File mentions are searchable by their literal names
+    Given a message mentions "pkg/__init__.py"
+    When the user searches for "__init__.py"
+    Then the message matches with the underscores intact

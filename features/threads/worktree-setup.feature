@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31738
 #   https://github.com/pingdotgg/t3code/pull/14753
 #   https://github.com/pingdotgg/t3code/pull/18443
 #   https://github.com/pingdotgg/t3code/pull/17654
@@ -304,3 +305,10 @@ Feature: Preparing a new thread's worktree
     Given renaming a new worktree's temporary branch fails during workspace preparation
     When the thread proceeds on the temporary branch
     Then a durable "Branch not renamed" notice is posted in the thread
+
+  # Upstream #31738: avoid worktree setup flash after editing first message.
+  @backlog @shared
+  Scenario: Editing the first message leaves completed setup hidden
+    Given the first turn in a new worktree finished
+    When the user edits and resends its first message
+    Then completed setup stays hidden throughout the replacement turn

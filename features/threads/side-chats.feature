@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31931
+#   https://github.com/pingdotgg/t3code/pull/32117
+#   https://github.com/pingdotgg/t3code/pull/31360
 #   https://github.com/pingdotgg/t3code/pull/32315
 #   https://github.com/pingdotgg/t3code/pull/29752
 #   https://github.com/pingdotgg/t3code/pull/26901
@@ -218,3 +221,24 @@ Feature: Side chats beside a thread
     Given a parent thread has prior turns and is currently running a turn
     When the user starts a side chat on the same model
     Then the side chat inherits the parent's history without showing a same-model context handoff row
+
+  # Upstream #31360: selecting a side chat again left keyboard focus outside its draft.
+  @backlog @desktop @priority-high
+  Scenario: Selecting an existing side chat puts typing in its draft
+    Given the user has switched away from a side chat
+    When the user returns to that chat, selects it again and types
+    Then the text goes into that side chat's draft
+
+  # Upstream #32117: right panel shortcuts work while a side chat has focus.
+  @backlog @desktop @priority-high
+  Scenario: Panel shortcuts still work from a side chat
+    Given the user is writing in a side chat
+    When the user invokes the shortcut to close or toggle the side panel
+    Then the panel closes
+
+  # Upstream #31931: Shift+F6 moves from a side chat back to the main chat.
+  @backlog @desktop @priority-high
+  Scenario: Reverse focus traversal returns from a side chat
+    Given the user moved focus from the main chat into a side chat
+    When the user cycles backwards with Shift+F6
+    Then focus reaches the main chat again

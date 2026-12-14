@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31695
 #   https://github.com/pingdotgg/t3code/pull/26706
 #   https://github.com/pingdotgg/t3code/pull/25259
 #   https://github.com/pingdotgg/t3code/pull/17440
@@ -165,6 +166,14 @@ Feature: Device hosts
       Given the device host "old-mac" is an Intel Mac
       When the MC sets the host up
       Then it installs the helper built for Intel Macs
+
+    # Upstream #31695: SSH device host probe failures say what ssh refused.
+    # HAL-C2 uses cluster MCs in place of SSH device hosts.
+    @dropped @mc @desktop
+    Scenario: An SSH device test reports the SSH diagnostic
+      Given SSH refuses a device host because host key verification failed
+      When the user tests the connection
+      Then the failure names the host key problem
 
     # Upstream #32587: two launches on one SSH device host at once broke each other.
     # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.

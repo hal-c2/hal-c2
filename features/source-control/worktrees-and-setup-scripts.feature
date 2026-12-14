@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31882
+#   https://github.com/pingdotgg/t3code/pull/31662
 #   https://github.com/pingdotgg/t3code/pull/32927
 #   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
@@ -955,3 +957,17 @@ Feature: Worktrees and setup scripts
     When that worktree is removed on Windows or another platform
     Then the HEAD watch checks whether its git directory still exists and closes once it is gone
     And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #31662: parallel worktree launches no longer leave all but one branch on its t3/ name.
+  @backlog @mc @shared
+  Scenario: Parallel launches get distinct generated branch names
+    Given three new worktrees in one repository start together
+    When all three generate the available name "feat/search"
+    Then the branches become "feat/search", "feat/search-1" and "feat/search-2" in some order
+
+  # Upstream #31882: setup script output no longer shows stray bytes of escape sequences.
+  @backlog @mc @shared
+  Scenario: Setup output omits terminal control sequences
+    Given a setup script uses cursor save and restore and curly underline formatting
+    When the user reads its output
+    Then only the progress text appears without stray digits or formatting codes

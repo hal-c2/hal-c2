@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31593
+#   https://github.com/pingdotgg/t3code/pull/31541
 #   https://github.com/pingdotgg/t3code/pull/34181
 #   https://github.com/pingdotgg/t3code/pull/32702
 #   https://github.com/pingdotgg/t3code/pull/34479
@@ -1280,3 +1282,17 @@ Feature: Referencing files, skills, commands and context
     And pull request 11 updated at "2026-04-01T10:00:00Z"
     When the user types "#"
     Then pull request 11 is offered before pull request 10
+
+  # Upstream #31541: thread chips in the composer can no longer be dragged out as links.
+  @backlog @desktop @priority-high
+  Scenario: Dragging over a thread reference cannot duplicate it
+    Given the draft mentions a thread
+    When the user drags the reference across the draft
+    Then no link drag starts and the thread title is not inserted as extra text
+
+  # Upstream #31593: file mentions of __init__.py keep their name as the label.
+  @backlog @shared @priority-high
+  Scenario: Markdown punctuation stays literal in a file mention
+    Given the draft mentions "pkg/__init__.py"
+    When the user sends it
+    Then the message shows one file reference labelled "__init__.py" without extra emphasized text

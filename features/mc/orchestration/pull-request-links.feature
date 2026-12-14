@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32042
 #   https://github.com/pingdotgg/t3code/pull/24803
 #   https://github.com/pingdotgg/t3code/pull/14626
 #   https://github.com/pingdotgg/t3code/pull/18854
@@ -642,3 +643,10 @@ Feature: Pull requests linked to a thread
     When the sync sweep runs 15 minutes after the last read
     Then the host is asked about "acme/app#12"
     And a read a client asks for reaches the host at once
+
+  # Upstream #32042: threads show the new branch's pull request after a branch switch.
+  @backlog @mc @shared
+  Scenario: Visiting during branch discovery still shows the new pull request
+    Given a thread switched branches and the MC is looking up the new branch's pull request
+    When the user visits the thread before the lookup returns
+    Then the new branch's open pull request appears without waiting for a periodic refresh

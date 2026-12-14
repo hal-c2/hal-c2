@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34944
 #   https://github.com/pingdotgg/t3code/pull/24716
 #   https://github.com/pingdotgg/t3code/pull/21658
 #   https://github.com/pingdotgg/t3code/pull/21070
@@ -513,3 +514,17 @@ Feature: Managing environments on a client
     Given sshd on the MC listens only on the machine's Tailscale IPv4 address
     When the MC advertises its SSH names
     Then it advertises the Tailscale MagicDNS name and omits mDNS names
+
+  # Upstream #34944: saving keeps a connection catalog this build cannot read.
+  @backlog @desktop @priority-high
+  Scenario: Saving connections preserves an unreadable catalog
+    Given this build cannot decode the existing connection catalog
+    When the user saves a new connection
+    Then the original catalog is backed up before replacement and the user can find a warning in the log
+
+  # Upstream #34944: saving keeps a connection catalog this build cannot read.
+  @backlog @desktop @priority-high
+  Scenario: A failed catalog backup prevents replacement
+    Given the desktop cannot decrypt the saved catalog or back it up
+    When the user saves a connection
+    Then the save fails and the original catalog remains intact

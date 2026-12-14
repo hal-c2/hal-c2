@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31752
 #   https://github.com/pingdotgg/t3code/pull/21596
 #   https://github.com/pingdotgg/t3code/pull/23480
 #   https://github.com/pingdotgg/t3code/pull/24640
@@ -260,6 +261,13 @@ Feature: Terminal input and output
       When the user starts "npm run dev" in it
       Then the terminal is marked as running a command once the list arrives
       And the list is not asked for again sooner than four times as long as it took, at most a minute
+
+    # Upstream #31752: clearing a terminal that keeps printing no longer hangs.
+    @backlog @mc @shared
+    Scenario: Clearing a busy terminal finishes while output continues
+      Given a command prints continuously
+      When the user clears the terminal
+      Then the clear finishes and the user can resize the terminal while the command still prints
 
   Rule: The terminal client drives the shell from the keyboard
 

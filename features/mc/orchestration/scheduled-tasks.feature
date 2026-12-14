@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32115
 #   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
@@ -474,3 +475,10 @@ Feature: Scheduled tasks
   Scenario: The schedule_task tool description states the conditional bindToCurrentThread default
     When an agent inspects the schema of "schedule_task"
     Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run
+
+  # Upstream #32115: retain scheduled dispatch refusal reasons.
+  @backlog @mc @shared
+  Scenario: A scheduled send keeps the reason it was refused
+    Given a scheduled task requests a fresh session in its bound thread
+    When the MC refuses the send
+    Then the task's last error still gives the specific reason when reopened

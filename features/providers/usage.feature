@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36727
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -735,3 +736,10 @@ Feature: Usage
     When the MC scans Codex usage
     Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #36727: keep default-home history after the default account moves.
+  @backlog @mc @shared
+  Scenario: Moving the default account keeps earlier usage
+    Given the provider's default home contains usage history
+    When the user changes the default account to use another home
+    Then the usage report still includes the original home's history

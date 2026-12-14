@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31661
 #   https://github.com/pingdotgg/t3code/pull/17340
 #   https://github.com/pingdotgg/t3code/pull/20035
 #   https://github.com/pingdotgg/t3code/pull/13129
@@ -148,6 +149,13 @@ Feature: Projects on an MC
     Given project "outer" has "~/code" and project "inner" has "~/code/app"
     Then "~/code/app/src" belongs to project "inner"
     And "~/code/other" belongs to project "outer"
+
+  # Upstream #31661: t3 project add brings back an archived project instead of refusing it.
+  @backlog @mc
+  Scenario: Adding an archived folder from the command line restores its project
+    Given the folder belongs to an archived project
+    When the user adds that folder again from the command line
+    Then the same project becomes active and the command reports its restoration
 
   Rule: A project knows the repository its folder is a checkout of, so clients can
     group checkouts of one repository on different machines

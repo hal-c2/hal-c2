@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35209
 #   https://github.com/pingdotgg/t3code/pull/27733
 #   https://github.com/pingdotgg/t3code/pull/27511
 #   https://github.com/pingdotgg/t3code/pull/26770
@@ -808,3 +809,10 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | https://github.com/acme/shop.git?ref=main    | acme/shop         |
       | https://github.com/acme/shop.git#readme      | acme/shop         |
       | https://github.com/acme/my.git.git           | acme/my.git       |
+
+  # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
+  @backlog @mc @shared
+  Scenario: A pasted GitLab URL selects the project on its own host
+    Given the user adds a GitLab project
+    When the user pastes "https://git.example.org/group/sub/app"
+    Then the MC looks up "group/sub/app" on "git.example.org" and offers its clone addresses

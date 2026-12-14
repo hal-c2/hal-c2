@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31747
 #   https://github.com/pingdotgg/t3code/pull/34279
 #   https://github.com/pingdotgg/t3code/pull/29328
 #   https://github.com/pingdotgg/t3code/pull/30802
@@ -319,3 +320,17 @@ Feature: Launching a thread with its first message
     Given the project "demo" is checked out on branch "feature/payments"
     When a thread is launched in the project folder without specifying a branch
     Then the thread records "feature/payments" as its branch
+
+  # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
+  @backlog @mc @shared
+  Scenario: A missing worktree base falls back to the remote default
+    Given a scheduled task names a deleted branch on a remote whose default is "trunk"
+    When the task launches in a new worktree
+    Then the worktree starts from that remote's "trunk"
+
+  # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
+  @backlog @mc
+  Scenario: A missing worktree base can use the current checkout
+    Given neither the saved base nor a remote default resolves to a commit
+    When a worktree launches from a checkout with a current commit
+    Then the new worktree starts from that commit

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36934
+#   https://github.com/pingdotgg/t3code/pull/31908
 #   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
@@ -922,3 +924,24 @@ Feature: Agents working with threads through MCP tools
     When the search returns matching threads
     Then the result includes "currentThreadId" set to "t1" beside the matches
     And when called outside a thread context "currentThreadId" is null
+
+  # Upstream #31908: send errors now suggest a usable mode or the exact delegated thread id.
+  @backlog @mc
+  Scenario: A failed steer explains how to continue a finished thread
+    Given a delegated thread has finished
+    When the parent tries to steer or restart it
+    Then the refusal explains that "auto" or "queue" starts another turn
+
+  # Upstream #31908: send errors now suggest a usable mode or the exact delegated thread id.
+  @backlog @mc
+  Scenario: A mistyped delegated thread identifier suggests a live match
+    Given a delegated thread exists with escaped colons in its command identifier
+    When an agent sends to the unescaped identifier
+    Then the refusal suggests the exact stored identifier without sending anything
+
+  # Upstream #36934: send and interrupt refusals distinguish the target permissions from the caller’s.
+  @backlog @mc @priority-high
+  Scenario: A cross-thread permission refusal explains the way forward
+    Given a target thread has broader permissions than the calling agent
+    When the agent tries to send to or interrupt that thread
+    Then the refusal identifies the target and both modes and explains that an authorized user must act there because no approval is pending

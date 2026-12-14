@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32169
+#   https://github.com/pingdotgg/t3code/pull/32048
+#   https://github.com/pingdotgg/t3code/pull/31957
 #   https://github.com/pingdotgg/t3code/pull/30804
 #   https://github.com/pingdotgg/t3code/pull/26109
 #   https://github.com/pingdotgg/t3code/pull/26893
@@ -1075,6 +1078,48 @@ Feature: Updating the server, the desktop app and providers
       And the latest 10 entries in the release feed are all preview builds newer than the latest nightly
       When the user checks for updates
       Then the updater pages the release list to find the newest non-draft nightly release and offers it
+
+    # Upstream #31957: manual checks were silent when an update was available, downloading or ready.
+    @backlog @desktop
+    Scenario: A manual update check offers an available release
+      Given automatic downloads are off
+      When the user checks for updates and a newer release is available
+      Then the user sees both versions and can download now or defer
+
+    # Upstream #31957: manual checks were silent when an update was available, downloading or ready.
+    @backlog @desktop
+    Scenario: A manual check reports an update already in progress
+      Given an update is downloading
+      When the user checks for updates
+      Then the check reports the download in progress
+
+    # Upstream #31957: manual checks were silent when an update was available, downloading or ready.
+    @backlog @desktop
+    Scenario: A manual check reports a downloaded release
+      Given a release is ready to install
+      When the user checks for updates
+      Then the user can defer or restart after a warning that running tasks will be interrupted
+
+    # Upstream #32048: track switch no longer blocked when Local environment is off.
+    @backlog @desktop
+    Scenario: Switching tracks works with the local environment disabled
+      Given the desktop runs only against remote MCs
+      When the user switches to the nightly track
+      Then the switch proceeds without requiring a local database check
+
+    # Upstream #32169: compare prerelease versions without locale or precision loss.
+    @backlog @desktop @mc @priority-low
+    Scenario: Prerelease text sorts by code point across locales
+      Given two prereleases differ only in the identifiers "Z" and "a"
+      When the updater compares them
+      Then it ranks "Z" before "a" in every locale
+
+    # Upstream #32169: compare prerelease versions without locale or precision loss.
+    @backlog @desktop @mc @priority-low
+    Scenario: Large numeric prerelease identifiers keep their precision
+      Given two prereleases end in "9007199254740992" and "9007199254740993"
+      When the updater compares them
+      Then it ranks the second release higher
 
   Rule: Updating providers
 

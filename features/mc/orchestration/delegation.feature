@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31905
 #   https://github.com/pingdotgg/t3code/pull/32573
 #   https://github.com/pingdotgg/t3code/pull/33426
 #   https://github.com/pingdotgg/t3code/pull/33420
@@ -1621,3 +1622,17 @@ Feature: Delegating tasks to subagents
     When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
     Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
     And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: A refused delegation suggests an advertised model name
+    Given a provider offers "model-x"
+    When an agent requests "vendor/model-x" which the provider does not offer
+    Then the refusal suggests retrying with "model-x"
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: An unknown model without a close match lists usable alternatives
+    Given the provider advertises ten models
+    When an agent requests an unrelated model name
+    Then the refusal lists eight models with current ones first and explains how to find the remaining two

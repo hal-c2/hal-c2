@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34474
+#   https://github.com/pingdotgg/t3code/pull/35839
+#   https://github.com/pingdotgg/t3code/pull/34004
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/33604
 #   https://github.com/pingdotgg/t3code/pull/34246
@@ -2892,3 +2895,31 @@ Feature: ACP registry agents
     When the user sends a follow-up message
     Then the MC retries the prompt until the agent accepts it and completes the turn
     And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
+
+  # Upstream #34004: give Command Code T3's MCP endpoint over HTTP.
+  @backlog
+  Scenario: Command Code reaches MCP on Windows from a path with spaces
+    Given HAL-C2 is installed under "Program Files" on Windows
+    When a Command Code session starts
+    Then the agent can use HAL-C2 tools over HTTP
+
+  # Upstream #35839: reject elicitation modes the client did not advertise.
+  @backlog @priority-high
+  Scenario: ACP refuses an unadvertised elicitation mode
+    Given the client advertised only form requests
+    When an ACP agent requests a URL response
+    Then the request fails with invalid parameters (-32602) without asking the user
+
+  # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
+  @backlog @shared @priority-high
+  Scenario: Approving a Devin plan preserves permission checks
+    Given Devin offers bypass before its accept-edits option
+    When the user approves the plan
+    Then Devin receives accept-edits and permission checks remain in force
+
+  # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
+  @backlog @priority-high
+  Scenario: Automatic Devin plan approval also avoids bypass
+    Given Devin offers bypass before accept-edits in Full access
+    When the MC automatically approves the plan
+    Then it selects accept-edits

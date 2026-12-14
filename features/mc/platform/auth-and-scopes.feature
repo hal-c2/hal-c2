@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37042
 #   https://github.com/pingdotgg/t3code/pull/27848
 #   https://github.com/pingdotgg/t3code/pull/25222
 #   https://github.com/pingdotgg/t3code/pull/24554
@@ -807,3 +808,11 @@ Feature: MC authentication and scopes
     When the page opens a file picker
     Then only the controlling viewer can answer it
     And when control passes to the other viewer, the picker is offered to them
+
+  # Upstream #37042: session cookies are Secure when the request arrived over HTTPS.
+  # HAL-C2 clients do not sign in with browser cookies.
+  @dropped @mc
+  Scenario: A browser session over HTTPS gets a Secure cookie
+    Given a browser connects over HTTPS
+    When the user signs in
+    Then the session cookie is restricted to secure connections

@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28557
+#   https://github.com/pingdotgg/t3code/pull/32321
+#   https://github.com/pingdotgg/t3code/pull/31870
 #   https://github.com/pingdotgg/t3code/pull/27397
 #   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
@@ -1311,3 +1314,24 @@ Feature: Pi
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #31870: Pi agents get T3CODE_THREAD_ID like Claude, Codex and ACP sessions.
+  @backlog
+  Scenario: Commands started by Pi know their thread
+    Given two Pi threads work in the same folder
+    When each launches a command
+    Then each command inherits its own thread identifier in the environment
+
+  # Upstream #32321: recognize OmO's builtin tool search.
+  @backlog
+  Scenario: OmO can find optional tools through its built-in search
+    Given OmO identifies its built-in search as "<builtin:tool-search>"
+    When a Pi agent searches for browser tools
+    Then the available preview tools appear in the results
+
+  # Upstream #28557: model list loads when the server's folder has a project MCP config.
+  @backlog @shared
+  Scenario: Pi model discovery ignores project MCP prompts
+    Given the MC started in a folder with an unapproved project MCP configuration
+    When the user lists Pi models
+    Then all available models appear without requiring project approval

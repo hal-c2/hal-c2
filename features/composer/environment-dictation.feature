@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31780
 #   https://github.com/pingdotgg/t3code/pull/30625
 #   https://github.com/pingdotgg/t3code/pull/30623
 #   https://github.com/pingdotgg/t3code/pull/30624
@@ -308,3 +309,10 @@ Feature: Dictating to an environment
     And presses Escape inside a separate citation comment box or preview annotation editor
     Then the composer recording is not cancelled
     And when dictation finishes, the transcript is inserted without discarding the draft edits or splitting emoji surrogate pairs
+
+  # Upstream #31780: dictionary spellings apply next to Chinese and Japanese text.
+  @backlog @mc @shared
+  Scenario: Dictionary spellings apply inside Chinese and Japanese sentences
+    Given the voice dictionary spells "React" with the alias "瑞安特"
+    When the user dictates "我用瑞安特写前端" and "reactを使う"
+    Then the transcripts read "我用React写前端" and "Reactを使う"

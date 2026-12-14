@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33857
 #   https://github.com/pingdotgg/t3code/pull/34581
 #   https://github.com/pingdotgg/t3code/pull/27141
 #   https://github.com/pingdotgg/t3code/pull/27221
@@ -741,3 +742,10 @@ Feature: Queueing, steering and restarting
     When the user steers "t1" with "use pnpm"
     Then "use pnpm" is delivered to the turn as soon as it starts
     And it does not wait for the turn to end
+
+  # Upstream #33857: a send to an idle thread with a queue now waits behind it.
+  @backlog @mc @shared @priority-high
+  Scenario: A new send waits behind work already queued on an idle thread
+    Given a run just ended and an earlier queued message is ready
+    When the user sends another message before the queue advances
+    Then the earlier message runs first and the new message waits its turn

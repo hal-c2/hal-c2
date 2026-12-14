@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32122
+#   https://github.com/pingdotgg/t3code/pull/31788
+#   https://github.com/pingdotgg/t3code/pull/37025
 #   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
@@ -613,3 +616,24 @@ Feature: Importing history from agents already used on this machine
     And the user later added more turns to that native transcript outside HAL-C2
     When the MC scans for sessions to re-import
     Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
+
+  # Upstream #37025: count only newly imported agent threads.
+  @backlog @mc @shared @priority-high
+  Scenario: An import counts only newly created threads
+    Given one session was imported before and another has an existing thread needing repair
+    When the user imports both alongside one new session
+    Then the import reports one new thread
+
+  # Upstream #31788: preserve Git remote headers after comments.
+  @backlog @mc
+  Scenario: A trailing backslash in a Git comment leaves the next remote intact
+    Given a Git configuration lists another remote before a comment ending in a backslash
+    When the import scan reads the origin section immediately after that comment
+    Then it associates the checkout with origin
+
+  # Upstream #32122: session import no longer counts unused sessions as failures.
+  @backlog @mc @shared @priority-high
+  Scenario: Unused sessions take no import slots
+    Given a hundred recent transcripts contain only metadata and an older one contains a conversation
+    When the user imports the project's sessions
+    Then the conversation imports with no skipped or failed sessions

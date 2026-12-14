@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37011
 #   https://github.com/pingdotgg/t3code/pull/23205
 #   https://github.com/pingdotgg/t3code/pull/17648
 #   https://github.com/pingdotgg/t3code/pull/21401
@@ -425,3 +426,10 @@ Feature: Touch gestures on a phone
     Given the user settled a thread and the MC has not answered yet
     When the user un-settles the thread
     Then the thread is active once the MC answers
+
+  # Upstream #37011: diagonal thread-row swipes open on Android instead of scrolling the list.
+  @backlog @mobile @priority-high
+  Scenario: A diagonal swipe opens thread actions on Android
+    Given the Android thread list is at rest
+    When the user swipes a thread sideways with some upward drift
+    Then its actions open without scrolling the list
