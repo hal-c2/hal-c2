@@ -981,9 +981,13 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
-  step ~r/^an idle thread's worktree (?<commits>has no commits beyond "main"|has a commit "main" does not have|has no commits of its own)$/,
+  step ~r/^a settled thread's worktree (?<commits>has no commits beyond "main"|has a commit "main" does not have|has no commits of its own)$/,
        %{args: [commits]} = context do
-    context = idle_worktree(context, "idle work")
+    context =
+      context
+      |> idle_worktree("idle work")
+      |> World.patch_thread("idle work", %{"settledAt" => World.iso_from_now(-World.days(2))})
+
     if commits == ~s(has a commit "main" does not have), do: commit(context, "feature.txt")
     context
   end
