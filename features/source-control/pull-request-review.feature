@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28391
+#   https://github.com/pingdotgg/t3code/pull/29809
 #   https://github.com/pingdotgg/t3code/pull/33134
 #   https://github.com/pingdotgg/t3code/pull/27595
 #   https://github.com/pingdotgg/t3code/pull/34607
@@ -3684,6 +3686,23 @@ Feature: Reviewing a pull request
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.
+
+  # Upstream #28391: mobile PR Activity timeline and discussion replies compared raw ISO strings
+  # instead of parsed UTC timestamps, misordering events with mixed offsets.
+  @backlog @mobile @priority-low
+  Scenario: Mobile pull request activity timeline and discussion replies sort by true UTC time
+    Given a pull request's activity items and discussion replies carry mixed timezone offsets
+    When the user opens the pull request on mobile
+    Then the activity timeline and discussion replies appear in true chronological order
+
+  # Upstream #29809: mobile's Checks overview row counted only failure checks as failing, leaving
+  # cancelled checks out so a PR with a cancelled check read as passed and hid "Fix failing checks".
+  @backlog @mobile
+  Scenario: Cancelled pull request checks count as failing in mobile's checks overview
+    Given a pull request has one passing check and one cancelled check
+    When the user views the pull request overview on mobile
+    Then the Checks summary counts the cancelled check as failing and offers "Fix failing checks"
+
   Rule: How much of a pull request is code
 
     @backlog @desktop

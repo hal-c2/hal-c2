@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29564
 #   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
@@ -357,3 +358,12 @@ Feature: Archiving and deleting threads
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
     Then the session of "t1" is let go and its MCP credentials no longer work
+
+  # Upstream #29564: deleting a thread on mobile left its persisted unsent composer draft and
+  # file-backed attachments behind in local storage.
+  @backlog @mobile
+  Scenario: Deleting a thread on mobile clears its unsent composer draft
+    Given the user typed an unsent draft with an attachment in a thread on mobile
+    When the user deletes that thread and the server accepts the deletion
+    Then the thread's unsent draft is cleared and unused attachment files are cleaned up
+    And if deletion fails or is denied, the unsent draft is kept

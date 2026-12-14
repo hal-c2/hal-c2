@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36760
 #   https://github.com/pingdotgg/t3code/pull/32927
 #   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
@@ -955,3 +956,11 @@ Feature: Worktrees and setup scripts
     When that worktree is removed on Windows or another platform
     Then the HEAD watch checks whether its git directory still exists and closes once it is gone
     And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #36760: cancelling a new worktree setup while its post-checkout hook was still
+  # running left the unclaimed worktree registered and its new branch checked out.
+  @backlog @mc
+  Scenario: Cancelling worktree setup removes its unclaimed worktree and branch
+    Given a new worktree setup is running a slow post-checkout hook before the caller claims the worktree
+    When the user cancels the worktree setup
+    Then the MC removes that invocation's unclaimed worktree registration and deletes its newly created branch without disturbing a competing process

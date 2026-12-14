@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28535
 #   https://github.com/pingdotgg/t3code/pull/32266
 #   https://github.com/pingdotgg/t3code/pull/29598
 #   https://github.com/pingdotgg/t3code/pull/21659
@@ -358,3 +359,11 @@ Feature: Sharing into and out of the phone app
     Given the thread has an open pull request
     When the user copies the pull request link
     Then the pull request link is on the clipboard
+
+  # Upstream #28535: non-image files shared from the system share sheet got attachment ids with
+  # colons ("share-<hash>:file:0"), failing context validation with "Too much context".
+  @backlog @mobile @priority-high
+  Scenario: A non-image file shared from the system share sheet sends without failing validation
+    Given the user shares a PDF, spreadsheet or audio file into HAL-C2 from the system share sheet
+    When the user sends the new task with that shared file attached
+    Then its attachment id passes validation and the message sends instead of failing with "Too much context"

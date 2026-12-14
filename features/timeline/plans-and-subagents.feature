@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29637
 #   https://github.com/pingdotgg/t3code/pull/25325
 #   https://github.com/pingdotgg/t3code/pull/22064
 #   https://github.com/pingdotgg/t3code/pull/31888
@@ -1491,3 +1492,11 @@ Feature: Plans and subagents
     Given a Claude workflow has more members than it runs at once
     When the user looks at the workflow's members
     Then the members still waiting show as queued, with no running timer
+
+  # Upstream #29637: one-line subagent result previews in the timeline kept stray punctuation from
+  # Markdown images ("!screenshot") and links whose URLs contained parentheses ("docs)").
+  @backlog @shared @priority-low
+  Scenario: Subagent timeline previews strip Markdown image markers and links with parenthesised URLs
+    Given a subagent's result contains a Markdown image or a Markdown link whose URL contains parentheses
+    When the timeline shows the one-line subagent preview
+    Then it strips the leading image "!" marker and the full parenthesised link URL without leaving stray ")" characters

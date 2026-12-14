@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29376
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -864,3 +865,12 @@ Feature: The MC working with its host machine
     Given the MC runs on Windows
     When the user opens "C:/work/shop" in the file manager
     Then File Explorer opens the folder "C:\work\shop"
+
+  # Upstream #29376: Windows executable discovery read only exact-case env.PATHEXT, ignoring
+  # mixed-case PathExt or lowercase pathext keys.
+  @backlog @mc @priority-low
+  Scenario: Windows command discovery honours PATHEXT regardless of environment key casing
+    Given the MC resolves a bare command on Windows with a mixed-case "PathExt" or lowercase "pathext" restricted to ".CMD"
+    And both ".exe" and ".cmd" shims exist for that command
+    When executable discovery resolves the command and caches the result
+    Then it selects the ".cmd" shim and does not reuse a cached entry from a different PATHEXT casing

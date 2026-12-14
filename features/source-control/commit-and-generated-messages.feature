@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28912
+#   https://github.com/pingdotgg/t3code/pull/28850
 #   https://github.com/pingdotgg/t3code/pull/34595
 #   https://github.com/pingdotgg/t3code/pull/29879
 #   https://github.com/pingdotgg/t3code/pull/24744
@@ -511,3 +513,27 @@ Feature: Committing with written or generated messages
     When the user commits only "sub/dir/a.txt"
     Then the commit holds only "sub/dir/a.txt"
     And "b.txt" remains uncommitted
+
+  # Upstream #28912: partial commits with selected files went through during a conflicted
+  # multi-commit cherry-pick (--no-commit, which writes .git/sequencer) and during a stopped
+  # cherry-pick or revert in a reftable repository, erasing conflict state or ending the operation.
+  @backlog @mc
+  Scenario Outline: Selected-file commits are refused during conflicted multi-commit or reftable cherry-picks and reverts
+    Given the repository is stopped in <operation>
+    When the user tries to commit only a subset of selected files
+    Then the partial commit is refused so the conflict state and ongoing operation are preserved
+    And committing all files still works
+
+    Examples:
+      | operation                                                  |
+      | a conflicted multi-commit cherry-pick with .git/sequencer  |
+      | a stopped cherry-pick in a reftable repository             |
+      | a stopped revert in a reftable repository                  |
+
+  # Upstream #28850: staging selected files via --pathspec-from-file failed on Git older than
+  # 2.25, breaking every selected-file commit on those servers.
+  @backlog @mc @priority-low
+  Scenario: Selected-file commits still work when the host runs Git older than 2.25
+    Given the environment's Git binary is older than 2.25
+    When the user commits only a subset of selected files
+    Then the MC stages the selected paths using the legacy pathspec argument form and commits them cleanly

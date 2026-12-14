@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29208
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -915,3 +916,11 @@ Feature: Runs and turns
     When reading its recovery state fails transiently
     Then recovery retries and resumes the run if a retry succeeds
     And if retries are exhausted, the run settles as failed with an error item instead of staying "starting"
+
+  # Upstream #29208: turns stuck retrying a failing provider could stay running forever, blocking
+  # unattended threads, scheduled tasks and delegated children.
+  @backlog @mc @priority-high
+  Scenario: A turn stuck in provider retries for 10 minutes fails instead of running forever
+    Given a running turn enters a provider retry loop that never recovers
+    When the turn stays stuck in provider retries for 10 minutes
+    Then the MC fails the turn so unattended threads, scheduled tasks and delegated children do not hang indefinitely

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36753
 #   https://github.com/pingdotgg/t3code/pull/31149
 #   https://github.com/pingdotgg/t3code/pull/25911
 #   https://github.com/pingdotgg/t3code/pull/34461
@@ -1971,6 +1972,14 @@ Feature: Codex
     Then "Update Codex" is offered beside "Change account"
     And updating verifies the package checksum and keeps the previous install if the checksum does not match
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
+
+  # Upstream #36753: when desktop ChatGPT sign-in failed or timed out, the error message told the
+  # user to paste a redirect URL below even though the card and reconnect picker have no such field.
+  @backlog @desktop @plugin-codex @priority-low
+  Scenario: Desktop ChatGPT sign-in failure does not point to a missing redirect URL field
+    Given the user starts ChatGPT sign-in for Codex on the desktop setup card or reconnect picker
+    When desktop sign-in fails or times out
+    Then the error asks the user to try again without referring to a redirect URL input field
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

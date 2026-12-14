@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28628
 #   https://github.com/pingdotgg/t3code/pull/24309
 #   https://github.com/pingdotgg/t3code/pull/24761
 #   https://github.com/pingdotgg/t3code/pull/25919
@@ -916,3 +917,19 @@ Feature: Connection health
     When the direct route fails with a retryable error during reconnect
     Then the client skips the silent route instead of waiting out its full descriptor timeout
     But the silent route is still tried when no other route was attempted or the only other failure is blocked
+
+  # Upstream #28628: on mobile, tapping Reconnect or Retry now on a switched-off environment's
+  # thread pill, terminal, review sheet or file preview did nothing until the user flipped the
+  # switch in Settings.
+  @backlog @mobile
+  Scenario Outline: Mobile reconnect and Retry now switch a turned-off environment back on
+    Given the environment "build-box" is switched off in Settings on mobile
+    When the user taps "<control>" for "build-box"
+    Then "build-box" is switched back on and reconnects
+
+    Examples:
+      | control                                |
+      | Reconnect on the thread banner         |
+      | Retry now on the terminal notice       |
+      | Retry now on the review sheet notice   |
+      | Retry now on the file preview notice   |

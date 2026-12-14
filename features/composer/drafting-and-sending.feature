@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36732
 #   https://github.com/pingdotgg/t3code/pull/22777
 #   docs/user/composer.md (message limits, sending, background prompts, multiple models)
 #   packages/qml/HalC2/Bricks/Composer.qml (text sync, submit, draft target, the folding toolbar, Send's accent)
@@ -338,3 +339,13 @@ Feature: Drafting and sending a message
     When the user presses Mod+Enter
     Then the new thread starts in the foreground
     And pressing Mod+Shift+Enter instead starts a new thread in the background
+
+  # Upstream #36732: discarding a draft while a pasted image was still compressing let the late
+  # compression result recreate an image-only draft and broke Undo on a discarded new-thread draft.
+  @backlog @desktop
+  Scenario: Discarding a draft cancels in-flight image compression so it stays discarded
+    Given the user pasted an image into a thread draft and compression is still running
+    When the user discards the draft before compression finishes
+    And the image compression finishes afterward
+    Then the draft stays discarded and does not reappear as an image-only draft
+    And choosing Undo restores the saved prompt text without the cancelled image

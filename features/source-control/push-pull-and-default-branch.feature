@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29619
+#   https://github.com/pingdotgg/t3code/pull/36786
+#   https://github.com/pingdotgg/t3code/pull/29845
 #   https://github.com/pingdotgg/t3code/pull/33581
 #   https://github.com/pingdotgg/t3code/pull/22107
 #   https://github.com/pingdotgg/t3code/pull/18716
@@ -314,3 +317,39 @@ Feature: Pushing, pulling and guarding the default branch
     Given a repository uses slow checkout filters such as Git LFS that take longer than 30 seconds
     When the MC runs an automatic pull or refreshes a pull request branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
+
+  # Upstream #29619: after a remote branch was deleted and its tracking ref pruned, status still
+  # reported an upstream with no divergence so Push returned "up to date" without republishing it.
+  @backlog @mc
+  Scenario: Pushing a branch whose remote branch was deleted republishes it
+    Given a local branch previously tracked a remote branch that was deleted and pruned
+    When the user pushes or runs Commit & push on that branch
+    Then HAL-C2 treats the gone remote tracking branch as unpublished and pushes it to its configured remote again
+
+  # Upstream #36786: when Push was disabled on a dirty worktree (either with no commits to push
+  # or behind upstream), its tooltip wrongly blamed uncommitted local changes even though Push
+  # works with uncommitted edits.
+  @backlog @desktop @priority-low
+  Scenario Outline: A disabled Push tooltip names the real blocker even with local uncommitted edits
+    Given the branch has uncommitted local edits and <branch_state>
+    When the user hovers over the disabled Push action
+    Then the tooltip explains "<reason>" rather than asking to commit or stash local changes
+
+    Examples:
+      | branch_state                    | reason                    |
+      | no local commits ahead          | no local commits to push  |
+      | upstream commits behind         | branch is behind upstream |
+
+  # Upstream #29845: on the default branch with unpushed commits and local edits, the confirmation
+  # dialog for Push and Create PR offered "Check out feature branch & continue" even though the
+  # server rejects feature-branch checkout for non-committing actions.
+  @backlog @desktop
+  Scenario Outline: Push and Create PR on the default branch disable "Check out feature branch & continue"
+    Given the thread is on the default branch with unpushed commits and uncommitted local edits
+    When the user opens the confirmation dialog for <action>
+    Then "Check out feature branch & continue" is disabled with an explanation while continuing on the current branch remains available
+
+    Examples:
+      | action    |
+      | Push      |
+      | Create PR |

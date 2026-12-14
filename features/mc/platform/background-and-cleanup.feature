@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29027
 #   https://github.com/pingdotgg/t3code/pull/15738
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   apps/server-ex/lib/hal_c2/background_policy.ex (presets, leases, run_scope_work?)
@@ -231,3 +232,11 @@ Feature: Background work and storage cleanup on the MC
     When the MC sweeps storage
     Then artifacts older than 3 days are removed
     And newer ones stay
+
+  # Upstream #29027: storage cleanup kept a finished thread's checkout outside the Scratch folder
+  # when it had no branch, but misreported the reason as "Thread is running or has pending work".
+  @backlog @mc @priority-low
+  Scenario: Storage cleanup names "Thread has no branch" for an idle branchless checkout outside Scratch
+    Given a finished idle thread points to a checkout outside the Scratch folder with no branch
+    When storage cleanup runs
+    Then the folder is kept and reported as "Thread has no branch" rather than busy

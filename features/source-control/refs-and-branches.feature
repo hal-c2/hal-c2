@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28575
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -538,3 +539,11 @@ Feature: Picking, switching and creating branches
     Then the switch fails and no untracked local "feature" branch is left behind
     When the lock clears and the user selects "origin/feature" again
     Then local branch "feature" is checked out tracking "origin/feature"
+
+  # Upstream #28575: switching branches in the composer or thread details briefly reverted the
+  # branch label back to the old branch while the server finished refreshing status.
+  @backlog @desktop @mc @priority-low
+  Scenario: Switching branches does not flip the branch label back to the old branch
+    Given the thread is on branch "main"
+    When the user switches to branch "feature/login" in the composer or thread details
+    Then the server publishes the new branch before replying and the branch label stays on "feature/login" without flashing back to "main"

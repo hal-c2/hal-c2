@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33475
 #   https://github.com/pingdotgg/t3code/pull/33474
 #   https://github.com/pingdotgg/t3code/pull/26983
 #   https://github.com/pingdotgg/t3code/pull/23852
@@ -364,3 +365,11 @@ Feature: Linking pull requests to threads
   Scenario: A pull request opened with "gh pr new" is linked to the thread
     When the agent in "Cart totals" runs "gh pr new" and it prints the new pull request's address
     Then "Cart totals" is linked to that pull request as one the thread created
+
+  # Upstream #33475: the GitLab auto-link pattern matched only "glab mr create" and missed
+  # GitLab CLI's documented "glab mr new" alias.
+  @backlog @mc @priority-low
+  Scenario: Running "glab mr new" in a turn links the created GitLab merge request to the thread
+    Given an agent runs "glab mr new" from the shell in a GitLab project
+    When the command succeeds and prints the new merge request URL
+    Then HAL-C2 links the merge request to the thread just as it does for "glab mr create"

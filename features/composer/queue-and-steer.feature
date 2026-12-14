@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29570
+#   https://github.com/pingdotgg/t3code/pull/29699
 #   https://github.com/pingdotgg/t3code/pull/30889
 #   https://github.com/pingdotgg/t3code/pull/34597
 #   https://github.com/pingdotgg/t3code/pull/27310
@@ -744,6 +746,25 @@ Feature: Follow-ups while the agent is working
   # (providers/claude.feature) has to land first. The Codex rows also need dispatch to
   # route a goal command around the queue and stop the running turn for it.
   @blocked
+
+  # Upstream #29570: cancelling or discarding an edit of a queued message left staged uploads and
+  # image previews allocated until expiry, including when cancelled mid-save.
+  @backlog @desktop @priority-low
+  Scenario: Cancelling a queued-message edit releases its staged uploads
+    Given the user is editing a queued message and added a staged attachment
+    When the user cancels or discards the edit
+    Then the newly staged attachment and preview are released
+    And if a save was already in flight, resources not owned by any surviving draft are released once it settles
+
+  # Upstream #29699: editing a queued message to remove an attachment left its stored file on disk
+  # indefinitely, while cleanup must still keep files referenced by thread history or a live fork.
+  @backlog @mc
+  Scenario: Removing an attachment while editing a queued message cleans up the dropped file
+    Given a queued message carries a unique attachment and another attachment also shown in thread history or a live fork
+    When the user saves an edit that removes both attachments from the queued message
+    Then the unique attachment file is scheduled for cleanup and removed
+    And the attachment still referenced by thread history or a live fork is kept
+
   Rule: A goal command takes over the running turn on Codex and Claude
 
     # Upstream #25426: a new goal, or /goal resume, sent into a running turn stops it and runs first.

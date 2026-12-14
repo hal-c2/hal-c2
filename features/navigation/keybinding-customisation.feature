@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29612
 #   https://github.com/pingdotgg/t3code/pull/15825
 #   https://github.com/pingdotgg/t3code/pull/21062
 #   docs/user/keybindings.md (keybindings.json, rule shape, when keys, precedence)
@@ -278,3 +279,20 @@ Feature: Customising keybindings
         | thread.next   | !previewFocus | the preview has focus | does not run |
         | thread.next   | previewOpen   | the preview is open   | runs         |
         | thread.jump.1 | !previewOpen  | the preview is open   | does not run |
+
+    # Upstream #29612: the sidebar.toggle shortcut handler omitted terminalFocus, previewFocus,
+    # terminalOpen and previewOpen, so a custom binding like when "!terminalFocus" still intercepted
+    # Ctrl+B inside a terminal.
+    @backlog @desktop @priority-low
+    Scenario Outline: The sidebar shortcut honours terminal and preview focus conditions
+      Given "sidebar.toggle" is bound to ctrl+b when "<condition>"
+      And <state>
+      When the user presses ctrl+b
+      Then "sidebar.toggle" <outcome>
+
+      Examples:
+        | condition       | state                     | outcome      |
+        | !terminalFocus  | a terminal has focus      | does not run |
+        | !terminalFocus  | the composer has focus    | runs         |
+        | previewFocus    | the preview has focus     | runs         |
+        | previewOpen     | the preview is closed     | does not run |

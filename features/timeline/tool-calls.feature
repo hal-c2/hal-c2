@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36793
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1632,3 +1633,12 @@ Feature: Tool calls and file changes
     When the user views the timeline
     Then each work row aligns its timestamp with the right edge of the worked-for timestamp
     And entries without expandable details omit a disclosure chevron
+
+  # Upstream #36793: commands that printed a JSON object shaped like a legacy Claude Bash result
+  # lost their braces, keys, extra fields and trailing newline when expanded.
+  @backlog @mc @shared
+  Scenario: Command output that happens to be a JSON object stays literal when expanded
+    Given a shell command prints a JSON object containing keys like "stdout" and "requestId" with a trailing newline
+    When the user expands that command's output in the work log
+    Then the literal JSON object including its braces, "requestId" field and trailing newline is preserved verbatim
+    And legacy Claude envelope unpacking applies only to rows recorded by Claude before October 8, 2026

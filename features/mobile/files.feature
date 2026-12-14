@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29822
 #   https://github.com/pingdotgg/t3code/pull/21276
 #   https://github.com/pingdotgg/t3code/pull/27850
 #   https://github.com/pingdotgg/t3code/pull/18388
@@ -887,3 +888,17 @@ Feature: Browsing a thread's files on a phone
     Given the user opens a long HTML file preview on iOS
     When the user flicks to scroll down
     Then the preview coasts smoothly with normal iOS scroll deceleration instead of stopping dead
+
+  # Upstream #29822: mobile's workspace file viewer only offered Markdown preview for .md and .mdx,
+  # missing .markdown, .mdown and .mkd.
+  @backlog @mobile @priority-low
+  Scenario Outline: Mobile offers Markdown preview for alternate Markdown file extensions
+    Given the workspace contains "<file>"
+    When the user opens "<file>" in the mobile file viewer
+    Then Markdown Preview mode is offered while Source remains the default mode
+
+    Examples:
+      | file            |
+      | notes.markdown  |
+      | guide.mdown     |
+      | readme.mkd      |

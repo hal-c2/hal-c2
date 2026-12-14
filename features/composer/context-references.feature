@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29834
+#   https://github.com/pingdotgg/t3code/pull/33341
 #   https://github.com/pingdotgg/t3code/pull/34181
 #   https://github.com/pingdotgg/t3code/pull/32702
 #   https://github.com/pingdotgg/t3code/pull/34479
@@ -1280,3 +1282,21 @@ Feature: Referencing files, skills, commands and context
     And pull request 11 updated at "2026-04-01T10:00:00Z"
     When the user types "#"
     Then pull request 11 is offered before pull request 10
+
+  # Upstream #29834: a preview annotation comment longer than the 8,000-character context limit
+  # failed schema decoding and was silently dropped from the sent message.
+  @backlog @desktop
+  Scenario: A long preview annotation comment is truncated instead of dropped
+    Given the user writes a preview annotation comment longer than 8,000 characters
+    When the user attaches and sends the message
+    Then the preview annotation is kept in the message with its picked elements and screenshot
+    And its comment is truncated to 8,000 characters with a truncation marker
+
+  # Upstream #33341: Claude skill discovery ignored CLAUDE_CODE_PLUGIN_DIRS (from the process
+  # environment or Claude's settings.json env block), so inline plugin skills were missing from
+  # mid-prompt slash menus and $skill mentions.
+  @backlog @mc @plugin-claude
+  Scenario: Skills from CLAUDE_CODE_PLUGIN_DIRS plugins appear in the composer
+    Given Claude's environment or settings.json sets CLAUDE_CODE_PLUGIN_DIRS to a plugin folder with skills
+    When the user opens the slash menu mid-prompt or types a "$" skill mention in a Claude thread
+    Then the skills from that plugin folder are listed and can be invoked

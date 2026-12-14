@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28644
+#   https://github.com/pingdotgg/t3code/pull/36779
+#   https://github.com/pingdotgg/t3code/pull/36758
 #   https://github.com/pingdotgg/t3code/pull/32190
 #   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
@@ -2015,3 +2018,29 @@ Feature: Formatted messages
     Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
     When the table is rendered on the phone
     Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #28644: link extraction truncated bare file link destinations at the first ")", so
+  # same-named files inside folders with parentheses (such as Next.js route groups) lost their
+  # disambiguating parent folder labels and missed folder text in thread search.
+  @backlog @shared @priority-low
+  Scenario: File links with parentheses in their paths keep disambiguating parent folder labels
+    Given a message links both "app/(a)/page.tsx" and "app/(b)/page.tsx"
+    When the message is rendered in the timeline and indexed for search
+    Then the two file chips keep their parent folder labels "(a)/page.tsx" and "(b)/page.tsx" and remain searchable by folder name
+
+  # Upstream #36779: bare URLs followed by Arabic punctuation (comma, semicolon, question mark or
+  # full stop) absorbed the punctuation and closing bold markers into the link target.
+  @backlog @shared @priority-low
+  Scenario: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
+    Given an assistant message contains a bare URL immediately followed by an Arabic comma, semicolon, question mark or full stop
+    When the message is rendered in the timeline
+    Then the link target stops before the Arabic punctuation and any surrounding bold formatting stays intact
+
+  # Upstream #36758: relative Codex citations containing filename punctuation like "%", "#" or "?"
+  # (e.g. "reports/100% #1? draft.md") rendered as ordinary links and failed to open the local file.
+  @backlog @shared
+  Scenario: Relative Codex citations with filename punctuation open the local file
+    Given a workspace contains the file "reports/100% #1? draft.md"
+    And a message includes a relative Codex citation to "reports/100% #1? draft.md"
+    When the user clicks the citation
+    Then the local file opens in the file viewer showing its contents instead of failing as an ordinary link

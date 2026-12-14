@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29996
 #   https://github.com/pingdotgg/t3code/pull/34346
 #   https://github.com/pingdotgg/t3code/pull/21258
 #   https://github.com/pingdotgg/t3code/pull/17132
@@ -371,3 +372,13 @@ Feature: Exploring project files
     Given a project has many expanded folders saved in the Files tree
     When the Files tree remounts
     Then every saved expanded folder is restored without overflowing or losing state
+
+  # Upstream #29996: opening or refreshing a folder with tens of thousands of siblings froze the
+  # Files panel because incremental sorted insertions shifted existing siblings on each entry.
+  @backlog @desktop @priority-low
+  Scenario: Opening or refreshing a very large folder stays responsive in the Files panel
+    Given a project folder contains tens of thousands of sibling entries
+    And the user has expanded folders, a selected file or an active file search
+    When the user opens or refreshes that large folder in the Files panel
+    Then the tree reconciles in a batch rebuild without freezing the panel
+    And expanded folders, the selected file and active search are preserved

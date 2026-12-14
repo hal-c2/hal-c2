@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29629
 #   https://github.com/pingdotgg/t3code/pull/24276
 #   https://github.com/pingdotgg/t3code/pull/24682
 #   https://github.com/pingdotgg/t3code/pull/24602
@@ -872,3 +873,11 @@ Feature: Reviewing changes on a phone
     Given the user opens a pull request review, inline comment or comment edit sheet on Android
     When the keyboard opens or the comment text grows tall
     Then the sheet content scrolls so the submit action stays reachable
+
+  # Upstream #29629: review comment cards on mobile called trim() on the diff excerpt, stripping
+  # trailing blank context lines and trailing whitespace on the last selected line.
+  @backlog @mobile @priority-low
+  Scenario: Mobile review comment cards preserve a trailing blank line in their diff excerpt
+    Given a sent message carries an inline review comment whose selected diff ends on a blank line or trailing whitespace
+    When mobile renders the review comment card or its plain-text fallback
+    Then the trailing blank line and trailing whitespace are kept instead of stripped

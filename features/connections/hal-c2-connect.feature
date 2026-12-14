@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29760
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1328,3 +1329,12 @@ Feature: HAL-C2 Connect
   Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
     Given connecting to the HAL-C2 Connect address fails local DNS resolution
     Then the error checks public DNS and reports whether the host exists there
+
+  # Upstream #29760: documents attached by a guest on a shared thread had their text extracted
+  # into sidecar files for the agent, and cleaned up on rollback. Dropped with guest links.
+  @dropped @mc
+  Scenario: Documents attached by a guest have their text extracted for the agent
+    Given a guest attaches a document to a shared thread
+    When the owner sends that message to an agent
+    Then the document's extracted text sidecar is created for the agent
+    And if sending fails and rolls back, the sidecar is removed with the attachment

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29857
 #   https://github.com/pingdotgg/t3code/pull/32713
 #   https://github.com/pingdotgg/t3code/pull/25947
 #   https://github.com/pingdotgg/t3code/pull/34509
@@ -1801,3 +1802,12 @@ Feature: Acting on a pull request
     Given a project checkout is a fork whose GitHub base repository is the upstream repository
     When the user creates a pull request from a branch pushed to the fork
     Then the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds
+
+  # Upstream #29857: mobile PR merging ignored the environment/project default merge method and
+  # fell back to the last method used on that phone or squash.
+  @backlog @mobile
+  Scenario: Mobile pull request merging honours the project's default merge method
+    Given the project overrides its default pull request merge method to "Create a merge commit"
+    And the user previously squash-merged a different PR on mobile
+    When the user merges a PR in that project on mobile without explicitly picking another method
+    Then it uses the project's default merge method when allowed by the repository, falling back to last-used, squash and first-allowed

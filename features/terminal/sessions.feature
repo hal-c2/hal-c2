@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36647
+#   https://github.com/pingdotgg/t3code/pull/29654
 #   https://github.com/pingdotgg/t3code/pull/22295
 #   https://github.com/pingdotgg/t3code/pull/13359
 #   https://github.com/pingdotgg/t3code/pull/19685
@@ -446,6 +448,23 @@ Feature: Terminal sessions
       And the thread has since moved to a worktree
       When the user opens that terminal again
       Then it opens in the project's checkout
+
+    # Upstream #36647: leaving a narrow mobile terminal with Back kept its cached attach stream
+    # alive, preventing a wider desktop viewer from reclaiming the shared PTY column width.
+    @backlog @shared
+    Scenario: Closing a narrow terminal view releases the shared terminal grid for wider viewers
+      Given a desktop client and a narrow mobile client are attached to the same thread terminal
+      When the user leaves the mobile terminal view
+      Then the mobile attach stream closes and the desktop viewer reclaims its full column width
+
+    # Upstream #29654: closing and reopening a terminal while the first terminal.open was still
+    # waiting on a workspace lease reused the same terminal id and let the earlier close event
+    # kill the newly opened shell.
+    @backlog @desktop
+    Scenario: Reopening a terminal while its first open is still pending does not close the new shell
+      Given opening a thread terminal is delayed waiting on a workspace lease
+      When the user closes the pending terminal and immediately opens a new one
+      Then the earlier close event does not close the new terminal viewport or kill its shell
 
   Rule: Settling a thread closes its idle shells and leaves running commands alone
 

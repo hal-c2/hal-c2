@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29846
 #   https://github.com/pingdotgg/t3code/pull/26195
 #   https://github.com/pingdotgg/t3code/pull/27327
 #   https://github.com/pingdotgg/t3code/pull/26112
@@ -1287,3 +1288,11 @@ Feature: The thread list
     Given a collapsed project folder in the sidebar shows a hidden-thread count
     When the user moves keyboard focus to that folder's "New thread" button
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
+
+  # Upstream #29846: the new-thread project picker ignored a saved manual project order and fell
+  # back to project load order instead of matching the sidebar and command palette.
+  @backlog @desktop @priority-low
+  Scenario: The new-thread project picker follows the saved manual project order
+    Given projects have a saved manual project order with "beta" ahead of "alpha"
+    When the user opens the new-thread project picker
+    Then the current project leads and remaining projects follow the saved manual order with pinned groups prioritised

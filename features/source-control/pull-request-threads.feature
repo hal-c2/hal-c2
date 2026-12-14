@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29867
+#   https://github.com/pingdotgg/t3code/pull/29791
 #   https://github.com/pingdotgg/t3code/pull/29595
 #   https://github.com/pingdotgg/t3code/pull/23848
 #   https://github.com/pingdotgg/t3code/pull/25052
@@ -1241,3 +1243,27 @@ Feature: Threads that work on or link pull requests
     And a closed pull request offers reopen
     And a draft offers ready for review
     And a pull request from another repository acts through that repository's project
+
+  # Upstream #29867: on web, the linked pull request menu offered "Watch for changes" on settled,
+  # archived and subagent threads even though the server always refuses it.
+  @backlog @desktop @priority-low
+  Scenario Outline: Linked pull requests hide "Watch for changes" on threads that cannot start a watch
+    Given <thread_state> has a linked pull request that is not currently watched
+    When the user opens the pull request's action menu
+    Then "Watch for changes" is not offered
+    And if the link is already watched, "Stop watching" remains available
+
+    Examples:
+      | thread_state        |
+      | a settled thread    |
+      | an archived thread  |
+      | a subagent thread   |
+
+  # Upstream #29791: GitLab MR discovery queried --per-page 1, so a newer merge request from a
+  # fork using the same branch name hid the project's own open merge request.
+  @backlog @mc
+  Scenario: A fork's merge request with the same branch name does not hide a GitLab branch's own MR
+    Given a GitLab project has an open merge request for branch "feature"
+    And a fork opened a newer merge request from its own branch also named "feature"
+    When the MC checks the GitLab merge request for the local "feature" branch
+    Then it fetches a full page of candidates, matches by owner and finds the project's own merge request

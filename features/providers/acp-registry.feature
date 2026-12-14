@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36719
+#   https://github.com/pingdotgg/t3code/pull/28851
+#   https://github.com/pingdotgg/t3code/pull/28797
+#   https://github.com/pingdotgg/t3code/pull/29422
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/33604
 #   https://github.com/pingdotgg/t3code/pull/34246
@@ -2892,3 +2896,42 @@ Feature: ACP registry agents
     When the user sends a follow-up message
     Then the MC retries the prompt until the agent accepts it and completes the turn
     And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
+
+  # Upstream #36719: ACP process-tree teardown on Linux called lstat on /proc entries and threw
+  # ENOENT when short-lived processes exited mid-scan, poisoning the ACP session.
+  @backlog @mc @plugin-acp-registry
+  Scenario: ACP teardown on Linux survives short-lived processes exiting during the /proc scan
+    Given an ACP thread is stopped on Linux while unrelated short-lived processes exit concurrently
+    When the MC scans /proc to tear down the ACP process tree
+    Then vanished /proc entries are skipped without ENOENT and a follow-up message in the session succeeds
+
+  # Upstream #28851: an empty or whitespace-only line on stdout from an ACP agent threw
+  # AcpProtocolParseError and ended the session.
+  @backlog @mc @plugin-acp-registry
+  Scenario: A blank line on stdout from an ACP agent is ignored without ending the session
+    Given an ACP agent session is running a turn
+    When the agent writes a blank or whitespace-only line between JSON-RPC messages on stdout
+    Then the blank line is skipped and the session continues normally
+    And a malformed non-blank line still fails the session
+
+  # Upstream #28797: ACP turns ending with stop reasons refusal, max_tokens or max_turn_requests
+  # were recorded as completed instead of failed.
+  @backlog @mc @plugin-acp-registry
+  Scenario Outline: ACP turns stopped by refusal or limits fail instead of showing as completed
+    Given an ACP turn is running
+    When the agent ends the prompt with stop reason "<reason>"
+    Then the turn fails with code "<reason>" and an explanation instead of showing as completed
+
+    Examples:
+      | reason            |
+      | refusal           |
+      | max_tokens        |
+      | max_turn_requests |
+
+  # Upstream #29422: streaming ACP subagent replies rewrote the database and pushed full messages
+  # on every chunk instead of coalescing on a flush interval and flushing on completion or replace.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: Streaming ACP subagent replies coalesce intermediate chunks before persisting
+    Given an ACP agent streams a long subagent reply across many consecutive chunks
+    Then the first chunk emits promptly while intermediate chunks are coalesced on a flush interval
+    And subagent completion or a replace update flushes the final text before the terminal status

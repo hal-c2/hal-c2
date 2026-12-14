@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28388
 #   https://github.com/pingdotgg/t3code/pull/23617
 #   https://github.com/pingdotgg/t3code/pull/23626
 #   https://github.com/pingdotgg/t3code/pull/24331
@@ -433,3 +434,18 @@ Feature: Answering the agent's questions from the composer
     And the user adds a review comment on "src/auth.ts" lines 10 to 14 to the answer
     When the user submits the answer
     Then the agent receives the file path, line range, comment text and diff lines of that review comment
+
+  # Upstream #28388: pressing a digit inside an open dialog, menu, combobox or select while an
+  # agent question was pending answered the question behind it.
+  @backlog @desktop
+  Scenario Outline: Number keys in an open overlay do not answer a pending question
+    Given the agent is asking a question with numbered choices
+    And focus is inside <overlay>
+    When the user presses "1"
+    Then the pending question is not answered
+
+    Examples:
+      | overlay                |
+      | a modal dialog         |
+      | an open menu or popup  |
+      | a select or combobox   |
