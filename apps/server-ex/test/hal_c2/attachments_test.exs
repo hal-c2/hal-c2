@@ -855,6 +855,74 @@ defmodule HalC2.AttachmentsTest do
                text <> "\n\n[Attached image \"w.png\" is saved at: /a/w.png]"
     end
 
+    test "a Snap Shot's controls leave out what their window already says" do
+      node = fn role, fields, children ->
+        Map.merge(%{"role" => role, "bounds" => nil, "children" => children}, fields)
+      end
+
+      at = %{"x" => 10, "y" => 20, "width" => 80, "height" => 30}
+
+      close =
+        node.(
+          "button",
+          %{"name" => "Close", "description" => "Close  the Window", "actions" => ["press"]},
+          []
+        )
+
+      row =
+        node.("row", %{"name" => "Ada: Report", "bounds" => at}, [
+          node.("group", %{}, [
+            node.("static_text", %{"name" => "Ada: Report"}, []),
+            node.(
+              "button",
+              %{
+                "name" => "Delete",
+                "description" => "Delete the message",
+                "actions" => ["press", "show_menu"]
+              },
+              []
+            )
+          ]),
+          node.("separator", %{}, []),
+          node.("group", %{"name" => "Ada: Report"}, [])
+        ])
+
+      root = node.("window", %{"name" => "Inbox"}, [close, node.("tab_group", %{}, []), row])
+
+      snap =
+        put_in(@snap.source["accessibility"], %{
+          "format" => "element-tree",
+          "coordinateSpace" => "captured-image",
+          "imageSize" => %{"width" => 800, "height" => 600},
+          "root" => root
+        })
+
+      [note] = Attachments.window_notes([snap])
+      [_intro, json | _] = String.split(note, "\n")
+
+      assert JSON.decode!(json)["accessibility"]["root"] == %{
+               "role" => "window",
+               "name" => "Inbox",
+               "children" => [
+                 %{"role" => "button", "name" => "Close"},
+                 %{
+                   "role" => "row",
+                   "name" => "Ada: Report",
+                   "bounds" => at,
+                   "children" => [
+                     %{
+                       "role" => "button",
+                       "name" => "Delete",
+                       "description" => "Delete the message",
+                       "actions" => ["show_menu"]
+                     },
+                     %{"role" => "group", "name" => "Ada: Report"}
+                   ]
+                 }
+               ]
+             }
+    end
+
     test "where a file is saved goes in even past 120,000 characters" do
       text = String.duplicate("a", 120_000)
       pdf = %{type: "file", name: "spec.pdf", path: "/a/spec.pdf"}

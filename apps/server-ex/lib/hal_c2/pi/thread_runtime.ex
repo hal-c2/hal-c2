@@ -1371,8 +1371,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   # The Pi `prompt` params for a message: HAL-C2's `$skill`s as Pi's own commands,
   # images Pi takes natively inline (still named by their saved path, so Pi can
   # read, copy or edit the file), every other file as the path it is saved at,
-  # and a file whose saved copy cannot be found named as unavailable. An attachment's
-  # `path` is the MC's own saved copy (`HalC2.Attachments`), never a client's path.
+  # a file whose saved copy cannot be found named as unavailable, then what each Snap
+  # Shot read from its window, within the input limit (`HalC2.Attachments.with_window_notes/2`).
+  # An attachment's `path` is the MC's own saved copy (`HalC2.Attachments`), never a client's path.
   # A turn's handoff (`history`) goes after its `/skill:` commands (`HalC2.Pi.message/3`).
   # Only the user's words are read for commands and `$skill` mentions, not the handoff.
   defp prompt_payload(state, text, attachments, history \\ nil) do
@@ -1397,9 +1398,11 @@ defmodule HalC2.Pi.ThreadRuntime do
           true ->
             []
         end
-      end) ++ HalC2.Attachments.window_notes(attachments)
+      end)
 
-    message = if lines == [], do: expanded, else: expanded <> "\n\n" <> Enum.join(lines, "\n")
+    message =
+      if(lines == [], do: expanded, else: expanded <> "\n\n" <> Enum.join(lines, "\n"))
+      |> HalC2.Attachments.with_window_notes(attachments)
 
     payload =
       if images == [],
