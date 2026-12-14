@@ -1,6 +1,8 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/29143
 #   https://github.com/pingdotgg/t3code/pull/33774
+#   https://github.com/pingdotgg/t3code/pull/30853
+#   https://github.com/pingdotgg/t3code/pull/36999
 #   https://github.com/pingdotgg/t3code/pull/24482
 #   https://github.com/pingdotgg/t3code/pull/25532
 #   https://github.com/pingdotgg/t3code/pull/33126
@@ -1794,3 +1796,19 @@ Feature: Writing to an agent from a phone
     Given a thread has an active turn running on a narrow viewport with the composer unfocused and collapsed
     Then the collapsed composer's primary button shows Stop instead of a disabled send button
     And activating Stop interrupts the running turn
+
+  # Upstream #30853: on Android, an anchored menu opened while the on-screen keyboard was up
+  # stayed floating mid-screen after the keyboard closed.
+  @backlog @mobile @priority-low
+  Scenario: Android menus opened over the keyboard close when the keyboard hides
+    Given the user opens an anchored composer menu on Android while the on-screen keyboard is visible
+    When the user dismisses the on-screen keyboard
+    Then the anchored menu closes instead of staying stranded mid-screen
+
+  # Upstream #36999: opening the model picker or tapping a provider on a touch screen focused the
+  # search input and raised the on-screen keyboard every time.
+  @backlog @mobile @priority-low
+  Scenario: Choosing a provider in the model picker does not raise the phone keyboard
+    Given the user opens the model picker on a touch device
+    When the user taps a provider in the model picker
+    Then the search box is not auto-focused and the on-screen keyboard does not pop up

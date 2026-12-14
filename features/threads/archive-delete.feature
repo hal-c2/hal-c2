@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26078
 #   https://github.com/pingdotgg/t3code/pull/36909
 #   https://github.com/pingdotgg/t3code/pull/36800
+#   https://github.com/pingdotgg/t3code/pull/30428
 #   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
@@ -397,3 +398,11 @@ Feature: Archiving and deleting threads
     When the user opens a different thread before the deletion completes
     And the deletion finishes
     Then the newly opened thread stays open instead of jumping to another fallback thread or Home
+
+  # Upstream #30428: opening a project from search or falling back after deleting the open thread
+  # could land on a task delegated from a linked environment instead of a normal user thread.
+  @backlog @shared
+  Scenario: Opening a project or deleting the open thread skips tasks delegated from another environment
+    Given a project has both ordinary user threads and a thread delegated from a linked environment
+    When the user opens the project from the command palette or deletes the currently open thread
+    Then the client selects the latest ordinary thread in that project and skips the delegated task thread

@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/32122
 #   https://github.com/pingdotgg/t3code/pull/31788
 #   https://github.com/pingdotgg/t3code/pull/37025
+#   https://github.com/pingdotgg/t3code/pull/31090
 #   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
@@ -668,3 +669,11 @@ Feature: Importing history from agents already used on this machine
     Given a hundred recent transcripts contain only metadata and an older one contains a conversation
     When the user imports the project's sessions
     Then the conversation imports with no skipped or failed sessions
+
+  # Upstream #31090: imported Codex desktop sessions beginning with an injected
+  # external_codex_apps_open_page context block used that markup as the thread title.
+  @backlog @mc @priority-low
+  Scenario: Imported Codex session titles skip leading injected page-context blocks
+    Given a Codex desktop session begins with an injected page-context record before the user's real prompt
+    When the MC derives a title while importing that session
+    Then it skips the injected page-context preamble and derives the title from the user's actual prompt

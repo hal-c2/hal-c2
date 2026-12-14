@@ -6,6 +6,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36849
 #   https://github.com/pingdotgg/t3code/pull/36845
 #   https://github.com/pingdotgg/t3code/pull/36824
+#   https://github.com/pingdotgg/t3code/pull/37010
 #   https://github.com/pingdotgg/t3code/pull/26522
 #   https://github.com/pingdotgg/t3code/pull/21356
 #   https://github.com/pingdotgg/t3code/pull/21355
@@ -853,3 +854,11 @@ Feature: Attaching images and files to a message
     Given the Windows desktop app is connected to a local WSL backend (primary or secondary)
     When the user drops or pastes a Windows folder such as "C:\Projects\shop" into the composer
     Then the folder is accepted and inserted using its translated WSL path rather than refusing it or inserting the raw Windows path
+
+  # Upstream #37010: overlapping image pastes could reverse their inline references in the prompt
+  # when the first image finished preparing before the second.
+  @backlog @desktop @priority-low
+  Scenario: Overlapping image pastes keep their order in the prompt
+    Given the user pastes two images into the composer in quick succession while both are still preparing
+    When the first image finishes preparing before or after the second
+    Then the two inline image references appear in the composer in the order the user pasted them

@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29149
 #   https://github.com/pingdotgg/t3code/pull/36360
 #   https://github.com/pingdotgg/t3code/pull/35913
+#   https://github.com/pingdotgg/t3code/pull/30976
 #   https://github.com/pingdotgg/t3code/pull/27588
 #   https://github.com/pingdotgg/t3code/pull/18143
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -470,3 +471,10 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Given no local project matches a public pull request on a host that supports remote reads
     When the agent requests its review guide
     Then the MC reads the guide using the caller's project
+
+  # Upstream #30976: MCP list tools rejected a limit above their hidden maximum with a schema error
+  # instead of clamping it to the maximum like hal_c2_thread_read does.
+  @backlog @mc
+  Scenario: MCP list tools clamp oversized limit arguments instead of failing
+    When an agent calls "hal_c2_project_list", "hal_c2_queue_list", or "hal_c2_preview_list" with a limit above its maximum
+    Then the MC clamps the limit to the tool's upper bound and returns results instead of failing argument validation

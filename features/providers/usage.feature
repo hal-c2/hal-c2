@@ -3,6 +3,8 @@
 #   https://github.com/pingdotgg/t3code/pull/36367
 #   https://github.com/pingdotgg/t3code/pull/36727
 #   https://github.com/pingdotgg/t3code/pull/33725
+#   https://github.com/pingdotgg/t3code/pull/30565
+#   https://github.com/pingdotgg/t3code/pull/30694
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -793,3 +795,19 @@ Feature: Usage
     Given Windows and a WSL environment both read transcripts from the same underlying provider directory
     When the user views Usage across environments
     Then each shared transcript is counted only once
+
+  # Upstream #30565: OpenCode 2 records automatic and manual compaction spend on dedicated
+  # compaction messages, which were omitted from OpenCode usage totals.
+  @backlog @mc @plugin-opencode
+  Scenario: OpenCode usage totals include tokens and cost spent on OpenCode 2 compaction
+    Given an OpenCode 2 session performed automatic or manual compaction with recorded token and cost usage
+    When the MC computes usage totals for that session
+    Then the compaction tokens and cost are included alongside assistant message usage
+
+  # Upstream #30694: Grok usage deduplicated turns by session and per-process prompt counter,
+  # dropping turns after a session resumed in a new process where the counter restarted.
+  @backlog @mc @plugin-grok
+  Scenario: Grok usage counts turns from resumed sessions without dropping restarted prompt indices
+    Given a Grok session ran turns, resumed in a new process, and ran additional turns whose prompt counter restarted
+    When the MC aggregates Grok usage
+    Then turns from both the original and resumed processes are counted while exact duplicate events are still deduplicated

@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33107
 #   https://github.com/pingdotgg/t3code/pull/31816
 #   https://github.com/pingdotgg/t3code/pull/34308
+#   https://github.com/pingdotgg/t3code/pull/31246
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -965,3 +966,12 @@ Feature: The MC working with its host machine
     Given both a prerelease Zed binary and stable Zed are installed on Windows with the prerelease earlier on PATH
     When the user opens a workspace with generic "Zed"
     Then stable Zed is launched rather than the prerelease install
+
+  # Upstream #31246: Open in preferred editor and Reveal in Finder/Explorer passed literal "~/..."
+  # paths without expanding "~" when the project directory was outside the user's home folder.
+  @backlog @mc
+  Scenario: Open in editor and Reveal expand home-relative file links from projects outside the home folder
+    Given a project is located outside the user's home directory (for example under "/Volumes" or "/tmp")
+    And an agent message links a home-relative file such as "~/notes.md"
+    When the user clicks Open in preferred editor or Reveal in file manager on that link
+    Then the MC expands "~/" to the user's home directory before launching the editor or file manager

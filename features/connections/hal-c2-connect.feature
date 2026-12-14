@@ -5,6 +5,8 @@
 #   https://github.com/pingdotgg/t3code/pull/29764
 #   https://github.com/pingdotgg/t3code/pull/32183
 #   https://github.com/pingdotgg/t3code/pull/33822
+#   https://github.com/pingdotgg/t3code/pull/30718
+#   https://github.com/pingdotgg/t3code/pull/30940
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1441,3 +1443,19 @@ Feature: HAL-C2 Connect
     Given the Windows desktop has a local WSL backend linked to the cloud relay
     When the user views cloud relay connection rows in settings or onboarding
     Then the desktop's own WSL backend is omitted from the offered relay routes
+
+  # Dropped: HAL-C2 Connect guest links are not part of HAL-C2.
+  # Upstream #30718: guest messages already placed by "Load earlier turns" returned as stale
+  # "Sent" footer bubbles after reconnecting.
+  @dropped @desktop
+  Scenario: Guest messages placed by loading earlier history stay out of the guest footer after reconnect
+    Given a guest viewer loaded earlier turns containing a previously sent guest message
+    When the guest session reconnects
+    Then that message does not reappear as a stale "Sent" bubble in the footer
+
+  # Dropped: HAL-C2 Connect built-in relay is not part of HAL-C2.
+  # Upstream #30940: built-in relay connection spans exported environment.label (the computer name).
+  @dropped @shared
+  Scenario: Built-in relay connection spans omit the machine's label
+    When a client records a built-in relay connection-attempt telemetry span
+    Then the span retains the environment ID and target metadata but omits "environment.label"

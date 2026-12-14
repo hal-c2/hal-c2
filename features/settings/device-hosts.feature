@@ -2,6 +2,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35928
 #   https://github.com/pingdotgg/t3code/pull/35774
 #   https://github.com/pingdotgg/t3code/pull/31695
+#   https://github.com/pingdotgg/t3code/pull/36951
+#   https://github.com/pingdotgg/t3code/pull/29466
+#   https://github.com/pingdotgg/t3code/pull/29490
 #   https://github.com/pingdotgg/t3code/pull/26706
 #   https://github.com/pingdotgg/t3code/pull/25259
 #   https://github.com/pingdotgg/t3code/pull/17440
@@ -363,6 +366,32 @@ Feature: Device hosts
   # Upstream #25259: a Simlock pool leases iOS simulators and Android emulators from a gateway the
   # user runs; HAL-C2 never installs Simlock. It is an alpha behind Labs.
   @priority-low
+
+    # Upstream #36951: Expo renamed EAS Simulator to Expo Simulators and updated session limits
+    # to paid accounts with 115-minute sessions and 30-minute idle shutdown.
+    @backlog @desktop @priority-low
+    Scenario: Cloud Expo simulator hosts are labelled Expo Simulators with current session limit help
+      When the user manages or opens an Expo cloud simulator host in Settings or the Devices panel
+      Then the UI labels the feature "Expo Simulators", each device an "Expo Simulator", and fields as "Expo host" and "Expo project"
+      And the session limit help states that Expo Simulators requires a paid Expo account with sessions up to 115 minutes and 30-minute idle stop
+
+    # Upstream #29466: variant app.config.js files failed EAS project detection with "No EAS
+    # project to run the session under".
+    @backlog @mc @priority-low
+    Scenario: Expo Simulators finds the Expo project of variant app.config.js configurations
+      Given a thread's project defines its Expo project ID inside a variant "app.config.js"
+      When the user starts an Expo Simulator session for that thread
+      Then the MC resolves the Expo project from the variant config instead of failing with no project found
+
+    # Upstream #29490: HAL-C2 pre-checked the Expo owner's device-run-sessions gate and could
+    # refuse accounts that Expo's own session API would allow.
+    @backlog @mc @priority-low
+    Scenario: Expo Simulators lets Expo's API decide account access directly
+      Given the user starts an Expo Simulator session on an account
+      When the MC requests the session from Expo
+      Then it submits the session request directly without a separate client-side access pre-check
+      And any refusal returned by Expo is still recorded and shown to the user
+
   Rule: Simlock pool hosts
 
     # Upstream #25259: the Simlock source is hidden until Labs turns it on.

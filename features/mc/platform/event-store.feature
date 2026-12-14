@@ -1,6 +1,8 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35728
 #   https://github.com/pingdotgg/t3code/pull/36898
+#   https://github.com/pingdotgg/t3code/pull/30066
+#   https://github.com/pingdotgg/t3code/pull/30818
 #   https://github.com/pingdotgg/t3code/pull/29956
 #   https://github.com/pingdotgg/t3code/pull/23496
 #   https://github.com/pingdotgg/t3code/pull/24571
@@ -418,3 +420,20 @@ Feature: The MC's event store and projections
     Given a stored user message has a malformed payload alongside a valid queued message
     When the MC starts and reads the queue
     Then it reports one queued message
+
+  # Upstream #30066: SQLite databases migrated via page-level backup retained auto_vacuum=NONE and
+  # never returned freed pages to disk.
+  @backlog @mc @priority-low
+  Scenario: Migrated SQLite databases enable incremental auto-vacuum so freed space returns to disk
+    Given a SQLite state database was created by migrating an older database with auto_vacuum disabled
+    When the MC initializes the migrated database
+    Then incremental auto-vacuum is enabled so reclaimed freelist pages can be returned to disk
+
+  # Upstream #30818: if a SQLite read-only worker failed to start once, the reader pool stayed off
+  # permanently for the lifetime of the server.
+  @backlog @mc @priority-high
+  Scenario: The SQLite reader pool recovers after a transient startup failure
+    Given starting the SQLite read-only worker pool fails transiently on a WAL-mode database
+    When the MC continues serving reads through the writer and runs background retries with backoff
+    Then the reader pool comes back online once workers start successfully
+    And if the database is not in WAL mode, the reader pool stays disabled without retrying

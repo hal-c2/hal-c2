@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36696
+#   https://github.com/pingdotgg/t3code/pull/36656
 #   https://github.com/pingdotgg/t3code/pull/26324
 #   docs/user/appearance.md (Environment themes, Publish a theme)
 #   https://github.com/pingdotgg/t3code/pull/32405
@@ -91,6 +92,15 @@ Feature: Environment themes and the desktop shell theme
       When valid theme files of 30 KB each are written into the themes folder
       Then the published themes together stay within 192 KB
       And the files that do not fit are not published
+
+    # Upstream #36656: theme CSS raised its cap from 20,000 to 50,000 characters and derived the
+    # per-file (316,384 bytes) and total published theme size limits from that cap.
+    @backlog @mc @priority-low
+    Scenario: A published theme may include up to 50,000 characters of custom CSS
+      Given a theme definition carries up to 50,000 characters of custom CSS
+      When the MC validates and publishes that theme
+      Then the theme is accepted within the expanded per-file and total published size caps
+      And a theme whose custom CSS exceeds 50,000 characters is rejected
 
   Rule: Following published themes
 

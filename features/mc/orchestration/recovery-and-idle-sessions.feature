@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25603
 #   https://github.com/pingdotgg/t3code/pull/27222
 #   https://github.com/pingdotgg/t3code/pull/27836
 #   https://github.com/pingdotgg/t3code/pull/20306
@@ -887,3 +888,11 @@ Feature: Recovering from restarts and releasing idle sessions
     When the thread continues with a subsequent turn
     Then the cut-off tool call is closed out cleanly
     And the thread does not stay stuck showing "Waiting on background task"
+
+  # Upstream #25603: the automatic crash-recovery guard forgot older crashes after five minutes,
+  # allowing an unfinished turn to crash and restart the server indefinitely.
+  @backlog @mc @priority-high
+  Scenario: The crash recovery budget is preserved cumulatively across server restarts
+    Given an unfinished turn has repeatedly caused server process losses across restarts even more than five minutes apart
+    When the cumulative process-loss count reaches the recovery limit on the fourth recovery attempt
+    Then automatic recovery is declined instead of restarting the turn indefinitely, while planned shutdowns do not spend the budget

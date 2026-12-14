@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30969
 #   https://github.com/pingdotgg/t3code/pull/22295
 #   https://github.com/pingdotgg/t3code/pull/13359
 #   https://github.com/pingdotgg/t3code/pull/19685
@@ -365,6 +366,14 @@ Feature: Terminal sessions
       Given two threads store terminal history in the same history directory
       When a terminal lookup or cleanup resolves a legacy history name starting with "terminal_" in any letter case
       Then the legacy lookup rejects that name so one thread can never read or delete another thread's history
+
+    # Upstream #30969: normalizing $SHELL split on the first space, breaking login shell paths
+    # that contain a space such as "/Users/Jane Doe/.local/bin/fish".
+    @backlog @mc
+    Scenario: Terminals start a $SHELL whose path contains spaces
+      Given the user's "$SHELL" path contains a space such as "/Users/Jane Doe/.local/bin/fish"
+      When the MC opens an integrated terminal
+      Then it starts that shell path intact while still splitting trailing flags like "/bin/bash -l"
 
   Rule: Clients open and hide the terminal without stopping it
 

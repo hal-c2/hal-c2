@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34081
 #   https://github.com/pingdotgg/t3code/pull/15825
 #   https://github.com/pingdotgg/t3code/pull/21062
 #   docs/user/keybindings.md (keybindings.json, rule shape, when keys, precedence)
@@ -287,3 +288,11 @@ Feature: Customising keybindings
         | thread.next   | !previewFocus | the preview has focus | does not run |
         | thread.next   | previewOpen   | the preview is open   | runs         |
         | thread.jump.1 | !previewOpen  | the preview is open   | does not run |
+
+    # Upstream #34081: thread shortcut contexts omitted rightPanelOpen, so custom keybindings
+    # conditioned on rightPanelOpen or !rightPanelOpen always saw the panel as closed.
+    @backlog @desktop @priority-low
+    Scenario: Custom thread shortcuts honour the rightPanelOpen condition
+      Given a custom shortcut binds a key to toggle the right panel when "!rightPanelOpen" and to open a new right-panel tab when "rightPanelOpen && !terminalFocus"
+      When the user presses that key with the right panel closed and then again once the right panel is open
+      Then the first press opens the right panel and the second press opens a new tab in it

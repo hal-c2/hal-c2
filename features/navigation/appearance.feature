@@ -1,6 +1,8 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/28081
 #   https://github.com/pingdotgg/t3code/pull/33795
+#   https://github.com/pingdotgg/t3code/pull/22795
+#   https://github.com/pingdotgg/t3code/pull/31318
 #   https://github.com/pingdotgg/t3code/pull/24209
 #   https://github.com/pingdotgg/t3code/pull/22100
 #   https://github.com/pingdotgg/t3code/pull/24193
@@ -242,6 +244,14 @@ Feature: Appearance
       Given the active theme sets a distinct "messageForeground" color
       When the user views a sent user message in the timeline
       Then the message text renders in the theme's "messageForeground" color rather than the global foreground color
+
+    # Upstream #31318: legacy theme alias lookup read inherited Object.prototype properties such
+    # as "constructor", preventing a published environment theme with that ID from being selected.
+    @backlog @desktop @priority-low
+    Scenario: Published environment themes whose IDs match JavaScript property names stay selectable
+      Given the MC publishes an environment theme whose ID is "constructor"
+      When the user selects that theme in Appearance settings and reloads
+      Then the published "constructor" theme is applied and restored instead of falling back to the default palette
 
   Rule: Interface
 
@@ -722,3 +732,11 @@ Feature: Appearance
       When the user changes the Word wrap setting in Appearance
       Then the open views using the default update immediately to match the new setting
       And the view with a local override keeps its chosen wrap state
+
+    # Upstream #22795: in short windows, the font picker kept a fixed inner height so its list
+    # clipped fonts at the bottom and hid top entries when scrolling back up.
+    @backlog @desktop @priority-low
+    Scenario: The font picker scrolls to every font in a short window
+      Given the Settings window is shorter than the full font list
+      When the user opens the font picker and scrolls to the bottom and back to the top
+      Then every font from the default entry to the last entry is reachable without clipping

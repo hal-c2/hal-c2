@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36626
 #   https://github.com/pingdotgg/t3code/pull/34446
 #   https://github.com/pingdotgg/t3code/pull/36347
+#   https://github.com/pingdotgg/t3code/pull/30107
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -596,3 +597,11 @@ Feature: Picking, switching and creating branches
     Given a detailed Git status diff is taking a long time to finish in a large checkout
     When the branch changes and a branch refresh runs
     Then the MC reads HEAD directly and publishes the updated branch immediately without waiting for the detailed status diff
+
+  # Upstream #30107: after an agent ran "git switch" itself, cached ref metadata still mapped the
+  # previously checked-out branch to the current worktree so picking it in the branch picker did nothing.
+  @backlog @mc @desktop
+  Scenario: Picking the previous branch after an agent switches branches checks it out again
+    Given a thread was on branch "main" and the agent ran "git switch feature" inside the workspace
+    When the user picks "main" in the branch picker
+    Then the workspace switches back to "main" instead of treating cached branch metadata as already checked out

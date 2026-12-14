@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25269
 #   https://github.com/pingdotgg/t3code/pull/35614
 #   https://github.com/pingdotgg/t3code/pull/33435
+#   https://github.com/pingdotgg/t3code/pull/31009
 #   https://github.com/pingdotgg/t3code/pull/26195
 #   https://github.com/pingdotgg/t3code/pull/27327
 #   https://github.com/pingdotgg/t3code/pull/26112
@@ -1378,3 +1379,12 @@ Feature: The thread list
     Given project "scratch" and project "shop" display per-project settled thread counts
     When a settled thread moves from "scratch" to "shop"
     Then both projects' settled counts refresh immediately to reflect the move
+
+  # Upstream #31009: inline-renaming a sidebar thread shifted the row and kept the thread details
+  # hover card open over part of the sidebar while typing.
+  @backlog @desktop @priority-low
+  Scenario: Renaming a thread in the sidebar edits in place without the hover card covering it
+    Given the user hovers a thread row in the sidebar so its details card appears
+    When the user starts renaming that thread in place
+    Then the details hover card stays closed while the title is being edited
+    And the row stays in place without shifting neighbouring rows

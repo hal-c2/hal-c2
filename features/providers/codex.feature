@@ -11,6 +11,10 @@
 #   https://github.com/pingdotgg/t3code/pull/32177
 #   https://github.com/pingdotgg/t3code/pull/37029
 #   https://github.com/pingdotgg/t3code/pull/31192
+#   https://github.com/pingdotgg/t3code/pull/22617
+#   https://github.com/pingdotgg/t3code/pull/30639
+#   https://github.com/pingdotgg/t3code/pull/30712
+#   https://github.com/pingdotgg/t3code/pull/30387
 #   https://github.com/pingdotgg/t3code/pull/31149
 #   https://github.com/pingdotgg/t3code/pull/25911
 #   https://github.com/pingdotgg/t3code/pull/34461
@@ -2097,6 +2101,23 @@ Feature: Codex
     When the user or HAL-C2 intentionally stops that background server
     Then Codex is not woken with a command-crashed notification
 
+  # Upstream #22617: Codex turn/plan/updated todo_list items stayed marked as running even after
+  # their run had finished.
+  @backlog
+  Scenario: Codex plan updates do not stay marked as running after the turn ends
+    Given a Codex turn emits a plan update
+    When the plan update is recorded and the turn finishes
+    Then the plan item is marked completed rather than remaining stuck in running state
+
+  # Upstream #30639: Codex terminal connection errors without an HTTP status (such as
+  # responseStreamDisconnected, responseStreamConnectionFailed, or httpConnectionFailed) were
+  # misclassified instead of recorded as transport errors.
+  @backlog
+  Scenario: Codex terminal connection failures without an HTTP status preserve transport error classification
+    Given a Codex turn fails with a structured connection error carrying no HTTP status
+    When the turn ends with that error
+    Then the MC classifies the terminal failure as a transport error while preserving usage-limit precedence for 429 errors
+
   Rule: An MCP app a Codex tool returns runs inside the thread
 
     # Upstream #16236: a tool result pointing at a ui:// resource is an MCP app.
@@ -2197,3 +2218,19 @@ Feature: Codex
       Given Codex has unloaded the native thread hosting an MCP app
       When the user interacts with the app
       Then the thread resumes and the original operation succeeds without a second user action
+
+    # Upstream #30712: an MCP app downloading unnamed embedded content from a URL with a query
+    # string or fragment suggested the suffix (e.g. "version=2") instead of the basename.
+    @backlog @shared
+    Scenario: MCP app downloads derive default filenames before URI query or fragment suffixes
+      Given an MCP app triggers a file download for unnamed embedded content at "https://example.invalid/report.csv?version=2"
+      When the client suggests a filename for the download
+      Then it strips the query or fragment suffix first and suggests "report.csv"
+
+    # Upstream #30387: a late teardown callback from an older MCP app instance could close the
+    # newer instance that had already replaced it after reload or restart.
+    @backlog @desktop @mobile
+    Scenario: A late teardown from a previous MCP app instance does not close its replacement
+      Given an MCP app is reloaded or restarted so a new host instance replaces the old one
+      When a late teardown request arrives from the superseded instance
+      Then the client ignores the stale teardown and keeps the replacement MCP app open

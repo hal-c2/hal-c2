@@ -6,6 +6,8 @@
 #   https://github.com/pingdotgg/t3code/pull/32331
 #   https://github.com/pingdotgg/t3code/pull/34958
 #   https://github.com/pingdotgg/t3code/pull/31905
+#   https://github.com/pingdotgg/t3code/pull/15622
+#   https://github.com/pingdotgg/t3code/pull/30334
 #   https://github.com/pingdotgg/t3code/pull/32573
 #   https://github.com/pingdotgg/t3code/pull/33426
 #   https://github.com/pingdotgg/t3code/pull/33420
@@ -1732,3 +1734,19 @@ Feature: Delegating tasks to subagents
     Given a thread delegates a task to a Codex provider
     When the MC launches the child session
     Then the Codex session is started with its thread source marked as a subagent
+
+  # Upstream #15622: blocking delegate_task calls could outlive an MCP client's request timeout
+  # before returning the child task handle needed to track or recover the child.
+  @backlog @mc @priority-high
+  Scenario: Blocking delegated task calls return task handles before client MCP timeouts
+    Given a parent agent calls "delegate_task" in blocking mode and the child runs longer than the bounded observation window
+    When the observation window elapses
+    Then the tool returns the child task handles and recovery guidance before the MCP client times out
+
+  # Upstream #30334: subagents spawned by a remotely delegated thread inherited delegatedFrom and
+  # falsely displayed the remote parent as their own parent.
+  @backlog @mc
+  Scenario: Subagent threads do not inherit the remote parent their parent thread was delegated from
+    Given a linked environment delegated a thread to this environment with a "delegatedFrom" reference
+    When that delegated thread spawns a local subagent child thread
+    Then the subagent thread does not inherit "delegatedFrom" and shows its immediate parent rather than the remote parent

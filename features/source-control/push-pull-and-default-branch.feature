@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36695
 #   https://github.com/pingdotgg/t3code/pull/24047
+#   https://github.com/pingdotgg/t3code/pull/30059
 #   https://github.com/pingdotgg/t3code/pull/33581
 #   https://github.com/pingdotgg/t3code/pull/22107
 #   https://github.com/pingdotgg/t3code/pull/18716
@@ -364,3 +365,11 @@ Feature: Pushing, pulling and guarding the default branch
     Given a repository has a single remote named "github" whose default branch is "trunk"
     When the MC reads git status for the repository
     Then the default branch is detected as "trunk" from "github" rather than guessing "main" or "master"
+
+  # Upstream #30059: clicking Pull waited behind queued background status fetches for other open
+  # repositories instead of claiming its own queued fetch and starting immediately.
+  @backlog @mc
+  Scenario: Pulling a repository does not wait behind queued background fetches for other repositories
+    Given several repositories have background status fetches queued ahead of the active repository
+    When the user triggers Pull on the active repository
+    Then Pull claims its queued background fetch and starts immediately while still waiting if a fetch for the same repository is already running

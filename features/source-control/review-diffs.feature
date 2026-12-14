@@ -3,6 +3,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36302
 #   https://github.com/pingdotgg/t3code/pull/35304
 #   https://github.com/pingdotgg/t3code/pull/33310
+#   https://github.com/pingdotgg/t3code/pull/30394
+#   https://github.com/pingdotgg/t3code/pull/23167
+#   https://github.com/pingdotgg/t3code/pull/36995
 #   https://github.com/pingdotgg/t3code/pull/29575
 #   https://github.com/pingdotgg/t3code/pull/27960
 #   https://github.com/pingdotgg/t3code/pull/29579
@@ -819,3 +822,28 @@ Feature: Reviewing working tree and branch changes
     Given a diff contains two sections for the same file
     When the user folds the second section
     Then the first section stays open and the second is folded
+
+  # Upstream #30394: copying a file path from a diff header in a Windows workspace put forward
+  # slashes on the clipboard instead of Windows backslash separators.
+  @backlog @desktop @priority-low
+  Scenario: Copying a file path from a diff header uses Windows separators in a Windows workspace
+    Given the user is viewing a diff for a Windows workspace
+    When the user copies a changed file's path from its diff header
+    Then the clipboard receives the path with Windows backslash separators
+    And macOS and Linux workspaces keep forward slashes
+
+  # Upstream #23167: on Linux and macOS, Open and Reveal from a diff header turned a literal
+  # backslash in a filename into a folder separator and opened the wrong path.
+  @backlog @desktop @priority-low
+  Scenario: Diff Open and Reveal reach a file whose name contains a backslash on POSIX systems
+    Given a Linux or macOS repository has changes to a file literally named "back\slash.txt"
+    When the user clicks Open or Reveal on that file in the diff panel
+    Then the action targets "back\slash.txt" instead of treating the backslash as a directory separator
+
+  # Upstream #36995: clicking Collapse all or Expand all in the diff panel remounted the diff
+  # viewer and lost the user's scroll position.
+  @backlog @desktop @priority-low
+  Scenario: Collapse all and Expand all keep the diff viewer on the file in view
+    Given the user has scrolled to a file partway through a multi-file diff
+    When the user clicks Collapse all or Expand all
+    Then the diff viewer stays on the file in view without tearing down and resetting scroll position

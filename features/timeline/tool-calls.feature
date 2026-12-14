@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24042
 #   https://github.com/pingdotgg/t3code/pull/36321
 #   https://github.com/pingdotgg/t3code/pull/34332
+#   https://github.com/pingdotgg/t3code/pull/30806
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1696,3 +1697,11 @@ Feature: Tool calls and file changes
     Given an inline html_render page in the timeline contains form controls with associated labels
     When the user clicks a label inside that rendered page
     Then the associated control activates while the conversation timeline keeps its scroll position
+
+  # Upstream #30806: pretty-printing JSON tool output parsed through JavaScript Number and
+  # silently rounded integers beyond 2^53 such as 64-bit IDs.
+  @backlog @shared
+  Scenario: Tool output displays integers beyond 2^53 without rounding
+    Given a tool returns JSON text containing a 64-bit integer such as 9007199254740993 or 1234567890123456789
+    When the work log formats that tool output for display
+    Then the exact integer digits are preserved without floating-point rounding

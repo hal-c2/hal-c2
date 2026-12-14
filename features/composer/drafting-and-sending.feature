@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/31880
+#   https://github.com/pingdotgg/t3code/pull/30947
 #   https://github.com/pingdotgg/t3code/pull/22777
 #   docs/user/composer.md (message limits, sending, background prompts, multiple models)
 #   packages/qml/HalC2/Bricks/Composer.qml (text sync, submit, draft target, the folding toolbar, Send's accent)
@@ -362,3 +363,12 @@ Feature: Drafting and sending a message
     And the prompt is empty
     When the user presses Enter in the composer
     Then the interrupted thread resumes
+
+  # Upstream #30947: a send waiting on attachment uploads cleared the active composer when it
+  # finished even if the user had already switched to another thread.
+  @backlog @desktop @priority-high
+  Scenario: A send that finishes after leaving its thread does not clear the open thread's composer
+    Given the user sends a message with an attachment in thread "t1" whose upload takes a moment
+    And while the upload is still in flight the user switches to thread "t2" and types a draft
+    When the send in "t1" finishes
+    Then the draft in thread "t2" remains intact in the composer
