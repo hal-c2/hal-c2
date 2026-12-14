@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26433
+#   https://github.com/pingdotgg/t3code/pull/28319
 #   https://github.com/pingdotgg/t3code/pull/23519
 #   https://github.com/pingdotgg/t3code/pull/19055
 #   https://github.com/pingdotgg/t3code/pull/19928
@@ -38,10 +40,33 @@
 #   apps/web/src/routes/_chat.tsx (thread shortcuts wait for the command palette; one project needs no chooser)
 #   https://github.com/pingdotgg/t3code/pull/28091
 #   https://github.com/pingdotgg/t3code/pull/24134
+#   https://github.com/pingdotgg/t3code/pull/33987
+#   https://github.com/pingdotgg/t3code/pull/26408
+#   https://github.com/pingdotgg/t3code/pull/23568
 
 Feature: Keybindings
   Every command has an id, and most have a default shortcut that only applies in a given
   context. "mod" is Command on macOS and Ctrl everywhere else.
+
+  # Upstream #26433: thread navigation shortcuts work from the terminal and macOS composer.
+  @backlog @tui @priority-high
+  Scenario: Thread shortcuts work from the terminal
+    Given the terminal has focus and the binding permits terminal use
+    When the user invokes a previous, next or numbered thread shortcut
+    Then the app changes threads without sending keystrokes to the shell
+
+  # Upstream #26433: thread navigation shortcuts work from the terminal and macOS composer.
+  @backlog @priority-high
+  Scenario: Thread navigation takes precedence over macOS text movement
+    Given a thread shortcut also moves the insertion point on macOS
+    When the user invokes it while composing
+    Then the app switches threads
+
+  # Upstream #28319: PageUp and PageDown shortcut labels no longer read Pageup and Pagedown.
+  @backlog @shared @priority-low
+  Scenario: Page keys keep their standard names
+    When the user reads shortcuts bound to PageUp and PageDown
+    Then the key names read "PageUp" and "PageDown"
 
   Rule: Every default binding runs its command in its context
 
@@ -417,6 +442,15 @@ Feature: Keybindings
         | Windows  | ctrl+alt+shift+meta+space  | Ctrl+Alt+Shift+Meta+Space |
         | Linux    | mod+esc                    | Ctrl+Esc     |
 
+    # Upstream #26408: on layouts with a dedicated "+" key, Ctrl + "+" matched the US key at that
+    # spot, such as "]" for go forward, so the app never zoomed.
+    @backlog @desktop
+    Scenario: Ctrl + "+" zooms on a layout with its own plus key
+      Given the user's layout is German, where "+" is on the key QWERTY has as "]"
+      When the user presses Ctrl and "+"
+      Then the app zooms in
+      And it does not go forward
+
   Rule: What the commands do
 
     @desktop
@@ -648,6 +682,13 @@ Feature: Keybindings
       When the user presses mod+l
       Then the preview's address is not focused
 
+    # Upstream #33987: regenerating a thread's title gained a command the user can bind.
+    @backlog @desktop
+    Scenario: Regenerating the thread's title can be bound to a key
+      Given the user binds "mod+shift+t" to regenerating the thread's title
+      When the user presses "mod+shift+t" in a thread
+      Then the thread's title is regenerated
+
   Rule: Shortcuts move between threads
 
     Background:
@@ -712,3 +753,11 @@ Feature: Keybindings
       And the user opens "env-a:t2" from the sidebar
       When the user presses mod+[
       Then the window shows "env-a:t1"
+
+    # Upstream #23568: Mod+1..9 and Mod+Shift+[/] stopped switching threads when the sidebar was
+    # collapsed in a narrow window.
+    @backlog @desktop
+    Scenario: Thread switching shortcuts still work when the sidebar is closed in a narrow window
+      Given the window is narrow and the sidebar is closed
+      When the user presses Mod+2 or Mod+Shift+]
+      Then the app switches to the corresponding thread in the sidebar's order

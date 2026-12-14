@@ -9,6 +9,11 @@ defmodule HalC2.Git do
   # The process asking whether SSH answers for GitHub (`use_gh_for_github/0`).
   @asking HalC2.Git.GitHubSsh
 
+  # How long a caller waits on its run's guard or watcher, which answer at once unless
+  # the file system or the scheduler has stalled. A bound keeps the wait out of
+  # `HalC2.Credo.WaitsInChangingCode`'s way; a helper past it is killed.
+  @helper_wait 60_000
+
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
   @doc """
@@ -131,7 +136,18 @@ defmodule HalC2.Git do
           result
 
         {watcher, flag, before} ->
-          Process.exit(watcher, :kill)
+          # A watcher stopping git's group finishes first, so what git started is gone
+          # once this returns.
+          ref = Process.monitor(watcher)
+          send(watcher, :stop)
+
+          receive do
+            {:DOWN, ^ref, :process, _, _} -> :ok
+          after
+            @helper_wait ->
+              Process.exit(watcher, :kill)
+              Process.demonitor(ref, [:flush])
+          end
 
           if :atomics.get(flag, 1) == 1 or watched_bytes(watch) - before > max_write,
             do:
@@ -174,14 +190,47 @@ defmodule HalC2.Git do
   end
 
   @doc false
+  # `HalC2.Pump`'s step for `stopping_children/3`'s guard: it watches the caller and,
+  # when the caller ends before the run does, stops what git started.
+  # It makes the run's file itself once it watches, and tells the caller how that went
+  # (to `reply`, an alias the caller drops when it stops waiting): a caller that dies
+  # while the file is made cannot leave it behind, because the guard's stop comes after
+  # the file exists. A caller that gave up waiting sends `:abort`, which the guard reads
+  # only once the file is made, so the guard removes it whenever that is.
+  # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
+  # sobelow_skip ["Traversal.FileModule"]
+  def step(%{guard: file, caller: caller, reply: reply} = guard, :start) do
+    ref = Process.monitor(caller)
+    made = with :ok <- File.mkdir_p(Path.dirname(file)), do: File.touch(file)
+    send(reply, {__MODULE__, :guarding, self(), made})
+
+    case made do
+      :ok -> {:receive, %{DOWN: true, abort: true}, :infinity, %{guard | ref: ref}}
+      {:error, _reason} -> {:done, :ok}
+    end
+  end
+
+  def step(%{guard: file, ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}) do
+    stop_run(file)
+    {:done, :ok}
+  end
+
+  def step(%{guard: file}, {:message, :abort}) do
+    stop_run(file)
+    {:done, :ok}
+  end
+
   # `HalC2.Pump`'s step for `watch_writes/3`'s watcher: it watches the caller first,
   # then looks at the growth once a second until the caller ends or the bound is passed.
   def step(%{caller: caller} = watcher, :start),
-    do: {:receive, %{DOWN: true}, 1_000, %{watcher | ref: Process.monitor(caller)}}
+    do: {:receive, %{DOWN: true, stop: true}, 1_000, %{watcher | ref: Process.monitor(caller)}}
 
   def step(%{ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}), do: {:done, :ok}
 
-  def step(watcher, {:message, _other}), do: {:receive, %{DOWN: true}, 1_000, watcher}
+  def step(_watcher, {:message, :stop}), do: {:done, :ok}
+
+  def step(watcher, {:message, _other}),
+    do: {:receive, %{DOWN: true, stop: true}, 1_000, watcher}
 
   def step(watcher, :timeout) do
     if watched_bytes(watcher.watch) - watcher.before > watcher.max_write do
@@ -189,7 +238,7 @@ defmodule HalC2.Git do
       stop_children(watcher.key)
       {:done, :ok}
     else
-      {:receive, %{DOWN: true}, 1_000, watcher}
+      {:receive, %{DOWN: true, stop: true}, 1_000, watcher}
     end
   end
 
@@ -218,25 +267,69 @@ defmodule HalC2.Git do
 
   # Exile starts a program as the leader of its own session, so its children are in the
   # group its pid names; killing the task signals only the program, and only afterwards.
-  # The program says its pid before it becomes git, as Exile's stream does not tell it,
-  # and says it where `stop_children/1` can find it when the caller was killed instead.
+  # A caller that cannot run its own cleanup (killed, or a link's exit it does not
+  # trap) has a guard that watches it do so.
+  #
+  # The program is told where `stop_children/1` finds it by a file of the run's own
+  # under `state/git`: the run's guard creates it, and the program claims it before it
+  # becomes git by renaming it to carry its pid (Exile's stream does not tell it). A
+  # rename is atomic, so `stop_children/1` deleting the unclaimed file first means a
+  # program that has not claimed it yet never will: it finds the file gone and exits
+  # instead of becoming git. There is no mark to outlive the run: a stop with no run in
+  # progress finds no file and writes none, and the run removes its file, claimed or
+  # not, once it ends (the guard's stop does when the caller is gone).
+  # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
+  # sobelow_skip ["Traversal.FileModule"]
   defp stopping_children(key, argv, run) do
-    File.mkdir_p!(Path.dirname(children_file(key)))
+    file = run_file(key)
+    reply = Process.alias([:reply])
+    guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), reply: reply, ref: nil})
+
+    receive do
+      {__MODULE__, :guarding, ^guard, :ok} ->
+        :ok
+
+      {__MODULE__, :guarding, ^guard, {:error, reason}} ->
+        raise File.Error, reason: reason, action: "create run file", path: file
+    after
+      # A guard still making the file (a slow disk) removes it once it has: killing it
+      # could land after the file is made, leaving it behind.
+      @helper_wait ->
+        Process.unalias(reply)
+
+        receive do
+          {__MODULE__, :guarding, ^guard, _made} -> :ok
+        after
+          0 -> :ok
+        end
+
+        send(guard, :abort)
+        raise File.Error, reason: :etimedout, action: "create run file", path: file
+    end
 
     result =
       try do
-        run.(["sh", "-c", ~s(echo $$ > "$0"; exec "$@"), children_file(key) | argv])
+        run.([
+          "sh",
+          "-c",
+          ~s(mv "$0" "$0.$$" 2>/dev/null || exit 1; exec "$@"),
+          file | argv
+        ])
       catch
         # The caller is stopping (`within/2`): what git started goes first.
         :exit, reason ->
-          stop_children(key)
+          stop_run(file)
+          Process.exit(guard, :kill)
           exit(reason)
       end
 
+    # The guard goes last, so a caller killed during the cleanup still has it; its stop
+    # on a run already cleaned up finds nothing to do.
     if match?({:ok, {:ok, _}}, result),
-      do: File.rm(children_file(key)),
-      else: stop_children(key)
+      do: Enum.each([file | claimed(file)], &File.rm/1),
+      else: stop_run(file)
 
+    Process.exit(guard, :kill)
     result
   end
 
@@ -245,18 +338,52 @@ defmodule HalC2.Git do
   it started, and returns once they are gone. Nothing when it has ended.
   """
   def stop_children(key) do
-    file = children_file(key)
+    prefix = children_prefix(key)
+    dir = Path.dirname(prefix)
 
-    with {:ok, pid} <- File.read(file), {group, _} <- Integer.parse(pid) do
-      stop_group(group)
+    for name <- ls(dir), String.starts_with?(name, Path.basename(prefix)), uniq: true do
+      [hash, run | _] = String.split(name, ".")
+      Path.join(dir, hash <> "." <> run)
+    end
+    |> Enum.each(&stop_run/1)
+  end
+
+  # Removing the unclaimed file is the stop for a program yet to claim it; a claimed one
+  # names the group to kill.
+  # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp stop_run(file) do
+    with {:error, _} <- File.rm(file) do
+      for path <- claimed(file) do
+        with "." <> pid <- String.replace_prefix(path, file, ""),
+             {group, ""} <- Integer.parse(pid),
+             do: stop_group(group)
+
+        File.rm(path)
+      end
     end
 
-    File.rm(file)
     :ok
   end
 
-  defp children_file(key),
-    do: Path.join([HalC2.Paths.state_dir(), "git", "#{System.pid()}-#{:erlang.phash2(key)}"])
+  defp ls(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> names
+      _ -> []
+    end
+  end
+
+  # `<os pid>-<key hash>.<run>`, and `.<program pid>` once the program claimed it.
+  defp children_prefix(key),
+    do: Path.join([HalC2.Paths.state_dir(), "git", "#{System.pid()}-#{:erlang.phash2(key)}."])
+
+  defp run_file(key), do: children_prefix(key) <> "#{System.unique_integer([:positive])}"
+
+  defp claimed(file) do
+    dir = Path.dirname(file)
+    name = Path.basename(file) <> "."
+    for entry <- ls(dir), String.starts_with?(entry, name), do: Path.join(dir, entry)
+  end
 
   # SIGKILL cannot be held off, so this waits only for the kernel to take them down.
   defp stop_group(group, tries \\ 100) do

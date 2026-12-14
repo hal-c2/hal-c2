@@ -1,7 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35700
+#   https://github.com/pingdotgg/t3code/pull/34101
 #   plugins/dictation/plugin.json (the settings, the composer.actions slot)
 #   plugins/dictation/mc/dictation.ex (the speech backend: the transcription program, the recording's life)
-#   plugins/dictation/ui/DictationButton.qml (the composer's microphone and its LocalTranscriber helper)
+#   plugins/dictation/ui/DictationButton.ljos (the composer's microphone and its LocalTranscriber helper)
 #   apps/server-ex/priv/bundled-plugins.txt (dictation ships with every MC)
 #   docs/user/dictation.md
 #   features/mobile/voice-input.feature (dictating into the draft, on the phone itself)
@@ -59,7 +61,7 @@ Feature: Dictation
 
   # The microphone is shared QML over the desktop's and phone's
   # LocalTranscriber; neither runner runs this file yet. The helper it
-  # drives is proven by apps/desktop-ljos/shell/tests/local_transcriber.rs.
+  # drives is proven by apps/desktop/shell/tests/local_transcriber.rs.
   @backlog @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The composer offers a microphone only with the plugin on and a helper named
     Given dictation is on with a recording helper for devices
@@ -82,3 +84,17 @@ Feature: Dictation
     Given dictation is on with a recording helper for devices
     When the user opens the composer in the terminal client
     Then the composer offers no microphone
+
+  # Upstream #34101: removing filler words joined paragraphs even when there were no fillers.
+  @backlog @mc @plugin-dictation @priority-low
+  Scenario: Removing filler words keeps paragraphs
+    Given removing filler words is on
+    When a transcript reads "First paragraph." and then "Second paragraph." after a blank line
+    Then the text keeps the blank line between them
+
+  # Upstream #35700: a C# dictionary term no longer rewrites standalone letters.
+  @backlog @mc @priority-low
+  Scenario: A dictionary entry for C# leaves a lone letter alone
+    Given the speech dictionary contains "C#"
+    When the user dictates "type c here"
+    Then the standalone "c" stays "c"

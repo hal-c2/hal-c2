@@ -171,6 +171,30 @@ defmodule HalC2.Flows.ControlTest do
       send(waiter, :done)
     end
 
+    # Regression guard: a run waiting on another's key sat in a loop on the run's own
+    # code, so a long-held key held back the MC's release upgrades.
+    test "a run waiting on a key holds no process on the code it waits in" do
+      holder = holding(["issue-12"])
+      waiter = locked("Waiter", [])
+
+      {:ok, %{"runId" => run}} =
+        Flows.run_now(%{"flowId" => waiter.flow, "inputs" => %{"number" => 12}})
+
+      await(waiter.flow, run, &(&1["nodes"][waiter.lock]["status"] == "waiting"))
+      [{pid, _}] = Registry.lookup(Flows.Registry, {:run, waiter.flow, run})
+      settled(pid)
+
+      for module <- [Run, Lock] do
+        {^module, binary, file} = :code.get_object_code(module)
+        {:module, ^module} = :code.load_binary(module, file, binary)
+        assert for(p <- Process.list(), :erlang.check_process_code(p, module), do: p) == []
+        assert :code.soft_purge(module)
+      end
+
+      Process.exit(holder, :kill)
+      assert await(waiter.flow, run, &(&1["status"] == "completed"))
+    end
+
     # Regression guard: a run waiting on a proposal after its lock lost the key with the
     # restart, so another run on the key went through while it went on.
     test "a run waiting on a proposal takes its keys again as it goes on after a restart" do
@@ -674,6 +698,15 @@ defmodule HalC2.Flows.ControlTest do
         "from" => %{"nodeId" => from, "port" => from_port},
         "to" => %{"nodeId" => to, "port" => to_port}
       })
+  end
+
+  # Once `pid` waits in its receive, with nothing left to run.
+  defp settled(pid, tries \\ 10_000) do
+    cond do
+      Process.info(pid, :status) == {:status, :waiting} -> :ok
+      tries == 0 -> flunk("the run's process did not settle")
+      true -> settled(pid, :erlang.yield() && tries - 1)
+    end
   end
 
   # The run once `done?` holds for it, as the flow's stream says.

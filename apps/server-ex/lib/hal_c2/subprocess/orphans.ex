@@ -818,7 +818,7 @@ defmodule HalC2.Subprocess.Orphans do
   # Its verdicts: delivered, failed, and no longer that process. Any other status (no
   # pidfds in the kernel, a binary that will not load) says nothing about the program.
   @pid_kill_verdicts [0, 1, @not_that_process]
-  # Built by `vp run build:pid-kill` in a checkout; a release bundles it in priv/bin.
+  # Built by `mise run build:pid-kill` in a checkout; a release bundles it in priv/bin.
   @pid_kill_checkout Path.expand("../../../../../native/pid-kill/target", __DIR__)
 
   # The helper binary: the configured one (`false` for none), the release's, or the

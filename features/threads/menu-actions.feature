@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32507
 #   apps/desktop-qt/src/native/ThreadMenuController.cpp (the thread menu, its actions, Undo, moving)
 #   apps/desktop-qt/src/native/MenuController.cpp (the desktop's one menu and question)
 #   apps/desktop-qt/src/native/KeybindingController.cpp (thread.pin, thread.settle, thread.copyReference, thread.undo)
@@ -80,6 +81,13 @@ Feature: Running a thread's actions from its menu
       Given the MC is clustered with "mc-b", which serves "env-b"
       When the user opens the thread menu for "env-a:t1" at 40, 120
       Then the menu offers "move"
+
+    # Upstream #32507: the menu of an older settled thread not yet loaded did nothing.
+    @backlog @shared
+    Scenario: The menu of an older thread works before the thread is loaded
+      Given a settled thread from last month that has not been opened since the app started
+      When the user opens its menu and renames it
+      Then the thread is renamed
 
   Rule: Each action reports a refusal
 

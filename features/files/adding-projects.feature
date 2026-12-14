@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36366
+#   https://github.com/pingdotgg/t3code/pull/30311
+#   https://github.com/pingdotgg/t3code/pull/29617
+#   https://github.com/pingdotgg/t3code/pull/28219
+#   https://github.com/pingdotgg/t3code/pull/29947
+#   https://github.com/pingdotgg/t3code/pull/34487
 #   https://github.com/pingdotgg/t3code/pull/24915
 #   https://github.com/pingdotgg/t3code/pull/30798
 #   https://github.com/pingdotgg/t3code/pull/26068
@@ -51,6 +57,12 @@
 #   https://github.com/pingdotgg/t3code/pull/24904
 #   https://github.com/pingdotgg/t3code/pull/31642
 #   https://github.com/pingdotgg/t3code/pull/29843
+#   https://github.com/pingdotgg/t3code/pull/22226
+#   https://github.com/pingdotgg/t3code/pull/23289
+#   https://github.com/pingdotgg/t3code/pull/34978
+#   https://github.com/pingdotgg/t3code/pull/35202
+#   https://github.com/pingdotgg/t3code/pull/36228
+#   https://github.com/pingdotgg/t3code/pull/35322
 
 Feature: Adding projects
   A project is a folder on an environment. The user adds one by picking a folder on that
@@ -205,6 +217,7 @@ Feature: Adding projects
       Then an empty list is returned without an error
 
     # Upstream #28064: a reopened folder browser showed the listing it had cached minutes before.
+    # Upstream #23289: the same fix for the add-project folder picker on desktop and phone.
     @backlog @shared
     Scenario: Reopening the folder browser shows folders added or removed since
       Given the user browsed "/home/sam/code" and closed the folder browser
@@ -237,6 +250,13 @@ Feature: Adding projects
       When the user presses Tab
       Then the path reads "~/Creations/"
       And the folders inside "Creations" are listed
+
+    # Upstream #36366: a worktree container cannot be added as a checkout.
+    @backlog @mc @shared
+    Scenario: A worktree container cannot be added as a checkout
+      Given a folder holds a bare repository and its worktrees but has no checkout of its own
+      When the user adds the containing folder as a project
+      Then the folder is refused and an actual worktree can be added
 
     @tui
     Scenario: Adding a folder that is already a project opens it instead
@@ -314,12 +334,31 @@ Feature: Adding projects
       Then the MC answers that the method is not served
       And projects are listed from the shell stream and changed through project mutations
 
+    # Upstream #28219: creating a project on a machine without Git said only that the folder
+    # could not be created.
+    @backlog @mc
+    Scenario: Creating a project on a machine without Git says Git is missing
+      Given Git is not installed on the MC's machine
+      When the user creates a new project "shop"
+      Then the user is told "Git isn't installed on this machine. Install Git to create a project."
+
+    # Upstream #29617: on macOS, Finder stores accented, Korean and Japanese folder names in NFD
+    # while typed text is NFC, so the folder picker hid matching folders and offered Create instead
+    # of Add or Create & Clone.
+    @backlog @shared
+    Scenario: The folder picker matches decomposed Unicode folder names on macOS
+      Given the folder "Développement" exists on disk in decomposed Unicode (NFD)
+      When the user types "Dév" or "Développement" in the Add project or clone folder picker
+      Then "Développement" matches and is offered to add or clone into using its on-disk path
+      And if an exact literal match also exists, the literal match wins first
+
   Rule: Adding a project on the phone
 
     # The phone walks through source, repository and destination one screen at a time.
     @backlog @mobile
     Scenario: The phone offers a local folder and every way to clone
       Given "laptop" has a GitHub CLI and a GitLab CLI that are signed in
+      And GitLab is turned on in Settings > Source control
       When the user starts adding a project on the phone
       Then the user is offered a local folder
       And the user is offered a Git URL, a GitHub repository and a GitLab repository
@@ -532,6 +571,32 @@ Feature: Adding projects
       And dropping "/home/sam/shop" failed
       When the user drops "/home/sam/shop" again
       Then the project "shop" is listed for "laptop"
+
+    # Upstream #35202: dropping one or more folders on the desktop sidebar adds or unarchives
+    # each project, opens a thread in the last one, accepts folder drops over thread rows, and
+    # explains when a plain file is dropped outside a thread row. Kept beside the existing
+    # passing window-drop scenarios above.
+    @backlog @desktop
+    Scenario: Dropping one or more folders on the sidebar adds them as projects
+      Given the desktop app is connected to its own local environment
+      When the user drags local folders over the sidebar
+      Then the sidebar shows a drop target
+      When the user drops two local folders on the sidebar, one archived and one new
+      Then the archived project is unarchived and the new project is added
+      And a new thread opens in the last dropped project
+
+    # Upstream #35202: a folder dropped on a thread row adds a project while a plain file
+    # dropped outside a thread row explains that only folders can be added as projects.
+    @backlog @desktop
+    Scenario Outline: Sidebar drops tell folders and plain files apart
+      Given the desktop app is connected to its own local environment
+      When the user drops <item> <where>
+      Then <outcome>
+
+      Examples:
+        | item         | where                   | outcome                                                             |
+        | a folder     | on a thread row         | the folder is added as a project and opened                         |
+        | a plain file | on empty sidebar space  | the user is told "Only folders can be added as projects"            |
 
   Rule: Cloning a repository into a new project
 
@@ -1026,12 +1091,31 @@ Feature: Adding projects
     @backlog @desktop @tui
     Scenario: Clone sources that are ready are listed first, each unready one with its reason
       Given GitLab is signed in, GitHub is installed but signed out, and Bitbucket is not installed
+      And GitLab and Bitbucket are turned on in Settings > Source control
       When the user chooses to clone a repository
       Then the Git URL source is always ready
       And GitLab is listed before GitHub and Bitbucket
       And GitHub says it is not authenticated and points to source control settings
       And Bitbucket gives its install hint
       And a provider the environment has not reported says to open source control settings and rescan
+
+    # Upstream #22226: a clone destination chosen in the system's folder dialog was added as a
+    # project and never cloned.
+    @backlog @desktop
+    Scenario: A clone destination chosen in the system's folder dialog starts the clone
+      Given the user is choosing where to clone "acme/shop"
+      When the user picks the folder "/home/sam/code" in the system's folder dialog
+      Then "acme/shop" is cloned into "/home/sam/code/shop"
+      And a picked folder that already has the repository's name is cloned into, not below
+    # Upstream #34978: Add project and publish pickers list only GitHub by default until other
+    # hosts are switched on per environment in Settings > Source control; Git URL stays available.
+    @backlog @desktop @mobile
+    Scenario: Add project lists only GitHub until other hosts are switched on
+      Given the environment uses default source control host settings
+      When the user opens Add project or Publish Repository on desktop or mobile
+      Then GitHub and Git URL are offered while other hosting providers are hidden
+      When the user switches another host on in Settings > Source control
+      Then that host appears in Add project and Publish Repository for that environment
 
   # Upstream #22180: "Run on" can add the project to a connected machine that lacks it, cloning
   # it there and copying the gitignored files the user picks, ".env" files checked by default.
@@ -1042,6 +1126,15 @@ Feature: Adding projects
       Given "shop" is on "laptop" and the connected machine "server" does not have it
       When the user opens "Run on" for a new thread in "shop"
       Then "Add to another machine" offers "server"
+
+    # Upstream #29947: a project that gained its first Git remote during a turn kept "Add to another machine" hidden for up to a minute.
+    @backlog @mc
+    Scenario: Adding a project's first Git remote during a turn shows "Add to another machine" right away
+      Given "shop" on "laptop" has no Git remote yet and "server" is connected
+      When an agent turn adds a Git remote to "shop" and finishes
+      Then the MC refreshes "shop"'s repository identity in the background and publishes it to connected clients
+      And "Run on" offers "Add to another machine" right away without waiting for caches to expire
+
 
     @backlog @mc
     Scenario: A checkout lists its gitignored files, leaving out folders ignored whole
@@ -1151,6 +1244,24 @@ Feature: Adding projects
       When a clone of "shop" finishes into an empty folder
       Then the project's icon is the repository's favicon, not a letter
 
+    # Upstream #36228: Add to another machine capped ignored files at 200 alphabetically with no
+    # search, making ignored files sorting later unreachable.
+    @backlog @mc @desktop
+    Scenario: Adding a project to another machine can search ignored files past the first 200
+      Given the checkout of "shop" on "laptop" has more than 200 ignored files including "zz-config/.env.local"
+      When the user opens "Add to another machine" and searches ignored files for "zz-config"
+      Then "zz-config/.env.local" is returned and can be selected alongside previously selected files
+      And pressing Enter in the ignored-files search field does not submit the clone
+
+
+    # Upstream #35322: switching clone protocols in Add to another machine mangled percent-encoded paths like spaces and broke SCP-form SSH URLs.
+    @backlog @desktop
+    Scenario: Switching clone protocols preserves percent-encoded repository paths
+      Given the user is adding a project whose remote repository path contains spaces
+      When the user switches the clone protocol between HTTPS and SSH
+      Then SSH uses an "ssh://" URL that keeps the percent-encoded path intact
+      And switching back to HTTPS restores the original repository URL without double-encoding it
+
   # Upstream #26767: a No project thread's folder becomes a project where it is
   @backlog
   Rule: Turning a No project thread into a project
@@ -1196,3 +1307,18 @@ Feature: Adding projects
         | was started with No project and has a folder | offers       |
         | was started with No project and has no folder yet | does not offer |
         | belongs to the project "shop"              | does not offer |
+
+    # Upstream #34487: a symlinked scratch folder caused No project threads to be treated as a real project.
+    @backlog @mc
+    Scenario: A No project thread behind a symlinked scratch folder stays under No project
+      Given the HAL-C2 scratch directory is a symlink to another path on disk
+      When the user starts a thread with No project
+      Then the thread stays under No project rather than appearing as a separate project
+
+    # Upstream #30311: scratch thread folder names split on every non-ASCII letter, turning
+    # Vietnamese words like "tìm kiếm skill" into "t-m-ki-m-skill".
+    @backlog @mc @priority-low
+    Scenario: Scratch folder names fold Latin diacritics so Vietnamese words stay readable
+      Given the user starts a No project thread whose first message is "tìm kiếm skill" or contains "đ"/"Đ"
+      When the MC derives the scratch folder name
+      Then Latin diacritics are folded to ASCII (with "đ" mapped to "d") so the folder name reads "tim-kiem-skill"

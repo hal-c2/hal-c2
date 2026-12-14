@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 import { ProviderDriverKind, ProviderInstanceId, type ModelCapabilities } from "@hal-c2/contracts";
 
 import {

@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32738
+#   https://github.com/pingdotgg/t3code/pull/21838
+#   https://github.com/pingdotgg/t3code/pull/29857
+#   https://github.com/pingdotgg/t3code/pull/32713
+#   https://github.com/pingdotgg/t3code/pull/25947
+#   https://github.com/pingdotgg/t3code/pull/34509
 #   https://github.com/pingdotgg/t3code/pull/23475
 #   https://github.com/pingdotgg/t3code/pull/15000
 #   https://github.com/pingdotgg/t3code/pull/25588
@@ -48,6 +54,11 @@
 #   https://github.com/pingdotgg/t3code/pull/30483
 #   https://github.com/pingdotgg/t3code/pull/30453
 #   https://github.com/pingdotgg/t3code/pull/25761
+#   https://github.com/pingdotgg/t3code/pull/33093
+#   https://github.com/pingdotgg/t3code/pull/30556
+#   https://github.com/pingdotgg/t3code/pull/35055
+#   https://github.com/pingdotgg/t3code/pull/31170
+#   https://github.com/pingdotgg/t3code/pull/23439
 
 @plugin-github @plugin-forgejo
 Feature: Acting on a pull request
@@ -1709,3 +1720,129 @@ Feature: Acting on a pull request
       | link                           |
       | https://claude.com/claude-code |
       | https://claude.ai/code         |
+
+  # Upstream #33093: Cursor Origin (origin.cursor.com) joins the source control hosts, signed in
+  # through the origin CLI; its remotes were unknown hosts with no pull requests.
+  @backlog @mc @shared @priority-low
+  Scenario: A project on Cursor Origin gets pull requests like any other host
+    Given the origin CLI is installed and signed in
+    And "shop" has a remote on origin.cursor.com
+    When the user opens the pull requests of "shop"
+    Then its Cursor Origin pull requests are listed with their checks and reviews
+    And each offers to open it on Cursor Origin
+
+  # Upstream #33093: Origin ignores visibility on create, so the repository is made private after.
+  @backlog @mc @priority-low
+  Scenario: A repository published to Cursor Origin is private
+    Given a local repository with no remote
+    When the user publishes it to Cursor Origin
+    Then the new Cursor Origin repository is private
+
+  # Upstream #33093: Origin has no rebase merge.
+  @backlog @mc @shared @priority-low
+  Scenario: A Cursor Origin pull request is not offered a rebase merge
+    When the user looks at the merge options of a Cursor Origin pull request
+    Then merge and squash are offered
+    And rebase is not offered
+
+  # Upstream #33093: Origin merges a stacked pull request together with every open one below it.
+  @backlog @mc @shared @priority-low
+  Scenario: Merging a Cursor Origin pull request whose parent is open is refused
+    Given a Cursor Origin pull request stacked on another that is still open
+    When the user merges it
+    Then nothing is merged
+    And the user is told to merge the parent pull request first
+  # Upstream #30556: a merged GitLab merge request had no way to revert it.
+  @backlog @mc @priority-low
+  Scenario: Reverting a merged GitLab merge request
+    Given merge request 5 has merged into "main" on GitLab
+    When the user reverts it
+    Then a new merge request into "main" that reverts merge request 5 is opened
+
+  # Upstream #30556: a fast-forward merge without squash has no single commit to revert, and a
+  # revert GitLab cannot apply leaves no branch behind for a retry to trip over.
+  @backlog @mc @priority-low
+  Scenario Outline: A GitLab merge request that cannot be reverted says why
+    Given merge request 5 <state>
+    When the user reverts it
+    Then the user is told why it cannot be reverted
+    And no revert branch is left behind
+
+    Examples:
+      | state                                         |
+      | was merged by fast-forward as several commits |
+      | was already reverted                          |
+  # Upstream #32713: tea's short forms of its checkout command were refused.
+  @backlog @desktop @plugin-forgejo @priority-low
+  Scenario Outline: tea's short forms count as a Forgejo checkout command
+    When the user sets the Forgejo checkout command to "<command>"
+    Then the command is accepted as a checkout command
+
+    Examples:
+      | command              |
+      | tea pull checkout 42 |
+      | tea pulls co 42      |
+      | tea pr co 42         |
+
+  # Upstream #25947: GitHub answers a pull request without its head ref with the pull request and
+  # one "not found" for the comparison, and the whole pull request read as not found.
+  @backlog @mc @plugin-github
+  Scenario: A GitHub pull request missing its head ref still opens
+    Given GitHub has no head ref for open pull request 42 but still returns its details
+    When the user opens pull request 42
+    Then pull request 42 is shown with its comparison to the base unknown
+    And merging and updating its branch are still offered
+  # Upstream #34509: dismissing the pull request checkout loading toast only hid the toast while the handoff still completed.
+  @backlog @desktop
+  Scenario: Dismissing the pull request checkout toast cancels the handoff
+    Given the user started a pull request checkout action such as Fix checks or Resolve conflicts
+    And the checkout preparation toast is visible
+    When the user dismisses that toast before preparation finishes
+    Then the handoff stops without repointing the draft, attaching pull request checkout context or writing the task prompt into the composer
+  # Upstream #35055: creating a pull request from a fork whose gh default repository is the
+  # upstream repo failed because the head branch was not owner-qualified.
+  @backlog @mc @plugin-github
+  Scenario: Creating a pull request from a fork targeting an upstream base qualifies the head branch
+    Given a project checkout is a fork whose GitHub base repository is the upstream repository
+    When the user creates a pull request from a branch pushed to the fork
+    Then the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds
+
+  # Upstream #32738: fast-forward-only repositories can merge pull requests.
+  @backlog @mc @shared
+  Scenario: Forgejo accepts a fast-forward only merge
+    Given a Forgejo repository permits only fast-forward merges
+    When the user merges an eligible pull request
+    Then the target advances to the head without a merge commit
+
+  # Upstream #31170: local pull request checkout on Azure DevOps passed an unsupported --detect
+  # flag to the Azure CLI and failed.
+  @backlog @mc
+  Scenario: Local pull request checkout succeeds on Azure DevOps
+    Given an Azure DevOps repository has an open pull request
+    When the user checks out that pull request locally
+    Then the checkout succeeds without passing unsupported flags to the Azure CLI
+
+  # Upstream #23439: creating a GitLab merge request from a fork branch targeted the wrong project
+  # instead of creating the merge request in the source fork project targeting the upstream project.
+  @backlog @mc
+  Scenario: Creating a GitLab merge request from a fork targets the upstream project
+    Given a local branch pushes to a GitLab fork whose upstream repository is another GitLab project
+    When the user creates a merge request from that fork branch
+    Then the MC creates the merge request in the fork project targeting the resolved upstream project
+
+  # Upstream #21838: a server in WSL invoking the Windows Azure CLI could not let the CLI inspect
+  # the Linux checkout to detect its Azure DevOps organization and project.
+  @backlog @mc @priority-low
+  Scenario: Azure DevOps pull request commands derive organization and project scope from checkout remotes
+    Given an MC runs in an environment such as WSL where the Azure CLI cannot inspect the checkout directory directly
+    When the MC runs an Azure DevOps pull request command that needs repository scope
+    Then it derives the organization and project explicitly from Git remotes instead of relying on CLI auto-detection
+
+  # Upstream #29857: mobile PR merging ignored the environment/project default merge method and
+  # fell back to the last method used on that phone or squash.
+  @backlog @mobile
+  Scenario: Mobile pull request merging honours the project's default merge method
+    Given the project overrides its default pull request merge method to "Create a merge commit"
+    And the user previously squash-merged a different PR on mobile
+    When the user merges a PR in that project on mobile without explicitly picking another method
+    Then it uses the project's default merge method when allowed by the repository, falling back to last-used, squash and first-allowed

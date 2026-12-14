@@ -1,4 +1,16 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35919
+#   https://github.com/pingdotgg/t3code/pull/35780
+#   https://github.com/pingdotgg/t3code/pull/35770
+#   https://github.com/pingdotgg/t3code/pull/35766
+#   https://github.com/pingdotgg/t3code/pull/29625
+#   https://github.com/pingdotgg/t3code/pull/31781
+#   https://github.com/pingdotgg/t3code/pull/36870
+#   https://github.com/pingdotgg/t3code/pull/29155
+#   https://github.com/pingdotgg/t3code/pull/33845
+#   https://github.com/pingdotgg/t3code/pull/23134
+#   https://github.com/pingdotgg/t3code/pull/34460
+#   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
 #   https://github.com/pingdotgg/t3code/pull/29817
 #   https://github.com/pingdotgg/t3code/pull/31928
@@ -42,6 +54,11 @@
 #   https://github.com/pingdotgg/t3code/pull/29180
 #   https://github.com/pingdotgg/t3code/pull/29670
 #   https://github.com/pingdotgg/t3code/pull/30085
+#   https://github.com/pingdotgg/t3code/pull/33263
+#   https://github.com/pingdotgg/t3code/pull/19553
+#   https://github.com/pingdotgg/t3code/pull/34916
+#   https://github.com/pingdotgg/t3code/pull/35119
+#   https://github.com/pingdotgg/t3code/pull/24478
 
 Feature: Repository status and working tree changes
   The checkout behind a thread reports its branch, its uncommitted changes and how it stands
@@ -218,6 +235,7 @@ Feature: Repository status and working tree changes
     Then the Changes totals show the three working tree lines
     And they are never counted against the remote's default branch
 
+  # Upstream #33845: a zero Git fetch interval also stops the status upstream fetch.
   @mc
   Scenario: A fetch interval of zero never fetches on its own
     Given the automatic Git fetch interval is 0 seconds
@@ -332,15 +350,40 @@ Feature: Repository status and working tree changes
     Then "notes" becomes a git repository
 
   # Legacy: apps/server/src/git/GitManager.ts (lookupStatusPr, resolveLastKnownPr)
-  @mc @backlog
+  @mc
   Scenario: A pull request already shown stays when the host cannot be reached
     Given status showed an open pull request for "feature/tax"
     And the host now refuses or cannot be reached
     When status is read for "shop" again
     Then the status still carries that pull request
 
+  # A git action and a hand refresh ask the host again; they do not make the pull request
+  # already shown untrue, so it stays while the host cannot answer.
+  @mc
+  Scenario: A pull request already shown stays after a git action while the host cannot be reached
+    Given status showed an open pull request for "feature/tax"
+    And the host now cannot be reached
+    When a change in "shop" is committed and status is read again
+    Then the status still carries that pull request
+
+  @mc
+  Scenario: A pull request already shown stays after a hand refresh while the host cannot be reached
+    Given status showed an open pull request for "feature/tax"
+    And the host now cannot be reached
+    When the user refreshes pull requests by hand and status is read again
+    Then the status still carries that pull request
+
+  # The background poll matches a branch's own pull request from the repository's open list
+  # rather than asking for the branch alone, and that match is remembered too.
+  @mc
+  Scenario: A pull request the background poll found stays when the host cannot be reached
+    Given the background status poll of "shop" found the open pull request for "feature/tax" in the repository's open list
+    And the host now refuses or cannot be reached
+    When the status's automatic fetch runs after what the host said has gone stale
+    Then the status still carries that pull request
+
   # Legacy: apps/server/src/git/GitManager.ts (resolveLastKnownPr: remote identity)
-  @mc @backlog
+  @mc
   Scenario: A branch moved to another remote does not keep the old pull request
     Given status showed an open pull request for "feature/tax" on the remote "origin"
     And the host now cannot be reached
@@ -439,7 +482,7 @@ Feature: Repository status and working tree changes
     Then the status asked the host about "feature/tax" again
 
   # Legacy: apps/server/src/git/GitManager.ts (isUnpublishedBranch)
-  @mc @backlog
+  @mc
   Scenario: A branch that was never pushed makes no call to the host
     Given "feature/new" exists only on this machine and has no upstream
     When status is read for "shop" on "feature/new"
@@ -447,7 +490,7 @@ Feature: Repository status and working tree changes
     And the host is not asked about the branch
 
   # Legacy: apps/server/src/git/GitManager.ts (resolveLookupHeadContext)
-  @mc @backlog
+  @mc
   Scenario: A branch cut from the default branch is not given the default branch's pull requests
     Given "feature/tax" was cut from "origin/main" and still tracks it
     And an old pull request once merged "main" into another branch
@@ -456,7 +499,7 @@ Feature: Repository status and working tree changes
     And the thread is not settled because of that old pull request
 
   # Legacy: apps/server/src/git/GitManager.ts (resolveLookupHeadContext, findRemoteTrackingRemote)
-  @mc @backlog
+  @mc
   Scenario Outline: A branch cut from the default branch and pushed under its own name is looked up by that name
     Given "feature/tax" was cut from "origin/main" and still tracks it
     And the remotes <remotes> hold a branch "feature/tax"
@@ -471,14 +514,14 @@ Feature: Repository status and working tree changes
       | "fork"               | fork   |
 
   # Legacy: apps/server/src/git/GitManager.ts (matchesBranchHeadContext, GITHUB_HEAD_BRANCH_PROBE_LIMIT)
-  @mc @backlog
+  @mc
   Scenario: Another fork's branch of the same name is not taken as the branch's pull request
     Given "patch-1" is pushed to "origin" in the user's repository
     And an open pull request on the host comes from a "patch-1" branch of someone else's fork
     When status is read for "shop" on "patch-1"
     Then the status carries no pull request
 
-  @mc @backlog
+  @mc
   Scenario: A branch pushed to the user's fork without an upstream finds its pull request
     Given "fix/loader" was pushed to the remote "fork" without setting an upstream
     And an open pull request on "origin" comes from "fix/loader" on that fork
@@ -488,7 +531,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #20412: with no "origin", the branch's remote was taken for a fork, so its pull
   # request was not found and "Commit, push & PR" tried to open a second one.
-  @backlog @mc
+  @mc
   Scenario: A branch on a repository's only remote finds its pull request without an origin
     Given the only remote of "shop" is named "github"
     And an open pull request on "github" comes from "fix-tax"
@@ -498,7 +541,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #29817: on Azure DevOps a fork's newer pull request from a same-named branch took
   # the only result asked for, so the branch showed no pull request and offered to open one.
-  @backlog @mc
+  @mc
   Scenario: On Azure DevOps a fork's same-named branch does not hide the branch's own pull request
     Given "shop" has its primary remote on Azure DevOps
     And "feature" has an open pull request in "shop"
@@ -600,6 +643,7 @@ Feature: Repository status and working tree changes
     Then git is asked once for the checkout's status
     And all five get the same answer
 
+  # Upstream #24478: overlapping VCS status refreshes share one follow-up refresh instead of running once per caller.
   # Upstream #27103: every refresh a subscriber asked for ran the checkout's git commands again.
   @mc @backlog @priority-low
   Scenario: A burst of refreshes reads the checkout at most twice
@@ -737,8 +781,114 @@ Feature: Repository status and working tree changes
     When status is read for "shop"
     Then the status reports the Jujutsu driver with its bookmark and working copy changes
 
+  # Upstream #35770: Changes totals no longer lock the index during a status read.
   @mc @priority-high
   Scenario: Reading status never takes the git index lock
     Given the MC keeps the status of "shop" fresh in the background
     When the user runs "git checkout" or "git commit" in "shop" while a status read is under way
     Then the user's git command is not refused for a lock the MC holds
+
+  # Upstream #33263: opening the branch menu wiped the thread's pull request status.
+  @backlog @shared
+  Scenario: Opening the branch menu keeps the pull request status
+    Given the thread's branch has an open pull request with passing checks
+    When the user opens the branch menu
+    Then the pull request and its checks are still shown
+  # Upstream #19553: the Changes totals kept the automatic comparison after the panel picked
+  # another base or hid whitespace, so the row and the panel disagreed.
+  @backlog @desktop @mobile
+  Scenario: The Changes totals follow the comparison the diff panel shows
+    Given the thread's branch has one whitespace-only edit and one added line
+    When the user hides whitespace changes in the diff panel
+    Then the Changes totals read +1 -0, as the panel does
+    When the user picks the branch's own head as the base
+    Then the Changes totals read +0 -0
+  # Upstream #34460: a folder whose untracked files failed to list once failed the same way on
+  # every status refresh, each time walking the whole tree.
+  @backlog @mc @priority-low
+  Scenario: Branch totals stop listing untracked files that failed to list
+    Given listing the untracked files of "shop" failed because there were too many
+    When the MC refreshes the status of "shop" again
+    Then it does not list the untracked files again for a while
+    And the branch totals are still shown for tracked changes
+
+  # Upstream #33423: git 2.56 words a worktree whose .git points at a missing folder differently,
+  # and such a folder read as a git failure.
+  @backlog @mc
+  Scenario: A worktree whose git folder is gone is not a repository
+    Given the folder "old-tree" has a .git file pointing at a git folder that no longer exists
+    When the MC reads the status of "old-tree" with git 2.56 or later
+    Then "old-tree" is treated as a folder that is not a repository
+  # Upstream #34916: counting lines across huge untracked trees timed out branch status, and
+  # unstaged copies of staged-deleted (git rm --cached) files were miscounted against the budget.
+  @backlog @mc
+  Scenario: Huge untracked files report branch totals unavailable instead of timing out status
+    Given a repository has untracked files whose total size exceeds 256 MiB
+    When the MC computes branch change totals
+    Then it skips counting those oversized untracked files and reports the totals as unavailable instead of timing out
+    And unstaged files corresponding to staged deletions (git rm --cached) are not counted against the untracked budget
+
+  # Upstream #35119: when the MC ran inside a git hook or environment with GIT_DIR or
+  # GIT_WORK_TREE set, child git commands read that repository instead of the project's checkout.
+  @backlog @mc @priority-high
+  Scenario: Git commands ignore inherited GIT_DIR and GIT_WORK_TREE from the MC's environment
+    Given the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository
+    When the MC runs git commands for a project checkout
+    Then inherited Git repository override variables are cleared so commands operate on the project's own repository
+    And command-specific Git environment variables passed explicitly still apply
+
+  # Upstream #35766: remote status keeps a local upstream named without a slash.
+  @backlog @mc @shared
+  Scenario: Status counts divergence from a local upstream
+    Given the current branch tracks the local branch "main"
+    When the user checks sync status
+    Then the upstream is "main" with its ahead and behind counts
+
+  # Upstream #35780: branches whose names start with a parenthesis are no longer reported as detached.
+  @backlog @mc @shared @priority-low
+  Scenario: A leading parenthesis is part of a branch name
+    When the user checks status on branch "(fix)login"
+    Then the branch is shown as "(fix)login" with HEAD attached
+
+  # Upstream #35919: refresh sync status after agent merges.
+  @backlog @mc @shared
+  Scenario: Sync status reflects an agent merge before the forge responds
+    Given an agent merged the upstream branch and an older pull request lookup is pending
+    When the turn ends
+    Then the latest local ahead and behind counts appear immediately
+    And the late lookup cannot replace them with stale counts
+
+  # Upstream #31781: recognize SSH remotes with a single path component.
+  @backlog @mc
+  Scenario: A single repository name can identify an SSH remote
+    Given the repository fetches from "gitserver:repo.git"
+    When the MC identifies the remote
+    Then it recognizes SSH with host "gitserver"
+
+  # Upstream #29625: branch PRs stay matched when a remote has a second push URL.
+  @backlog @mc @shared
+  Scenario: A second remote URL leaves branch discovery on the fetch host
+    Given origin lists a GitHub URL followed by a GitLab mirror
+    When the user checks the current branch
+    Then the branch still shows its GitHub pull request
+
+  # Upstream #29155: git status refresh reads local status once unless refs moved.
+  @backlog @mc
+  Scenario: A refresh reads local Git status once when refs stay unchanged
+    When the MC refreshes Git status and fetching leaves all refs unchanged
+    Then the MC reads local status only once
+
+  # Upstream #36870: skip the full untracked scan when Git status shows none.
+  @backlog @mc
+  Scenario: A clean Git status avoids a second scan for untracked files
+    Given Git status includes untracked files and reports none
+    When the MC computes branch totals
+    Then it performs no further scan for untracked files
+
+  # Upstream #23134: when Git config set status.showUntrackedFiles=no, status reported a clean
+  # working tree even while the Diff panel showed a new untracked file.
+  @backlog @mc
+  Scenario: Working-tree status includes untracked files even when Git config hides them
+    Given a repository has "status.showUntrackedFiles=no" in Git config and a new untracked file exists
+    When the MC reads working-tree status
+    Then the status includes the untracked file so Commit reflects the change

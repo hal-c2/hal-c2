@@ -44,7 +44,7 @@ defmodule HalC2.Orchestration.Delegation do
          :new <- repeated(parent, thread, instance, input),
          {:ok, selection} <- target(thread, input["target"]),
          {:ok, runtime} <- mode(thread["runtimeMode"], input["runtimeMode"], :runtime),
-         {:ok, runtime} <- offered(runtime, input["runtimeMode"], selection),
+         {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, input["runtimeMode"], selection),
          {:ok, interaction} <-
            mode(thread["interactionMode"], input["interactionMode"], :interaction),
          {:ok, workspace} <- resolve_workspace(thread, input["workspace"]) do
@@ -1063,8 +1063,12 @@ defmodule HalC2.Orchestration.Delegation do
   when none is named), as stopping that turn does: a wake still queued for it
   is cancelled, and its tasks, whenever they finish, no longer wake the caller.
   Their results stay readable from their status.
+
+  The user's Stop (`stop: true`) on a wake run also stops the cohort it was waking
+  for. A plain interrupt does not: results of that cohort the wake did not carry
+  still wake the caller once it ends (Upstream #28204).
   """
-  def stop_wakes(thread_id, run_id \\ nil) do
+  def stop_wakes(thread_id, run_id \\ nil, opts \\ []) do
     state = stream(thread_id)
     messages = StreamState.get(state, "message")
     runs = StreamState.list(state, "run")
@@ -1078,11 +1082,13 @@ defmodule HalC2.Orchestration.Delegation do
           [id]
       end
 
-    # Interrupting a wake run itself stops the cohort it was waking for.
+    # Stopping a wake run itself stops the cohort it was waking for.
+    stop? = opts[:stop] == true
+
     cohorts =
       Enum.flat_map(stopped, fn id ->
         case Enum.find(runs, &(&1["id"] == id)) do
-          %{"userMessageId" => message_id} ->
+          %{"userMessageId" => message_id} when stop? ->
             [id, get_in(messages, [message_id, "delegatedCompletion", "parentRunId"])]
 
           _ ->
@@ -2611,39 +2617,6 @@ defmodule HalC2.Orchestration.Delegation do
 
       _ ->
         []
-    end
-  end
-
-  # The access mode on the child's provider: one asked for that it does not offer is
-  # refused with those it does; an inherited one it lacks becomes the broadest it offers
-  # that is no broader (`mode` is already no broader than the caller's).
-  defp offered(mode, requested, selection) do
-    instance = (selection || %{})["instanceId"]
-
-    modes =
-      Enum.find_value(HalC2.Environment.providers(), &(&1["instanceId"] == instance && &1))
-      |> case do
-        %{"supportedRuntimeModes" => [_ | _] = modes} -> modes
-        _ -> nil
-      end
-
-    rank = &Map.get(@runtime_ranks, &1, 3)
-
-    cond do
-      modes == nil or mode in modes or mode == nil ->
-        {:ok, mode}
-
-      requested not in [nil, "inherit"] ->
-        {:error, "runtime_mode_unsupported",
-         "Provider #{instance} does not offer runtime mode #{mode}; it offers #{Enum.join(modes, ", ")}."}
-
-      narrower =
-          modes |> Enum.filter(&(rank.(&1) <= rank.(mode))) |> Enum.max_by(rank, fn -> nil end) ->
-        {:ok, narrower}
-
-      true ->
-        {:error, "runtime_mode_unsupported",
-         "Provider #{instance} offers no runtime mode as narrow as #{mode}; it offers #{Enum.join(modes, ", ")}."}
     end
   end
 

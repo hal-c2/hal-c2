@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33428
+#   https://github.com/pingdotgg/t3code/pull/27814
+#   https://github.com/pingdotgg/t3code/pull/36610
+#   https://github.com/pingdotgg/t3code/pull/36251
+#   https://github.com/pingdotgg/t3code/pull/36934
+#   https://github.com/pingdotgg/t3code/pull/31908
+#   https://github.com/pingdotgg/t3code/pull/36961
+#   https://github.com/pingdotgg/t3code/pull/30226
+#   https://github.com/pingdotgg/t3code/pull/36682
+#   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
 #   https://github.com/pingdotgg/t3code/pull/31819
@@ -38,6 +48,23 @@
 #     thread.unpin, thread.settle, thread.unsettle, thread.snooze, thread.unsnooze,
 #     thread.archive, thread.unarchive, thread.mark-unread
 #   apps/server/src/mcp/toolkits/thread, orchestrator, environment, attachment, project
+#   https://github.com/pingdotgg/t3code/pull/33255
+#   https://github.com/pingdotgg/t3code/pull/26525
+#   https://github.com/pingdotgg/t3code/pull/26625
+#   https://github.com/pingdotgg/t3code/pull/26721
+#   https://github.com/pingdotgg/t3code/pull/26765
+#   https://github.com/pingdotgg/t3code/pull/29109
+#   https://github.com/pingdotgg/t3code/pull/29187
+#   https://github.com/pingdotgg/t3code/pull/34674
+#   https://github.com/pingdotgg/t3code/pull/34895
+#   https://github.com/pingdotgg/t3code/pull/35377
+#   https://github.com/pingdotgg/t3code/pull/33455
+#   https://github.com/pingdotgg/t3code/pull/35858
+#   https://github.com/pingdotgg/t3code/pull/33858
+#   https://github.com/pingdotgg/t3code/pull/29268
+#   https://github.com/pingdotgg/t3code/pull/35644
+#   https://github.com/pingdotgg/t3code/pull/35907
+#   https://github.com/pingdotgg/t3code/pull/36083
 Feature: Agents working with threads through MCP tools
   An agent reads, messages, creates and organizes threads as the thread it runs in.
   It lists its own project unless it asks for all projects, and can read and
@@ -805,3 +832,249 @@ Feature: Agents working with threads through MCP tools
     And the MC restarts before the turn ends
     When the turn then completes
     Then "Ship checkout" is settled
+
+  # Upstream #33255: links in thread tool results dropped the title the MC knew, so a client
+  # without that environment showed a generic label.
+  @backlog @mc
+  Scenario Outline: A thread link from a thread tool carries the thread's title
+    Given thread "t2" is titled "Fix (checkout)"
+    When the agent of "caller" <calls>
+    Then the link to "t2" in the result is labelled "Fix (checkout)"
+    And the link still holds the exact id of "t2"
+
+    Examples:
+      | calls                                  |
+      | lists threads                          |
+      | reads "t2"                             |
+      | sends "go on" to "t2"                  |
+  # Upstream #26525: an agent outside any thread saw tools that only work for a thread and
+  # failed on them unexplained, and listing threads without a project gave no way forward.
+  @backlog @mc
+  Scenario: An agent outside any thread is told which tools need a thread and how to list threads
+    Given an agent outside HAL-C2 is signed in to the MC
+    When it lists threads without naming a project
+    Then it is told to name a project or ask for every project
+    When it asks for threads of every project
+    Then it receives the threads of every project
+    And the tools that act as the calling thread say they need one
+
+  # Upstream #26625: a launch on a model the provider does not offer made a thread that failed
+  # a moment later.
+  @backlog @mc
+  Scenario: Launching a thread on a model the provider does not offer is refused
+    When the agent of "caller" launches a thread in "demo" on a model its provider does not offer
+    Then it fails with code "model_unavailable"
+    And no thread is created
+
+  # Upstream #26721: tools dropped arguments they do not take, so a launch lost its prompt and a
+  # thread list its filter, and both said they succeeded.
+  @backlog @mc @priority-high
+  Scenario Outline: A tool given an argument it does not take refuses it
+    When the agent of "caller" calls <tool> with "<argument>"
+    Then it fails as invalid arguments naming "<argument>"
+
+    Examples:
+      | tool                   | argument    |
+      | the thread launch tool | prompt      |
+      | the thread list tool   | titleFilter |
+
+  # Upstream #26765: agents read "settle this thread" as "finish up" and ended the turn without
+  # settling, since only the tool's description said what settling is.
+  @backlog @mc
+  Scenario: Agents are told that settling a thread is done with the organize tool
+    When an agent reads the orchestration instructions
+    Then they say a request to settle a thread is carried out with the thread organize tool
+  # Upstream #34489: only Claude set providerTurn.model, so Codex and Pi runs never reported the model they executed.
+  @backlog @mc
+  Scenario Outline: Codex and Pi runs report the model the provider executed
+    Given a parent agent delegates a task to <provider>
+    When the delegated turn completes and the parent inspects it with "task_status"
+    Then the reported executed model matches the model <provider> ran
+
+    Examples:
+      | provider |
+      | Codex    |
+      | Pi       |
+  # Upstream #29109: launching a thread with an unknown projectId failed as a generic internal error
+  # instead of an invalid request naming the missing project.
+  @backlog @mc
+  Scenario: Launching a thread with an unknown project id fails as an invalid request
+    When an agent calls hal_c2_thread_launch with a projectId that does not exist
+    Then the call fails with invalid_request saying the project was not found
+
+  # Upstream #29187: listing threads with an unknown explicit projectId returned an empty list
+  # instead of failing with invalid_request.
+  @backlog @mc
+  Scenario: Listing threads with an unknown project id fails as an invalid request
+    When an agent calls hal_c2_thread_list with an explicit projectId that does not exist
+    Then the call fails with invalid_request saying the project was not found
+
+  # Upstream #34674: threads whose foreground turn ended while waiting on background work were
+  # reported as idle instead of waiting in thread lists.
+  @backlog @mc
+  Scenario: Listing threads counts a thread waiting on background work as waiting
+    Given thread "t2" ended its foreground turn while waiting on a background command
+    When an agent calls hal_c2_thread_list
+    Then "t2" is listed with status "waiting" and included when filtering for live threads
+  # Upstream #34895: reading a thread sent every merged and closed linked PR on every page.
+  # The first page now lists only open/unknown-state PRs with watching and watchStartedAt plus
+  # pullRequestCount; later pages and text continuations return only pullRequestCount;
+  # list_thread_pull_requests still returns every linked PR.
+  # Replaces the read half of "Listing or reading a thread shows every pull request linked to it" above.
+  @backlog @mc
+  Scenario: Reading a thread lists only open linked pull requests with watch state on the first page
+    Given "t2" is linked to an open watched pull request and a merged pull request
+    When the agent of "caller" reads the first page of "t2"
+    Then the response includes pullRequestCount of 2
+    And its pullRequests list contains only the open pull request with its watching flag and watchStartedAt time
+    When the agent reads a subsequent page or text continuation of "t2"
+    Then the response includes pullRequestCount of 2 and omits pullRequests
+    And list_thread_pull_requests still returns both the open and merged pull requests
+  # Upstream #35377: thread search returned the calling thread as an ordinary hit without saying
+  # which thread belonged to the caller, causing agents to read their own thread by mistake.
+  @backlog @mc
+  Scenario: Thread search identifies the calling thread
+    Given an agent in thread "t1" calls the thread search MCP tool
+    When the search returns matching threads
+    Then the result includes "currentThreadId" set to "t1" beside the matches
+    And when called outside a thread context "currentThreadId" is null
+
+  # Upstream #33428: t3_thread_read returns the newest items and fits in agent context.
+  @backlog @mc @priority-high
+  Scenario: An agent reads recent history first
+    When an agent reads a long thread without a position
+    Then the newest items arrive in chronological order within a 30,000-character target, always including at least one item
+    And the agent can page backwards from the earliest returned position
+
+  # Upstream #36610: thread reads wait for pending background work.
+  @backlog @mc @priority-high
+  Scenario: Reading a thread waits for required background work
+    Given the root turn ended successfully with a background subagent holding completion
+    When an agent reads the thread
+    Then the read reports waiting just as the thread list does
+
+  # Upstream #27814: t3_thread_list clamps an oversized limit instead of failing.
+  @backlog @mc @priority-high
+  Scenario: An oversized thread list request uses the largest page
+    When an agent lists threads with a limit of 500
+    Then the request succeeds with a limit of 100 and more threads can be read on subsequent pages
+
+  # Upstream #36251: a send that needs an unrecoverable worktree fails before launch.
+  @backlog @mc @priority-high
+  Scenario: A send that needs an unrecoverable worktree fails before launch
+    Given an idle thread whose missing worktree cannot be recreated
+    When an agent sends it a new message
+    Then the send reports the restore failure and no turn starts
+
+  # Upstream #36251: steering a live turn needs no worktree restore.
+  @backlog @mc @priority-high
+  Scenario: Steering a live turn needs no worktree restore
+    Given a thread still running after its worktree disappeared
+    When an agent steers that turn
+    Then the running provider receives the message even if the checkout cannot be recreated
+
+  # Upstream #31908: send errors now suggest a usable mode or the exact delegated thread id.
+  @backlog @mc
+  Scenario: A failed steer explains how to continue a finished thread
+    Given a delegated thread has finished
+    When the parent tries to steer or restart it
+    Then the refusal explains that "auto" or "queue" starts another turn
+
+  # Upstream #31908: send errors now suggest a usable mode or the exact delegated thread id.
+  @backlog @mc
+  Scenario: A mistyped delegated thread identifier suggests a live match
+    Given a delegated thread exists with escaped colons in its command identifier
+    When an agent sends to the unescaped identifier
+    Then the refusal suggests the exact stored identifier without sending anything
+
+  # Upstream #36934: send and interrupt refusals distinguish the target permissions from the caller’s.
+  @backlog @mc @priority-high
+  Scenario: A cross-thread permission refusal explains the way forward
+    Given a target thread has broader permissions than the calling agent
+    When the agent tries to send to or interrupt that thread
+    Then the refusal identifies the target and both modes and explains that an authorized user must act there because no approval is pending
+
+  # Upstream #33455: hal_c2_thread_read could return payloads exceeding MCP clients' output caps
+  # and still acknowledged a delegated child's final result even when its text was truncated.
+  @backlog @mc
+  Scenario: Reading a thread stays within the MCP byte budget and acknowledges child results only when untruncated
+    Given a delegated child thread finished with a response larger than 30,000 UTF-8 bytes
+    When the parent agent calls hal_c2_thread_read
+    Then the returned payload fits within 30,000 UTF-8 bytes
+    And the child result is not acknowledged until the agent reads its untruncated final turn
+
+  # Upstream #35858: thread reads now preview at most 5 open linked pull requests alongside
+  # openPullRequestCount, and list_thread_pull_requests supports state filtering and offset/limit
+  # pagination returning chains and total.
+  # Refines "Reading a thread lists only open linked pull requests with watch state on the first page" above.
+  @backlog @mc
+  Scenario: Thread reads cap open pull request previews and list_thread_pull_requests filters and pages
+    Given "t2" is linked to 7 open pull requests and 2 merged pull requests
+    When an agent reads the first page of "t2"
+    Then the response reports openPullRequestCount of 7 and pullRequestCount of 9
+    And its pullRequests preview contains at most 5 open pull requests
+    When the agent calls list_thread_pull_requests filtered by state "open" with limit 3 and offset 3
+    Then the response returns the next 3 open pull request chains and total of 7
+
+  # Upstream #33858: MCP thread list and read omitted whether a thread was waiting on a thread wait or background task.
+  @backlog @mc
+  Scenario: Listing and reading threads via MCP reports when a thread is waiting
+    Given a thread is waiting on a thread wait or pending background task
+    When an agent calls "hal_c2_thread_list" or "hal_c2_thread_read"
+    Then the response reports that the thread is waiting, matching the sidebar's Waiting status
+
+  # Upstream #29268: hal_c2_thread_list and hal_c2_thread_read returned large unbounded pages by default, flooding agent context windows.
+  @backlog @mc
+  Scenario: MCP thread list and read return compact pages by default
+    Given a project has more than ten threads and a thread has long messages
+    When an agent calls "hal_c2_thread_list" or "hal_c2_thread_read" without an explicit limit
+    Then each page contains at most ten items and read items are truncated to a compact length
+    And explicit limits and pagination cursors still retrieve additional items
+
+  # Upstream #35644: pending request reads stripped each question option's preview field during schema encoding.
+  @backlog @mc
+  Scenario: Reading a pending request via MCP preserves question option previews
+    Given a thread has a pending user-input question whose options include preview text
+    When an agent reads the pending request with "hal_c2_pending_request_read"
+    Then each returned option retains its preview text
+
+  # Upstream #35907: hal_c2_attachment_prepare_upload returned only a relative upload path, so
+  # MCP clients without the server base URL could not upload attachments directly.
+  @backlog @mc
+  Scenario: Preparing an MCP attachment upload returns an absolute upload URL
+    Given an MCP client prepares an attachment upload for a thread
+    When the client calls "hal_c2_attachment_prepare_upload"
+    Then the response includes an absolute upload URL alongside the relative upload path
+
+  # Upstream #36083: when the orchestrator refused delegate_task, hal_c2_thread_interrupt,
+  # task_cancel or create_threads, the MCP tool returned only a generic outer dispatch error.
+  @backlog @mc
+  Scenario: MCP orchestration tools report why the orchestrator refused a command
+    Given the orchestrator refuses a "delegate_task", "hal_c2_thread_interrupt", "task_cancel" or "create_threads" command with a specific reason
+    When an MCP client invokes that tool
+    Then the tool error surfaces the orchestrator's refusal reason instead of only a generic dispatch failure
+
+  # Upstream #36961: thread list included threads delegated from a linked environment alongside
+  # ordinary user threads.
+  @backlog @mc
+  Scenario: Thread list omits tasks delegated from a linked environment
+    Given a project contains ordinary threads and a task thread delegated from a linked environment
+    When an agent calls "hal_c2_thread_list"
+    Then the delegated task thread is omitted from the listing
+
+  # Upstream #30226: launching a thread with a worktree strategy via MCP started from local baseRef
+  # even when newWorktreesStartFromOrigin was enabled.
+  @backlog @mc
+  Scenario: Launching a thread in a worktree via MCP honours the new-worktree origin setting
+    Given the server setting to start new worktrees from origin is enabled and "origin/main" is ahead of local "main"
+    When an agent calls "hal_c2_thread_launch" with a worktree strategy targeting "main"
+    Then the new worktree starts from the fetched "origin/main" rather than the stale local "main"
+
+  # Upstream #36682: launching a thread with an initial message via hal_c2_thread_launch or
+  # create_threads committed the thread and its first run as two separate commands, flashing the
+  # thread in Inbox before Working and leaving an empty thread if the first message was refused.
+  @backlog @mc
+  Scenario: MCP-launched threads commit their initial run atomically without flashing in Inbox
+    When an agent launches a new thread with an initial message via hal_c2_thread_launch or create_threads
+    Then the thread and its initial run are committed together so clients see it in Working immediately
+    And if the initial message is refused, no empty thread is left behind

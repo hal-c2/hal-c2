@@ -1663,7 +1663,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # --- access modes per provider ---------------------------------------------------
 
-  step ~r/^"(?<thread>[^"]+)" is in (?<mode>full access|auto-accept edits)$/,
+  step ~r/^"(?<thread>[^"]+)" is in (?<mode>full access|auto-accept edits|auto)$/,
        %{args: [thread, mode]} = context do
     World.patch_thread(context, thread, %{"runtimeMode" => access_mode(mode)})
     context
@@ -1759,7 +1759,122 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # The fake Pi offers approval-required, auto-accept edits and full access; a thread the
+  # caller launches through `create_threads` inherits its mode.
+  step "the agent in {string} launches a thread on Pi without naming an access mode",
+       %{args: [caller]} = context do
+    context = with_pi(context)
+    result = launch_on_pi(context, caller, %{})
+    assert {:ok, %{"threads" => [%{"threadId" => id}]}} = result
+    Map.merge(context, %{launched: id, launch_caller: caller})
+  end
+
+  # `hal_c2_thread_launch` needs a full-access caller, so what it inherits is full access:
+  # the step-down is only seen on a provider that lacks that, here a plugin's.
+  step "the agent in {string} launches a project thread on a provider that offers no full access without naming an access mode",
+       %{args: [caller]} = context do
+    context =
+      context
+      |> HalC2.Steps.Plugins.Turns.providers()
+      |> HalC2.Steps.Plugins.Fixtures.install(
+        "acme",
+        HalC2.Steps.Plugins.Fixtures.provider("acme",
+          runtime_modes: ~w(approval-required auto-accept-edits)
+        )
+      )
+      |> HalC2.Steps.Plugins.Fixtures.enable("acme")
+
+    assert {:ok, %{"threadId" => id}} = launch_project(context, caller, "acme", %{})
+    Map.put(context, :launched, id)
+  end
+
+  step "the project thread runs in auto-accept edits, the broadest mode that provider offers",
+       context do
+    thread = HalC2.Mcp.Tools.thread(context.launched)
+    assert thread["runtimeMode"] == "auto-accept-edits"
+    assert thread["modelSelection"]["instanceId"] == "acme"
+    context
+  end
+
+  step "the agent in {string} launches a project thread on Muse Code asking for auto-accept edits",
+       %{args: [caller]} = context do
+    context = with_muse(context)
+
+    Map.put(
+      context,
+      :mcp_result,
+      launch_project(context, caller, "muse", %{"runtimeMode" => "auto-accept-edits"})
+    )
+  end
+
+  step "the launch fails listing the access modes Muse Code offers and starts no thread",
+       context do
+    assert {:error, "runtime_mode_unsupported", message} = context.mcp_result
+    assert message =~ "approval-required, full-access"
+
+    id = "thread:mcp:#{World.thread_id(context, "parent")}:launch:launch-muse"
+    assert HalC2.Mcp.Tools.thread(id) == nil
+    context
+  end
+
+  step "the new thread runs in auto-accept edits, the broadest mode Pi offers that does not exceed auto",
+       context do
+    thread = HalC2.Mcp.Tools.thread(context.launched)
+    assert thread["runtimeMode"] == "auto-accept-edits"
+    assert thread["modelSelection"]["instanceId"] == "pi"
+    context
+  end
+
+  step "asking for auto by name is refused with the modes Pi offers", context do
+    assert {:error, "runtime_mode_unsupported", message} =
+             launch_on_pi(context, context.launch_caller, %{"runtimeMode" => "auto"})
+
+    assert message =~ "approval-required, auto-accept-edits, full-access"
+    context
+  end
+
+  defp launch_project(context, caller, instance, fields) do
+    provider = HalC2.Test.FakeAcp.find(HalC2.Environment.providers(), instance)
+
+    World.mcp_tool(
+      context,
+      caller,
+      "hal_c2_thread_launch",
+      Map.merge(
+        %{
+          "clientRequestId" => "launch-#{instance}",
+          "modelSelection" => %{
+            "instanceId" => instance,
+            "model" => hd(provider["models"])["slug"]
+          }
+        },
+        fields
+      )
+    )
+  end
+
+  defp launch_on_pi(context, caller, fields) do
+    World.mcp_tool(context, caller, "create_threads", %{
+      "clientRequestId" => "pi-#{map_size(fields)}",
+      "threads" => [Map.merge(%{"target" => %{"providerInstanceId" => "pi"}}, fields)]
+    })
+  end
+
+  defp with_pi(context) do
+    HalC2.Test.FakeAcp.services()
+    context = HalC2.Test.FakeAcp.install_pi(context, %{}, enabled: true)
+
+    {_, context} =
+      HalC2.Test.FakeAcp.await_providers(
+        context,
+        &match?(%{"models" => [_ | _]}, HalC2.Test.FakeAcp.find(&1, "pi"))
+      )
+
+    context
+  end
+
   defp access_mode("full access"), do: "full-access"
+  defp access_mode("auto"), do: "auto"
   defp access_mode("auto-accept edits"), do: "auto-accept-edits"
 
   # An enabled Muse Code with a model, so a task can name it.
@@ -3106,6 +3221,57 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # The caller's turn is one the fake Codex ends as a steer for it arrives ("finishing"):
+  # it completes the turn and refuses the steer, as Codex does once its turn moved on.
+  step "a subagent's question notice is being steered into the turn of {string}",
+       %{args: [parent]} = context do
+    World.send_turn(context, parent, "say Carrying on")
+    World.await_runs(context, parent, ["completed"])
+    World.send_turn(context, parent, "finishing the work")
+    World.await_runs(context, parent, ["completed", "running"])
+    picked = World.thread(context, parent)["modelSelection"]
+
+    context
+    |> Map.update(:picked_models, %{parent => picked}, &Map.put(&1, parent, picked))
+    |> delegate(parent, %{"mode" => "async"})
+  end
+
+  step "that turn ends before the notice lands", context do
+    child_question(context)
+  end
+
+  step "the notice is queued for {string} on the model the user picked for it",
+       %{args: [parent]} = context do
+    await_request_message(context, parent)
+    [_, %{"id" => finishing}] = World.runs(context, parent) |> Enum.take(2)
+
+    # The refused steer is sent again as a message queued behind the turn, so its own
+    # run follows the finished one.
+    queued = fn state ->
+      runs = StreamState.get(state, "run")
+
+      with [message] <-
+             Enum.filter(
+               StreamState.list(state, "message"),
+               &String.starts_with?(&1["id"], "message:delegate-request:")
+             ),
+           %{"status" => "completed"} <- runs[finishing],
+           run when run != nil <-
+             Enum.find(Map.values(runs), &(&1["userMessageId"] == message["id"])),
+           true <- run["id"] != finishing,
+           do: run,
+           else: (_ -> nil)
+    end
+
+    run = queued.(World.await_state(context, parent, &(queued.(&1) != nil)))
+
+    picked = context.picked_models[parent]
+    assert run["modelSelection"]["model"] == picked["model"]
+    assert run["providerInstanceId"] == picked["instanceId"]
+    assert World.thread(context, parent)["modelSelection"] == picked
+    context
+  end
+
   # Nothing starts a held queue but a resume: the child's turn ends with two messages
   # waiting behind it, held.
   step "the subagent has two messages queued behind its turn", context do
@@ -3618,6 +3784,35 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # --- backlog: wakes ------------------------------------------------------------------
 
+  # Ends the task `name`'s child with an answer the fake Codex keeps waiting on ("wait"),
+  # then the caller's own turn, so the caller's wake for it starts and stays running.
+  defp in_wake(context, parent, name) do
+    task_id = context.named_tasks[name]
+    World.await_runs(context, name, ["running"])
+    World.send_turn(context, name, "say #{name} done, wait")
+
+    World.await_state(context, parent, fn state ->
+      StreamState.get(state, "subagent")[task_id]["status"] == "completed"
+    end)
+
+    World.send_turn(context, parent, "say Carrying on")
+
+    state =
+      World.await_state(context, parent, fn state ->
+        Enum.any?(StreamState.list(state, "run"), &wake_for?(state, &1, task_id, "running"))
+      end)
+
+    run = Enum.find(StreamState.list(state, "run"), &wake_for?(state, &1, task_id, "running"))
+    Map.put(context, :wake_run, run)
+  end
+
+  defp wake_for?(state, run, task_id, status) do
+    message = StreamState.get(state, "message")[run["userMessageId"]] || %{}
+
+    run["status"] == status and
+      task_id in (get_in(message, ["delegatedCompletion", "taskIds"]) || [])
+  end
+
   # Delegates one task per name; each child thread and task is kept under its name.
   defp named_tasks(context, caller, names, input \\ %{}) do
     Enum.reduce(names, context, fn name, context ->
@@ -4101,6 +4296,141 @@ defmodule HalC2.Steps.Orchestration.Delegation do
              &(&1["status"] in ["queued", "running", "completed"] and
                  wake_run?(context, parent, &1))
            )
+
+    context
+  end
+
+  # --- interrupting and stopping a wake turn ------------------------------------------
+
+  step "{string} is in the wake turn for the completion of {string}",
+       %{args: [parent, name]} = context do
+    in_wake(context, parent, name)
+  end
+
+  step "{string} is in the wake turn for the completion of {string} while {string} still works",
+       %{args: [parent, name, other]} = context do
+    context |> named_tasks(parent, [name, other]) |> in_wake(parent, name)
+  end
+
+  step "{string} was woken to hear that task {string} finished",
+       %{args: [parent, name]} = context do
+    context |> named_tasks(parent, [name]) |> in_wake(parent, name)
+  end
+
+  step "during that wake it delegated task {string} without waiting",
+       %{args: [name]} = context do
+    context = named_tasks(context, context.task_parent, [name])
+    assert named_task(context, name)["runId"] == context.wake_run["id"]
+    context
+  end
+
+  # A sibling that ends while the wake runs waits for it to end (`flush_pending/1`).
+  step "{string} finished before the interrupt", %{args: [name]} = context do
+    context = complete_named(context, name)
+    assert named_task(context, name)["completionDelivery"]["state"] == "pending"
+    context
+  end
+
+  step "{string} finishes after the interrupt", %{args: [name]} = context do
+    Map.put(context, :after_interrupt, name)
+  end
+
+  step "{string} finishes afterwards", %{args: [name]} = context do
+    complete_named(context, name)
+  end
+
+  # An interrupt that is not the user's Stop: the subagents keep working.
+  step "the user interrupts the wake turn", context do
+    parent = context.task_parent
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, parent),
+        "runId" => context.wake_run["id"]
+      })
+
+    World.await_state(context, parent, fn state ->
+      StreamState.get(state, "run")[context.wake_run["id"]]["status"] == "interrupted"
+    end)
+
+    case context[:after_interrupt] do
+      nil -> context
+      name -> complete_named(context, name)
+    end
+  end
+
+  # A later wake carries the result; the interrupt held the queue, so it may wait there.
+  step "{string} is woken again for {string}", %{args: [parent, name]} = context do
+    task_id = context.named_tasks[name]
+
+    state =
+      World.await_state(context, parent, fn state ->
+        Enum.any?(StreamState.list(state, "message"), fn message ->
+          task_id in (get_in(message, ["delegatedCompletion", "taskIds"]) || []) and
+            message["id"] != context.wake_run["userMessageId"]
+        end)
+      end)
+
+    [message] =
+      Enum.filter(
+        StreamState.list(state, "message"),
+        &(task_id in (get_in(&1, ["delegatedCompletion", "taskIds"]) || []))
+      )
+
+    run = Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == message["id"]))
+    assert run["status"] not in ["cancelled", "interrupted", "failed"]
+
+    assert named_task(context, name)["completionDelivery"]["state"] in [
+             "delivered",
+             "acknowledged"
+           ]
+
+    context
+  end
+
+  step "{string} is not delivered again", %{args: [name]} = context do
+    task_id = context.named_tasks[name]
+
+    assert [_] =
+             Enum.filter(
+               wake_messages(context, context.task_parent),
+               &(task_id in &1["delegatedCompletion"]["taskIds"])
+             )
+
+    context
+  end
+
+  # The task ended, by its own answer or by the Stop, and no wake carries it.
+  step "{string} is not woken for {string}", %{args: [parent, name]} = context do
+    task_id = context.named_tasks[name]
+
+    World.await_state(context, context.task_parent, fn state ->
+      StreamState.get(state, "subagent")[task_id]["status"] in ~w(completed failed cancelled)
+    end)
+
+    assert named_task(context, name)["completionDelivery"]["state"] == "disposed"
+
+    refute Enum.any?(
+             wake_messages(context, parent),
+             &(task_id in &1["delegatedCompletion"]["taskIds"])
+           )
+
+    context
+  end
+
+  step "the results of {string} and {string} can still be read",
+       %{args: [one, two]} = context do
+    for name <- [one, two] do
+      {:ok, status} =
+        World.mcp_tool(context, context.task_parent, "task_status", %{
+          "taskId" => context.named_tasks[name]
+        })
+
+      assert status["status"] == "completed"
+      assert status["summary"] =~ "#{name} done"
+      assert status["workState"] == "result_available"
+    end
 
     context
   end

@@ -64,7 +64,8 @@ Rectangle {
     // so the layout draws no band above it (RouteView.titleBar): the line is
     // the window's title bar, as a thread's header is.
     readonly property bool titleBar: true
-    readonly property bool movesWindow: Theme.frameless && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
+    // Frameless, or on macOS under the system's title bar (DefaultLayout.titleBand).
+    readonly property bool movesWindow: (Theme.frameless || SafeArea.margins.top > 0) && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
 
     // Under the columns, so their buttons take their own clicks.
     Item {

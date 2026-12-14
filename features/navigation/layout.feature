@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35255
 #   https://github.com/pingdotgg/t3code/pull/26904
 #   https://github.com/pingdotgg/t3code/pull/24202
 #   https://github.com/pingdotgg/t3code/pull/26859
@@ -13,6 +14,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25389
 #   https://github.com/pingdotgg/t3code/pull/27892
 #   packages/qml/HalC2/Bricks/DefaultShell.qml
+#   packages/qml/HalC2/Bricks/Sidebar.qml (the More menu)
 #   packages/qml/HalC2/Bricks/ShellWindow.qml (sidebarCollapsed, settingsActive)
 #   apps/desktop-qt/src/native/LayoutController.cpp (sidebar.toggle, remembered on the device)
 #   packages/qml/HalC2/Bricks/Workspace.qml (header strip: run action, open in editor, git actions)
@@ -44,6 +46,8 @@
 #   packages/contracts/src/keybindings.ts (sidebar.toggle, rightPanel.toggle, rightPanel.close,
 #   rightPanel.toggleMaximized, threadPanel.toggle, terminal.toggle)
 #   docs/internals/desktop-qt.md (ricing contract, bricks)
+#   https://github.com/pingdotgg/t3code/pull/30882
+#   https://github.com/pingdotgg/t3code/pull/36085
 
 Feature: Layout: sidebar, header, right panel and drawer
   The window is a thread list beside the thread, with a header above it, a terminal drawer
@@ -94,6 +98,15 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user opens settings
       Then the thread list stays as it was
       And the settings sections are shown beside the settings page
+
+    # #2467: the footer's Settings and Space buttons moved into the sidebar's top
+    # "More" menu, as a Mac source list keeps its actions in the toolbar.
+    @desktop
+    Scenario: The sidebar's More menu holds the app's pages and settings
+      When the user opens the sidebar's More menu
+      Then it offers Space, Flows, Pull requests, Usage, Add project and Settings
+      And the sidebar has no footer of buttons
+      And the More menu offers the desktop update while one is shown
 
     @desktop
     Scenario: The sidebar snaps rather than animating its width
@@ -796,6 +809,7 @@ Feature: Layout: sidebar, header, right panel and drawer
         | a browser tab that has not loaded a page       | Browser        |
         | the simulator "iPhone 17" that was not renamed | iPhone 17      |
 
+    # Upstream #35255: Trackpad scrolling continues between right panel tabs.
     @backlog @desktop
     Scenario: More tabs than fit can be scrolled through
       Given the right panel has more tabs than fit across it
@@ -875,6 +889,22 @@ Feature: Layout: sidebar, header, right panel and drawer
         | pull request 42 of "acme/shop" on "github.example.com"       | a second tab for it         |
         | pull request 42 of "acme/shop" read from another environment | a second tab for it         |
         | pull request 42 of "acme/shop" on "GITHUB.COM"               | the one tab, now active     |
+
+    # Upstream #30882: pressing the mouse Back or Forward buttons while the pointer was over the
+    # right panel navigated the main chat instead of leaving it alone.
+    @backlog @desktop @priority-low
+    Scenario: Mouse Back and Forward buttons over the right panel do not navigate the main chat
+      Given the user visited thread A and then thread B, and the right panel is open
+      When the user presses the mouse Back button while the pointer is over the right panel
+      Then the main chat stays on thread B
+
+    # Upstream #36085: the narrow-window right panel sheet dialog had no accessible name for
+    # screen readers.
+    @backlog @desktop @priority-low
+    Scenario: The narrow-window right panel dialog exposes the accessible name Workspace panel
+      Given the desktop window is narrow so the right panel opens as a sheet dialog
+      When the user opens the right panel
+      Then the dialog exposes the accessible name "Workspace panel"
 
   Rule: Terminal drawer
 

@@ -1,6 +1,6 @@
 # Sources:
-#   apps/desktop-ljos/examples (the example shells a user copies to ~/.config/hal-c2/shell)
-#   apps/desktop-ljos/shell/tests/hub/shell_examples.rs (proves these headless; no features runner holds them yet, hence @backlog-desktop)
+#   apps/desktop/examples (the example shells a user copies to ~/.config/hal-c2/shell)
+#   apps/desktop/shell/tests/hub/shell_examples.rs (proves these headless; no features runner holds them yet, hence @backlog-desktop)
 #   Shared domain: navigation/appearance.feature has the default shell's motion; desktop/user-shell.feature how a shell file is loaded.
 
 Feature: The example shells behave as the built-in one does
@@ -75,15 +75,45 @@ Feature: The example shells behave as the built-in one does
         | terminal  |
         | dashboard |
 
-    # The minimal shell asks macOS for a plain framed window: its own title bar, at the bottom,
-    # is for the other platforms' frameless windows and stays hidden here.
+    # The minimal shell's own title bar is at the top, and on macOS it is the system title bar's
+    # height, drawn under it: the traffic lights sit at its left, the window's title at its centre.
     @desktop @backlog-desktop
-    Scenario: The minimal shell on macOS keeps the system's title bar
+    Scenario: The minimal shell on macOS draws its title bar under the system's
       Given the desktop runs on macOS
       When the window is drawn by the minimal example shell
-      Then the system's title bar shows the traffic lights and the window's title
-      And the shell's own title bar is not shown
+      Then the shell's title bar is at the top, as tall as the system's title bar
+      And the traffic lights and the window's title share its centre line
       And no drawn window buttons are shown
+
+    # The built-in shell and the folders example reach under macOS's title bar: the strips along
+    # the top are the title band, the window's drag handle, and the one under the traffic lights
+    # starts clear of them.
+    @desktop @backlog-desktop
+    Scenario Outline: The <shell> shell on macOS keeps its controls clear of the traffic lights
+      Given the desktop runs on macOS
+      When the window is drawn by the <shell> shell
+      Then the band at the top of the window drags the window
+      And its first control starts to the right of the traffic lights
+
+      Examples:
+        | shell            |
+        | built-in         |
+        | folders example  |
+
+  Rule: The folders example says what it browses
+
+    @desktop @backlog-desktop
+    Scenario: The folders example is headed by the folder it browses
+      Given the window is drawn by the folders example shell
+      When the explorer browses "/home/ada/dev/hal-c2"
+      Then the explorer's heading reads "hal-c2", with "~/dev/hal-c2" as its tooltip
+      And the window's title begins "~/dev/hal-c2"
+
+    @desktop @backlog-desktop
+    Scenario: The folders example says how to choose a folder when none is open
+      Given the window is drawn by the folders example shell
+      And the environment has no local projects
+      Then the explorer shows "No folder open" and a "Choose Folder…" button
 
   Rule: The terminal example's status line reads out
 

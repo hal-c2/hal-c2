@@ -231,7 +231,7 @@ defmodule HalC2.Vcs do
         "aheadOfDefaultCount" => if(branch.head && not default?, do: ahead_of_base, else: 0),
         "pr" =>
           if(opts[:pr] && branch.head,
-            do: pull_request(cwd, branch.head, default?, opts[:pr] == :fresh)
+            do: pull_request(cwd, branch.head, default?, opts[:pr] == :fresh, true)
           )
       }
     else
@@ -256,12 +256,21 @@ defmodule HalC2.Vcs do
   # The branch's latest change request on its host: GitHub's through `gh`, the other
   # hosts' through `HalC2.SourceControl.ChangeRequests`. On the default branch only an
   # open one counts: merged or closed matches there are reverse merges.
-  @doc "The newest pull request whose head is `branch`, in any state, or nil."
-  def branch_pull_request(cwd, branch), do: pull_request(cwd, branch, false, false)
+  @doc """
+  The newest pull request whose head is `branch`, in any state, or nil. Unlike branch
+  status it asks for a branch no remote holds by its own name: a merged pull
+  request's branch the host deleted is one.
+  """
+  def branch_pull_request(cwd, branch), do: pull_request(cwd, branch, false, false, false)
 
-  defp pull_request(cwd, branch, default?, fresh?) do
-    with {:ok, url} <- Git.ok(cwd, ~w(remote get-url origin)),
-         %{"state" => state} = pr <- host_pull_request(cwd, String.trim(url), branch, fresh?),
+  defp pull_request(cwd, branch, default?, fresh?, status?) do
+    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+         {:ok, url} <- Git.ok(cwd, ["remote", "get-url", remote]),
+         # A branch never pushed, or still on the default branch it was cut from, has
+         # no pull request to ask the host for.
+         %{} = head <- head_context(cwd, branch, status?),
+         %{"state" => state} = pr <-
+           host_pull_request(cwd, String.trim(url), branch, head, fresh?),
          true <- state == "open" or not default? do
       pr
     else
@@ -269,9 +278,17 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp host_pull_request(cwd, url, branch, fresh?) do
+  defp head_context(cwd, branch, status?) do
+    case HalC2.PullRequests.Head.context(cwd, branch) do
+      %{} = head -> head
+      _ when status? -> nil
+      _ -> %{head: branch, cross?: false, repository: nil, identity: nil}
+    end
+  end
+
+  defp host_pull_request(cwd, url, branch, head, fresh?) do
     if String.contains?(url, "github.com"),
-      do: github_pull_request(cwd, url, branch, fresh?),
+      do: github_pull_request(cwd, url, branch, head, fresh?),
       else: other_host_change_request(cwd, url, branch)
   end
 
@@ -283,13 +300,18 @@ defmodule HalC2.Vcs do
   # call that reads it revives every open pull request in it, not just its own
   # branch's. A link the sweep already reads is left to it: branch status is
   # polled, and each request is another host read.
-  defp github_pull_request(cwd, url, branch, fresh?) do
+  # The repository's open list holds its own branches' pull requests, so a branch whose
+  # head is a fork's or another name is asked alone (`HalC2.PullRequests.Head`).
+  defp github_pull_request(cwd, url, branch, head, fresh?) do
+    own? = not head.cross? and head.head == branch
+
     lookup =
       case HalC2.PullRequests.parse_remote(url) do
-        %{kind: "github", host: host, repository: repository} ->
+        %{kind: "github", host: host, repository: repository} when own? ->
           HalC2.PullRequests.Branches.lookup_pooled(cwd, host, repository, branch,
             fresh: fresh?,
-            on_read: &reread/1
+            on_read: &reread/1,
+            identity: head.identity
           )
 
         _ ->
@@ -300,6 +322,12 @@ defmodule HalC2.Vcs do
       {{:ok, %{} = pr}, read?} ->
         if read? and pr["state"] == "open", do: reread([pr])
         Map.take(pr, ~w(number title url baseRef headRef headSha state isDraft updatedAt))
+
+      # The host cannot be reached: what was found for this head before still stands.
+      {{:error, _}, _} ->
+        with %{} = pr <- HalC2.PullRequests.Branches.last_known(cwd, branch, head.identity),
+             do:
+               Map.take(pr, ~w(number title url baseRef headRef headSha state isDraft updatedAt))
 
       _ ->
         nil
@@ -787,7 +815,8 @@ defmodule HalC2.Vcs do
   `vcs.createWorktree`: checks out `refName` (or a new branch from it) in a new
   worktree, by default `<home>/worktrees/<repo>/<branch>`, with its submodules. A new
   branch remembers the branch it started from, for its pull request. `:on_progress` is
-  called with the share of files checked out as git reports it.
+  called with the share of files checked out as git reports it; `:timeout` replaces the
+  checkout's deadline (`worktree_timeout/0`), `:infinity` for none.
   """
   def create_worktree(%{"cwd" => cwd, "refName" => ref} = input, opts \\ []) do
     branch = input["newRefName"] || ref
@@ -813,7 +842,7 @@ defmodule HalC2.Vcs do
            add_worktree(
              cwd,
              args,
-             [timeout: worktree_timeout(), stop_children: path] ++
+             [timeout: Keyword.get(opts, :timeout, worktree_timeout()), stop_children: path] ++
                checkout_progress(opts[:on_progress]),
              &clear_cut_short(&1, cwd, path, fresh, if(new_branch, do: branch))
            ) do
@@ -1116,7 +1145,7 @@ defmodule HalC2.Vcs do
 
     case Git.run(cwd, args, timeout: worktree_timeout()) do
       {:ok, %{status: 0}} ->
-        changed(cwd)
+        removed(cwd, path)
         {:ok, nil}
 
       {:ok, _} ->
@@ -1124,7 +1153,7 @@ defmodule HalC2.Vcs do
           {:error, git_error(cwd, "vcs.removeWorktree", "git worktree remove failed")}
         else
           Git.run(cwd, ~w(worktree prune))
-          changed(cwd)
+          removed(cwd, path)
           {:ok, nil}
         end
 
@@ -1136,6 +1165,12 @@ defmodule HalC2.Vcs do
   # --- helpers --------------------------------------------------------------------
 
   defp changed(cwd), do: HalC2.Vcs.Watch.refresh(cwd)
+
+  # A removed worktree's branches are polled no more: what is known of them goes too.
+  defp removed(cwd, path) do
+    HalC2.PullRequests.Branches.drop_checkout(path)
+    changed(cwd)
+  end
 
   defp ref?(cwd, ref), do: match?({:ok, _}, Git.ok(cwd, ["show-ref", "--verify", "--quiet", ref]))
 

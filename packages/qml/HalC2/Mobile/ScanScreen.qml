@@ -6,7 +6,7 @@ import HalC2.Shell
 import HalC2.Bricks
 
 // The camera, looking for an environment's pairing code (`scanner`,
-// apps/mobile-ljos scanner): what it sees under a bar that leads back to the
+// apps/mobile scanner): what it sees under a bar that leads back to the
 // pairing screen, and below it what to point it at or why a code it read was
 // not taken. A device that keeps the camera from the app is told so instead,
 // with the way to the system's settings, and so is one whose camera gives no

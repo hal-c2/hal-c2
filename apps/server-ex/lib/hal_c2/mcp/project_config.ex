@@ -43,7 +43,9 @@ defmodule HalC2.Mcp.ProjectConfig do
   settings document's shape (`"id"` is `project:<name>`, `"source"` the file), or
   none when the project is untrusted, the file is absent or unreadable, or `cwd` is
   not known. `vars` is the project environment, read only when the file uses a
-  variable (`HalC2.ProjectEnvironment.load/2` by default).
+  variable (`HalC2.ProjectEnvironment.load/2` by default, which reads back the
+  load the session's launch made in the same turn start,
+  `HalC2.ProjectEnvironment.once/1`).
   """
   def connectors(project_id, cwd, vars \\ nil)
 
@@ -65,8 +67,8 @@ defmodule HalC2.Mcp.ProjectConfig do
   `errors` names what was left out and why; `:none` without a file; `{:error,
   message}` when it cannot be read or is no JSON object of servers.
   """
-  # `dir` is a project's root the MC already holds, and the file name is fixed, so
-  # the path cannot leave the project.
+  # `dir` is a project's root or a session's working directory, and only the
+  # fixed `.mcp.json` under it is read.
   # sobelow_skip ["Traversal.FileModule"]
   def read(dir) when is_binary(dir) do
     case File.read(Path.join(dir, @file_name)) do

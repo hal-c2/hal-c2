@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30695
+#   https://github.com/pingdotgg/t3code/pull/31330
 #   https://github.com/pingdotgg/t3code/pull/24616
 #   https://github.com/pingdotgg/t3code/pull/21086
 #   https://github.com/pingdotgg/t3code/pull/13865
@@ -10,6 +12,7 @@
 #   https://github.com/pingdotgg/t3code/pull/21393
 #   https://github.com/pingdotgg/t3code/pull/26255
 #   https://github.com/pingdotgg/t3code/pull/30744
+#   https://github.com/pingdotgg/t3code/pull/29151
 #   docs/user/permission-modes.md
 #   packages/contracts/src/orchestrationV2.ts (runtime-request.respond, thread.user-input.dismiss, approval_request, user_input_request)
 #   packages/contracts/src/providerPolicy.ts (ProviderApprovalDecision)
@@ -27,6 +30,7 @@
 #   apps/desktop-qt/src/native/ComposerController.cpp (answers sent once, failed answers)
 #   apps/tui/src/components/ChatView.tsx (approve, decline, cycle pending approvals)
 #   apps/tui/src/components/ComposerPendingUserInputPanel.tsx
+#   https://github.com/pingdotgg/t3code/pull/23249
 #
 # Not found in any source: an "allow with edits" approval. No client or provider offers it.
 
@@ -335,3 +339,33 @@ Feature: Approvals and agent questions
     Given the agent asked a question that can be answered by message
     When the turn ends before the user answers
     Then the user can still answer the question
+
+  # Upstream #29151: on the phone a file link inside an agent's question did nothing, while the same
+  # link in a message opened the file.
+  @backlog @shared
+  Scenario: A file link in an agent's question opens the file
+    Given the agent asks a question that links "docs/probe.md" at line 12
+    When the user follows the link
+    Then "docs/probe.md" opens at line 12
+  # Upstream #23249: an answer to a question, given after the turn ended, started a run that hid
+  # the answer, so the reply appeared without what it answered.
+  @backlog @shared
+  Scenario: An answer given after the turn ended shows in the run it starts
+    Given the agent asked "Which colour?" and its turn ended
+    When the user answers "Blue"
+    Then a new run shows the answer "Blue" as its message
+    And the agent's reply follows it
+
+  # Upstream #31330: an answered question no longer shows its raw item JSON.
+  @backlog @mobile @priority-high
+  Scenario: An answered question expands without raw data on the phone
+    Given the user has answered an agent's question
+    When the user expands the question on the phone
+    Then only the question and its answer appear
+
+  # Upstream #30695: Stop on a stalled run closes its approval and question cards.
+  @backlog @mc @shared @priority-high
+  Scenario: Stopping a stalled run closes its unanswered requests
+    Given a stalled run is waiting for approval or an answer
+    When the user stops it and the provider never reports completion
+    Then the interrupted request no longer offers a response on any client
