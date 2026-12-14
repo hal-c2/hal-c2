@@ -54,7 +54,7 @@ defmodule HalC2.ThreadFilesProofTest do
       "HalC2.Attachments.delete/1" => @upload,
       "HalC2.Attachments.persist/1" => @upload,
       "HalC2.Attachments.create_url/2" => @upload,
-      "HalC2.Attachments.serve/2" => @upload,
+      "HalC2.Attachments.serve/3" => @upload,
       "HalC2.Attachments.issuer/1" => @upload,
       "HalC2.Attachments.max_image_bytes/0" => @upload,
       "HalC2.Attachments.chunk_bytes/0" => @upload,

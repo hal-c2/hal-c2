@@ -112,7 +112,7 @@ Feature: Thread lifecycle in the orchestration engine
 
   # Upstream #27990: a provider subagent's thread copied its parent's pending title mark, which
   # only the parent's title job ever cleared, so the child showed "Regenerating…" forever.
-  @backlog @mc
+  @mc
   Scenario: A subagent started while its parent's title is generating is not marked regenerating
     Given thread "t1" is regenerating its title
     When the provider in "t1" starts a subagent with a thread of its own
@@ -146,14 +146,25 @@ Feature: Thread lifecycle in the orchestration engine
     When a client archives "t1"
     Then both queued runs are cancelled
 
-  @mc @backlog
+  @mc
   Scenario: Archiving a thread closes its terminals and deletes their history
     Given thread "t1" has two open terminals with saved output
     When a client archives "t1"
     Then both terminals are closed
     And their saved output is deleted
 
-  @backlog @mc @priority-high
+  @mc
+  Scenario: A terminal opened after unarchiving outlives the archive's cleanup
+    Given thread "t1" has an open terminal with saved output
+    And provider work for "t1" is still running
+    When a client archives "t1"
+    And a client unarchives "t1"
+    And the terminal of "t1" is opened again with new output
+    And the provider work finishes
+    Then the reopened terminal is still running
+    And its new output is kept
+
+  @mc @priority-high
   Scenario: Archiving a thread stops its agent's live session
     Given thread "t1" is idle with a live provider session that left work running in the background
     When a client archives "t1"
@@ -202,14 +213,14 @@ Feature: Thread lifecycle in the orchestration engine
     When a client deletes "t1"
     Then the provider session of "t1" is stopped before "t1" is removed
 
-  @mc @backlog
+  @mc
   Scenario: Deleting a thread closes its terminals and deletes their history
     Given thread "t1" has an open terminal with saved output
     When a client deletes "t1"
     Then the terminal is closed
     And its saved output is deleted
 
-  @mc @backlog
+  @mc
   Scenario: Deleting a thread removes the files attached to its messages
     Given thread "t1" has messages with two attached files
     When a client deletes "t1"
@@ -217,14 +228,14 @@ Feature: Thread lifecycle in the orchestration engine
     And a file that is already gone does not stop the rest from being removed
 
   # Upstream #26074: files attached to answers to an agent's questions were left behind when the thread was deleted.
-  @mc @backlog
+  @mc
   Scenario: Deleting a thread removes the files attached to its question answers
     Given the user answered a question in thread "t1" with an attached file
     When a client deletes "t1"
     Then the attached file and its extracted text are removed from the MC's attachment storage
 
   # Upstream #29853: an agent's preview recordings stayed in attachment storage after their thread or project was deleted.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: Deleting a thread removes the agent's preview recordings
     Given an agent in thread "t1" recorded the preview
     When a client deletes <what>
@@ -236,20 +247,20 @@ Feature: Thread lifecycle in the orchestration engine
       | "t1"                  |
       | the project of "t1"   |
 
-  @mc @backlog
+  @mc
   Scenario: Cleanup after deleting a thread is finished after a restart
     Given a client deleted "t1" and the MC stopped before its terminals and attached files were cleaned up
     When the MC starts again
     Then the terminals' saved output and the attached files of "t1" are removed
 
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: Deleting a thread cancels its running and queued work
     Given thread "t1" has a running turn and a queued message "Next"
     When a client deletes "t1"
     Then the running turn and the run for "Next" are cancelled
     And nothing of "t1" starts afterwards
 
-  @mc @backlog
+  @mc
   Scenario: Deleting a thread closes the approvals and questions it was waiting on
     Given thread "t1" waits on an approval and on a question
     When a client deletes "t1"
@@ -340,14 +351,14 @@ Feature: Thread lifecycle in the orchestration engine
     When a client marks "t1" unread
     Then the command fails with "Thread t1 has no completed run to mark unread."
 
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A visit with a time that is not a timestamp is refused
     Given thread "t1" exists in "demo"
     When a client records a visit to "t1" at "yesterday-ish"
     Then the command fails saying the visit time is not a valid timestamp
     And the read watermark of "t1" is unchanged
 
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A metadata update meant for an empty thread fails once the thread has a message
     Given thread "t1" exists in "demo"
     And a client prepared a workspace change for "t1" while it was empty
@@ -355,7 +366,15 @@ Feature: Thread lifecycle in the orchestration engine
     Then the change fails with "Thread t1 is no longer empty."
     And the branch and worktree of "t1" are unchanged
 
-  @mc @backlog
+  @mc @priority-low
+  Scenario: A metadata update meant for an empty thread fails once the thread has a run
+    Given thread "t1" exists in "demo"
+    And a client prepared a workspace change for "t1" while it was empty
+    When a run the agent started reaches "t1" before the change is applied
+    Then the change fails with "Thread t1 is no longer empty."
+    And the branch and worktree of "t1" are unchanged
+
+  @mc
   Scenario Outline: Recording a created thread checks where it came from
     Given a running turn in thread "parent" created thread "child"
     When the creation is recorded <how>
@@ -368,14 +387,14 @@ Feature: Thread lifecycle in the orchestration engine
       | with a run that is not a run of "child"              | the target run does not belong to the thread       |
 
   # Upstream #14104: agent-only history pages by bounded activity rows so earlier turns load
-  @backlog @mc
+  @mc
   Scenario: An agent-only transcript can be paged back to its start
     Given a thread of an app agent that has no user prompts and a long history
     When a client asks for earlier turns repeatedly
     Then each page is bounded and the full transcript is reached
 
   # Upstream #21187: an agent-only thread opens on its recent rows however much checkpoint data it has.
-  @backlog @mc
+  @mc
   Scenario: An agent-only thread with large checkpoints opens on its recent rows
     Given a thread with no user messages whose checkpoints list many files
     When a client opens the thread

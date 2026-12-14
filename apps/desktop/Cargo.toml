@@ -13,30 +13,30 @@ publish = false
 # Pinned to a commit of hal-c2/ljos-ui. To build against a local checkout,
 # add a `[patch."https://github.com/hal-c2/ljos-ui"]` to a gitignored
 # .cargo/config.toml rather than editing this line.
-ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false }
-ljos_quick3d = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
-ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
-ljos_secrets = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1", default-features = false }
+ljos_quick3d = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_secrets = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
 # The side streams' own inbox where no ljos::Setup runs them (`--render`, the
 # tests): streams::Pump. Ljós's facade hands out a Setup's streams only.
-ljos_runtime = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_runtime = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
 # `--audit`: Ljós's design audit (`ljos audit`) of the shell as it shows,
 # which needs HalC2.Shell's native types the plain `ljos` command lacks.
-ljos_audit = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_audit = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
 # The tests' host of the shell's windows (tests/features/user_shell.rs): the
 # user's files laid over the app's, as `App::user_qml` lays them, and the
 # roots an app puts in a window.
-ljos_dev = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
-ljos_quick = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_dev = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_quick = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
 # The host of the shell's `Window` where no platform window shows it
 # (`--render`, the tests), and the windows there are.
-ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
 # Qt.labs.lottieqt (the dashboard example's cat), registered by
 # hal_c2_shell::register.
-ljos_lottie = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_lottie = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
 # Ljós's runtime as one shared library (the shell's `dylib` feature), at the
 # same commit as `ljos`: its build script reads that whole checkout.
-ljos_dylib = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false }
+ljos_dylib = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1", default-features = false }
 hal_c2_mc = { path = "mc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

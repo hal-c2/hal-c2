@@ -725,4 +725,708 @@ defmodule HalC2.Steps.Orchestration.Threads do
     assert run_id == context.running
     context
   end
+
+  # --- subagents ------------------------------------------------------------------
+
+  step "the provider in {string} starts a subagent with a thread of its own",
+       %{args: [parent]} = context do
+    ids = %{
+      thread: id(context, parent),
+      run: "run-parent",
+      root_node: "node:root:run-parent",
+      provider_thread: "pt-parent",
+      driver: "codex"
+    }
+
+    sub =
+      HalC2.Orchestration.NativeSubagent.start(ids, "agent-1", %{"prompt" => "Map the routes"})
+
+    context |> put_in([:threads, "subagent"], sub.child) |> Map.put(:subagent, sub.child)
+  end
+
+  step "the subagent's thread has no title regeneration mark", context do
+    thread = World.thread(context, "subagent")
+    assert thread["title"] != nil
+    assert thread["titleRegeneration"] == nil
+    context
+  end
+
+  step "its title can be regenerated", context do
+    context =
+      context
+      |> World.text_writers([:codex], %{"title" => "Route map"})
+      |> regenerate("subagent")
+      |> ok!()
+
+    World.await_state(context, "subagent", fn state ->
+      thread = HalC2.StreamState.get(state, "thread")[context.subagent]
+      thread["title"] == "Route map" and thread["titleRegeneration"] == nil
+    end)
+
+    context
+  end
+
+  # --- cleanup on archive and delete ------------------------------------------------
+
+  # Terminals of the thread, running, each with output it saved to disk.
+  defp open_terminals(context, thread, ids) do
+    context =
+      if (context[:threads] || %{})[thread],
+        do: context,
+        else: World.named_thread(context, thread)
+
+    thread_id = id(context, thread)
+    cwd = HalC2.Test.Mc.tmp_dir(context.mc, "terminal")
+    cleanup_runs_recorded()
+
+    pids =
+      for terminal <- ids do
+        World.open_terminal(thread_id, cwd, terminal)
+        HalC2.Terminal.put_scrollback(thread_id, terminal, "$ make #{terminal}\nbuilt\n")
+
+        [pid] =
+          for {pid, _} <- Registry.lookup(HalC2.Terminal.Registry, {thread_id, terminal}), do: pid
+
+        pid
+      end
+
+    assert length(HalC2.Terminal.saved_scrollback(thread_id)) == length(ids)
+    Map.merge(context, %{thread: thread, terminals: pids})
+  end
+
+  # Cleanup is recorded work that runs after the command's reply: with the effects
+  # worker up, `drained/1` can wait for it.
+  defp cleanup_runs_recorded, do: HalC2.Test.Mc.ensure(HalC2.Orchestration.Effects)
+
+  defp drained(context) do
+    assert {:ok, _} = context.reply
+    :ok = HalC2.Orchestration.Effects.drain(id(context, context.thread), 20_000)
+    context
+  end
+
+  defp terminals_closed(context) do
+    context = drained(context)
+    assert Enum.all?(context.terminals, &(not Process.alive?(&1)))
+    thread_id = id(context, context.thread)
+
+    assert Registry.select(HalC2.Terminal.Registry, [{{{thread_id, :_}, :"$1", :_}, [], [:"$1"]}]) ==
+             []
+
+    context
+  end
+
+  defp saved_output_deleted(context) do
+    assert HalC2.Terminal.saved_scrollback(id(context, context.thread)) == []
+    context
+  end
+
+  step "thread {string} has two open terminals with saved output", %{args: [thread]} = context do
+    open_terminals(context, thread, ["term-1", "term-2"])
+  end
+
+  step "thread {string} has an open terminal with saved output", %{args: [thread]} = context do
+    open_terminals(context, thread, ["term-1"])
+  end
+
+  step("both terminals are closed", context, do: terminals_closed(context))
+  step("the terminal is closed", context, do: terminals_closed(context))
+  step("their saved output is deleted", context, do: saved_output_deleted(context))
+  step("its saved output is deleted", context, do: saved_output_deleted(context))
+
+  # A provider-lane effect of the thread, held where it starts until the scenario
+  # lets it finish: cleanup queued behind provider work would wait for it.
+  step "provider work for {string} is still running", %{args: [thread]} = context do
+    thread_id = id(context, thread)
+    World.put_app_env(:effects_hook, {__MODULE__, :hold_effect, [self(), thread_id]})
+
+    HalC2.Orchestration.Effects.enqueue(thread_id, "provider-turn.start", %{
+      "runId" => "run-held"
+    })
+
+    receive do
+      {:effect_held, effect, pid} -> Map.put(context, :held_effect, {effect, pid})
+    after
+      10_000 -> flunk("the provider work never started")
+    end
+  end
+
+  @doc false
+  def hold_effect(
+        test,
+        thread,
+        :execute,
+        %{"threadId" => thread, "type" => "provider-turn.start"} = record
+      ) do
+    id = record["id"]
+    send(test, {:effect_held, id, self()})
+
+    receive do
+      {:release_effect, ^id} -> :ok
+    after
+      30_000 -> :ok
+    end
+  end
+
+  def hold_effect(_test, _thread, _stage, _record), do: :ok
+
+  step "the terminal of {string} is opened again with new output", %{args: [thread]} = context do
+    thread_id = id(context, thread)
+    World.open_terminal(thread_id, HalC2.Test.Mc.tmp_dir(context.mc, "terminal"), "term-1")
+    HalC2.Terminal.put_scrollback(thread_id, "term-1", "$ make again\nbuilt\n")
+
+    [pid] =
+      for {pid, _} <- Registry.lookup(HalC2.Terminal.Registry, {thread_id, "term-1"}), do: pid
+
+    Map.put(context, :reopened, pid)
+  end
+
+  step "the provider work finishes", context do
+    {effect, pid} = context.held_effect
+    send(pid, {:release_effect, effect})
+    drained(context)
+  end
+
+  step "the reopened terminal is still running", context do
+    thread_id = id(context, context.thread)
+    assert Process.alive?(context.reopened)
+    assert [{pid, _}] = Registry.lookup(HalC2.Terminal.Registry, {thread_id, "term-1"})
+    assert pid == context.reopened
+    context
+  end
+
+  step "its new output is kept", context do
+    assert [{"term-1", output}] = HalC2.Terminal.saved_scrollback(id(context, context.thread))
+    assert output =~ "make again"
+    context
+  end
+
+  step "thread {string} is idle with a live provider session that left work running in the background",
+       %{args: [thread]} = context do
+    context =
+      context
+      |> World.providers()
+      |> World.named_thread(thread)
+      |> World.dispatch_message(thread, "Hi")
+      |> ok!()
+
+    World.await_latest_run(context, thread, "completed")
+    # The session's runtime outlives the turn: the provider process stays up.
+    [pid] = for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread), do: pid
+    assert [%{"status" => status}] = World.entities(context, thread, "provider-session")
+    assert status != "stopped"
+    Map.put(context, :runtime, pid)
+  end
+
+  step "the provider session of {string} is stopped with the reason {string}",
+       %{args: [thread, reason]} = context do
+    assert {:ok, _} = context.reply
+
+    assert [%{"status" => "stopped", "stopReason" => ^reason}] =
+             World.entities(context, thread, "provider-session")
+
+    context
+  end
+
+  step "the background work ends with it", context do
+    refute Process.alive?(context.runtime)
+    assert Registry.lookup(HalC2.Codex.Registry, id(context, context.thread)) == []
+    context
+  end
+
+  # A pending upload the thread then claims, as a message, an answer or a recording
+  # claims one (`HalC2.Attachments.claim/2`).
+  defp claimed_file(thread_id, name) do
+    cleanup_runs_recorded()
+    id = "pending-#{HalC2.Environment.uuid4()}"
+    bytes = "bytes of #{name}"
+    File.mkdir_p!(HalC2.Attachments.dir())
+    File.write!(Path.join(HalC2.Attachments.dir(), id <> Path.extname(name)), bytes)
+
+    {:ok, [claimed]} =
+      HalC2.Attachments.claim(thread_id, [
+        %{"id" => id, "name" => name, "sizeBytes" => byte_size(bytes), "type" => "file"}
+      ])
+
+    path = HalC2.Attachments.path(claimed)
+    assert File.regular?(path)
+    {claimed, path}
+  end
+
+  defp thread_files(thread_id) do
+    prefix = HalC2.Attachments.thread_segment(thread_id) <> "-"
+
+    case File.ls(HalC2.Attachments.dir()) do
+      {:ok, names} -> Enum.filter(names, &String.starts_with?(&1, prefix))
+      {:error, _} -> []
+    end
+  end
+
+  step "thread {string} has messages with two attached files", %{args: [thread]} = context do
+    context = World.named_thread(context, thread)
+    thread_id = id(context, thread)
+
+    files =
+      for name <- ["plan.md", "trace.txt"] do
+        {claimed, path} = claimed_file(thread_id, name)
+
+        World.add_message(context, thread, "user", "See #{name}", nil, %{
+          "attachments" => [claimed]
+        })
+
+        path
+      end
+
+    # One of them is gone before the thread is.
+    File.rm!(hd(files))
+    Map.put(context, :attached, files)
+  end
+
+  defp attachments_removed(context) do
+    context = drained(context)
+    assert Enum.all?(context.attached, &(not File.exists?(&1)))
+    assert thread_files(id(context, context.thread)) == []
+    context
+  end
+
+  step("both attached files are removed from the MC's attachment storage", context,
+    do: attachments_removed(context)
+  )
+
+  step "a file that is already gone does not stop the rest from being removed", context do
+    [gone, other] = context.attached
+    refute File.exists?(gone)
+    refute File.exists?(other)
+    context
+  end
+
+  step "the user answered a question in thread {string} with an attached file",
+       %{args: [thread]} = context do
+    context = World.named_thread(context, thread)
+    {claimed, path} = claimed_file(id(context, thread), "screenshot.png")
+
+    World.put_entity(context, thread, "turn-item", "turn-item:question:q1", %{
+      "s" => %{
+        "id" => "turn-item:question:q1",
+        "type" => "user_input_request",
+        "status" => "completed",
+        "requestId" => "runtime-request:q1",
+        "questionAnswer" => %{
+          "requestId" => "runtime-request:q1",
+          "answers" => %{"q1" => "Here"},
+          "attachmentsByQuestionId" => %{"q1" => [claimed]}
+        }
+      }
+    })
+
+    Map.put(context, :attached, [path])
+  end
+
+  # The MC keeps no separate extracted text: the answer's text names the file, and
+  # nothing of the thread stays in the storage.
+  step(
+    "the attached file and its extracted text are removed from the MC's attachment storage",
+    context,
+    do: attachments_removed(context)
+  )
+
+  step "an agent in thread {string} recorded the preview", %{args: [thread]} = context do
+    context =
+      context
+      |> World.create_project("demo")
+      |> World.create_project("elsewhere")
+      |> World.named_thread("origin", "elsewhere")
+      |> World.named_thread(thread, "demo")
+
+    # The thread t1 was forked from has a recording of its own, which t1's fork copied.
+    {origin, origin_path} = claimed_file(id(context, "origin"), "origin.webm")
+    {:ok, copy} = HalC2.Attachments.copy(id(context, thread), origin["id"])
+    {_recording, path} = claimed_file(id(context, thread), "recording.webm")
+
+    Map.merge(context, %{
+      thread: thread,
+      attached: [path, HalC2.Attachments.path(%{"id" => copy})],
+      kept: origin_path
+    })
+  end
+
+  step "a client deletes the project of {string}", %{args: [thread]} = context do
+    {reply, context} =
+      World.call(context, "projects.mutate", %{
+        "type" => "project.delete",
+        "projectId" => World.thread(context, thread)["projectId"],
+        # Confirmed: the project's threads go with it.
+        "force" => true,
+        "commandId" => "delete-project-of-#{thread}"
+      })
+
+    context |> Map.put(:reply, reply) |> Map.put(:thread, thread)
+  end
+
+  step("the recording is removed from the MC's attachment storage", context,
+    do: attachments_removed(context)
+  )
+
+  step "a recording of the thread {string} was forked from is kept", %{args: [_]} = context do
+    assert File.regular?(context.kept)
+    context
+  end
+
+  # Holds the thread's cleanup work, as an MC that stopped before it ran leaves it.
+  def hold_cleanup(test, thread_id, :execute, record) do
+    if record["threadId"] == thread_id and
+         record["type"] in ~w(terminal.cleanup attachment.cleanup) do
+      send(test, {:cleanup_held, self()})
+
+      receive do
+        :release_cleanup -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  def hold_cleanup(_test, _thread_id, _stage, _record), do: :ok
+
+  step "a client deleted {string} and the MC stopped before its terminals and attached files were cleaned up",
+       %{args: [thread]} = context do
+    context = context |> World.providers() |> World.named_thread(thread)
+    thread_id = id(context, thread)
+    HalC2.Terminal.put_scrollback(thread_id, "term-1", "$ npm test\n3 passed\n")
+    {_claimed, path} = claimed_file(thread_id, "notes.txt")
+
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_cleanup, [self(), thread_id]})
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :effects_hook) end)
+
+    context = context |> thread_command("thread.delete", thread) |> ok!()
+
+    # The thread's effects run one at a time: the second cleanup waits behind the held
+    # one, which dies with the effects worker when the MC stops. Nothing holds the
+    # replays.
+    receive do
+      {:cleanup_held, _pid} -> Application.delete_env(:hal_c2, :effects_hook)
+    end
+
+    Map.put(context, :attached, [path])
+  end
+
+  step "the terminals' saved output and the attached files of {string} are removed",
+       %{args: [thread]} = context do
+    thread_id = id(context, thread)
+    # The work held before the stop never ran; what removes the files is its replay.
+    :ok = HalC2.Orchestration.Effects.drain(thread_id, 20_000)
+    assert HalC2.Terminal.saved_scrollback(thread_id) == []
+    assert Enum.all?(context.attached, &(not File.exists?(&1)))
+    assert thread_files(thread_id) == []
+    context
+  end
+
+  step "thread {string} has a running turn and a queued message {string}",
+       %{args: [thread, text]} = context do
+    context |> World.running_turn(thread) |> World.queue_message(thread, text)
+  end
+
+  step "the running turn and the run for {string} are cancelled", %{args: [_text]} = context do
+    assert {:ok, _} = context.reply
+    runs = World.entities(context, context.thread, "run")
+    [queued] = context.queued
+
+    for run_id <- [context.running, queued] do
+      assert %{"status" => "cancelled"} = Enum.find(runs, &(&1["id"] == run_id))
+    end
+
+    context
+  end
+
+  step "nothing of {string} starts afterwards", %{args: [thread]} = context do
+    context = drained(context)
+    statuses = for run <- World.entities(context, thread, "run"), do: run["status"]
+    assert Enum.all?(statuses, &(&1 == "cancelled"))
+    # Only the turn that was running ever reached the provider.
+    assert length(World.codex_requests(context, "turn/start")) == 1
+    assert Registry.lookup(HalC2.Codex.Registry, id(context, thread)) == []
+    context
+  end
+
+  step "thread {string} waits on an approval and on a question", %{args: [thread]} = context do
+    context = World.running_turn(context, thread)
+
+    requests =
+      for {kind, name} <- [{"command", "approval"}, {"user_input", "question"}] do
+        request = "runtime-request:#{name}"
+
+        World.put_entity(context, thread, "runtime-request", request, %{
+          "s" => %{
+            "id" => request,
+            "nodeId" => "node:#{name}",
+            "runId" => context.running,
+            "kind" => kind,
+            "status" => "pending",
+            "responseCapability" => %{"type" => "message"},
+            "createdAt" => World.iso_from_now(0),
+            "resolvedAt" => nil
+          }
+        })
+
+        request
+      end
+
+    Map.put(context, :requests, requests)
+  end
+
+  step "both requests are cancelled with the reason {string}", %{args: [reason]} = context do
+    assert {:ok, _} = context.reply
+    requests = World.entities(context, context.thread, "runtime-request")
+
+    for request <- context.requests do
+      assert %{
+               "status" => "cancelled",
+               "responseCapability" => %{"type" => "not_resumable", "reason" => ^reason}
+             } = Enum.find(requests, &(&1["id"] == request))
+    end
+
+    context
+  end
+
+  step "neither can be answered any more", context do
+    for {request, answer} <-
+          Enum.zip(context.requests, [%{"decision" => "accept"}, %{"answers" => %{"0" => "Red"}}]) do
+      reply =
+        thread_command(
+          context,
+          "runtime-request.respond",
+          context.thread,
+          Map.put(answer, "requestId", request)
+        ).reply
+
+      assert elem(reply, 0) == :error, "answered: #{inspect(reply)}"
+    end
+
+    context
+  end
+
+  # --- refused changes --------------------------------------------------------------
+
+  defp error(context) do
+    case context.reply do
+      {:error, message} -> message
+      {:error, message, _detail} -> message
+      other -> flunk("expected a refusal, got #{inspect(other)}")
+    end
+  end
+
+  step "a client records a visit to {string} at {string}", %{args: [thread, at]} = context do
+    context
+    |> Map.put(:visit_before, World.thread(context, thread)["lastVisitedAt"])
+    |> thread_command("thread.visit", thread, %{"visitedAt" => at})
+  end
+
+  step "the command fails saying the visit time is not a valid timestamp", context do
+    assert error(context) =~ "is not a valid timestamp"
+    context
+  end
+
+  step "the read watermark of {string} is unchanged", %{args: [thread]} = context do
+    assert World.thread(context, thread)["lastVisitedAt"] == context.visit_before
+    context
+  end
+
+  step "a client prepared a workspace change for {string} while it was empty",
+       %{args: [thread]} = context do
+    assert World.entities(context, thread, "message") == []
+    before = World.thread(context, thread)
+
+    Map.merge(context, %{
+      thread: thread,
+      workspace_before: {before["branch"], before["worktreePath"]},
+      prepared: %{
+        "branch" => "feature/empty-start",
+        "worktreePath" => "/work/feature-empty-start",
+        "expectedEmpty" => true
+      }
+    })
+  end
+
+  step "a message reaches {string} before the change is applied", %{args: [thread]} = context do
+    context = World.add_message(context, thread, "user", "Start on the parser")
+    thread_command(context, "thread.metadata.update", thread, context.prepared)
+  end
+
+  step "a run the agent started reaches {string} before the change is applied",
+       %{args: [thread]} = context do
+    context = World.add_run(context, thread, "running")
+    assert World.entities(context, thread, "message") == []
+    thread_command(context, "thread.metadata.update", thread, context.prepared)
+  end
+
+  step "the change fails with {string}", %{args: [message]} = context do
+    assert error(context) == message
+    context
+  end
+
+  step "the branch and worktree of {string} are unchanged", %{args: [thread]} = context do
+    after_ = World.thread(context, thread)
+    assert {after_["branch"], after_["worktreePath"]} == context.workspace_before
+    context
+  end
+
+  step ~r/^the creation is recorded (?<how>on a node that is not the root of the creating run|for a "child" that lives in another project|with a run that is not a run of "child")$/,
+       %{args: [how]} = context do
+    run =
+      Enum.find(World.entities(context, context.parent, "run"), &(&1["id"] == context.running))
+
+    command = %{
+      "type" => "thread.created.record",
+      "parentThreadId" => context.parent,
+      "parentRunId" => run["id"],
+      "parentNodeId" => run["rootNodeId"],
+      "targetThreadId" => context.child,
+      "targetRunId" => nil
+    }
+
+    command =
+      case how do
+        "on a node" <> _ ->
+          %{command | "parentNodeId" => "node:not-the-root"}
+
+        "for a" <> _ ->
+          World.patch_thread(context, context.child, %{"projectId" => "another-project"})
+          command
+
+        "with a run" <> _ ->
+          %{command | "targetRunId" => "run-of-someone-else"}
+      end
+
+    World.command(context, command)
+  end
+
+  @provenance %{
+    "the parent node is not the root of that run" => "is not the root of run",
+    "the target thread belongs to another project" => "belongs to another project",
+    "the target run does not belong to the thread" => "does not belong to thread"
+  }
+
+  step ~r/^the command fails saying (?<reason>the parent node is not the root of that run|the target thread belongs to another project|the target run does not belong to the thread)$/,
+       %{args: [reason]} = context do
+    assert error(context) =~ Map.fetch!(@provenance, reason)
+    # Nothing links the child.
+    items = HalC2.Projection.Timeline.local_items(World.state(context, context.parent))
+    refute Enum.any?(items, &(&1["type"] == "thread_created"))
+    context
+  end
+
+  # --- agent-only transcripts -------------------------------------------------------
+
+  # Runs no user message started, as an app agent's thread holds them: each with an
+  # item and, when `files` is given, a checkpoint listing that many files.
+  defp agent_runs(context, thread, count, files) do
+    context = World.named_thread(context, thread)
+    thread_id = id(context, thread)
+
+    changes =
+      Enum.flat_map(1..count, fn n ->
+        run = %{"id" => "run-#{n}", "ordinal" => n, "status" => "completed"}
+        item = %{"id" => "item-#{n}", "runId" => run["id"], "type" => "reasoning", "ordinal" => n}
+
+        checkpoint =
+          if files > 0 do
+            listed =
+              for f <- 1..files,
+                  do: %{
+                    "path" => "src/module_#{n}_#{f}.ex",
+                    "kind" => "modified",
+                    "additions" => 3,
+                    "deletions" => 1
+                  }
+
+            [
+              {"checkpoint", "checkpoint-#{n}",
+               %{
+                 "s" => %{
+                   "id" => "checkpoint-#{n}",
+                   "runId" => run["id"],
+                   "status" => "ready",
+                   "files" => listed
+                 }
+               }}
+            ]
+          else
+            []
+          end
+
+        [{"run", run["id"], %{"s" => run}}, {"turn-item", item["id"], %{"s" => item}}] ++
+          checkpoint
+      end)
+
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, changes)
+    Map.merge(context, %{thread: thread, agent_runs: count})
+  end
+
+  defp history_page(context, cursor) do
+    input = %{"threadId" => id(context, context.thread)}
+    input = if cursor, do: Map.put(input, "cursor", cursor), else: input
+    {reply, context} = World.call!(context, "hal-c2.threadHistory", input)
+    {reply, context}
+  end
+
+  defp page_items(page),
+    do: for(["turn-item", "item-" <> n, _] <- page["rows"], do: String.to_integer(n))
+
+  # Every page from the snapshot back to the start of the history.
+  defp all_pages(context, cursor, acc) do
+    {page, context} = history_page(context, cursor)
+    acc = [page | acc]
+
+    if page["cursor"],
+      do: all_pages(context, page["cursor"], acc),
+      else: {Enum.reverse(acc), context}
+  end
+
+  step "a thread of an app agent that has no user prompts and a long history", context do
+    agent_runs(context, "agent", 320, 0)
+  end
+
+  step "a client asks for earlier turns repeatedly", context do
+    {pages, context} = all_pages(context, nil, [])
+    Map.put(context, :pages, pages)
+  end
+
+  step "each page is bounded and the full transcript is reached", context do
+    assert length(context.pages) > 1
+
+    for page <- context.pages do
+      runs = for ["turn-item", _, %{"runId" => run}] <- page["rows"], uniq: true, do: run
+      assert length(runs) <= 150
+    end
+
+    items = Enum.flat_map(context.pages, &page_items/1)
+    assert Enum.sort(items) == Enum.to_list(1..context.agent_runs)
+    assert Enum.uniq(items) == items
+    context
+  end
+
+  step "a thread with no user messages whose checkpoints list many files", context do
+    agent_runs(context, "agent", 160, 40)
+  end
+
+  step "a client opens the thread", context do
+    {page, context} = history_page(context, nil)
+    Map.put(context, :history, page)
+  end
+
+  step "its most recent rows are shown", context do
+    # The newest rows, with none skipped, and not all of them.
+    items = Enum.sort(page_items(context.history))
+    assert items != []
+    assert items == Enum.to_list((context.agent_runs - length(items) + 1)..context.agent_runs)
+    assert length(items) < context.agent_runs
+    context
+  end
+
+  step "earlier turns can still be loaded", context do
+    assert is_binary(context.history["cursor"])
+    {pages, _context} = all_pages(context, context.history["cursor"], [])
+    items = page_items(context.history) ++ Enum.flat_map(pages, &page_items/1)
+    assert Enum.sort(items) == Enum.to_list(1..context.agent_runs)
+    context
+  end
 end

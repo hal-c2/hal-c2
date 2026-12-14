@@ -27,7 +27,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
   (re-settling keeps when it settled, a re-pin and a reorder keep when it was pinned;
   every snooze is stamped afresh, even to the same wake time), that a refused command
   and the other threads changed nothing, and that the sidebar row shows the same
-  organization as the thread.
+  organization as the thread. Archiving an idle thread stops every provider session it
+  has, saying "Thread archived.", and leaves no runtime of it running.
 
   A snooze carries a command id, and the MC can stop while it is recorded: inside the
   store's transaction, which leaves nothing, or after the commit and before its
@@ -550,6 +551,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
         do: [{tid, now[tid] != nil and within?(now[tid].fields["snoozedAt"], window)} | checks],
         else: checks
 
+    # An idle thread archived keeps nothing running: every session it had stops, the
+    # ones still up saying why, and its runtime is gone.
+    checks =
+      if fun == :archive and expected == :ok and not state.threads[tid].running,
+        do: [{tid, archived_idle?(tid, before[tid], now[tid])} | checks],
+        else: checks
+
     reply_ok? = reply == expected
 
     unless reply_ok?,
@@ -563,6 +571,23 @@ defmodule HalC2.ThreadOrganizationPropTest do
           )
 
     reply_ok? and Enum.all?(checks, fn {_, ok} -> ok end)
+  end
+
+  defp archived_idle?(_tid, _before, nil), do: false
+
+  defp archived_idle?(tid, before, now) do
+    stopped? =
+      Enum.all?(now.sessions, fn {id, {status, reason}} ->
+        case before.sessions[id] do
+          {"stopped", _} -> now.sessions[id] == before.sessions[id]
+          _ -> status == "stopped" and reason == "Thread archived."
+        end
+      end)
+
+    runtime? =
+      Enum.any?(Registry.lookup(HalC2.Codex.Registry, tid), fn {pid, _} -> Process.alive?(pid) end)
+
+    stopped? and not runtime?
   end
 
   # The real thread's organization against the model: its values, which stamps are
@@ -974,6 +999,11 @@ defmodule HalC2.ThreadOrganizationPropTest do
             row: Map.new(@organization -- ["activeOrderKey"], &{&1, row[&1]}),
             running: Enum.any?(statuses, &(&1 in @active)),
             request: JS.get(thread, "settleRequest") != nil,
+            sessions:
+              Map.new(
+                StreamState.list(state, "provider-session"),
+                &{&1["id"], {&1["status"], &1["stopReason"]}}
+              ),
             updated_at: state.updated_at
           }
       end

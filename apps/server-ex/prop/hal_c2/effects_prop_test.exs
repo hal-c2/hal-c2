@@ -199,6 +199,167 @@ defmodule HalC2.EffectsPropTest do
     end
   end
 
+  # Archive closes the thread's terminals, and a thread unarchived may open them
+  # again under the same ids. Provider work held on the thread for the whole case
+  # puts anything queued behind it last: a terminal is running exactly while the
+  # model says it was opened since the last archive, then and after the drain.
+  # A race archives while another client unarchives and opens a terminal at once:
+  # whichever order they land in, a terminal opened after the unarchive runs on.
+  property "an archive closes the terminals it found, never ones opened after unarchiving",
+    numtests: HalC2.Prop.numtests(25) do
+    forall ops <-
+             list(
+               oneof([
+                 exactly(:archive),
+                 exactly(:unarchive),
+                 exactly({:open, "term-1"}),
+                 exactly({:open, "term-2"}),
+                 exactly({:race, "term-1"}),
+                 exactly({:race, "term-2"})
+               ])
+             ) do
+      trap_exit do
+        home = services(terminals: true)
+        work = Path.join(home, "work")
+        File.mkdir_p!(work)
+        shell = System.get_env("SHELL")
+        System.put_env("SHELL", System.find_executable("cat"))
+        Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold, [self()]})
+
+        {:ok, _} =
+          HalC2.Orchestration.dispatch(%{
+            "type" => "thread.create",
+            "threadId" => "t1",
+            "projectId" => "project-1",
+            "title" => "Thread t1",
+            "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+            "runtimeMode" => "full-access",
+            "interactionMode" => "default",
+            "worktreePath" => work
+          })
+
+        {:ok, held} = Effects.enqueue("t1", "provider-turn.start", %{"runId" => "run-held"})
+
+        holder =
+          receive do
+            {:held, ^held, pid} -> pid
+          after
+            10_000 -> raise "the held provider work never started"
+          end
+
+        {model, agreed} =
+          Enum.reduce(ops, {%{archived: false, open: MapSet.new()}, true}, fn op, {model, ok} ->
+            model = step(op, model, work)
+            {model, ok and live("t1") == model.open}
+          end)
+
+        send(holder, {:release, held})
+        :ok = Effects.drain(nil, 30_000)
+        settled = live("t1") == model.open
+
+        HalC2.Terminal.close(%{"threadId" => "t1"})
+        Application.delete_env(:hal_c2, :effects_hook)
+        HalC2.Prop.stop_services()
+        if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
+
+        (agreed and settled)
+        |> when_fail(IO.puts("ops: #{inspect(ops)}\nmodel: #{inspect(model)}"))
+      end
+    end
+  end
+
+  @doc false
+  def hold(test, :execute, %{"type" => "provider-turn.start", "id" => id}) do
+    send(test, {:held, id, self()})
+
+    receive do
+      {:release, ^id} -> :ok
+    after
+      60_000 -> :ok
+    end
+  end
+
+  def hold(_test, _stage, _record), do: :ok
+
+  defp step(:archive, %{archived: false} = model, _work) do
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => "t1"})
+    %{model | archived: true, open: MapSet.new()}
+  end
+
+  defp step(:unarchive, %{archived: true} = model, _work) do
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => "t1"})
+    %{model | archived: false}
+  end
+
+  defp step({:open, terminal}, %{archived: false} = model, work) do
+    {:ok, _} =
+      HalC2.Terminal.open(%{"threadId" => "t1", "terminalId" => terminal, "cwd" => work})
+
+    %{model | open: MapSet.put(model.open, terminal)}
+  end
+
+  # The archive lands first or the unarchive does. If the unarchive was refused, the
+  # archive stands and nothing runs. If it went through, the thread is active, the
+  # terminal it opened runs, and of the others only those the archive found after
+  # it may (the cleanup then stood down): the live set is the model's from then on.
+  defp step({:race, terminal}, %{archived: false} = model, work) do
+    archive =
+      Task.async(fn ->
+        HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => "t1"})
+      end)
+
+    reopen =
+      Task.async(fn ->
+        with {:ok, _} <-
+               HalC2.Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => "t1"}) do
+          {:ok, _} =
+            HalC2.Terminal.open(%{"threadId" => "t1", "terminalId" => terminal, "cwd" => work})
+
+          :opened
+        end
+      end)
+
+    {:ok, _} = Task.await(archive, 60_000)
+
+    case Task.await(reopen, 60_000) do
+      {:error, _} ->
+        %{model | archived: true, open: MapSet.new()}
+
+      :opened ->
+        live = live("t1")
+
+        unless MapSet.member?(live, terminal) and
+                 MapSet.subset?(live, MapSet.put(model.open, terminal)),
+               do: raise("after the race: #{inspect(live)}, opened #{terminal}")
+
+        %{model | archived: false, open: live}
+    end
+  end
+
+  # Archiving an archived thread, unarchiving an active one: refused, nothing changes.
+  defp step(op, model, _work) when op in [:archive, :unarchive] do
+    type = if op == :archive, do: "thread.archive", else: "thread.unarchive"
+    {:error, _} = HalC2.Orchestration.dispatch(%{"type" => type, "threadId" => "t1"})
+    model
+  end
+
+  # Only an active thread's terminals are opened, and only an active one races.
+  defp step({op, _}, model, _work) when op in [:open, :race], do: model
+
+  # The thread's terminals whose process lives (a closed one leaves the registry a
+  # moment after it ends).
+  defp live(thread_id) do
+    thread_id
+    |> HalC2.Terminal.running()
+    |> Enum.filter(fn terminal ->
+      Enum.any?(
+        Registry.lookup(HalC2.Terminal.Registry, {thread_id, terminal}),
+        fn {pid, _} -> Process.alive?(pid) end
+      )
+    end)
+    |> MapSet.new()
+  end
+
   defp collect_executed(acc) do
     receive do
       {:executed, id} -> collect_executed([id | acc])
@@ -247,8 +408,20 @@ defmodule HalC2.EffectsPropTest do
 
   defp args(_type, _thread, _home), do: %{}
 
-  defp services do
+  defp services(opts \\ []) do
     home = HalC2.Prop.scratch_home("effects")
+
+    terminals =
+      if opts[:terminals],
+        do: [
+          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Terminal.Registry},
+            id: :terminal_registry
+          ),
+          {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
+          HalC2.Terminal.Hub,
+          HalC2.WorkspaceLease
+        ],
+        else: []
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -267,6 +440,7 @@ defmodule HalC2.EffectsPropTest do
         id: :pi_registry
       ),
       HalC2.Orchestration.Effects
+      | terminals
     ])
 
     home

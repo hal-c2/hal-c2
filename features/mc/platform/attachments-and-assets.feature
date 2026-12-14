@@ -98,7 +98,7 @@ Feature: Attachments and assets served by the MC
     When it sends a message naming that upload with another size
     Then the message fails saying the attachment does not match its upload
 
-  @backlog @mc
+  @mc
   Scenario: A message naming the same upload twice is refused
     Given the client uploaded an image
     When the client sends a message naming that upload twice
@@ -153,7 +153,7 @@ Feature: Attachments and assets served by the MC
     Then the image belongs to the thread
     And the queued message carries it
 
-  @backlog @mc
+  @mc
   Scenario: A launch that carries uploads must name its thread
     Given the client uploaded an image
     When a client launches a thread attaching that upload without giving the thread an id
@@ -184,7 +184,7 @@ Feature: Attachments and assets served by the MC
   # Legacy: apps/server/src/assets/AttachmentUpload.ts (storeAttachmentUpload: ".part" file,
   #   takeWhile over the signed size), apps/server/src/assets/AttachmentUpload.test.ts (stores the
   #   expected bytes without leaving temporary files; removes partial streamed uploads ...)
-  @backlog @mc
+  @mc
   Scenario Outline: An upload that fails part-way leaves nothing behind
     Given an upload URL for a 6 byte image
     When <arrival>
@@ -214,11 +214,12 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: packages/contracts AttachmentUploadSigningKeyError, apps/server/src/assets/AssetAccess.ts
   #   (AssetSigningKeyLoadError; resolveAsset answers null when the key cannot be read)
-  @backlog @mc
+  @mc
   Scenario: No URL is signed when the MC cannot read its signing key
     Given the MC's signing key cannot be read or created
     When a client asks for an upload URL or an asset URL
     Then the request fails with AttachmentUploadSigningKeyError or AssetSigningKeyLoadError
+    And an agent asking for an upload URL is told in words that the MC could not sign it
     And a URL signed earlier is not served until the key can be read
 
   @mc
@@ -239,7 +240,7 @@ Feature: Attachments and assets served by the MC
       | whose data is not valid base64                              |
       | whose decoded size differs from its declared size           |
 
-  @backlog @mc
+  @mc
   Scenario: A message sent again does not store its pasted images twice
     Given the client sent a message with a pasted image
     When the client sends the same message again after a lost reply
@@ -259,13 +260,13 @@ Feature: Attachments and assets served by the MC
       | "notes.averyveryverylongextension"    |
       | "report.t@r"                          |
 
-  @backlog @mc
+  @mc
   Scenario: An upload still arriving is swept after an hour
     Given an upload that began arriving more than an hour ago and never finished
     Then the MC has removed the unfinished bytes
     But a completed upload from the same hour is kept until it is a day old
 
-  @backlog @mc
+  @mc
   Scenario: An attachment that already belongs to a thread cannot be claimed again
     Given an image that belongs to one thread
     When a client sends a message to another thread naming that image as an upload
@@ -310,7 +311,7 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/AssetAccess.test.ts (rejects non-previewable files, disguised
   #   targets, and directories)
-  @backlog @mc
+  @mc
   Scenario Outline: A media URL is not issued for a file that only has a media name
     Given the host has <file>
     When the client asks for a media URL for it
@@ -630,13 +631,13 @@ Feature: Attachments and assets served by the MC
     And answers with GitHub's range, length and validators
     And the response may be cached privately for as long as the signed URL has left, and not at all once it has expired
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitHub SVG is served in a sandbox that cannot run scripts
     Given a pull request comment with an SVG image in a repository
     When a client asks for that image
     Then the response is an SVG that runs no scripts and loads nothing from outside
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: GitHub's credential is not sent to a redirect host outside GitHub
     Given GitHub answers a media request with a redirect to a signed object address
     When the MC follows the redirect
@@ -678,11 +679,12 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (media-file-exact and workspace-file-exact:
   #   the file name in the URL must be the signed file's name)
-  @backlog @mc
+  @mc
   Scenario: A media or image URL answers only to the name it was signed with
     Given a signed URL for "icon.png" in a folder that also holds "other.png"
     When the client asks the same URL for "other.png" or for "../icon.png"
     Then the MC serves neither
+    And the URL without any name is not served either
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (resolveAsset workspace-file: decodeRelativePath,
   #   PREVIEW_ASSET_EXTENSIONS)
@@ -751,7 +753,7 @@ Feature: Attachments and assets served by the MC
     When the client reads the video without a range
     Then the MC serves the whole video in bounded pieces
 
-  @backlog @mc
+  @mc
   Scenario Outline: A byte range that the file cannot satisfy is refused
     Given a signed URL for a video that is ten bytes long
     When a player asks for <range>
@@ -770,21 +772,21 @@ Feature: Attachments and assets served by the MC
     When a player asks for only the last bytes of the file
     Then the MC serves exactly those bytes
 
-  @backlog @mc
+  @mc
   Scenario: A thread attachment's media is not cached past its signed URL
     Given a signed URL for an audio attachment of a thread
     When a player reads it
     Then the response may not be stored by caches
     And it still accepts byte ranges
 
-  @backlog @mc
+  @mc
   Scenario: Uploaded documents are downloaded rather than opened
     Given a signed download URL for an uploaded document
     When the client reads it
     Then the MC serves it as an attachment that cannot run scripts
     And the file keeps its real name and type when those were claimed at upload
 
-  @backlog @mc
+  @mc
   Scenario Outline: A file type that a browser could render is downloaded as plain bytes
     Given a signed download URL for an uploaded file claimed as <type>
     When the client reads it
@@ -807,7 +809,7 @@ Feature: Attachments and assets served by the MC
   # Legacy: apps/server/src/assets/AssetAccess.ts (INLINE_PREVIEW_MIME_TYPES, audioMimeTypeFromExtension),
   #   apps/server/src/assets/AssetAccess.test.ts (serves video attachments inline; serves document
   #   attachments inline when a viewer requests it; serves audio previews ...)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A viewer can ask for a document or recording to be shown rather than saved
     Given a thread attachment stored as <stored>
     When the client asks for its URL with the name "<name>", the claimed type "<claimed>" and <disposition>
@@ -823,21 +825,21 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/AssetAccess.test.ts (keeps inline requests for other attachment
   #   types as downloads)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A file type that cannot be shown stays a download whatever the client claims
     Given a thread attachment stored as ".zip"
     When the client asks for its URL claiming "text/html" and asks for it inline
     Then the MC serves it as a download
     And the type comes from the stored file, not from the claim
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: HTML and SVG files served from a project are sandboxed
     Given a signed URL for an HTML file and one for an SVG file in the project
     When the client reads them
     Then the HTML is served as UTF-8 in a sandbox
     And the SVG is served in a sandbox with no network or scripts
 
-  @backlog @mc
+  @mc
   Scenario: A file name with unusual characters downloads safely
     Given an uploaded document whose name has quotes, line breaks or non-ASCII letters
     When the client reads its download URL
