@@ -1683,15 +1683,18 @@ defmodule HalC2.Orchestration do
 
   # Each runtime stops if it is idle. The thread was idle when its caller looked, but a
   # message may have started a turn since; that runtime keeps it (`:busy`).
-  defp release_runtimes(thread_id) do
-    kept =
-      for registry <- @session_registries,
-          Process.whereis(registry) != nil,
-          {pid, _} <- Registry.lookup(registry, thread_id),
-          release(pid) == :busy,
-          do: pid
+  defp release_runtimes(thread_id), do: release_all(runtime_pids(thread_id))
 
+  defp release_all(pids) do
+    kept = for pid <- pids, release(pid) == :busy, do: pid
     if kept == [], do: :ok, else: :busy
+  end
+
+  defp runtime_pids(thread_id) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        {pid, _} <- Registry.lookup(registry, thread_id),
+        do: pid
   end
 
   # A runtime replies to its release before it stops: it is gone once this returns,
@@ -1735,9 +1738,15 @@ defmodule HalC2.Orchestration do
   # deterministic test cannot pin); and not revoking extends the dying
   # session's own use of the shared token until the next release, since the
   # token cannot tell the two sessions apart.
+  #
+  # A runtime found here tells the storage sweep it stopped by exiting, released or
+  # already dead (`HalC2.StorageCleanup.watch_session/1`); only a stop that found
+  # none tells it here, so a crash racing the release is still one stop.
   defp stop_session(thread_id) do
-    with :ok <- release_runtimes(thread_id) do
-      HalC2.StorageCleanup.session_stopped(thread_id)
+    pids = runtime_pids(thread_id)
+
+    with :ok <- release_all(pids) do
+      if pids == [], do: HalC2.StorageCleanup.session_stopped(thread_id)
       if session_running?(thread_id), do: :ok, else: HalC2.Mcp.revoke(thread_id)
     end
   end

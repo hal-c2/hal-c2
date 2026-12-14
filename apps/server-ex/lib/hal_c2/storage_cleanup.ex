@@ -9,8 +9,9 @@ defmodule HalC2.StorageCleanup do
   to keep.
 
   A sweep runs an hour apart, when the cleanup settings change, and when an agent
-  session stops while a deleted thread's worktree waits on it (`session_stopped/1`). It is
-  deliberately timid: a worktree goes only when one thread owns it (alone, or with
+  session stops while a deleted thread's worktree waits on it (`session_stopped/1`),
+  released, crashed or exited by itself (`watch_session/1`). It is deliberately
+  timid: a worktree goes only when one thread owns it (alone, or with
   the subagents it delegated to on its branch), all of them idle, nothing (a
   terminal, a provider session, another project, unpublished submodule work)
   lives in it, it is a linked checkout on the thread's branch with nothing to lose,
@@ -42,6 +43,13 @@ defmodule HalC2.StorageCleanup do
   @report_limit 200
   @unused_after_ms 3_600_000
   @idle ~w(idle failed completed interrupted cancelled rolled_back)
+  @session_registries [
+    HalC2.Codex.Registry,
+    HalC2.Claude.Registry,
+    HalC2.Acp.Registry,
+    HalC2.Pi.Registry,
+    HalC2.Muse.Registry
+  ]
   @off %{
     "worktreeKeepWhen" => "any-local-files",
     "worktreeAfterDays" => nil,
@@ -80,9 +88,18 @@ defmodule HalC2.StorageCleanup do
   A thread's agent session stopped. Sweeps when a deleted thread's worktree may have
   waited on it: the last sweep kept one the thread's worktree is in, or a thread
   was deleted since the last sweep began under a rule that removes its worktree.
-  Any other stop leaves the sweep to its schedule.
+  Any other stop leaves the sweep to its schedule. A built-in runtime's own exit
+  says this already (`watch_session/1`); this is for a stop that ended none.
   """
   def session_stopped(thread_id), do: GenServer.cast(__MODULE__, {:session_stopped, thread_id})
+
+  @doc """
+  Called by a built-in provider runtime from its own process as it starts: its exit,
+  a release, a crash or the process ending by itself, is the thread's session
+  stopping (`session_stopped/1`), once per runtime. A runtime that started while
+  this process was down is found in its registry when this one starts again.
+  """
+  def watch_session(thread_id), do: GenServer.cast(__MODULE__, {:watch, self(), thread_id})
 
   @doc "The worktree rules for a project: its override, else the environment's."
   def rules(settings, project_id) do
@@ -103,7 +120,16 @@ defmodule HalC2.StorageCleanup do
     HalC2.Settings.watch(self())
     timer = schedule(Application.get_env(:hal_c2, :storage_cleanup_first_ms, 60_000))
     # `sizes` holds the unused folders measured, `waiting` the deleted threads'
-    # worktrees the last sweep kept, and `swept_at` when that sweep began.
+    # worktrees the last sweep kept, `swept_at` when that sweep began, and
+    # `sessions` the live runtimes watched, pid => thread id.
+    sessions =
+      for registry <- @session_registries,
+          Process.whereis(registry) != nil,
+          {thread_id, pid} <-
+            Registry.select(registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}]),
+          reduce: %{},
+          do: (sessions -> watch(sessions, pid, thread_id))
+
     {:ok,
      %{
        policy: current_policy(),
@@ -111,7 +137,8 @@ defmodule HalC2.StorageCleanup do
        report: nil,
        sizes: %{},
        waiting: MapSet.new(),
-       swept_at: nil
+       swept_at: nil,
+       sessions: sessions
      }}
   end
 
@@ -126,11 +153,10 @@ defmodule HalC2.StorageCleanup do
   def handle_call(:report, _from, state), do: {:reply, state.report, state}
 
   @impl true
-  def handle_cast({:session_stopped, thread_id}, state) do
-    if waits_on?(thread_id, state),
-      do: {:noreply, run(state), :hibernate},
-      else: {:noreply, state}
-  end
+  def handle_cast({:session_stopped, thread_id}, state), do: stopped(thread_id, state)
+
+  def handle_cast({:watch, pid, thread_id}, state),
+    do: {:noreply, %{state | sessions: watch(state.sessions, pid, thread_id)}}
 
   @impl true
   def handle_info(:tick, state) do
@@ -149,7 +175,32 @@ defmodule HalC2.StorageCleanup do
     {:noreply, %{state | policy: policy}, :hibernate}
   end
 
+  # A watched runtime is gone, however it ended: one stop per runtime.
+  def handle_info({:DOWN, _ref, :process, pid, _reason}, state)
+      when is_map_key(state.sessions, pid) do
+    {thread_id, sessions} = Map.pop!(state.sessions, pid)
+    stopped(thread_id, %{state | sessions: sessions})
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  # Its receipt, `[:hal_c2, :storage_cleanup, :session_stopped]` with the thread and
+  # whether it swept, is sent once the sweep it started is done.
+  defp stopped(thread_id, state) do
+    sweep? = waits_on?(thread_id, state)
+    state = if sweep?, do: run(state), else: state
+    receipt = %{thread_id: thread_id, swept: sweep?}
+    :telemetry.execute([:hal_c2, :storage_cleanup, :session_stopped], %{}, receipt)
+    if sweep?, do: {:noreply, state, :hibernate}, else: {:noreply, state}
+  end
+
+  # A runtime both found at start and announcing itself is watched once.
+  defp watch(sessions, pid, _thread_id) when is_map_key(sessions, pid), do: sessions
+
+  defp watch(sessions, pid, thread_id) do
+    Process.monitor(pid)
+    Map.put(sessions, pid, thread_id)
+  end
 
   defp schedule(nil), do: nil
   defp schedule(ms), do: Process.send_after(self(), :tick, ms)
@@ -653,13 +704,7 @@ defmodule HalC2.StorageCleanup do
 
   defp session?(thread_id) do
     Enum.any?(
-      [
-        HalC2.Codex.Registry,
-        HalC2.Claude.Registry,
-        HalC2.Acp.Registry,
-        HalC2.Pi.Registry,
-        HalC2.Muse.Registry
-      ],
+      @session_registries,
       fn registry ->
         # A stopped runtime's entry can outlive it until the Registry sees it go.
         Process.whereis(registry) != nil and

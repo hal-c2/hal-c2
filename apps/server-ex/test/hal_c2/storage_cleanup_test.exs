@@ -634,6 +634,116 @@ defmodule HalC2.StorageCleanupTest do
     refute File.exists?(deleted)
   end
 
+  # A provider runtime as the built-in ones start: registered by thread, announcing
+  # itself to the sweeper. `:crash` dies when it is released instead of stopping.
+  defmodule Runtime do
+    @moduledoc false
+    use GenServer
+
+    def start(thread_id, on_release \\ :stop) do
+      name = {:via, Registry, {HalC2.Codex.Registry, thread_id}}
+      {:ok, pid} = GenServer.start(__MODULE__, {thread_id, on_release}, name: name)
+      ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
+      pid
+    end
+
+    @impl true
+    def init({thread_id, on_release}) do
+      HalC2.StorageCleanup.watch_session(thread_id)
+      {:ok, {thread_id, on_release}}
+    end
+
+    @impl true
+    def handle_call(:release, _from, {_thread_id, :crash}), do: exit(:crashed)
+
+    def handle_call(:release, _from, {thread_id, :stop} = state) do
+      Registry.unregister(HalC2.Codex.Registry, thread_id)
+      {:stop, {:shutdown, :released}, :ok, state}
+    end
+  end
+
+  # hal-c2/hal-c2#2659: a session whose runtime crashed never passed through
+  # `stop_session/1`, so its deleted thread's worktree waited for the hourly sweep.
+  test "a session that crashes sweeps the worktree a deleted thread kept for it",
+       %{repo: repo} do
+    receipts()
+    settings(%{"worktreeOnDelete" => true})
+    deleted = thread(repo, "th-del", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+    runtime = Runtime.start("th-del")
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(deleted) == "Provider session is still open"
+
+    Process.exit(runtime, :kill)
+    assert_receive %{thread_id: "th-del", swept: true}, 30_000
+    refute File.exists?(deleted)
+  end
+
+  test "a session that started while the sweeper was down still sweeps when it crashes",
+       %{repo: repo} do
+    receipts()
+    settings(%{"worktreeOnDelete" => true})
+    deleted = thread(repo, "th-del", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+    :ok = HalC2.StorageCleanup.sweep()
+
+    # Its announcement reaches nobody; the sweeper finds it in the registry.
+    stop_supervised!(HalC2.StorageCleanup)
+    runtime = Runtime.start("th-del")
+    start_supervised!(HalC2.StorageCleanup)
+
+    Process.exit(runtime, :kill)
+    assert_receive %{thread_id: "th-del", swept: true}, 30_000
+    refute File.exists?(deleted)
+  end
+
+  # The release's stop and the crash are one stop: one check, one sweep.
+  @tag :capture_log
+  test "a session that crashes while it is released sweeps once", %{repo: repo} do
+    receipts()
+    settings(%{"worktreeOnDelete" => true})
+    deleted = thread(repo, "th-del", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+    Runtime.start("th-del", :crash)
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(deleted) == "Provider session is still open"
+
+    :ok = HalC2.Orchestration.release_session("th-del")
+    assert_receive %{thread_id: "th-del", swept: true}, 30_000
+    refute File.exists?(deleted)
+
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    refute_received %{thread_id: "th-del"}
+  end
+
+  test "a released session sweeps once, and a stop with no session still checks",
+       %{repo: repo} do
+    receipts()
+    settings(%{"worktreeOnDelete" => true})
+    deleted = thread(repo, "th-del", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+    thread(repo, "th-other")
+    Runtime.start("th-del")
+    :ok = HalC2.StorageCleanup.sweep()
+
+    :ok = HalC2.Orchestration.release_session("th-del")
+    assert_receive %{thread_id: "th-del", swept: true}, 30_000
+    refute File.exists?(deleted)
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    refute_received %{thread_id: "th-del"}
+
+    # No runtime to exit: the release itself says the session stopped.
+    :ok = HalC2.Orchestration.release_session("th-other")
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    assert_received %{thread_id: "th-other", swept: false}
+  end
+
+  # Each stop's receipt, sent to the test once its sweep, if any, is done.
+  defp receipts do
+    test = self()
+    handler = {__MODULE__, test}
+    event = [:hal_c2, :storage_cleanup, :session_stopped]
+    :ok = :telemetry.attach(handler, event, fn _, _, receipt, _ -> send(test, receipt) end, nil)
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
   defmodule Hub do
     @moduledoc false
     use GenServer
