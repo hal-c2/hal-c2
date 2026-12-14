@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Run the phone's property tests (apps/mobile-ljos/tests/*_prop.rs) with cargo test"
-#MISE dir="{{config_root}}/apps/mobile-ljos"
+#MISE description="Run the phone's property tests (apps/mobile/tests/*_prop.rs) with cargo test"
+#MISE dir="{{config_root}}/apps/mobile"
 #USAGE arg "[name]" var=#true help="Test targets to run, e.g. pairing_parity_prop; every *_prop target when none. PROPTEST_CASES=1000 soaks"
 set -euo pipefail
 names=("$@")
@@ -11,7 +11,7 @@ if ((${#names[@]} == 0)); then
 fi
 targets=()
 for name in "${names[@]}"; do
-  [[ -f tests/$name.rs ]] || { echo "prop:mobile: no property test tests/$name.rs in apps/mobile-ljos." >&2; exit 1; }
+  [[ -f tests/$name.rs ]] || { echo "prop:mobile: no property test tests/$name.rs in apps/mobile." >&2; exit 1; }
   targets+=(--test "$name")
 done
 exec mise exec -- cargo test -q -p hal_c2_mobile "${targets[@]}"

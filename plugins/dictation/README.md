@@ -20,7 +20,7 @@ each with a program you name — the plugin ships no speech model of its own:
   lines on stdout (`{"type":"status","phase":"recording"}` …), `stop` on
   stdin when the user finishes, then the transcript as
   `{"type":"transcript","text":"…"}`. See
-  `apps/desktop-ljos/shell/src/local_transcriber/machine.rs` for the lines.
+  `apps/desktop/shell/src/local_transcriber/machine.rs` for the lines.
   The transcript is put in the draft at the cursor; dictation never sends.
 
 Dictation is off until you turn the plugin on, as it always was a choice on

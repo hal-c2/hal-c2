@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32260
+#   https://github.com/pingdotgg/t3code/pull/26455
+#   https://github.com/pingdotgg/t3code/pull/32288
 #   https://github.com/pingdotgg/t3code/pull/14859
 #   https://github.com/pingdotgg/t3code/pull/15515 (a failing handler fails only its own request)
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -410,3 +413,24 @@ Feature: The protocol 3 WebSocket
     Then that request fails with an error
     And the client's other subscriptions and requests carry on
     And the crash is logged by the MC
+
+  # Upstream #32288: the iPhone's socket never agreed on compression, so every frame arrived uncompressed.
+  @backlog @mc @mobile
+  Scenario: The phone's connection to the MC is compressed
+    When the phone connects to the MC
+    Then the two agree to compress what they send
+    And a thread list of 1 MB crosses the connection in a fraction of that
+
+  # HAL-C2 has no Swift TestFlight client requiring this compatibility alias.
+  # Upstream #26455: Swift TestFlight clients can read settings again.
+  @dropped @mc
+  Scenario: Older Swift clients can read redacted settings through server.getSettings
+    When a client with read access requests "server.getSettings"
+    Then it receives the redacted settings from "server.getConfig"
+
+  # Upstream #32260: Windows process launches no longer block the RPC thread.
+  @backlog @mc @priority-high
+  Scenario: A slow Windows process launch leaves the connection responsive
+    Given Windows takes longer than the heartbeat timeout to start Git
+    When a connected client sends a heartbeat during the launch
+    Then the MC replies before the client disconnects
