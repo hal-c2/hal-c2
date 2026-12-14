@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36863
 #   plugins/observability/plugin.json (settings, permissions, migration, page, node type)
 #   plugins/observability/mc/observability.ex (export, page calls)
 #   plugins/observability/mc/exporter.ex (endpoints, headers, grouping)
@@ -22,6 +23,13 @@ Feature: Observability plugin
     Given an MC with the observability plugin installed
 
   Rule: Traces go only to the user's own collector
+
+    # Upstream #36863: independent requests no longer share one trace for the lifetime of the socket.
+    @backlog @mc @priority-low
+    Scenario: Each WebSocket request has its own trace
+      Given the MC exports traces to the user's collector
+      When a client makes two independent requests over one WebSocket
+      Then the collector shows two separate traces with each request's work under it
 
     @mc
     Scenario: Client spans are exported to the configured collector

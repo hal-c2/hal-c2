@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31880
+#   https://github.com/pingdotgg/t3code/pull/30947
+#   https://github.com/pingdotgg/t3code/pull/36732
 #   https://github.com/pingdotgg/t3code/pull/22777
 #   docs/user/composer.md (message limits, sending, background prompts, multiple models)
 #   packages/qml/HalC2/Bricks/Composer.qml (text sync, submit, draft target, the folding toolbar, Send's accent)
@@ -18,6 +21,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25869
 #   https://github.com/pingdotgg/t3code/pull/27522
 #   https://github.com/pingdotgg/t3code/pull/34810
+#   https://github.com/pingdotgg/t3code/pull/27079
 
 Feature: Drafting and sending a message
   The user writes a turn and sends it to the agent. Drafts survive switching
@@ -338,3 +342,44 @@ Feature: Drafting and sending a message
     When the user presses Mod+Enter
     Then the new thread starts in the foreground
     And pressing Mod+Shift+Enter instead starts a new thread in the background
+
+  # Upstream #31880: reopened composer drafts keep quote spacing and show the caret.
+  @backlog @shared @priority-high
+  Scenario: A reopened draft keeps quote spacing
+    Given a comment follows a quote without a blank line
+    When the user leaves the thread and returns
+    Then the comment still immediately follows the quote
+
+  # Upstream #31880: reopened composer drafts keep quote spacing and show the caret.
+  @backlog @desktop @mobile @priority-high
+  Scenario: Reopening a long draft keeps the insertion point in view
+    Given the insertion point is at the end of a long draft
+    When the draft reopens while the terminal has focus
+    Then the end of the draft is visible
+
+  # Upstream #27079: pressing Enter in an empty composer when the primary button was Resume thread did nothing.
+  @backlog @desktop
+  Scenario: Pressing Enter in an empty prompt resumes an interrupted thread
+    Given a thread's latest run was interrupted so the composer's primary action is "Resume thread"
+    And the prompt is empty
+    When the user presses Enter in the composer
+    Then the interrupted thread resumes
+
+  # Upstream #30947: a send waiting on attachment uploads cleared the active composer when it
+  # finished even if the user had already switched to another thread.
+  @backlog @desktop @priority-high
+  Scenario: A send that finishes after leaving its thread does not clear the open thread's composer
+    Given the user sends a message with an attachment in thread "t1" whose upload takes a moment
+    And while the upload is still in flight the user switches to thread "t2" and types a draft
+    When the send in "t1" finishes
+    Then the draft in thread "t2" remains intact in the composer
+
+  # Upstream #36732: discarding a draft while a pasted image was still compressing let the late
+  # compression result recreate an image-only draft and broke Undo on a discarded new-thread draft.
+  @backlog @desktop
+  Scenario: Discarding a draft cancels in-flight image compression so it stays discarded
+    Given the user pasted an image into a thread draft and compression is still running
+    When the user discards the draft before compression finishes
+    And the image compression finishes afterward
+    Then the draft stays discarded and does not reappear as an image-only draft
+    And choosing Undo restores the saved prompt text without the cancelled image

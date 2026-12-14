@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35929
+#   https://github.com/pingdotgg/t3code/pull/36302
+#   https://github.com/pingdotgg/t3code/pull/35304
+#   https://github.com/pingdotgg/t3code/pull/33310
+#   https://github.com/pingdotgg/t3code/pull/30394
+#   https://github.com/pingdotgg/t3code/pull/23167
+#   https://github.com/pingdotgg/t3code/pull/36995
+#   https://github.com/pingdotgg/t3code/pull/28632
+#   https://github.com/pingdotgg/t3code/pull/36774
 #   https://github.com/pingdotgg/t3code/pull/29575
 #   https://github.com/pingdotgg/t3code/pull/27960
 #   https://github.com/pingdotgg/t3code/pull/29579
@@ -788,3 +797,71 @@ Feature: Reviewing working tree and branch changes
     Given the user scrolled far down the diff tab of a thread with many changed files
     When the user switches to a thread in another repository and returns
     Then the diff tab keeps loading files until the saved scroll position is reachable and restores it
+
+  # Upstream #35929: TF400733 throttling fails diffs as rate-limited.
+  @backlog @mc @shared
+  Scenario: Azure DevOps throttling cannot produce a partial diff
+    When Azure DevOps reports TF400733 without an HTTP status while reading a file
+    Then the diff fails with a rate limit error instead of showing an empty file change
+
+  # Upstream #36302: review omits oversized untracked files before reading them.
+  @backlog @mc @shared
+  Scenario: Review omits oversized untracked files before reading them
+    Given a checkout has tracked edits and both small and oversized untracked files
+    When the user reviews changes
+    Then the ordinary changes appear with an omission notice for the oversized file
+
+  # Upstream #33310: diff file tree shows added and deleted files before their patches load.
+  @backlog @mc @shared
+  Scenario: The file list shows change types before individual patches arrive
+    Given changes include an untracked file and a deleted file
+    When the user opens Changes before either patch loads
+    Then the files already show as added and deleted respectively
+
+  # Upstream #35304: repeated diff blocks no longer crash the viewer.
+  @backlog @shared
+  Scenario: Repeated diff sections for one file can be folded independently
+    Given a diff contains two sections for the same file
+    When the user folds the second section
+    Then the first section stays open and the second is folded
+
+  # Upstream #30394: copying a file path from a diff header in a Windows workspace put forward
+  # slashes on the clipboard instead of Windows backslash separators.
+  @backlog @desktop @priority-low
+  Scenario: Copying a file path from a diff header uses Windows separators in a Windows workspace
+    Given the user is viewing a diff for a Windows workspace
+    When the user copies a changed file's path from its diff header
+    Then the clipboard receives the path with Windows backslash separators
+    And macOS and Linux workspaces keep forward slashes
+
+  # Upstream #23167: on Linux and macOS, Open and Reveal from a diff header turned a literal
+  # backslash in a filename into a folder separator and opened the wrong path.
+  @backlog @desktop @priority-low
+  Scenario: Diff Open and Reveal reach a file whose name contains a backslash on POSIX systems
+    Given a Linux or macOS repository has changes to a file literally named "back\slash.txt"
+    When the user clicks Open or Reveal on that file in the diff panel
+    Then the action targets "back\slash.txt" instead of treating the backslash as a directory separator
+
+  # Upstream #36995: clicking Collapse all or Expand all in the diff panel remounted the diff
+  # viewer and lost the user's scroll position.
+  @backlog @desktop @priority-low
+  Scenario: Collapse all and Expand all keep the diff viewer on the file in view
+    Given the user has scrolled to a file partway through a multi-file diff
+    When the user clicks Collapse all or Expand all
+    Then the diff viewer stays on the file in view without tearing down and resetting scroll position
+
+  # Upstream #28632: an untracked nested git repository with no commits (e.g. "git init scaffold")
+  # caused review diff generation and Changes totals to fail with exit 128.
+  @backlog @mc
+  Scenario: An untracked nested repository with no commits does not break the review diff
+    Given the project contains ordinary tracked edits alongside an untracked nested repository with no commits yet
+    When the user opens the review diff or checks the Changes totals
+    Then the review diff and totals load cleanly for the project's tracked changes
+
+  # Upstream #36774: expanding unchanged diff lines beside a Git ident keyword ($Id$) failed
+  # because the working tree contained the smudged "$Id: <hash> $" while Git's diff used "$Id$".
+  @backlog @mc @priority-low
+  Scenario: Expanding unchanged diff lines succeeds beside Git ident keywords
+    Given a tracked file has the Git "ident" attribute and an expanded "$Id: ... $" keyword in the working tree
+    When the user expands unchanged lines beside that keyword in the review diff
+    Then ident keywords are normalized at the working-tree boundary and the unchanged lines expand cleanly

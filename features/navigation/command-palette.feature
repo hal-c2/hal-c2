@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31894
 #   https://github.com/pingdotgg/t3code/pull/33109
 #   https://github.com/pingdotgg/t3code/pull/32242
 #   https://github.com/pingdotgg/t3code/pull/23156
@@ -29,6 +30,7 @@
 #   action:theme-editor (plugins/theme-editor.feature), action:pull-requests,
 #   action:usage, action:settings, action:project-settings, setting:<id>, theme:<id>, appearance:<mode>
 #   https://github.com/pingdotgg/t3code/pull/35430
+#   https://github.com/pingdotgg/t3code/pull/29288
 
 Feature: Command palette
   The command palette is one keyboard-driven place to run actions, jump to threads,
@@ -100,6 +102,13 @@ Feature: Command palette
       And the user opens the command palette
       Then the search field is empty
       And the palette shows an "Actions" group
+
+    # Upstream #29288: on narrow viewports, the command palette footer hints clipped trailing items like Esc Close.
+    @backlog @desktop @priority-low
+    Scenario: Command palette footer hints wrap on narrow viewports
+      Given the window is narrow
+      When the user opens the command palette
+      Then the footer shortcut hints wrap onto multiple lines so trailing hints such as "Esc Close" remain visible
 
   Rule: The root list
 
@@ -594,3 +603,17 @@ Feature: Command palette
       When the user presses the new-thread shortcut
       Then no thread is started
       And the command palette stays open
+
+    # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
+    @backlog @desktop @mobile @priority-high
+    Scenario: Opening a project skips settled and snoozed threads
+      Given the two newest main threads are settled and snoozed respectively
+      When the user chooses the project from the command palette
+      Then its most recent active main thread opens
+
+    # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
+    @backlog @desktop @mobile @priority-high
+    Scenario: A project with only settled or snoozed threads opens a fresh draft
+      Given every main thread in the project is settled or snoozed
+      When the user chooses the project from the command palette
+      Then a new thread opens in that project

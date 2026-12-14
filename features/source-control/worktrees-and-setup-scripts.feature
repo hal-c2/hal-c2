@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35769
+#   https://github.com/pingdotgg/t3code/pull/35718
+#   https://github.com/pingdotgg/t3code/pull/25472
+#   https://github.com/pingdotgg/t3code/pull/31882
+#   https://github.com/pingdotgg/t3code/pull/31662
+#   https://github.com/pingdotgg/t3code/pull/36760
 #   https://github.com/pingdotgg/t3code/pull/32927
 #   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
@@ -47,6 +53,9 @@
 #   https://github.com/pingdotgg/t3code/pull/34889
 #   https://github.com/pingdotgg/t3code/pull/35121
 #   https://github.com/pingdotgg/t3code/pull/34774
+#   https://github.com/pingdotgg/t3code/pull/33687
+#   https://github.com/pingdotgg/t3code/pull/29461
+#   https://github.com/pingdotgg/t3code/pull/24604
 
 Feature: Worktrees and setup scripts
   A thread can start in its own worktree. The MC creates it from a base ref, runs the
@@ -204,6 +213,7 @@ Feature: Worktrees and setup scripts
     When the temporary branch is renamed to "feature/add-tax"
     Then the subagent keeps the branch of the worktree it moved to
 
+  # Upstream #35718: native subagents recheck the branch after a prefixed rename.
   @mc @backlog @priority-low
   Scenario: A provider's own subagent made on the temporary branch records the worktree's current branch
     Given the temporary branch of a new worktree was renamed to "feature/add-tax"
@@ -351,6 +361,7 @@ Feature: Worktrees and setup scripts
     And a case the cache cannot reproduce gets a plain worktree
 
 
+  # Upstream #33687: new worktrees stopped registering the Init submodules stage and left checkout stuck at 100% while submodules downloaded.
   @mc
   Scenario: Submodule initialization is its own setup stage
     Given "shop" has submodules
@@ -863,6 +874,7 @@ Feature: Worktrees and setup scripts
     When a worktree is created
     Then submodules are not initialized
 
+  # Upstream #35718: temporary branches use the project's static prefix.
   @mc @priority-low
   Scenario Outline: A temporary worktree branch gets its name from the prefix
     Given <state>
@@ -955,3 +967,62 @@ Feature: Worktrees and setup scripts
     When that worktree is removed on Windows or another platform
     Then the HEAD watch checks whether its git directory still exists and closes once it is gone
     And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #35718: honor worktree prefixes when automatic naming fails.
+  @backlog @mc @shared
+  Scenario: Automatic naming failure preserves the project prefix
+    Given the project uses the branch prefix "team/"
+    When automatic naming of a new worktree fails
+    Then the temporary branch name still starts with "team/"
+
+  # Upstream #35769: restored worktrees find pushed thread work on a non-origin remote.
+  @backlog @mc @shared @priority-high
+  Scenario: Recreating a worktree recovers pushed work from the primary remote
+    Given a thread's worktree and branch are gone and its only remote is "upstream"
+    When the user restores the worktree
+    Then the branch starts at its pushed tip on "upstream"
+
+  # Upstream #25472: setup scripts complete with shell line editors.
+  @backlog @mc @shared @priority-high
+  Scenario: A Bash line editor lets worktree setup finish
+    Given the worktree uses Bash with a multiline command editor enabled
+    When its multiline setup script succeeds
+    Then setup reports success and the waiting agent starts
+
+  # Upstream #31662: parallel worktree launches no longer leave all but one branch on its t3/ name.
+  @backlog @mc @shared
+  Scenario: Parallel launches get distinct generated branch names
+    Given three new worktrees in one repository start together
+    When all three generate the available name "feat/search"
+    Then the branches become "feat/search", "feat/search-1" and "feat/search-2" in some order
+
+  # Upstream #31882: setup script output no longer shows stray bytes of escape sequences.
+  @backlog @mc @shared
+  Scenario: Setup output omits terminal control sequences
+    Given a setup script uses cursor save and restore and curly underline formatting
+    When the user reads its output
+    Then only the progress text appears without stray digits or formatting codes
+
+  # Upstream #29461: worktree setup and settle scripts hung when the setup terminal's shell was Nushell because of POSIX $? wrapping and line-editor timing.
+  @backlog @mc
+  Scenario: Worktree setup and settle scripts complete cleanly in Nushell
+    Given the user's setup terminal shell is Nushell ("nu")
+    When a worktree setup or settle script runs
+    Then the MC runs the script with Nushell-compatible exit-code reporting
+    And the setup stage completes and reports the script's real exit code instead of hanging
+
+  # Upstream #24604: fetching a remote base branch while creating a worktree timed out too
+  # quickly on slow connections or large repositories.
+  @backlog @mc
+  Scenario: Slow remote base-branch fetches while creating a worktree have up to five minutes
+    Given creating a worktree needs to fetch its remote base branch over a slow network
+    When the fetch takes longer than a minute but finishes within five minutes
+    Then the base-branch fetch completes and the worktree is created instead of timing out prematurely
+
+  # Upstream #36760: cancelling a new worktree setup while its post-checkout hook was still
+  # running left the unclaimed worktree registered and its new branch checked out.
+  @backlog @mc
+  Scenario: Cancelling worktree setup removes its unclaimed worktree and branch
+    Given a new worktree setup is running a slow post-checkout hook before the caller claims the worktree
+    When the user cancels the worktree setup
+    Then the MC removes that invocation's unclaimed worktree registration and deletes its newly created branch without disturbing a competing process

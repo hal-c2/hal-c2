@@ -33,6 +33,7 @@
 #   docs/user/background-service.md (hal-c2 update, channels)
 #   https://github.com/pingdotgg/t3code/pull/14875
 #   https://github.com/pingdotgg/t3code/pull/34773
+#   https://github.com/pingdotgg/t3code/pull/34854
 
 Feature: MC self-update and release upgrades
   An MC moves to another version in place as an OTP release upgrade, and restarts into
@@ -632,3 +633,12 @@ Feature: MC self-update and release upgrades
     When a client asks the MC to update
     Then preflight refuses the update before switching over and explains the migration mismatch
     And the running MC keeps serving without interruption
+
+  # Upstream #34854: stopping the background service during a pre-update SQLite backup let the
+  # copy keep running until completion instead of aborting cleanly and leaving the update pending.
+  @backlog @mc
+  Scenario: Stopping the service during a pre-update backup cancels the copy and keeps the update pending
+    Given the MC is applying an update and copying its database for the pre-update backup
+    When the service receives a stop signal before the backup finishes
+    Then the backup copy stops promptly and its partial backup folder is removed
+    And the update remains pending for the next restart

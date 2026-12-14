@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35783
+#   https://github.com/pingdotgg/t3code/pull/35809
+#   https://github.com/pingdotgg/t3code/pull/35810
+#   https://github.com/pingdotgg/t3code/pull/31319
+#   https://github.com/pingdotgg/t3code/pull/37031
 #   https://github.com/pingdotgg/t3code/pull/33157
 #   https://github.com/pingdotgg/t3code/pull/27748
 #   https://github.com/pingdotgg/t3code/pull/32186
@@ -58,6 +63,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33632
 #   https://github.com/pingdotgg/t3code/pull/33645
 #   https://github.com/pingdotgg/t3code/pull/34532
+#   https://github.com/pingdotgg/t3code/pull/28683
 Feature: The HAL-C2 MCP server agents receive
   Every agent running in a thread gets an MCP server named "hal-c2" so it can
   work with HAL-C2 itself. Each call acts as the thread whose agent made it, and an
@@ -978,3 +984,53 @@ Feature: The HAL-C2 MCP server agents receive
     Given a thread's MCP token has been idle for 24 hours
     When the host wall clock steps backward
     Then the token is still rejected as expired until a new turn refreshes it
+
+  # Upstream #35783: secret field gets an eye toggle to show what you typed.
+  @backlog @mobile @priority-high
+  Scenario: A phone user can check a secret before saving
+    When the user types a secret requested by the agent on a phone
+    Then the text starts hidden
+    And the user can reveal and hide it again without losing the text
+
+  # Upstream #37031: MCP tools no longer advertise non-string enums that Gemini rejects.
+  @backlog @mc
+  Scenario: MCP tools omit enumerations containing non-string values
+    Given a tool accepts a numeric version with a fixed set of choices
+    When a client requests the tool definitions
+    Then the version is advertised as a number without an enumeration
+
+  # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
+  @backlog @mc @priority-high
+  Scenario: An MCP client can register up to ten redirect addresses
+    Given a client supplies ten distinct valid redirect addresses
+    When it registers for OAuth access
+    Then registration succeeds with all ten addresses
+
+  # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
+  @backlog @mc @priority-high
+  Scenario: An oversized MCP client identifier is refused at registration
+    Given the redirect addresses would produce a signed client identifier over 10 KiB
+    When the client registers
+    Then registration fails before the client receives an unusable authorization address
+
+  # Upstream #35810: MCP refuses disallowed browser origins with 403 before auth and CORS.
+  @backlog @mc @priority-high
+  Scenario: A disallowed browser origin cannot probe MCP authentication
+    Given a browser origin is not allowed to use MCP
+    When it sends an unauthenticated request or a preflight to "/mcp"
+    Then the MC returns 403 without a sign-in challenge or a cross-origin grant
+
+  # Upstream #35809: malformed MCP client registration returns an RFC 7591 error body.
+  @backlog @mc @priority-high
+  Scenario: Malformed MCP registration returns a readable OAuth error
+    Given an MCP client sends a string instead of a list of redirect addresses
+    When the MC processes registration
+    Then it returns HTTP 400 with "invalid_client_metadata" and a description of the mistake
+
+  # Upstream #28683: clients speaking only MCP 2026-07-28 opened with server/discover and received HTTP 400.
+  @backlog @mc
+  Scenario: The MCP endpoint negotiates protocol 2026-07-28 alongside 2025-06-18
+    Given an authenticated MCP client speaks only protocol version "2026-07-28"
+    When the client sends a "server/discover" request to "/mcp"
+    Then the MC responds with valid discovery metadata instead of HTTP 400
+    And clients speaking "2025-06-18" keep their existing behaviour

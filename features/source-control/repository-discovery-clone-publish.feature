@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28277
+#   https://github.com/pingdotgg/t3code/pull/35209
+#   https://github.com/pingdotgg/t3code/pull/36929
+#   https://github.com/pingdotgg/t3code/pull/37004
 #   https://github.com/pingdotgg/t3code/pull/27733
 #   https://github.com/pingdotgg/t3code/pull/27511
 #   https://github.com/pingdotgg/t3code/pull/26770
@@ -37,6 +41,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33439
 #   https://github.com/hal-c2/hal-c2/issues/1851
 #   https://github.com/pingdotgg/t3code/pull/34857
+#   https://github.com/pingdotgg/t3code/pull/36290
+#   https://github.com/pingdotgg/t3code/pull/36547
 
 Feature: Finding hosting tools, cloning and publishing repositories
   The MC finds which version control and hosting tools it can use and whether they are
@@ -808,3 +814,51 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | https://github.com/acme/shop.git?ref=main    | acme/shop         |
       | https://github.com/acme/shop.git#readme      | acme/shop         |
       | https://github.com/acme/my.git.git           | acme/my.git       |
+
+  # Upstream #28277: the publish-repository path no longer submits on an IME composition Enter.
+  @backlog @shared @priority-high
+  Scenario: Confirming a composition cannot publish a repository
+    Given the user is composing a repository path with an input method
+    When the user presses Enter to accept a candidate
+    Then the path is updated and publishing waits for a separate confirmation
+
+  # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
+  @backlog @mc @shared
+  Scenario: A pasted GitLab URL selects the project on its own host
+    Given the user adds a GitLab project
+    When the user pastes "https://git.example.org/group/sub/app"
+    Then the MC looks up "group/sub/app" on "git.example.org" and offers its clone addresses
+
+  # Upstream #36290: for Forgejo servers hosted under a URL subpath, the sign-in hint told users
+  # to run fj auth login even though fj cannot target subpath servers and loops back to the error.
+  @backlog @mc @plugin-forgejo
+  Scenario: Forgejo sign-in hint points subpath-hosted servers to tea
+    Given a Forgejo server is hosted under a URL subpath such as "https://git.example.com/forgejo"
+    And the user is not signed in to that host
+    When the MC reports the sign-in hint for that Forgejo host
+    Then the hint directs the user to sign in with "tea" instead of looping on "fj"
+
+  # Upstream #36547: bracketed IPv6 SCP-style remotes (such as git@[2001:db8::1]:org/repo.git)
+  # failed to normalise to the same repository identity as ssh://git@[2001:db8::1]/org/repo.git.
+  @backlog @mc
+  Scenario: Bracketed IPv6 SCP remotes match equivalent ssh:// repository identities
+    Given a repository remote is configured as "git@[2001:db8::1]:acme/shop.git"
+    When the MC normalises its repository identity
+    Then it matches the identity produced for "ssh://git@[2001:db8::1]/acme/shop.git"
+
+  # Upstream #36929: repository paths whose segments were percent-encoded differently between a
+  # Git remote and a pull request or commit URL failed to match the same project.
+  @backlog @mc
+  Scenario: Repository paths match regardless of how their segments are percent-encoded
+    Given a project's remote URL and a pull request or commit URL name the same repository with different percent-encoding or casing
+    When the MC resolves the canonical repository key for both URLs
+    Then both resolve to the same canonical repository key so the pull request or commit matches the project
+
+  # Upstream #37004: with "Clone into host folders" enabled, cloning a URI-escaped HTTPS or SSH
+  # repository URL kept literal "%20" in the folder path instead of matching ghq's decoded path.
+  @backlog @mc @priority-low
+  Scenario: Cloning into host folders decodes percent-encoded HTTPS and SSH URI paths
+    Given "Clone into host folders" is enabled
+    When the user clones "https://example.invalid/Research%20Tools/cli.git"
+    Then the target clone folder decodes the URI path once to "example.invalid/Research Tools/cli"
+    And SCP-style paths keep literal characters while malformed percent escapes fail safely

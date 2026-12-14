@@ -24,6 +24,8 @@
 #   https://github.com/pingdotgg/t3code/pull/27500
 #   https://github.com/pingdotgg/t3code/pull/30743
 #   https://github.com/pingdotgg/t3code/pull/33209
+#   https://github.com/pingdotgg/t3code/pull/33923
+#   https://github.com/pingdotgg/t3code/pull/36477
 
 Feature: Welcome wizard
   A new installation, or a first visit to the hosted app, walks the user through connecting
@@ -461,6 +463,14 @@ Feature: Welcome wizard
       When the wizard checks agents
       Then only Claude Code and Codex are listed
 
+    # Upstream #36477: during onboarding, finishing an agent install command in the setup
+    # terminal did not recheck agent availability until the user closed the terminal or refreshed.
+    @backlog @desktop
+    Scenario: Onboarding rechecks an agent as soon as its install command finishes
+      Given the user is on the Check your agents onboarding step with an agent not yet installed
+      When the agent's install command finishes inside the setup terminal while the terminal stays open
+      Then onboarding immediately rechecks that agent and updates its status to installed
+
   @priority-low
   Rule: Import your projects
 
@@ -747,6 +757,14 @@ Feature: Welcome wizard
       And "api" was imported with no conversations to bring in
       When the import finishes
       Then the app opens in "api"
+
+    # Upstream #33923: projects only worked on inside linked git worktrees were filtered out of Welcome page suggestions.
+    @backlog @mc @shared
+    Scenario: Repositories worked on in linked git worktrees are offered on the Welcome page
+      Given the user's recent agent history only has sessions inside an external linked git worktree of a repository
+      When the Welcome page builds its list of projects to import
+      Then the repository's main checkout is offered as a project to import
+      And HAL-C2's own managed worktrees remain excluded
 
   Rule: Moving through the wizard
 

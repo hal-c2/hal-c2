@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34944
+#   https://github.com/pingdotgg/t3code/pull/22629
 #   https://github.com/pingdotgg/t3code/pull/24716
 #   https://github.com/pingdotgg/t3code/pull/21658
 #   https://github.com/pingdotgg/t3code/pull/21070
@@ -39,6 +41,12 @@
 #   https://github.com/pingdotgg/t3code/pull/15467
 #   https://github.com/pingdotgg/t3code/pull/22962
 #   https://github.com/pingdotgg/t3code/pull/34745
+#   https://github.com/pingdotgg/t3code/pull/35971
+#   https://github.com/pingdotgg/t3code/pull/35589
+#   https://github.com/pingdotgg/t3code/pull/23934
+#   https://github.com/pingdotgg/t3code/pull/35607
+#   https://github.com/pingdotgg/t3code/pull/25734
+#   https://github.com/pingdotgg/t3code/pull/35719
 
 Feature: Managing environments on a client
   A client keeps a list of the environments it has paired with. Each shows its machine, label
@@ -513,3 +521,79 @@ Feature: Managing environments on a client
     Given sshd on the MC listens only on the machine's Tailscale IPv4 address
     When the MC advertises its SSH names
     Then it advertises the Tailscale MagicDNS name and omits mDNS names
+
+  # Upstream #34944: saving keeps a connection catalog this build cannot read.
+  @backlog @desktop @priority-high
+  Scenario: Saving connections preserves an unreadable catalog
+    Given this build cannot decode the existing connection catalog
+    When the user saves a new connection
+    Then the original catalog is backed up before replacement and the user can find a warning in the log
+
+  # Upstream #34944: saving keeps a connection catalog this build cannot read.
+  @backlog @desktop @priority-high
+  Scenario: A failed catalog backup prevents replacement
+    Given the desktop cannot decrypt the saved catalog or back it up
+    When the user saves a connection
+    Then the save fails and the original catalog remains intact
+
+  # Upstream #35971: WSL distro validation rejected valid names starting or ending with a dot
+  # or hyphen, hiding those distros from the picker.
+  @backlog @desktop @priority-low
+  Scenario Outline: WSL distro names starting or ending with a dot or hyphen are accepted while dot segments stay rejected
+    Given Windows reports the WSL distro "<name>"
+    When the app reads the available WSL distros
+    Then "<name>" is <outcome>
+
+    Examples:
+      | name     | outcome  |
+      | .ubuntu  | offered  |
+      | -alpine  | offered  |
+      | debian.  | offered  |
+      | .        | rejected |
+      | ..       | rejected |
+
+  # Upstream #35589: a timed-out SSH command discarded the stdout and stderr printed before the timeout.
+  @backlog @mc
+  Scenario: A timed-out SSH command preserves the output printed before the deadline
+    Given the MC runs a command on a remote host over SSH that prints diagnostics and then hangs
+    When the SSH command times out
+    Then the reported error retains the stdout and stderr captured before the deadline
+
+  # Upstream #23934: SSH startup ran sh -l even when the remote account used Bash or Zsh, breaking Bash/Zsh-specific login profiles.
+  @backlog @mc
+  Scenario: SSH startup loads remote profiles with the account's login shell
+    Given a remote host account uses Bash or Zsh with a shell-specific login profile
+    When HAL-C2 bootstraps an SSH connection to that host
+    Then remote login profiles are loaded with the account's login shell before running the POSIX bootstrap
+
+  # Upstream #35607: fixed the Node.js SSH launcher's incompatible-Node vs missing-Node diagnostic.
+  # HAL-C2's MC is an Elixir/OTP release and does not launch a Node.js server over SSH.
+  @dropped @mc
+  Scenario: SSH startup checks remote Node.js engine version ranges
+    Given a remote host has an incompatible Node.js version
+    When HAL-C2 launches an MC over SSH
+    Then the launcher reports the Node.js version range mismatch without saying Node.js is missing
+
+  # Upstream #25734: starting a desktop-managed WSL backend relied on wslpath to read the runtime
+  # archive from a Windows drive, failing in distros with [automount] enabled=false.
+  @backlog @desktop
+  Scenario: A WSL backend starts in a distro with Windows drive automount disabled
+    Given a WSL distribution has "[automount] enabled=false" so Windows drives are not mounted inside WSL
+    When the Windows desktop starts a WSL backend in that distribution
+    Then the desktop streams the runtime archive into the distro and starts the backend without relying on wslpath
+
+  # Upstream #35719: Windows desktop launched WSL backends with the inherited Windows working
+  # directory instead of the distro user's Linux home directory.
+  @backlog @desktop
+  Scenario: A WSL backend starts in the distro user's Linux home directory
+    Given the Windows desktop launches a managed WSL backend
+    When the WSL backend starts
+    Then its working directory is the distro user's Linux home directory rather than the inherited Windows folder
+
+  # Upstream #22629: WSL environments showed inconsistent labels locally versus remotely, making
+  # it hard to tell which Windows host a WSL backend belonged to.
+  @backlog @mc @shared @priority-low
+  Scenario: WSL environments include their Windows host name in their label on every client
+    Given an MC runs inside a WSL distro on a Windows host
+    When any local or remote client lists connected environments
+    Then the WSL environment is labelled with both its Windows host name and WSL designation

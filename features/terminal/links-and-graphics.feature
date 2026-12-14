@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36174
+#   https://github.com/pingdotgg/t3code/pull/36777
 #   https://github.com/pingdotgg/t3code/pull/34552
 #   https://github.com/pingdotgg/t3code/pull/27948
 #   https://github.com/pingdotgg/t3code/pull/23527
@@ -29,6 +31,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30603
 #   https://github.com/pingdotgg/t3code/pull/30526
 #   https://github.com/pingdotgg/t3code/pull/35404
+#   https://github.com/pingdotgg/t3code/pull/36025
 
 Feature: Links and rendering inside terminals
   A terminal shows the program's colours faithfully and turns web addresses and file paths in
@@ -210,12 +213,20 @@ Feature: Links and rendering inside terminals
         | node_modules/.pnpm/react@18.3.1/node_modules/react/index.js:12:5 | node_modules/.pnpm/react@18.3.1/node_modules/react/index.js |
         | app/routes/posts.$id.tsx:5                                       | app/routes/posts.$id.tsx                                    |
 
+    # Upstream #36174: a literal directory keeps its parenthesized suffix.
+    @backlog @desktop @priority-low
+    Scenario: A literal directory keeps its parenthesized suffix
+      Given the shell prompt names a directory "folder(42,7)"
+      When the user follows the directory link
+      Then the editor opens "folder(42,7)" with its full name
+
+    # Upstream #36174: TypeScript diagnostics open at the reported line and column.
     # Upstream #30603: the parentheses of a compiler's "(line,column)" still end the path.
     @backlog @desktop @priority-low
     Scenario: A compiler's line and column in parentheses are not part of the path
       Given the shell prints "src/foo.ts(3,10): error"
       When the user follows that path
-      Then "src/foo.ts" opens in the user's editor
+      Then "src/foo.ts" opens in the user's editor at line 3, column 10
 
     # Upstream #21199: relative backslash paths and quoted paths with spaces are file links,
     # keeping a line and column given inside or outside the quotes.
@@ -387,6 +398,16 @@ Feature: Links and rendering inside terminals
       Then the part still on screen is not a link
       And nothing is opened for a half-seen address
 
+    # Upstream #36025: OSC 8 hyperlinks using file:// URIs were misclassified or conflicted
+    # with literal relative file paths starting with "file:".
+    @backlog @desktop @priority-low
+    Scenario: OSC 8 file links open the target file while literal paths starting with file colon stay relative
+      Given terminal output emits an OSC 8 hyperlink to "file:///tmp/report.txt"
+      And another line prints a literal relative path "file:notes.txt"
+      When the user activates each link
+      Then the OSC 8 file URI opens "/tmp/report.txt"
+      And the literal "file:notes.txt" resolves as a relative path in the workspace
+
   Rule: The web terminal renders like a native terminal
 
     @desktop
@@ -446,6 +467,14 @@ Feature: Links and rendering inside terminals
       Given a program starts a synchronized update and never ends it
       When half a second passes
       Then the terminal shows what the program has drawn so far
+
+    # Upstream #36777: the integrated terminal ignored OSC 10/11 color queries, causing CLIs to
+    # fall back to dark-theme colors on a light terminal background.
+    @backlog @shared
+    Scenario: The integrated terminal answers OSC 10 and 11 color queries from its active theme
+      Given the integrated terminal is shown in light mode
+      When a CLI in the terminal sends an OSC 11 background color query
+      Then the terminal replies with the active light background color so the CLI picks readable light-mode colors
 
   Rule: File locations in compiler output are links
 

@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28081
+#   https://github.com/pingdotgg/t3code/pull/33795
+#   https://github.com/pingdotgg/t3code/pull/22795
+#   https://github.com/pingdotgg/t3code/pull/31318
 #   https://github.com/pingdotgg/t3code/pull/24209
 #   https://github.com/pingdotgg/t3code/pull/22100
 #   https://github.com/pingdotgg/t3code/pull/24193
@@ -26,6 +30,9 @@
 #   apps/web/src/components/SidebarStageBackdrop.tsx (environment stage pill label)
 #   apps/web/index.html (the inline boot script: stored theme and appearance before the app mounts)
 #   https://github.com/pingdotgg/t3code/pull/35442
+#   https://github.com/pingdotgg/t3code/pull/35922
+#   https://github.com/pingdotgg/t3code/pull/26888
+#   https://github.com/pingdotgg/t3code/pull/28947
 
 Feature: Appearance
   The user picks a theme, follows the system appearance or pins light or dark, and tunes
@@ -33,6 +40,13 @@ Feature: Appearance
 
   Background:
     Given the user is using HAL-C2 on the desktop
+
+  # Upstream #28081: theme changes no longer stop at windows without a title bar overlay.
+  @backlog @desktop @priority-low
+  Scenario: Theme changes reach every open window
+    Given the desktop has a separate preview window open
+    When the user changes from light to dark appearance
+    Then every open window adopts the dark appearance
 
   Rule: Light, dark and system
 
@@ -223,6 +237,21 @@ Feature: Appearance
       When the user chooses the "Dusk" card
       Then the first light variant becomes the light theme
       And the first dark variant becomes the dark theme
+
+    # Upstream #26888: sent user messages overrode the active theme's messageForeground color with the global foreground color.
+    @backlog @desktop @priority-low
+    Scenario: Sent user messages use the active theme's message foreground color
+      Given the active theme sets a distinct "messageForeground" color
+      When the user views a sent user message in the timeline
+      Then the message text renders in the theme's "messageForeground" color rather than the global foreground color
+
+    # Upstream #31318: legacy theme alias lookup read inherited Object.prototype properties such
+    # as "constructor", preventing a published environment theme with that ID from being selected.
+    @backlog @desktop @priority-low
+    Scenario: Published environment themes whose IDs match JavaScript property names stay selectable
+      Given the MC publishes an environment theme whose ID is "constructor"
+      When the user selects that theme in Appearance settings and reloads
+      Then the published "constructor" theme is applied and restored instead of falling back to the default palette
 
   Rule: Interface
 
@@ -426,7 +455,21 @@ Feature: Appearance
         | font smoothing             |
         | word wrapping              |
 
+    # Upstream #28947: raising the appearance contrast setting did not strengthen diff row, gutter and word-emphasis contrast.
+    @backlog @desktop @priority-low
+    Scenario: Raising interface contrast strengthens diff colors without hurting readability
+      Given the user opens diffs in the thread Changes view or pull request Code tab
+      When the user raises the appearance contrast setting
+      Then added and removed diff rows, gutters and dark-mode word highlights gain stronger contrast while syntax text stays readable
+
   Rule: Motion
+
+    # Upstream #33795: audio and server spinners respect reduced motion.
+    @backlog @desktop @mobile @priority-low
+    Scenario: Audio loading and server shutdown respect reduced motion
+      Given reduced motion is enabled
+      When audio is loading while a server is stopping
+      Then both operations show their progress without animation
 
     @desktop
     Scenario: Panels open and close immediately by default
@@ -679,3 +722,21 @@ Feature: Appearance
     When they pick one
     Then only that family is checked as monospace
     And a proportional pick is refused and the previous font stays
+
+    # Upstream #35922: changing the Word wrap default in Settings did not update already-open
+    # code blocks, diffs, or pull request code views until reopened.
+    @backlog @desktop
+    Scenario: Open code blocks and diffs follow a changed word wrap default while keeping local overrides
+      Given a thread code block and a diff view are open using the default word wrap setting
+      And another open diff view has an explicit local word wrap override
+      When the user changes the Word wrap setting in Appearance
+      Then the open views using the default update immediately to match the new setting
+      And the view with a local override keeps its chosen wrap state
+
+    # Upstream #22795: in short windows, the font picker kept a fixed inner height so its list
+    # clipped fonts at the bottom and hid top entries when scrolling back up.
+    @backlog @desktop @priority-low
+    Scenario: The font picker scrolls to every font in a short window
+      Given the Settings window is shorter than the full font list
+      When the user opens the font picker and scrolls to the bottom and back to the top
+      Then every font from the default entry to the last entry is reachable without clipping

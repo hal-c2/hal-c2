@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33214
+#   https://github.com/pingdotgg/t3code/pull/36303
 #   https://github.com/pingdotgg/t3code/pull/32400
 #   https://github.com/pingdotgg/t3code/pull/32401
 #   https://github.com/pingdotgg/t3code/pull/33095
@@ -24,6 +26,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26395
 #   https://github.com/pingdotgg/t3code/pull/29025
 #   https://github.com/pingdotgg/t3code/pull/19665
+#   https://github.com/pingdotgg/t3code/pull/24891
 
 Feature: Settling threads
   Settling marks a thread as done without archiving it. Threads also settle on their own
@@ -156,9 +159,10 @@ Feature: Settling threads
   # Upstream #26395: a watch on a pull request that has already merged is no longer work the
   # thread waits on, so the thread settles when its turn ends instead of on the next sweep.
   # A closed pull request still holds it, because the agent is woken for the close.
+  # Upstream #33214: an open pull request only holds the thread for pending checks.
   @backlog @mc @priority-high
-  Scenario Outline: A watched pull request holds a finished thread only until it merges
-    Given the agent in "Ship checkout" is watching its pull request
+  Scenario Outline: A watch with pending checks releases the thread on merge
+    Given the agent in "Ship checkout" is watching its pull request with checks pending
     And the pull request <state>
     When the agent's turn ends
     Then "Ship checkout" <result>
@@ -361,3 +365,28 @@ Feature: Settling threads
     Given thread "Cart totals" is linked to pull request 42, which merges as the thread is settled
     When the user settles "Cart totals"
     Then "Cart totals" shows pull request 42 as merged
+
+  # Upstream #36303: auto-settle days save when editing ends.
+  @backlog @shared @priority-low
+  Scenario: Auto-settle days save when editing ends
+    Given the user is changing the delay from 14 to 30 days
+    When the user types the first digit
+    Then the saved delay remains 14 days
+    When the user finishes entering 30 and leaves the setting
+    Then the saved delay is 30 days
+
+  # Upstream #36303: Escape discards an unfinished auto-settle delay.
+  @backlog @desktop @tui @priority-low
+  Scenario: Escape discards an unfinished auto-settle delay
+    Given the user has partly edited a delay of 14 days
+    When the user presses Escape
+    Then Settings stays open with the delay restored to 14 days
+
+  # Upstream #24891: held automatic messages from other agents or scheduled tasks blocked settling
+  # a thread just like queued human messages.
+  @backlog @mc
+  Scenario: Held automatic agent or scheduled messages do not block settling a thread
+    Given an idle thread has held automatic messages from another agent or a scheduled task
+    When the user settles the thread
+    Then settling is allowed
+    But if the thread has a queued human message, settling remains blocked

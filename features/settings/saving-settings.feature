@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35890
+#   https://github.com/pingdotgg/t3code/pull/33250
 #   https://github.com/pingdotgg/t3code/pull/25131
 #   https://github.com/pingdotgg/t3code/pull/18406
 #   https://github.com/pingdotgg/t3code/pull/19312
@@ -10,6 +12,7 @@
 #   settings/scopes-and-inheritance.feature holds the MC's side of the document.
 #   https://github.com/pingdotgg/t3code/pull/23427
 #   https://github.com/pingdotgg/t3code/pull/35110
+#   https://github.com/pingdotgg/t3code/pull/35741
 
 Feature: Saving settings from the desktop
   The desktop reads and saves the MC's settings document, and keeps what belongs to this
@@ -17,6 +20,13 @@ Feature: Saving settings from the desktop
 
   Background:
     Given the desktop's MC "mc-a" serves the environment "env-a"
+
+  # Upstream #35890: an unreadable settings file is no longer overwritten by a bounds save.
+  @backlog @desktop @priority-high
+  Scenario: Saving window bounds preserves unreadable settings
+    Given the desktop could not read an existing settings file
+    When the window changes size
+    Then the file is left untouched
 
   Rule: The desktop keeps the MC's settings document
 
@@ -99,6 +109,22 @@ Feature: Saving settings from the desktop
       Given a client has asked for its settings and not yet received them
       When another client changes a setting
       Then the first client receives its settings followed by that change
+
+    # Upstream #35741: making two rapid consecutive changes to project settings could let the
+    # second write overwrite the first with stale state.
+    @backlog @desktop
+    Scenario: Rapid consecutive changes to project settings are both preserved
+      Given the user has project settings open for "shop"
+      When the user changes two project settings in quick succession before the first save finishes
+      Then the saves are serialised so both changes persist and the second save does not revert the first
+
+    # Upstream #33250: atomic file writes used the target's full basename as the temp-directory
+    # prefix, failing with ENAMETOOLONG on Linux for valid filenames near the 255-byte limit.
+    @backlog @mc @priority-low
+    Scenario: Atomic saves succeed for filesystem-valid filenames near the 255-byte limit
+      Given a settings file or symlink target has a valid Linux filename close to 255 bytes
+      When HAL-C2 atomically saves updates to that file
+      Then it uses a short temporary directory prefix beside the target and completes without ENAMETOOLONG
 
   Rule: This device's preferences stay on this device
 

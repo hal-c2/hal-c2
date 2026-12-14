@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/commit/7bf2a43c09855965bf740f2f204809a2075bc807
+#   https://github.com/pingdotgg/t3code/pull/36626
+#   https://github.com/pingdotgg/t3code/pull/34446
+#   https://github.com/pingdotgg/t3code/pull/36347
+#   https://github.com/pingdotgg/t3code/pull/30107
+#   https://github.com/pingdotgg/t3code/pull/28575
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -36,6 +42,9 @@
 #   https://github.com/pingdotgg/t3code/pull/23422
 #   https://github.com/pingdotgg/t3code/pull/23539
 #   https://github.com/pingdotgg/t3code/pull/35400
+#   https://github.com/pingdotgg/t3code/pull/33877
+#   https://github.com/pingdotgg/t3code/pull/23627
+#   https://github.com/pingdotgg/t3code/pull/36072
 
 Feature: Picking, switching and creating branches
   The user moves a thread's checkout between refs, or makes a new one, from the thread
@@ -538,3 +547,70 @@ Feature: Picking, switching and creating branches
     Then the switch fails and no untracked local "feature" branch is left behind
     When the lock clears and the user selects "origin/feature" again
     Then local branch "feature" is checked out tracking "origin/feature"
+
+  # Upstream 7bf2a43c09855965bf740f2f204809a2075bc807: refuse remote switches that would silently detach HEAD.
+  @backlog @mc @shared @priority-high
+  Scenario: Switching to a remote branch cannot silently detach HEAD
+    Given the local branch "feature" does not track "upstream/feature"
+    When the user switches to "upstream/feature"
+    Then the switch is refused with HEAD still attached to the original branch
+    And local changes and the existing branch are untouched
+
+  # Upstream #36626: cached refs include a newly checked-out external branch.
+  @backlog @mc
+  Scenario: A branch checked out elsewhere appears as current
+    Given the list of branches was cached before a new branch was created and checked out outside HAL-C2
+    When an agent lists worktrees
+    Then the new branch appears as current
+
+  # Upstream #36347: the previous branch can be selected after an outside checkout.
+  @backlog @mc @shared
+  Scenario: The previous branch can be selected after an outside checkout
+    Given the thread last showed main but the shell switched to topic
+    When the user chooses main in the thread
+    Then the checkout returns to main
+
+  # Upstream #34446: a screen reader announces the current thread's branch.
+  @backlog @desktop @priority-high
+  Scenario: A screen reader announces the current thread's branch
+    Given the user is reading thread details with a screen reader
+    When the user switches to a thread on another branch
+    Then the reader identifies the branch and reads its current name in full
+
+  # Upstream #33877: picking a branch right after opening the branch picker waited behind the picker's background status refresh.
+  @backlog @desktop
+  Scenario: Picking a branch immediately does not wait behind a background status refresh
+    Given the user opens the branch picker while a background git status refresh starts
+    When the user immediately picks a different branch
+    Then switching to the chosen branch starts right away without waiting for the background refresh to finish
+
+  # Upstream #23627: middle-truncating a new-worktree branch label dropped the space after "From", rendering "Fromnew-design".
+  @backlog @desktop @priority-low
+  Scenario: A middle-truncated new-worktree branch label keeps the space after From
+    Given a new worktree starts from a branch whose label begins with "From "
+    When the branch label is shown in the composer or thread details panel
+    Then the space between "From" and the branch name is preserved even when the name is middle-truncated
+
+  # Upstream #36072: refreshing the current branch waited behind a slow detailed git status diff
+  # instead of reading HEAD directly and publishing the branch update right away.
+  @backlog @mc @priority-low
+  Scenario: Branch refresh publishes the new HEAD immediately without waiting for detailed Git status
+    Given a detailed Git status diff is taking a long time to finish in a large checkout
+    When the branch changes and a branch refresh runs
+    Then the MC reads HEAD directly and publishes the updated branch immediately without waiting for the detailed status diff
+
+  # Upstream #30107: after an agent ran "git switch" itself, cached ref metadata still mapped the
+  # previously checked-out branch to the current worktree so picking it in the branch picker did nothing.
+  @backlog @mc @desktop
+  Scenario: Picking the previous branch after an agent switches branches checks it out again
+    Given a thread was on branch "main" and the agent ran "git switch feature" inside the workspace
+    When the user picks "main" in the branch picker
+    Then the workspace switches back to "main" instead of treating cached branch metadata as already checked out
+
+  # Upstream #28575: switching branches in the composer or thread details briefly reverted the
+  # branch label back to the old branch while the server finished refreshing status.
+  @backlog @desktop @mc @priority-low
+  Scenario: Switching branches does not flip the branch label back to the old branch
+    Given the thread is on branch "main"
+    When the user switches to branch "feature/login" in the composer or thread details
+    Then the server publishes the new branch before replying and the branch label stays on "feature/login" without flashing back to "main"

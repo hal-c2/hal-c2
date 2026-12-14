@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35941
+#   https://github.com/pingdotgg/t3code/pull/25735
+#   https://github.com/pingdotgg/t3code/pull/36369
+#   https://github.com/pingdotgg/t3code/pull/34196
+#   https://github.com/pingdotgg/t3code/pull/34984
+#   https://github.com/pingdotgg/t3code/pull/33586
 #   https://github.com/pingdotgg/t3code/pull/25883
 #   https://github.com/pingdotgg/t3code/pull/32941
 #   https://github.com/pingdotgg/t3code/pull/31069
@@ -34,6 +40,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26594
 #   https://github.com/pingdotgg/t3code/pull/26593
 #   https://github.com/pingdotgg/t3code/pull/35397
+#   https://github.com/pingdotgg/t3code/pull/24963
 
 Feature: Storage cleanup
   The MC can remove worktrees and old files it created so disk use does not
@@ -45,6 +52,43 @@ Feature: Storage cleanup
     Given an MC with a project "api"
 
   Rule: The MC removes worktrees only when nothing can be lost
+
+    # Upstream #35941: unchanged-worktree cleanup waits for the thread to settle or archive.
+    @backlog @mc @priority-high
+    Scenario: Unchanged worktrees stay until settlement or archive
+      Given only unchanged worktree cleanup is enabled for an idle thread without new commits
+      When the MC sweeps before the thread is settled or archived
+      Then the sweep keeps the worktree
+
+    # Upstream #25735: storage cleanup treats symlinked spellings of a worktree as one checkout.
+    @backlog @mc @priority-high
+    Scenario: A symlink cannot hide a shared checkout from cleanup
+      Given two independent threads use the same worktree through real and symlinked paths
+      When one becomes eligible for storage cleanup
+      Then the MC keeps the checkout as shared
+
+    # Upstream #34196: keep files when submodule checks retain a worktree.
+    @backlog @mc @priority-high
+    Scenario: A failed submodule check leaves untracked and ignored files intact
+      Given cleanup may discard untracked and ignored files in an idle worktree
+      When the MC cannot inspect a nested submodule during cleanup
+      Then the worktree is kept with all its untracked and ignored files
+
+    # Upstream #34984: storage cleanup removes idle worktrees whose branch was renamed or switched.
+    @backlog @mc
+    Scenario: An idle worktree on a renamed branch becomes eligible on the next sweep
+      Given an idle worktree qualifies for removal except that its branch was renamed while nobody was watching
+      When the MC sweeps storage
+      Then it keeps the worktree and records the new branch on the thread
+      When the MC next sweeps storage
+      Then it removes the worktree
+
+    # Upstream #33586: remove worktrees through their owning repository.
+    @backlog @mc
+    Scenario: Cleanup removes a worktree through the clone that owns it
+      Given the project moved to another clone and an idle worktree of the old clone qualifies for removal
+      When the MC sweeps storage
+      Then the old clone no longer lists the worktree and its folder is gone
 
     @mc
     Scenario Outline: A worktree is removed by the rule the user turned on
@@ -127,11 +171,12 @@ Feature: Storage cleanup
 
     # Upstream #27175: in a repository with no remote, unchanged-worktree cleanup failed with
     # "No git remote is configured" and left the worktrees behind.
+    # Upstream #35941: the unchanged rule waits for settlement or archive.
     @backlog @mc
     Scenario Outline: Unchanged worktrees of a repository without a remote are compared with its checkout
       Given "api" has no remote and its own checkout is on <checkout>
       And the user turned on deleting unchanged worktrees
-      And an idle thread's worktree <commits>
+      And a settled thread's worktree <commits>
       When the MC sweeps storage
       Then the worktree is <outcome>
 
@@ -416,6 +461,27 @@ Feature: Storage cleanup
         | is set to resume at the reset                 |
         | is snoozed until a reset that has not come    |
         | auto-resume is on but nothing is scheduled yet |
+
+    # Upstream #36369: cleanup removes idle No project folders.
+    @backlog @mc @shared
+    Scenario: Cleanup removes idle No project folders
+      Given an empty No project folder has passed the cleanup delay and its thread has settled
+      When storage cleanup runs
+      Then the folder is removed and the thread history remains
+
+    # Upstream #36369: default cleanup protects files in a No project folder.
+    @backlog @mc @shared @priority-high
+    Scenario: Default cleanup protects files in a No project folder
+      Given an old No project folder contains a file the user created
+      When cleanup runs with uncommitted changes protected
+      Then the folder and file remain
+
+    # Upstream #36369: cleanup leaves busy No project folders alone.
+    @backlog @mc @shared @priority-high
+    Scenario: Cleanup leaves busy No project folders alone
+      Given a No project thread has work running or queued
+      When the user runs storage cleanup
+      Then the folder is kept and the result explains that work is pending
 
     @mc @priority-high
     Scenario: Cleanup never follows a symbolic link out of the folder it cleans
@@ -770,3 +836,11 @@ Feature: Storage cleanup
       When the user steps the age up to 14 and leaves the rule
       Then 14 days is saved, and no shorter age was saved on the way
       But switching the rule back off before leaving it saves nothing
+
+    # Upstream #24963: doctor --fix did not hold the server ownership lock while compacting and did not name the live process holding the home.
+    @backlog @mc
+    Scenario: Database repair holds the home ownership lock and names any existing holder
+      Given the user runs database repair against a HAL-C2 home
+      When another server tries to start during compaction
+      Then the repair holds the home ownership lock so the starting server exits cleanly instead of hitting a locked database
+      And if a live process already owns the home when repair starts, the refusal names that process

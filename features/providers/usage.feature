@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25711
+#   https://github.com/pingdotgg/t3code/pull/36367
+#   https://github.com/pingdotgg/t3code/pull/36727
+#   https://github.com/pingdotgg/t3code/pull/33725
+#   https://github.com/pingdotgg/t3code/pull/30565
+#   https://github.com/pingdotgg/t3code/pull/30694
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -46,6 +52,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35179
 #   https://github.com/pingdotgg/t3code/pull/35423
 #   https://github.com/pingdotgg/t3code/pull/35497
+#   https://github.com/pingdotgg/t3code/pull/36237
+#   https://github.com/pingdotgg/t3code/pull/24319
 
 Feature: Usage
   Usage adds up token use and estimated API-equivalent cost from the provider CLIs' own
@@ -735,3 +743,71 @@ Feature: Usage
     When the MC scans Codex usage
     Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #25711: show saved totals before scanning history.
+  @backlog @mc @shared
+  Scenario: Saved usage totals appear while history refreshes
+    Given the MC has saved usage records and prices
+    When the user opens Usage during a history scan
+    Then the saved totals appear marked as refreshing
+    And current totals replace them when the scan finishes
+
+  # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
+  @backlog @mc @shared @plugin-codex
+  Scenario: A repeated Codex usage snapshot adds no second charge
+    Given Codex repeats an earlier cumulative total after newer usage records
+    When the user checks the usage report
+    Then the repeated snapshot adds no tokens and later increases count only once
+
+  # Upstream #36727: keep default-home history after the default account moves.
+  @backlog @mc @shared
+  Scenario: Moving the default account keeps earlier usage
+    Given the provider's default home contains usage history
+    When the user changes the default account to use another home
+    Then the usage report still includes the original home's history
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc @shared
+  Scenario: A missing model rate prompts an early price refresh
+    Given the cached daily rates omit a model that now has a published price
+    When the MC scans usage of that model
+    Then the same scan uses the newly fetched price
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc
+  Scenario: An unpriced model triggers only one successful check per price table
+    Given the MC refreshed prices for a missing model and still found no rate
+    When another scan finds the same model before the next daily refresh
+    Then it reuses the table without requesting it again
+
+  # Upstream #36237: Cursor account usage history fetched only personal usage events and missed
+  # usage billed under a Cursor team membership.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor account usage history includes team usage alongside personal usage
+    Given Cursor is signed in with Cursor account usage enabled and the user belongs to a Cursor team
+    When the MC syncs Cursor account usage history
+    Then team usage events are discovered and merged with personal usage events without duplicating entries
+
+  # Upstream #24319: when Windows and a WSL backend pointed at the same shared provider transcript
+  # directory, Usage counted those sessions twice.
+  @backlog @mc @desktop
+  Scenario: Shared Windows and WSL provider transcript directories are counted once in Usage
+    Given Windows and a WSL environment both read transcripts from the same underlying provider directory
+    When the user views Usage across environments
+    Then each shared transcript is counted only once
+
+  # Upstream #30565: OpenCode 2 records automatic and manual compaction spend on dedicated
+  # compaction messages, which were omitted from OpenCode usage totals.
+  @backlog @mc @plugin-opencode
+  Scenario: OpenCode usage totals include tokens and cost spent on OpenCode 2 compaction
+    Given an OpenCode 2 session performed automatic or manual compaction with recorded token and cost usage
+    When the MC computes usage totals for that session
+    Then the compaction tokens and cost are included alongside assistant message usage
+
+  # Upstream #30694: Grok usage deduplicated turns by session and per-process prompt counter,
+  # dropping turns after a session resumed in a new process where the counter restarted.
+  @backlog @mc @plugin-grok
+  Scenario: Grok usage counts turns from resumed sessions without dropping restarted prompt indices
+    Given a Grok session ran turns, resumed in a new process, and ran additional turns whose prompt counter restarted
+    When the MC aggregates Grok usage
+    Then turns from both the original and resumed processes are counted while exact duplicate events are still deduplicated

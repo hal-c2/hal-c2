@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31780
+#   https://github.com/pingdotgg/t3code/pull/36912
 #   https://github.com/pingdotgg/t3code/pull/30625
 #   https://github.com/pingdotgg/t3code/pull/30623
 #   https://github.com/pingdotgg/t3code/pull/30624
@@ -17,6 +19,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35467
 #   https://github.com/pingdotgg/t3code/pull/35489
 #   https://github.com/pingdotgg/t3code/pull/32682
+#   https://github.com/pingdotgg/t3code/pull/33624
 
 @priority-low @plugin-dictation
 Feature: Dictating to an environment
@@ -308,3 +311,25 @@ Feature: Dictating to an environment
     And presses Escape inside a separate citation comment box or preview annotation editor
     Then the composer recording is not cancelled
     And when dictation finishes, the transcript is inserted without discarding the draft edits or splitting emoji surrogate pairs
+
+  # Upstream #31780: dictionary spellings apply next to Chinese and Japanese text.
+  @backlog @mc @shared
+  Scenario: Dictionary spellings apply inside Chinese and Japanese sentences
+    Given the voice dictionary spells "React" with the alias "瑞安特"
+    When the user dictates "我用瑞安特写前端" and "reactを使う"
+    Then the transcripts read "我用React写前端" and "Reactを使う"
+
+  # Upstream #36912: voice cleanup pinned to an ACP provider uses the text model.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: Voice cleanup uses the text model when the selected agent cannot generate text
+    Given voice cleanup names an ACP registry agent without text generation
+    When the user asks to clean up a transcript
+    Then the configured text generation model cleans it up
+
+  # Upstream #33624: when the MC stopped or closed the speech worker pipe mid-dictation,
+  # native backends could still invoke audio callbacks against destroyed state and segfault.
+  @backlog @mc @priority-low
+  Scenario: The speech worker exits cleanly when the MC disconnects during dictation
+    Given environment dictation is active on a speech worker
+    When the MC closes its control pipe while audio is still streaming
+    Then the speech worker stops cleanly without crashing or dumping core

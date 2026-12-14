@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36366
+#   https://github.com/pingdotgg/t3code/pull/30311
+#   https://github.com/pingdotgg/t3code/pull/29617
 #   https://github.com/pingdotgg/t3code/pull/28219
 #   https://github.com/pingdotgg/t3code/pull/29947
 #   https://github.com/pingdotgg/t3code/pull/34487
@@ -58,6 +61,8 @@
 #   https://github.com/pingdotgg/t3code/pull/23289
 #   https://github.com/pingdotgg/t3code/pull/34978
 #   https://github.com/pingdotgg/t3code/pull/35202
+#   https://github.com/pingdotgg/t3code/pull/36228
+#   https://github.com/pingdotgg/t3code/pull/35322
 
 Feature: Adding projects
   A project is a folder on an environment. The user adds one by picking a folder on that
@@ -246,6 +251,13 @@ Feature: Adding projects
       Then the path reads "~/Creations/"
       And the folders inside "Creations" are listed
 
+    # Upstream #36366: a worktree container cannot be added as a checkout.
+    @backlog @mc @shared
+    Scenario: A worktree container cannot be added as a checkout
+      Given a folder holds a bare repository and its worktrees but has no checkout of its own
+      When the user adds the containing folder as a project
+      Then the folder is refused and an actual worktree can be added
+
     @tui
     Scenario: Adding a folder that is already a project opens it instead
       Given "shop" is already a project on "laptop"
@@ -329,6 +341,16 @@ Feature: Adding projects
       Given Git is not installed on the MC's machine
       When the user creates a new project "shop"
       Then the user is told "Git isn't installed on this machine. Install Git to create a project."
+
+    # Upstream #29617: on macOS, Finder stores accented, Korean and Japanese folder names in NFD
+    # while typed text is NFC, so the folder picker hid matching folders and offered Create instead
+    # of Add or Create & Clone.
+    @backlog @shared
+    Scenario: The folder picker matches decomposed Unicode folder names on macOS
+      Given the folder "Développement" exists on disk in decomposed Unicode (NFD)
+      When the user types "Dév" or "Développement" in the Add project or clone folder picker
+      Then "Développement" matches and is offered to add or clone into using its on-disk path
+      And if an exact literal match also exists, the literal match wins first
 
   Rule: Adding a project on the phone
 
@@ -1222,6 +1244,24 @@ Feature: Adding projects
       When a clone of "shop" finishes into an empty folder
       Then the project's icon is the repository's favicon, not a letter
 
+    # Upstream #36228: Add to another machine capped ignored files at 200 alphabetically with no
+    # search, making ignored files sorting later unreachable.
+    @backlog @mc @desktop
+    Scenario: Adding a project to another machine can search ignored files past the first 200
+      Given the checkout of "shop" on "laptop" has more than 200 ignored files including "zz-config/.env.local"
+      When the user opens "Add to another machine" and searches ignored files for "zz-config"
+      Then "zz-config/.env.local" is returned and can be selected alongside previously selected files
+      And pressing Enter in the ignored-files search field does not submit the clone
+
+
+    # Upstream #35322: switching clone protocols in Add to another machine mangled percent-encoded paths like spaces and broke SCP-form SSH URLs.
+    @backlog @desktop
+    Scenario: Switching clone protocols preserves percent-encoded repository paths
+      Given the user is adding a project whose remote repository path contains spaces
+      When the user switches the clone protocol between HTTPS and SSH
+      Then SSH uses an "ssh://" URL that keeps the percent-encoded path intact
+      And switching back to HTTPS restores the original repository URL without double-encoding it
+
   # Upstream #26767: a No project thread's folder becomes a project where it is
   @backlog
   Rule: Turning a No project thread into a project
@@ -1274,3 +1314,11 @@ Feature: Adding projects
       Given the HAL-C2 scratch directory is a symlink to another path on disk
       When the user starts a thread with No project
       Then the thread stays under No project rather than appearing as a separate project
+
+    # Upstream #30311: scratch thread folder names split on every non-ASCII letter, turning
+    # Vietnamese words like "tìm kiếm skill" into "t-m-ki-m-skill".
+    @backlog @mc @priority-low
+    Scenario: Scratch folder names fold Latin diacritics so Vietnamese words stay readable
+      Given the user starts a No project thread whose first message is "tìm kiếm skill" or contains "đ"/"Đ"
+      When the MC derives the scratch folder name
+      Then Latin diacritics are folded to ASCII (with "đ" mapped to "d") so the folder name reads "tim-kiem-skill"

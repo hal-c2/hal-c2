@@ -1,4 +1,30 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23831
+#   https://github.com/pingdotgg/t3code/pull/35737
+#   https://github.com/pingdotgg/t3code/pull/26668
+#   https://github.com/pingdotgg/t3code/pull/33806
+#   https://github.com/pingdotgg/t3code/pull/28024
+#   https://github.com/pingdotgg/t3code/pull/26732
+#   https://github.com/pingdotgg/t3code/pull/36642
+#   https://github.com/pingdotgg/t3code/pull/35333
+#   https://github.com/pingdotgg/t3code/pull/36569
+#   https://github.com/pingdotgg/t3code/pull/36526
+#   https://github.com/pingdotgg/t3code/pull/36417
+#   https://github.com/pingdotgg/t3code/pull/36339
+#   https://github.com/pingdotgg/t3code/pull/36384
+#   https://github.com/pingdotgg/t3code/pull/31338
+#   https://github.com/pingdotgg/t3code/pull/33575
+#   https://github.com/pingdotgg/t3code/pull/31748
+#   https://github.com/pingdotgg/t3code/pull/37019
+#   https://github.com/pingdotgg/t3code/pull/36879
+#   https://github.com/pingdotgg/t3code/pull/34498
+#   https://github.com/pingdotgg/t3code/pull/34621
+#   https://github.com/pingdotgg/t3code/pull/36872
+#   https://github.com/pingdotgg/t3code/pull/34775
+#   https://github.com/pingdotgg/t3code/pull/30646
+#   https://github.com/pingdotgg/t3code/pull/29855
+#   https://github.com/pingdotgg/t3code/pull/36805
+#   https://github.com/pingdotgg/t3code/pull/29801
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -200,6 +226,9 @@
 #   https://github.com/pingdotgg/t3code/pull/34934
 #   https://github.com/pingdotgg/t3code/pull/35037
 #   https://github.com/pingdotgg/t3code/pull/35054
+#   https://github.com/pingdotgg/t3code/pull/22834
+#   https://github.com/pingdotgg/t3code/pull/34497
+#   https://github.com/pingdotgg/t3code/pull/24695
 
 @plugin-claude @mc
 Feature: Claude
@@ -720,6 +749,7 @@ Feature: Claude
 
   # Upstream #34482: on mobile, tapping "Keep full history" hid the idle-compaction notice so the
   # user could not toggle back to compacting before sending.
+  # Upstream #36872: The phone lets the user toggle between compacting and keeping full history.
   @backlog @mobile @priority-high
   Scenario: Switching to full history on mobile keeps the toggle to compact first
     Given a long idle Claude thread on mobile offers to compact before sending
@@ -1072,6 +1102,13 @@ Feature: Claude
     When a Claude turn runs on it and Claude reports a context window of 204,800 tokens
     Then the context meter is out of 204,800 tokens before the turn settles
     And a model in the catalog keeps the catalog's window
+
+  # Upstream #36417: Claude hides the automatic compaction threshold when disabled.
+  @backlog @shared
+  Scenario: Claude hides the automatic compaction threshold when disabled
+    Given Claude has automatic compaction turned off
+    When the user checks context usage
+    Then the user sees the current usage without a predicted compaction point
 
   # Upstream #18332: the context meter says Claude compacts at about the configured threshold.
   # Upstream #22654: Claude compacts 33,000 tokens before the size set, so the meter says that.
@@ -1496,10 +1533,12 @@ Feature: Claude
       | (reset after 4m 6s) (last error: all credentials cooling) | with a reset time of 13:04:06 |
       | All credentials are cooling down                          | without a reset time       |
 
+  # Upstream #36642: The later known reset wins.
   Scenario: A gateway cooldown does not move a later window's reset earlier
     When Claude ends a turn refused by a limit resetting in five hours and then by a gateway 429
     Then the thread's reset time is the later window's
 
+  # Upstream #36642: An unknown native reset stays unknown.
   Scenario: A gateway cooldown does not give an unknown window a reset time
     When Claude ends a turn refused by a limit with no reset time and then by a gateway 429
     Then the thread is marked as limited without a reset time
@@ -3154,3 +3193,214 @@ Feature: Claude
     When the user runs native "/clear" and Claude initializes a new session id
     Then the thread records the new session id
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
+
+  # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+  @backlog @shared @priority-high
+  Scenario: Claude's context meter follows its environment window
+    Given Auto-compact after is blank and CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
+    When the user checks Claude's context meter
+    Then the compaction marker uses the 150000 token window
+
+  # Upstream #26668: Claude background commands show how long they have run.
+  @backlog @shared
+  Scenario: Claude background commands show elapsed time
+    When the user checks a command Claude is running in the background
+    Then the user sees how long it has been running
+
+  # Upstream #35737: Claude's auto-compact setting now wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+  @backlog @shared @priority-high
+  Scenario: An explicit Claude compaction window overrides the environment
+    Given CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
+    When the user sets Auto-compact after to 180000 and starts Claude
+    Then Claude and the context meter both use 180000 tokens
+
+  # Upstream #23831: show self-resumed Claude subagents as running.
+  @backlog @shared @priority-high
+  Scenario: A Claude subagent can resume while its parent is idle
+    Given a background subagent reported completion while waiting
+    When Claude resumes it under its original task while the parent is idle
+    Then the same subagent shows as running in the thread and lineage with live progress
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @shared @priority-high
+  Scenario: Claude resumes a stopped thread from its last valid entry
+    When the user resumes an interrupted Claude turn whose input was accepted
+    Then Claude continues from the last valid history entry without interruption markers or another user message
+
+  # Upstream #36569: background subagents stop running when their Claude session is released.
+  @backlog @shared @priority-high
+  Scenario: Releasing a Claude session ends its background subagents
+    When the MC releases a Claude session with background subagents still running
+    Then the thread shows those subagents as interrupted
+
+  # Upstream #35333: subagent hover cards show reasoning effort again.
+  @backlog @shared
+  Scenario: Claude subagents show their own reasoning effort
+    Given a Claude subagent uses a different effort from its parent without an explicit effort in the Agent call
+    When the user inspects the completed subagent
+    Then its reported effort appears alongside its model
+
+  # Upstream #36642: recover Claude cooldown reset times from proxy errors.
+  @backlog @shared @priority-high
+  Scenario: A nested proxy error cannot set the pool's cooldown
+    Given a proxy reports that all credentials are cooling down with a reset only inside the last credential error
+    When Claude reports that limit
+    Then the pool's reset time remains unknown
+
+  # Upstream #36642: recover Claude cooldown reset times from proxy errors.
+  @backlog @shared @priority-high
+  Scenario: A proxy cooldown uses the outer reset
+    When Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour
+    Then the pool's cooldown ends in 5 minutes
+
+  # Upstream #26732: include managed Claude skills in the skill menu.
+  @backlog @shared
+  Scenario: Managed Claude skills take precedence
+    Given Claude's system skills include a skill also defined by the user and project
+    When the user chooses that skill in the composer
+    Then the managed version is offered and used
+
+  # Upstream #28024: honor custom Claude thinking choices.
+  @backlog @shared
+  Scenario: Custom Claude models honour explicit thinking choices
+    Given a custom Claude model is absent from the model catalogue
+    When the user explicitly enables or disables thinking
+    Then Claude receives that choice
+
+  # Upstream #36384: Claude can show a full draft before asking a question.
+  @backlog @shared @priority-high
+  Scenario: Claude can show a full draft before asking a question
+    Given Claude has a Markdown draft the user needs to review during a turn
+    When Claude sends it with send_to_user before asking a question
+    Then the user sees the complete draft above the question
+
+  # Upstream #36339: a Monitor update belongs to the delegated Claude child.
+  @backlog @priority-high
+  Scenario: A Monitor update belongs to the delegated Claude child
+    Given a delegated Claude child is waiting on a Monitor
+    When the Monitor emits a line while it is still running
+    Then the parent stays asleep and its task stays open
+
+  # Upstream #37019: show monitor commands in background work details.
+  @backlog @shared
+  Scenario: A Claude monitor keeps its launch command
+    Given Claude started a monitor with a description and a shell command
+    When the user inspects its background work after newer monitors finish
+    Then the full command and a link to the launch are still available
+
+  # Upstream #31748: a Claude hub account with an unmeasured window keeps its other limits.
+  @backlog @shared @plugin-cliproxyapi
+  Scenario: An unmeasured Claude window leaves other limits visible
+    Given a Claude proxy account reports five-hour usage but no weekly measurement
+    When the user checks limits
+    Then the account still shows its five-hour usage and omits the unmeasured window
+
+  # Upstream #33575: Claude MCP elicitations T3 cannot show are cancelled, not declined.
+  @backlog @priority-high
+  Scenario: An unsupported Claude MCP form is cancelled
+    Given an MCP server asks Claude for a form the client cannot present
+    When the MC handles the request
+    Then the server receives a cancellation without attributing a refusal to the user
+
+  # Upstream #31338: incomplete image blocks prevented the app receiving even the structured result.
+  @backlog @shared
+  Scenario: An MCP app receives results with incomplete images
+    Given a Claude tool result includes structured data and an image whose bytes were stripped
+    When the app receives the tool result
+    Then it can display the structured data without waiting for the missing image
+
+  # Upstream #34775: rename the native session when the thread title changes.
+  @backlog @shared
+  Scenario: A changed thread title reaches the native Claude session
+    Given the user renamed a thread with an existing Claude session
+    When the next turn starts
+    Then Claude lists that session under the new thread title
+
+  # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
+  @backlog @shared @priority-high
+  Scenario: Claude reports its refusal to bypass permissions as root
+    When Claude exits before starting a turn because it refuses to bypass permissions as root
+    Then the user sees Claude's explanation of the refusal
+
+  # Upstream #34498: switching the Claude model no longer blocks a later provider switch.
+  @backlog @shared @priority-high
+  Scenario: Changing the Claude model leaves an idle thread free to switch provider
+    Given Claude confirmed a model change and has no background work
+    When the user sends the next message to another provider
+    Then the new provider starts without requiring a force stop
+
+  # Upstream #36879: Claude /rename now retitles the T3 thread.
+  @backlog @shared
+  Scenario: A successful Claude rename updates the thread title
+    When Claude confirms "/rename Fix checkout" in the current thread
+    Then the thread is titled "Fix checkout"
+
+  # Upstream #36872: Editing a queued message hides the idle compaction choice.
+  @backlog @mobile @priority-high
+  Scenario: Editing a queued message hides the idle compaction choice
+    Given a long idle Claude thread offers to compact before sending on mobile
+    When the user edits a queued message
+    Then the compaction choice is hidden until editing ends
+
+  # Upstream #36872: VoiceOver explains what compacting before the next message will do.
+  @backlog @mobile @priority-low
+  Scenario: VoiceOver explains what compacting before the next message will do
+    When a long idle Claude thread offers to compact before sending on mobile
+    Then VoiceOver announces how many tokens will be compacted before the next message
+
+  # Upstream #22834: on Linux without a systemd user manager, restarted MCs could leave earlier
+  # Claude processes alive when recovering interrupted runs.
+  @backlog @mc
+  Scenario: Restarted Linux MCs without systemd reap recorded Claude survivors before recovery
+    Given the MC runs on Linux without a systemd user manager and recorded active Claude worker processes
+    When the MC restarts after an abrupt exit
+    Then it reaps any surviving recorded Claude processes before running turn recovery
+
+  # Upstream #34497: switching a thread to Claude with inline handoff history caused Claude to
+  # dispatch $skill mentions that appeared in the quoted handoff transcript.
+  @backlog @mc
+  Scenario: Claude does not dispatch skill mentions appearing inside handoff history
+    Given a thread is handed off to Claude with inline history containing "$deploy"
+    When the user sends a new message that does not invoke "$deploy"
+    Then Claude does not dispatch the "$deploy" skill from the handoff history
+
+  # Upstream #24695: on Bedrock or Vertex with a model allowlist, Claude Code ignored the catalog
+  # model picked in the composer because the provider sent the catalog slug instead of the reported alias.
+  @backlog @mc
+  Scenario: Claude on Bedrock or Vertex runs the allowlisted model chosen in the composer
+    Given Claude Code is configured against Bedrock or Vertex with a reported model allowlist
+    When the user selects a catalog model in the composer and sends a prompt
+    Then the MC maps the selection to the allowlist row's reported model alias so Claude runs that chosen model
+
+  # Upstream #30646: Claude's /goal Stop hook did not know about HAL-C2 delegated child tasks and
+  # kept re-prompting the parent while a delegated task was still going to wake the thread.
+  @backlog
+  Scenario: Claude goals do not re-prompt while a delegated task is still running to wake the thread
+    Given a Claude thread has an active goal and a delegated task that will wake the thread when it finishes
+    When the Claude turn reaches its Stop hook while that delegated task is still pending
+    Then the Stop hook defers goal re-prompting until the delegated task completes
+
+  # Upstream #29855: Claude instances authenticated via ANTHROPIC_API_KEY, apiKeyHelper or a
+  # Console /login managed key showed a bare "Authenticated" label instead of "Claude API Key".
+  @backlog @mc @plugin-claude @priority-low
+  Scenario: Claude API-key logins report "Claude API Key" in provider status
+    Given a Claude instance authenticates via ANTHROPIC_API_KEY, apiKeyHelper or a Console managed key
+    When provider status is probed
+    Then it shows the "Claude API Key" auth label while Bedrock and custom-endpoint labels still take precedence
+
+  # Upstream #36805: Claude Fable 5.2 requires Claude Code 2.1.321 or newer for its 1M context
+  # window and must be gated behind an update notice on older Claude Code binaries.
+  @backlog @mc @plugin-claude
+  Scenario: Claude Fable 5.2 is offered only from Claude Code 2.1.321 onward
+    Given the installed Claude Code CLI is version 2.1.318
+    When the user opens the model picker for a Claude thread
+    Then "Claude Fable 5.2" is listed under the notice to update Claude Code to v2.1.321 or newer rather than as a selectable model
+
+  # Upstream #29801: interrupting a Claude turn while a tool was running recorded the tool as
+  # failed because Claude returned is_error with non_execution_kind "user-rejected".
+  @backlog @mc @plugin-claude
+  Scenario: Claude tools interrupted by Stop are recorded as stopped rather than failed
+    Given a Claude turn or workflow member is running a foreground tool
+    When the user presses Stop and Claude returns an error tool result marked "user-rejected"
+    Then the work log records that tool as interrupted rather than failed
+    And a genuine unmarked tool error arriving after Stop still records as failed

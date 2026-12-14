@@ -1,4 +1,16 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35893
+#   https://github.com/pingdotgg/t3code/pull/36526
+#   https://github.com/pingdotgg/t3code/pull/36430
+#   https://github.com/pingdotgg/t3code/pull/36386
+#   https://github.com/pingdotgg/t3code/pull/23120
+#   https://github.com/pingdotgg/t3code/pull/35401
+#   https://github.com/pingdotgg/t3code/pull/36887
+#   https://github.com/pingdotgg/t3code/pull/33640
+#   https://github.com/pingdotgg/t3code/pull/30492
+#   https://github.com/pingdotgg/t3code/pull/21461
+#   https://github.com/pingdotgg/t3code/pull/28348
+#   https://github.com/pingdotgg/t3code/pull/28375
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -88,6 +100,13 @@
 #   https://github.com/pingdotgg/t3code/pull/35084
 #   https://github.com/pingdotgg/t3code/pull/35384
 #   https://github.com/pingdotgg/t3code/pull/35432
+#   https://github.com/pingdotgg/t3code/pull/34959
+#   https://github.com/pingdotgg/t3code/pull/34961
+#   https://github.com/pingdotgg/t3code/pull/30263
+#   https://github.com/pingdotgg/t3code/pull/25596
+#   https://github.com/pingdotgg/t3code/pull/35272
+#   https://github.com/pingdotgg/t3code/pull/24701
+#   https://github.com/pingdotgg/t3code/pull/36523
 
 @plugin-opencode @mc
 Feature: OpenCode
@@ -1563,3 +1582,147 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #35893: /goal clear with no goal set finishes as a no-op.
+  @backlog @shared
+  Scenario: Clearing or pausing an absent OpenCode goal succeeds
+    Given OpenCode has no goal set
+    When the user sends "/goal clear" or "/goal pause"
+    Then the turn completes with no change
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @shared @priority-high
+  Scenario: OpenCode resumes a stopped thread without a new user message
+    When the user resumes a stopped OpenCode turn whose input was accepted
+    Then OpenCode continues its saved session with an empty prompt
+
+  # Upstream #23120: a native OpenCode fork counts shared usage once.
+  @backlog @shared
+  Scenario: A native OpenCode fork counts shared usage once
+    Given an OpenCode fork copied earlier replies under new message IDs
+    When the user checks usage across both threads
+    Then only requests after the fork add tokens and cost to the original totals
+
+  # Upstream #36386: a resumed OpenCode call gets its own completion report.
+  @backlog @shared @priority-high
+  Scenario: A resumed OpenCode call gets its own completion report
+    Given the completion report for an earlier call to the same child was lost
+    When the resumed child reports its result
+    Then both calls leave the running list and the resumed call shows its own result
+
+  # Upstream #36430: OpenCode 1.x reports context usage without a selected variant.
+  @backlog @shared
+  Scenario: OpenCode 1.x reports context usage without a selected variant
+    Given the model catalog lists a context limit and the thread uses the default variant
+    When an OpenCode 1.x turn reports its usage
+    Then the thread shows used tokens against the model's limit
+
+  # Upstream #35401: Full access subagents start without approval prompts.
+  @backlog @shared @priority-high
+  Scenario: A Full access OpenCode child can work outside the project
+    Given the user started OpenCode with Full access
+    When a new subagent reads a folder outside the project
+    Then the read proceeds without a permission prompt
+
+  # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
+  @backlog @shared @priority-high
+  Scenario: OpenCode keeps cached models through an empty startup probe
+    Given the MC restarts with a saved list of OpenCode models
+    When OpenCode is running but reports no models yet
+    Then the user can still choose the saved models
+
+  # Upstream #36887: show background replies after a turn settles.
+  @backlog @shared @priority-high
+  Scenario: An OpenCode background reply appears after the foreground turn settles
+    Given an OpenCode background agent finishes after the foreground run has settled
+    When OpenCode follows up in the parent session
+    Then a new run shows the follow-up once in the parent thread
+
+  # Upstream #34959: an OpenCode server launched via a wrapper script had a different child PID
+  # than the wrapper, so a restarted MC failed to stop the orphaned OpenCode server.
+  @backlog @mc
+  Scenario: A restarted MC stops an orphaned OpenCode server launched through a wrapper
+    Given OpenCode was launched through a wrapper executable and survived an MC crash
+    When the MC restarts and cleans up previous OpenCode servers
+    Then the orphaned OpenCode server process is stopped cleanly
+
+  # Upstream #34961: resuming an OpenCode Task subagent reused turn ordinal 1 and collided with
+  # the subagent's first turn.
+  @backlog @mc
+  Scenario: Resuming an OpenCode Task subagent keeps monotonic turn ordinals
+    Given an OpenCode Task subagent completed its first turn
+    When the parent resumes that same Task subagent for another turn, including after an MC restart
+    Then the resumed turn gets the next monotonic turn ordinal without colliding with turn 1
+
+  # Upstream #30263: OpenCode 2 reported an empty model list while plugins were still activating,
+  # leaving the model picker empty until a manual refresh.
+  @backlog @mc
+  Scenario: OpenCode 2 model discovery waits for plugin activation before settling
+    Given OpenCode 2 starts and initially returns no models while plugins are activating
+    When the MC loads models for OpenCode
+    Then the MC retries briefly until plugin activation finishes and populates the available models
+
+  # Upstream #25596: a slow but live managed OpenCode server exhausted five recovery attempts and failed active turns, and recovery held the event lock during history reads.
+  @backlog @mc @plugin-opencode
+  Scenario: Managed OpenCode recovery keeps retrying without failing active turns or blocking Stop
+    Given a HAL-C2-owned OpenCode server is still alive but slow to respond during recovery
+    When recovery retries more than five times while a turn is active
+    Then recovery keeps retrying with capped backoff instead of failing the active turn
+    And stopping the turn is not blocked while recovery reads history
+
+  # Upstream #35272: OpenCode threads did not support explicit hal_c2_background_wait markers on
+  # running background shell processes.
+  @backlog @mc
+  Scenario: OpenCode threads support explicit background waits
+    Given an OpenCode thread has a background shell command running
+    When the agent calls "hal_c2_background_wait" for that background process
+    Then the MC records the wait marker and wakes the OpenCode thread when the watched condition fires
+
+  # Upstream #24701: when a steer prompt failed on OpenCode 1.x, the provider kept holding the
+  # session idle guard and left the turn stuck Working indefinitely.
+  @backlog @mc
+  Scenario: A failed steer on OpenCode 1.x releases the idle hold instead of hanging Working
+    Given an OpenCode 1.x thread is actively running a turn
+    When a steer prompt fails to dispatch to the session
+    Then the idle hold is released and the turn finishes normally instead of staying stuck Working
+
+  # Upstream #36523: OpenCode 1.x marked background subagent tool calls as completed immediately
+  # after launching them instead of tracking the child session until it finished or aborted.
+  @backlog @mc
+  Scenario: OpenCode 1.x background subagents stay running until their child session finishes
+    Given an OpenCode 1.x thread launches a background subagent session
+    When the launch call returns while the child session is still active
+    Then the subagent stays reported as running until the child session finishes, aborts or disconnects
+
+  # Upstream #30492: in OpenCode 2 Code Mode, pages published via html_render inside an execute
+  # script were never rendered inline in the thread.
+  @backlog @shared
+  Scenario: Pages published by an OpenCode Code Mode script render inline in the thread
+    Given an OpenCode 2 thread with Code Mode enabled runs an execute script that calls "html_render" on the thread's MCP server
+    When the execute step completes
+    Then each published page renders inline in the thread once per turn without duplicating on reconnect
+
+  # Upstream #21461: a root OpenCode turn could finish while native child continuation events
+  # were still queued, closing ingestion early and dropping the child continuation.
+  @backlog @mc
+  Scenario: Queued OpenCode native child continuations finish draining before ingestion closes
+    Given a root OpenCode turn completes while native child continuation work is still queued in the adapter
+    When the MC processes the root turn completion
+    Then ingestion stays open until the owned pending child continuations drain cleanly
+
+  # Upstream #28348: managed OpenCode startup parsed the unfinished last stdout line, reading a
+  # truncated port when "server listening on <url>" was split across pipe chunks.
+  @backlog @mc @plugin-opencode
+  Scenario: Managed OpenCode startup waits for a complete listening line before reading its URL
+    Given a managed OpenCode server prints its "server listening on http://127.0.0.1:40961" line split across stdout chunks
+    When the MC reads stdout during startup
+    Then it waits for the trailing newline before parsing the server URL and connects to port 40961
+
+  # Upstream #28375: while OpenCode 2 retried an HTTP 429 rate or usage limit, the running retry
+  # row was classified as a generic provider error instead of a usage-limit warning.
+  @backlog @mc @shared @plugin-opencode @priority-low
+  Scenario: OpenCode 2 retry rows for HTTP 429 limits show as usage-limit warnings while retrying
+    Given an OpenCode 2 turn hits an HTTP 429 rate limit or usage window and schedules a retry
+    When the client displays the running retry row
+    Then the retry row is classified as a usage-limit warning matching the terminal failure rule
+    And an HTTP 402 quota error is not classified as a usage limit

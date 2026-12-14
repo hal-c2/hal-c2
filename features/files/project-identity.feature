@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35764
+#   https://github.com/pingdotgg/t3code/pull/35767
+#   https://github.com/pingdotgg/t3code/pull/25244
+#   https://github.com/pingdotgg/t3code/pull/31195
 #   https://github.com/pingdotgg/t3code/pull/20372
 #   https://github.com/pingdotgg/t3code/pull/17149
 #   https://github.com/pingdotgg/t3code/pull/12810
@@ -19,6 +23,7 @@
 #   packages/contracts/src/rpc.ts (assets.createUrl)
 #   https://github.com/pingdotgg/t3code/pull/23569
 #   https://github.com/pingdotgg/t3code/pull/34905
+#   https://github.com/pingdotgg/t3code/pull/28584
 
 Feature: Project and environment identity
   Projects and environments are easy to tell apart at a glance. A project shows its own
@@ -27,6 +32,26 @@ Feature: Project and environment identity
 
   Background:
     Given a connected environment "laptop" with the project "shop"
+
+  # Upstream #25244: preserve grouped renames to repository names.
+  @backlog @mc @shared
+  Scenario: An explicit repository name survives grouping
+    Given all checkouts of "org/shop" are named "shop"
+    When the user renames the group to "shop" and reopens it
+    Then the group is still called "shop"
+
+  # Upstream #35767: keep repository identity for roots whose name ends in a space.
+  @backlog @mc @priority-low
+  Scenario: Repository roots retain trailing spaces
+    When the MC identifies a repository whose root name ends in a space
+    Then the identity belongs to that exact directory
+
+  # Upstream #35764: gh default remote lookup ignores an inherited GIT_DIR.
+  @backlog @mc
+  Scenario: GitHub default remote lookup uses the project checkout
+    Given the MC inherited GIT_DIR for another checkout
+    When the MC identifies the project's default GitHub remote
+    Then only the project's own remote selection applies
 
   Rule: Project icons
 
@@ -351,6 +376,20 @@ Feature: Project and environment identity
       When project enrichment runs repeatedly within one minute
       Then the missing-folder favicon result is negatively cached for one minute without repeated filesystem probes
       And the project still reports its workspace root as missing
+
+    # Upstream #31195: grouped projects show their own monogram in the picker and draft rows.
+    @backlog @mobile @priority-low
+    Scenario: Grouped projects keep their own initials on the phone
+      Given the project "widget" belongs to the group "acme/widget"
+      When the user chooses that project and saves a draft
+      Then the project choice and draft both show the monogram "WT"
+
+    # Upstream #28584: re-selecting a project icon file that was missing when first cached kept showing the monogram instead of reading the restored file.
+    @backlog @mc @desktop
+    Scenario: Re-selecting a restored project icon file displays the icon instead of the monogram
+      Given a project's configured icon file was missing when its icon was first loaded, so the monogram is shown
+      When the icon file is put in place on disk and the user re-selects it
+      Then the MC re-reads the file from disk and the project displays the icon
 
   @priority-low
   Rule: Environment icons

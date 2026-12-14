@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30695
+#   https://github.com/pingdotgg/t3code/pull/31330
 #   https://github.com/pingdotgg/t3code/pull/24616
 #   https://github.com/pingdotgg/t3code/pull/21086
 #   https://github.com/pingdotgg/t3code/pull/13865
@@ -353,3 +355,17 @@ Feature: Approvals and agent questions
     When the user answers "Blue"
     Then a new run shows the answer "Blue" as its message
     And the agent's reply follows it
+
+  # Upstream #31330: an answered question no longer shows its raw item JSON.
+  @backlog @mobile @priority-high
+  Scenario: An answered question expands without raw data on the phone
+    Given the user has answered an agent's question
+    When the user expands the question on the phone
+    Then only the question and its answer appear
+
+  # Upstream #30695: Stop on a stalled run closes its approval and question cards.
+  @backlog @mc @shared @priority-high
+  Scenario: Stopping a stalled run closes its unanswered requests
+    Given a stalled run is waiting for approval or an answer
+    When the user stops it and the provider never reports completion
+    Then the interrupted request no longer offers a response on any client

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36392
+#   https://github.com/pingdotgg/t3code/pull/36917
 #   https://github.com/pingdotgg/t3code/pull/21524
 #   https://github.com/pingdotgg/t3code/pull/33974
 #   https://github.com/pingdotgg/t3code/pull/33975
@@ -50,6 +52,10 @@
 #   https://github.com/pingdotgg/t3code/pull/33448
 #   https://github.com/pingdotgg/t3code/pull/34885
 #   https://github.com/pingdotgg/t3code/pull/35086
+#   https://github.com/pingdotgg/t3code/pull/32340
+#   https://github.com/pingdotgg/t3code/pull/36229
+#   https://github.com/pingdotgg/t3code/pull/24338
+#   https://github.com/pingdotgg/t3code/pull/33275
 
 @mc
 Feature: Provider setup, updates and sign-in
@@ -714,3 +720,50 @@ Feature: Provider setup, updates and sign-in
     When HAL-C2 resolves which installation owns the binary
     Then it reads the Vite+ configuration under VP_HOME and only falls back to XDG config when VP_HOME is unset
     And updates target the installation the shim actually runs
+
+  # Upstream #36392: provider sign-in opens only HTTP and HTTPS addresses.
+  @backlog @shared @priority-high
+  Scenario: Provider sign-in opens only HTTP and HTTPS addresses
+    Given an environment supplies a sign-in address with a script scheme
+    When the user tries to open it
+    Then the client refuses the address without executing it
+
+  # Upstream #36917: recognize Windows Volta provider installs.
+  @backlog @shared @priority-low
+  Scenario: Windows provider updates recognize Volta command scripts
+    Given Volta installed a provider on Windows with a generated command script and matching package
+    When a new version is available
+    Then the user can update the provider in the app
+
+  # Upstream #32340: provider CLI update checks for Vite+-installed npm packages ignored npm's
+  # min-release-age and before policies and offered releases too new for the policy.
+  @backlog @mc @priority-low
+  Scenario: Vite+ provider updates respect npm release-age policies
+    Given a provider CLI is managed through Vite+ with an npm min-release-age or before policy configured
+    When the MC checks for provider updates
+    Then releases newer than the configured release-age policy are not offered for update
+
+  # Upstream #36229: agent CLIs installed via MacPorts under /opt/local were treated as
+  # self-updating or npm-updatable instead of manual package-manager installs.
+  @backlog @mc @priority-low
+  Scenario: MacPorts-owned agent CLIs are marked manual-only instead of auto-updating
+    Given an agent CLI binary is owned by MacPorts under "/opt/local"
+    When the MC checks how to update that provider
+    Then it does not run npm or the CLI's built-in updater
+    And it reports the install as managed by MacPorts with "sudo port upgrade"
+
+  # Upstream #24338: after a provider update finished as failed or unchanged, the stale message stayed on the provider row even after refreshing showed the provider was up to date.
+  @backlog @mc
+  Scenario: Refreshing providers clears a stale update failure once the provider is current
+    Given a provider's previous update ended as failed or unchanged
+    And the provider is then updated outside HAL-C2 to the latest version
+    When the user refreshes providers
+    Then the stale update error or unchanged notice clears from the provider row
+
+  # Upstream #33275: provider readiness probes had hardcoded timeouts that could not be overridden per provider on slow machines.
+  @backlog @mc
+  Scenario: Provider readiness probes honor valid per-provider timeout overrides
+    Given a valid per-provider readiness timeout override is configured
+    When the MC runs that provider's readiness probe and nested discovery checks
+    Then the probe uses the configured override instead of the default deadline
+    And unset, non-positive, fractional or overflowing override values fall back to the default timeout

@@ -45,6 +45,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28918
 #   https://github.com/pingdotgg/t3code/pull/35212
 #   https://github.com/pingdotgg/t3code/pull/35391
+#   https://github.com/pingdotgg/t3code/pull/22881
 Feature: Generated titles, branch names and source control text
   The engine asks a coding agent for short structured text: a thread's title from
   its first message, a branch name for a new worktree, and commit and pull request
@@ -951,3 +952,11 @@ Feature: Generated titles, branch names and source control text
     When the MC falls back to generate a commit message or title
     Then it uses that custom model with its saved options when enabled and within usage limits
     And if that custom model's usage window is exhausted it falls back to the instance's driver default model
+
+  # Upstream #22881: pull request description generation discovered GitHub and GitLab templates
+  # but ignored Azure DevOps template locations (.azuredevops, .vsts, docs, and repo root).
+  @backlog @mc
+  Scenario: Pull request description generation reads Azure DevOps pull request templates
+    Given an Azure DevOps repository commits a pull request template under ".azuredevops", ".vsts", "docs" or the repository root
+    When the MC generates a pull request description for a branch in that repository
+    Then the committed Azure DevOps pull request template is supplied to description generation

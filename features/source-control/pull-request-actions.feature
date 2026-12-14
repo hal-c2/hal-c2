@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32738
+#   https://github.com/pingdotgg/t3code/pull/21838
+#   https://github.com/pingdotgg/t3code/pull/29857
 #   https://github.com/pingdotgg/t3code/pull/32713
 #   https://github.com/pingdotgg/t3code/pull/25947
 #   https://github.com/pingdotgg/t3code/pull/34509
@@ -54,6 +57,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33093
 #   https://github.com/pingdotgg/t3code/pull/30556
 #   https://github.com/pingdotgg/t3code/pull/35055
+#   https://github.com/pingdotgg/t3code/pull/31170
+#   https://github.com/pingdotgg/t3code/pull/23439
 
 @plugin-github @plugin-forgejo
 Feature: Acting on a pull request
@@ -1801,3 +1806,43 @@ Feature: Acting on a pull request
     Given a project checkout is a fork whose GitHub base repository is the upstream repository
     When the user creates a pull request from a branch pushed to the fork
     Then the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds
+
+  # Upstream #32738: fast-forward-only repositories can merge pull requests.
+  @backlog @mc @shared
+  Scenario: Forgejo accepts a fast-forward only merge
+    Given a Forgejo repository permits only fast-forward merges
+    When the user merges an eligible pull request
+    Then the target advances to the head without a merge commit
+
+  # Upstream #31170: local pull request checkout on Azure DevOps passed an unsupported --detect
+  # flag to the Azure CLI and failed.
+  @backlog @mc
+  Scenario: Local pull request checkout succeeds on Azure DevOps
+    Given an Azure DevOps repository has an open pull request
+    When the user checks out that pull request locally
+    Then the checkout succeeds without passing unsupported flags to the Azure CLI
+
+  # Upstream #23439: creating a GitLab merge request from a fork branch targeted the wrong project
+  # instead of creating the merge request in the source fork project targeting the upstream project.
+  @backlog @mc
+  Scenario: Creating a GitLab merge request from a fork targets the upstream project
+    Given a local branch pushes to a GitLab fork whose upstream repository is another GitLab project
+    When the user creates a merge request from that fork branch
+    Then the MC creates the merge request in the fork project targeting the resolved upstream project
+
+  # Upstream #21838: a server in WSL invoking the Windows Azure CLI could not let the CLI inspect
+  # the Linux checkout to detect its Azure DevOps organization and project.
+  @backlog @mc @priority-low
+  Scenario: Azure DevOps pull request commands derive organization and project scope from checkout remotes
+    Given an MC runs in an environment such as WSL where the Azure CLI cannot inspect the checkout directory directly
+    When the MC runs an Azure DevOps pull request command that needs repository scope
+    Then it derives the organization and project explicitly from Git remotes instead of relying on CLI auto-detection
+
+  # Upstream #29857: mobile PR merging ignored the environment/project default merge method and
+  # fell back to the last method used on that phone or squash.
+  @backlog @mobile
+  Scenario: Mobile pull request merging honours the project's default merge method
+    Given the project overrides its default pull request merge method to "Create a merge commit"
+    And the user previously squash-merged a different PR on mobile
+    When the user merges a PR in that project on mobile without explicitly picking another method
+    Then it uses the project's default merge method when allowed by the repository, falling back to last-used, squash and first-allowed

@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36660
+#   https://github.com/pingdotgg/t3code/pull/35466
+#   https://github.com/pingdotgg/t3code/pull/29784
+#   https://github.com/pingdotgg/t3code/pull/34662
+#   https://github.com/pingdotgg/t3code/pull/30571
+#   https://github.com/pingdotgg/t3code/pull/30700
+#   https://github.com/pingdotgg/t3code/pull/28391
+#   https://github.com/pingdotgg/t3code/pull/29809
 #   https://github.com/pingdotgg/t3code/pull/33134
 #   https://github.com/pingdotgg/t3code/pull/27595
 #   https://github.com/pingdotgg/t3code/pull/34607
@@ -139,6 +147,15 @@
 #   https://github.com/pingdotgg/t3code/pull/32283
 #   https://github.com/pingdotgg/t3code/pull/35111
 #   https://github.com/pingdotgg/t3code/pull/35114
+#   https://github.com/pingdotgg/t3code/pull/36056
+#   https://github.com/pingdotgg/t3code/pull/35396
+#   https://github.com/pingdotgg/t3code/pull/36211
+#   https://github.com/pingdotgg/t3code/pull/32302
+#   https://github.com/pingdotgg/t3code/pull/35295
+#   https://github.com/pingdotgg/t3code/pull/31146
+#   https://github.com/pingdotgg/t3code/pull/36504
+#   https://github.com/pingdotgg/t3code/pull/36171
+#   https://github.com/pingdotgg/t3code/pull/24151
 
 @plugin-github @plugin-forgejo
 Feature: Reviewing a pull request
@@ -3682,8 +3699,126 @@ Feature: Reviewing a pull request
     When the user views the collapsed comment preview
     Then the preview shows plain decoded text with no raw HTML tags or entities
 
+  # Upstream #36660: preserve PR reference links across embedded media.
+  @backlog @shared
+  Scenario: Reference links cross embedded recordings
+    When a pull request description or comment separates a Markdown reference link from its definition with a recording
+    Then the link opens the destination from the first matching definition in the full text
+
+  # Upstream #29784: review guides work for checkouts whose SSH remote is not the web host.
+  @backlog @mc @shared
+  Scenario: Forgejo review guides recognize a separate SSH host
+    Given a project's SSH remote and resolved Forgejo web address use different hosts
+    When the user requests a review guide for that project's pull request
+    Then the guide is generated for the repository at the resolved web address
+
+  # Upstream #35466: Git LFS images in pull request descriptions load the object, not its pointer.
+  @backlog @mc @desktop @mobile
+  Scenario: GitHub pull request descriptions display Git LFS images
+    Given a description links to an image tracked by Git LFS on GitHub
+    When the user reads the pull request
+    Then the preview shows the image stored in LFS
+
+  # Upstream #35295: loading changed files in an Azure DevOps PR Code tab spawned two az
+  # processes per file instead of batching blob fetches per page.
+  @backlog @mc @priority-low
+  Scenario: Azure DevOps PR Code tab batch-loads changed file contents
+    Given an Azure DevOps pull request changes dozens of files
+    When the user opens the pull request Code tab
+    Then the MC fetches changed file blobs in batched requests of up to 100 blobs instead of spawning two Azure CLI runs per file
+
+  # Upstream #31146: Azure DevOps pull requests hardcoded checks as empty instead of reading
+  # Build and Status policy evaluations.
+  @backlog @mc
+  Scenario: Azure DevOps pull requests report build and status validation policies as checks
+    Given an Azure DevOps pull request has Build and Status policy evaluations alongside reviewer policies
+    When the MC loads pull request detail, summary or checks for a watch
+    Then Build and Status policy evaluations are reported as pull request checks while reviewer policies are excluded
+
+  # Upstream #36504: pull request @ mention completion only matched ASCII word characters and
+  # missed display names in other scripts.
+  @backlog @desktop @mobile
+  Scenario: Pull request @ mentions complete display names in non-Latin scripts
+    Given a pull request collaborator's display name is written in a non-Latin Unicode script
+    When the user types "@" followed by characters from that display name in a PR comment or review
+    Then the mention picker matches and completes that collaborator
+
+  # Upstream #36171: GitCafe pull request review summaries rendered emoji reaction controls even
+  # though GitCafe does not support review reactions.
+  @backlog @desktop @mobile
+  Scenario: GitCafe pull request review summaries hide unsupported reaction controls
+    Given a pull request is hosted on GitCafe and has review summaries
+    When the user views the pull request review timeline
+    Then emoji reaction controls are hidden on review summaries while still shown on hosts that support them
+
+  # Upstream #30571: a line containing inline triple-backtick code in a pull request description
+  # toggled fence tracking and broke later media embeds and fenced code blocks.
+  @backlog @shared
+  Scenario: Inline triple-backtick code does not break media embeds or code blocks in pull request descriptions
+    Given a pull request description has a line with inline triple-backtick code followed by a standalone image or video link and a fenced code block
+    When the pull request description is rendered
+    Then the standalone media link renders as an embed and media links inside the fenced code block stay inside the code block
+
+  # Upstream #30700: removing a GitLab reaction only checked the first page of award emojis and
+  # reported success without deleting reactions on later pages.
+  @backlog @mc @priority-low
+  Scenario: Removing a GitLab reaction finds and deletes awards beyond the first page
+    Given a GitLab merge request or note has more than one page of award emojis and the viewer's reaction is on a later page
+    When the user removes that reaction
+    Then the MC pages through the award list until it locates and deletes the viewer's award
+
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.
+  # Upstream #36056: the pull request Code tab skipped image previews when the Git host omitted
+  # a diff patch for a binary image file.
+  @backlog @desktop @mobile
+  Scenario: The pull request Code tab previews non-deleted images even when the host sends no patch
+    Given a pull request adds or updates a binary image file and the Git host sends no patch hunk for it
+    When the user opens that file in the pull request Code tab
+    Then the Code tab renders the image preview instead of showing an empty diff
+
+  # Upstream #35396: timestamp tooltips on pull request comments ignored the user's Time format setting.
+  @backlog @desktop @priority-low
+  Scenario: Pull request comment timestamp tooltips follow the Time format setting
+    Given the user set the Time format preference to 24-hour time
+    When the user hovers a pull request comment's relative timestamp
+    Then the tooltip formats the full timestamp in 24-hour time
+
+  # Upstream #36211: on a narrow Code tab side panel, a review conversation header did not wrap,
+  # pushing Resolve outside the card and forcing horizontal scrolling.
+  @backlog @desktop @priority-low
+  Scenario: Pull request conversation headers wrap cleanly on narrow widths
+    Given the pull request Code tab is open in a narrow side panel
+    When the user views a review conversation card with status, outdated badge, Fix, Add to chat, and Resolve actions
+    Then the header controls wrap inside the card without overflowing or causing horizontal scroll
+
+
+  # Upstream #32302: clicking a PR review guide or maximizing the PR panel left focus in the composer so J and K typed letters instead of stepping through stops.
+  @backlog @desktop
+  Scenario: J and K step through review guide stops after focusing the guide
+    Given a thread's pull request panel is open to a review guide with several stops
+    When the user clicks inside the review guide or maximizes the pull request panel
+    And the user presses "J" and then "K"
+    Then focus moves out of the composer and the review guide steps forward and back between stops
+    And no letters are typed into the composer
+
+
+  # Upstream #28391: mobile PR Activity timeline and discussion replies compared raw ISO strings
+  # instead of parsed UTC timestamps, misordering events with mixed offsets.
+  @backlog @mobile @priority-low
+  Scenario: Mobile pull request activity timeline and discussion replies sort by true UTC time
+    Given a pull request's activity items and discussion replies carry mixed timezone offsets
+    When the user opens the pull request on mobile
+    Then the activity timeline and discussion replies appear in true chronological order
+
+  # Upstream #29809: mobile's Checks overview row counted only failure checks as failing, leaving
+  # cancelled checks out so a PR with a cancelled check read as passed and hid "Fix failing checks".
+  @backlog @mobile
+  Scenario: Cancelled pull request checks count as failing in mobile's checks overview
+    Given a pull request has one passing check and one cancelled check
+    When the user views the pull request overview on mobile
+    Then the Checks summary counts the cancelled check as failing and offers "Fix failing checks"
+
   Rule: How much of a pull request is code
 
     @backlog @desktop
@@ -3773,6 +3908,36 @@ Feature: Reviewing a pull request
   # the link named a comment, review, diff line, the checks or a commit; the phone ignored them too.
   Rule: A link into a pull request opens at what it names
 
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario: A GitLab link to a removed line uses the old line number
+      Given line 107 was removed in a GitLab merge request
+      When the user follows its diff link ending in "_107_106"
+      Then the review selects removed line 107
+
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario: A GitLab commit link opens that commit's changes
+      When the user opens a merge request link with a commit_id parameter
+      Then the review shows the changes of the named commit
+
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario: A GitLab Rapid Diffs link opens the named line
+      When the user follows a Rapid Diffs line link ending in "_A253"
+      Then the review opens the matching file at line 253
+
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario Outline: GitLab file links open the named change
+      When the user opens a merge request link naming a file by <reference>
+      Then the review opens at that file's changes
+
+      Examples:
+        | reference |
+        | its diff-content anchor |
+        | the file query parameter |
+
     @backlog @desktop @mobile
     Scenario Outline: A link to <target> of a pull request opens there
       Given a message in the thread links to <target> of pull request 42
@@ -3814,3 +3979,11 @@ Feature: Reviewing a pull request
       Given "src/cart.ts" is marked viewed in pull request 42
       When the user expands every file
       Then "src/cart.ts" is not folded
+
+    # Upstream #24151: on hosts whose viewed marks are tracked locally, re-ticking a file after a
+    # new push left it falsely displayed as Viewed even though the underlying revision changed.
+    @backlog @desktop @mobile @mc
+    Scenario: Re-ticking a viewed file after a new push reflects the latest commit state
+      Given a pull request on a host with locally tracked viewed marks has "src/cart.ts" marked viewed
+      When a new commit pushes changes to "src/cart.ts" and the user re-ticks it
+      Then the file is not falsely left marked Viewed against the stale commit state

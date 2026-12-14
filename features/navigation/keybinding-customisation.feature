@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34081
+#   https://github.com/pingdotgg/t3code/pull/29612
 #   https://github.com/pingdotgg/t3code/pull/15825
 #   https://github.com/pingdotgg/t3code/pull/21062
 #   docs/user/keybindings.md (keybindings.json, rule shape, when keys, precedence)
@@ -12,6 +14,7 @@
 #   apps/web/src/routes/__root.tsx (the "Invalid keybindings configuration" warning and its "Open keybindings.json")
 #   https://github.com/pingdotgg/t3code/pull/29678
 #   https://github.com/pingdotgg/t3code/pull/34799
+#   https://github.com/pingdotgg/t3code/pull/23775
 
 Feature: Customising keybindings
   Custom rules live in keybindings.json in the HAL-C2 home. Each rule names a key, a command and
@@ -116,6 +119,14 @@ Feature: Customising keybindings
       Given two clients are connected to the MC
       When both add a different keybinding rule at the same moment
       Then keybindings.json holds both rules
+
+    # Upstream #23775: touching or revalidating an unchanged keybindings.json (for example an
+    # atime update) emitted a redundant keybindings change event.
+    @backlog @mc
+    Scenario: Revalidating an unchanged keybindings file emits no redundant update
+      Given keybindings.json has already been loaded by connected clients
+      When the MC revalidates keybindings.json and its resolved rules have not changed
+      Then no redundant keybindings change event is broadcast to clients
 
   Rule: Clients merge custom rules with the defaults
 
@@ -278,3 +289,28 @@ Feature: Customising keybindings
         | thread.next   | !previewFocus | the preview has focus | does not run |
         | thread.next   | previewOpen   | the preview is open   | runs         |
         | thread.jump.1 | !previewOpen  | the preview is open   | does not run |
+
+    # Upstream #34081: thread shortcut contexts omitted rightPanelOpen, so custom keybindings
+    # conditioned on rightPanelOpen or !rightPanelOpen always saw the panel as closed.
+    @backlog @desktop @priority-low
+    Scenario: Custom thread shortcuts honour the rightPanelOpen condition
+      Given a custom shortcut binds a key to toggle the right panel when "!rightPanelOpen" and to open a new right-panel tab when "rightPanelOpen && !terminalFocus"
+      When the user presses that key with the right panel closed and then again once the right panel is open
+      Then the first press opens the right panel and the second press opens a new tab in it
+
+    # Upstream #29612: the sidebar.toggle shortcut handler omitted terminalFocus, previewFocus,
+    # terminalOpen and previewOpen, so a custom binding like when "!terminalFocus" still intercepted
+    # Ctrl+B inside a terminal.
+    @backlog @desktop @priority-low
+    Scenario Outline: The sidebar shortcut honours terminal and preview focus conditions
+      Given "sidebar.toggle" is bound to ctrl+b when "<condition>"
+      And <state>
+      When the user presses ctrl+b
+      Then "sidebar.toggle" <outcome>
+
+      Examples:
+        | condition       | state                     | outcome      |
+        | !terminalFocus  | a terminal has focus      | does not run |
+        | !terminalFocus  | the composer has focus    | runs         |
+        | previewFocus    | the preview has focus     | runs         |
+        | previewOpen     | the preview is closed     | does not run |

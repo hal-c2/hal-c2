@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35781
+#   https://github.com/pingdotgg/t3code/pull/35778
+#   https://github.com/pingdotgg/t3code/pull/36716
+#   https://github.com/pingdotgg/t3code/pull/36938
+#   https://github.com/pingdotgg/t3code/pull/36817
+#   https://github.com/pingdotgg/t3code/pull/28912
+#   https://github.com/pingdotgg/t3code/pull/28850
 #   https://github.com/pingdotgg/t3code/pull/34595
 #   https://github.com/pingdotgg/t3code/pull/29879
 #   https://github.com/pingdotgg/t3code/pull/24744
@@ -511,3 +518,62 @@ Feature: Committing with written or generated messages
     When the user commits only "sub/dir/a.txt"
     Then the commit holds only "sub/dir/a.txt"
     And "b.txt" remains uncommitted
+
+  # Upstream #35778: Commit finishes a merge resolved to the current branch's tree.
+  @backlog @mc @shared
+  Scenario: Commit finishes a merge resolved entirely in favour of the current branch
+    Given a resolved merge has no changes against HEAD
+    When the user commits
+    Then the merge commit records both parents
+
+  # Upstream #35781: a failed commit keeps the commit message you typed.
+  @backlog @shared @priority-high
+  Scenario: A rejected commit keeps the typed message
+    Given a hook rejects the user's commit
+    When the user tries to commit again
+    Then the message they wrote is still available
+
+  # Upstream #36716: first commit dialog shows net file changes.
+  @backlog @mc @shared
+  Scenario: The first commit shows net changes
+    Given the user staged a new one-line file and replaced that line without staging again
+    When the user prepares the first commit with all changes
+    Then the file shows one addition and no deletions
+
+  # Upstream #36817: refuse unresolved UTF-16 merge commits.
+  @backlog @mc @shared @priority-high
+  Scenario: Commit all detects unresolved conflicts in UTF-16 files
+    Given Git decodes a UTF-16 working file containing unresolved merge markers
+    When the user tries to commit all changes
+    Then the commit is refused before staging the file
+
+  # Upstream #36938: conventional commit subjects start lowercase.
+  @backlog @mc @shared
+  Scenario: Generated Conventional Commit descriptions start lowercase
+    Given the user chose Conventional Commits for generated messages
+    When the writer proposes "fix(api): Retry failed calls"
+    Then the suggested subject is "fix(api): retry failed calls"
+
+  # Upstream #28912: partial commits with selected files went through during a conflicted
+  # multi-commit cherry-pick (--no-commit, which writes .git/sequencer) and during a stopped
+  # cherry-pick or revert in a reftable repository, erasing conflict state or ending the operation.
+  @backlog @mc
+  Scenario Outline: Selected-file commits are refused during conflicted multi-commit or reftable cherry-picks and reverts
+    Given the repository is stopped in <operation>
+    When the user tries to commit only a subset of selected files
+    Then the partial commit is refused so the conflict state and ongoing operation are preserved
+    And committing all files still works
+
+    Examples:
+      | operation                                                  |
+      | a conflicted multi-commit cherry-pick with .git/sequencer  |
+      | a stopped cherry-pick in a reftable repository             |
+      | a stopped revert in a reftable repository                  |
+
+  # Upstream #28850: staging selected files via --pathspec-from-file failed on Git older than
+  # 2.25, breaking every selected-file commit on those servers.
+  @backlog @mc @priority-low
+  Scenario: Selected-file commits still work when the host runs Git older than 2.25
+    Given the environment's Git binary is older than 2.25
+    When the user commits only a subset of selected files
+    Then the MC stages the selected paths using the legacy pathspec argument form and commits them cleanly

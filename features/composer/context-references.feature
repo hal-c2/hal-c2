@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25445
+#   https://github.com/pingdotgg/t3code/pull/36435
+#   https://github.com/pingdotgg/t3code/pull/31593
+#   https://github.com/pingdotgg/t3code/pull/31541
+#   https://github.com/pingdotgg/t3code/pull/23166
+#   https://github.com/pingdotgg/t3code/pull/30583
+#   https://github.com/pingdotgg/t3code/pull/29834
+#   https://github.com/pingdotgg/t3code/pull/33341
 #   https://github.com/pingdotgg/t3code/pull/34181
 #   https://github.com/pingdotgg/t3code/pull/32702
 #   https://github.com/pingdotgg/t3code/pull/34479
@@ -78,6 +86,10 @@
 #   https://github.com/pingdotgg/t3code/pull/33124
 #   https://github.com/pingdotgg/t3code/pull/28352
 #   https://github.com/pingdotgg/t3code/pull/35137
+#   https://github.com/pingdotgg/t3code/pull/36104
+#   https://github.com/pingdotgg/t3code/pull/27851
+#   https://github.com/pingdotgg/t3code/pull/27414
+#   https://github.com/pingdotgg/t3code/pull/35701
 
 Feature: Referencing files, skills, commands and context
   The user pulls things into a message by typing a trigger character or by
@@ -648,6 +660,13 @@ Feature: Referencing files, skills, commands and context
       | situation                                  |
       | a Claude thread                            |
       | a Codex draft that carries an image        |
+
+  # Upstream #36435: a bare @ lists workspace files before a search term.
+  @backlog @shared @priority-high
+  Scenario: A bare @ lists workspace files before a search term
+    Given the open project's workspace contains files
+    When the user types "@" in the composer
+    Then the user can choose a workspace file immediately
 
   @desktop @mobile @backlog-mobile
   Scenario: A bare @ opens the menu and says nothing matches
@@ -1280,3 +1299,91 @@ Feature: Referencing files, skills, commands and context
     And pull request 11 updated at "2026-04-01T10:00:00Z"
     When the user types "#"
     Then pull request 11 is offered before pull request 10
+
+  # Upstream #25445: manual compaction counts history beyond the loaded page.
+  @backlog @shared @priority-high
+  Scenario: Manual compaction counts earlier pages
+    Given a thread has user messages only before the loaded page of history
+    When the user asks which commands are available
+    Then the user can compact the conversation
+
+  # Upstream #31541: thread chips in the composer can no longer be dragged out as links.
+  @backlog @desktop @priority-high
+  Scenario: Dragging over a thread reference cannot duplicate it
+    Given the draft mentions a thread
+    When the user drags the reference across the draft
+    Then no link drag starts and the thread title is not inserted as extra text
+
+  # Upstream #31593: file mentions of __init__.py keep their name as the label.
+  @backlog @shared @priority-high
+  Scenario: Markdown punctuation stays literal in a file mention
+    Given the draft mentions "pkg/__init__.py"
+    When the user sends it
+    Then the message shows one file reference labelled "__init__.py" without extra emphasized text
+
+  # Upstream #36104: composer review suggestions keyed pull requests only by repo path and
+  # number, so a pull request on a second Git host with the same path and number was dropped.
+  @backlog @shared @priority-low
+  Scenario: Review suggestions keep pull requests from different Git hosts distinct
+    Given two repositories on different Git hosts share the same owner, repository name, and pull request number
+    When the user types "@" to search review suggestions in the composer
+    Then both pull requests are offered as separate suggestions
+
+  # Upstream #27851: typing a Windows-style path like /foo\bar opened the slash-command menu.
+  @backlog @desktop
+  Scenario: A slash path containing a backslash does not open the slash-command menu
+    Given the user is typing in the composer
+    When the user types "/foo\bar"
+    Then the slash-command menu does not open
+
+  # Upstream #27414: long descriptions in the / command and $ skill menus stayed truncated even when highlighted.
+  @backlog @desktop @priority-low
+  Scenario: Highlighting a truncated command or skill suggestion reveals its full description
+    Given the user opens the "/" command menu or "$" skill picker and an item has a long description
+    When the user hovers or arrow-keys onto that suggestion
+    Then a tooltip displays the complete description without shifting menu rows or stealing editor focus
+
+  # Upstream #35701: truncating a long reply context label sliced UTF-16 code units and could
+  # split an emoji surrogate pair in half.
+  @backlog @desktop @mobile
+  Scenario: Shortening a reply context label stops before splitting an emoji
+    Given the user replies to a long message whose cutoff boundary falls inside an emoji
+    When the composer displays the shortened reply context label
+    Then the label truncates cleanly before the emoji instead of emitting a broken surrogate half
+
+  # Upstream #23166: when the composer held only an attached thread context chip and no text,
+  # the Send button stayed disabled even though Enter could send it.
+  @backlog @desktop
+  Scenario: Send is enabled when the composer holds only a thread context reference
+    Given the composer contains an attached thread context reference and no other text
+    Then the Send button is enabled
+    When the user clicks Send
+    Then the turn is sent with that thread context reference
+
+  # Upstream #30583: pasting the same thread URL twice left the second paste as raw text, and
+  # pasting a different thread whose context ID collided resolved to the wrong thread.
+  @backlog @desktop
+  Scenario: Pasting thread links into the composer preserves thread identity across repeated and colliding pastes
+    Given the composer already has an attached reference to thread "t1"
+    When the user pastes a readable link to thread "t1" a second time
+    Then the pasted link becomes a thread reference reusing "t1" rather than staying raw text
+    When the user pastes a thread reference from another environment whose local context ID collides with "t1"
+    Then the pasted reference resolves to its own environment and thread rather than overwriting "t1"
+
+  # Upstream #29834: a preview annotation comment longer than the 8,000-character context limit
+  # failed schema decoding and was silently dropped from the sent message.
+  @backlog @desktop
+  Scenario: A long preview annotation comment is truncated instead of dropped
+    Given the user writes a preview annotation comment longer than 8,000 characters
+    When the user attaches and sends the message
+    Then the preview annotation is kept in the message with its picked elements and screenshot
+    And its comment is truncated to 8,000 characters with a truncation marker
+
+  # Upstream #33341: Claude skill discovery ignored CLAUDE_CODE_PLUGIN_DIRS (from the process
+  # environment or Claude's settings.json env block), so inline plugin skills were missing from
+  # mid-prompt slash menus and $skill mentions.
+  @backlog @mc @plugin-claude
+  Scenario: Skills from CLAUDE_CODE_PLUGIN_DIRS plugins appear in the composer
+    Given Claude's environment or settings.json sets CLAUDE_CODE_PLUGIN_DIRS to a plugin folder with skills
+    When the user opens the slash menu mid-prompt or types a "$" skill mention in a Claude thread
+    Then the skills from that plugin folder are listed and can be invoked

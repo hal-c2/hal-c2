@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36572
+#   https://github.com/pingdotgg/t3code/pull/36883
+#   https://github.com/pingdotgg/t3code/pull/35191
+#   https://github.com/pingdotgg/t3code/pull/35528
+#   https://github.com/pingdotgg/t3code/pull/36849
+#   https://github.com/pingdotgg/t3code/pull/36845
+#   https://github.com/pingdotgg/t3code/pull/36824
+#   https://github.com/pingdotgg/t3code/pull/37010
 #   https://github.com/pingdotgg/t3code/pull/26522
 #   https://github.com/pingdotgg/t3code/pull/21356
 #   https://github.com/pingdotgg/t3code/pull/21355
@@ -45,6 +53,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33949
 #   https://github.com/pingdotgg/t3code/pull/34087
 #   https://github.com/pingdotgg/t3code/pull/35265
+#   https://github.com/pingdotgg/t3code/pull/30037
 
 Feature: Attaching images and files to a message
   The user adds images and files to a turn by choosing, dropping, pasting or
@@ -794,3 +803,62 @@ Feature: Attaching images and files to a message
     Then no extra preparing tile flashes in the attachment strip
     And only one copy of the image remains in the draft
     But a different image with the same filename, type and byte size is still attached once compressed
+
+  # Upstream #36572: keep file uploads when returning a draft to its environment.
+  @backlog @shared @priority-high
+  Scenario: Returning to the original environment restores a draft upload across reloads
+    Given a projectless draft has an uploaded file and uploading it to another environment failed
+    When the user returns to the original environment and reloads
+    Then the draft can send the original file without attaching it again
+
+  # Upstream #36824: RTF attachment text keeps joiners and direction marks.
+  @backlog @mc
+  Scenario: RTF attachments retain joiners and direction marks
+    When the user sends an RTF document with zero-width joiners, non-joiners and left-to-right and right-to-left marks
+    Then the agent receives those characters in their original positions
+
+  # Upstream #36845: preserve DOCX non-breaking hyphens in attachment text.
+  @backlog @mc
+  Scenario: Word attachments preserve non-breaking hyphens
+    When the user attaches a Word document with a non-breaking hyphen in "non‑stop"
+    Then the agent receives "non‑stop" with the hyphen intact
+
+  # Upstream #36849: decode escaped XLSX attachment text.
+  @backlog @mc
+  Scenario: Spreadsheet attachments decode escaped cell text once
+    When the user attaches an XLSX sheet containing the escaped literal "_x005F_x000D_"
+    Then the agent reads the literal "_x000D_" in that cell
+
+  # Upstream #35528: pasted images stay at their original insertion point.
+  @backlog @shared @priority-high
+  Scenario: A pasted image keeps its place while the user types
+    When the user pastes an image and types "hello" before it finishes loading
+    Then the image precedes "hello" and typing continues after "hello"
+
+  # Upstream #35191: keep boolean XLSX cells as true/false in extracted text.
+  @backlog @mc
+  Scenario: Spreadsheet attachments distinguish booleans from numbers
+    When the user attaches an XLSX sheet with true and false boolean cells
+    Then the agent reads "true" and "false" in those cells
+
+  # Upstream #36883: preserve ODF paragraph whitespace in agent sidecars.
+  @backlog @mc
+  Scenario: OpenDocument attachments distinguish paragraph spacing from explicit breaks
+    When the user sends an OpenDocument presentation with a phrase split by XML indentation and an explicit line break after it
+    Then the agent reads the phrase with a single space and the line break after it
+
+  # Upstream #30037: dropping or pasting a Windows folder into the composer on a desktop-local
+  # WSL backend either refused it as remote or inserted a raw C:\ path the Linux agent could not read.
+  @backlog @desktop
+  Scenario: Dropping a Windows folder onto a WSL backend inserts its WSL path
+    Given the Windows desktop app is connected to a local WSL backend (primary or secondary)
+    When the user drops or pastes a Windows folder such as "C:\Projects\shop" into the composer
+    Then the folder is accepted and inserted using its translated WSL path rather than refusing it or inserting the raw Windows path
+
+  # Upstream #37010: overlapping image pastes could reverse their inline references in the prompt
+  # when the first image finished preparing before the second.
+  @backlog @desktop @priority-low
+  Scenario: Overlapping image pastes keep their order in the prompt
+    Given the user pastes two images into the composer in quick succession while both are still preparing
+    When the first image finishes preparing before or after the second
+    Then the two inline image references appear in the composer in the order the user pasted them

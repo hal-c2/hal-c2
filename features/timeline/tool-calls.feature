@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35680
+#   https://github.com/pingdotgg/t3code/pull/30290
+#   https://github.com/pingdotgg/t3code/pull/24042
+#   https://github.com/pingdotgg/t3code/pull/36321
+#   https://github.com/pingdotgg/t3code/pull/34332
+#   https://github.com/pingdotgg/t3code/pull/30806
+#   https://github.com/pingdotgg/t3code/pull/36793
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -94,6 +101,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35022
 #   https://github.com/pingdotgg/t3code/pull/35408
 #   https://github.com/pingdotgg/t3code/pull/35549
+#   https://github.com/pingdotgg/t3code/pull/33347
+#   https://github.com/pingdotgg/t3code/pull/36116
+#   https://github.com/pingdotgg/t3code/pull/36497
 
 Feature: Tool calls and file changes
   The agent's work shows as tool calls between its messages. Calls group into a short
@@ -1632,3 +1642,76 @@ Feature: Tool calls and file changes
     When the user views the timeline
     Then each work row aligns its timestamp with the right edge of the worked-for timestamp
     And entries without expandable details omit a disclosure chevron
+
+  # Upstream #35680: long MCP app download names no longer split an emoji.
+  @backlog @desktop @mobile @priority-low
+  Scenario: MCP downloads keep whole characters
+    When an MCP app offers a filename of 199 ASCII letters followed by an emoji
+    Then the suggested download name ends after the 199 letters
+
+  # Upstream #24042: PASS and FAIL badges stay readable in dark command output.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Command badges stay readable on dark themes
+    When command output shows PASS and FAIL on coloured backgrounds
+    Then the fallback text colour gives at least 3:1 contrast against each background
+
+  # Upstream #30290: file changes with an empty list keep their file name.
+  @backlog @mc @shared @priority-high
+  Scenario: An empty change list keeps the reported filename
+    Given the provider reports a file change for "report.md" with an empty list of changes
+    Then the work log and handoff history both name "report.md"
+
+  # Upstream #36321: an image opened in an expanded tool belongs to its group.
+  @backlog @shared
+  Scenario: An image opened in an expanded tool belongs to its group
+    Given a group of tool calls viewed three images
+    When the user opens the second from its expanded call
+    Then the user can go back to the first or forward to the third
+
+  # Upstream #34332: preserve Unicode during command output overwrites.
+  @backlog @mc @shared
+  Scenario: Command output overwrites respect wide and combining characters
+    Given a command printed "界éa"
+    When the command replaces the fourth terminal column with "Z"
+    Then the output reads "界éZ"
+
+  # Upstream #33347: MCP app tool calls hid their standard tool row and result behind only the
+  # inline app card, losing visibility into tool arguments, status, and text output.
+  @backlog @mc @desktop @mobile
+  Scenario: MCP app tool calls keep their tool row and result beside the inline app card
+    Given an agent tool call returns an MCP app resource
+    When the user views the turn in the timeline
+    Then the timeline shows the tool call row with its bounded tool result alongside the rendered MCP app card
+
+  # Upstream #36116: on mobile, an assistant final answer followed by more work in the same run
+  # was folded into "Worked for" and hidden in Zen mode instead of staying visible.
+  @backlog @mobile
+  Scenario: A final answer followed by more work in the same run stays visible on mobile
+    Given an agent emits a final answer and then runs follow-up work within the same run
+    When the user views the thread on mobile in standard mode or Zen mode
+    Then the final answer stays visible outside any "Worked for" fold
+
+  # Upstream #36497: clicking a <label> inside an inline html_render frame scrolled the outer
+  # conversation timeline unexpectedly.
+  @backlog @desktop
+  Scenario: Clicking a label inside an inline html_render page does not jump the chat scroll
+    Given an inline html_render page in the timeline contains form controls with associated labels
+    When the user clicks a label inside that rendered page
+    Then the associated control activates while the conversation timeline keeps its scroll position
+
+  # Upstream #30806: pretty-printing JSON tool output parsed through JavaScript Number and
+  # silently rounded integers beyond 2^53 such as 64-bit IDs.
+  @backlog @shared
+  Scenario: Tool output displays integers beyond 2^53 without rounding
+    Given a tool returns JSON text containing a 64-bit integer such as 9007199254740993 or 1234567890123456789
+    When the work log formats that tool output for display
+    Then the exact integer digits are preserved without floating-point rounding
+
+  # Upstream #36793: commands that printed a JSON object shaped like a legacy Claude Bash result
+  # lost their braces, keys, extra fields and trailing newline when expanded.
+  @backlog @mc @shared
+  Scenario: Command output that happens to be a JSON object stays literal when expanded
+    Given a shell command prints a JSON object containing keys like "stdout" and "requestId" with a trailing newline
+    When the user expands that command's output in the work log
+    Then the literal JSON object including its braces, "requestId" field and trailing newline is preserved verbatim
+    And legacy Claude envelope unpacking applies only to rows recorded by Claude before October 8, 2026

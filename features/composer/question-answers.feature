@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35897
+#   https://github.com/pingdotgg/t3code/pull/35574
+#   https://github.com/pingdotgg/t3code/pull/36357
+#   https://github.com/pingdotgg/t3code/pull/28388
 #   https://github.com/pingdotgg/t3code/pull/23617
 #   https://github.com/pingdotgg/t3code/pull/23626
 #   https://github.com/pingdotgg/t3code/pull/24331
@@ -25,6 +29,7 @@
 #   apps/mobile/src/lib/threadActivity.ts (typed answer or picked option, answers built per question)
 #   https://github.com/pingdotgg/t3code/pull/34806
 #   https://github.com/pingdotgg/t3code/pull/34855
+#   https://github.com/pingdotgg/t3code/pull/33353
 
 Feature: Answering the agent's questions from the composer
   When the agent asks the user questions, the composer becomes the place to
@@ -433,3 +438,46 @@ Feature: Answering the agent's questions from the composer
     And the user adds a review comment on "src/auth.ts" lines 10 to 14 to the answer
     When the user submits the answer
     Then the agent receives the file path, line range, comment text and diff lines of that review comment
+
+  # Upstream #35574: a question answer restored with undo is no longer sent twice.
+  @backlog @shared @priority-high
+  Scenario: Undo restores an answer without leaving a second copy
+    Given the user types an answer and chooses an option instead
+    When the user restores the text with Undo and submits it
+    Then the thread draft no longer contains that answer
+
+  # Upstream #35897: answer history no longer shows provider context from review comments.
+  @backlog @shared @priority-high
+  Scenario: Answer history distinguishes review context from typed text
+    Given the user submits a review comment with an answer containing literal XML
+    When the user reads the answer in history
+    Then the typed XML remains and the provider's context envelope is hidden
+
+  # Upstream #36357: a preview annotation reaches the agent with the answer.
+  @backlog @mc @shared @priority-high
+  Scenario: A preview annotation reaches the agent with the answer
+    Given the user attaches a preview annotation with a long comment to a free-text answer
+    When the user submits the answer
+    Then the agent receives the selected element and the complete comment alongside the answer
+
+  # Upstream #33353: pending question text collapsed literal single newlines on both desktop and mobile.
+  @backlog @shared
+  Scenario: Pending question text preserves literal line breaks
+    Given an agent asks a pending question whose prompt contains literal single line breaks
+    When the question card is shown on desktop or mobile
+    Then the single line breaks are preserved instead of collapsing onto one line
+
+  # Upstream #28388: pressing a digit inside an open dialog, menu, combobox or select while an
+  # agent question was pending answered the question behind it.
+  @backlog @desktop
+  Scenario Outline: Number keys in an open overlay do not answer a pending question
+    Given the agent is asking a question with numbered choices
+    And focus is inside <overlay>
+    When the user presses "1"
+    Then the pending question is not answered
+
+    Examples:
+      | overlay                |
+      | a modal dialog         |
+      | an open menu or popup  |
+      | a select or combobox   |

@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24475
+#   https://github.com/pingdotgg/t3code/pull/36411
+#   https://github.com/pingdotgg/t3code/pull/34924
+#   https://github.com/pingdotgg/t3code/pull/32307
+#   https://github.com/pingdotgg/t3code/pull/32331
+#   https://github.com/pingdotgg/t3code/pull/34958
+#   https://github.com/pingdotgg/t3code/pull/31905
+#   https://github.com/pingdotgg/t3code/pull/15622
+#   https://github.com/pingdotgg/t3code/pull/30334
 #   https://github.com/pingdotgg/t3code/pull/32573
 #   https://github.com/pingdotgg/t3code/pull/33426
 #   https://github.com/pingdotgg/t3code/pull/33420
@@ -75,6 +84,10 @@
 #   https://github.com/pingdotgg/t3code/pull/34877
 #   https://github.com/pingdotgg/t3code/pull/34915
 #   https://github.com/pingdotgg/t3code/pull/35032
+#   https://github.com/pingdotgg/t3code/pull/29773
+#   https://github.com/pingdotgg/t3code/pull/36473
+#   https://github.com/pingdotgg/t3code/pull/36529
+#   https://github.com/pingdotgg/t3code/pull/36525
 Feature: Delegating tasks to subagents
   A running agent can hand a task to a subagent. The engine starts a child thread
   marked as a subagent of the caller, records the task in the caller's timeline,
@@ -328,6 +341,13 @@ Feature: Delegating tasks to subagents
     When the agent in "parent" delegates a task and waits 1 second
     And the subagent is still working after 1 second
     Then the wait returns the task as working and says the wait timed out
+
+  # Upstream #34924: running delegates leave the agent free to continue independent work.
+  @backlog @mc @priority-high
+  Scenario: Running delegates leave the agent free to continue independent work
+    Given an agent has other work after starting an asynchronous delegate
+    When the agent receives a still-running task result
+    Then the guidance says to continue that work without waiting or polling and end the turn when done
 
   # Upstream #24782: a running task's result tells the agent its completion wakes it, so it ends its turn.
   # Upstream #24887: the hint says not to wait on the task or poll it.
@@ -1621,3 +1641,112 @@ Feature: Delegating tasks to subagents
     When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
     Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
     And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
+
+  # Upstream #24475: task_status says starting until the child's provider starts.
+  @backlog @mc @priority-high
+  Scenario: A delegated task distinguishes startup from running
+    Given a child has finished preparing but its provider has yet to start the turn
+    Then delegate_task and task_status report "starting"
+    When the provider starts the turn
+    Then task_status reports "running"
+
+  # Upstream #24475: task_status says starting until the child's provider starts.
+  @backlog @mc @priority-high
+  Scenario: Workspace preparation counts as active delegated work
+    When a child is preparing its worktree for a delegated task
+    Then task_status reports "running" while that work is under way
+
+  # Upstream #34958: a follow-up waits for the subagent's own delegates.
+  @backlog @mc @priority-high
+  Scenario: A follow-up waits for the subagent's own delegates
+    Given a finished subagent starts another delegate during a follow-up
+    When the subagent ends its turn with an interim answer
+    Then the follow-up stays open until the subagent processes the delegate's result
+    And the parent receives only the final answer
+
+  # Upstream #32331: a failure tracking a remote delegate settles its task.
+  @backlog @mc @priority-high
+  Scenario: A failure tracking a remote delegate settles its task
+    Given an agent delegated work to another MC in the cluster
+    When tracking the remote task repeatedly fails unexpectedly
+    Then the parent receives a failure and the task leaves the running list
+
+  # Upstream #32307: Stop clears a finished task held open by stale native activity.
+  @backlog @mc @shared @priority-high
+  Scenario: Stop clears a finished task held open by stale native activity
+    Given a delegated child finished with no live work but a native subagent still appears active
+    When the user stops the task
+    Then the task leaves the parent's running list
+
+  # Upstream #36411: a follow-up waits for background work the child is awaiting.
+  @backlog @mc @priority-high
+  Scenario: A follow-up waits for background work the child is awaiting
+    Given a delegated child starts a background command during a follow-up
+    When its turn ends while it awaits the command
+    Then the follow-up stays open through the child's wake and delivers the final answer
+
+  # Upstream #36411: a follow-up awaiting a background command can still be cancelled.
+  @backlog @mc @priority-high
+  Scenario: A follow-up awaiting a background command can still be cancelled
+    Given the child's follow-up turn ended while waiting for a background command
+    When the parent cancels the follow-up
+    Then the command stops and the follow-up reports cancellation
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: A refused delegation suggests an advertised model name
+    Given a provider offers "model-x"
+    When an agent requests "vendor/model-x" which the provider does not offer
+    Then the refusal suggests retrying with "model-x"
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: An unknown model without a close match lists usable alternatives
+    Given the provider advertises ten models
+    When an agent requests an unrelated model name
+    Then the refusal lists eight models with current ones first and explains how to find the remaining two
+
+  # Upstream #29773: hal_c2_background_wait returned a normal success with zero matches when none of the requested IDs existed, causing agents to stop and wait forever.
+  @backlog @mc
+  Scenario: Background wait fails when none of the requested task IDs exist on the thread
+    Given an agent calls "hal_c2_background_wait" with task IDs that do not match any background task on the thread
+    Then the tool returns an error instead of succeeding with zero matched tasks
+
+  # Upstream #36473: parent runs could duplicate items belonging to delegated child task threads.
+  @backlog @mc
+  Scenario: Parent runs do not duplicate items from delegated child task threads
+    Given a parent thread delegates work to a child task thread
+    When the child task thread emits tool calls and messages
+    Then those child thread items stay on the child thread and are not duplicated onto the parent run
+
+  # Upstream #36529: when startup recovery held a queued follow-up on a delegated child thread,
+  # its parent delegated task stayed marked working instead of becoming idle.
+  @backlog @mc
+  Scenario: Holding a delegated task's follow-up during recovery marks the parent task idle
+    Given a delegated task thread has a queued follow-up that startup recovery places on hold
+    When runtime reconciliation runs on startup
+    Then the parent delegated task transitions to idle while the child follow-up remains queued and held
+
+  # Upstream #36525: child sessions launched by delegate_task started as top-level Codex threads
+  # instead of marking threadSource as "subagent".
+  @backlog @mc @plugin-codex
+  Scenario: Delegated task children start as Codex subagents
+    Given a thread delegates a task to a Codex provider
+    When the MC launches the child session
+    Then the Codex session is started with its thread source marked as a subagent
+
+  # Upstream #15622: blocking delegate_task calls could outlive an MCP client's request timeout
+  # before returning the child task handle needed to track or recover the child.
+  @backlog @mc @priority-high
+  Scenario: Blocking delegated task calls return task handles before client MCP timeouts
+    Given a parent agent calls "delegate_task" in blocking mode and the child runs longer than the bounded observation window
+    When the observation window elapses
+    Then the tool returns the child task handles and recovery guidance before the MCP client times out
+
+  # Upstream #30334: subagents spawned by a remotely delegated thread inherited delegatedFrom and
+  # falsely displayed the remote parent as their own parent.
+  @backlog @mc
+  Scenario: Subagent threads do not inherit the remote parent their parent thread was delegated from
+    Given a linked environment delegated a thread to this environment with a "delegatedFrom" reference
+    When that delegated thread spawns a local subagent child thread
+    Then the subagent thread does not inherit "delegatedFrom" and shows its immediate parent rather than the remote parent

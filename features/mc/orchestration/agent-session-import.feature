@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36608
+#   https://github.com/pingdotgg/t3code/pull/36604
+#   https://github.com/pingdotgg/t3code/pull/36242
+#   https://github.com/pingdotgg/t3code/pull/32122
+#   https://github.com/pingdotgg/t3code/pull/31788
+#   https://github.com/pingdotgg/t3code/pull/37025
+#   https://github.com/pingdotgg/t3code/pull/31090
 #   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
@@ -613,3 +620,60 @@ Feature: Importing history from agents already used on this machine
     And the user later added more turns to that native transcript outside HAL-C2
     When the MC scans for sessions to re-import
     Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An import retry cannot certify incomplete history
+    Given a native session import saved its messages but failed before recording completion
+    When the session gains messages and the user retries the import
+    Then the changed session is skipped and remains unconfirmed
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An unchanged partial import can finish without duplicate history
+    Given an import saved its messages but failed before recording completion
+    When the user retries with identical message counts, roles and text
+    Then the session is marked imported and each message appears once
+
+  # Upstream #36608: repeated imports reach older worktree history.
+  @backlog @mc @shared
+  Scenario: Repeated imports reach older worktree sessions
+    Given the newest native sessions were imported from worktrees of the project
+    When the user imports another batch for the project
+    Then older sessions are reached and the earlier imports keep their worktree directories
+
+  # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
+  @backlog @mc @shared @priority-high
+  Scenario: Import keeps sessions from linked worktrees in their own checkout
+    Given the welcome count includes a session from a linked worktree
+    When the user imports the repository's sessions and continues that thread
+    Then the agent resumes in the linked worktree where the session ran
+
+  # Upstream #37025: count only newly imported agent threads.
+  @backlog @mc @shared @priority-high
+  Scenario: An import counts only newly created threads
+    Given one session was imported before and another has an existing thread needing repair
+    When the user imports both alongside one new session
+    Then the import reports one new thread
+
+  # Upstream #31788: preserve Git remote headers after comments.
+  @backlog @mc
+  Scenario: A trailing backslash in a Git comment leaves the next remote intact
+    Given a Git configuration lists another remote before a comment ending in a backslash
+    When the import scan reads the origin section immediately after that comment
+    Then it associates the checkout with origin
+
+  # Upstream #32122: session import no longer counts unused sessions as failures.
+  @backlog @mc @shared @priority-high
+  Scenario: Unused sessions take no import slots
+    Given a hundred recent transcripts contain only metadata and an older one contains a conversation
+    When the user imports the project's sessions
+    Then the conversation imports with no skipped or failed sessions
+
+  # Upstream #31090: imported Codex desktop sessions beginning with an injected
+  # external_codex_apps_open_page context block used that markup as the thread title.
+  @backlog @mc @priority-low
+  Scenario: Imported Codex session titles skip leading injected page-context blocks
+    Given a Codex desktop session begins with an injected page-context record before the user's real prompt
+    When the MC derives a title while importing that session
+    Then it skips the injected page-context preamble and derives the title from the user's actual prompt

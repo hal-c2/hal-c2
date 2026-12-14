@@ -27,6 +27,8 @@
 #   apps/desktop-qt/src/native/CommandPaletteController.cpp (a background update keeps the query and highlight)
 #   apps/web/src/components/ChatView.tsx (typing and pasting with nothing focused, focus on returning
 #     to the window, page keys from the composer)
+#   https://github.com/pingdotgg/t3code/pull/29179
+#   https://github.com/pingdotgg/t3code/pull/26692
 
 Feature: Keyboard focus and keyboard-only use
   Everything a user can do with the pointer can be done from the keyboard, and focus lands
@@ -219,6 +221,14 @@ Feature: Keyboard focus and keyboard-only use
       Given the agent asks for a password in the conversation
       When the user submits the password
       Then the composer has keyboard focus
+
+    # Upstream #29179: returning to a thread with an open terminal moved focus away from the composer even when the composer had focus on leave.
+    @backlog @desktop
+    Scenario: Returning to a thread restores composer or terminal focus as left
+      Given a thread has an open terminal pane and focus is in the composer
+      When the user switches to another thread and then returns
+      Then focus returns to the composer rather than jumping to the terminal pane
+      And if focus was in the terminal pane when leaving, returning restores focus to the terminal pane
 
   Rule: Keyboard-only thread list
 
@@ -439,6 +449,13 @@ Feature: Keyboard focus and keyboard-only use
         | before | after |
         | off    | on    |
         | on     | off   |
+
+    # Upstream #26692: entering the message composer announced "Message" twice to screen readers.
+    @backlog @desktop @priority-low
+    Scenario: Screen readers announce the composer once without duplicating "Message"
+      Given a screen reader is active
+      When focus moves into the message composer
+      Then the composer's accessible label is announced once without repeating "Message"
 
   # Upstream #23780: a screen reader's heading wrap landed mid-thread, because only rows near the
   # view were there to be read.

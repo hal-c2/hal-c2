@@ -57,6 +57,8 @@
 #   https://github.com/pingdotgg/t3code/pull/27383
 #   https://github.com/pingdotgg/t3code/pull/30369
 #   https://github.com/pingdotgg/t3code/pull/24336
+#   https://github.com/pingdotgg/t3code/pull/28810
+#   https://github.com/pingdotgg/t3code/pull/23590
 
 Feature: Runs, interruptions and the queue
   A turn runs until it finishes, fails or the user stops it. Messages sent meanwhile
@@ -978,6 +980,13 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #25401: thread state stacked as cards over the composer, showing one and hiding the
   # rest. The end of the timeline now reads past, now, next; the composer keeps what affects sending.
+
+  # Upstream #28810: Resume thread was still offered when a run ended with an unresolved approval or runtime request, and clicking it always failed.
+  @backlog @shared
+  Scenario: Resume thread is hidden while a runtime request is still pending
+    Given a thread's latest run ended while an approval or user-input request is still pending
+    Then the "Resume thread" action is hidden until the pending request is resolved
+
   Rule: The end of the timeline says what is happening now and what comes next
 
     @backlog @desktop
@@ -1023,3 +1032,11 @@ Feature: Runs, interruptions and the queue
       Given the end of the timeline is out of view
       And the thread needs the user's input and has 2 queued messages
       Then "Scroll to end" reads "Needs input · 2 queued"
+
+    # Upstream #23590: reloading or opening a thread while its provider session was still starting
+    # hid the timeline's Working indicator until the first streaming event arrived.
+    @backlog @desktop
+    Scenario: Opening a thread while its provider session is starting shows the Working state
+      Given a thread's provider session is currently in the "starting" phase
+      When the user opens or reloads that thread
+      Then the timeline immediately displays the Working indicator until the session finishes starting or completes

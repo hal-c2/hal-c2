@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23671
+#   https://github.com/pingdotgg/t3code/pull/36687
+#   https://github.com/pingdotgg/t3code/pull/23715
+#   https://github.com/pingdotgg/t3code/pull/36308
+#   https://github.com/pingdotgg/t3code/pull/24140
+#   https://github.com/pingdotgg/t3code/pull/30829
 #   https://github.com/pingdotgg/t3code/pull/28431
 #   https://github.com/pingdotgg/t3code/pull/23624
 #   https://github.com/pingdotgg/t3code/pull/18395
@@ -684,3 +690,48 @@ Feature: Checkpoints, diffs and rewinding
     When the user rewinds "t1" to run 1 restoring files
     Then the rewind fails
     And the leftover worktree folder and its untracked file are put back in place
+
+  # Upstream #23671: new turns wait for overlapping checkpoint file restores.
+  @backlog @mc @priority-high
+  Scenario: New turns wait for overlapping file restores
+    Given a thread is restoring checkpoint files while provider rollback is pending
+    When another turn starts in the same checkout through a symlink or an overlapping parent or child folder
+    Then provider work waits until the restore finishes
+
+  # Upstream #23715: interrupted checkpoints no longer leak temporary packs.
+  @backlog @mc
+  Scenario: Interrupted checkpoints release unfinished packs
+    When a checkpoint times out or is cancelled while writing a temporary Git pack
+    Then the unfinished pack no longer takes up disk space
+    And the repository keeps its other packs
+
+  # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
+  @backlog @mc @priority-high
+  Scenario: An interrupted restore leaves no checkpoint files staged
+    Given restoring files from a checkpoint has begun changing the worktree
+    When the worker is stopped during the restore
+    Then temporary staging is cleared and HEAD remains unchanged
+
+  # Upstream #36308: reverting restores files marked skip-worktree.
+  @backlog @mc @shared @priority-high
+  Scenario: Reverting restores files marked skip-worktree
+    Given a tracked file marked skip-worktree changed after a checkpoint
+    When the user restores the checkpoint's files
+    Then the file on disk matches the checkpoint
+
+  # Upstream #24140: deleting threads left their checkpoint refs in Git forever, slowing fetches
+  # as thousands of orphaned checkpoint refs accumulated.
+  @backlog @mc
+  Scenario: Deleting threads prunes their owned checkpoint refs during storage cleanup
+    Given a thread created checkpoints and is later deleted with no surviving active or archived fork depending on those refs
+    When storage cleanup runs
+    Then the MC prunes the checkpoint refs owned by the deleted thread while preserving refs needed by active, archived, or forked threads
+
+  # Upstream #30829: restoring a checkpoint restored only superproject gitlinks and left edits
+  # an agent made inside populated git submodules behind.
+  @backlog @mc @priority-high
+  Scenario: Checkpoint capture and restore include edits inside populated git submodules
+    Given a workspace contains a populated git submodule and a checkpoint is captured before a turn
+    And the agent modifies files inside that git submodule
+    When the user restores the checkpoint
+    Then both the superproject and the populated git submodule are reverted to their captured state

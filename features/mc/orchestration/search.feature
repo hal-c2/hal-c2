@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36632
+#   https://github.com/pingdotgg/t3code/pull/36832
+#   https://github.com/pingdotgg/t3code/pull/29874
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/29759
 #   https://github.com/pingdotgg/t3code/pull/30332
@@ -27,6 +30,7 @@ Feature: Searching threads by what was said
     When a client searches for "parser"
     Then "t1" is found
 
+  # Upstream #36632: Short unaccented prefixes match accented messages.
   # Upstream #30332: a query word under three letters was checked with a lower-casing that folds only
   # ASCII, so a short non-Latin word in another case or without its accent dropped the thread.
   @mc @priority-low
@@ -188,3 +192,23 @@ Feature: Searching threads by what was said
     Then the MC answers with "Build search"
     And searching for "is this right" finds it too
     But a word from the text around the quote, which the message never showed, does not find it
+
+  # Upstream #36832: message search finds smart apostrophes when scanning.
+  @backlog @mc @shared
+  Scenario: Scanning messages matches straight and curly apostrophes alike
+    Given a message reads "部署 John’s service"
+    When the user searches messages for "部署 John's" without a full-text index
+    Then the results include "部署 John’s service" with its original punctuation
+
+  # Upstream #29874: global message search (Cmd+K) and hal_c2_thread_search still returned hits
+  # from rolled-back turns and cancelled queued messages that the thread no longer shows.
+  @backlog @mc
+  Scenario Outline: Message search skips rolled-back turns and cancelled queued messages
+    Given a thread contains <hidden_message> containing "needle"
+    When the user searches messages or an agent calls hal_c2_thread_search for "needle"
+    Then that hidden message is not returned in the search results
+
+    Examples:
+      | hidden_message                                   |
+      | a message from a turn after a checkpoint rollback |
+      | a queued message that was cancelled before running |

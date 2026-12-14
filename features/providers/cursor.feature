@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36323
+#   https://github.com/pingdotgg/t3code/pull/30631
+#   https://github.com/pingdotgg/t3code/pull/30539
+#   https://github.com/pingdotgg/t3code/pull/31203
+#   https://github.com/pingdotgg/t3code/pull/36918
+#   https://github.com/pingdotgg/t3code/pull/36752
+#   https://github.com/pingdotgg/t3code/pull/29785
 #   https://github.com/pingdotgg/t3code/pull/32448
 #   https://github.com/pingdotgg/t3code/pull/34553
 #   https://github.com/pingdotgg/t3code/pull/28018
@@ -57,6 +64,10 @@
 #   https://github.com/pingdotgg/t3code/pull/34794
 #   https://github.com/pingdotgg/t3code/pull/34843
 #   https://github.com/pingdotgg/t3code/pull/34999
+#   https://github.com/pingdotgg/t3code/pull/28722
+#   https://github.com/pingdotgg/t3code/pull/25338
+#   https://github.com/pingdotgg/t3code/pull/24872
+#   https://github.com/pingdotgg/t3code/pull/24505
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -921,3 +932,91 @@ Feature: Cursor
     Given a discovered Cursor skill "release" is marked for user invocation only
     When the user sends a prompt invoking "$release" or "/release"
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
+
+  # Upstream #36323: Cursor shows token usage and context fill.
+  @backlog @shared @priority-high
+  Scenario: Cursor shows token usage and context fill
+    Given a Cursor turn reports token counts and the model's context limit
+    When the user checks the thread's usage
+    Then the user sees the token totals and how much of the context window is in use
+
+  # Upstream #28722: Cursor runs and text generation omitted the model catalog's default model
+  # parameters unless the user explicitly changed them.
+  @backlog @mc
+  Scenario: Cursor runs and text generation send the catalog default model parameters
+    Given a Cursor model in the catalog declares default model parameters
+    When a user starts a Cursor turn or text generation without overriding those parameters
+    Then the MC sends the catalog's default parameters to Cursor
+
+  # Upstream #25338: Cursor turns hung or failed ALPN negotiation behind HTTP/1.1-only proxies because network.useHttp1ForAgent from cli-config.json was ignored.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor honors HTTP/1.1 transport configured in its CLI config
+    Given Cursor's "cli-config.json" sets "network.useHttp1ForAgent" to true
+    When the MC initializes the Cursor runtime for chat turns or text generation
+    Then the Cursor runtime is configured to use HTTP/1.1 transport
+    And a missing or false setting leaves the default transport unchanged
+
+  # Upstream #24872: a Cursor thread whose stored model disappeared from the catalog silently reset to Auto and dropped its saved traits on send.
+  @backlog @desktop @plugin-cursor
+  Scenario: A Cursor thread keeps an unavailable stored model and its options instead of resetting to Auto
+    Given an existing Cursor thread has a stored model and reasoning options that are no longer in the current Cursor catalog
+    When the user opens the thread and sends another message
+    Then the picker shows the stored model as unavailable instead of silently switching to Auto
+    And the turn sends with the stored model and options intact
+
+  # Upstream #24505: Cursor project MCP servers defined with ${workspaceFolder} in .cursor/mcp.json failed to start because editor variables were left literal.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor threads resolve editor variables in project MCP server definitions
+    Given a project's ".cursor/mcp.json" defines a stdio MCP server whose command or arguments use "${workspaceFolder}"
+    When a Cursor thread starts in that workspace
+    Then "${workspaceFolder}" is resolved to the thread's workspace directory and unset "${env:NAME}" references resolve to empty strings
+    And the MCP server starts and answers tool calls
+
+  # Upstream #30631: when Cursor emitted a standalone transport failure diagnostic as assistant
+  # text, HAL-C2 recognized the failure but replaced the diagnostic text with a generic message.
+  @backlog
+  Scenario: Cursor preserves recognized transport failure diagnostics when failing a turn
+    Given Cursor emits a recognized transport diagnostic such as a closed stream error during a turn
+    When the adapter fails the turn with a transport error
+    Then the recorded failure keeps Cursor's diagnostic message instead of replacing it with a generic fallback
+
+  # Upstream #30539: Cursor Task subagent progress only appeared after completion because nested
+  # tool-call-delta / taskUpdate events were ignored while the child ran.
+  @backlog @shared
+  Scenario: Cursor streams Task subagent thinking, tools, and text into child threads live
+    Given a running Cursor turn spawns a Task subagent and emits live taskUpdate deltas
+    When the user opens the child thread while the Task is still running
+    Then the child thread displays mid-flight thinking, tool calls, and assistant text live without duplicating them on completion
+
+  # Upstream #31203: Cursor provider snapshots omitted /compact from advertised slash commands,
+  # hiding it from the slash menu and disabling the context-meter compact action.
+  @backlog
+  Scenario: Cursor advertises manual compaction in its provider slash commands
+    Given a thread is using the Cursor provider
+    When the client inspects Cursor's advertised slash commands
+    Then "/compact" is advertised so the slash menu and context-meter compaction action are available
+
+  # Upstream #36918: resuming a stopped Cursor turn was unsupported instead of calling Cursor's
+  # native ResumeAction from the latest checkpoint (or replaying if stopped before the first checkpoint).
+  @backlog
+  Scenario: Resuming a stopped Cursor turn uses Cursor's native resume action
+    Given a Cursor turn was stopped after reaching its first checkpoint
+    When the user resumes the stopped turn
+    Then Cursor continues natively via its resume action from the latest checkpoint without sending a duplicate user message
+    And if the turn was stopped before the first checkpoint, resuming replays the original user message
+
+  # Upstream #36752: Cursor model discovery decoded catalog aliases and then dropped them, so
+  # prompt links naming an advertised alias fell back to the default model with a warning.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor model discovery preserves catalog aliases for prompt links
+    Given Cursor's model catalog advertises a model alias such as "composer-2"
+    When a prompt link selects that Cursor model by its alias
+    Then the advertised model is selected without falling back to the default model
+
+  # Upstream #29785: Cursor reports failed shell commands with status "success" and a non-zero
+  # exitCode, so stored tool items showed as completed when read via hal_c2_thread_read.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor shell commands that exit non-zero are recorded as failed
+    Given a Cursor turn runs a shell command that returns status "success" with a non-zero exit code
+    When the turn item is stored and inspected through the timeline or hal_c2_thread_read
+    Then the command execution is recorded as failed rather than completed

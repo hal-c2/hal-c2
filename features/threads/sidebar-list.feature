@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33873
+#   https://github.com/pingdotgg/t3code/pull/25269
+#   https://github.com/pingdotgg/t3code/pull/35614
+#   https://github.com/pingdotgg/t3code/pull/33435
+#   https://github.com/pingdotgg/t3code/pull/31009
+#   https://github.com/pingdotgg/t3code/pull/29846
 #   https://github.com/pingdotgg/t3code/pull/26195
 #   https://github.com/pingdotgg/t3code/pull/27327
 #   https://github.com/pingdotgg/t3code/pull/26112
@@ -72,6 +78,12 @@
 #   https://github.com/pingdotgg/t3code/pull/35426
 #   https://github.com/pingdotgg/t3code/pull/35522
 #   https://github.com/pingdotgg/t3code/pull/35499
+#   https://github.com/pingdotgg/t3code/pull/33042
+#   https://github.com/pingdotgg/t3code/pull/25063
+#   https://github.com/pingdotgg/t3code/pull/28703
+#   https://github.com/pingdotgg/t3code/pull/23517
+#   https://github.com/pingdotgg/t3code/pull/35659
+#   https://github.com/pingdotgg/t3code/pull/36543
 
 Feature: The thread list
   The thread list shows every thread the user can act on, grouped by how much attention
@@ -1287,3 +1299,101 @@ Feature: The thread list
     Given a collapsed project folder in the sidebar shows a hidden-thread count
     When the user moves keyboard focus to that folder's "New thread" button
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
+
+  # Upstream #33873: last user message sort ignores agent-posted messages.
+  @backlog @mc @shared @priority-high
+  Scenario: Agent messages do not move threads in last user message order
+    Given threads are ordered by the user's last message
+    When an agent posts a wake in an older thread under the user role
+    Then the older thread keeps its place
+
+  # Upstream #33873: last user message sort ignores agent-posted messages.
+  @backlog @mc @shared
+  Scenario: A thread with only agent notices sorts by creation time
+    Given the user has never written in a thread that received agent notices
+    When the user orders threads by last user message
+    Then that thread sorts by when it was created
+
+  # Upstream #35614: grouped projects no longer take one folder's name as their label.
+  @backlog @shared
+  Scenario: A repository group takes its name from the repository when project names differ
+    Given a group includes the repository root and its "design" folder under different spellings of "App" and "app"
+    When the user reads the group's threads
+    Then the group bears the repository name instead of "design"
+
+  # Upstream #25269: Narrator highlights the sidebar thread title where it is drawn.
+  @backlog @desktop @priority-low
+  Scenario: Narrator highlights the title it reads
+    When Windows Narrator reads a thread title in the sidebar
+    Then the highlight follows the visible title text
+
+  # Upstream #33435: opening a thread from a draft only renders its sidebar row.
+  @backlog @shared
+  Scenario: Opening a thread from a draft redraws only that thread in the list
+    Given a draft is open beside four listed threads
+    When the user opens a listed thread
+    Then only the newly opened thread is redrawn in the list
+
+  # Upstream #33042: imported threads that had never run a turn sat in the Working shelf
+  # labelled Waiting instead of staying settled.
+  @backlog @shared
+  Scenario: Imported threads that never ran do not sit in the Working shelf as Waiting
+    Given a thread was imported from an external session and has never run a turn in HAL-C2
+    When the user views the sidebar thread list
+    Then the imported thread does not appear in the Working shelf as Waiting
+
+  # Upstream #25063: after a branch or worktree was deleted, its stale checkout label remained on
+  # the thread row in the sidebar until restart.
+  @backlog @desktop @mobile
+  Scenario: Deleting a branch or worktree clears its stale checkout label from the sidebar
+    Given a thread row in the sidebar displays a checkout label for its worktree or branch
+    When that branch or worktree is deleted and live Git status confirms it is gone
+    Then the stale checkout label is cleared from the sidebar row
+
+  # Upstream #28703: opening Settings or Usage as a modal over a thread deactivated the thread row in the sidebar and showed an unsent-draft indicator on it.
+  @backlog @desktop
+  Scenario: Opening Settings or Usage over a thread keeps that thread active in the sidebar
+    Given the user is viewing a thread with an unsent draft in the composer
+    When the user opens Settings or Usage as a modal over the thread
+    Then the sidebar keeps that thread highlighted as active
+    And it does not show an unsent-draft indicator on the active thread
+
+  # Upstream #23517: when a sidebar thread row settled or left on its own, a click already on its way landed on the row that slid up under the pointer.
+  @backlog @desktop
+  Scenario: A sidebar row that slides under the pointer after an automatic settle does not take the click
+    Given the pointer is over a thread row's action in the sidebar
+    When a thread above it settles automatically and shifts rows upward just before the user clicks
+    Then the click does not trigger the row that just slid under the pointer
+
+  # Upstream #35659: kept legacy web localStorage expandedProjectCwds folders collapsed after saving persisted state.
+  # HAL-C2 has no web client and does not migrate the legacy web localStorage expandedProjectCwds blob.
+  @dropped @desktop
+  Scenario: Legacy web localStorage collapsed project folders survive a state save
+    Given a browser tab holds a legacy web localStorage state with "expandedProjectCwds"
+    When the web client persists its updated sidebar state
+    Then folders absent from the legacy expanded list stay collapsed on the next reload
+
+  # Upstream #36543: moving a thread to another project (for example promoting a scratch folder)
+  # left the source and destination projects' settled thread counts stale until a full reload.
+  @backlog @desktop @mobile
+  Scenario: Moving a thread between projects updates both projects' settled counts
+    Given project "scratch" and project "shop" display per-project settled thread counts
+    When a settled thread moves from "scratch" to "shop"
+    Then both projects' settled counts refresh immediately to reflect the move
+
+  # Upstream #31009: inline-renaming a sidebar thread shifted the row and kept the thread details
+  # hover card open over part of the sidebar while typing.
+  @backlog @desktop @priority-low
+  Scenario: Renaming a thread in the sidebar edits in place without the hover card covering it
+    Given the user hovers a thread row in the sidebar so its details card appears
+    When the user starts renaming that thread in place
+    Then the details hover card stays closed while the title is being edited
+    And the row stays in place without shifting neighbouring rows
+
+  # Upstream #29846: the new-thread project picker ignored a saved manual project order and fell
+  # back to project load order instead of matching the sidebar and command palette.
+  @backlog @desktop @priority-low
+  Scenario: The new-thread project picker follows the saved manual project order
+    Given projects have a saved manual project order with "beta" ahead of "alpha"
+    When the user opens the new-thread project picker
+    Then the current project leads and remaining projects follow the saved manual order with pinned groups prioritised

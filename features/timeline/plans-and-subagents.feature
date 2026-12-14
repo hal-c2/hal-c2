@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35333
+#   https://github.com/pingdotgg/t3code/pull/36334
+#   https://github.com/pingdotgg/t3code/pull/29637
 #   https://github.com/pingdotgg/t3code/pull/25325
 #   https://github.com/pingdotgg/t3code/pull/22064
 #   https://github.com/pingdotgg/t3code/pull/31888
@@ -1491,3 +1494,25 @@ Feature: Plans and subagents
     Given a Claude workflow has more members than it runs at once
     When the user looks at the workflow's members
     Then the members still waiting show as queued, with no running timer
+
+  # Upstream #35333: subagent hover cards show reasoning effort again.
+  @backlog @mc @shared
+  Scenario: Finished delegated tasks retain reasoning effort
+    Given a delegated task finished before the user opened the thread
+    When the user inspects the subagent's lineage
+    Then its model appears with the effort chosen for that task
+
+  # Upstream #36334: a parent waiting for foreground subagents says so.
+  @backlog @shared @priority-high
+  Scenario: A parent waiting for foreground subagents says so
+    Given the parent's only remaining activity is waiting for foreground subagents
+    When the user reads the running thread
+    Then the activity names the wait for subagents instead of showing Thinking
+
+  # Upstream #29637: one-line subagent result previews in the timeline kept stray punctuation from
+  # Markdown images ("!screenshot") and links whose URLs contained parentheses ("docs)").
+  @backlog @shared @priority-low
+  Scenario: Subagent timeline previews strip Markdown image markers and links with parenthesised URLs
+    Given a subagent's result contains a Markdown image or a Markdown link whose URL contains parentheses
+    When the timeline shows the one-line subagent preview
+    Then it strips the leading image "!" marker and the full parenthesised link URL without leaving stray ")" characters

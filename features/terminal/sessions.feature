@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30969
+#   https://github.com/pingdotgg/t3code/pull/36647
+#   https://github.com/pingdotgg/t3code/pull/29654
 #   https://github.com/pingdotgg/t3code/pull/22295
 #   https://github.com/pingdotgg/t3code/pull/13359
 #   https://github.com/pingdotgg/t3code/pull/19685
@@ -30,6 +33,8 @@
 #   Cross-domain: files/ owns project scripts that run in a terminal; navigation/appearance.feature
 #   owns terminal fonts.
 #   https://github.com/pingdotgg/t3code/pull/9954
+#   https://github.com/pingdotgg/t3code/pull/24156
+#   https://github.com/pingdotgg/t3code/pull/24574
 
 Feature: Terminal sessions
   Every thread can run shells on the environment that owns it. The MC owns each shell, so
@@ -349,6 +354,29 @@ Feature: Terminal sessions
       Then the shell sees TERM_PROGRAM "hal-c2" and TERM_PROGRAM_VERSION the MC's version
       But a value the user set for either is kept
 
+    # Upstream #24156: opening a thread's terminal after storage cleanup removed its managed worktree failed with a missing cwd.
+    @backlog @mc
+    Scenario: Opening a terminal recreates a managed worktree removed by storage cleanup
+      Given storage cleanup has removed an idle thread's managed worktree
+      When a client opens, attaches to, or restarts that thread's terminal
+      Then the MC recreates the thread's managed worktree before starting the shell
+
+    # Upstream #24574: legacy terminal history filename lookup could match a hashed "terminal_"
+    # filename belonging to another thread, allowing cross-thread history reads or deletes.
+    @backlog @mc @priority-high
+    Scenario: Legacy terminal history lookups cannot collide across threads
+      Given two threads store terminal history in the same history directory
+      When a terminal lookup or cleanup resolves a legacy history name starting with "terminal_" in any letter case
+      Then the legacy lookup rejects that name so one thread can never read or delete another thread's history
+
+    # Upstream #30969: normalizing $SHELL split on the first space, breaking login shell paths
+    # that contain a space such as "/Users/Jane Doe/.local/bin/fish".
+    @backlog @mc
+    Scenario: Terminals start a $SHELL whose path contains spaces
+      Given the user's "$SHELL" path contains a space such as "/Users/Jane Doe/.local/bin/fish"
+      When the MC opens an integrated terminal
+      Then it starts that shell path intact while still splitting trailing flags like "/bin/bash -l"
+
   Rule: Clients open and hide the terminal without stopping it
 
     @desktop
@@ -446,6 +474,23 @@ Feature: Terminal sessions
       And the thread has since moved to a worktree
       When the user opens that terminal again
       Then it opens in the project's checkout
+
+    # Upstream #36647: leaving a narrow mobile terminal with Back kept its cached attach stream
+    # alive, preventing a wider desktop viewer from reclaiming the shared PTY column width.
+    @backlog @shared
+    Scenario: Closing a narrow terminal view releases the shared terminal grid for wider viewers
+      Given a desktop client and a narrow mobile client are attached to the same thread terminal
+      When the user leaves the mobile terminal view
+      Then the mobile attach stream closes and the desktop viewer reclaims its full column width
+
+    # Upstream #29654: closing and reopening a terminal while the first terminal.open was still
+    # waiting on a workspace lease reused the same terminal id and let the earlier close event
+    # kill the newly opened shell.
+    @backlog @desktop
+    Scenario: Reopening a terminal while its first open is still pending does not close the new shell
+      Given opening a thread terminal is delayed waiting on a workspace lease
+      When the user closes the pending terminal and immediately opens a new one
+      Then the earlier close event does not close the new terminal viewport or kill its shell
 
   Rule: Settling a thread closes its idle shells and leaves running commands alone
 

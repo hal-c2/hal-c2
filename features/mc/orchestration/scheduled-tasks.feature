@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32115
+#   https://github.com/pingdotgg/t3code/pull/27716
+#   https://github.com/pingdotgg/t3code/pull/36821
+#   https://github.com/pingdotgg/t3code/pull/28831
 #   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
@@ -30,6 +34,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34811
 #   https://github.com/pingdotgg/t3code/pull/34815
 #   https://github.com/pingdotgg/t3code/pull/34950
+#   https://github.com/pingdotgg/t3code/pull/36103
+#   https://github.com/pingdotgg/t3code/pull/34149
 Feature: Scheduled tasks
   A scheduled task sends a prompt on a schedule, either into a thread it is bound
   to or as the first message of a new thread each time. It is a flow — a schedule
@@ -474,3 +480,62 @@ Feature: Scheduled tasks
   Scenario: The schedule_task tool description states the conditional bindToCurrentThread default
     When an agent inspects the schema of "schedule_task"
     Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run
+
+  # Upstream #32115: retain scheduled dispatch refusal reasons.
+  @backlog @mc @shared
+  Scenario: A scheduled send keeps the reason it was refused
+    Given a scheduled task requests a fresh session in its bound thread
+    When the MC refuses the send
+    Then the task's last error still gives the specific reason when reopened
+
+  # Upstream #36821: scheduled tasks in a non-Git project run in its folder instead of failing.
+  @backlog @mc @shared
+  Scenario: Scheduled tasks outside Git run in the project folder
+    Given a project folder is outside any Git repository
+    When the user saves a scheduled task requesting a new worktree
+    Then the task is saved to run in the project folder
+    And its runs start there
+
+  # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
+  @backlog @mc @priority-high
+  Scenario: Agent task lookup requires both the requested task and project to match
+    Given task "nightly" belongs to project "api"
+    When the agent lists task "nightly" scoped to another project
+    Then no tasks are returned
+
+  # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
+  @backlog @mc @priority-high
+  Scenario Outline: Listing or editing a scheduled task never reveals its webhook URL
+    Given a scheduled task has a webhook trigger
+    When the agent <action>
+    Then the response omits the webhook URL
+
+    Examples:
+      | action |
+      | lists the task |
+      | changes its title |
+
+  # Upstream #36103: a fresh-session scheduled run reused the thread's conversation session record,
+  # making later user messages resume the scheduled run's session instead of the user's thread.
+  @backlog @mc
+  Scenario: A fresh-session scheduled run does not take over the thread conversation session
+    Given a thread with an existing conversation session has a scheduled task configured to run in a fresh session
+    When the scheduled task executes in a fresh session on that thread
+    And the user later sends a follow-up message in the thread
+    Then the user's follow-up continues the thread's original conversation session rather than the scheduled run's session
+
+  # Upstream #34149: a thread-bound scheduled run queued while the thread was busy ran with the
+  # provider and model captured at trigger time instead of the thread's current model when dequeued.
+  @backlog @mc
+  Scenario: A queued thread-bound scheduled run follows the thread's current model when it starts
+    Given a thread-bound scheduled task has no explicit model override and queues a delivery while the thread is busy
+    When the user switches the thread's model before the queued delivery starts
+    Then the scheduled delivery runs on the thread's current provider and model
+
+  # Upstream #28831: truncating a long scheduled-task prompt at 80 UTF-16 code units could split
+  # a surrogate pair and store a broken trailing character.
+  @backlog @mc @priority-low
+  Scenario: Truncating a long scheduled-task prompt for its default title does not split an emoji
+    When a scheduled task is created without an explicit title from a long prompt whose 80th UTF-16 unit falls inside an emoji
+    Then the derived default title drops the trailing lone surrogate instead of storing a broken character
+    And a prompt whose first line contains only a lone surrogate falls back to "Scheduled task"

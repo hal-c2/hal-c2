@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36433
+#   https://github.com/pingdotgg/t3code/pull/34942
 #   https://github.com/pingdotgg/t3code/pull/33188
 #   https://github.com/pingdotgg/t3code/pull/27393
 #   https://github.com/pingdotgg/t3code/pull/24748
@@ -23,10 +25,14 @@
 #   apps/mobile/src/components/ProjectFavicon.tsx, apps/mobile/src/lib/projectFaviconRequests.ts, projectFaviconDatabaseCache.ts (project icon placeholder and cache)
 #   apps/mobile/src/state/use-thread-selection.ts, use-thread-pr.ts, thread-pr-presentation.ts
 #   https://github.com/pingdotgg/t3code/pull/32467
+#   https://github.com/pingdotgg/t3code/pull/28324
+#   https://github.com/pingdotgg/t3code/pull/28663
 # Thread lifecycle (settle, snooze, pin) is specified in features/threads/. This file covers
 # the phone home screen, which lists threads across every paired environment.
 #   https://github.com/pingdotgg/t3code/pull/34596
 #   https://github.com/pingdotgg/t3code/pull/35325
+#   https://github.com/pingdotgg/t3code/pull/36234
+#   https://github.com/pingdotgg/t3code/pull/24462
 
 Feature: Home screen and thread list on a phone
   The phone opens on a single list of threads from every paired environment, grouped by
@@ -221,10 +227,11 @@ Feature: Home screen and thread list on a phone
       When "docs" is removed from its environment
       Then threads from every project are listed
 
+    # Upstream #36433: the project filter lists recently active projects first.
     @backlog @mobile @priority-low
     Scenario: Projects are ordered by their latest activity
       Given "shop" has an older thread than "docs"
-      When the user looks at the list
+      When the user opens the project filter
       Then "docs" is listed before "shop"
       When the user starts a new task in "shop"
       Then "shop" is listed before "docs"
@@ -644,11 +651,12 @@ Feature: Home screen and thread list on a phone
         | a folder on the environment's disk    |
         | a clone of a remote Git URL           |
 
+    # Upstream #34942: adding a registered folder opens the existing mobile project.
     @backlog @mobile
-    Scenario: Adding a project that already exists is refused
+    Scenario: Adding the same project again opens it
       Given "My MacBook" already has the project "shop"
       When the user adds the same folder as a project again
-      Then the user is told the project already exists
+      Then the phone opens "shop" without creating another project
 
     @backlog @mobile @priority-low
     Scenario: A project's icon shows a placeholder until its picture has loaded
@@ -705,3 +713,34 @@ Feature: Home screen and thread list on a phone
         | Settings |
         | PRs      |
         | Usage    |
+
+    # Upstream #36234: tapping New thread while the mobile thread list was filtered to a single
+    # project opened the composer on the previously active project instead of the filtered one.
+    @backlog @mobile
+    Scenario: Starting a new thread from a project-filtered list pre-selects that project
+      Given the user has filtered the mobile thread list to the project "api"
+      When the user taps New thread from the thread list
+      Then the new thread starts in the project "api"
+
+    # Upstream #28324: on iPhone, opening a thread or search result from Home kept the search query active on return.
+    @backlog @mobile
+    Scenario: Opening a search result on mobile Home clears the search filter
+      Given the user searches Home on iPhone and taps a matching thread or pending task
+      When the user returns to Home
+      Then the search query is cleared and Home shows the unfiltered list
+
+    # Upstream #28663: mobile Home flashed "No threads yet" and "Add environment" while a saved environment was still reconnecting or loading its first snapshot.
+    @backlog @mobile
+    Scenario: Mobile Home shows a loading state until saved environments finish their first load
+      Given a saved environment is reconnecting or loading its first snapshot on mobile
+      When the user opens Home
+      Then Home shows the loading state rather than "No threads yet" or "Add environment"
+      And any cached thread rows remain visible while the snapshot loads
+
+    # Upstream #24462: adaptive SVG project icons using prefers-color-scheme ignored the app's
+    # selected light or dark appearance on iOS.
+    @backlog @mobile
+    Scenario: Adaptive SVG project icons follow the app's color scheme on iOS
+      Given a project has an adaptive SVG icon with light and dark color-scheme rules
+      When the user switches the app's appearance between light and dark mode on iOS
+      Then the project icon renders the variant matching the app's active color scheme

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28616
 #   https://github.com/pingdotgg/t3code/pull/24080
 #   https://github.com/pingdotgg/t3code/pull/31825
 #   https://github.com/pingdotgg/t3code/pull/24610
@@ -34,6 +35,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29814
 #   https://github.com/pingdotgg/t3code/pull/28832
 #   https://github.com/pingdotgg/t3code/pull/22947
+#   https://github.com/pingdotgg/t3code/pull/36559
 
 Feature: Unread and status in the thread list
   Each thread says whether it needs the user, is busy, or has finished work the user has
@@ -469,3 +471,20 @@ Feature: Unread and status in the thread list
     When the continuation starts on its own
     Then the Working timer keeps counting from when the work started
     But a message the user sends to an idle thread starts a fresh timer
+
+  # Upstream #36559: opening an unread thread while disconnected failed to mark it read and never
+  # retried after reconnecting unless another update arrived for that thread.
+  @backlog @desktop @mobile
+  Scenario: Opening an unread thread while disconnected marks it read after reconnecting
+    Given the user opens an unread thread while the connection to its environment is offline
+    When the client reconnects and no further activity arrives on that thread
+    Then the client retries marking the thread as visited and clears its unread badge
+
+  # Upstream #28616: opening a failed thread left its red Failed badge in the sidebar (and closed
+  # project folder dots) even though opening a finished thread cleared its Done badge.
+  @backlog @shared
+  Scenario: Opening a failed thread clears its Failed badge until a later failure occurs
+    Given a background thread fails and shows a Failed badge in the sidebar and on its collapsed project folder
+    When the user opens the failed thread
+    Then the Failed badge clears and stays cleared across renames or branch changes
+    And if a later run on that thread fails, the Failed badge appears again

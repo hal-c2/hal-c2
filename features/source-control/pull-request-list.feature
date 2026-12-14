@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28095
+#   https://github.com/pingdotgg/t3code/pull/36576
+#   https://github.com/pingdotgg/t3code/pull/36910
+#   https://github.com/pingdotgg/t3code/pull/33692
+#   https://github.com/pingdotgg/t3code/pull/34088
+#   https://github.com/pingdotgg/t3code/pull/28391
+#   https://github.com/pingdotgg/t3code/pull/29850
+#   https://github.com/pingdotgg/t3code/pull/29871
 #   https://github.com/pingdotgg/t3code/pull/27941
 #   https://github.com/pingdotgg/t3code/pull/32932
 #   https://github.com/pingdotgg/t3code/pull/27100
@@ -81,6 +89,10 @@
 #   https://github.com/pingdotgg/t3code/pull/26992
 #   https://github.com/pingdotgg/t3code/pull/35070
 #   https://github.com/pingdotgg/t3code/pull/35376
+#   https://github.com/pingdotgg/t3code/pull/35865
+#   https://github.com/pingdotgg/t3code/pull/25801
+#   https://github.com/pingdotgg/t3code/pull/27882
+#   https://github.com/pingdotgg/t3code/pull/24215
 
 @plugin-github @plugin-forgejo
 Feature: Browsing pull requests
@@ -923,6 +935,7 @@ Feature: Browsing pull requests
     Then pull requests labelled "bug" are listed
     And only the word "tax" is searched for
 
+  # Upstream #28095: Unrecognised review and checks values remain search text.
   @backlog @desktop
   Scenario Outline: A qualifier the search cannot apply stays as words
     Given the user is on the pull requests page
@@ -934,6 +947,8 @@ Feature: Browsing pull requests
       | typed          |
       | draft:maybe    |
       | review:unknown |
+      | review:constructor |
+      | checks:__proto__ |
       | status:        |
       | -author:octo   |
       | -draft:true    |
@@ -2070,6 +2085,7 @@ Feature: Browsing pull requests
     And more can still be loaded
 
   # Upstream #18813: on Bitbucket a full page sharing one update time made Load more return the same page; the pull requests already delivered are left out of the next request.
+  # Upstream #36910: Load more no longer stalls on a full page of equal update times.
   @mc
   Scenario: Pull requests with the same update time are not lost between pages
     Given several pull requests were updated at the same instant across a page boundary
@@ -2579,3 +2595,82 @@ Feature: Browsing pull requests
       | query       |
       | author=4089 |
       | labels=4089 |
+
+  # Upstream #36576: preserve .git in Azure DevOps repository names.
+  @backlog @mc @shared
+  Scenario: Azure DevOps keeps a literal .git in a repository name
+    Given an Azure DevOps project contains both "Tool.git" and "Tool"
+    When the user lists pull requests for "Tool.git"
+    Then only pull requests for "Tool.git" appear
+
+  # Upstream #33692: a pull request whose title holds a numeric search ranks above description-only matches.
+  @backlog @shared
+  Scenario: A numeric title match outranks a description match
+    Given pull requests 24, 45 and 50 mention "24" in their number, title and description respectively
+    When the user searches for "24"
+    Then the results start with 24 followed by 45 and then 50
+    And only 50 is described as matching in the description
+
+  # Upstream #35865: pull request linked-thread counts polled every 10 seconds instead of updating
+  # reactively when thread pull request links changed.
+  @backlog @mc
+  Scenario: Pull request linked-thread counts update when links change without periodic polling
+    Given the user is viewing the Pull Requests list
+    When a thread is linked to or unlinked from a pull request
+    Then the pull request's linked-thread count updates immediately from the link change event without polling
+
+  # Upstream #25801: on Windows, Azure DevOps CLI commands inherited a non-UTF-8 code page and
+  # corrupted non-ASCII characters and emoji in PR titles, descriptions and comments.
+  @backlog @mc
+  Scenario: Azure DevOps CLI runs in UTF-8 on Windows so non-ASCII pull request text is preserved
+    Given HAL-C2 runs on Windows against an Azure DevOps repository
+    When the MC reads or writes a pull request title, description or comment containing non-ASCII text and emoji
+    Then the Azure CLI runs in UTF-8 mode and preserves those characters without mojibake
+
+  # Upstream #27882: when one environment failed while loading the Pull Requests page across
+  # multiple environments, the warning and error banners omitted which environment failed.
+  @backlog @desktop
+  Scenario: Pull request list errors name the environment that failed
+    Given the Pull Requests page loads from two environments "Local" and "Build Box"
+    And "Build Box" is unreachable when pull requests are loaded
+    Then the warning banner and empty error state prefix the failure message with "Build Box:"
+
+  # Upstream #24215: GitLab merge requests with long descriptions exceeded the CLI buffer limit
+  # and caused the merge request list to fail as Unavailable.
+  @backlog @mc
+  Scenario: GitLab merge requests with very long descriptions still load in the list
+    Given a GitLab project has merge requests whose descriptions total several megabytes
+    When the user opens the pull request list for that project
+    Then the merge requests load normally up to 16 MiB of output instead of failing as Unavailable
+
+  # Upstream #34088: when two linked environments cloned the same repository and the lower-ID
+  # environment went offline, the Pull Requests page kept assigning the repo to the offline machine.
+  @backlog @desktop
+  Scenario: An unreachable environment does not hide pull requests for repositories shared with a reachable environment
+    Given two environments both have a project for the same Git repository and the one that would sort first is offline or unreachable
+    When the user opens the Pull Requests page
+    Then the repository is assigned to the reachable environment so its pull requests remain visible
+
+  # Upstream #28391: mobile PR list sort relied on non-numeric locale comparison of ISO timestamps
+  # with varying fractional-second or offset formats instead of parsed epoch timestamps.
+  @backlog @mobile @priority-low
+  Scenario: Mobile pull request list orders items by parsed UTC timestamp regardless of offset format
+    Given pull requests return updated timestamps with mixed timezone offsets and fractional seconds
+    When mobile sorts the pull request list by most recently updated
+    Then the pull requests appear in true chronological order
+
+  # Upstream #29850: iOS native header search had no maxLength, so pasting more than 200
+  # characters failed PullRequestListInput schema validation.
+  @backlog @mobile @priority-low
+  Scenario: Long pull request search queries on mobile are truncated to 200 characters after parsing qualifiers
+    Given the user enters a pull request search on iOS with qualifiers and more than 200 characters of free text
+    When mobile sends the pull request list request
+    Then the qualifiers are preserved and the leftover search text is truncated to 200 characters without failing validation
+
+  # Upstream #29871: the Pull Requests project filter ignored pinned project status and sorted
+  # pinned projects only by recent activity instead of listing them first.
+  @backlog @shared @priority-low
+  Scenario: The pull request project filter lists pinned projects first and archived projects last
+    Given a pinned project with old activity, an active unpinned project and an archived project
+    When the user opens the project filter on the Pull Requests page on desktop or mobile
+    Then the pinned project appears first and the archived project appears at the end

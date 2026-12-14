@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35709
+#   https://github.com/pingdotgg/t3code/pull/36309
+#   https://github.com/pingdotgg/t3code/pull/32042
+#   https://github.com/pingdotgg/t3code/pull/36901
 #   https://github.com/pingdotgg/t3code/pull/24803
 #   https://github.com/pingdotgg/t3code/pull/14626
 #   https://github.com/pingdotgg/t3code/pull/18854
@@ -29,6 +33,7 @@
 #   apps/server/src/pullRequest/pullRequestSyncKey.ts (checkout-scoped reference to host-level key)
 #   https://github.com/pingdotgg/t3code/pull/34218
 #   https://github.com/pingdotgg/t3code/pull/17800
+#   https://github.com/pingdotgg/t3code/pull/24099
 Feature: Pull requests linked to a thread
   A thread can carry several pull requests: ones the user or an agent linked,
   the one discovered for its branch, and the layers of a native stack. The
@@ -642,3 +647,38 @@ Feature: Pull requests linked to a thread
     When the sync sweep runs 15 minutes after the last read
     Then the host is asked about "acme/app#12"
     And a read a client asks for reaches the host at once
+
+  # Upstream #35709: watched GitHub pull requests react when a check suite completes.
+  @backlog @mc @shared @plugin-github
+  Scenario: A completed GitHub check suite refreshes a watched pull request
+    When GitHub reports a completed check suite on the watched head commit
+    Then the MC refreshes the checks for the agent and open clients before the next sweep
+
+  # Upstream #36309: a feature branch does not inherit the fork's main pull request.
+  @backlog @mc @shared
+  Scenario: A feature branch does not inherit the fork's main pull request
+    Given a feature branch tracks the fork's main branch which has an open pull request
+    When the user views the feature branch
+    Then the thread does not claim the main branch's pull request
+
+  # Upstream #32042: threads show the new branch's pull request after a branch switch.
+  @backlog @mc @shared
+  Scenario: Visiting during branch discovery still shows the new pull request
+    Given a thread switched branches and the MC is looking up the new branch's pull request
+    When the user visits the thread before the lookup returns
+    Then the new branch's open pull request appears without waiting for a periodic refresh
+
+  # Upstream #36901: PR sync backs off links on hosts it cannot read.
+  @backlog @mc @plugin-github
+  Scenario: An unreadable pull request waits for the slower refresh interval
+    Given the host reported a linked pull request as unavailable
+    When another routine sync runs within 15 minutes
+    Then the MC skips that pull request
+
+  # Upstream #24099: warm periodic PR sync re-read git state every minute for threads whose linked PR was already merged or closed with automatic settlement off.
+  @backlog @mc
+  Scenario: Periodic PR sync does not re-read git state for already merged or closed pull requests
+    Given a thread has a saved linked pull request that is already merged or closed
+    And automatic merge settlement is disabled
+    When periodic background pull request sync runs
+    Then the MC reuses the cached terminal pull request state without repeatedly inspecting git state

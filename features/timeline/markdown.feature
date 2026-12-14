@@ -1,4 +1,26 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35932
+#   https://github.com/pingdotgg/t3code/pull/35914
+#   https://github.com/pingdotgg/t3code/pull/35859
+#   https://github.com/pingdotgg/t3code/pull/33243
+#   https://github.com/pingdotgg/t3code/pull/36712
+#   https://github.com/pingdotgg/t3code/pull/28103
+#   https://github.com/pingdotgg/t3code/pull/24006
+#   https://github.com/pingdotgg/t3code/pull/24637
+#   https://github.com/pingdotgg/t3code/pull/36304
+#   https://github.com/pingdotgg/t3code/pull/36298
+#   https://github.com/pingdotgg/t3code/pull/36936
+#   https://github.com/pingdotgg/t3code/pull/36915
+#   https://github.com/pingdotgg/t3code/pull/36876
+#   https://github.com/pingdotgg/t3code/pull/36867
+#   https://github.com/pingdotgg/t3code/pull/36830
+#   https://github.com/pingdotgg/t3code/pull/33794
+#   https://github.com/pingdotgg/t3code/pull/36922
+#   https://github.com/pingdotgg/t3code/pull/36977
+#   https://github.com/pingdotgg/t3code/pull/30966
+#   https://github.com/pingdotgg/t3code/pull/28644
+#   https://github.com/pingdotgg/t3code/pull/36779
+#   https://github.com/pingdotgg/t3code/pull/36758
 #   https://github.com/pingdotgg/t3code/pull/32190
 #   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
@@ -118,6 +140,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35267
 #   https://github.com/pingdotgg/t3code/pull/35552
 #   https://github.com/pingdotgg/t3code/pull/35535
+#   https://github.com/pingdotgg/t3code/pull/29511
+#   https://github.com/pingdotgg/t3code/pull/36461
 
 Feature: Formatted messages
   Messages are written in Markdown. The timeline shows headings, lists, quotes, code and
@@ -257,11 +281,12 @@ Feature: Formatted messages
     And the user chooses "Copy" from the reply's right-click menu
     Then the clipboard holds "apps/server-ex"
   # Upstream #26639: a double-click on inline code selected only up to a hyphen.
+  # Upstream #36936: reversed #26639 so a double-click selects a word within inline code.
   @shared @backlog
-  Scenario: A double-click on inline code selects all of it
-    Given the agent answers "Run `migration-gate` again."
-    When the user double-clicks "migration" in the reply
-    Then "migration-gate" is selected
+  Scenario: A double-click inside inline code selects one word
+    Given the agent answers "Run `git status` again."
+    When the user double-clicks "status" in the reply
+    Then only "status" is selected
     And a double-click on "again" still selects only that word
 
 
@@ -1545,9 +1570,16 @@ Feature: Formatted messages
     When the user chooses "Copy image" from the media's menu
     Then the menu item is not available
 
+  # Upstream #24637: a host video blocked by file access explains how to recover.
+  @backlog @shared
+  Scenario: A host video blocked by file access explains how to recover
+    Given the user lacks file access to a video in a reply
+    When the user tries to play it
+    Then the reply explains the missing access and how to obtain it without offering a futile retry
+
   @desktop @backlog
   Scenario: A video that cannot be played offers a retry and its original
-    Given the agent's reply embeds a video whose file cannot be played
+    Given the agent's reply embeds an accessible video that temporarily fails to play
     When the user reads the reply
     Then the video is replaced by "Video unavailable" with its name
     And it offers "Retry video" and a way to open the original
@@ -2015,3 +2047,159 @@ Feature: Formatted messages
     Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
     When the table is rendered on the phone
     Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #33243: tall iOS code blocks with long lines show their code.
+  @backlog @mobile @priority-high
+  Scenario: Long unwrapped code remains readable on iOS
+    When the user opens a reply with hundreds of wide lines of JSON on iOS
+    Then the code is visible before the user turns wrapping on
+
+  # Upstream #35859: preserve single tildes in sent user messages.
+  @backlog @shared @priority-high
+  Scenario: Single tildes survive in sent paths
+    When the user sends "compare ~/one with ~/two"
+    Then both paths keep their literal tildes in the message and in thread search
+
+  # Upstream #35914: copying an image with a spaced path keeps it an image.
+  @backlog @shared @priority-low
+  Scenario: Copied Markdown preserves images with spaces in their paths
+    When the user copies an image whose source is "my photos/a.png" as Markdown
+    Then pasting the Markdown renders the same image
+
+  # Upstream #35932: copying an alert callout keeps its alert Markdown.
+  @backlog @shared @priority-low
+  Scenario: Copying a whole warning preserves its Markdown
+    When the user copies a complete warning from a reply
+    Then the copied Markdown includes the quoted [!WARNING] marker and its body
+
+  # Upstream #24006: one-letter link schemes no longer become file links on Windows.
+  @backlog @desktop @priority-high
+  Scenario: A one-letter link scheme cannot open a local Windows file
+    When a Windows user reads a Markdown link to "d:alert(1)"
+    Then the link is not offered as a file on drive D
+
+  # Upstream #28103: preserve literal ampersands in citation Markdown paths.
+  @backlog @plugin-codex @shared @priority-high
+  Scenario: Copied Codex citations preserve literal ampersands
+    When the user copies a Codex citation for "a&copy;.txt" as Markdown and opens the copied link
+    Then it points to "a&copy;.txt" with the original line number
+
+  # Upstream #36712: copied inline code keeps meaningful edge spaces.
+  @backlog @shared
+  Scenario: Copying inline code preserves meaningful spaces
+    When the user copies inline code as Markdown with a space on each side of its text
+    Then rendering the copied Markdown keeps both spaces inside the code
+
+  # Upstream #36298: a hosted thread address nested in a link stays literal.
+  # Dropped because HAL-C2 has no hosted web thread routes.
+  @dropped @shared
+  Scenario: A hosted thread address nested in a link stays literal
+    Given a web link includes a hosted thread URL in its query
+    When the user follows the link
+    Then the complete outer address opens unchanged
+
+  # Upstream #36304: reference links resolve across folded text and artifacts.
+  @backlog @shared @priority-high
+  Scenario: Reference links resolve across folded text and artifacts
+    Given a reply defines a reference after a fold and an artifact
+    When the user expands the reply
+    Then links before and inside the fold open the defined destination
+
+  # Upstream #33794: completed Markdown blocks no longer render twice.
+  @backlog @shared
+  Scenario: Streaming a paragraph leaves completed paragraphs alone
+    When a reply streams 30 complete paragraphs one at a time
+    Then the client renders the paragraphs 30 times in total
+
+  # Upstream #36830: copied email links keep their destination.
+  @backlog @shared
+  Scenario: Copying a labelled email link retains the address and subject
+    When the user copies a link labelled "Support" addressed to "support@example.com" with subject "Help"
+    Then pasting into the composer gives "[Support](mailto:support@example.com?subject=Help)"
+
+  # Upstream #36867: copied literal Markdown sends as shown.
+  @backlog @shared
+  Scenario: Copied literal Markdown stays literal when sent again
+    Given a reply shows literal asterisks around a word and literal link notation
+    When the user copies that prose into the composer and sends it
+    Then the new message shows the same punctuation without adding emphasis or links
+
+  # Upstream #36876: Arabic and Hebrew folds in chat read right to left.
+  @backlog @shared
+  Scenario: Folded right-to-left passages keep their reading direction
+    When the user expands a folded Arabic passage in a reply
+    Then both its summary and its contents read from right to left
+
+  # Upstream #36915: copying from a later list item keeps its numbers.
+  @backlog @shared
+  Scenario: Copying from partway through a numbered list keeps the visible numbers
+    When the user copies items 2 and 3 of a reply through the following paragraph
+    Then pasting into the composer numbers the items 2 and 3
+
+  # Upstream #29511: assistant math equations containing a bare unescaped % fell back to raw TeX even with math rendering enabled.
+  @backlog @desktop
+  Scenario: Math rendering typesets equations that fail only because of an unescaped percent sign
+    Given math rendering is enabled in appearance settings
+    And an assistant message contains a math equation with a bare "%" character
+    When the message is rendered in the timeline
+    Then the equation typesets by escaping the bare percent sign instead of falling back to raw TeX
+
+  # Upstream #36461: long-pressing a blockquote on iOS lifted a transparent preview directly over
+  # adjacent thread text instead of painting an opaque card surface.
+  @backlog @mobile
+  Scenario: Long-pressing a blockquote on iOS keeps its preview legible over the thread
+    Given an assistant reply on iOS contains a multi-line blockquote beside surrounding paragraphs
+    When the user long-presses the blockquote to open its copy menu
+    Then the lifted blockquote preview renders on an opaque surface and does not overlap surrounding thread text unreadably
+
+  # Upstream #36922: artifact template cards stayed left-to-right even when their display name was
+  # written in Arabic or Hebrew.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Arabic and Hebrew artifact template cards lay out right to left
+    Given an assistant reply contains a Codex artifact template card whose display name is in Arabic or Hebrew
+    When the card is rendered in the timeline
+    Then the card lays out right to left according to its own display name
+    And a card with an English display name stays left to right even inside a right-to-left reply
+
+  # Upstream #36977: Windows Markdown link and image destinations containing an ampersand lost the
+  # path separator before the next segment when character references were decoded.
+  @backlog @shared
+  Scenario: Windows Markdown link and image destinations keep path separators beside ampersands
+    Given an assistant reply contains a Markdown link or image pointing to "C:\R&D folder\.t3\shot.png"
+    When the Markdown destination is parsed
+    Then the Windows path separators are preserved intact while valid Markdown character references decode once
+
+  # Upstream #30966: paragraph-mode response streaming treated a line starting with inline
+  # triple-backtick code as an unclosed code fence and froze updates until turn completion.
+  @backlog @mc @shared @priority-high
+  Scenario: Streamed replies keep updating after a line that starts with inline triple-backtick code
+    Given response streaming is set to paragraph mode
+    When an assistant streams a paragraph whose line starts with inline triple-backtick code followed by more paragraphs
+    Then that line is not treated as an opening code fence
+    And subsequent paragraphs continue streaming incrementally as they arrive
+
+  # Upstream #28644: link extraction truncated bare file link destinations at the first ")", so
+  # same-named files inside folders with parentheses (such as Next.js route groups) lost their
+  # disambiguating parent folder labels and missed folder text in thread search.
+  @backlog @shared @priority-low
+  Scenario: File links with parentheses in their paths keep disambiguating parent folder labels
+    Given a message links both "app/(a)/page.tsx" and "app/(b)/page.tsx"
+    When the message is rendered in the timeline and indexed for search
+    Then the two file chips keep their parent folder labels "(a)/page.tsx" and "(b)/page.tsx" and remain searchable by folder name
+
+  # Upstream #36779: bare URLs followed by Arabic punctuation (comma, semicolon, question mark or
+  # full stop) absorbed the punctuation and closing bold markers into the link target.
+  @backlog @shared @priority-low
+  Scenario: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
+    Given an assistant message contains a bare URL immediately followed by an Arabic comma, semicolon, question mark or full stop
+    When the message is rendered in the timeline
+    Then the link target stops before the Arabic punctuation and any surrounding bold formatting stays intact
+
+  # Upstream #36758: relative Codex citations containing filename punctuation like "%", "#" or "?"
+  # (e.g. "reports/100% #1? draft.md") rendered as ordinary links and failed to open the local file.
+  @backlog @shared
+  Scenario: Relative Codex citations with filename punctuation open the local file
+    Given a workspace contains the file "reports/100% #1? draft.md"
+    And a message includes a relative Codex citation to "reports/100% #1? draft.md"
+    When the user clicks the citation
+    Then the local file opens in the file viewer showing its contents instead of failing as an ordinary link

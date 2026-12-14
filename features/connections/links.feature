@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30884
+#   https://github.com/pingdotgg/t3code/pull/26944
+#   https://github.com/pingdotgg/t3code/pull/31946
+#   https://github.com/pingdotgg/t3code/pull/28907
 #   https://github.com/pingdotgg/t3code/pull/26737
 #   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
@@ -26,12 +30,15 @@
 #   https://github.com/pingdotgg/t3code/pull/34659
 #   https://github.com/pingdotgg/t3code/pull/34721
 #
+#   https://github.com/pingdotgg/t3code/pull/28876
 # Dropped, every scenario: two MCs connect only by clustering (Erlang distribution over
 # mutual TLS, cluster.feature). A websocket is how a client talks to its MC, never how one
 # MC talks to another, so an MC no longer pairs with an environment outside its cluster and
 # relays its clients to it. A machine joins the cluster to be reached; one it cannot join is
 # paired by each client directly.
 #   https://github.com/pingdotgg/t3code/pull/34870
+#   https://github.com/pingdotgg/t3code/pull/36132
+#   https://github.com/pingdotgg/t3code/pull/30371
 
 Feature: Linking an MC to environments outside its cluster
   An MC can pair with another MC it is not clustered with and keep that link. Its
@@ -460,3 +467,61 @@ Feature: Linking an MC to environments outside its cluster
     Given a settled parent thread older than the newest 25 has a task delegated to a linked environment
     When a client requests a trimmed shell snapshot
     Then the parent thread stays in the snapshot so the remote task remains nested under it
+
+  # Upstream #30884: linking says why each address failed discovery.
+  # Dropped because MCs join by clustering only.
+  @dropped @mc @shared
+  Scenario: Failed discovery explains each linked address
+    When the MC cannot discover a linked environment at any suggested address
+    Then the user sees which failure occurred at each address
+
+  # Upstream #26944: end obsolete link cards after a matching retry succeeds.
+  # MCs join by clustering and have no link requests.
+  @dropped @mc @shared
+  Scenario: A successful link retry resolves older matching requests
+    Given a thread is waiting to link a machine by name
+    When a second request for the same machine and access succeeds
+    Then the earlier request stops asking for input
+
+  # Upstream #31946: thread_not_found points agents at linked environments.
+  # MCs join through clustering and have no environment links.
+  @dropped @mc
+  Scenario: A missing thread suggests checking linked environments
+    Given an agent has access to a linked environment
+    When it requests an unknown thread without naming the environment
+    Then the error suggests checking the linked environments
+
+  # Dropped with linked environments above: HAL-C2 connects machines through clustering
+  # rather than peer links, so PeerLinks secret resolution races do not exist.
+  # Upstream #36132: unlinking a peer mid-resolve reported a lost credential instead of unknown_link.
+  @dropped @mc
+  Scenario: A peer link forgotten mid-resolve reports that it is not linked
+    Given a delegated task is resolving a peer link while the link is unlinked
+    Then resolution reports that the machine is not linked rather than a lost credential
+
+  # Dropped with linked environments above: HAL-C2 has no Labs toggle or link tools for
+  # linked environments because MCs join only by clustering.
+  # Upstream #30371: orchestration instructions told agents to point users to Settings > Labs when
+  # linked environments are turned off.
+  @dropped @mc
+  Scenario: Agents point to Settings Labs when linked environment tools are hidden
+    Given linked environments are disabled in Labs
+    When a user asks an agent to delegate work to another machine
+    Then the agent points the user to Settings > Labs to enable linked environments
+
+  # Upstream #28876: linked-environment MCP calls had no handshake deadline and hung for five minutes while Settings still showed the peer as reachable.
+  @backlog @mc
+  Scenario: Peer MCP calls fail fast when a peer stalls the MCP handshake
+    Given a peer MC accepts a connection for a forwarded MCP call but stalls before answering the handshake
+    When an agent invokes a tool targeting that peer
+    Then the call fails promptly once the handshake deadline expires instead of hanging for minutes
+    And the peer's reachability status reflects the failure
+
+  # Upstream #28907: Linked environments refreshed when opened so links made via CLI or another
+  # device appeared without reloading. Dropped because HAL-C2 has no linked environments; MCs
+  # connect only by clustering.
+  @dropped @shared
+  Scenario: Opening Linked environments refreshes links created outside the client
+    Given another client or CLI created a peer link to a second environment
+    When the user opens Linked environments in Settings
+    Then the newly linked environment appears without reloading

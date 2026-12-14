@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29496
+#   https://github.com/pingdotgg/t3code/pull/26923
 #   https://github.com/pingdotgg/t3code/pull/27894
 #   https://github.com/pingdotgg/t3code/pull/24985
 #   https://github.com/pingdotgg/t3code/pull/28825
@@ -35,6 +37,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33213
 # Keybinding ids and the desktop command palette are specified in features/navigation/.
 # This file covers the tablet layout and hardware keyboards attached to phones and tablets.
+#   https://github.com/pingdotgg/t3code/pull/36175
 
 @priority-low
 Feature: Tablet layout and hardware keyboards
@@ -811,3 +814,24 @@ Feature: Tablet layout and hardware keyboards
     When the user switches the sidebar to another tab and back to Chats
     And a new thread is created
     Then the new thread appears in the Chats sidebar list
+
+  # Upstream #29496: opening a thread on a touch tablet no longer focuses the composer.
+  @backlog @mobile
+  Scenario: Reading a thread on a touch tablet leaves the keyboard closed
+    When the user opens a thread on a touch tablet in landscape
+    Then the on-screen keyboard stays closed until the user chooses to type
+
+  # Upstream #26923: keep the thread column out of the iPhone Duo fold.
+  @backlog @mobile @priority-low
+  Scenario: A thread stays clear of a wide fold
+    Given the phone is bent like a book with a wide crease
+    When the user reads a thread with the thread list shown or hidden
+    Then the conversation and composer stay entirely on one side of the crease
+
+  # Upstream #36175: opening a sub-agent from its parent thread on a narrow iPad split view
+  # dropped the Back button and edge-swipe back gesture, stranding the user in the child thread.
+  @backlog @mobile
+  Scenario: A sub-agent opened from its parent on a narrow iPad split view keeps Back
+    Given the user is viewing a parent thread in a narrow iPad split view
+    When the user opens a sub-agent thread from that parent thread
+    Then the header shows a Back button and edge-swipe returns to the parent thread

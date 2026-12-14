@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35919
+#   https://github.com/pingdotgg/t3code/pull/35780
+#   https://github.com/pingdotgg/t3code/pull/35770
+#   https://github.com/pingdotgg/t3code/pull/35766
+#   https://github.com/pingdotgg/t3code/pull/29625
+#   https://github.com/pingdotgg/t3code/pull/31781
+#   https://github.com/pingdotgg/t3code/pull/36870
+#   https://github.com/pingdotgg/t3code/pull/29155
+#   https://github.com/pingdotgg/t3code/pull/33845
+#   https://github.com/pingdotgg/t3code/pull/23134
 #   https://github.com/pingdotgg/t3code/pull/34460
 #   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
@@ -48,6 +58,7 @@
 #   https://github.com/pingdotgg/t3code/pull/19553
 #   https://github.com/pingdotgg/t3code/pull/34916
 #   https://github.com/pingdotgg/t3code/pull/35119
+#   https://github.com/pingdotgg/t3code/pull/24478
 
 Feature: Repository status and working tree changes
   The checkout behind a thread reports its branch, its uncommitted changes and how it stands
@@ -224,6 +235,7 @@ Feature: Repository status and working tree changes
     Then the Changes totals show the three working tree lines
     And they are never counted against the remote's default branch
 
+  # Upstream #33845: a zero Git fetch interval also stops the status upstream fetch.
   @mc
   Scenario: A fetch interval of zero never fetches on its own
     Given the automatic Git fetch interval is 0 seconds
@@ -606,6 +618,7 @@ Feature: Repository status and working tree changes
     Then git is asked once for the checkout's status
     And all five get the same answer
 
+  # Upstream #24478: overlapping VCS status refreshes share one follow-up refresh instead of running once per caller.
   # Upstream #27103: every refresh a subscriber asked for ran the checkout's git commands again.
   @mc @backlog @priority-low
   Scenario: A burst of refreshes reads the checkout at most twice
@@ -743,6 +756,7 @@ Feature: Repository status and working tree changes
     When status is read for "shop"
     Then the status reports the Jujutsu driver with its bookmark and working copy changes
 
+  # Upstream #35770: Changes totals no longer lock the index during a status read.
   @mc @priority-high
   Scenario: Reading status never takes the git index lock
     Given the MC keeps the status of "shop" fresh in the background
@@ -797,3 +811,59 @@ Feature: Repository status and working tree changes
     When the MC runs git commands for a project checkout
     Then inherited Git repository override variables are cleared so commands operate on the project's own repository
     And command-specific Git environment variables passed explicitly still apply
+
+  # Upstream #35766: remote status keeps a local upstream named without a slash.
+  @backlog @mc @shared
+  Scenario: Status counts divergence from a local upstream
+    Given the current branch tracks the local branch "main"
+    When the user checks sync status
+    Then the upstream is "main" with its ahead and behind counts
+
+  # Upstream #35780: branches whose names start with a parenthesis are no longer reported as detached.
+  @backlog @mc @shared @priority-low
+  Scenario: A leading parenthesis is part of a branch name
+    When the user checks status on branch "(fix)login"
+    Then the branch is shown as "(fix)login" with HEAD attached
+
+  # Upstream #35919: refresh sync status after agent merges.
+  @backlog @mc @shared
+  Scenario: Sync status reflects an agent merge before the forge responds
+    Given an agent merged the upstream branch and an older pull request lookup is pending
+    When the turn ends
+    Then the latest local ahead and behind counts appear immediately
+    And the late lookup cannot replace them with stale counts
+
+  # Upstream #31781: recognize SSH remotes with a single path component.
+  @backlog @mc
+  Scenario: A single repository name can identify an SSH remote
+    Given the repository fetches from "gitserver:repo.git"
+    When the MC identifies the remote
+    Then it recognizes SSH with host "gitserver"
+
+  # Upstream #29625: branch PRs stay matched when a remote has a second push URL.
+  @backlog @mc @shared
+  Scenario: A second remote URL leaves branch discovery on the fetch host
+    Given origin lists a GitHub URL followed by a GitLab mirror
+    When the user checks the current branch
+    Then the branch still shows its GitHub pull request
+
+  # Upstream #29155: git status refresh reads local status once unless refs moved.
+  @backlog @mc
+  Scenario: A refresh reads local Git status once when refs stay unchanged
+    When the MC refreshes Git status and fetching leaves all refs unchanged
+    Then the MC reads local status only once
+
+  # Upstream #36870: skip the full untracked scan when Git status shows none.
+  @backlog @mc
+  Scenario: A clean Git status avoids a second scan for untracked files
+    Given Git status includes untracked files and reports none
+    When the MC computes branch totals
+    Then it performs no further scan for untracked files
+
+  # Upstream #23134: when Git config set status.showUntrackedFiles=no, status reported a clean
+  # working tree even while the Diff panel showed a new untracked file.
+  @backlog @mc
+  Scenario: Working-tree status includes untracked files even when Git config hides them
+    Given a repository has "status.showUntrackedFiles=no" in Git config and a new untracked file exists
+    When the MC reads working-tree status
+    Then the status includes the untracked file so Commit reflects the change

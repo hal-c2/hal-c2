@@ -1,9 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36387
 #   https://github.com/pingdotgg/t3code/pull/33675
 #   apps/server-ex/lib/hal_c2/pull_requests/forgejo.ex (summaries over Forgejo's REST API)
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (summaries/1 routes Forgejo links to it)
 #   apps/server-ex/lib/hal_c2/pull_requests/wakes.ex (describe/2: tea commands for a Forgejo link)
 #   https://forgejo.org/docs/latest/user/api-usage/
+#   https://github.com/pingdotgg/t3code/pull/32244
+#   https://github.com/pingdotgg/t3code/pull/32629
 Feature: A thread hears about a pull request it owns on Forgejo
 
   A pull request linked on a Forgejo (or Gitea) host is read over the server's REST API,
@@ -49,3 +52,26 @@ Feature: A thread hears about a pull request it owns on Forgejo
     Given the thread "fix" is on the branch of "acme/shop#7"
     And "acme/shop#7" was merged and its branch deleted
     Then thread "fix" shows "acme/shop#7" as merged
+
+  # Upstream #36387: Gitea branch checks share the repository's pull request list.
+  @backlog @mc @plugin-forgejo
+  Scenario: Gitea branch checks share the repository's pull request list
+    Given a Gitea repository has 120 pull requests and two pushed branches with none
+    When the MC looks up both branches together
+    Then at most four list requests suffice across both lookups
+
+  # Upstream #32244: Forgejo tea API errors that returned empty stdout and stderr were
+  # collapsed to a generic exit-code error without preserving the server response reason.
+  @backlog @mc @priority-low
+  Scenario: Forgejo tea API failures keep the server error reason
+    Given a Forgejo host rejects a "tea api" request with an HTTP error message
+    When the MC performs that pull request operation against the Forgejo host
+    Then the failure keeps the server error reason instead of a bare exit code
+
+  # Upstream #32629: Forgejo repository renames returned 301 with a relative /api/v1/ Location that PR sync failed to follow.
+  @backlog @mc
+  Scenario: A renamed Forgejo repository still syncs its linked pull request
+    Given a thread is linked to a pull request on a Forgejo repository that was later renamed
+    And Forgejo answers requests for the old repository path with a 301 redirect to a relative "/api/v1/" path
+    When the MC syncs the pull request
+    Then the MC follows the redirect on the same Forgejo host and updates the pull request status

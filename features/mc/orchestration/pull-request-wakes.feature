@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37032
+#   https://github.com/pingdotgg/t3code/pull/33452
+#   https://github.com/pingdotgg/t3code/pull/34638
+#   https://github.com/pingdotgg/t3code/pull/30312
 #   https://github.com/pingdotgg/t3code/pull/34624
 #   https://github.com/pingdotgg/t3code/pull/25437
 #   https://github.com/pingdotgg/t3code/pull/24871
@@ -37,6 +41,8 @@
 #   https://github.com/pingdotgg/t3code/pull/27953
 #   https://github.com/pingdotgg/t3code/pull/34884
 #   https://github.com/pingdotgg/t3code/pull/35109
+#   https://github.com/pingdotgg/t3code/pull/23522
+#   https://github.com/pingdotgg/t3code/pull/24141
 Feature: A thread hears when a pull request it owns needs attention
   A thread owns the pull requests it links, while it is neither settled nor
   archived. When one of them changes in a way worth acting on, the MC tells the
@@ -630,3 +636,47 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the thread receives a single combined wake covering all three pull requests
     And if one of those pull requests is unwatched, closed, merged or moves to a new head before a queued combined wake runs, the delivered wake is rebuilt with only the remaining current pull requests
     And if all of them have become stale before promotion, the queued wake is cancelled
+
+  # Upstream #37032: PR watch wakes quote a bot comment's text, not its HTML.
+  @backlog @mc @shared
+  Scenario: A review wake quotes the bot's words
+    Given a review bot starts a comment with a long HTML badge followed by a warning about `Promise<void>`
+    When the comment wakes the thread
+    Then the quote omits the badge before shortening the text and keeps `Promise<void>` intact
+
+  # Upstream #33452: a failed comments read no longer hides PR check updates.
+  @backlog @mc @plugin-github
+  Scenario: A failed comment read still lets check updates wake the agent
+    Given the agent watches a pull request for check changes
+    When a check finishes and the MC can read the checks but cannot read comments
+    Then the agent wakes with the new check result
+
+  # Upstream #23522: starting a pull request watch treated the first observed head SHA as a change and woke the thread for checks and conflicts that already existed.
+  @backlog @mc
+  Scenario: Starting a pull request watch baselines existing checks and conflicts
+    Given a pull request already has completed check results or merge conflicts on its current head commit
+    When a thread starts watching that pull request
+    Then the first read establishes a baseline without waking the thread for results that already existed
+
+  # Upstream #24141: watching a pull request never woke the thread when GitHub's merge queue dropped it because the PR head's own checks stayed green.
+  @backlog @mc
+  Scenario: Watching a pull request wakes the thread when GitHub's merge queue drops it
+    Given a thread is watching a pull request queued in GitHub's merge queue whose head checks remain green
+    When GitHub removes the pull request from the merge queue
+    Then the watch wakes the thread once with the merge queue removal reason
+
+  # Upstream #34638: GitLab merge request watches lacked a cheap watch fingerprint and performed
+  # full multi-request reads on every poll while a pipeline ran.
+  @backlog @mc
+  Scenario: GitLab merge request watches check a single-query fingerprint before performing full reads
+    Given a thread is watching an open GitLab merge request whose state and checks have not changed
+    When the watcher polls the merge request
+    Then it checks a single-query GraphQL fingerprint first and skips the full multi-call read when nothing changed
+
+  # Upstream #30312: GitLab merge request watches discarded detailed_merge_status "need_rebase" and
+  # never woke the watching thread when a rebase became required.
+  @backlog @mc
+  Scenario: GitLab merge request watches wake the thread when a rebase becomes required
+    Given a thread is watching an open GitLab merge request whose head SHA and CI checks stay unchanged
+    When GitLab begins reporting that the merge request requires a rebase
+    Then the watch detects the change and wakes the thread with the rebase-required update

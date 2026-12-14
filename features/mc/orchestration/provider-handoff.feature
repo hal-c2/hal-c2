@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35258
+#   https://github.com/pingdotgg/t3code/pull/36839
+#   https://github.com/pingdotgg/t3code/pull/28581
 #   https://github.com/pingdotgg/t3code/pull/23198
 #   https://github.com/pingdotgg/t3code/pull/29905
 #   https://github.com/pingdotgg/t3code/pull/15477
@@ -27,6 +30,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34847
 #   https://github.com/pingdotgg/t3code/pull/34926
 #   https://github.com/pingdotgg/t3code/pull/35029
+#   https://github.com/pingdotgg/t3code/pull/24641
 Feature: Changing model and provider mid-thread
   A thread can change model or move to another provider between turns. The next
   run starts the new provider's thread with the conversation handed over as a
@@ -640,3 +644,39 @@ Feature: Changing model and provider mid-thread
     When a client tries to change the thread's runtime mode, workspace or switch its provider or model in a way that would detach the session
     Then the MC refuses the change while background work is still running
     And the active Claude session and its background work continue undisturbed
+
+  # Upstream #36839: provider switches on portable forks keep inherited conversation.
+  @backlog @mc @priority-high
+  Scenario Outline: A full provider handoff includes a portable fork's inherited conversation
+    Given a portable fork has completed its first turn
+    When a <switch> switch sends full context to a new provider
+    Then the provider receives the inherited conversation before the fork's own messages
+
+    Examples:
+      | switch |
+      | direct |
+      | queued |
+
+  # Upstream #35258: a setting change no longer detaches a busy session kept from an earlier hand-off.
+  @backlog @mc @priority-high
+  Scenario: A settings change preserves background work from an earlier handoff
+    Given a queued provider switch left the previous session running background work
+    And the new provider finished its turn
+    When the user selects a third provider
+    Then the original session stays attached until its work ends
+
+  # Upstream #24641: a detached thread with no live session and no native provider thread reference
+  # blocked switching providers even though portable history handoff does not need a native handle.
+  @backlog @desktop @mobile
+  Scenario: A detached thread can switch providers using portable history handoff
+    Given a thread is detached with prior conversation history, no live session and no native provider thread reference
+    When the user switches the thread to a different provider and sends a message
+    Then the provider switch is allowed and hands off the thread using portable conversation history
+
+  # Upstream #28581: switching a thread to another provider kept showing the retired provider's
+  # last turn token usage in the context meter under the new model's name.
+  @backlog @desktop @mc
+  Scenario: Switching providers scopes the context meter to the active provider thread
+    Given a thread previously ran turns on one provider that reported turn token usage
+    When the thread switches to a different provider whose conversation has not reported usage yet
+    Then the context meter reflects only the active provider thread's usage instead of the retired provider's count

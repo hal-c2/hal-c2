@@ -1,4 +1,20 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35947
+#   https://github.com/pingdotgg/t3code/pull/25381
+#   https://github.com/pingdotgg/t3code/pull/31051
+#   https://github.com/pingdotgg/t3code/pull/29452
+#   https://github.com/pingdotgg/t3code/pull/23141
+#   https://github.com/pingdotgg/t3code/pull/36671
+#   https://github.com/pingdotgg/t3code/pull/36389
+#   https://github.com/pingdotgg/t3code/pull/36315
+#   https://github.com/pingdotgg/t3code/pull/33276
+#   https://github.com/pingdotgg/t3code/pull/34943
+#   https://github.com/pingdotgg/t3code/pull/29710
+#   https://github.com/pingdotgg/t3code/pull/34314
+#   https://github.com/pingdotgg/t3code/pull/35299
+#   https://github.com/pingdotgg/t3code/pull/36747
+#   https://github.com/pingdotgg/t3code/pull/29312
+#   https://github.com/pingdotgg/t3code/pull/36764
 #   https://github.com/pingdotgg/t3code/pull/23537
 #   https://github.com/pingdotgg/t3code/pull/34315
 #   https://github.com/pingdotgg/t3code/pull/24829
@@ -129,11 +145,52 @@
 #   https://github.com/pingdotgg/t3code/pull/35066
 #   https://github.com/pingdotgg/t3code/pull/35431
 #   https://github.com/pingdotgg/t3code/pull/35424
+#   https://github.com/pingdotgg/t3code/pull/29475
+#   https://github.com/pingdotgg/t3code/pull/24573
+#   https://github.com/pingdotgg/t3code/pull/35645
+#   https://github.com/pingdotgg/t3code/pull/35664
+#   https://github.com/pingdotgg/t3code/pull/36490 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/24658 (dropped)
 
 Feature: In-app preview browser
   A thread can keep browser tabs beside it for the app it is building. The MC remembers each
   tab's page and state so every window and every reconnect sees the same tabs; the desktop draws
   the page itself.
+
+  # Upstream #36671: Browser Screenshot saves fresh pixels while T3 Code is hidden.
+  @backlog @desktop
+  Scenario: Browser Screenshot captures the current page while the desktop is hidden
+    Given the page has changed since the user hid HAL-C2
+    When the user invokes Browser Screenshot
+    Then the saved image shows the current page
+
+  # Upstream #36315: a floating preview keeps its starting proportions during resize.
+  @backlog @desktop @priority-low
+  Scenario: A floating preview keeps its starting proportions during resize
+    Given the user is resizing a floating preview
+    When the source page changes dimensions
+    Then the resize keeps the initial aspect ratio
+
+  # Upstream #36315: leaving the window ends a preview resize.
+  @backlog @desktop @priority-low
+  Scenario: Leaving the window ends a preview resize
+    Given the user is resizing a floating preview
+    When the window loses focus and the pointer moves again
+    Then the preview keeps its last size
+
+  # Upstream #36389: a remote browser tab recovers after a renderer crash.
+  @backlog @mc @desktop
+  Scenario: A remote browser tab recovers after a renderer crash
+    Given the user is viewing a page in the MC's browser
+    When the page renderer crashes
+    Then the same tab returns to its last address and accepts navigation again
+
+  # Upstream #36389: a service worker can request a badge without losing the page.
+  @backlog @mc @desktop @priority-low
+  Scenario: A service worker can request a badge without losing the page
+    Given a page in the MC's browser has a service worker
+    When the worker asks to set an app badge
+    Then the page stays usable
 
   Rule: The MC keeps each thread's browser tabs
 
@@ -400,6 +457,14 @@ Feature: In-app preview browser
       When the preview tab is closed
       Then the page's beforeunload handler runs, any unsaved-changes dialog is accepted, and outgoing beacons can flush
 
+
+    # Upstream #36764: server-runtime browser tabs kept their load-time label when a page updated
+    # document.title without navigating.
+    @backlog @mc
+    Scenario: Browser tab titles follow in-page document title changes
+      Given a thread has an open server-runtime browser tab showing "Original title"
+      When the page updates document.title to "Updated title" without navigating
+      Then the browser tab title updates to "Updated title" while keeping its URL unchanged
 
   Rule: The MC suggests local web servers to preview
 
@@ -679,6 +744,52 @@ Feature: In-app preview browser
 
   Rule: The desktop shows the page beside the thread
 
+    # Upstream #35947: zoom shortcuts work while a desktop browser page has focus.
+    @backlog @desktop
+    Scenario: A focused page gets first use of zoom shortcuts
+      When the user invokes zoom in, zoom out or reset while the page has focus
+      Then the preview changes zoom only if the page did not handle the shortcut
+
+    # Upstream #25381: remote viewers recover from stalled first captures.
+    @backlog @mc @desktop
+    Scenario: A stalled first capture cannot block later frames
+      When the first still for a remote viewer has not arrived after two seconds
+      Then the preview can capture another frame and ignores the late still
+
+    # Upstream #31051: one preview viewer or recording stopping no longer freezes the others.
+    @backlog @mc @desktop
+    Scenario: Stopping one preview stream leaves others live
+      Given a recording and remote viewers share a desktop tab
+      When one viewer leaves or the recording ends
+      Then the other viewers keep receiving live frames
+
+    # Upstream #29452: update browser tab titles without navigation.
+    @backlog @mc @desktop
+    Scenario: A live title change reaches connected clients
+      Given a desktop browser tab is open remotely
+      When the page changes its title without navigating
+      Then the remote tab and recent pages show the new title
+
+    # Upstream #23141: clicking inside the in-app browser closes open host menus.
+    @backlog @desktop @priority-low
+    Scenario: Working in the preview dismisses app menus
+      Given an app menu is open
+      When the user clicks inside a browser page
+      Then the app menu closes
+
+    # Upstream #34314: preserve recordings saved in the same millisecond.
+    @backlog @desktop @priority-high
+    Scenario: Simultaneous preview recordings are saved separately
+      When two tabs save recordings in the same format in the same millisecond
+      Then both recordings can be played back with their own contents
+
+    # Upstream #35299: desktop browser tabs show native navigation immediately.
+    @backlog @desktop
+    Scenario: A desktop preview follows local navigation immediately
+      Given the MC has not acknowledged navigation in a desktop browser tab
+      When the page opens locally
+      Then the preview already shows the page and its current address
+
     # The desktop draws pages with QtWebEngine (BrowserPanel), one per MC tab.
     # The phone and the TUI have no in-app browser: they open pages in the system's browser.
 
@@ -763,6 +874,13 @@ Feature: In-app preview browser
       Given a browser tab showing the thread's dev server
       When the agent restarts the dev server and the user reloads the tab
       Then the page reloads without the user leaving the thread
+
+    # Upstream #34943: new browser tabs start with default zoom and appearance.
+    @backlog @desktop @priority-low
+    Scenario: New browser tabs start with default zoom and appearance
+      Given the user enlarged a page and forced dark mode
+      When the user opens a new tab
+      Then the new page starts at 100% and follows the system appearance
 
     @desktop
     Scenario Outline: The user zooms a page through the preset steps
@@ -1237,6 +1355,7 @@ Feature: In-app preview browser
         | follows an earlier page                      | available   | unavailable |
         | is the first page, reached by going back     | unavailable | available   |
 
+    # Upstream #29475: clicking Stop in a browser tab now cancels the active page load via tab.stop instead of only clearing the spinner.
     @desktop
     Scenario: Reloading becomes stopping while the page loads
       Given a browser tab whose page is still loading
@@ -1337,6 +1456,7 @@ Feature: In-app preview browser
       Then nothing is pasted from the user's clipboard
       And no HAL-C2 shortcut runs
 
+    # Upstream #33276: mouse history navigation stays in the browser tab.
     # Upstream #22522: the mouse's Back over a preview switched threads instead of moving the page.
     @backlog @desktop @priority-low
     Scenario: The mouse's back and forward buttons move through the tab's history
@@ -2654,7 +2774,59 @@ Feature: In-app preview browser
       When the user opens the Browser pane and enters "example.com" or clicks a detected local server
       Then the server marks the tab headless and streams the loaded page to the Browser pane
 
+    # Upstream #29710: use HTTP for schemeless loopback previews.
+    @backlog @desktop
+    Scenario: A bare IPv4 loopback address opens over HTTP
+      Given a local development server uses plain HTTP on port 443
+      When the user previews "127.0.0.2:443"
+      Then the preview opens "http://127.0.0.2:443"
+
+    # Upstream #24573: very long freehand annotation strokes copied all points on every move and threw RangeError when spreading coordinates into Math.min/Math.max.
+    @backlog @desktop @priority-low
+    Scenario: Very long freehand annotation strokes complete without failing
+      Given the user is drawing with the freehand annotation tool on a desktop preview
+      When the user draws a single continuous stroke with tens of thousands of pointer samples
+      Then the stroke renders smoothly without throwing an error or dropping the path
+
+    # Upstream #35645: pressing Escape during IME composition in a preview annotation comment tore down the entire annotation session.
+    @backlog @desktop
+    Scenario: Escape during IME composition does not cancel a preview annotation
+      Given the user is typing a preview annotation comment with an active IME composition
+      When the user presses Escape to dismiss the IME candidate list
+      Then the annotation overlay, selection and comment draft remain open
+
+    # Upstream #35664: toggling the device toolbar on a streamed server tab fell back to 1024x768 instead of measuring the preview panel's actual size.
+    @backlog @desktop
+    Scenario: Toggling the device toolbar on a streamed preview tab starts at the panel size
+      Given a thread is showing a streamed server browser tab whose preview panel is sized differently from 1024 by 768
+      When the user toggles the responsive device toolbar on
+      Then the initial freeform viewport matches the preview panel's rendered size instead of falling back to 1024 by 768
+
+    # Upstream #36747: triggering Settings from the shortcut or native menu while the separate
+    # preview window had focus sent the event to the preview renderer instead of the main window.
+    @backlog @desktop
+    Scenario: Opening Settings works while a separate preview window has focus
+      Given the user has a separate preview window open and focused
+      When the user opens Settings via the shortcut or the native application menu
+      Then Settings opens in the main desktop window
+
+    # Upstream #29312: every key or pointer press in a desktop preview rebroadcast full tab state
+    # and started a fresh 750 ms idle timer, letting an older timer clear human ownership mid-typing.
+    @backlog @desktop @priority-low
+    Scenario: Continuous typing in a desktop preview extends one ownership timer without rebroadcasting every key
+      Given the user types a burst of keys in a desktop preview tab
+      Then human input ownership stays active until 750 milliseconds after the last key
+      And tab-state ownership updates are published only when ownership changes, not on every keystroke
+
   Rule: Only the desktop draws pages
+
+    # Upstream #25381: remote viewers recover from stalled first captures.
+    # Dropped because the phone opens pages in the system browser.
+    @dropped @mobile
+    Scenario: A phone can retry a preview stuck connecting
+      Given the remote preview reports connecting without sending a frame
+      When 15 seconds pass since the phone started connecting
+      Then the user sees the failure and can reconnect
 
     # The phone and the TUI have no in-app browser; a page they open goes to
     # the system's browser.
@@ -2784,6 +2956,24 @@ Feature: In-app preview browser
       When five minutes pass with no tab open
       Then the browser behind agent tabs quits, and the next tab starts a fresh one
 
+
+    # Upstream #36490: `t3 browser setup` checked only that the AppArmor profile file existed on
+    # disk and skipped loading it into the kernel when it was unloaded.
+    # Dropped: the MC runs no headless browser of its own, so there is no browser setup or AppArmor profile.
+    @dropped @mc
+    Scenario: Browser setup reloads an AppArmor profile that is on disk but not loaded
+      Given a Linux host has the browser AppArmor profile on disk but not loaded in the kernel
+      When the operator runs browser setup
+      Then browser setup loads the AppArmor profile into the kernel instead of treating it as already ready
+
+    # Upstream #24658: server-hosted Playwright browser tabs rendered light despite the default
+    # appearance setting, and server-adopted popups lost the opener's appearance preference.
+    # Dropped: the MC runs no browser of its own; desktop browser tabs follow System/default appearance per #35038.
+    @dropped @mc
+    Scenario: Server-hosted browser tabs and popups follow the default appearance
+      Given the default browser appearance is set to dark or system
+      When the MC opens a server-hosted browser tab or adopts a popup from it
+      Then the server-hosted tab and popup use the configured appearance instead of forcing light
 
     # Upstream #19579: the phone closes a thread's browser tabs; the last one closed returns to the thread,
     # and a user without permission to operate previews cannot close them.

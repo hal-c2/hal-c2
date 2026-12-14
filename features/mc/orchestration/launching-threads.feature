@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36268
+#   https://github.com/pingdotgg/t3code/pull/31747
+#   https://github.com/pingdotgg/t3code/pull/35117
+#   https://github.com/pingdotgg/t3code/pull/30898
 #   https://github.com/pingdotgg/t3code/pull/34279
 #   https://github.com/pingdotgg/t3code/pull/29328
 #   https://github.com/pingdotgg/t3code/pull/30802
@@ -319,3 +323,40 @@ Feature: Launching a thread with its first message
     Given the project "demo" is checked out on branch "feature/payments"
     When a thread is launched in the project folder without specifying a branch
     Then the thread records "feature/payments" as its branch
+
+  # Upstream #36268: a deleted remote default cannot start a worktree thread.
+  @backlog @mc @shared @priority-high
+  Scenario: A deleted remote default cannot start a worktree thread
+    Given the remote deleted its previous default branch but the local remote HEAD still points there
+    When an agent requests a new worktree from that stale remote reference
+    Then the MC refuses the base before creating a thread
+
+  # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
+  @backlog @mc @shared
+  Scenario: A missing worktree base falls back to the remote default
+    Given a scheduled task names a deleted branch on a remote whose default is "trunk"
+    When the task launches in a new worktree
+    Then the worktree starts from that remote's "trunk"
+
+  # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
+  @backlog @mc
+  Scenario: A missing worktree base can use the current checkout
+    Given neither the saved base nor a remote default resolves to a commit
+    When a worktree launches from a checkout with a current commit
+    Then the new worktree starts from that commit
+
+  # Upstream #35117: keep a launched thread's title when its first message arrives.
+  @backlog @mc @shared @priority-high
+  Scenario: The first message preserves a deliberate launch title
+    Given the agent launched an empty thread titled "Retry webhook deliveries"
+    When the user first sends "work on this"
+    Then the thread keeps "Retry webhook deliveries" while the title is refined
+    And the title model receives that title along with the first message
+
+  # Upstream #30898: CLI thread commands in --json mode printed migration or startup log warnings
+  # to stdout ahead of the JSON payload, breaking scripted JSON callers.
+  @backlog @mc
+  Scenario: CLI thread commands in --json mode keep non-error log warnings out of stdout
+    Given the local database or runtime would normally emit an info or warning log during startup
+    When a user or script runs a CLI thread command with "--json"
+    Then warnings below error level are suppressed so stdout contains only valid parseable JSON

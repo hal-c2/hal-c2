@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26078
+#   https://github.com/pingdotgg/t3code/pull/36909
+#   https://github.com/pingdotgg/t3code/pull/36800
+#   https://github.com/pingdotgg/t3code/pull/30428
+#   https://github.com/pingdotgg/t3code/pull/29564
 #   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
@@ -22,6 +27,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29164
 #   https://github.com/pingdotgg/t3code/pull/29832
 #   https://github.com/pingdotgg/t3code/pull/30370
+#   https://github.com/pingdotgg/t3code/pull/33953
 
 Feature: Archiving and deleting threads
   Archiving hides a thread and can be undone. Deleting clears its history for good, and
@@ -357,3 +363,56 @@ Feature: Archiving and deleting threads
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
     Then the session of "t1" is let go and its MCP credentials no longer work
+
+  # Upstream #26078: archive refuses a thread with running delegated tasks.
+  @backlog @mc @shared @priority-high
+  Scenario: Archiving waits for delegated work
+    Given an idle thread has a running task delegated through the MC
+    When the user tries to archive the thread
+    Then the MC refuses and leaves the thread available to receive the result
+
+  # Upstream #36800: deleting a thread with side chats offers to delete its worktree.
+  @backlog @shared @priority-high
+  Scenario: Side chats being deleted do not prevent offering worktree removal
+    Given only a thread and its side chats occupy a worktree
+    When the user deletes the parent thread
+    Then the user can choose whether to remove the worktree
+
+  # Upstream #36909: refresh open archive when threads are archived elsewhere.
+  @backlog @mc @shared
+  Scenario: An open archive follows changes from another device
+    Given the user is viewing archived threads
+    When another device archives a thread
+    Then the thread appears in the open archive without reopening it
+
+  # Upstream #36909: refresh open archive when threads are archived elsewhere.
+  @backlog @mc @shared
+  Scenario: Deleting an archived thread elsewhere removes it from the open archive
+    Given the user is viewing archived threads
+    When another device deletes one of those threads
+    Then it disappears from the open archive
+
+  # Upstream #33953: if the user switched to another thread while a delete was in flight, finishing the delete jumped away to a fallback thread or Home.
+  @backlog @desktop
+  Scenario: Opening another thread while a deletion is in flight keeps the newly opened thread open
+    Given the user deletes the currently open thread and the deletion request is still in flight
+    When the user opens a different thread before the deletion completes
+    And the deletion finishes
+    Then the newly opened thread stays open instead of jumping to another fallback thread or Home
+
+  # Upstream #30428: opening a project from search or falling back after deleting the open thread
+  # could land on a task delegated from a linked environment instead of a normal user thread.
+  @backlog @shared
+  Scenario: Opening a project or deleting the open thread skips tasks delegated from another environment
+    Given a project has both ordinary user threads and a thread delegated from a linked environment
+    When the user opens the project from the command palette or deletes the currently open thread
+    Then the client selects the latest ordinary thread in that project and skips the delegated task thread
+
+  # Upstream #29564: deleting a thread on mobile left its persisted unsent composer draft and
+  # file-backed attachments behind in local storage.
+  @backlog @mobile
+  Scenario: Deleting a thread on mobile clears its unsent composer draft
+    Given the user typed an unsent draft with an attachment in a thread on mobile
+    When the user deletes that thread and the server accepts the deletion
+    Then the thread's unsent draft is cleared and unused attachment files are cleaned up
+    And if deletion fails or is denied, the unsent draft is kept

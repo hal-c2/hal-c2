@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33475
 #   https://github.com/pingdotgg/t3code/pull/33474
 #   https://github.com/pingdotgg/t3code/pull/26983
 #   https://github.com/pingdotgg/t3code/pull/23852
@@ -21,6 +22,7 @@
 #   apps/server-ex/lib/hal_c2/orchestration.ex (pull-request link, unlink, sync)
 #   apps/server-ex/lib/hal_c2/pull_requests/discovery.ex
 #   https://github.com/pingdotgg/t3code/pull/15848
+#   https://github.com/pingdotgg/t3code/pull/31115
 
 Feature: Linking pull requests to threads
   A thread follows the pull request for its branch on its own. The user or the agent can
@@ -364,3 +366,18 @@ Feature: Linking pull requests to threads
   Scenario: A pull request opened with "gh pr new" is linked to the thread
     When the agent in "Cart totals" runs "gh pr new" and it prints the new pull request's address
     Then "Cart totals" is linked to that pull request as one the thread created
+
+  # Upstream #31115: on a narrow thread-details PR row with check counts, the Fix button clipped off the card and lost its label while preparing.
+  @backlog @desktop @priority-low
+  Scenario: A narrow pull request row keeps the Fix button inside the card
+    Given a thread's details card is narrow and its linked pull request has failing checks
+    Then the check summary keeps the completed and total count while dropping the word "checks" so the Fix button stays inside the card
+    And while preparing a fix the button keeps its "Fix" label alongside a spinner
+
+  # Upstream #33475: the GitLab auto-link pattern matched only "glab mr create" and missed
+  # GitLab CLI's documented "glab mr new" alias.
+  @backlog @mc @priority-low
+  Scenario: Running "glab mr new" in a turn links the created GitLab merge request to the thread
+    Given an agent runs "glab mr new" from the shell in a GitLab project
+    When the command succeeds and prints the new merge request URL
+    Then HAL-C2 links the merge request to the thread just as it does for "glab mr create"

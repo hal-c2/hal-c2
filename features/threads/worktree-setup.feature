@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36379
+#   https://github.com/pingdotgg/t3code/pull/31738
+#   https://github.com/pingdotgg/t3code/pull/34452
 #   https://github.com/pingdotgg/t3code/pull/14753
 #   https://github.com/pingdotgg/t3code/pull/18443
 #   https://github.com/pingdotgg/t3code/pull/17654
@@ -13,6 +16,8 @@
 #   https://github.com/pingdotgg/t3code/pull/13673 (setup shell closes after a successful script)
 #   https://github.com/pingdotgg/t3code/pull/34781
 #   https://github.com/pingdotgg/t3code/pull/34813
+#   https://github.com/pingdotgg/t3code/pull/23618
+#   https://github.com/pingdotgg/t3code/pull/34894
 
 Feature: Preparing a new thread's worktree
   A thread started in a new worktree waits while the worktree is made and the project's
@@ -304,3 +309,41 @@ Feature: Preparing a new thread's worktree
     Given renaming a new worktree's temporary branch fails during workspace preparation
     When the thread proceeds on the temporary branch
     Then a durable "Branch not renamed" notice is posted in the thread
+
+  # Upstream #36379: a draft opened during a clone adopts the discovered default branch.
+  @backlog @mc @shared @priority-high
+  Scenario: A draft opened during a clone adopts the discovered default branch
+    Given the user starts a new worktree draft while a repository is cloning
+    When the clone finishes with staging as its default branch and the user sends
+    Then the worktree starts from staging without asking for a base again
+
+  # Upstream #31738: avoid worktree setup flash after editing first message.
+  @backlog @shared
+  Scenario: Editing the first message leaves completed setup hidden
+    Given the first turn in a new worktree finished
+    When the user edits and resends its first message
+    Then completed setup stays hidden throughout the replacement turn
+
+  # Upstream #34452: a worktree launch from a missing base branch names the branch.
+  @backlog @mc @shared
+  Scenario: A failed worktree launch identifies the missing base branch
+    When the user starts a new worktree thread from the missing branch "release-old"
+    Then the launch error says the base branch "release-old" was not found
+
+  # Upstream #23618: sending a fresh message after a stopped or failed worktree setup ran the
+  # turn directly in the main project checkout instead of keeping the thread waiting for retry.
+  @backlog @mc
+  Scenario: A message sent after a stopped or failed worktree setup waits instead of running in the main checkout
+    Given a new worktree thread's setup was stopped or failed before the worktree was ready
+    When the user sends a fresh message in that thread
+    Then the turn does not run in the project's main checkout
+    And the thread stays waiting until the user retries worktree setup
+
+  # Upstream #34894: if a worktree directory lost its .git checkout file on disk, sending a turn
+  # failed instead of recreating the worktree, and archive cleanup risked removing non-git folders.
+  @backlog @mc
+  Scenario: Sending a turn recreates a worktree folder that lost its checkout while archive keeps non-git leftovers safe
+    Given a worktree thread's folder on disk lost its ".git" checkout metadata
+    When the user sends a turn in that thread
+    Then the MC recreates the missing worktree checkout before running the turn
+    And archiving a thread whose path is a non-git leftover folder does not delete that folder

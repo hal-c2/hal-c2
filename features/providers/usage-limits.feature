@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36561
+#   https://github.com/pingdotgg/t3code/pull/36238
 #   https://github.com/pingdotgg/t3code/pull/34506
 #   https://github.com/pingdotgg/t3code/pull/27593
 #   https://github.com/pingdotgg/t3code/pull/28090
@@ -57,6 +59,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34780
 #   https://github.com/pingdotgg/t3code/pull/35427
 #   https://github.com/pingdotgg/t3code/pull/34146
+#   https://github.com/pingdotgg/t3code/pull/36189
+#   https://github.com/pingdotgg/t3code/pull/35341
 
 Feature: Subscription limits
   Provider plugins that can read a subscription's remaining allowance report it as
@@ -757,6 +761,42 @@ Feature: Subscription limits
     Given a Cursor account is on a unified usage plan
     When HAL-C2 reads its usage limits
     Then the plan is shown as a single unified meter rather than duplicated across pools
+
+  # Upstream #36561: distinct email-less hub accounts no longer collapse.
+  @backlog @plugin-cliproxyapi @mc @shared
+  Scenario: Anonymous hub accounts stay distinct across origins
+    Given two CLIProxyAPI hubs have accounts without email sharing a filename and source identifier
+    When the hubs have different remote origins or run locally on different machines
+    Then Usage Limits shows both quotas
+
+  # Upstream #36561: distinct email-less hub accounts no longer collapse.
+  @backlog @plugin-cliproxyapi @mc @shared
+  Scenario: One shared remote hub contributes an anonymous account once
+    When two environments report the same email-less account from the same remote hub
+    Then Usage Limits counts its quota once
+
+  # Upstream #36238: a proxied usage limit follows the hub's reset time.
+  @backlog @mc @shared @plugin-cliproxyapi
+  Scenario: A proxied usage limit follows the hub's reset time
+    Given the CLIProxyAPI hub reports that all accounts are cooling down for an hour
+    When a turn hits that limit
+    Then the thread offers to resume in an hour using the hub's reset
+
+  # Upstream #36189: Codex usage limit probes dropped responses arriving after 3 seconds even
+  # though the overall probe deadline is 20 seconds.
+  @backlog @mc @plugin-codex
+  Scenario: Codex usage limits wait past three seconds within the probe deadline
+    Given the Codex app-server takes 6 seconds to answer a rate-limits request
+    When HAL-C2 refreshes Codex usage limits
+    Then HAL-C2 waits within the 20-second deadline and displays the returned Codex usage limits
+
+  # Upstream #35341: Claude accounts with a $0 monthly extra-usage cap rendered either a blank
+  # tile or a misleading 100% full meter instead of clearly indicating a $0 cap.
+  @backlog @desktop @mobile @plugin-claude @priority-low
+  Scenario: A Claude account with a zero dollar monthly extra-usage cap shows a dashed cap tile
+    Given a Claude account has extra usage enabled with a monthly cap of $0
+    When the user views the account in Usage limits
+    Then the monthly extra-usage slot shows a dashed "$0 cap" tile rather than a blank cell or a 100% full bar
 
   # Upstream #26164: new threads fall back when the default model's usage pool is exhausted
   @backlog

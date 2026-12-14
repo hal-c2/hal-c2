@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35683
+#   https://github.com/pingdotgg/t3code/pull/32330
 #   https://github.com/pingdotgg/t3code/pull/21527
 #   https://github.com/pingdotgg/t3code/pull/26540
 #   https://github.com/pingdotgg/t3code/pull/26565
@@ -868,3 +870,17 @@ Feature: Staying useful through backgrounding and bad connections
     When the user opens the composer slash menu or a catalog digest changes
     Then the phone loads the current skills and slash commands on demand
     And an older MC that ignores the mobile flags still works with full payloads
+
+  # Upstream #35683: a cold launch shows the cached thread rows with the first frame.
+  @backlog @mobile
+  Scenario: Cached threads appear as Home opens
+    Given cached threads are ready within the 1.5-second startup allowance
+    When the user launches the app from cold
+    Then the first view of Home already lists those threads
+
+  # Upstream #32330: a lost launch reply never restores an accepted first message.
+  @backlog @mc @mobile @priority-high
+  Scenario: A lost launch reply never restores an accepted first message
+    Given the MC accepted a new thread's first message but the phone lost the reply
+    When the phone reconnects and finds the thread
+    Then the sent message appears once and the composer stays empty

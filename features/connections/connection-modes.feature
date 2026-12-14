@@ -1,4 +1,15 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35874
+#   https://github.com/pingdotgg/t3code/pull/35771
+#   https://github.com/pingdotgg/t3code/pull/35779
+#   https://github.com/pingdotgg/t3code/pull/35775
+#   https://github.com/pingdotgg/t3code/pull/26191
+#   https://github.com/pingdotgg/t3code/pull/28297
+#   https://github.com/pingdotgg/t3code/pull/36672
+#   https://github.com/pingdotgg/t3code/pull/36351
+#   https://github.com/pingdotgg/t3code/pull/32157
+#   https://github.com/pingdotgg/t3code/pull/32140
+#   https://github.com/pingdotgg/t3code/pull/35479
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -59,6 +70,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35545
 #   https://github.com/pingdotgg/t3code/pull/35544
 #   https://github.com/pingdotgg/t3code/pull/35556
+#   https://github.com/pingdotgg/t3code/pull/35717
+#   https://github.com/pingdotgg/t3code/pull/24570
 
 Feature: How clients reach an environment
   An MC listens on loopback unless told otherwise. Clients reach it directly on a LAN or
@@ -922,3 +935,96 @@ Feature: How clients reach an environment
     When the user opens SSH host suggestions in Add environment
     Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
     And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
+
+  # Upstream #26191: an SSH reconnect during a desktop update no longer locks the updated app out of its T3 home.
+  @backlog @mc @desktop @priority-high
+  Scenario: SSH reconnect waits out a desktop update
+    Given a remote desktop has stopped its MC to install an update
+    When the SSH client reconnects during the restart
+    Then it joins the updated MC without claiming its home for a second server
+
+  # Upstream #35775: timed-out SSH commands no longer leave a proxy helper running.
+  @backlog @mc @desktop @priority-low
+  Scenario: A timed-out SSH command leaves no proxy running
+    Given a proxy helper ignores the request to terminate
+    When the SSH command times out
+    Then the helper is forcibly stopped after one second
+
+  # Upstream #35779: an alias no longer hides known_hosts entries on other ports.
+  @backlog @desktop @priority-low
+  Scenario: SSH aliases hide only matching ports
+    Given an alias names a host on port 22 and known_hosts lists it on port 2222 too
+    When the user looks for SSH hosts
+    Then the alias and the address on port 2222 are both available
+
+  # Upstream #35771: host discovery follows Include globs in directory components.
+  @backlog @desktop @priority-low
+  Scenario: SSH discovery follows wildcard directories
+    Given the SSH configuration includes "teams/*/hosts.conf"
+    When the user looks for SSH hosts
+    Then aliases from each matching file are suggested
+
+  # Upstream #35874: a slow reconnect no longer replaces a healthy port forward.
+  @backlog @desktop
+  Scenario: A slow healthy SSH forward survives reconnect
+    Given an existing SSH forward takes three seconds to answer
+    When the desktop reconnects
+    Then it keeps the existing forward
+
+  # Upstream #36672: wait for a boot service's server instead of starting a second one.
+  @backlog @mc @desktop @priority-high
+  Scenario: SSH waits for a service that is still starting
+    Given the remote boot service is starting the MC but it cannot accept connections yet
+    When the user connects over SSH
+    Then the desktop waits for that MC without launching another
+
+  # Upstream #28297: SSH port field no longer turns 22.5 into port 22.
+  @backlog @desktop @priority-high
+  Scenario: An SSH port must be a complete decimal number
+    When the user adds an SSH environment with port "22.5"
+    Then the user sees an invalid port error and no connection is attempted
+
+  # Upstream #36351: a renamed SSH connection still manages the server it started.
+  @backlog @desktop
+  Scenario: A renamed SSH connection still manages the server it started
+    Given the desktop launched the remote MC through an SSH alias
+    When the user renames the alias and reconnects to the same host
+    Then the desktop still recognizes the running MC as its own to update or stop
+
+  # Upstream #32140: NixOS container and systemd-nspawn veths are no longer advertised as LAN routes.
+  @backlog @mc @shared
+  Scenario: Container interfaces stay out of automatic LAN routes
+    Given a Linux host has a LAN bridge and systemd container interfaces named "ve-app", "vb-app" and "vz-app"
+    When the MC advertises its LAN addresses
+    Then the bridge address appears and the container addresses are absent
+
+  # Upstream #32157: Add Environment drops the old tab's error when switching mode.
+  @backlog @desktop
+  Scenario: Changing connection methods clears the previous error
+    Given adding an environment over SSH failed validation
+    When the user switches to entering a remote link
+    Then the SSH error disappears
+
+  # Upstream #35479: include hosts from wildcard filenames with line separators.
+  @backlog @mc @shared @priority-low
+  Scenario: SSH wildcard includes match filenames containing line separators
+    Given the SSH config includes "config.d/*"
+    And two files there have a Unicode line separator and a paragraph separator respectively in their names
+    When the user looks for SSH hosts
+    Then the hosts from both files are offered
+
+  # Upstream #35717: a failed managed SSH launch tailed stale lines left in server.log from an
+  # earlier run, reporting misleading errors from a previous launch.
+  @backlog @desktop
+  Scenario: A failed SSH launch reports only output from that launch
+    Given an SSH host has an older server.log left behind from a previous failed launch
+    When a new managed SSH launch starts and fails
+    Then the previous server.log is removed before launching so the failure reports only output from the current attempt
+
+  # Upstream #24570: SSH config aliases with RemoteCommand or RequestTTY intercepted HAL-C2's
+  # remote scripts and broke piped commands.
+  @backlog @desktop
+  Scenario: Managed SSH connections ignore alias RemoteCommand and RequestTTY directives
+    Given the user's SSH config defines RemoteCommand and RequestTTY on an alias "build"
+    When HAL-C2 connects to "build" to install, launch or tunnel the MC
+    Then the managed SSH invocations override RemoteCommand and RequestTTY so HAL-C2's commands and piped scripts succeed

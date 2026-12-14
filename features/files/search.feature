@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36588
+#   https://github.com/pingdotgg/t3code/pull/36273
+#   https://github.com/pingdotgg/t3code/pull/24578
 #   https://github.com/pingdotgg/t3code/pull/23182
 #   https://github.com/pingdotgg/t3code/pull/30569
 #   https://github.com/pingdotgg/t3code/pull/29167
@@ -21,6 +24,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35059
 #   https://github.com/pingdotgg/t3code/pull/35239
 #   https://github.com/pingdotgg/t3code/pull/35460
+#   https://github.com/pingdotgg/t3code/pull/35673
+#   https://github.com/pingdotgg/t3code/pull/35672
 
 Feature: Searching project files
   The user finds files by name and finds text across a project's files.
@@ -28,6 +33,28 @@ Feature: Searching project files
   Background:
     Given a connected environment with the project "shop"
     And "shop" holds "src/cart.ts", "src/lib/cart-total.ts", "docs/shopping-cart.md" and "assets/logo.png"
+
+  # Upstream #36588: find files in newline-named nested worktrees.
+  @backlog @mc @shared
+  Scenario: Exact paths reach nested worktrees with newlines in their names
+    Given an ignored nested worktree has a newline in its directory name
+    When the user looks up a file by its exact project path
+    Then the file can be attached or opened from a thread link
+
+  # Upstream #24578: workspace search finds symbolic links by their own names.
+  @backlog @mc @shared
+  Scenario: Workspace search finds symbolic links by their own names
+    Given the project has file and directory aliases matching "link" and an ignored alias
+    When the user searches for "link" in Files or with @
+    Then each visible alias appears once with its target's kind
+    And the search does not descend through directory aliases
+
+  # Upstream #36273: a large file being indexed leaves other threads accessible.
+  @backlog @mc @shared
+  Scenario: A large file being indexed leaves other threads accessible
+    Given the file watcher is reading a large changed file
+    When the user starts a file search and opens another thread
+    Then the thread opens before the watcher finishes
 
   Rule: Finding files by name
 
@@ -153,6 +180,20 @@ Feature: Searching project files
       Given "shop" contains "src/foo{bar}.ts"
       When a client searches files in "shop" for "foo{bar}.ts"
       Then the matches include "src/foo{bar}.ts"
+
+    # Upstream #35673: workspace search only honored .gitignore, exposing untracked files ignored via .git/info/exclude or global excludes and letting them crowd out visible pages.
+    @backlog @mc
+    Scenario: Workspace file listing and search honor local and global git ignore rules
+      Given a repository ignores untracked files through ".git/info/exclude", "core.excludesFile", or the global git ignore file
+      When a client lists files, searches filenames, or searches file contents
+      Then those ignored untracked files are excluded and do not crowd out visible results when paging
+
+    # Upstream #35672: on POSIX hosts, workspace search rewrote literal backslashes in filenames to forward slashes, making such files unopenable.
+    @backlog @mc
+    Scenario: Workspace file listing and search preserve literal backslashes in POSIX filenames
+      Given a repository on Linux or macOS contains a file or directory whose name includes a literal backslash
+      When a client lists files, searches filenames, or searches file contents
+      Then the returned path keeps the literal backslash instead of rewriting it to a forward slash
 
   Rule: Finding text across files
 

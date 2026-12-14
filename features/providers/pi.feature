@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26069
+#   https://github.com/pingdotgg/t3code/pull/36599
+#   https://github.com/pingdotgg/t3code/pull/36586
+#   https://github.com/pingdotgg/t3code/pull/36429
+#   https://github.com/pingdotgg/t3code/pull/28557
+#   https://github.com/pingdotgg/t3code/pull/32321
+#   https://github.com/pingdotgg/t3code/pull/31870
+#   https://github.com/pingdotgg/t3code/pull/21512
 #   https://github.com/pingdotgg/t3code/pull/27397
 #   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
@@ -58,6 +66,9 @@
 #   https://github.com/pingdotgg/t3code/pull/34528
 #   https://github.com/pingdotgg/t3code/pull/34726
 #   https://github.com/pingdotgg/t3code/commit/f03db4fbef59c42113e37c32897bf4d25d31cb2b
+#   https://github.com/pingdotgg/t3code/pull/28798
+#   https://github.com/pingdotgg/t3code/pull/24110
+#   https://github.com/pingdotgg/t3code/pull/23506
 
 @plugin-pi @mc @priority-low
 # Pi has no built-in subagents, so the subagents setting (features/settings/subagents.feature) has nothing to turn off here.
@@ -1311,3 +1322,90 @@ Feature: Pi
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #36586: resumed threads run in the worktree after a handoff.
+  @backlog @shared
+  Scenario: Pi resumes in the worktree after a handoff
+    Given a thread has moved from its original checkout to a worktree
+    When the user resumes the thread with Pi
+    Then Pi works in that worktree
+
+  # Upstream #36599: async pi-subagents workflow, chain and parallel members show as subagents.
+  @backlog @shared
+  Scenario: Pi exposes members of asynchronous workflows
+    When Pi starts a background workflow, chain or parallel group
+    Then the thread shows each member as a subagent
+
+  # Upstream #26069: text generation uses the thinking level picked in Settings.
+  @backlog @shared
+  Scenario: Pi honours the thinking level for background generation
+    Given the project's Pi is at least 0.84.3 and the user saved a thinking level for text generation
+    When the MC generates text with Pi
+    Then Pi uses the chosen thinking level
+
+  # Upstream #26069: text generation uses the thinking level picked in Settings.
+  @backlog @shared
+  Scenario: An older Pi cannot change global thinking settings during generation
+    Given the configured Pi in the project is older than 0.84.3
+    When the user requests text generation with a saved thinking level
+    Then generation is refused with a request to update Pi
+
+  # Upstream #36429: a Pi shell command records only its start and final output.
+  @backlog @shared
+  Scenario: A Pi shell command records only its start and final output
+    Given a running Pi command produces many partial updates
+    When the command finishes
+    Then the command history contains just the start and completion with the final output
+
+  # Upstream #31870: Pi agents get T3CODE_THREAD_ID like Claude, Codex and ACP sessions.
+  @backlog
+  Scenario: Commands started by Pi know their thread
+    Given two Pi threads work in the same folder
+    When each launches a command
+    Then each command inherits its own thread identifier in the environment
+
+  # Upstream #32321: recognize OmO's builtin tool search.
+  @backlog
+  Scenario: OmO can find optional tools through its built-in search
+    Given OmO identifies its built-in search as "<builtin:tool-search>"
+    When a Pi agent searches for browser tools
+    Then the available preview tools appear in the results
+
+  # Upstream #28557: model list loads when the server's folder has a project MCP config.
+  @backlog @shared
+  Scenario: Pi model discovery ignores project MCP prompts
+    Given the MC started in a folder with an unapproved project MCP configuration
+    When the user lists Pi models
+    Then all available models appear without requiring project approval
+
+  # Upstream #28798: when a Pi input handler consumed a regular prompt with disposition "handled" without starting a run, the run stayed Running forever.
+  @backlog @mc
+  Scenario: A Pi prompt consumed by an input handler settles cleanly
+    Given a Pi extension registers an input handler that consumes a prompt without starting an agent turn
+    When the user sends a prompt that the handler consumes
+    Then the run settles cleanly instead of remaining in the Running state
+
+  # Upstream #24110: Pi text generation runs with --no-extensions --no-tools, so models registered only by Pi extensions failed with Model not found when chosen for text generation.
+  @backlog @mc @desktop
+  Scenario: Extension-only Pi models are excluded from text-generation pickers and dispatch
+    Given Pi has a model registered only by an extension or provider package
+    When the user opens a text-generation model picker
+    Then that extension-only Pi model is omitted while remaining available in the new-thread model picker
+    And if a saved text-generation selection points to a Pi provider that cannot run without extensions, the MC falls back to a ready provider
+
+  # Upstream #23506: Pi extension info notifications were rendered in the timeline with the
+  # orange warning alert style instead of an informational style.
+  @backlog @mc @desktop @mobile
+  Scenario: Pi info notifications render with an informational style rather than as warnings
+    Given a Pi extension emits a system notification with level "info"
+    When the notification appears in the thread timeline
+    Then it is styled as an informational notice rather than an orange warning alert
+
+  # Upstream #21512: cold-resuming a Pi session spawned a default session and then called
+  # switch_session, unnecessarily reloading extensions even when the target session could be attached directly.
+  @backlog
+  Scenario: Pi cold-resumes a persisted session directly without reloading extensions
+    Given a Pi thread has a persisted session file and needs a cold resume after restart
+    When the Pi adapter spawns the session process
+    Then it attaches directly to the persisted session without an extra switch_session extension reload
+    And if that initial persisted process exits before its first RPC succeeds, it retires it and retries once fresh

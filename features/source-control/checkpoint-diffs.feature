@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36606
+#   https://github.com/pingdotgg/t3code/pull/36332
+#   https://github.com/pingdotgg/t3code/pull/36343
 #   https://github.com/pingdotgg/t3code/pull/29579
 #   https://github.com/pingdotgg/t3code/pull/19533
 #   https://github.com/pingdotgg/t3code/pull/18152
@@ -19,6 +22,7 @@
 #   packages/qml/HalC2/Bricks/DiffPanel.qml
 #   apps/desktop-qt/tests/native/features/PanelSteps.cpp
 #   https://github.com/pingdotgg/t3code/pull/35075
+#   https://github.com/pingdotgg/t3code/pull/36079
 
 @priority-high
 Feature: What each turn changed
@@ -222,3 +226,38 @@ Feature: What each turn changed
     Given a checkpoint diff on POSIX touches a file whose name contains a literal backslash
     When the user views the Changes tree
     Then the file appears as a single file entry rather than splitting at the backslash into nested folders
+
+  # Upstream #36606: changed root files with a leading space open in the diff panel.
+  @backlog @mc @shared
+  Scenario: A leading space in a changed file's name survives selection
+    When the user opens the change to " leading.ts" at the repository root from a turn
+    Then the diff reveals " leading.ts" including its leading space
+
+  # Upstream #36343: a turn diff follows a branch switch.
+  @backlog @mc @shared
+  Scenario: A turn diff follows a branch switch
+    Given the previous turn added a file on branch A
+    When the agent switches to branch B and edits a file there
+    Then the diff compares the edit with B and omits the disappearance of A's file
+
+  # Upstream #36332: fast-forwarding past upstream changes excludes them from the turn diff.
+  @backlog @mc @shared
+  Scenario: Fast-forwarding past upstream changes excludes them from the turn diff
+    Given a turn fetches and fast-forwards to an upstream commit
+    When the user opens the turn diff
+    Then the upstream commit's files do not appear as agent edits
+
+  # Upstream #36332: publishing a turn's own commit preserves its diff.
+  @backlog @mc @shared
+  Scenario: Publishing a turn's own commit preserves its diff
+    Given the agent commits a new file and pushes it
+    When the agent fetches a remote branch containing that commit in the same turn
+    Then the turn diff still includes the new file
+
+  # Upstream #36079: when a turn diff hit the 10 MB server patch limit, the UI showed the partial
+  # diff without telling the user that changes had been cut off.
+  @backlog @desktop @mobile
+  Scenario: A turn diff cut off at the size limit tells the user changes are incomplete
+    Given a turn produced changes whose patch exceeds the 10 MB diff size limit
+    When the user opens that turn's diff
+    Then the diff panel displays a notice stating that the diff was truncated and some changes are not shown

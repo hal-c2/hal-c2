@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28628
 #   https://github.com/pingdotgg/t3code/pull/24309
 #   https://github.com/pingdotgg/t3code/pull/24761
 #   https://github.com/pingdotgg/t3code/pull/25919
@@ -55,6 +56,9 @@
 #   https://github.com/pingdotgg/t3code/pull/28487
 #   https://github.com/pingdotgg/t3code/pull/23194
 #   https://github.com/pingdotgg/t3code/pull/34623
+#   https://github.com/pingdotgg/t3code/pull/24400
+#   https://github.com/pingdotgg/t3code/pull/33244
+#   https://github.com/pingdotgg/t3code/pull/24932
 
 Feature: Connection health
   Each environment has one connection owner in a client. It retries transport failures with
@@ -916,3 +920,44 @@ Feature: Connection health
     When the direct route fails with a retryable error during reconnect
     Then the client skips the silent route instead of waiting out its full descriptor timeout
     But the silent route is still tried when no other route was attempted or the only other failure is blocked
+
+  # Upstream #24400: a live subscription that failed with an error while the connection stayed
+  # open stayed permanently dead until the user manually refreshed or reconnected.
+  @backlog @desktop @mobile
+  Scenario: Subscriptions that stop on an open connection recover automatically
+    Given a client has an active connection with live event subscriptions
+    When a subscription fails with a transient error while the connection stays open
+    Then the client re-subscribes with bounded backoff
+    And live updates resume once the subscription succeeds again
+
+  # Upstream #33244: a defect in the environment thread-list stream could leave the sidebar
+  # thread list permanently stale instead of recovering from its saved cursor.
+  @backlog @desktop @mobile
+  Scenario: Thread list updates recover after a stream defect
+    Given a client is subscribed to an environment's thread-list stream
+    When the stream suffers an unexpected defect and terminates
+    Then the client recovers by resubscribing from its last saved cursor and resumes live thread updates
+
+  # Upstream #24932: clicking Reconnect did nothing when the platform falsely reported the device
+  # as offline (for example on loopback or VPN interfaces).
+  @backlog @desktop @mobile
+  Scenario: Reconnect still attempts to connect when the platform reports offline
+    Given a client's environment connection is disconnected while the platform reports the network as offline
+    When the user explicitly triggers Reconnect
+    Then the client still attempts to reconnect to the environment instead of refusing because of the offline flag
+
+  # Upstream #28628: on mobile, tapping Reconnect or Retry now on a switched-off environment's
+  # thread pill, terminal, review sheet or file preview did nothing until the user flipped the
+  # switch in Settings.
+  @backlog @mobile
+  Scenario Outline: Mobile reconnect and Retry now switch a turned-off environment back on
+    Given the environment "build-box" is switched off in Settings on mobile
+    When the user taps "<control>" for "build-box"
+    Then "build-box" is switched back on and reconnects
+
+    Examples:
+      | control                                |
+      | Reconnect on the thread banner         |
+      | Retry now on the terminal notice       |
+      | Retry now on the review sheet notice   |
+      | Retry now on the file preview notice   |

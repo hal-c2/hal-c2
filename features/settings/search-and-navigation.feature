@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35715
+#   https://github.com/pingdotgg/t3code/pull/36437
+#   https://github.com/pingdotgg/t3code/pull/36266
 #   https://github.com/pingdotgg/t3code/pull/27376
 #   https://github.com/pingdotgg/t3code/pull/20764
 #   https://github.com/pingdotgg/t3code/pull/17396
@@ -89,6 +92,20 @@ Feature: Settings search and navigation
       Given the user opened settings from a thread
       When the user goes back
       Then the thread is shown again
+
+    # Upstream #36266: clicks outside Settings or Usage dismiss it.
+    @backlog @desktop @priority-low
+    Scenario: Clicking outside Settings or Usage returns to the thread
+      Given the user opened Settings or Usage over a thread
+      When the user clicks outside it near the top of the window
+      Then the thread is visible again
+
+    # Upstream #36437: closed Settings and Usage stay out of navigation history.
+    @backlog @desktop @tui
+    Scenario: Closed Settings and Usage stay out of navigation history
+      Given the user visits a second thread and opens Settings or Usage
+      When the user closes it and goes back then forward
+      Then navigation visits the first and second threads without reopening the closed page
 
     @desktop
     Scenario: Moving between sections is one step back
@@ -227,6 +244,12 @@ Feature: Settings search and navigation
       Then every navigation group exposes a heading name, including visually hidden headings for the unnamed groups
 
   Rule: Searching settings
+
+    # Upstream #35715: find scheduled tasks in Settings search.
+    @backlog @shared
+    Scenario: Settings search finds scheduled tasks
+      When the user searches settings for "scheduled" and opens Scheduled tasks
+      Then the user reaches the scheduled tasks settings
 
     @desktop
     Scenario: Search results show each setting with its section
