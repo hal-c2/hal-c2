@@ -56,14 +56,20 @@ Item {
         Drag.hotSpot.x: width / 2
         Drag.hotSpot.y: height / 2
 
-        Row {
+        Item {
             id: chipRow
 
             anchors.centerIn: parent
-            spacing: Theme.space.sm
+            implicitWidth: (dragger.iconName.length > 0 ? chipIcon.width + Theme.space.sm : 0) + chipText.implicitWidth
+            width: implicitWidth
+            implicitHeight: Math.max(chipIcon.height, chipText.implicitHeight)
+            height: implicitHeight
 
             ShellIcon {
+                id: chipIcon
+
                 visible: dragger.iconName.length > 0
+                x: 0
                 name: dragger.iconName
                 size: 13
                 color: Theme.palette.color("text", "#e4e4e7")
@@ -71,6 +77,9 @@ Item {
             }
 
             Text {
+                id: chipText
+
+                x: dragger.iconName.length > 0 ? chipIcon.width + Theme.space.sm : 0
                 text: dragger.title
                 color: Theme.palette.color("text", "#e4e4e7")
                 font.pixelSize: Theme.type.meta.size

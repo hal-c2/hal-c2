@@ -270,7 +270,9 @@ Item {
             ColumnLayout {
                 id: tasksColumn
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: 6
                 spacing: 2
 
@@ -376,7 +378,9 @@ Item {
             ColumnLayout {
                 id: approvalColumn
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: 12
                 spacing: 8
 
@@ -513,7 +517,9 @@ Item {
             ColumnLayout {
                 id: questionColumn
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: 12
                 spacing: 8
 
@@ -578,7 +584,7 @@ Item {
                 Repeater {
                     model: requests.asked
 
-                    delegate: ColumnLayout {
+                    delegate: Item {
                         id: questionItem
 
                         required property var modelData
@@ -586,107 +592,115 @@ Item {
 
                         Layout.fillWidth: true
                         visible: index === Math.min(requests.questionIndex, requests.asked.length - 1) && !requests.folded
-                        spacing: Theme.space.sm
+                        implicitWidth: questionItemCol.implicitWidth
+                        implicitHeight: questionItemCol.implicitHeight
 
-                        Text {
-                            objectName: "questionHint"
-                            Layout.fillWidth: true
-                            visible: questionItem.modelData.multiSelect === true
-                            text: qsTr("Select one or more options.")
-                            color: requests.muted
-                            font.family: requests.uiFont
-                            font.pixelSize: Theme.type.meta.size
-                            wrapMode: Text.Wrap
-                        }
+                        ColumnLayout {
+                            id: questionItemCol
 
-                        Flow {
-                            Layout.fillWidth: true
+                            width: parent.width
                             spacing: Theme.space.sm
 
-                            Repeater {
-                                model: questionItem.modelData.options
-
-                                delegate: ShellButton {
-                                    required property var modelData
-                                    required property int index
-
-                                    readonly property var picked: requests.picks[questionItem.modelData.id]
-
-                                    objectName: "questionOption-" + modelData.label
-                                    implicitHeight: 28
-                                    checkable: true
-                                    enabled: requests.answerable
-                                    checked: Array.isArray(picked) ? picked.includes(modelData.label) : picked === modelData.label
-                                    primary: checked
-                                    // The number key that picks it.
-                                    text: index < 9 ? qsTr("%1. %2").arg(index + 1).arg(modelData.label) : modelData.label
-                                    Accessible.name: modelData.label
-                                    ToolTip.visible: hovered && (modelData.description ?? "").length > 0
-                                    ToolTip.text: modelData.description ?? ""
-                                    onClicked: requests.pick(questionItem.modelData, modelData.label)
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: questionItem.modelData.allowCustomAnswer !== false
-                            spacing: Theme.space.sm
-
-                            ShellTextField {
-                                objectName: "questionAnswer-" + questionItem.modelData.id
+                            Text {
+                                objectName: "questionHint"
                                 Layout.fillWidth: true
-                                placeholderText: qsTr("Or type your own answer")
-                                enabled: requests.answerable
-                                Accessible.name: qsTr("Or type your own answer")
-                                text: requests.typed[questionItem.modelData.id] ?? ""
-                                onTextEdited: requests.type(questionItem.modelData, text)
-                                // Enter does what the answer button does.
-                                onAccepted: if (requests.canMoveOn) requests.moveOn()
+                                visible: questionItem.modelData.multiSelect === true
+                                text: qsTr("Select one or more options.")
+                                color: requests.muted
+                                font.family: requests.uiFont
+                                font.pixelSize: Theme.type.meta.size
+                                wrapMode: Text.Wrap
                             }
 
-                            ShellButton {
-                                objectName: "questionAttach-" + questionItem.modelData.id
-                                implicitHeight: 28
-                                subtle: true
-                                iconName: "paperclip"
-                                enabled: requests.answerable
-                                Accessible.name: qsTr("Attach files")
-                                onClicked: answerFiles.open()
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: Theme.space.sm
 
-                                FileDialog {
-                                    id: answerFiles
+                                Repeater {
+                                    model: questionItem.modelData.options
 
-                                    title: qsTr("Attach files")
-                                    fileMode: FileDialog.OpenFiles
-                                    onAccepted: requests.attachTo(questionItem.modelData.id, selectedFiles)
+                                    delegate: ShellButton {
+                                        required property var modelData
+                                        required property int index
+
+                                        readonly property var picked: requests.picks[questionItem.modelData.id]
+
+                                        objectName: "questionOption-" + modelData.label
+                                        implicitHeight: 28
+                                        checkable: true
+                                        enabled: requests.answerable
+                                        checked: Array.isArray(picked) ? picked.includes(modelData.label) : picked === modelData.label
+                                        primary: checked
+                                        // The number key that picks it.
+                                        text: index < 9 ? qsTr("%1. %2").arg(index + 1).arg(modelData.label) : modelData.label
+                                        Accessible.name: modelData.label
+                                        ToolTip.visible: hovered && (modelData.description ?? "").length > 0
+                                        ToolTip.text: modelData.description ?? ""
+                                        onClicked: requests.pick(questionItem.modelData, modelData.label)
+                                    }
                                 }
                             }
-                        }
 
-                        Flow {
-                            id: answerFilesFlow
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: questionItem.modelData.allowCustomAnswer !== false
+                                spacing: Theme.space.sm
 
-                            Layout.fillWidth: true
-                            visible: (questionItem.modelData.attachments ?? []).length > 0
-                            spacing: Theme.space.sm
+                                ShellTextField {
+                                    objectName: "questionAnswer-" + questionItem.modelData.id
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Or type your own answer")
+                                    enabled: requests.answerable
+                                    Accessible.name: qsTr("Or type your own answer")
+                                    text: requests.typed[questionItem.modelData.id] ?? ""
+                                    onTextEdited: requests.type(questionItem.modelData, text)
+                                    // Enter does what the answer button does.
+                                    onAccepted: if (requests.canMoveOn) requests.moveOn()
+                                }
 
-                            Repeater {
-                                model: questionItem.modelData.attachments ?? []
+                                ShellButton {
+                                    objectName: "questionAttach-" + questionItem.modelData.id
+                                    implicitHeight: 28
+                                    subtle: true
+                                    iconName: "paperclip"
+                                    enabled: requests.answerable
+                                    Accessible.name: qsTr("Attach files")
+                                    onClicked: answerFiles.open()
 
-                                delegate: ComposerAttachment {
-                                    required property var modelData
+                                    FileDialog {
+                                        id: answerFiles
 
-                                    attachment: modelData
-                                    maximumWidth: answerFilesFlow.width > 0 ? answerFilesFlow.width : Infinity
-                                    // An answer on its way keeps its files.
-                                    removable: !(requests.question?.responding ?? false)
-                                    onRemoveRequested: Shell.dispatch("composer.question.attachment.remove", {
-                                        id: modelData.id
-                                    })
-                                    onRetryRequested: Shell.dispatch("composer.attachment.retry", {
-                                        id: modelData.id
-                                    })
+                                        title: qsTr("Attach files")
+                                        fileMode: FileDialog.OpenFiles
+                                        onAccepted: requests.attachTo(questionItem.modelData.id, selectedFiles)
+                                    }
+                                }
+                            }
+
+                            Flow {
+                                id: answerFilesFlow
+
+                                Layout.fillWidth: true
+                                visible: (questionItem.modelData.attachments ?? []).length > 0
+                                spacing: Theme.space.sm
+
+                                Repeater {
+                                    model: questionItem.modelData.attachments ?? []
+
+                                    delegate: ComposerAttachment {
+                                        required property var modelData
+
+                                        attachment: modelData
+                                        maximumWidth: answerFilesFlow.width > 0 ? answerFilesFlow.width : Infinity
+                                        // An answer on its way keeps its files.
+                                        removable: !(requests.question?.responding ?? false)
+                                        onRemoveRequested: Shell.dispatch("composer.question.attachment.remove", {
+                                            id: modelData.id
+                                        })
+                                        onRetryRequested: Shell.dispatch("composer.attachment.retry", {
+                                            id: modelData.id
+                                        })
+                                    }
                                 }
                             }
                         }
@@ -767,7 +781,6 @@ Item {
                         Text {
                             objectName: "planHeading"
                             Layout.fillWidth: true
-                            visible: text.length > 0
                             text: requests.plan?.heading ?? ""
                             color: requests.foreground
                             font.family: requests.uiFont
@@ -859,62 +872,65 @@ Item {
                 Repeater {
                     model: requests.outbox
 
-                    delegate: RowLayout {
+                    delegate: Item {
                         id: waitingRow
 
                         required property var modelData
                         readonly property var attachments: modelData.attachments ?? []
 
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 32
+                        implicitHeight: 32
                         Layout.leftMargin: 12
                         Layout.rightMargin: Theme.space.sm
-                        spacing: Theme.space.sm
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Theme.space.sm
 
-                        ShellIcon {
-                            name: "clock"
-                            size: 13
-                            color: requests.muted
-                        }
-                        Text {
-                            objectName: "outboxText-" + waitingRow.modelData.messageId
-                            Layout.fillWidth: true
-                            text: waitingRow.modelData.text.length > 0 || waitingRow.attachments.length === 0 ? waitingRow.modelData.text : qsTr("%n attachment(s)", "", waitingRow.attachments.length)
-                            textFormat: Text.PlainText
-                            color: requests.foreground
-                            font.family: requests.uiFont
-                            font.pixelSize: Theme.type.meta.size
-                            elide: Text.ElideRight
-                            maximumLineCount: 1
-                        }
-                        Text {
-                            objectName: "outboxStatus-" + waitingRow.modelData.messageId
-                            text: waitingRow.modelData.sending ? qsTr("Sending…") : qsTr("Waiting to send")
-                            color: requests.muted
-                            font.family: requests.uiFont
-                            font.pixelSize: Theme.type.meta.size
-                        }
-                        ShellButton {
-                            objectName: "outboxEdit-" + waitingRow.modelData.messageId
-                            implicitHeight: 24
-                            subtle: true
-                            text: qsTr("Edit")
-                            // On its way, the environment may already have it.
-                            enabled: !waitingRow.modelData.sending
-                            onClicked: Shell.dispatch("composer.outbox.edit", {
-                                messageId: waitingRow.modelData.messageId
-                            })
-                        }
-                        ShellButton {
-                            objectName: "outboxDelete-" + waitingRow.modelData.messageId
-                            implicitHeight: 24
-                            subtle: true
-                            text: qsTr("Delete")
-                            // On its way, the environment may already have it.
-                            enabled: !waitingRow.modelData.sending
-                            onClicked: Shell.dispatch("composer.outbox.delete", {
-                                messageId: waitingRow.modelData.messageId
-                            })
+                            ShellIcon {
+                                name: "clock"
+                                size: 13
+                                color: requests.muted
+                            }
+                            Text {
+                                objectName: "outboxText-" + waitingRow.modelData.messageId
+                                Layout.fillWidth: true
+                                text: waitingRow.modelData.text.length > 0 || waitingRow.attachments.length === 0 ? waitingRow.modelData.text : qsTr("%n attachment(s)", "", waitingRow.attachments.length)
+                                textFormat: Text.PlainText
+                                color: requests.foreground
+                                font.family: requests.uiFont
+                                font.pixelSize: Theme.type.meta.size
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                            }
+                            Text {
+                                objectName: "outboxStatus-" + waitingRow.modelData.messageId
+                                text: waitingRow.modelData.sending ? qsTr("Sending…") : qsTr("Waiting to send")
+                                color: requests.muted
+                                font.family: requests.uiFont
+                                font.pixelSize: Theme.type.meta.size
+                            }
+                            ShellButton {
+                                objectName: "outboxEdit-" + waitingRow.modelData.messageId
+                                implicitHeight: 24
+                                subtle: true
+                                text: qsTr("Edit")
+                                // On its way, the environment may already have it.
+                                enabled: !waitingRow.modelData.sending
+                                onClicked: Shell.dispatch("composer.outbox.edit", {
+                                    messageId: waitingRow.modelData.messageId
+                                })
+                            }
+                            ShellButton {
+                                objectName: "outboxDelete-" + waitingRow.modelData.messageId
+                                implicitHeight: 24
+                                subtle: true
+                                text: qsTr("Delete")
+                                // On its way, the environment may already have it.
+                                enabled: !waitingRow.modelData.sending
+                                onClicked: Shell.dispatch("composer.outbox.delete", {
+                                    messageId: waitingRow.modelData.messageId
+                                })
+                            }
                         }
                     }
                 }
@@ -986,36 +1002,40 @@ Item {
                 }
 
                 // A held queue says its messages are safe and offers the way on.
-                RowLayout {
+                Item {
                     objectName: "queueHeld"
                     visible: requests.queueHeld
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 32
+                    implicitHeight: 32
                     Layout.leftMargin: 12
                     Layout.rightMargin: Theme.space.sm
-                    spacing: Theme.space.sm
 
-                    ShellIcon {
-                        name: "pause"
-                        size: 13
-                        color: requests.muted
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: qsTr("Messages stay saved until you resume.")
-                        color: requests.foreground
-                        font.family: requests.uiFont
-                        font.pixelSize: Theme.type.meta.size
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                    }
-                    ShellButton {
-                        objectName: "queueResume"
-                        implicitHeight: 24
-                        subtle: true
-                        text: requests.queueResuming ? qsTr("Resuming…") : qsTr("Resume queue")
-                        enabled: !requests.queueResuming
-                        onClicked: Shell.dispatch("composer.queue.resume", {})
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: Theme.space.sm
+
+                        ShellIcon {
+                            name: "pause"
+                            size: 13
+                            color: requests.muted
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Messages stay saved until you resume.")
+                            color: requests.foreground
+                            font.family: requests.uiFont
+                            font.pixelSize: Theme.type.meta.size
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
+                        }
+                        ShellButton {
+                            objectName: "queueResume"
+                            implicitHeight: 24
+                            subtle: true
+                            text: requests.queueResuming ? qsTr("Resuming…") : qsTr("Resume queue")
+                            enabled: !requests.queueResuming
+                            onClicked: Shell.dispatch("composer.queue.resume", {})
+                        }
                     }
                 }
 
@@ -1028,7 +1048,7 @@ Item {
                     objectName: "queueList"
                     visible: queueCard.expanded
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(contentHeight, 200)
+                    implicitHeight: Math.min(contentHeight, 200)
                     contentHeight: queueRows.implicitHeight
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
@@ -1057,7 +1077,7 @@ Item {
                         Repeater {
                             model: requests.queue
 
-                            delegate: ColumnLayout {
+                            delegate: Item {
                                 id: queued
 
                                 required property var modelData
@@ -1067,195 +1087,207 @@ Item {
                                 readonly property bool actionable: !pending && !editing
 
                                 Layout.fillWidth: true
-                                spacing: 0
+                                implicitWidth: queuedCol.implicitWidth
+                                implicitHeight: queuedCol.implicitHeight
 
-                                // Send now first, then edit and remove, as the web has it
-                                // (no reordering). One still being saved, or one being
-                                // edited, offers nothing else.
-                                RowLayout {
-                                    objectName: "queueRow-" + (queued.pending ? queued.modelData.messageId : queued.modelData.runId)
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 32
-                                    Layout.leftMargin: 12
-                                    Layout.rightMargin: Theme.space.sm
-                                    spacing: Theme.space.sm
+                                ColumnLayout {
+                                    id: queuedCol
 
-                                    ShellIcon {
-                                        objectName: "queueSaving-" + queued.modelData.messageId
-                                        visible: queued.pending
-                                        name: "clock"
-                                        size: 12
-                                        color: requests.muted
-                                        Accessible.role: Accessible.StaticText
-                                        Accessible.name: qsTr("Saving queued message")
-                                    }
+                                    width: parent.width
+                                    spacing: 0
 
-                                    Text {
-                                        objectName: "queueText-" + (queued.pending ? queued.modelData.messageId : queued.modelData.runId)
+                                    // Send now first, then edit and remove, as the web has it
+                                    // (no reordering). One still being saved, or one being
+                                    // edited, offers nothing else.
+                                    Item {
+                                        objectName: "queueRow-" + (queued.pending ? queued.modelData.messageId : queued.modelData.runId)
                                         Layout.fillWidth: true
-                                        // An attachment-only message says what it carries.
-                                        // A quoted reply reads as its words (the controller's `shown`).
-                                        text: queued.modelData.text.length > 0 || queued.attachments.length === 0 ? (queued.modelData.shown ?? queued.modelData.text) : qsTr("%n attachment(s)", "", queued.attachments.length)
-                                        textFormat: Text.PlainText
-                                        color: queued.modelData.text.length > 0 && !queued.pending ? requests.foreground : requests.muted
-                                        font.family: requests.uiFont
-                                        font.pixelSize: Theme.type.meta.size
-                                        font.italic: queued.editing
-                                        elide: Text.ElideRight
-                                        maximumLineCount: 1
-                                        Accessible.description: queued.editing ? qsTr("Editing queued message") : queued.pending ? qsTr("Saving queued message") : ""
-                                    }
+                                        implicitHeight: 32
+                                        Layout.leftMargin: 12
+                                        Layout.rightMargin: Theme.space.sm
 
-                                    // Steers the running turn; on a stopped thread its own turn
-                                    // starts with it, ahead of the rest.
-                                    ShellButton {
-                                        objectName: "queueSendNow-" + queued.modelData.runId
-                                        visible: queued.actionable
-                                        implicitHeight: 24
-                                        subtle: true
-                                        iconName: "arrow-up"
-                                        text: qsTr("Send now")
-                                        enabled: !requests.queueBusy
-                                        onClicked: Shell.dispatch("composer.queue.steer", {
-                                            runId: queued.modelData.runId
-                                        })
-                                    }
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            spacing: Theme.space.sm
 
-                                    Rectangle {
-                                        visible: queued.actionable
-                                        Layout.preferredWidth: 1
-                                        Layout.preferredHeight: 14
-                                        color: Qt.alpha(requests.foreground, 0.12)
-                                    }
-
-                                    // Editing puts the message in the composer; sending saves it.
-                                    ShellButton {
-                                        objectName: "queueEdit-" + queued.modelData.runId
-                                        visible: queued.actionable
-                                        implicitHeight: 24
-                                        implicitWidth: implicitHeight
-                                        subtle: true
-                                        iconName: "pencil"
-                                        enabled: !requests.queueBusy && requests.queueEditBlocked.length === 0
-                                        Accessible.name: qsTr("Edit queued message")
-                                        Accessible.description: requests.queueEditBlocked
-                                        toolTip: requests.queueEditBlocked.length > 0 ? requests.queueEditBlocked : qsTr("Edit in the composer")
-                                        onClicked: Shell.dispatch("composer.queue.edit", {
-                                            runId: queued.modelData.runId
-                                        })
-                                    }
-
-                                    ShellButton {
-                                        objectName: "queueRemove-" + queued.modelData.runId
-                                        visible: queued.actionable
-                                        implicitHeight: 24
-                                        subtle: true
-                                        iconName: "x"
-                                        implicitWidth: implicitHeight
-                                        enabled: !requests.queueBusy
-                                        Accessible.name: qsTr("Remove from the queue")
-                                        onClicked: Shell.dispatch("composer.queue.remove", {
-                                            runId: queued.modelData.runId
-                                        })
-                                    }
-
-                                    ShellButton {
-                                        objectName: "queueEditCancel-" + queued.modelData.runId
-                                        visible: queued.editing
-                                        implicitHeight: 24
-                                        subtle: true
-                                        text: qsTr("Cancel")
-                                        Accessible.name: qsTr("Cancel editing queued message")
-                                        onClicked: Shell.dispatch("composer.queue.edit.cancel", {})
-                                    }
-                                }
-
-                                // What it carries: an image's thumbnail, a file by name;
-                                // either opens large in the attachment viewer.
-                                Flow {
-                                    objectName: "queueAttachments-" + queued.modelData.runId
-                                    // Opened once the MC has them.
-                                    visible: queued.attachments.length > 0 && !queued.pending
-                                    Layout.fillWidth: true
-                                    Layout.leftMargin: 12
-                                    Layout.rightMargin: Theme.space.sm
-                                    Layout.bottomMargin: Theme.space.sm
-                                    spacing: Theme.space.sm
-
-                                    Repeater {
-                                        model: queued.attachments
-
-                                        delegate: Rectangle {
-                                            id: carried
-
-                                            required property var modelData
-                                            readonly property bool image: modelData.kind === "image"
-                                            readonly property bool pictured: thumbnail.status === Image.Ready
-
-                                            function open() {
-                                                Shell.dispatch("attachment.sent.view", {
-                                                    id: modelData.id,
-                                                    name: modelData.name,
-                                                    mimeType: modelData.mimeType ?? ""
-                                                });
-                                            }
-
-                                            objectName: "queueAttachment-" + modelData.id
-                                            Accessible.role: Accessible.Button
-                                            Accessible.name: qsTr("Open %1").arg(modelData.name)
-                                            Accessible.onPressAction: open()
-                                            activeFocusOnTab: true
-                                            Keys.onReturnPressed: open()
-                                            Keys.onEnterPressed: open()
-                                            Keys.onSpacePressed: open()
-                                            width: image ? 48 : Math.min(220, fileLabel.implicitWidth + 30)
-                                            height: image ? 48 : 24
-                                            radius: 2
-                                            color: Qt.alpha(requests.foreground, 0.04)
-                                            border.color: activeFocus ? requests.foreground : Qt.alpha(requests.foreground, 0.12)
-
-                                            Image {
-                                                id: thumbnail
-                                                visible: carried.image
-                                                anchors.fill: parent
-                                                anchors.margins: 1
-                                                source: carried.image ? carried.modelData.url ?? "" : ""
-                                                sourceSize.height: 96
-                                                fillMode: Image.PreserveAspectCrop
-                                                clip: true
-                                            }
                                             ShellIcon {
-                                                visible: carried.image ? !carried.pictured : true
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                anchors.horizontalCenter: carried.image ? parent.horizontalCenter : undefined
-                                                x: 6
-                                                name: carried.image ? "image" : "file-text"
-                                                size: carried.image ? 18 : 12
+                                                objectName: "queueSaving-" + queued.modelData.messageId
+                                                visible: queued.pending
+                                                name: "clock"
+                                                size: 12
                                                 color: requests.muted
+                                                Accessible.role: Accessible.StaticText
+                                                Accessible.name: qsTr("Saving queued message")
                                             }
+
                                             Text {
-                                                id: fileLabel
-                                                visible: !carried.image
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                x: 22
-                                                width: parent.width - 28
-                                                text: carried.modelData.name
+                                                objectName: "queueText-" + (queued.pending ? queued.modelData.messageId : queued.modelData.runId)
+                                                Layout.fillWidth: true
+                                                // An attachment-only message says what it carries.
+                                                // A quoted reply reads as its words (the controller's `shown`).
+                                                text: queued.modelData.text.length > 0 || queued.attachments.length === 0 ? (queued.modelData.shown ?? queued.modelData.text) : qsTr("%n attachment(s)", "", queued.attachments.length)
                                                 textFormat: Text.PlainText
-                                                color: requests.foreground
+                                                color: queued.modelData.text.length > 0 && !queued.pending ? requests.foreground : requests.muted
                                                 font.family: requests.uiFont
-                                                font.pixelSize: Theme.type.caption.size
-                                                elide: Text.ElideMiddle
+                                                font.pixelSize: Theme.type.meta.size
+                                                font.italic: queued.editing
+                                                elide: Text.ElideRight
+                                                maximumLineCount: 1
+                                                Accessible.description: queued.editing ? qsTr("Editing queued message") : queued.pending ? qsTr("Saving queued message") : ""
                                             }
-                                            HoverHandler {
-                                                id: carriedHover
-                                                cursorShape: Qt.PointingHandCursor
+
+                                            // Steers the running turn; on a stopped thread its own turn
+                                            // starts with it, ahead of the rest.
+                                            ShellButton {
+                                                objectName: "queueSendNow-" + queued.modelData.runId
+                                                visible: queued.actionable
+                                                implicitHeight: 24
+                                                subtle: true
+                                                iconName: "arrow-up"
+                                                text: qsTr("Send now")
+                                                enabled: !requests.queueBusy
+                                                onClicked: Shell.dispatch("composer.queue.steer", {
+                                                    runId: queued.modelData.runId
+                                                })
                                             }
-                                            TapHandler {
-                                                onTapped: carried.open()
+
+                                            Rectangle {
+                                                visible: queued.actionable
+                                                Layout.preferredWidth: 1
+                                                Layout.preferredHeight: 14
+                                                color: Qt.alpha(requests.foreground, 0.12)
                                             }
-                                            ToolTip.visible: carriedHover.hovered && carried.image
-                                            ToolTip.delay: 500
-                                            ToolTip.text: carried.modelData.name
+
+                                            // Editing puts the message in the composer; sending saves it.
+                                            ShellButton {
+                                                objectName: "queueEdit-" + queued.modelData.runId
+                                                visible: queued.actionable
+                                                implicitHeight: 24
+                                                implicitWidth: implicitHeight
+                                                subtle: true
+                                                iconName: "pencil"
+                                                enabled: !requests.queueBusy && requests.queueEditBlocked.length === 0
+                                                Accessible.name: qsTr("Edit queued message")
+                                                Accessible.description: requests.queueEditBlocked
+                                                toolTip: requests.queueEditBlocked.length > 0 ? requests.queueEditBlocked : qsTr("Edit in the composer")
+                                                onClicked: Shell.dispatch("composer.queue.edit", {
+                                                    runId: queued.modelData.runId
+                                                })
+                                            }
+
+                                            ShellButton {
+                                                objectName: "queueRemove-" + queued.modelData.runId
+                                                visible: queued.actionable
+                                                implicitHeight: 24
+                                                subtle: true
+                                                iconName: "x"
+                                                implicitWidth: implicitHeight
+                                                enabled: !requests.queueBusy
+                                                Accessible.name: qsTr("Remove from the queue")
+                                                onClicked: Shell.dispatch("composer.queue.remove", {
+                                                    runId: queued.modelData.runId
+                                                })
+                                            }
+
+                                            ShellButton {
+                                                objectName: "queueEditCancel-" + queued.modelData.runId
+                                                visible: queued.editing
+                                                implicitHeight: 24
+                                                subtle: true
+                                                text: qsTr("Cancel")
+                                                Accessible.name: qsTr("Cancel editing queued message")
+                                                onClicked: Shell.dispatch("composer.queue.edit.cancel", {})
+                                            }
+                                        }
+                                    }
+
+                                    // What it carries: an image's thumbnail, a file by name;
+                                    // either opens large in the attachment viewer.
+                                    Flow {
+                                        objectName: "queueAttachments-" + queued.modelData.runId
+                                        // Opened once the MC has them.
+                                        visible: queued.attachments.length > 0 && !queued.pending
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 12
+                                        Layout.rightMargin: Theme.space.sm
+                                        Layout.bottomMargin: Theme.space.sm
+                                        spacing: Theme.space.sm
+
+                                        Repeater {
+                                            model: queued.attachments
+
+                                            delegate: Rectangle {
+                                                id: carried
+
+                                                required property var modelData
+                                                readonly property bool image: modelData.kind === "image"
+                                                readonly property bool pictured: thumbnail.status === Image.Ready
+
+                                                function open() {
+                                                    Shell.dispatch("attachment.sent.view", {
+                                                        id: modelData.id,
+                                                        name: modelData.name,
+                                                        mimeType: modelData.mimeType ?? ""
+                                                    });
+                                                }
+
+                                                objectName: "queueAttachment-" + modelData.id
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name: qsTr("Open %1").arg(modelData.name)
+                                                Accessible.onPressAction: open()
+                                                activeFocusOnTab: true
+                                                Keys.onReturnPressed: open()
+                                                Keys.onEnterPressed: open()
+                                                Keys.onSpacePressed: open()
+                                                width: image ? 48 : Math.min(220, fileLabel.implicitWidth + 30)
+                                                height: image ? 48 : 24
+                                                radius: 2
+                                                color: Qt.alpha(requests.foreground, 0.04)
+                                                border.color: activeFocus ? requests.foreground : Qt.alpha(requests.foreground, 0.12)
+
+                                                Image {
+                                                    id: thumbnail
+                                                    visible: carried.image
+                                                    anchors.fill: parent
+                                                    anchors.margins: 1
+                                                    source: carried.image ? carried.modelData.url ?? "" : ""
+                                                    sourceSize.height: 96
+                                                    fillMode: Image.PreserveAspectCrop
+                                                    clip: true
+                                                }
+                                                ShellIcon {
+                                                    visible: carried.image ? !carried.pictured : true
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    anchors.horizontalCenter: carried.image ? parent.horizontalCenter : undefined
+                                                    x: 6
+                                                    name: carried.image ? "image" : "file-text"
+                                                    size: carried.image ? 18 : 12
+                                                    color: requests.muted
+                                                }
+                                                Text {
+                                                    id: fileLabel
+                                                    visible: !carried.image
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    x: 22
+                                                    width: parent.width - 28
+                                                    text: carried.modelData.name
+                                                    textFormat: Text.PlainText
+                                                    color: requests.foreground
+                                                    font.family: requests.uiFont
+                                                    font.pixelSize: Theme.type.caption.size
+                                                    elide: Text.ElideMiddle
+                                                }
+                                                HoverHandler {
+                                                    id: carriedHover
+                                                    cursorShape: Qt.PointingHandCursor
+                                                }
+                                                TapHandler {
+                                                    onTapped: carried.open()
+                                                }
+                                                ToolTip.visible: carriedHover.hovered && carried.image
+                                                ToolTip.delay: 500
+                                                ToolTip.text: carried.modelData.name
+                                            }
                                         }
                                     }
                                 }
@@ -1339,55 +1371,63 @@ Item {
         Overlay.modal: ShellScrim {}
         background: ShellPopoverSurface {}
 
-        contentItem: ColumnLayout {
-            spacing: Theme.space.sm
+        contentItem: Item {
+            implicitWidth: savePlanCol.implicitWidth
+            implicitHeight: savePlanCol.implicitHeight
 
-            Text {
-                text: qsTr("Save plan to workspace")
-                color: requests.foreground
-                font.family: requests.uiFont
-                font.pixelSize: Theme.type.title.size
-                font.weight: Font.DemiBold
-            }
-            Text {
-                objectName: "planSaveHint"
-                Layout.fillWidth: true
-                text: qsTr("Enter a path relative to %1.").arg(requests.plan?.workspaceRoot ?? "")
-                color: requests.muted
-                font.family: requests.uiFont
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
-            }
-            ShellTextField {
-                id: planSavePath
+            ColumnLayout {
+                id: savePlanCol
 
-                objectName: "planSavePath"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Path in the workspace, e.g. docs/plan.md")
-                Accessible.name: qsTr("Workspace path")
-                onAccepted: planSaveConfirm.clicked()
-            }
-            RowLayout {
-                Layout.fillWidth: true
+                width: parent.width
                 spacing: Theme.space.sm
 
-                Item {
+                Text {
+                    text: qsTr("Save plan to workspace")
+                    color: requests.foreground
+                    font.family: requests.uiFont
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    objectName: "planSaveHint"
                     Layout.fillWidth: true
+                    text: qsTr("Enter a path relative to %1.").arg(requests.plan?.workspaceRoot ?? "")
+                    color: requests.muted
+                    font.family: requests.uiFont
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
                 }
-                ShellButton {
-                    text: qsTr("Cancel")
-                    onClicked: planSaveDialog.close()
-                }
-                ShellButton {
-                    id: planSaveConfirm
+                ShellTextField {
+                    id: planSavePath
 
-                    objectName: "planSaveConfirm"
-                    primary: true
-                    enabled: !planSaveDialog.saving
-                    text: planSaveDialog.saving ? qsTr("Saving...") : qsTr("Save")
-                    onClicked: Shell.dispatch("plan.save", {
-                        path: planSavePath.text.trim()
-                    })
+                    objectName: "planSavePath"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Path in the workspace, e.g. docs/plan.md")
+                    Accessible.name: qsTr("Workspace path")
+                    onAccepted: planSaveConfirm.clicked()
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+                    ShellButton {
+                        text: qsTr("Cancel")
+                        onClicked: planSaveDialog.close()
+                    }
+                    ShellButton {
+                        id: planSaveConfirm
+
+                        objectName: "planSaveConfirm"
+                        primary: true
+                        enabled: !planSaveDialog.saving
+                        text: planSaveDialog.saving ? qsTr("Saving...") : qsTr("Save")
+                        onClicked: Shell.dispatch("plan.save", {
+                            path: planSavePath.text.trim()
+                        })
+                    }
                 }
             }
         }

@@ -156,7 +156,7 @@ Rectangle {
 
                 objectName: "diffTurnPicker"
                 Accessible.name: qsTr("Turn to show")
-                Layout.preferredWidth: 6 * Theme.space.xl
+                implicitWidth: 6 * Theme.space.xl
                 visible: root.source?.hasTurns ?? true
                 outline: true
                 model: root.source?.choices ?? []
@@ -172,22 +172,26 @@ Rectangle {
                 onActivated: index => root.source.select(valueAt(index))
             }
 
-            Text {
-                Layout.fillWidth: true
-                visible: root.status === "ready"
-                text: {
-                    const count = root.focused ? root.source.fileTotal : (root.model?.fileCount ?? 0);
-                    if (root.focused)
-                        return count === 1 ? qsTr("1 of %n file", "", count) : qsTr("1 of %n files", "", count);
-                    return count === 1 ? qsTr("%n file", "", count) : qsTr("%n files", "", count);
-                }
-                color: root.muted
-                font.pixelSize: Theme.type.meta.size
-                elide: Text.ElideRight
-            }
             Item {
                 Layout.fillWidth: true
-                visible: root.status !== "ready"
+                implicitHeight: diffFileCount.implicitHeight
+
+                Text {
+                    id: diffFileCount
+
+                    width: parent.width
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.status === "ready"
+                    text: {
+                        const count = root.focused ? root.source.fileTotal : (root.model?.fileCount ?? 0);
+                        if (root.focused)
+                            return count === 1 ? qsTr("1 of %n file", "", count) : qsTr("1 of %n files", "", count);
+                        return count === 1 ? qsTr("%n file", "", count) : qsTr("%n files", "", count);
+                    }
+                    color: root.muted
+                    font.pixelSize: Theme.type.meta.size
+                    elide: Text.ElideRight
+                }
             }
             Text {
                 visible: root.status === "ready"
@@ -335,78 +339,86 @@ Rectangle {
                     }
                     background: ShellPopoverSurface {}
 
-                    contentItem: ColumnLayout {
-                        spacing: Theme.space.xs
+                    contentItem: Item {
+                        implicitWidth: baseCol.implicitWidth
+                        implicitHeight: baseCol.implicitHeight
 
-                        ShellTextField {
-                            id: baseSearch
+                        ColumnLayout {
+                            id: baseCol
 
-                            objectName: "diffBaseRef"
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.control.md
-                            placeholderText: qsTr("Search or type a ref")
-                            Accessible.name: qsTr("Search refs to compare against")
-                            onTextEdited: root.source.baseQuery = text
-                            onAccepted: {
-                                root.source.chooseTypedBase(text);
-                                bases.close();
-                            }
-                        }
-                        ListView {
-                            id: baseList
+                            width: parent.width
+                            spacing: Theme.space.xs
 
-                            objectName: "diffBaseChoices"
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.min(contentHeight, 10 * Theme.control.sm)
-                            clip: true
-                            model: root.source?.baseChoices ?? []
-                            boundsBehavior: Flickable.StopAtBounds
-                            delegate: ItemDelegate {
-                                id: choice
+                            ShellTextField {
+                                id: baseSearch
 
-                                required property var modelData
-
-                                objectName: "diffBaseChoice-" + choice.modelData.label
-                                width: baseList.width
-                                height: Theme.control.md
-                                padding: 0
-                                leftPadding: Theme.space.sm
-                                Accessible.name: choice.modelData.label
-                                onClicked: {
-                                    root.source.chooseBase(choice.modelData.id);
+                                objectName: "diffBaseRef"
+                                Layout.fillWidth: true
+                                implicitHeight: Theme.control.md
+                                placeholderText: qsTr("Search or type a ref")
+                                Accessible.name: qsTr("Search refs to compare against")
+                                onTextEdited: root.source.baseQuery = text
+                                onAccepted: {
+                                    root.source.chooseTypedBase(text);
                                     bases.close();
                                 }
-                                background: Rectangle {
-                                    color: choice.hovered ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
-                                }
-                                contentItem: RowLayout {
-                                    spacing: Theme.space.sm
+                            }
+                            ListView {
+                                id: baseList
 
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: choice.modelData.label
-                                        color: root.foreground
-                                        font.pixelSize: Theme.type.meta.size
-                                        elide: Text.ElideMiddle
+                                objectName: "diffBaseChoices"
+                                Layout.fillWidth: true
+                                implicitHeight: Math.min(contentHeight, 10 * Theme.control.sm)
+                                clip: true
+                                model: root.source?.baseChoices ?? []
+                                boundsBehavior: Flickable.StopAtBounds
+                                delegate: ItemDelegate {
+                                    id: choice
+
+                                    required property var modelData
+
+                                    objectName: "diffBaseChoice-" + choice.modelData.label
+                                    width: baseList.width
+                                    height: Theme.control.md
+                                    padding: 0
+                                    leftPadding: Theme.space.sm
+                                    Accessible.name: choice.modelData.label
+                                    onClicked: {
+                                        root.source.chooseBase(choice.modelData.id);
+                                        bases.close();
                                     }
-                                    Text {
-                                        objectName: "diffBaseRemoteOnly"
-                                        visible: choice.modelData.remoteOnly
-                                        text: qsTr("Remote only")
-                                        color: root.muted
-                                        font.pixelSize: Theme.type.caption.size
+                                    background: Rectangle {
+                                        color: choice.hovered ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
+                                    }
+                                    contentItem: RowLayout {
+                                        spacing: Theme.space.sm
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: choice.modelData.label
+                                            color: root.foreground
+                                            font.pixelSize: Theme.type.meta.size
+                                            elide: Text.ElideMiddle
+                                        }
+                                        Text {
+                                            objectName: "diffBaseRemoteOnly"
+                                            visible: choice.modelData.remoteOnly
+                                            text: qsTr("Remote only")
+                                            color: root.muted
+                                            font.pixelSize: Theme.type.caption.size
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Text {
-                            objectName: "diffBaseEmpty"
-                            Layout.fillWidth: true
-                            Layout.margins: Theme.space.sm
-                            visible: baseList.count === 0
-                            text: root.source?.basesLoading ? qsTr("Loading refs…") : qsTr("No matching refs.")
-                            color: root.muted
-                            font.pixelSize: Theme.type.meta.size
+                            Text {
+                                objectName: "diffBaseEmpty"
+                                Layout.fillWidth: true
+                                Layout.margins: Theme.space.sm
+                                visible: baseList.count === 0
+                                text: root.source?.basesLoading ? qsTr("Loading refs…") : qsTr("No matching refs.")
+                                color: root.muted
+                                font.pixelSize: Theme.type.meta.size
+                            }
                         }
                     }
                 }
@@ -456,7 +468,7 @@ Rectangle {
                 id: treeView
 
                 objectName: "diffTreeRows"
-                Layout.preferredWidth: Math.min(10 * Theme.control.sm, root.width * 0.35)
+                implicitWidth: Math.min(10 * Theme.control.sm, root.width * 0.35)
                 Layout.fillHeight: true
                 visible: root.tree.length > 0
                 clip: true
@@ -628,150 +640,173 @@ Rectangle {
                     color: root.borderColor
                 }
             }
-            contentItem: ColumnLayout {
-                spacing: 0
+            contentItem: Item {
+                implicitWidth: fileHeaderCol.implicitWidth
+                implicitHeight: fileHeaderCol.implicitHeight
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.control.lg
-                    spacing: Theme.space.sm
+                ColumnLayout {
+                    id: fileHeaderCol
 
-                    ShellChevron {
-                        Layout.leftMargin: Theme.space.sm
-                        direction: header.row.expanded ? "down" : "right"
-                        size: Theme.icon.sm
-                        color: root.muted
-                    }
-                    Text {
+                    width: parent.width
+                    spacing: 0
+
+                    Item {
                         Layout.fillWidth: true
-                        text: header.row.previousPath.length > 0 ? header.row.previousPath + " → " + header.row.path : header.row.path
-                        color: header.row.change === "deleted" ? root.muted : root.foreground
-                        font.family: root.mono
-                        font.pixelSize: Theme.fontSizeCode
-                        font.strikeout: header.row.change === "deleted"
-                        elide: Text.ElideMiddle
-                    }
-                    Text {
-                        objectName: "diffFilePartial"
-                        visible: header.row.partial
-                        text: qsTr("Partial diff preview")
-                        color: root.muted
-                        font.pixelSize: Theme.type.caption.size
-                        ToolTip.text: qsTr("This file is too large to show in full. Counts include all changes.")
-                        ToolTip.visible: partialHover.hovered
+                        implicitHeight: Theme.control.lg
 
-                        HoverHandler {
-                            id: partialHover
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Theme.space.sm
+
+                            ShellChevron {
+                                Layout.leftMargin: Theme.space.sm
+                                direction: header.row.expanded ? "down" : "right"
+                                size: Theme.icon.sm
+                                color: root.muted
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: header.row.previousPath.length > 0 ? header.row.previousPath + " → " + header.row.path : header.row.path
+                                color: header.row.change === "deleted" ? root.muted : root.foreground
+                                font.family: root.mono
+                                font.pixelSize: Theme.fontSizeCode
+                                font.strikeout: header.row.change === "deleted"
+                                elide: Text.ElideMiddle
+                            }
+                            Text {
+                                objectName: "diffFilePartial"
+                                visible: header.row.partial
+                                text: qsTr("Partial diff preview")
+                                color: root.muted
+                                font.pixelSize: Theme.type.caption.size
+                                ToolTip.text: qsTr("This file is too large to show in full. Counts include all changes.")
+                                ToolTip.visible: partialHover.hovered
+
+                                HoverHandler {
+                                    id: partialHover
+                                }
+                            }
+                            ShellButton {
+                                objectName: "diffCopyPath"
+                                subtle: true
+                                iconName: "copy"
+                                iconSize: Theme.icon.sm
+                                iconTint: root.muted
+                                implicitWidth: Theme.control.sm
+                                implicitHeight: Theme.control.sm
+                                Accessible.name: qsTr("Copy the path of %1").arg(header.row.path)
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Copy path")
+                                onClicked: Shell.dispatch("files.copyPath", {
+                                    path: header.row.path
+                                })
+                            }
+                            ShellButton {
+                                objectName: "diffOpenInEditor"
+                                // A thread's checkout has the file; a pull request's code may not.
+                                visible: root.source?.hasTurns ?? true
+                                // A file outside the thread's folder is not the thread's to open.
+                                enabled: header.inWorkspace.length > 0
+                                subtle: true
+                                iconName: "square-arrow-out-up-right"
+                                iconSize: Theme.icon.sm
+                                iconTint: root.muted
+                                implicitWidth: Theme.control.sm
+                                implicitHeight: Theme.control.sm
+                                Accessible.name: qsTr("Open %1 in the editor").arg(header.row.path)
+                                ToolTip.visible: hovered
+                                ToolTip.text: enabled ? qsTr("Open in editor") : qsTr("Not in this thread's folder")
+                                onClicked: Shell.dispatch("workspace.openFile", {
+                                    path: header.inWorkspace
+                                })
+                            }
+                            ShellButton {
+                                objectName: "diffFileMenu"
+                                visible: (root.source?.hasTurns ?? true) && root.editors.length > 0
+                                enabled: header.inWorkspace.length > 0
+                                subtle: true
+                                iconName: "ellipsis"
+                                iconSize: Theme.icon.sm
+                                iconTint: root.muted
+                                implicitWidth: Theme.control.sm
+                                implicitHeight: Theme.control.sm
+                                Accessible.name: qsTr("Actions for %1").arg(header.row.path)
+                                onClicked: fileMenu.show(this, header.inWorkspace)
+                            }
+                            ShellButton {
+                                readonly property bool viewed: (root.source?.viewedPaths ?? []).indexOf(header.row.path) >= 0
+
+                                objectName: "diffViewed"
+                                visible: typeof root.source?.setViewed === "function"
+                                subtle: true
+                                iconName: viewed ? "square-check" : "square"
+                                iconSize: Theme.icon.sm
+                                iconTint: viewed ? root.added : root.muted
+                                implicitWidth: Theme.control.sm
+                                implicitHeight: Theme.control.sm
+                                Accessible.name: viewed ? qsTr("Mark %1 not viewed").arg(header.row.path) : qsTr("Mark %1 viewed").arg(header.row.path)
+                                ToolTip.visible: hovered
+                                ToolTip.text: viewed ? qsTr("Viewed") : qsTr("Mark viewed")
+                                onClicked: root.source.setViewed(header.row.path, !viewed)
+                            }
+                            Text {
+                                visible: header.row.binary
+                                text: qsTr("binary")
+                                color: root.muted
+                                font.pixelSize: Theme.type.caption.size
+                            }
+                            Text {
+                                text: "+" + header.row.additions
+                                color: root.added
+                                font.pixelSize: Theme.type.meta.size
+                                font.features: { "tnum": 1 }
+                            }
+                            Text {
+                                Layout.rightMargin: Theme.space.sm
+                                text: "−" + header.row.deletions
+                                color: root.removed
+                                font.pixelSize: Theme.type.meta.size
+                                font.features: { "tnum": 1 }
+                            }
                         }
-                    }
-                    ShellButton {
-                        objectName: "diffCopyPath"
-                        subtle: true
-                        iconName: "copy"
-                        iconSize: Theme.icon.sm
-                        iconTint: root.muted
-                        implicitWidth: Theme.control.sm
-                        implicitHeight: Theme.control.sm
-                        Accessible.name: qsTr("Copy the path of %1").arg(header.row.path)
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Copy path")
-                        onClicked: Shell.dispatch("files.copyPath", {
-                            path: header.row.path
-                        })
-                    }
-                    ShellButton {
-                        objectName: "diffOpenInEditor"
-                        // A thread's checkout has the file; a pull request's code may not.
-                        visible: root.source?.hasTurns ?? true
-                        // A file outside the thread's folder is not the thread's to open.
-                        enabled: header.inWorkspace.length > 0
-                        subtle: true
-                        iconName: "square-arrow-out-up-right"
-                        iconSize: Theme.icon.sm
-                        iconTint: root.muted
-                        implicitWidth: Theme.control.sm
-                        implicitHeight: Theme.control.sm
-                        Accessible.name: qsTr("Open %1 in the editor").arg(header.row.path)
-                        ToolTip.visible: hovered
-                        ToolTip.text: enabled ? qsTr("Open in editor") : qsTr("Not in this thread's folder")
-                        onClicked: Shell.dispatch("workspace.openFile", {
-                            path: header.inWorkspace
-                        })
-                    }
-                    ShellButton {
-                        objectName: "diffFileMenu"
-                        visible: (root.source?.hasTurns ?? true) && root.editors.length > 0
-                        enabled: header.inWorkspace.length > 0
-                        subtle: true
-                        iconName: "ellipsis"
-                        iconSize: Theme.icon.sm
-                        iconTint: root.muted
-                        implicitWidth: Theme.control.sm
-                        implicitHeight: Theme.control.sm
-                        Accessible.name: qsTr("Actions for %1").arg(header.row.path)
-                        onClicked: fileMenu.show(this, header.inWorkspace)
-                    }
-                    ShellButton {
-                        readonly property bool viewed: (root.source?.viewedPaths ?? []).indexOf(header.row.path) >= 0
-
-                        objectName: "diffViewed"
-                        visible: typeof root.source?.setViewed === "function"
-                        subtle: true
-                        iconName: viewed ? "square-check" : "square"
-                        iconSize: Theme.icon.sm
-                        iconTint: viewed ? root.added : root.muted
-                        implicitWidth: Theme.control.sm
-                        implicitHeight: Theme.control.sm
-                        Accessible.name: viewed ? qsTr("Mark %1 not viewed").arg(header.row.path) : qsTr("Mark %1 viewed").arg(header.row.path)
-                        ToolTip.visible: hovered
-                        ToolTip.text: viewed ? qsTr("Viewed") : qsTr("Mark viewed")
-                        onClicked: root.source.setViewed(header.row.path, !viewed)
-                    }
-                    Text {
-                        visible: header.row.binary
-                        text: qsTr("binary")
-                        color: root.muted
-                        font.pixelSize: Theme.type.caption.size
-                    }
-                    Text {
-                        text: "+" + header.row.additions
-                        color: root.added
-                        font.pixelSize: Theme.type.meta.size
-                        font.features: { "tnum": 1 }
-                    }
-                    Text {
-                        Layout.rightMargin: Theme.space.sm
-                        text: "−" + header.row.deletions
-                        color: root.removed
-                        font.pixelSize: Theme.type.meta.size
-                        font.features: { "tnum": 1 }
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.control.lg - Theme.space.xs
-                    Layout.leftMargin: 2 * Theme.space.sm + Theme.icon.sm
-                    visible: header.waiting
-                    spacing: Theme.space.sm
-
-                    Text {
-                        objectName: "diffFileNote"
-                        text: header.row.note.length > 0 ? header.row.note : qsTr("Loading…")
-                        color: header.row.state === "error" ? root.removed : root.muted
-                        font.pixelSize: Theme.type.meta.size
-                        elide: Text.ElideRight
-                        Layout.maximumWidth: view.width - 6 * Theme.space.xl
-                    }
-                    ShellButton {
-                        objectName: "diffFileRetry"
-                        visible: header.row.state === "error"
-                        subtle: true
-                        implicitHeight: Theme.control.sm
-                        text: qsTr("Retry loading diff")
-                        onClicked: root.source.retryFile(header.row.path)
                     }
                     Item {
                         Layout.fillWidth: true
+                        implicitHeight: Theme.control.lg - Theme.space.xs
+                        Layout.leftMargin: 2 * Theme.space.sm + Theme.icon.sm
+                        visible: header.waiting
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Theme.space.sm
+
+                            Item {
+                                implicitWidth: Math.min(diffFileNoteText.implicitWidth, Math.max(0, view.width - 6 * Theme.space.xl))
+                                implicitHeight: diffFileNoteText.implicitHeight
+
+                                Text {
+                                    id: diffFileNoteText
+
+                                    objectName: "diffFileNote"
+                                    anchors.fill: parent
+                                    text: header.row.note.length > 0 ? header.row.note : qsTr("Loading…")
+                                    color: header.row.state === "error" ? root.removed : root.muted
+                                    font.pixelSize: Theme.type.meta.size
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            ShellButton {
+                                objectName: "diffFileRetry"
+                                visible: header.row.state === "error"
+                                subtle: true
+                                implicitHeight: Theme.control.sm
+                                text: qsTr("Retry loading diff")
+                                onClicked: root.source.retryFile(header.row.path)
+                            }
+                            Item {
+                                Layout.fillWidth: true
+                            }
+                        }
                     }
                 }
             }
@@ -1129,103 +1164,111 @@ Rectangle {
         Overlay.modal: ShellScrim {}
         background: ShellPopoverSurface {}
 
-        contentItem: ColumnLayout {
-            spacing: Theme.space.sm
+        contentItem: Item {
+            implicitWidth: commentCol.implicitWidth
+            implicitHeight: commentCol.implicitHeight
 
-            Text {
-                Layout.fillWidth: true
-                text: qsTr("Comment on %1").arg(commentPopup.path)
-                color: root.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.DemiBold
-                elide: Text.ElideMiddle
-            }
-            Text {
-                objectName: "diffCommentHeading"
-                Layout.fillWidth: true
-                // What the comment is about, as its range is named.
-                readonly property int last: Math.max(commentPopup.first, parseInt(commentLast.text) || commentPopup.first)
-                text: last > commentPopup.first ? qsTr("Lines %1-%2").arg(commentPopup.first).arg(last) : qsTr("Line %1").arg(commentPopup.first)
-                color: root.muted
-                font.pixelSize: Theme.type.meta.size
-            }
-            RowLayout {
-                Layout.fillWidth: true
+            ColumnLayout {
+                id: commentCol
+
+                width: parent.width
                 spacing: Theme.space.sm
 
                 Text {
-                    text: qsTr("From line %1 to").arg(commentPopup.first)
+                    Layout.fillWidth: true
+                    text: qsTr("Comment on %1").arg(commentPopup.path)
+                    color: root.foreground
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideMiddle
+                }
+                Text {
+                    objectName: "diffCommentHeading"
+                    Layout.fillWidth: true
+                    // What the comment is about, as its range is named.
+                    readonly property int last: Math.max(commentPopup.first, parseInt(commentLast.text) || commentPopup.first)
+                    text: last > commentPopup.first ? qsTr("Lines %1-%2").arg(commentPopup.first).arg(last) : qsTr("Line %1").arg(commentPopup.first)
                     color: root.muted
                     font.pixelSize: Theme.type.meta.size
                 }
-                ShellTextField {
-                    id: commentLast
-
-                    objectName: "diffCommentLast"
-                    Layout.preferredWidth: 2 * Theme.space.xl
-                    implicitHeight: Theme.control.md
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    Accessible.name: qsTr("Last line")
-                }
-                Item {
+                RowLayout {
                     Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    Text {
+                        text: qsTr("From line %1 to").arg(commentPopup.first)
+                        color: root.muted
+                        font.pixelSize: Theme.type.meta.size
+                    }
+                    ShellTextField {
+                        id: commentLast
+
+                        objectName: "diffCommentLast"
+                        implicitWidth: 2 * Theme.space.xl
+                        implicitHeight: Theme.control.md
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        Accessible.name: qsTr("Last line")
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                    }
                 }
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 3 * Theme.control.md
-                radius: Theme.radiusMd
-                color: Theme.palette.color("input", "#141416")
-                border.color: commentNote.activeFocus ? Theme.palette.color("focus", "#3b82f6") : root.borderColor
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 3 * Theme.control.md
+                    radius: Theme.radiusMd
+                    color: Theme.palette.color("input", "#141416")
+                    border.color: commentNote.activeFocus ? Theme.palette.color("focus", "#3b82f6") : root.borderColor
 
-                ScrollView {
-                    anchors.fill: parent
-                    anchors.margins: Theme.space.sm
+                    ScrollView {
+                        anchors.fill: parent
+                        anchors.margins: Theme.space.sm
 
-                    // Enter starts a new line; mod+enter adds the comment.
-                    TextArea {
-                        id: commentNote
+                        // Enter starts a new line; mod+enter adds the comment.
+                        TextArea {
+                            id: commentNote
 
-                        objectName: "diffCommentNote"
-                        placeholderText: qsTr("What should change here?")
-                        Accessible.name: qsTr("Comment")
-                        placeholderTextColor: root.muted
-                        color: root.foreground
-                        wrapMode: TextEdit.Wrap
-                        background: null
-                        font.pixelSize: Theme.type.body.size
-                        // Before the window's shortcuts take it.
-                        Keys.onShortcutOverride: event => {
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)))
-                                event.accepted = true;
-                        }
-                        Keys.onPressed: event => {
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))) {
-                                event.accepted = true;
-                                if (commentNote.text.trim().length > 0)
-                                    commentPopup.submit();
+                            objectName: "diffCommentNote"
+                            placeholderText: qsTr("What should change here?")
+                            Accessible.name: qsTr("Comment")
+                            placeholderTextColor: root.muted
+                            color: root.foreground
+                            wrapMode: TextEdit.Wrap
+                            background: null
+                            font.pixelSize: Theme.type.body.size
+                            // Before the window's shortcuts take it.
+                            Keys.onShortcutOverride: event => {
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)))
+                                    event.accepted = true;
+                            }
+                            Keys.onPressed: event => {
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))) {
+                                    event.accepted = true;
+                                    if (commentNote.text.trim().length > 0)
+                                        commentPopup.submit();
+                                }
                             }
                         }
                     }
                 }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.space.sm
-
-                Item {
+                RowLayout {
                     Layout.fillWidth: true
-                }
-                ShellButton {
-                    text: qsTr("Cancel")
-                    onClicked: commentPopup.close()
-                }
-                ShellButton {
-                    objectName: "diffCommentAdd"
-                    primary: true
-                    text: qsTr("Add to prompt")
-                    enabled: commentNote.text.trim().length > 0
-                    onClicked: commentPopup.submit()
+                    spacing: Theme.space.sm
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+                    ShellButton {
+                        text: qsTr("Cancel")
+                        onClicked: commentPopup.close()
+                    }
+                    ShellButton {
+                        objectName: "diffCommentAdd"
+                        primary: true
+                        text: qsTr("Add to prompt")
+                        enabled: commentNote.text.trim().length > 0
+                        onClicked: commentPopup.submit()
+                    }
                 }
             }
         }

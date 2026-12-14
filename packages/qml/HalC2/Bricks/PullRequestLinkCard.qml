@@ -52,88 +52,96 @@ ToolTip {
     width: Math.min(320, contentItem.implicitWidth + leftPadding + rightPadding)
     padding: 12
     background: ShellPopoverSurface {}
-    contentItem: ColumnLayout {
-        spacing: 4
+    contentItem: Item {
+        implicitWidth: cardCol.implicitWidth
+        implicitHeight: cardCol.implicitHeight
 
-        Label {
-            visible: card.status === "failed"
-            Layout.maximumWidth: 296
-            textFormat: Text.PlainText
-            text: card.address
-            color: card.muted
-            font.family: card.uiFamily
-            font.pixelSize: Theme.type.meta.size
-            wrapMode: Text.WrapAnywhere
-        }
-        RowLayout {
-            visible: card.status === "ready"
-            spacing: Theme.space.sm
+        ColumnLayout {
+            id: cardCol
+
+            width: parent.width
+            spacing: 4
+
             Label {
-                Layout.maximumWidth: 180
+                visible: card.status === "failed"
+                Layout.maximumWidth: 296
                 textFormat: Text.PlainText
-                text: card.preview.repository ?? ""
-                color: card.muted
-                elide: Text.ElideRight
-                font.family: card.uiFamily
-                font.pixelSize: Theme.type.caption.size
-            }
-            Label {
-                textFormat: Text.PlainText
-                text: "#" + (card.preview.number ?? "")
-                color: card.muted
-                font.family: card.uiFamily
-                font.pixelSize: Theme.type.caption.size
-            }
-            Label {
-                text: "·"
-                color: card.muted
-                font.pixelSize: Theme.type.caption.size
-                Accessible.ignored: true
-            }
-            Label {
-                textFormat: Text.PlainText
-                text: card.preview.stateLabel ?? ""
-                color: card.stateColor(card.preview.state ?? "")
-                font.family: card.uiFamily
-                font.pixelSize: Theme.type.caption.size
-            }
-        }
-        Label {
-            visible: card.status === "ready"
-            Layout.maximumWidth: 296
-            textFormat: Text.PlainText
-            text: card.preview.title ?? ""
-            color: card.foreground
-            wrapMode: Text.Wrap
-            font.family: card.uiFamily
-            font.pixelSize: Theme.type.body.size
-            font.weight: Font.Medium
-        }
-        RowLayout {
-            visible: card.status === "ready"
-            spacing: Theme.space.sm
-            Layout.topMargin: 4
-            Label {
-                Layout.maximumWidth: 180
-                textFormat: Text.PlainText
-                text: card.preview.author ?? ""
-                color: card.muted
-                elide: Text.ElideRight
-                font.family: card.uiFamily
-                font.pixelSize: Theme.type.meta.size
-            }
-            Label {
-                text: "·"
-                color: card.muted
-                font.pixelSize: Theme.type.meta.size
-                Accessible.ignored: true
-            }
-            Label {
-                textFormat: Text.PlainText
-                text: qsTr("opened %1").arg(card.preview.opened ?? "")
+                text: card.address
                 color: card.muted
                 font.family: card.uiFamily
                 font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.WrapAnywhere
+            }
+            RowLayout {
+                visible: card.status === "ready"
+                spacing: Theme.space.sm
+                Label {
+                    Layout.maximumWidth: 180
+                    textFormat: Text.PlainText
+                    text: card.preview.repository ?? ""
+                    color: card.muted
+                    elide: Text.ElideRight
+                    font.family: card.uiFamily
+                    font.pixelSize: Theme.type.caption.size
+                }
+                Label {
+                    textFormat: Text.PlainText
+                    text: "#" + (card.preview.number ?? "")
+                    color: card.muted
+                    font.family: card.uiFamily
+                    font.pixelSize: Theme.type.caption.size
+                }
+                Label {
+                    text: "·"
+                    color: card.muted
+                    font.pixelSize: Theme.type.caption.size
+                    Accessible.ignored: true
+                }
+                Label {
+                    textFormat: Text.PlainText
+                    text: card.preview.stateLabel ?? ""
+                    color: card.stateColor(card.preview.state ?? "")
+                    font.family: card.uiFamily
+                    font.pixelSize: Theme.type.caption.size
+                }
+            }
+            Label {
+                visible: card.status === "ready"
+                Layout.maximumWidth: 296
+                textFormat: Text.PlainText
+                text: card.preview.title ?? ""
+                color: card.foreground
+                wrapMode: Text.Wrap
+                font.family: card.uiFamily
+                font.pixelSize: Theme.type.body.size
+                font.weight: Font.Medium
+            }
+            RowLayout {
+                visible: card.status === "ready"
+                spacing: Theme.space.sm
+                Layout.topMargin: 4
+                Label {
+                    Layout.maximumWidth: 180
+                    textFormat: Text.PlainText
+                    text: card.preview.author ?? ""
+                    color: card.muted
+                    elide: Text.ElideRight
+                    font.family: card.uiFamily
+                    font.pixelSize: Theme.type.meta.size
+                }
+                Label {
+                    text: "·"
+                    color: card.muted
+                    font.pixelSize: Theme.type.meta.size
+                    Accessible.ignored: true
+                }
+                Label {
+                    textFormat: Text.PlainText
+                    text: qsTr("opened %1").arg(card.preview.opened ?? "")
+                    color: card.muted
+                    font.family: card.uiFamily
+                    font.pixelSize: Theme.type.meta.size
+                }
             }
         }
     }
