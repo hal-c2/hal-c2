@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25711
 #   https://github.com/pingdotgg/t3code/pull/36367
 #   https://github.com/pingdotgg/t3code/pull/36727
+#   https://github.com/pingdotgg/t3code/pull/33725
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -760,3 +761,17 @@ Feature: Usage
     Given the provider's default home contains usage history
     When the user changes the default account to use another home
     Then the usage report still includes the original home's history
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc @shared
+  Scenario: A missing model rate prompts an early price refresh
+    Given the cached daily rates omit a model that now has a published price
+    When the MC scans usage of that model
+    Then the same scan uses the newly fetched price
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc
+  Scenario: An unpriced model triggers only one successful check per price table
+    Given the MC refreshed prices for a missing model and still found no rate
+    When another scan finds the same model before the next daily refresh
+    Then it reuses the table without requesting it again

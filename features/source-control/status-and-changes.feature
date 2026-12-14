@@ -5,6 +5,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35766
 #   https://github.com/pingdotgg/t3code/pull/29625
 #   https://github.com/pingdotgg/t3code/pull/31781
+#   https://github.com/pingdotgg/t3code/pull/36870
+#   https://github.com/pingdotgg/t3code/pull/29155
+#   https://github.com/pingdotgg/t3code/pull/33845
 #   https://github.com/pingdotgg/t3code/pull/34460
 #   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
@@ -230,6 +233,7 @@ Feature: Repository status and working tree changes
     Then the Changes totals show the three working tree lines
     And they are never counted against the remote's default branch
 
+  # Upstream #33845: a zero Git fetch interval also stops the status upstream fetch.
   @mc
   Scenario: A fetch interval of zero never fetches on its own
     Given the automatic Git fetch interval is 0 seconds
@@ -839,3 +843,16 @@ Feature: Repository status and working tree changes
     Given origin lists a GitHub URL followed by a GitLab mirror
     When the user checks the current branch
     Then the branch still shows its GitHub pull request
+
+  # Upstream #29155: git status refresh reads local status once unless refs moved.
+  @backlog @mc
+  Scenario: A refresh reads local Git status once when refs stay unchanged
+    When the MC refreshes Git status and fetching leaves all refs unchanged
+    Then the MC reads local status only once
+
+  # Upstream #36870: skip the full untracked scan when Git status shows none.
+  @backlog @mc
+  Scenario: A clean Git status avoids a second scan for untracked files
+    Given Git status includes untracked files and reports none
+    When the MC computes branch totals
+    Then it performs no further scan for untracked files

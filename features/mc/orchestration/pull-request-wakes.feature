@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/37032
+#   https://github.com/pingdotgg/t3code/pull/33452
 #   https://github.com/pingdotgg/t3code/pull/34624
 #   https://github.com/pingdotgg/t3code/pull/25437
 #   https://github.com/pingdotgg/t3code/pull/24871
@@ -638,3 +639,10 @@ Feature: A thread hears when a pull request it owns needs attention
     Given a review bot starts a comment with a long HTML badge followed by a warning about `Promise<void>`
     When the comment wakes the thread
     Then the quote omits the badge before shortening the text and keeps `Promise<void>` intact
+
+  # Upstream #33452: a failed comments read no longer hides PR check updates.
+  @backlog @mc @plugin-github
+  Scenario: A failed comment read still lets check updates wake the agent
+    Given the agent watches a pull request for check changes
+    When a check finishes and the MC can read the checks but cannot read comments
+    Then the agent wakes with the new check result

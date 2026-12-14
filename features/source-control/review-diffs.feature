@@ -1,6 +1,8 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35929
 #   https://github.com/pingdotgg/t3code/pull/36302
+#   https://github.com/pingdotgg/t3code/pull/35304
+#   https://github.com/pingdotgg/t3code/pull/33310
 #   https://github.com/pingdotgg/t3code/pull/29575
 #   https://github.com/pingdotgg/t3code/pull/27960
 #   https://github.com/pingdotgg/t3code/pull/29579
@@ -803,3 +805,17 @@ Feature: Reviewing working tree and branch changes
     Given a checkout has tracked edits and both small and oversized untracked files
     When the user reviews changes
     Then the ordinary changes appear with an omission notice for the oversized file
+
+  # Upstream #33310: diff file tree shows added and deleted files before their patches load.
+  @backlog @mc @shared
+  Scenario: The file list shows change types before individual patches arrive
+    Given changes include an untracked file and a deleted file
+    When the user opens Changes before either patch loads
+    Then the files already show as added and deleted respectively
+
+  # Upstream #35304: repeated diff blocks no longer crash the viewer.
+  @backlog @shared
+  Scenario: Repeated diff sections for one file can be folded independently
+    Given a diff contains two sections for the same file
+    When the user folds the second section
+    Then the first section stays open and the second is folded

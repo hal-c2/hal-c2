@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35728
+#   https://github.com/pingdotgg/t3code/pull/36898
 #   https://github.com/pingdotgg/t3code/pull/29956
 #   https://github.com/pingdotgg/t3code/pull/23496
 #   https://github.com/pingdotgg/t3code/pull/24571
@@ -410,3 +411,10 @@ Feature: The MC's event store and projections
     Given a database write takes longer than 15 seconds
     When a connected client checks the connection during the write
     Then the MC answers in time to keep the client connected
+
+  # Upstream #36898: a malformed message could block startup when the queue index was built.
+  @backlog @mc @priority-high
+  Scenario: A malformed stored message does not block startup or queue counts
+    Given a stored user message has a malformed payload alongside a valid queued message
+    When the MC starts and reads the queue
+    Then it reports one queued message

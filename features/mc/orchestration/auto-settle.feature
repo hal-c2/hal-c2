@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36896
 #   https://github.com/pingdotgg/t3code/pull/24617
 #   https://github.com/pingdotgg/t3code/pull/17789
 #   https://github.com/pingdotgg/t3code/pull/15783
@@ -329,3 +330,10 @@ Feature: Threads settle on their own
     When settle on merge is evaluated
     Then it compares against the last message the user wrote, so the thread settles
     And a message the user writes after the merge keeps it active
+
+  # Upstream #36896: a self-settle survives a queued message steered into the turn.
+  @backlog @mc @shared @priority-high
+  Scenario: Sending a queued message into the current turn preserves its pending settle
+    Given the agent asked to settle the thread after this turn
+    When the user sends a queued message into that turn and the turn ends
+    Then the thread settles

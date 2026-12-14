@@ -3,6 +3,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36635
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/31640
+#   https://github.com/pingdotgg/t3code/pull/14424
+#   https://github.com/pingdotgg/t3code/pull/34639
+#   https://github.com/pingdotgg/t3code/pull/32349
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -954,3 +957,31 @@ Feature: Runs and turns
     Given a run started five minutes ago
     When a steer starts a replacement attempt
     Then every client counts those five minutes in the run's elapsed time
+
+  # Upstream #32349: the next turn no longer waits for the previous turn's git status refresh.
+  @backlog @mc @priority-high
+  Scenario: The next turn can start during the previous Git status refresh
+    Given a turn has finished its checkpoint and the Git status refresh is still pending
+    When a follow-up is ready to run
+    Then the follow-up starts without waiting for the refresh
+
+  # Upstream #34639: turn recovery covers interrupted and cancelled runs' abandoned turns.
+  @backlog @mc @priority-high
+  Scenario Outline: A follow-up recovers abandoned turns on superseded attempts
+    Given a run that was <state> left a provider turn running on an earlier attempt
+    When the user sends a follow-up
+    Then the MC stops the abandoned turn before starting the follow-up
+
+    Examples:
+      | state |
+      | interrupted |
+      | cancelled |
+      | rolled back |
+
+  # Upstream #14424: a failed turn start no longer leaves the thread stuck starting.
+  @backlog @mc @shared @priority-high
+  Scenario: Exhausting turn start retries releases the thread once storage recovers
+    Given the MC exhausted its attempts to start a turn while storage was unavailable
+    When storage recovers
+    Then the thread shows "Turn failed to start" once
+    And the next queued message can run

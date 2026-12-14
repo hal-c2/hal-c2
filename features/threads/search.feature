@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24637
 #   https://github.com/pingdotgg/t3code/pull/31593
 #   https://github.com/pingdotgg/t3code/pull/37022
+#   https://github.com/pingdotgg/t3code/pull/34402
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -323,3 +324,10 @@ Feature: Searching threads
     Given a message mentions "pkg/__init__.py"
     When the user searches for "__init__.py"
     Then the message matches with the underscores intact
+
+  # Upstream #34402: keep thread find working with many matches in one row.
+  @backlog @shared @priority-high
+  Scenario: Find handles many matches in a single message
+    Given one message contains 200000 occurrences of "ab"
+    When the user finds "ab" in the thread
+    Then all 200000 matches can be visited in order

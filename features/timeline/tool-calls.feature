@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30290
 #   https://github.com/pingdotgg/t3code/pull/24042
 #   https://github.com/pingdotgg/t3code/pull/36321
+#   https://github.com/pingdotgg/t3code/pull/34332
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1661,3 +1662,10 @@ Feature: Tool calls and file changes
     Given a group of tool calls viewed three images
     When the user opens the second from its expanded call
     Then the user can go back to the first or forward to the third
+
+  # Upstream #34332: preserve Unicode during command output overwrites.
+  @backlog @mc @shared
+  Scenario: Command output overwrites respect wide and combining characters
+    Given a command printed "界éa"
+    When the command replaces the fourth terminal column with "Z"
+    Then the output reads "界éZ"

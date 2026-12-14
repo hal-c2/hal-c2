@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35854
+#   https://github.com/pingdotgg/t3code/pull/13794
 #   https://github.com/pingdotgg/t3code/pull/21592
 #   https://github.com/pingdotgg/t3code/pull/33150
 #   https://github.com/pingdotgg/t3code/pull/33153
@@ -328,3 +329,19 @@ Feature: Installing and uninstalling
   Scenario: A failed installer identifies the missing archive
     When the release archive download fails in a noninteractive install
     Then the error names the archive that could not be downloaded
+
+  # Blocked with the install script above.
+  # Upstream #13794: Launching through PATH finds Cursor helpers in the installation.
+  @backlog @blocked @mc @plugin-cursor @priority-high
+  Scenario: Launching through PATH finds Cursor helpers in the installation
+    Given the project contains a namesake of an installed Cursor helper
+    When the user starts the installed command through PATH from that project
+    Then the MC uses the helper from its installation
+
+  # Blocked with the install script above.
+  # Upstream #13794: Updating an installation leaves a customized launcher alone.
+  @backlog @blocked @mc @priority-high
+  Scenario: Updating an installation leaves a customized launcher alone
+    Given the user replaced the installed command with a custom script
+    When the user runs the command line update
+    Then the custom script remains unchanged

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36856
+#   https://github.com/pingdotgg/t3code/pull/36846
 #   https://github.com/pingdotgg/t3code/pull/24472
 #   https://github.com/pingdotgg/t3code/pull/23672
 #   https://github.com/pingdotgg/t3code/pull/16581
@@ -316,6 +318,21 @@ Feature: Settings scopes and inheritance
       And the secret store holds the earlier value
 
   Rule: The user chooses where settings apply
+
+    # Upstream #36856: Settings > Projects list follows the selected environment.
+    @backlog @shared
+    Scenario: Opening project settings keeps the selected environment
+      Given only "api" is checked out on the selected environment "Build box"
+      When the user opens Projects in settings
+      Then only "api" is listed
+      And opening "api" keeps "Build box" selected
+
+    # Upstream #36846: show Browser device preferences read-only for projects.
+    @backlog @desktop
+    Scenario: Browser device preferences are read-only in project and checkout settings
+      When the user views Browser settings for a project or checkout
+      Then device preferences including the default profile are read-only with an explanation of where to edit them
+      But the user can still override agent access
 
     @desktop
     Scenario: The page states the project and environment being edited

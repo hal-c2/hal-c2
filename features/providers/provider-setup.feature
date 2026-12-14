@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36392
+#   https://github.com/pingdotgg/t3code/pull/36917
 #   https://github.com/pingdotgg/t3code/pull/21524
 #   https://github.com/pingdotgg/t3code/pull/33974
 #   https://github.com/pingdotgg/t3code/pull/33975
@@ -722,3 +723,10 @@ Feature: Provider setup, updates and sign-in
     Given an environment supplies a sign-in address with a script scheme
     When the user tries to open it
     Then the client refuses the address without executing it
+
+  # Upstream #36917: recognize Windows Volta provider installs.
+  @backlog @shared @priority-low
+  Scenario: Windows provider updates recognize Volta command scripts
+    Given Volta installed a provider on Windows with a generated command script and matching package
+    When a new version is available
+    Then the user can update the provider in the app

@@ -16,6 +16,11 @@
 #   https://github.com/pingdotgg/t3code/pull/33575
 #   https://github.com/pingdotgg/t3code/pull/31748
 #   https://github.com/pingdotgg/t3code/pull/37019
+#   https://github.com/pingdotgg/t3code/pull/36879
+#   https://github.com/pingdotgg/t3code/pull/34498
+#   https://github.com/pingdotgg/t3code/pull/34621
+#   https://github.com/pingdotgg/t3code/pull/36872
+#   https://github.com/pingdotgg/t3code/pull/34775
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -737,6 +742,7 @@ Feature: Claude
 
   # Upstream #34482: on mobile, tapping "Keep full history" hid the idle-compaction notice so the
   # user could not toggle back to compacting before sending.
+  # Upstream #36872: The phone lets the user toggle between compacting and keeping full history.
   @backlog @mobile @priority-high
   Scenario: Switching to full history on mobile keeps the toggle to compact first
     Given a long idle Claude thread on mobile offers to compact before sending
@@ -3295,3 +3301,42 @@ Feature: Claude
     Given a Claude tool result includes structured data and an image whose bytes were stripped
     When the app receives the tool result
     Then it can display the structured data without waiting for the missing image
+
+  # Upstream #34775: rename the native session when the thread title changes.
+  @backlog @shared
+  Scenario: A changed thread title reaches the native Claude session
+    Given the user renamed a thread with an existing Claude session
+    When the next turn starts
+    Then Claude lists that session under the new thread title
+
+  # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
+  @backlog @shared @priority-high
+  Scenario: Claude reports its refusal to bypass permissions as root
+    When Claude exits before starting a turn because it refuses to bypass permissions as root
+    Then the user sees Claude's explanation of the refusal
+
+  # Upstream #34498: switching the Claude model no longer blocks a later provider switch.
+  @backlog @shared @priority-high
+  Scenario: Changing the Claude model leaves an idle thread free to switch provider
+    Given Claude confirmed a model change and has no background work
+    When the user sends the next message to another provider
+    Then the new provider starts without requiring a force stop
+
+  # Upstream #36879: Claude /rename now retitles the T3 thread.
+  @backlog @shared
+  Scenario: A successful Claude rename updates the thread title
+    When Claude confirms "/rename Fix checkout" in the current thread
+    Then the thread is titled "Fix checkout"
+
+  # Upstream #36872: Editing a queued message hides the idle compaction choice.
+  @backlog @mobile @priority-high
+  Scenario: Editing a queued message hides the idle compaction choice
+    Given a long idle Claude thread offers to compact before sending on mobile
+    When the user edits a queued message
+    Then the compaction choice is hidden until editing ends
+
+  # Upstream #36872: VoiceOver explains what compacting before the next message will do.
+  @backlog @mobile @priority-low
+  Scenario: VoiceOver explains what compacting before the next message will do
+    When a long idle Claude thread offers to compact before sending on mobile
+    Then VoiceOver announces how many tokens will be compacted before the next message

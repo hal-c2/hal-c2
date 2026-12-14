@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34658
+#   https://github.com/pingdotgg/t3code/pull/34670
 #   https://github.com/pingdotgg/t3code/pull/21757
 #   https://github.com/pingdotgg/t3code/pull/27249
 #   https://github.com/pingdotgg/t3code/pull/23348
@@ -280,3 +282,15 @@ Feature: Accessibility on phones and tablets
     When the thread starts working, asks for approval or input, finishes, fails, or stops
     Then the screen reader announces each state change
     And background task or subagent updates do not interrupt with extra announcements
+
+  # Upstream #34670: iOS composer text follows the system text size.
+  @backlog @mobile @priority-low
+  Scenario: The iOS composer follows the system text size
+    When the user increases the iOS text size while drafting a message
+    Then the draft text grows along with the conversation
+
+  # Upstream #34658: VoiceOver names the iOS message box.
+  @backlog @mobile
+  Scenario: VoiceOver identifies what the composer is asking for
+    When the user reaches the composer with VoiceOver while declining an approval
+    Then VoiceOver announces that the user can send feedback to decline the request

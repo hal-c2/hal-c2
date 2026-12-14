@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/32115
+#   https://github.com/pingdotgg/t3code/pull/27716
+#   https://github.com/pingdotgg/t3code/pull/36821
 #   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
@@ -482,3 +484,30 @@ Feature: Scheduled tasks
     Given a scheduled task requests a fresh session in its bound thread
     When the MC refuses the send
     Then the task's last error still gives the specific reason when reopened
+
+  # Upstream #36821: scheduled tasks in a non-Git project run in its folder instead of failing.
+  @backlog @mc @shared
+  Scenario: Scheduled tasks outside Git run in the project folder
+    Given a project folder is outside any Git repository
+    When the user saves a scheduled task requesting a new worktree
+    Then the task is saved to run in the project folder
+    And its runs start there
+
+  # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
+  @backlog @mc @priority-high
+  Scenario: Agent task lookup requires both the requested task and project to match
+    Given task "nightly" belongs to project "api"
+    When the agent lists task "nightly" scoped to another project
+    Then no tasks are returned
+
+  # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
+  @backlog @mc @priority-high
+  Scenario Outline: Listing or editing a scheduled task never reveals its webhook URL
+    Given a scheduled task has a webhook trigger
+    When the agent <action>
+    Then the response omits the webhook URL
+
+    Examples:
+      | action |
+      | lists the task |
+      | changes its title |

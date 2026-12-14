@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/29143
+#   https://github.com/pingdotgg/t3code/pull/33774
 #   https://github.com/pingdotgg/t3code/pull/24482
 #   https://github.com/pingdotgg/t3code/pull/25532
 #   https://github.com/pingdotgg/t3code/pull/33126
@@ -1752,3 +1753,10 @@ Feature: Writing to an agent from a phone
   Scenario: Duplicate review and question attachments count once
     When the user attaches the same file twice to a review comment or a question answer
     Then only one copy counts towards the attachment limit
+
+  # Upstream #33774: typing before a chip no longer leaves the iOS caret behind.
+  @backlog @mobile @priority-high
+  Scenario: Autocorrect before an attachment keeps typing in order
+    Given the user is typing just before an attached image on iOS
+    When the keyboard corrects "im" to "I’m" and the user types " ok"
+    Then the text before the image reads "I’m ok"

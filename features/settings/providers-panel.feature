@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35612
+#   https://github.com/pingdotgg/t3code/pull/36906
+#   https://github.com/pingdotgg/t3code/pull/35176
 #   https://github.com/pingdotgg/t3code/pull/29627
 #   https://github.com/pingdotgg/t3code/pull/26823
 #   https://github.com/pingdotgg/t3code/pull/23183
@@ -1398,6 +1400,26 @@ Feature: Providers settings panel
       And it is explained that custom models are always shown in the picker
 
   Rule: Custom models
+
+    # Upstream #36906: successive custom model saves keep earlier edits.
+    @backlog @shared @priority-high
+    Scenario: Successive custom model saves retain earlier edits
+      Given the user renamed a custom model and the settings update has not arrived yet
+      When the user saves another custom model on the same provider
+      Then both the new name and the added model are saved
+
+    # Upstream #35176: retain custom model drafts until saved.
+    @backlog @shared
+    Scenario: A cancelled save cannot dismiss a replacement model draft
+      Given the user cancelled a pending addition and began entering another model
+      When the earlier save finishes
+      Then the new draft remains open and unchanged
+
+    # Upstream #35176: retain custom model drafts until saved.
+    @backlog @shared
+    Scenario: A custom model draft survives a failed save
+      When the user adds "my-model" and saving fails
+      Then the draft still contains "my-model" ready to retry
 
     @desktop
     Scenario: Adding a custom model with its own options

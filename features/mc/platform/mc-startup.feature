@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/31543
 #   https://github.com/pingdotgg/t3code/pull/32053
+#   https://github.com/pingdotgg/t3code/pull/33840
 #   https://github.com/pingdotgg/t3code/pull/23356
 #   https://github.com/pingdotgg/t3code/pull/33068
 #   https://github.com/pingdotgg/t3code/pull/27465
@@ -736,3 +737,10 @@ Feature: Starting the MC
     Given an MC already serves the selected home
     When the user tries to start another from a linked worktree
     Then the refusal gives the pairing command for the running MC's home
+
+  # Upstream #33840: preserve whitespace in POSIX PATH directories.
+  @backlog @mc @priority-low
+  Scenario: Command discovery preserves spaces at the ends of POSIX search paths
+    Given a provider command is installed only in the directory "/opt/tools " on PATH
+    When the MC looks for the command on Linux
+    Then it finds the command in "/opt/tools "

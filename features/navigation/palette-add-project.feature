@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26376
 #   https://github.com/pingdotgg/t3code/pull/25236
 #   https://github.com/pingdotgg/t3code/pull/24016
 #   https://github.com/pingdotgg/t3code/pull/32605
@@ -352,3 +353,15 @@ Feature: Adding a project from the command palette
     Given the user is adding a project from the palette with a screen reader
     When focus reaches the button that adds the project
     Then the screen reader announces its shortcut
+
+  # Upstream #26376: add-project folder search matches substrings and fuzzy subsequences.
+  @backlog @shared
+  Scenario Outline: Project folder search ranks substrings ahead of fuzzy matches
+    Given the current folder contains "webnex", "webnext", "app-webnex", "mywebnex" and "artmann-web-next"
+    When the user searches for "webnex" while choosing a <destination>
+    Then those folders are offered in that order
+
+    Examples:
+      | destination |
+      | local project folder |
+      | clone destination |

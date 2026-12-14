@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/31780
+#   https://github.com/pingdotgg/t3code/pull/36912
 #   https://github.com/pingdotgg/t3code/pull/30625
 #   https://github.com/pingdotgg/t3code/pull/30623
 #   https://github.com/pingdotgg/t3code/pull/30624
@@ -316,3 +317,10 @@ Feature: Dictating to an environment
     Given the voice dictionary spells "React" with the alias "瑞安特"
     When the user dictates "我用瑞安特写前端" and "reactを使う"
     Then the transcripts read "我用React写前端" and "Reactを使う"
+
+  # Upstream #36912: voice cleanup pinned to an ACP provider uses the text model.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: Voice cleanup uses the text model when the selected agent cannot generate text
+    Given voice cleanup names an ACP registry agent without text generation
+    When the user asks to clean up a transcript
+    Then the configured text generation model cleans it up

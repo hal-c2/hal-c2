@@ -8,6 +8,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36595
 #   https://github.com/pingdotgg/t3code/pull/36602
 #   https://github.com/pingdotgg/t3code/pull/31929
+#   https://github.com/pingdotgg/t3code/pull/33125
+#   https://github.com/pingdotgg/t3code/pull/34329
+#   https://github.com/pingdotgg/t3code/pull/35122
 #   https://github.com/pingdotgg/t3code/pull/27353
 #   https://github.com/pingdotgg/t3code/pull/34360
 #   https://github.com/pingdotgg/t3code/pull/34578
@@ -186,6 +189,19 @@ Feature: Viewing and editing files
       Given the user closed a file and an agent edited it on the host
       When the user reopens the file
       Then the viewer shows the new text
+
+    # Upstream #34329: show TAR hard links in archive previews.
+    @backlog @desktop @mobile @priority-low
+    Scenario: A broken TAR hard link explains why it cannot be previewed
+      When the user previews a TAR hard link whose target is missing
+      Then the preview reports the missing target
+
+    # Upstream #34329: show TAR hard links in archive previews.
+    @backlog @desktop @mobile @priority-low
+    Scenario: A TAR hard link previews the earlier file it names
+      Given "alias.txt" in a TAR archive links to an earlier "original.txt"
+      When the user previews "alias.txt"
+      Then it has the same contents and size as "original.txt"
 
     @mc
     Scenario: Reading a text file returns its contents
@@ -1327,6 +1343,13 @@ Feature: Viewing and editing files
 
   Rule: Editing
 
+    # Upstream #35122: typing in the file editor no longer jumps to the prompt.
+    @backlog @desktop @priority-high
+    Scenario: Typing in a file after sending a comment stays in the file
+      Given the user sent a comment on a line of an open file
+      When the user types "QW" in that file
+      Then both letters go into the file and the composer stays empty
+
     @mc
     Scenario: Writing a file creates any missing folders
       When a client writes "src/new/deep.ts" in "shop"
@@ -1774,6 +1797,13 @@ Feature: Viewing and editing files
       Then the MC returns nothing for it
 
   Rule: Viewing attachments
+
+    # Upstream #33125: Back identifies the media it closes to screen reader users.
+    @backlog @desktop @priority-low
+    Scenario: Back identifies the media it closes to screen reader users
+      Given the user has expanded a video from a thread
+      When a screen reader announces how to go back
+      Then it identifies the video as what will close
 
     @desktop @mobile
     Scenario Outline: An attachment opens in a viewer for its kind

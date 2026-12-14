@@ -10,6 +10,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34474
 #   https://github.com/pingdotgg/t3code/pull/35839
 #   https://github.com/pingdotgg/t3code/pull/34004
+#   https://github.com/pingdotgg/t3code/pull/33836
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/33604
 #   https://github.com/pingdotgg/t3code/pull/34246
@@ -3003,3 +3004,10 @@ Feature: ACP registry agents
     Given Devin offers bypass before accept-edits in Full access
     When the MC automatically approves the plan
     Then it selects accept-edits
+
+  # Upstream #33836: a uv-installed agent launches its managed command, not a same-named one on PATH.
+  @backlog @mc
+  Scenario: A registry agent uses its own uv command before a namesake on PATH
+    Given the registry installed "fast-agent-acp" with uv and PATH offers an unrelated "fast-agent"
+    When the user starts the registry agent "fast-agent"
+    Then the MC runs the managed "fast-agent-acp"

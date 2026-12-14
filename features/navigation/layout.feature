@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35255
 #   https://github.com/pingdotgg/t3code/pull/26904
 #   https://github.com/pingdotgg/t3code/pull/24202
 #   https://github.com/pingdotgg/t3code/pull/26859
@@ -797,6 +798,7 @@ Feature: Layout: sidebar, header, right panel and drawer
         | a browser tab that has not loaded a page       | Browser        |
         | the simulator "iPhone 17" that was not renamed | iPhone 17      |
 
+    # Upstream #35255: Trackpad scrolling continues between right panel tabs.
     @backlog @desktop
     Scenario: More tabs than fit can be scrolled through
       Given the right panel has more tabs than fit across it

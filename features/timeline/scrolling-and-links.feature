@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24045
 #   https://github.com/pingdotgg/t3code/pull/28469
 #   https://github.com/pingdotgg/t3code/pull/36364
+#   https://github.com/pingdotgg/t3code/pull/36858
 #   https://github.com/pingdotgg/t3code/pull/23486
 #   https://github.com/pingdotgg/t3code/pull/32830
 #   https://github.com/pingdotgg/t3code/pull/30709
@@ -1050,3 +1051,10 @@ Feature: Moving through a thread and following links
     Given the agent cites a Windows file outside the workspace
     When the user copies its path from the timeline
     Then the displayed and copied paths retain the drive letter without a project prefix
+
+  # Upstream #36858: Cite is offered for text an agent sent with send_to_user.
+  @backlog @shared @priority-high
+  Scenario: The user can cite text sent mid-turn by an agent
+    Given the agent used "send_to_user" to send a progress report
+    When the user cites a sentence from that report in a message
+    Then following the citation reveals the sentence in the original report

@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35709
 #   https://github.com/pingdotgg/t3code/pull/36309
 #   https://github.com/pingdotgg/t3code/pull/32042
+#   https://github.com/pingdotgg/t3code/pull/36901
 #   https://github.com/pingdotgg/t3code/pull/24803
 #   https://github.com/pingdotgg/t3code/pull/14626
 #   https://github.com/pingdotgg/t3code/pull/18854
@@ -665,3 +666,10 @@ Feature: Pull requests linked to a thread
     Given a thread switched branches and the MC is looking up the new branch's pull request
     When the user visits the thread before the lookup returns
     Then the new branch's open pull request appears without waiting for a periodic refresh
+
+  # Upstream #36901: PR sync backs off links on hosts it cannot read.
+  @backlog @mc @plugin-github
+  Scenario: An unreadable pull request waits for the slower refresh interval
+    Given the host reported a linked pull request as unavailable
+    When another routine sync runs within 15 minutes
+    Then the MC skips that pull request

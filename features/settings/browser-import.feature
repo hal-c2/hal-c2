@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34698
 #   https://github.com/pingdotgg/t3code/pull/27148
 #   https://github.com/pingdotgg/t3code/pull/23157
 #   https://github.com/pingdotgg/t3code/pull/22970
@@ -119,6 +120,13 @@ Feature: Importing cookies from another browser
       Then Chrome's profiles are offered
 
   Rule: Importing
+
+    # Upstream #34698: an emptied browser cookie jar imports as empty instead of failing.
+    @backlog @desktop
+    Scenario: A wiped browser cookie database imports as empty
+      Given a browser profile has a valid cookie database with no tables
+      When the user imports its cookies
+      Then the import reports zero cookies without a read error
 
     @backlog @desktop
     Scenario: Importing into an existing profile

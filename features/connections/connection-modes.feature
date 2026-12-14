@@ -9,6 +9,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36351
 #   https://github.com/pingdotgg/t3code/pull/32157
 #   https://github.com/pingdotgg/t3code/pull/32140
+#   https://github.com/pingdotgg/t3code/pull/35479
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -1001,3 +1002,11 @@ Feature: How clients reach an environment
     Given adding an environment over SSH failed validation
     When the user switches to entering a remote link
     Then the SSH error disappears
+
+  # Upstream #35479: include hosts from wildcard filenames with line separators.
+  @backlog @mc @shared @priority-low
+  Scenario: SSH wildcard includes match filenames containing line separators
+    Given the SSH config includes "config.d/*"
+    And two files there have a Unicode line separator and a paragraph separator respectively in their names
+    When the user looks for SSH hosts
+    Then the hosts from both files are offered

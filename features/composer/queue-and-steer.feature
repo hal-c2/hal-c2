@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35755
 #   https://github.com/pingdotgg/t3code/pull/23420
 #   https://github.com/pingdotgg/t3code/pull/36578
+#   https://github.com/pingdotgg/t3code/pull/33298
 #   https://github.com/pingdotgg/t3code/pull/30889
 #   https://github.com/pingdotgg/t3code/pull/34597
 #   https://github.com/pingdotgg/t3code/pull/27310
@@ -54,6 +55,13 @@ Feature: Follow-ups while the agent is working
 
   Background:
     Given a thread whose agent is working on a turn
+
+  # Upstream #33298: queued images open in the image viewer.
+  @backlog @shared
+  Scenario: The user can browse images within one queued message
+    Given two queued messages each have several images and one is still being saved
+    When the user opens an image from the message still being saved
+    Then the viewer offers only images from that message
 
   @mc
   Scenario: A message sent to the queue during a turn waits for the thread to be idle

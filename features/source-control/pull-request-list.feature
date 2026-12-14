@@ -1,6 +1,8 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/28095
 #   https://github.com/pingdotgg/t3code/pull/36576
+#   https://github.com/pingdotgg/t3code/pull/36910
+#   https://github.com/pingdotgg/t3code/pull/33692
 #   https://github.com/pingdotgg/t3code/pull/27941
 #   https://github.com/pingdotgg/t3code/pull/32932
 #   https://github.com/pingdotgg/t3code/pull/27100
@@ -2075,6 +2077,7 @@ Feature: Browsing pull requests
     And more can still be loaded
 
   # Upstream #18813: on Bitbucket a full page sharing one update time made Load more return the same page; the pull requests already delivered are left out of the next request.
+  # Upstream #36910: Load more no longer stalls on a full page of equal update times.
   @mc
   Scenario: Pull requests with the same update time are not lost between pages
     Given several pull requests were updated at the same instant across a page boundary
@@ -2591,3 +2594,11 @@ Feature: Browsing pull requests
     Given an Azure DevOps project contains both "Tool.git" and "Tool"
     When the user lists pull requests for "Tool.git"
     Then only pull requests for "Tool.git" appear
+
+  # Upstream #33692: a pull request whose title holds a numeric search ranks above description-only matches.
+  @backlog @shared
+  Scenario: A numeric title match outranks a description match
+    Given pull requests 24, 45 and 50 mention "24" in their number, title and description respectively
+    When the user searches for "24"
+    Then the results start with 24 followed by 45 and then 50
+    And only 50 is described as matching in the description

@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23620
 #   https://github.com/pingdotgg/t3code/pull/29764
 #   https://github.com/pingdotgg/t3code/pull/32183
+#   https://github.com/pingdotgg/t3code/pull/33822
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1373,3 +1374,11 @@ Feature: HAL-C2 Connect
     Given the shared fork includes a command from its source thread
     When a guest expands the inherited command
     Then the guest sees its output
+
+  # HAL-C2 has no Connect relay to hold webhooks.
+  # Upstream #33822: t3 connect unlink with T3 stopped also clears the webhook hold setting.
+  @dropped @mc
+  Scenario: Unlinking offline clears the relay's webhook hold preference
+    Given holding webhooks offline is enabled and the server is stopped
+    When the user unlinks the environment from the command line
+    Then the stored preference is off

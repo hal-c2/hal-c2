@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35806
 #   https://github.com/pingdotgg/t3code/pull/35056
+#   https://github.com/pingdotgg/t3code/pull/35245
 #   https://github.com/pingdotgg/t3code/pull/24421
 #   https://github.com/pingdotgg/t3code/pull/29672
 #   https://github.com/pingdotgg/t3code/pull/34512
@@ -538,6 +539,13 @@ Feature: The desktop app runs its own MC
       Then it prints its version and exits successfully
 
   Rule: The app fits the desktop it runs on
+
+    # Upstream #35245: tolerate disk-full console output.
+    @backlog @desktop @priority-low
+    Scenario: The desktop keeps running when its console runs out of space
+      Given console output is redirected to a full disk
+      When the desktop writes a diagnostic message
+      Then the user can keep working without an application error
 
     # Upstream #16670: older xdg-open could not find a quoted Exec path; the path is quoted only when it must be.
     # Legacy: apps/desktop/src/app/DesktopLinuxUrlHandler.ts

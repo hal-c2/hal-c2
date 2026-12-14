@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36632
+#   https://github.com/pingdotgg/t3code/pull/36832
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/29759
 #   https://github.com/pingdotgg/t3code/pull/30332
@@ -190,3 +191,10 @@ Feature: Searching threads by what was said
     Then the MC answers with "Build search"
     And searching for "is this right" finds it too
     But a word from the text around the quote, which the message never showed, does not find it
+
+  # Upstream #36832: message search finds smart apostrophes when scanning.
+  @backlog @mc @shared
+  Scenario: Scanning messages matches straight and curly apostrophes alike
+    Given a message reads "部署 John’s service"
+    When the user searches messages for "部署 John's" without a full-text index
+    Then the results include "部署 John’s service" with its original punctuation

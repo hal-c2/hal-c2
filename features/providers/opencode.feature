@@ -5,6 +5,8 @@
 #   https://github.com/pingdotgg/t3code/pull/36386
 #   https://github.com/pingdotgg/t3code/pull/23120
 #   https://github.com/pingdotgg/t3code/pull/35401
+#   https://github.com/pingdotgg/t3code/pull/36887
+#   https://github.com/pingdotgg/t3code/pull/33640
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1610,3 +1612,17 @@ Feature: OpenCode
     Given the user started OpenCode with Full access
     When a new subagent reads a folder outside the project
     Then the read proceeds without a permission prompt
+
+  # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
+  @backlog @shared @priority-high
+  Scenario: OpenCode keeps cached models through an empty startup probe
+    Given the MC restarts with a saved list of OpenCode models
+    When OpenCode is running but reports no models yet
+    Then the user can still choose the saved models
+
+  # Upstream #36887: show background replies after a turn settles.
+  @backlog @shared @priority-high
+  Scenario: An OpenCode background reply appears after the foreground turn settles
+    Given an OpenCode background agent finishes after the foreground run has settled
+    When OpenCode follows up in the parent session
+    Then a new run shows the follow-up once in the parent thread

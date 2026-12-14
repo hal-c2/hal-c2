@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35258
+#   https://github.com/pingdotgg/t3code/pull/36839
 #   https://github.com/pingdotgg/t3code/pull/23198
 #   https://github.com/pingdotgg/t3code/pull/29905
 #   https://github.com/pingdotgg/t3code/pull/15477
@@ -640,3 +642,23 @@ Feature: Changing model and provider mid-thread
     When a client tries to change the thread's runtime mode, workspace or switch its provider or model in a way that would detach the session
     Then the MC refuses the change while background work is still running
     And the active Claude session and its background work continue undisturbed
+
+  # Upstream #36839: provider switches on portable forks keep inherited conversation.
+  @backlog @mc @priority-high
+  Scenario Outline: A full provider handoff includes a portable fork's inherited conversation
+    Given a portable fork has completed its first turn
+    When a <switch> switch sends full context to a new provider
+    Then the provider receives the inherited conversation before the fork's own messages
+
+    Examples:
+      | switch |
+      | direct |
+      | queued |
+
+  # Upstream #35258: a setting change no longer detaches a busy session kept from an earlier hand-off.
+  @backlog @mc @priority-high
+  Scenario: A settings change preserves background work from an earlier handoff
+    Given a queued provider switch left the previous session running background work
+    And the new provider finished its turn
+    When the user selects a third provider
+    Then the original session stays attached until its work ends

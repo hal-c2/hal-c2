@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36268
 #   https://github.com/pingdotgg/t3code/pull/31747
+#   https://github.com/pingdotgg/t3code/pull/35117
 #   https://github.com/pingdotgg/t3code/pull/34279
 #   https://github.com/pingdotgg/t3code/pull/29328
 #   https://github.com/pingdotgg/t3code/pull/30802
@@ -342,3 +343,11 @@ Feature: Launching a thread with its first message
     Given neither the saved base nor a remote default resolves to a commit
     When a worktree launches from a checkout with a current commit
     Then the new worktree starts from that commit
+
+  # Upstream #35117: keep a launched thread's title when its first message arrives.
+  @backlog @mc @shared @priority-high
+  Scenario: The first message preserves a deliberate launch title
+    Given the agent launched an empty thread titled "Retry webhook deliveries"
+    When the user first sends "work on this"
+    Then the thread keeps "Retry webhook deliveries" while the title is refined
+    And the title model receives that title along with the first message
