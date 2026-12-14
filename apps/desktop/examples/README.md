@@ -11,9 +11,9 @@ cp examples/glass/*.* ~/.config/hal-c2/shell/
 
 | Example     | Idea                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `minimal`   | The smallest complete shell and the one to start from: the default layout with the title bar moved to the bottom, on the stock dark palette (`theme.json` here is the default theme, so it is the one to copy when a rice should start from stock colours).                                                                                                                                            |
+| `minimal`   | The smallest complete shell and the one to start from: the default layout with a title bar of its own across the top (on macOS drawn under the system's, beside the traffic lights), on the stock dark palette (`theme.json` here is the default theme, so it is the one to copy when a rice should start from stock colours).                                                                         |
 | `dashboard` | Rosé light theme, an icon rail that also carries settings, a brand pill with traffic lights and the wordmark, and a Dashboard button that pulls a widget drawer over the centre: today, the month, the open workspace, thread meters, and the agent, with a cat at play.                                                                                                                               |
-| `folders`   | The built-in shell filled in rather than laid out anew: a folder explorer in `DefaultShell`'s `navigationPanel` and a strip in its `toolbar` showing the folder being browsed. It keeps your own palette, so it has no `theme.json`.                                                                                                                                                                   |
+| `folders`   | The built-in shell filled in rather than laid out anew: a folder explorer in `DefaultShell`'s `navigationPanel`, headed by the folder it browses, which is also the window's title. It keeps your own palette, so it has no `theme.json`.                                                                                                                                                              |
 | `glass`     | The shape of a Mac app on any desktop: a translucent sidebar under the title bar, one band of chrome, an opaque content column, light and dark following the system. See below.                                                                                                                                                                                                                        |
 | `terminal`  | Status line with the wordmark, a prompt in the thread's checkout (project, branch, changes), counts and the model; mono type, sharp corners. Made for a tiling desktop such as Omarchy, with flags at the top of `shell.qml` for a clock, window buttons and a chip of the palette's sixteen colours. Its `theme.json` is Tokyo Night as `vp run theme:qt` writes it from a terminal in those colours. |
 
@@ -24,6 +24,17 @@ writes `theme.json` into the shell directory, `~/.config/hal-c2/shell` by defaul
 vp run theme:qt
 vp run theme:qt ~/.config/hal-c2/shell
 ```
+
+## What changed
+
+A copied shell does not follow the example it came from. Re-copy one when a
+change here is one you want:
+
+- `minimal`: its title bar moved from the bottom to the top, and on macOS
+  the window reaches under the system's title bar, which it draws under.
+- `folders`: the strip under the header is gone. The explorer is headed by
+  the folder it browses, the window is titled with its path, and with no
+  folder open the explorer says how to choose one.
 
 ## Glass
 
