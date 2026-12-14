@@ -1,5 +1,8 @@
 pragma ComponentBehavior: Bound
-import QtQuick
+pragma Scripts: JavaScript
+import Ljos.Ui
+import Ljos.Core
+import Ljos.Layout
 import HalC2.Shell
 import HalC2.Bricks
 
@@ -17,11 +20,11 @@ import HalC2.Bricks
 Row {
     id: root
 
-    property var plugin
-    property var slotData: ({})
+    property unknown plugin
+    property unknown slotData: ({})
 
     property string program: ""
-    property var helperArguments: []
+    property unknown helperArguments: []
     property string problem: ""
 
     readonly property bool running: transcriber.running
@@ -97,7 +100,7 @@ Row {
         visible: root.problem.length > 0 && !root.running
         text: root.problem
         color: Theme.palette.color("error", "#ef4444")
-        font.pixelSize: Theme.font.sm
+        font.size: Theme.font.sm
         elide: Text.ElideRight
         width: Math.min(implicitWidth, 260)
     }

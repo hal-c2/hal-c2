@@ -1,5 +1,7 @@
-import QtQuick
-import QtQuick.Layouts
+pragma Scripts: JavaScript
+import Ljos.Ui
+import Ljos.Core
+import Ljos.Layout
 import HalC2.Shell
 import HalC2.Bricks
 
@@ -11,15 +13,15 @@ import HalC2.Bricks
 Rectangle {
     id: header
 
-    property var plugin
-    property var thread
-    property var threads: ({})
+    property unknown plugin
+    property unknown thread
+    property unknown threads: ({})
     // The plan, followed only for a thread working on a task.
-    property var plan: null
-    readonly property var run: thread !== null ? (threads[thread.id] ?? null) : null
+    property unknown plan: null
+    readonly property unknown run: thread !== null ? (threads[thread.id] ?? null) : null
     readonly property string status: run?.status ?? ""
     readonly property bool work: run?.kind === "work"
-    readonly property var task: work && plan !== null ? (plan.items ?? []).find(item => item.id === run.itemId) ?? null : null
+    readonly property unknown task: work && plan !== null ? (plan.items ?? []).find(item => item.id === run.itemId) ?? null : null
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color errorColor: Theme.palette.color("error", "#ef4444")
@@ -114,7 +116,7 @@ Rectangle {
     objectName: "plannerHeader"
     visible: run !== null
     implicitHeight: run !== null ? column.implicitHeight + 16 : 0
-    color: Theme.palette.color("surface", "#18181b")
+    fill: Theme.palette.color("surface", "#18181b")
     onStatusChanged: refusal = ""
     onRunKeyChanged: refusal = ""
     onThreadChanged: follow()
@@ -129,10 +131,10 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: 1
-        color: Theme.palette.color("border", "#27272a")
+        fill: Theme.palette.color("border", "#27272a")
     }
 
-    ColumnLayout {
+    Column {
         id: column
 
         anchors.left: parent.left
@@ -142,29 +144,32 @@ Rectangle {
         anchors.rightMargin: 12
         spacing: 4
 
-        RowLayout {
+        Row {
             Layout.fillWidth: true
             spacing: 8
 
             Text {
+                Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderTitle"
                 Layout.fillWidth: true
                 text: header.work ? (header.task?.title ?? (header.run?.items ?? []).join(", ")) : (header.run?.label ?? "")
                 color: header.foreground
                 elide: Text.ElideRight
-                font.pixelSize: Theme.type.body.size
+                font.size: Theme.type.body.size
                 font.weight: Font.Medium
             }
 
             Text {
+                Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderTask"
                 visible: header.task !== null
                 text: header.task ? qsTr("%1 · %2% done").arg(header.taskStatus(header.task.status)).arg(header.task.derivedProgress ?? header.task.progress ?? 0) : ""
                 color: header.muted
-                font.pixelSize: Theme.type.meta.size
+                font.size: Theme.type.meta.size
             }
 
             ShellButton {
+                Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderApply"
                 visible: header.status === "proposed"
                 primary: true
@@ -187,7 +192,7 @@ Rectangle {
             }
             color: header.muted
             elide: Text.ElideRight
-            font.pixelSize: Theme.type.meta.size
+            font.size: Theme.type.meta.size
         }
 
         Text {
@@ -196,8 +201,8 @@ Rectangle {
             visible: text.length > 0
             text: header.refusal
             color: header.errorColor
-            wrapMode: Text.Wrap
-            font.pixelSize: Theme.type.meta.size
+            wrap: Text.Wrap
+            font.size: Theme.type.meta.size
         }
     }
 }
