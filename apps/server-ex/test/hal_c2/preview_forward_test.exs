@@ -197,7 +197,7 @@ defmodule HalC2.PreviewForwardTest do
       {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
       :ok = :gen_tcp.close(socket)
       me = self()
-      writer = spawn_link(fn -> HalC2.PreviewForward.Pipe.write(socket, me, me) end)
+      writer = HalC2.Pump.spawn_link(HalC2.PreviewForward.Pipe, {socket, me, me})
 
       send(writer, {:write, "x"})
       assert_receive {:preview_forward, :ack}

@@ -22,6 +22,7 @@ defmodule HalC2.PreviewForward.Pipe do
   @chunk 65_536
   @window 4
   @dial_timeout 5_000
+  @writer_tags %{write: true, close: true}
   @socket [:binary, active: false, packet: :raw, buffer: @chunk]
 
   def start_link(side), do: GenServer.start_link(__MODULE__, side)
@@ -146,27 +147,28 @@ defmodule HalC2.PreviewForward.Pipe do
   defp arm(state), do: state
 
   defp writer(%{socket: socket, peer: peer} = state) do
-    pipe = self()
-    %{state | writer: spawn_link(fn -> write(socket, peer, pipe) end)}
+    %{state | writer: HalC2.Pump.spawn_link(__MODULE__, {socket, peer, self()})}
   end
 
   @doc false
-  # The writer: each chunk written to `socket` and acked to `peer`, until
-  # `:close`, which it tells `pipe` of once the chunks before it are written.
-  # An app that has closed its end refuses a chunk, which is dropped: the pipe
-  # ends when it reads the close, after what the app wrote before it (a pipe
-  # that ended on the refusal would drop those bytes, such as a dev server's
-  # last response).
-  def write(socket, peer, pipe) do
-    receive do
-      {:write, chunk} ->
-        _ = :gen_tcp.send(socket, chunk)
-        send(peer, {:preview_forward, :ack})
-        write(socket, peer, pipe)
+  # The writer, on `HalC2.Pump`: each chunk written to `socket` and acked to
+  # `peer`, until `:close`, which it tells `pipe` of once the chunks before it
+  # are written. An app that has closed its end refuses a chunk, which is
+  # dropped: the pipe ends when it reads the close, after what the app wrote
+  # before it (a pipe that ended on the refusal would drop those bytes, such as
+  # a dev server's last response). It waits as long as the pipe lives; the link
+  # ends it with the pipe.
+  def step(writer, :start), do: {:receive, @writer_tags, :infinity, writer}
 
-      :close ->
-        send(pipe, {:preview_forward, :flushed})
-    end
+  def step({socket, peer, _pipe} = writer, {:message, {:write, chunk}}) do
+    _ = :gen_tcp.send(socket, chunk)
+    send(peer, {:preview_forward, :ack})
+    {:receive, @writer_tags, :infinity, writer}
+  end
+
+  def step({_socket, _peer, pipe}, {:message, :close}) do
+    send(pipe, {:preview_forward, :flushed})
+    {:done, :ok}
   end
 
   # `localhost` on this machine: IPv4 first, as most dev servers bind, then
