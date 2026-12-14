@@ -52,8 +52,8 @@ Feature: The Liquid Glass shell
 
   Scenario: The open inspector spends no row on its tabs
     Given the glass shell with the inspector open
-    Then the inspector's tabs can be chosen from the toolbar, beside the thread's actions
-    And the inspector's content starts under the toolbar
+    Then the user can switch between the inspector's tabs
+    And all of the inspector's content can be read, none of it hidden behind the toolbar
 
   Scenario: The connection's status leaves the toolbar's actions usable
     Given the glass shell

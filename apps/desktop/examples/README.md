@@ -80,8 +80,10 @@ on Linux and Windows, the toolbar buttons are flat. In a window too narrow
 for the list beside the thread, the sidebar and the inspector slide in over
 the content as glass sheets.
 
-On macOS the shell draws under the title bar (`Qt.ExpandedClientAreaHint`),
-whose traffic lights sit in the band; elsewhere the platform keeps its title
+On macOS, with the extended frame, the shell draws under the title bar
+(`Qt.ExpandedClientAreaHint`), whose traffic lights sit in the band; with
+`window.frameless: false`, as in the example, the title bar stays above the
+band. Elsewhere the platform keeps its title
 bar above the window and the band is the shell's toolbar. The toolbar buttons
 are Ljós's macOS controls, which it has on every platform.
 `window.followSystemAppearance` picks `variants.light` or `variants.dark` as
