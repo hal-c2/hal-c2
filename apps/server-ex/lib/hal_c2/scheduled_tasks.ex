@@ -106,7 +106,7 @@ defmodule HalC2.ScheduledTasks do
   # on/off state), so two at once could interleave those steps on the same
   # snapshot. Saves of other tasks are not held up. A flow-editor edit
   # takes no such lock; what keeps it is the partial sending config below
-  # (`partial_send_config/2`), merged into the node's current config by
+  # (`partial_send_config/3`), merged into the node's current config by
   # `HalC2.Flows.update_node/1` in its stream transaction.
   defp locked(id, fun), do: :global.trans({{__MODULE__, id}, self()}, fun, [node()])
 

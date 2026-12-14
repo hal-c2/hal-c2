@@ -241,17 +241,21 @@ defmodule HalC2.Orchestration.Handoff do
   @doc """
   How a run that asks for a fresh session starts (a scheduled task whose runs each start
   a new conversation in its thread, `HalC2.Flows.Nodes.AgentSend`): in a new
-  conversation holding none of the thread, with the message alone. A provider thread
-  whose conversation has background work running goes on as `plan/6` says instead, as
-  leaving that conversation would stop the work.
+  conversation holding none of the thread, with the message alone, refused as `plan/6`
+  refuses a message too big for any conversation. The run goes on as `plan/6` says
+  instead when the thread has something a run settles as it starts (`unsettled?/3`),
+  so a fork, a merge-back, a carried session or a note is never left pending, and when
+  background work runs in the conversation, as leaving it would stop the work.
   """
   def fresh_session(state, provider_thread, ids, ordinal, at, message) do
     provider_thread = unsent_mark(state, provider_thread)
 
-    if provider_thread != nil and background?(state, provider_thread, ids.run) do
+    if unsettled?(state, provider_thread, ids) or
+         (provider_thread != nil and background?(state, provider_thread, ids.run)) do
       plan(state, provider_thread, ids, ordinal, at, message)
     else
       native? = get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil
+      room = room(state, provider_thread, message)
 
       %{
         fork: nil,
@@ -259,12 +263,26 @@ defmodule HalC2.Orchestration.Handoff do
         context: nil,
         new_conversation: native? or began_in?(state, provider_thread, ids.run),
         unconfirmed_since: 0,
-        refusal: nil,
-        sent_tokens: room(state, provider_thread, message).message,
+        refusal: if(room.reported and room.text + room.reserve > room.window, do: too_big(room)),
+        sent_tokens: room.message,
         changes: []
       }
     end
   end
+
+  # What `plan/6` settles as a run starts: a pending fork or merge-back, a session
+  # carried from another machine, and the thread's notes that it moved or that a
+  # restart ended its background work.
+  defp unsettled?(state, provider_thread, ids) do
+    fresh = get_in(provider_thread || %{}, ["nativeThreadRef", "nativeId"]) == nil
+
+    state |> StreamState.list("context-transfer") |> Enum.any?(&(&1["status"] == "pending")) or
+      carried(provider_thread, Orchestration.Entities.driver(ids), fresh) != nil or
+      match?(%{"arrived" => %{}}, thread(state)) or
+      is_binary((thread(state) || %{})["restartNote"])
+  end
+
+  defp thread(state), do: state |> StreamState.get("thread") |> Map.values() |> List.first()
 
   # A context window nobody reported is taken to be this big.
   @assumed_window 128_000
