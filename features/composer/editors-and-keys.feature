@@ -1,6 +1,10 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/28308
 #   https://github.com/pingdotgg/t3code/pull/36574
+#   https://github.com/pingdotgg/t3code/pull/36436
+#   https://github.com/pingdotgg/t3code/pull/36363
+#   https://github.com/pingdotgg/t3code/pull/36325
+#   https://github.com/pingdotgg/t3code/pull/36285
 #   https://github.com/pingdotgg/t3code/pull/28047
 #   https://github.com/pingdotgg/t3code/pull/14870
 #   https://github.com/pingdotgg/t3code/pull/34307
@@ -1295,3 +1299,31 @@ Feature: Editing the draft
     Given a draft has text and a pasted image still being compressed
     When the user tries to stash it
     Then the draft stays intact and the user is asked to stash again after compression
+
+  # Upstream #36285: a new line after closed formatting starts plain.
+  @backlog @shared @priority-high
+  Scenario: A new line after closed formatting starts plain
+    Given the user just closed inline code or bold text
+    When the user presses Shift+Return and types more text
+    Then the new line is plain and the previous formatting remains
+
+  # Upstream #36325: dismissing composer suggestions leaves a touch keyboard hidden.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Dismissing composer suggestions leaves a touch keyboard hidden
+    Given a tablet user has composer suggestions open with the keyboard hidden
+    When the user dismisses the suggestions
+    Then the keyboard stays hidden
+
+  # Upstream #36363: pasted links and paths keep literal underscores.
+  @backlog @shared @priority-high
+  Scenario: Pasted links and paths keep literal underscores
+    Given the user pastes a URL and path containing paired underscores
+    When the user reopens the draft
+    Then both strings retain every underscore as literal text
+
+  # Upstream #36436: a middle click outside the composer leaves the Linux draft alone.
+  @backlog @desktop @priority-high
+  Scenario: A middle click outside the composer leaves the Linux draft alone
+    Given the composer has focus and Linux has selected text
+    When the user middle-clicks empty space in the conversation
+    Then the draft receives no pasted text

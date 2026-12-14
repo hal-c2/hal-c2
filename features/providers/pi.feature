@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26069
 #   https://github.com/pingdotgg/t3code/pull/36599
 #   https://github.com/pingdotgg/t3code/pull/36586
+#   https://github.com/pingdotgg/t3code/pull/36429
 #   https://github.com/pingdotgg/t3code/pull/27397
 #   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
@@ -1341,3 +1342,10 @@ Feature: Pi
     Given the configured Pi in the project is older than 0.84.3
     When the user requests text generation with a saved thinking level
     Then generation is refused with a request to update Pi
+
+  # Upstream #36429: a Pi shell command records only its start and final output.
+  @backlog @shared
+  Scenario: A Pi shell command records only its start and final output
+    Given a running Pi command produces many partial updates
+    When the command finishes
+    Then the command history contains just the start and completion with the final output

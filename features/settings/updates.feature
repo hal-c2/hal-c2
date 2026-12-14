@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35346
 #   https://github.com/pingdotgg/t3code/pull/24062
+#   https://github.com/pingdotgg/t3code/pull/36306
 #   https://github.com/pingdotgg/t3code/pull/30804
 #   https://github.com/pingdotgg/t3code/pull/26109
 #   https://github.com/pingdotgg/t3code/pull/26893
@@ -109,6 +110,13 @@ Feature: Updating the server, the desktop app and providers
     Given the remote MC cannot stage an update separately
     When the user updates everything
     Then the MC receives no update request until the provider installs finish
+
+  # Upstream #36306: updating an AppImage preserves its chosen name.
+  @backlog @desktop
+  Scenario: Updating an AppImage preserves its chosen name
+    Given the user renamed the Linux AppImage
+    When the user installs an update
+    Then the existing launch path opens the updated version
 
   Rule: Updating a server
 

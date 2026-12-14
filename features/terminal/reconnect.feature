@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36368
+#   https://github.com/pingdotgg/t3code/pull/36355
 #   https://github.com/pingdotgg/t3code/pull/25193
 #   https://github.com/pingdotgg/t3code/pull/18444
 #   https://github.com/pingdotgg/t3code/pull/9221
@@ -279,6 +281,21 @@ Feature: Reattaching to terminals
       Given the shell prints a colour change whose bytes arrive in two reads
       When a client attaches and the history is replayed
       Then the colour change is applied and no stray characters appear
+
+    # Upstream #36355: non-ASCII text ending an incomplete CSI survives replay.
+    @backlog @mc @shared
+    Scenario: Non-ASCII text ending an incomplete CSI survives replay
+      Given the terminal prints an unfinished CSI followed by "é build done"
+      When the user reconnects to the session
+      Then the replay includes "é build done"
+
+    # Upstream #36368: trimmed history starts outside terminal control sequences.
+    @backlog @mc @shared
+    Scenario: Trimmed history starts outside terminal control sequences
+      Given the history limit cuts through a long window title command followed by "OK"
+      When the user reconnects to the terminal
+      Then the replay shows "OK" without exposing any of the title as output
+
     # Upstream #25193: a cancelled control sequence swallowed the output after it from saved history.
     @mc @backlog
     Scenario Outline: Output after a cancelled control sequence survives the replay

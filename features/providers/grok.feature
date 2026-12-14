@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36422
 #   https://github.com/pingdotgg/t3code/pull/32560
 #   https://github.com/pingdotgg/t3code/pull/24605
 #   https://github.com/pingdotgg/t3code/pull/32408
@@ -494,7 +495,8 @@ Feature: Grok
     Then the Grok process and every process it started are ended
     And the next message starts a fresh Grok process on the same conversation
 
-  @backlog
+  # Upstream #36422: Grok queues follow-ups without interrupting the current command.
+  @backlog @shared
   Scenario Outline: A message sent while a Grok turn is open does not end Grok's background work
     Given a Grok turn that <state>
     When the user steers the thread with a new message
@@ -503,7 +505,8 @@ Feature: Grok
 
     Examples:
       | state                                     | outcome                                           |
-      | is still answering                        | Grok is asked to cancel only what it is answering |
+      | is still answering                        | the message queues until the answer is finished   |
+      | is running a foreground command           | the message queues and the command keeps running  |
       | has answered and waits on background work | Grok is not asked to cancel anything              |
 
   Scenario: A Grok failure that is not a usage limit shows Grok's own message and code

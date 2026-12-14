@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34128
 #   https://github.com/pingdotgg/t3code/pull/35691
 #   https://github.com/pingdotgg/t3code/pull/25924
+#   https://github.com/pingdotgg/t3code/pull/36359
 #   https://github.com/pingdotgg/t3code/pull/34524
 #   https://github.com/pingdotgg/t3code/pull/29244
 #   https://github.com/pingdotgg/t3code/pull/23541 (dropped)
@@ -349,6 +350,13 @@ Feature: Background activity and the background service
         | is disabled                              |
         | is stopped                               |
         | is waiting for a restart                 |
+
+    # Upstream #36359: a repaired service can start again after systemd throttled it.
+    @backlog @mc
+    Scenario: A repaired service can start again after systemd throttled it
+      Given the MC hit systemd's start limit and the user repaired the cause
+      When the user reinstalls the service before the limit expires
+      Then the service starts without a manual reset
 
     @mc
     Scenario: Reinstalling repairs a broken service

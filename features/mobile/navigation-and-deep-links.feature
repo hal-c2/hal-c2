@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/27653
+#   https://github.com/pingdotgg/t3code/pull/36262
 #   https://github.com/pingdotgg/t3code/pull/27576
 #   https://github.com/pingdotgg/t3code/pull/27089
 #   https://github.com/pingdotgg/t3code/pull/24262
@@ -450,3 +451,10 @@ Feature: Navigating the phone app and opening links into it
     Given the user follows a pull request from a thread and another from the stack
     When the user goes back twice on Android
     Then the first return opens the original pull request and the second opens the thread
+
+  # Upstream #36262: a Settings link returns a running app to Settings.
+  @backlog @mobile
+  Scenario: A Settings link returns a running app to Settings
+    Given the phone is showing About
+    When the user follows a link to Settings
+    Then Settings opens at its starting page and Back returns home

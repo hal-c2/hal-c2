@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/15015
 #   https://github.com/pingdotgg/t3code/pull/22084
 #   https://github.com/pingdotgg/t3code/pull/24769
 #   https://github.com/pingdotgg/t3code/pull/21307
@@ -752,3 +753,10 @@ Feature: Push notifications and live agent activity
     When the subagent stops to ask for an approval
     Then the phone is alerted "Approval needed" for "Fix checkout"
     And the alert is not repeated while that same request waits
+
+  # Upstream #15015: unrelated activity never repeats a completion alert.
+  @backlog @mc @mobile
+  Scenario: Unrelated activity never repeats a completion alert
+    Given the phone already announced a finished thread
+    When another thread changes or a subagent disappears
+    Then the phone receives no second alert for the finished thread

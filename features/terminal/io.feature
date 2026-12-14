@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36380
 #   https://github.com/pingdotgg/t3code/pull/21596
 #   https://github.com/pingdotgg/t3code/pull/23480
 #   https://github.com/pingdotgg/t3code/pull/24640
@@ -161,6 +162,13 @@ Feature: Terminal input and output
       When the user releases the drag at a narrower width
       Then the shell is told the final size once, without waiting out the resize delay
       And typing straight after the release lays out at the new width
+
+    # Upstream #36380: clearing history preserves the running program's terminal modes.
+    @backlog @mc @shared
+    Scenario: Clearing history preserves the running program's terminal modes
+      Given a program uses the alternate screen and enhanced mouse and keyboard input
+      When the user clears the terminal history
+      Then the program keeps its screen and receives input in the same modes
 
     @mc
     Scenario: Clearing a terminal empties its history for every client

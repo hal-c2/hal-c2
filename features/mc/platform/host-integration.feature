@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36327
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -864,3 +865,10 @@ Feature: The MC working with its host machine
     Given the MC runs on Windows
     When the user opens "C:/work/shop" in the file manager
     Then File Explorer opens the folder "C:\work\shop"
+
+  # Upstream #36327: a stalled network mount leaves other MC requests available.
+  @backlog @mc @shared
+  Scenario: A stalled network mount leaves other MC requests available
+    Given a tool launch waits for a network directory on the executable search path
+    When the user opens a different thread
+    Then the MC serves the thread while the launch is still waiting

@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/27109
+#   https://github.com/pingdotgg/t3code/pull/24637
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -299,3 +300,10 @@ Feature: Searching threads
   Scenario: Selecting a search result brings the thread into view
     When the user chooses a sidebar search result for a thread outside the visible list
     Then the search clears and the list scrolls to the opened thread
+
+  # Upstream #24637: video playback errors are excluded from thread search.
+  @backlog @shared @priority-low
+  Scenario: Video playback errors are excluded from thread search
+    Given a video has a generated failure description
+    When the user searches the thread for words found only in that description
+    Then the search returns no match

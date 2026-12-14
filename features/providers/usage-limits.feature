@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36561
+#   https://github.com/pingdotgg/t3code/pull/36238
 #   https://github.com/pingdotgg/t3code/pull/34506
 #   https://github.com/pingdotgg/t3code/pull/27593
 #   https://github.com/pingdotgg/t3code/pull/28090
@@ -771,6 +772,13 @@ Feature: Subscription limits
   Scenario: One shared remote hub contributes an anonymous account once
     When two environments report the same email-less account from the same remote hub
     Then Usage Limits counts its quota once
+
+  # Upstream #36238: a proxied usage limit follows the hub's reset time.
+  @backlog @mc @shared @plugin-cliproxyapi
+  Scenario: A proxied usage limit follows the hub's reset time
+    Given the CLIProxyAPI hub reports that all accounts are cooling down for an hour
+    When a turn hits that limit
+    Then the thread offers to resume in an hour using the hub's reset
 
   # Upstream #26164: new threads fall back when the default model's usage pool is exhausted
   @backlog

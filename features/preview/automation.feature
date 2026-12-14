@@ -2,6 +2,8 @@
 #   https://github.com/pingdotgg/t3code/pull/26127
 #   https://github.com/pingdotgg/t3code/pull/32854
 #   https://github.com/pingdotgg/t3code/pull/25862
+#   https://github.com/pingdotgg/t3code/pull/36300
+#   https://github.com/pingdotgg/t3code/pull/34922
 #   https://github.com/pingdotgg/t3code/pull/28255
 #   https://github.com/pingdotgg/t3code/pull/34580
 #   https://github.com/pingdotgg/t3code/pull/26055
@@ -88,6 +90,14 @@ Feature: Agents drive the preview browser
   An agent can open, read and operate the thread's browser tabs through its preview tools. The
   MC routes each action to a desktop that is showing the thread's browser, so the agent works
   in the same browser the user can watch.
+
+  # Upstream #34922: a preview click has one deadline.
+  @backlog @mc @desktop
+  Scenario: A preview click has one deadline
+    Given a click waits behind another action before its target appears disabled
+    When the target only becomes enabled after the requested timeout
+    Then the agent learns why the click timed out within that budget
+    And the page receives no late click
 
   Rule: The MC routes each action to one browser host
 
@@ -1477,6 +1487,13 @@ Feature: Agents drive the preview browser
   Scenario: Files the agent's browser downloads are readable by the user alone
     When the agent's page downloads a file
     Then the file and the folder it is saved in can be read only by the user
+
+  # Upstream #36300: a link the agent opens in a new tab preserves typing focus.
+  @backlog @desktop @priority-high
+  Scenario: A link the agent opens in a new tab preserves typing focus
+    Given the user is composing a message
+    When an agent follows a preview link that opens another tab
+    Then the user's next keystrokes continue the message
 
   @backlog @desktop @priority-high
   Scenario: Agent clicks do not steal composer focus

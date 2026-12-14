@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36268
 #   https://github.com/pingdotgg/t3code/pull/34279
 #   https://github.com/pingdotgg/t3code/pull/29328
 #   https://github.com/pingdotgg/t3code/pull/30802
@@ -319,3 +320,10 @@ Feature: Launching a thread with its first message
     Given the project "demo" is checked out on branch "feature/payments"
     When a thread is launched in the project folder without specifying a branch
     Then the thread records "feature/payments" as its branch
+
+  # Upstream #36268: a deleted remote default cannot start a worktree thread.
+  @backlog @mc @shared @priority-high
+  Scenario: A deleted remote default cannot start a worktree thread
+    Given the remote deleted its previous default branch but the local remote HEAD still points there
+    When an agent requests a new worktree from that stale remote reference
+    Then the MC refuses the base before creating a thread

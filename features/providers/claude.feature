@@ -9,6 +9,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35333
 #   https://github.com/pingdotgg/t3code/pull/36569
 #   https://github.com/pingdotgg/t3code/pull/36526
+#   https://github.com/pingdotgg/t3code/pull/36417
+#   https://github.com/pingdotgg/t3code/pull/36339
+#   https://github.com/pingdotgg/t3code/pull/36384
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -1082,6 +1085,13 @@ Feature: Claude
     When a Claude turn runs on it and Claude reports a context window of 204,800 tokens
     Then the context meter is out of 204,800 tokens before the turn settles
     And a model in the catalog keeps the catalog's window
+
+  # Upstream #36417: Claude hides the automatic compaction threshold when disabled.
+  @backlog @shared
+  Scenario: Claude hides the automatic compaction threshold when disabled
+    Given Claude has automatic compaction turned off
+    When the user checks context usage
+    Then the user sees the current usage without a predicted compaction point
 
   # Upstream #18332: the context meter says Claude compacts at about the configured threshold.
   # Upstream #22654: Claude compacts 33,000 tokens before the size set, so the meter says that.
@@ -3239,3 +3249,17 @@ Feature: Claude
     Given a custom Claude model is absent from the model catalogue
     When the user explicitly enables or disables thinking
     Then Claude receives that choice
+
+  # Upstream #36384: Claude can show a full draft before asking a question.
+  @backlog @shared @priority-high
+  Scenario: Claude can show a full draft before asking a question
+    Given Claude has a Markdown draft the user needs to review during a turn
+    When Claude sends it with send_to_user before asking a question
+    Then the user sees the complete draft above the question
+
+  # Upstream #36339: a Monitor update belongs to the delegated Claude child.
+  @backlog @priority-high
+  Scenario: A Monitor update belongs to the delegated Claude child
+    Given a delegated Claude child is waiting on a Monitor
+    When the Monitor emits a line while it is still running
+    Then the parent stays asleep and its task stays open

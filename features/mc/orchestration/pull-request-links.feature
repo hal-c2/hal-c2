@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35709
+#   https://github.com/pingdotgg/t3code/pull/36309
 #   https://github.com/pingdotgg/t3code/pull/24803
 #   https://github.com/pingdotgg/t3code/pull/14626
 #   https://github.com/pingdotgg/t3code/pull/18854
@@ -649,3 +650,10 @@ Feature: Pull requests linked to a thread
   Scenario: A completed GitHub check suite refreshes a watched pull request
     When GitHub reports a completed check suite on the watched head commit
     Then the MC refreshes the checks for the agent and open clients before the next sweep
+
+  # Upstream #36309: a feature branch does not inherit the fork's main pull request.
+  @backlog @mc @shared
+  Scenario: A feature branch does not inherit the fork's main pull request
+    Given a feature branch tracks the fork's main branch which has an open pull request
+    When the user views the feature branch
+    Then the thread does not claim the main branch's pull request

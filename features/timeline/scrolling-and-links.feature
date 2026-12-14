@@ -3,6 +3,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33036
 #   https://github.com/pingdotgg/t3code/pull/32334
 #   https://github.com/pingdotgg/t3code/pull/24045
+#   https://github.com/pingdotgg/t3code/pull/28469
+#   https://github.com/pingdotgg/t3code/pull/36364
 #   https://github.com/pingdotgg/t3code/pull/23486
 #   https://github.com/pingdotgg/t3code/pull/32830
 #   https://github.com/pingdotgg/t3code/pull/30709
@@ -1034,3 +1036,17 @@ Feature: Moving through a thread and following links
     Given the timeline is following a streaming reply
     When the user scrolls horizontally across a table with a slight upward drift
     Then the timeline keeps following new text
+
+  # Upstream #36364: relative citations resolve in the checkout the agent entered.
+  @backlog @mc @shared @priority-high
+  Scenario: Relative citations resolve in the checkout the agent entered
+    Given the agent changed into another checkout and cited a relative file found only there
+    When the user follows the citation
+    Then the file opens from that checkout even if it is not registered as a project
+
+  # Upstream #28469: Windows paths outside the project stay absolute.
+  @backlog @shared
+  Scenario: Windows paths outside the project stay absolute
+    Given the agent cites a Windows file outside the workspace
+    When the user copies its path from the timeline
+    Then the displayed and copied paths retain the drive letter without a project prefix

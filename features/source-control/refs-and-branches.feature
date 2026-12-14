@@ -1,6 +1,8 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/commit/7bf2a43c09855965bf740f2f204809a2075bc807
 #   https://github.com/pingdotgg/t3code/pull/36626
+#   https://github.com/pingdotgg/t3code/pull/34446
+#   https://github.com/pingdotgg/t3code/pull/36347
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -555,3 +557,17 @@ Feature: Picking, switching and creating branches
     Given the list of branches was cached before a new branch was created and checked out outside HAL-C2
     When an agent lists worktrees
     Then the new branch appears as current
+
+  # Upstream #36347: the previous branch can be selected after an outside checkout.
+  @backlog @mc @shared
+  Scenario: The previous branch can be selected after an outside checkout
+    Given the thread last showed main but the shell switched to topic
+    When the user chooses main in the thread
+    Then the checkout returns to main
+
+  # Upstream #34446: a screen reader announces the current thread's branch.
+  @backlog @desktop @priority-high
+  Scenario: A screen reader announces the current thread's branch
+    Given the user is reading thread details with a screen reader
+    When the user switches to a thread on another branch
+    Then the reader identifies the branch and reads its current name in full

@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35739
 #   https://github.com/pingdotgg/t3code/pull/35681
 #   https://github.com/pingdotgg/t3code/pull/35677
+#   https://github.com/pingdotgg/t3code/pull/36420
 #   https://github.com/pingdotgg/t3code/pull/33189
 #   https://github.com/pingdotgg/t3code/pull/34306
 #   https://github.com/pingdotgg/t3code/pull/27419
@@ -639,3 +640,10 @@ Feature: Streaming the agent's reply
     Given the user chose Everything for screen reader announcements
     When context compaction begins
     Then the screen reader announces "Compacting context"
+
+  # Upstream #36420: working time follows the MC's clock.
+  @backlog @mc @shared @priority-high
+  Scenario: Working time follows the MC's clock
+    Given the client's clock is an hour behind the MC
+    When a turn has been running for thirty seconds on the MC
+    Then the thread shows thirty seconds of work and keeps counting

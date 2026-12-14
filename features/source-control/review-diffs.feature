@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35929
+#   https://github.com/pingdotgg/t3code/pull/36302
 #   https://github.com/pingdotgg/t3code/pull/29575
 #   https://github.com/pingdotgg/t3code/pull/27960
 #   https://github.com/pingdotgg/t3code/pull/29579
@@ -795,3 +796,10 @@ Feature: Reviewing working tree and branch changes
   Scenario: Azure DevOps throttling cannot produce a partial diff
     When Azure DevOps reports TF400733 without an HTTP status while reading a file
     Then the diff fails with a rate limit error instead of showing an empty file change
+
+  # Upstream #36302: review omits oversized untracked files before reading them.
+  @backlog @mc @shared
+  Scenario: Review omits oversized untracked files before reading them
+    Given a checkout has tracked edits and both small and oversized untracked files
+    When the user reviews changes
+    Then the ordinary changes appear with an omission notice for the oversized file

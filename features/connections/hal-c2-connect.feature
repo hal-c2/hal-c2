@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26542
+#   https://github.com/pingdotgg/t3code/pull/33967
+#   https://github.com/pingdotgg/t3code/pull/23620
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1328,3 +1331,27 @@ Feature: HAL-C2 Connect
   Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
     Given connecting to the HAL-C2 Connect address fails local DNS resolution
     Then the error checks public DNS and reports whether the host exists there
+
+  # Upstream #23620: Connect sign-in can retry a failed Clerk load.
+  # Dropped because HAL-C2 does not use T3 Connect or Clerk.
+  @dropped @shared
+  Scenario: Connect sign-in can retry a failed Clerk load
+    Given the sign-in script failed to load at startup
+    When the user retries after the network recovers
+    Then Connect sign-in becomes available without restarting
+
+  # Upstream #33967: Connect status distinguishes publishing from remote access.
+  # Dropped because HAL-C2 has no T3 Connect relay.
+  @dropped @mc
+  Scenario: Connect status distinguishes publishing from remote access
+    Given the machine has a publish-only link
+    When the user checks Connect status
+    Then the status explains that other devices cannot connect through that link
+
+  # Upstream #26542: guest message limits count each line break once.
+  # Dropped because guest messaging requires the dropped hosted sharing service.
+  @dropped @mc @shared
+  Scenario: Guest message limits count each line break once
+    Given a multiline guest message fits the character limit with single line breaks
+    When the browser submits it with CRLF endings
+    Then the message is accepted and stored with LF endings

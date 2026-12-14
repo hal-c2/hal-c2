@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35885
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/pingdotgg/t3code/pull/36526
+#   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/31149
 #   https://github.com/pingdotgg/t3code/pull/25911
 #   https://github.com/pingdotgg/t3code/pull/34461
@@ -2009,6 +2010,13 @@ Feature: Codex
     When the Codex app-server fails to initialise within 30 seconds
     Then the waiting run fails
     And the next run starts a fresh app-server with the current settings
+
+  # Upstream #36331: an acknowledged Codex Stop still needs a turn completion.
+  @backlog @shared @priority-high
+  Scenario: An acknowledged Codex Stop still needs a turn completion
+    Given Codex acknowledges Stop but never reports that the turn ended
+    When the stop deadline expires
+    Then the thread offers Force stop without reporting the turn as stopped
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

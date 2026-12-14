@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35902
+#   https://github.com/pingdotgg/t3code/pull/32343
 #   https://github.com/pingdotgg/t3code/pull/21276
 #   https://github.com/pingdotgg/t3code/pull/27850
 #   https://github.com/pingdotgg/t3code/pull/18388
@@ -894,3 +895,10 @@ Feature: Browsing a thread's files on a phone
   Scenario: Files search belongs to one workspace
     When the user searches Files and switches to another machine or working directory
     Then the new workspace opens with an empty query and unfiltered files
+
+  # Upstream #32343: an HTML preview can play video inline on iPhone.
+  @backlog @mobile @priority-low
+  Scenario: An HTML preview can play video inline on iPhone
+    Given a local HTML page requests inline video playback
+    When the user plays it in the iPhone file preview
+    Then the page's own playback controls remain available

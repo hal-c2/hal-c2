@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35897
 #   https://github.com/pingdotgg/t3code/pull/35574
+#   https://github.com/pingdotgg/t3code/pull/36357
 #   https://github.com/pingdotgg/t3code/pull/23617
 #   https://github.com/pingdotgg/t3code/pull/23626
 #   https://github.com/pingdotgg/t3code/pull/24331
@@ -449,3 +450,10 @@ Feature: Answering the agent's questions from the composer
     Given the user submits a review comment with an answer containing literal XML
     When the user reads the answer in history
     Then the typed XML remains and the provider's context envelope is hidden
+
+  # Upstream #36357: a preview annotation reaches the agent with the answer.
+  @backlog @mc @shared @priority-high
+  Scenario: A preview annotation reaches the agent with the answer
+    Given the user attaches a preview annotation with a long comment to a free-text answer
+    When the user submits the answer
+    Then the agent receives the selected element and the complete comment alongside the answer

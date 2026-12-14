@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35680
 #   https://github.com/pingdotgg/t3code/pull/30290
 #   https://github.com/pingdotgg/t3code/pull/24042
+#   https://github.com/pingdotgg/t3code/pull/36321
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1653,3 +1654,10 @@ Feature: Tool calls and file changes
   Scenario: An empty change list keeps the reported filename
     Given the provider reports a file change for "report.md" with an empty list of changes
     Then the work log and handoff history both name "report.md"
+
+  # Upstream #36321: an image opened in an expanded tool belongs to its group.
+  @backlog @shared
+  Scenario: An image opened in an expanded tool belongs to its group
+    Given a group of tool calls viewed three images
+    When the user opens the second from its expanded call
+    Then the user can go back to the first or forward to the third

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36433
+#   https://github.com/pingdotgg/t3code/pull/34942
 #   https://github.com/pingdotgg/t3code/pull/33188
 #   https://github.com/pingdotgg/t3code/pull/27393
 #   https://github.com/pingdotgg/t3code/pull/24748
@@ -221,10 +223,11 @@ Feature: Home screen and thread list on a phone
       When "docs" is removed from its environment
       Then threads from every project are listed
 
+    # Upstream #36433: the project filter lists recently active projects first.
     @backlog @mobile @priority-low
     Scenario: Projects are ordered by their latest activity
       Given "shop" has an older thread than "docs"
-      When the user looks at the list
+      When the user opens the project filter
       Then "docs" is listed before "shop"
       When the user starts a new task in "shop"
       Then "shop" is listed before "docs"
@@ -644,11 +647,12 @@ Feature: Home screen and thread list on a phone
         | a folder on the environment's disk    |
         | a clone of a remote Git URL           |
 
+    # Upstream #34942: adding a registered folder opens the existing mobile project.
     @backlog @mobile
-    Scenario: Adding a project that already exists is refused
+    Scenario: Adding the same project again opens it
       Given "My MacBook" already has the project "shop"
       When the user adds the same folder as a project again
-      Then the user is told the project already exists
+      Then the phone opens "shop" without creating another project
 
     @backlog @mobile @priority-low
     Scenario: A project's icon shows a placeholder until its picture has loaded

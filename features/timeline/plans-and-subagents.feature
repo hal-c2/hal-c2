@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35333
+#   https://github.com/pingdotgg/t3code/pull/36334
 #   https://github.com/pingdotgg/t3code/pull/25325
 #   https://github.com/pingdotgg/t3code/pull/22064
 #   https://github.com/pingdotgg/t3code/pull/31888
@@ -1499,3 +1500,10 @@ Feature: Plans and subagents
     Given a delegated task finished before the user opened the thread
     When the user inspects the subagent's lineage
     Then its model appears with the effort chosen for that task
+
+  # Upstream #36334: a parent waiting for foreground subagents says so.
+  @backlog @shared @priority-high
+  Scenario: A parent waiting for foreground subagents says so
+    Given the parent's only remaining activity is waiting for foreground subagents
+    When the user reads the running thread
+    Then the activity names the wait for subagents instead of showing Thinking

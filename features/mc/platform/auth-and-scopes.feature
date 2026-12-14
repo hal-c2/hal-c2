@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36393
 #   https://github.com/pingdotgg/t3code/pull/27848
 #   https://github.com/pingdotgg/t3code/pull/25222
 #   https://github.com/pingdotgg/t3code/pull/24554
@@ -807,3 +808,10 @@ Feature: MC authentication and scopes
     When the page opens a file picker
     Then only the controlling viewer can answer it
     And when control passes to the other viewer, the picker is offered to them
+
+  # Upstream #36393: rejected token requests leave no DPoP replay records.
+  @backlog @mc @priority-high
+  Scenario: Rejected token requests leave no DPoP replay records
+    Given a token exchange includes a valid proof but invalid subject credentials
+    When the MC refuses the exchange
+    Then it stores no replay marker for that proof

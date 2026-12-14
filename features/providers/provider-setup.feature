@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36392
 #   https://github.com/pingdotgg/t3code/pull/21524
 #   https://github.com/pingdotgg/t3code/pull/33974
 #   https://github.com/pingdotgg/t3code/pull/33975
@@ -714,3 +715,10 @@ Feature: Provider setup, updates and sign-in
     When HAL-C2 resolves which installation owns the binary
     Then it reads the Vite+ configuration under VP_HOME and only falls back to XDG config when VP_HOME is unset
     And updates target the installation the shim actually runs
+
+  # Upstream #36392: provider sign-in opens only HTTP and HTTPS addresses.
+  @backlog @shared @priority-high
+  Scenario: Provider sign-in opens only HTTP and HTTPS addresses
+    Given an environment supplies a sign-in address with a script scheme
+    When the user tries to open it
+    Then the client refuses the address without executing it

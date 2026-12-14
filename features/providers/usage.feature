@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/25711
+#   https://github.com/pingdotgg/t3code/pull/36367
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -744,3 +745,10 @@ Feature: Usage
     When the user opens Usage during a history scan
     Then the saved totals appear marked as refreshing
     And current totals replace them when the scan finishes
+
+  # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
+  @backlog @mc @shared @plugin-codex
+  Scenario: A repeated Codex usage snapshot adds no second charge
+    Given Codex repeats an earlier cumulative total after newer usage records
+    When the user checks the usage report
+    Then the repeated snapshot adds no tokens and later increases count only once

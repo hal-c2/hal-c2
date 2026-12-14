@@ -6,6 +6,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26191
 #   https://github.com/pingdotgg/t3code/pull/28297
 #   https://github.com/pingdotgg/t3code/pull/36672
+#   https://github.com/pingdotgg/t3code/pull/36351
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -977,3 +978,10 @@ Feature: How clients reach an environment
   Scenario: An SSH port must be a complete decimal number
     When the user adds an SSH environment with port "22.5"
     Then the user sees an invalid port error and no connection is attempted
+
+  # Upstream #36351: a renamed SSH connection still manages the server it started.
+  @backlog @desktop
+  Scenario: A renamed SSH connection still manages the server it started
+    Given the desktop launched the remote MC through an SSH alias
+    When the user renames the alias and reconnects to the same host
+    Then the desktop still recognizes the running MC as its own to update or stop

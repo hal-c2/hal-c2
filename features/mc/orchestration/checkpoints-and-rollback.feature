@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23671
 #   https://github.com/pingdotgg/t3code/pull/36687
 #   https://github.com/pingdotgg/t3code/pull/23715
+#   https://github.com/pingdotgg/t3code/pull/36308
 #   https://github.com/pingdotgg/t3code/pull/28431
 #   https://github.com/pingdotgg/t3code/pull/23624
 #   https://github.com/pingdotgg/t3code/pull/18395
@@ -708,3 +709,10 @@ Feature: Checkpoints, diffs and rewinding
     Given restoring files from a checkpoint has begun changing the worktree
     When the worker is stopped during the restore
     Then temporary staging is cleared and HEAD remains unchanged
+
+  # Upstream #36308: reverting restores files marked skip-worktree.
+  @backlog @mc @shared @priority-high
+  Scenario: Reverting restores files marked skip-worktree
+    Given a tracked file marked skip-worktree changed after a checkpoint
+    When the user restores the checkpoint's files
+    Then the file on disk matches the checkpoint

@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36606
+#   https://github.com/pingdotgg/t3code/pull/36332
+#   https://github.com/pingdotgg/t3code/pull/36343
 #   https://github.com/pingdotgg/t3code/pull/29579
 #   https://github.com/pingdotgg/t3code/pull/19533
 #   https://github.com/pingdotgg/t3code/pull/18152
@@ -229,3 +231,24 @@ Feature: What each turn changed
   Scenario: A leading space in a changed file's name survives selection
     When the user opens the change to " leading.ts" at the repository root from a turn
     Then the diff reveals " leading.ts" including its leading space
+
+  # Upstream #36343: a turn diff follows a branch switch.
+  @backlog @mc @shared
+  Scenario: A turn diff follows a branch switch
+    Given the previous turn added a file on branch A
+    When the agent switches to branch B and edits a file there
+    Then the diff compares the edit with B and omits the disappearance of A's file
+
+  # Upstream #36332: fast-forwarding past upstream changes excludes them from the turn diff.
+  @backlog @mc @shared
+  Scenario: Fast-forwarding past upstream changes excludes them from the turn diff
+    Given a turn fetches and fast-forwards to an upstream commit
+    When the user opens the turn diff
+    Then the upstream commit's files do not appear as agent edits
+
+  # Upstream #36332: publishing a turn's own commit preserves its diff.
+  @backlog @mc @shared
+  Scenario: Publishing a turn's own commit preserves its diff
+    Given the agent commits a new file and pushes it
+    When the agent fetches a remote branch containing that commit in the same turn
+    Then the turn diff still includes the new file

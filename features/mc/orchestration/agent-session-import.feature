@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36608
 #   https://github.com/pingdotgg/t3code/pull/36604
+#   https://github.com/pingdotgg/t3code/pull/36242
 #   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
@@ -636,3 +637,10 @@ Feature: Importing history from agents already used on this machine
     Given the newest native sessions were imported from worktrees of the project
     When the user imports another batch for the project
     Then older sessions are reached and the earlier imports keep their worktree directories
+
+  # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
+  @backlog @mc @shared @priority-high
+  Scenario: Import keeps sessions from linked worktrees in their own checkout
+    Given the welcome count includes a session from a linked worktree
+    When the user imports the repository's sessions and continues that thread
+    Then the agent resumes in the linked worktree where the session ran
