@@ -144,6 +144,8 @@ Rectangle {
         Text {
             objectName: "maintenanceHeaderStatus"
             Layout.fillWidth: true
+            // A status line: a screen reader says it when the run moves on.
+            Accessible.role: Accessible.StatusBar
             text: {
                 const run = header.run;
                 if (run === null)

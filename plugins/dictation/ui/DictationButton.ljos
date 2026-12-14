@@ -100,7 +100,7 @@ Row {
         visible: root.problem.length > 0 && !root.running
         text: root.problem
         color: Theme.palette.color("error", "#ef4444")
-        font.size: Theme.font.sm
+        font.size: Theme.type.meta.size
         elide: Text.ElideRight
         width: Math.min(implicitWidth, 260)
     }
