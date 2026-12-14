@@ -54,198 +54,206 @@ Dialog {
         font.weight: Font.DemiBold
         color: dialog.foreground
     }
-    contentItem: ColumnLayout {
-        spacing: Theme.space.sm
-
-        Caption {
-            Layout.fillWidth: true
-            text: qsTr("Choose an icon, emoji, monogram or image for %1.").arg(dialog.picker?.name ?? "")
-        }
-        RowLayout {
-            spacing: 4
-
-            Repeater {
-                model: dialog.modes
-
-                delegate: ShellButton {
-                    required property var modelData
-
-                    objectName: "projectIconMode-" + modelData.mode
-                    text: modelData.label
-                    subtle: dialog.mode !== modelData.mode
-                    onClicked: dialog.set("mode", modelData.mode)
-                }
-            }
-        }
-
-        Caption {
-            visible: dialog.mode === "lucide" || dialog.mode === "monogram"
-            text: qsTr("Color")
-        }
-        Flow {
-            Layout.fillWidth: true
-            visible: dialog.mode === "lucide" || dialog.mode === "monogram"
-            spacing: Theme.space.sm
-
-            Repeater {
-                model: dialog.picker?.colors ?? []
-
-                delegate: AbstractButton {
-                    id: swatch
-
-                    required property var modelData
-
-                    objectName: "projectIconColor-" + modelData.name
-                    implicitWidth: 22
-                    implicitHeight: 22
-                    Accessible.name: modelData.name
-                    onClicked: dialog.set("color", modelData.name)
-                    background: Rectangle {
-                        radius: width / 2
-                        color: swatch.modelData.tint
-                        border.width: dialog.picker?.color === swatch.modelData.name ? 2 : 0
-                        border.color: dialog.foreground
-                    }
-                }
-            }
-        }
-
-        Flow {
-            Layout.fillWidth: true
-            visible: dialog.mode === "lucide"
-            spacing: 4
-
-            Repeater {
-                model: dialog.picker?.symbols ?? []
-
-                delegate: ShellButton {
-                    required property string modelData
-
-                    objectName: "projectIconSymbol-" + modelData
-                    subtle: dialog.picker?.symbol !== modelData
-                    iconName: modelData
-                    iconTint: dialog.picker?.tint ?? dialog.foreground
-                    Accessible.name: modelData
-                    onClicked: dialog.set("symbol", modelData)
-                }
-            }
-        }
-
-        ShellTextField {
-            objectName: "projectIconEmoji"
-            Layout.fillWidth: true
-            visible: dialog.mode === "emoji"
-            placeholderText: qsTr("Emoji")
-            Accessible.name: qsTr("Emoji")
-            text: dialog.picker?.emoji ?? ""
-            onTextEdited: dialog.set("emoji", text)
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            visible: dialog.mode === "monogram"
-            spacing: Theme.space.sm
-
-            ShellTextField {
-                objectName: "projectIconLetters"
-                Layout.preferredWidth: 96
-                placeholderText: qsTr("AB")
-                Accessible.name: qsTr("Letters")
-                text: dialog.picker?.letters ?? ""
-                onTextEdited: dialog.set("letters", text)
-            }
-            ProjectIcon {
-                size: 28
-                icon: ({kind: "monogram", text: (dialog.picker?.letters ?? "").toUpperCase(), tint: dialog.picker?.tint ?? ""})
-            }
-            Caption {
-                Layout.fillWidth: true
-                text: qsTr("One or two letters or numbers.")
-            }
-        }
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
 
         ColumnLayout {
-            Layout.fillWidth: true
-            visible: dialog.mode === "image"
+            id: content
+
+            width: parent.width
             spacing: Theme.space.sm
 
-            ShellTextField {
-                objectName: "projectIconSearch"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Search image files…")
-                text: dialog.picker?.query ?? ""
-                onTextEdited: Shell.dispatch("projectIcon.search", {query: text})
-            }
             Caption {
+                Layout.fillWidth: true
+                text: qsTr("Choose an icon, emoji, monogram or image for %1.").arg(dialog.picker?.name ?? "")
+            }
+            RowLayout {
+                spacing: 4
+
+                Repeater {
+                    model: dialog.modes
+
+                    delegate: ShellButton {
+                        required property var modelData
+
+                        objectName: "projectIconMode-" + modelData.mode
+                        text: modelData.label
+                        subtle: dialog.mode !== modelData.mode
+                        onClicked: dialog.set("mode", modelData.mode)
+                    }
+                }
+            }
+
+            Caption {
+                visible: dialog.mode === "lucide" || dialog.mode === "monogram"
+                text: qsTr("Color")
+            }
+            Flow {
+                Layout.fillWidth: true
+                visible: dialog.mode === "lucide" || dialog.mode === "monogram"
+                spacing: Theme.space.sm
+
+                Repeater {
+                    model: dialog.picker?.colors ?? []
+
+                    delegate: AbstractButton {
+                        id: swatch
+
+                        required property var modelData
+
+                        objectName: "projectIconColor-" + modelData.name
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        Accessible.name: modelData.name
+                        onClicked: dialog.set("color", modelData.name)
+                        background: Rectangle {
+                            radius: width / 2
+                            color: swatch.modelData.tint
+                            border.width: dialog.picker?.tint === swatch.modelData.tint ? 2 : 0
+                            border.color: dialog.foreground
+                        }
+                    }
+                }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                visible: dialog.mode === "lucide"
+                spacing: 4
+
+                Repeater {
+                    model: dialog.picker?.symbols ?? []
+
+                    delegate: ShellButton {
+                        required property string modelData
+
+                        objectName: "projectIconSymbol-" + modelData
+                        subtle: dialog.picker?.symbol !== modelData
+                        iconName: modelData
+                        iconTint: dialog.picker?.tint ?? dialog.foreground
+                        Accessible.name: modelData
+                        onClicked: dialog.set("symbol", modelData)
+                    }
+                }
+            }
+
+            ShellTextField {
+                objectName: "projectIconEmoji"
+                Layout.fillWidth: true
+                visible: dialog.mode === "emoji"
+                placeholderText: qsTr("Emoji")
+                Accessible.name: qsTr("Emoji")
+                text: dialog.picker?.emoji ?? ""
+                onTextEdited: dialog.set("emoji", text)
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                visible: dialog.mode === "monogram"
+                spacing: Theme.space.sm
+
+                ShellTextField {
+                    objectName: "projectIconLetters"
+                    Layout.preferredWidth: 96
+                    placeholderText: qsTr("AB")
+                    Accessible.name: qsTr("Letters")
+                    text: dialog.picker?.letters ?? ""
+                    onTextEdited: dialog.set("letters", text)
+                }
+                ProjectIcon {
+                    size: 28
+                    icon: ({kind: "monogram", text: (dialog.picker?.letters ?? "").toUpperCase(), tint: dialog.picker?.tint ?? ""})
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    text: qsTr("One or two letters or numbers.")
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: dialog.mode === "image"
+                spacing: Theme.space.sm
+
+                ShellTextField {
+                    objectName: "projectIconSearch"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Search image files…")
+                    text: dialog.picker?.query ?? ""
+                    onTextEdited: Shell.dispatch("projectIcon.search", {query: text})
+                }
+                Caption {
+                    visible: text.length > 0
+                    text: {
+                        if (dialog.picker === null || dialog.picker.query.length === 0)
+                            return qsTr("Type to search the project's image files.");
+                        if (dialog.picker.searching)
+                            return qsTr("Searching...");
+                        return dialog.picker.images.length === 0 ? qsTr("No image files match.") : "";
+                    }
+                }
+                ListView {
+                    objectName: "projectIconImages"
+                    Layout.fillWidth: true
+                    implicitHeight: Math.min(contentHeight, 200)
+                    clip: true
+                    model: dialog.picker?.images ?? []
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    delegate: ItemDelegate {
+                        id: image
+
+                        required property string modelData
+
+                        objectName: "projectIconImage-" + modelData
+                        width: ListView.view.width
+                        implicitHeight: 28
+                        onClicked: Shell.dispatch("projectIcon.image", {path: modelData})
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: image.hovered ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
+                        }
+                        contentItem: Text {
+                            text: image.modelData
+                            color: dialog.foreground
+                            font.pixelSize: Theme.type.meta.size
+                            elide: Text.ElideMiddle
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
+            Label {
+                objectName: "projectIconError"
+                Layout.fillWidth: true
                 visible: text.length > 0
-                text: {
-                    if (dialog.picker === null || dialog.picker.query.length === 0)
-                        return qsTr("Type to search the project's image files.");
-                    if (dialog.picker.searching)
-                        return qsTr("Searching...");
-                    return dialog.picker.images.length === 0 ? qsTr("No image files match.") : "";
-                }
+                text: dialog.picker?.error ?? ""
+                color: Theme.palette.color("errorForeground", "#ef4444")
+                font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.Wrap
             }
-            ListView {
-                objectName: "projectIconImages"
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, 200)
-                clip: true
-                model: dialog.picker?.images ?? []
-                boundsBehavior: Flickable.StopAtBounds
+                Layout.topMargin: 8
+                spacing: 8
 
-                delegate: ItemDelegate {
-                    id: image
-
-                    required property string modelData
-
-                    objectName: "projectIconImage-" + modelData
-                    width: ListView.view.width
-                    implicitHeight: 28
-                    onClicked: Shell.dispatch("projectIcon.image", {path: modelData})
-                    background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: image.hovered ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
-                    }
-                    contentItem: Text {
-                        text: image.modelData
-                        color: dialog.foreground
-                        font.pixelSize: Theme.type.meta.size
-                        elide: Text.ElideMiddle
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                Item {
+                    Layout.fillWidth: true
                 }
-            }
-        }
-
-        Label {
-            objectName: "projectIconError"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: dialog.picker?.error ?? ""
-            color: Theme.palette.color("errorForeground", "#ef4444")
-            font.pixelSize: Theme.type.meta.size
-            wrapMode: Text.Wrap
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
-
-            Item {
-                Layout.fillWidth: true
-            }
-            ShellButton {
-                objectName: "projectIconCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
-            }
-            ShellButton {
-                objectName: "projectIconSave"
-                primary: true
-                visible: dialog.mode !== "image"
-                text: qsTr("Use icon")
-                onClicked: Shell.dispatch("projectIcon.save")
+                ShellButton {
+                    objectName: "projectIconCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "projectIconSave"
+                    primary: true
+                    visible: dialog.mode !== "image"
+                    text: qsTr("Use icon")
+                    onClicked: Shell.dispatch("projectIcon.save")
+                }
             }
         }
     }

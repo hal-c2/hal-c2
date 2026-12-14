@@ -49,6 +49,9 @@ pub const POLL_INTERVAL_MS: i64 = 4 * 60_000;
 pub const PREPARED_CHECK_WAIT_MS: i64 = 90_000;
 pub const RETRY_MS: i64 = 250;
 pub const PREPARED_TTL_MS: i64 = 5 * 60_000;
+/// How long a server's request waits for the check under way to report:
+/// well inside the MC's own 20-minute deadline, so the MC hears why.
+pub const CHECK_RESULT_WAIT_MS: i64 = 2 * 60_000;
 
 /// What a backend call or arrival changed.
 #[derive(Debug)]
@@ -174,6 +177,8 @@ struct Run {
     request_id: String,
     checks: i32,
     downloads: i32,
+    /// The check (`check_run`) this run's wait limit is set for; 0: none.
+    limited_check: i32,
 }
 
 struct Prepared {
@@ -1138,6 +1143,7 @@ impl DesktopUpdate {
             request_id: request_id.to_owned(),
             checks: 0,
             downloads: 0,
+            limited_check: 0,
         });
         // The acknowledgement the MC waits for (30 seconds) before it gives up on
         // the request: where the update stands, before any step changes it.
@@ -1228,6 +1234,39 @@ impl DesktopUpdate {
                 self.finish(engine, "failed", &reason);
             }
         }
+        self.limit_check(engine);
+    }
+
+    /// A run waits at most [`CHECK_RESULT_WAIT_MS`] for the check under
+    /// way, its own or one that was running when it came, to report; then
+    /// it fails. The check itself goes on.
+    fn limit_check(&mut self, engine: &Engine) {
+        if self.active_action != "check" {
+            return;
+        }
+        let check = self.check_run;
+        let Some(run) = &mut self.run else { return };
+        if run.limited_check == check {
+            return;
+        }
+        run.limited_check = check;
+        let request_id = run.request_id.clone();
+        let me = self.me.clone();
+        self.after(
+            engine,
+            CHECK_RESULT_WAIT_MS,
+            Rc::new(move |engine| {
+                let request_id = request_id.clone();
+                me.run(engine, move |c, engine| {
+                    if c.run.as_ref().is_some_and(|r| r.request_id == request_id)
+                        && c.check_run == check
+                        && c.active_action == "check"
+                    {
+                        c.finish(engine, "failed", logic::NO_CHECK_RESULT);
+                    }
+                });
+            }),
+        );
     }
 
     fn finish(&mut self, engine: &Engine, outcome: &str, reason: &str) {

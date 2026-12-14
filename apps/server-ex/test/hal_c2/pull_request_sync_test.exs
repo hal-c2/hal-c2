@@ -81,6 +81,18 @@ defmodule HalC2.PullRequestSyncTest do
     assert [5, 6] == Enum.map(pull_requests(id), & &1["number"])
   end
 
+  test "a read that started before the merge leaves a merged link merged" do
+    id = thread!("t-unmerge")
+    {:ok, _} = link(id, 5, "manual")
+    merged = %{"state" => "merged", "title" => "PR 5", "syncedAt" => Entities.now()}
+    {:ok, _} = sync_link(id, 5, merged, nil)
+    before = current(id).seq
+
+    {:ok, _} = sync_link(id, 5, %{"state" => "open", "title" => "PR 5"}, nil)
+    assert current(id).seq == before
+    assert [%{"snapshot" => ^merged}] = pull_requests(id)
+  end
+
   test "a branch pull request is kept only while what it was found from holds", %{root: root} do
     id = thread!("t-branch", %{"branch" => "feature-5"})
     before = current(id)
@@ -281,6 +293,75 @@ defmodule HalC2.PullRequestSyncTest do
     assert %{"number" => 5} = thread(id)["branchPullRequest"]
   end
 
+  # A settled thread is swept only when it changes: one whose kept pull request could
+  # not be read then is swept until it can be, so it does not keep it for good.
+  test "a settled thread whose kept pull request could not be read is decided once it can be",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    branch_rules = [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => []}
+    ]
+
+    failing_summaries = %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "stderr" => "error connecting to api.github.com\n",
+      "exit" => 1
+    }
+
+    rules!(dir, branch_rules ++ [failing_summaries])
+    id = thread!("t-settled-unread", %{"branch" => "feature-5"})
+
+    kept = %{
+      "projectId" => "p1",
+      "repository" => "acme/widgets",
+      "number" => 5,
+      "url" => "#{@url}5"
+    }
+
+    expected = %{
+      "workspaceRoot" => root,
+      "branch" => "feature-5",
+      "worktreePath" => nil,
+      "linkedPullRequest" => nil,
+      "branchPullRequest" => nil
+    }
+
+    {:ok, _} = sync_branch(id, expected, kept)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
+    await_row(id, &(&1["settledOverride"] == "settled"))
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    # The folder moves to a branch with no pull request while summaries cannot be read.
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => id,
+        "branch" => "feature-6"
+      })
+
+    await_row(id, &(&1["branch"] == "feature-6"))
+    :ok = HalC2.Shell.sync()
+    # The change's own run, queued behind the rows that set it off, has run.
+    _ = :sys.get_state(Discovery)
+    _ = :sys.get_state(Discovery)
+    assert length(graphql_calls(dir, "PullRequestSummaries")) == 1
+    assert thread(id)["branchPullRequest"] == kept
+
+    # GitHub answers again: #5 is of feature-5, so the settled thread lets it go.
+    rules!(dir, branch_rules ++ [summary_rule("MERGED", "2026-03-01T00:00:00Z")])
+    :atomics.add(clock, 1, 5 * 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert thread(id)["branchPullRequest"] == nil
+  end
+
   test "a fresh branch look-up asks the branch alone, not the repository's open list",
        %{dir: dir, root: root} do
     rules!(dir, [
@@ -367,6 +448,73 @@ defmodule HalC2.PullRequestSyncTest do
              pull_requests(id)
   end
 
+  test "a read that sees a thread's oldest finished link reopened syncs it, though its row leaves it out",
+       %{dir: dir} do
+    id = many_finished!("t-many")
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    pid = start_supervised!({Sync, interval: nil})
+
+    Sync.seen([
+      %{"host" => "github.com", "repository" => "acme/widgets", "number" => 1, "state" => "open"}
+    ])
+
+    # The cast, then the read it queues.
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  test "a refresh of a thread's oldest finished link syncs it, though its row leaves it out",
+       %{dir: dir} do
+    id = many_finished!("t-refresh")
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    pid = start_supervised!({Sync, interval: nil})
+
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+
+    # The cast, then the read it queues.
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  test "a left-out link whose stack the host could not read is read again by the next sweep",
+       %{dir: dir} do
+    id = many_finished!("t-retry")
+
+    rules!(dir, [
+      %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 502: Bad Gateway", "exit" => 1},
+      reopened_rule()
+    ])
+
+    pid = start_supervised!({Sync, interval: nil})
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    # Without its stack nothing is written, and the link waits for a retry.
+    assert %{"snapshot" => %{"state" => "closed"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_] = graphql_calls(dir, "PullRequestSummaries")
+
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    :ok = Sync.sweep()
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert [_, _] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
   test "a host whose read exits does not stop the other hosts' syncs", %{dir: dir} do
     a = thread!("t-up")
     {:ok, _} = link(a, 5, "manual")
@@ -448,6 +596,62 @@ defmodule HalC2.PullRequestSyncTest do
              thread(id)
   end
 
+  # Found by `HalC2.PullRequestDiscoveryPropTest`: the branch's held answer, from before
+  # the merge, showed the thread's own pull request open, and was taken for the branch
+  # being used again until it expired.
+  test "a thread settles from its merged pull request though its branch last showed it open",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    rules!(dir, [%{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature")]}])
+    id = thread!("t-held-open", %{"branch" => "feature"})
+
+    found = %{
+      "projectId" => "p1",
+      "repository" => "acme/widgets",
+      "number" => 5,
+      "url" => "#{@url}5"
+    }
+
+    expected = %{
+      "workspaceRoot" => root,
+      "branch" => "feature",
+      "worktreePath" => nil,
+      "linkedPullRequest" => nil,
+      "branchPullRequest" => nil
+    }
+
+    {:ok, _} = sync_branch(id, expected, found)
+    await_row(id, &(&1["branchPullRequest"] == found))
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+
+    assert {:ok, %{"number" => 5, "state" => "open"}} =
+             Discovery.branch_pull_request(project, Discovery.remote(root), root, "feature")
+
+    # It merges; the branch's open answer is still held.
+    merged = %{
+      "number" => 5,
+      "url" => "#{@url}5",
+      "state" => "MERGED",
+      "headRefName" => "feature"
+    }
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature"], "stdout" => [merged]},
+      summary_rule("MERGED", "2030-01-01T00:00:00Z")
+    ])
+
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    assert %{"settledOverride" => "settled"} = thread(id)
+  end
+
   test "an MC without automatic actions does not poll, and asks when they come back", %{
     dir: dir
   } do
@@ -491,6 +695,21 @@ defmodule HalC2.PullRequestSyncTest do
       )
 
     await_row(id, & &1)
+    id
+  end
+
+  # A thread with 21 long-closed links: its row leaves out the oldest, #1.
+  defp many_finished!(id) do
+    id = thread!(id)
+
+    for n <- 1..21 do
+      {:ok, _} = link(id, n, "manual")
+      closed = %{"state" => "closed", "title" => "PR #{n}", "closedAt" => "2026-03-01T00:00:00Z"}
+      {:ok, _} = sync_link(id, n, closed, nil)
+    end
+
+    row = await_row(id, &(&1["pullRequestsOmitted"] == 1))
+    refute Enum.any?(row["pullRequests"], &(&1["number"] == 1))
     id
   end
 
@@ -609,6 +828,26 @@ defmodule HalC2.PullRequestSyncTest do
       "stdout" => %{"data" => %{"s0" => %{"pullRequest" => pr}, "s1" => %{"pullRequest" => pr}}}
     }
   end
+
+  # #1, reopened.
+  defp reopened_rule,
+    do: %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "summaries" => %{
+        "acme/widgets#1" => %{
+          "number" => 1,
+          "title" => "PR 1",
+          "url" => "#{@url}1",
+          "state" => "OPEN",
+          "isDraft" => false,
+          "headRefName" => "feature",
+          "baseRefName" => "main",
+          "updatedAt" => "2026-03-02T00:00:00Z",
+          "author" => %{"login" => "someone"}
+        }
+      }
+    }
 
   defp stack_rule(404),
     do: %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 404: Not Found", "exit" => 1}

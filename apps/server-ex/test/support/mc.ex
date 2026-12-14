@@ -2811,6 +2811,8 @@ defmodule HalC2.Test.Mc.World do
 
       # Turns stay running while this file exists.
       held = "FAKE_CODEX_HOLD_TURN_FILE=" <> Path.join(context.mc.home, "hold-turn")
+      # "answer from gate" turns wait for files here (`open_gate/3`).
+      gate = "FAKE_CODEX_GATE=" <> Path.join(context.mc.home, "gate")
 
       Application.put_env(:hal_c2, :codex_command, [
         "env",
@@ -2821,6 +2823,7 @@ defmodule HalC2.Test.Mc.World do
         hold,
         ignore,
         held,
+        gate,
         "python3",
         "-u",
         @fake_codex

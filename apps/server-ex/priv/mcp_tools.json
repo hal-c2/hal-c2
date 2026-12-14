@@ -3445,7 +3445,7 @@
   },
   {
     "name": "hal_c2_thread_organize",
-    "description": "Pin, snooze, settle, archive, or mark unread any thread on this MC, of any project. Omit threadId for this thread. snooze requires snoozedUntil. Existing thread lifecycle rules apply; this does not schedule a future action.",
+    "description": "Pin, snooze, settle, archive, or mark unread any thread on this MC, of any project. Omit threadId for this thread. snooze requires snoozedUntil. Existing thread lifecycle rules apply; this does not schedule a future action, except that settling this thread during your turn settles it when the turn ends.",
     "inputSchema": {
       "type": "object",
       "properties": {

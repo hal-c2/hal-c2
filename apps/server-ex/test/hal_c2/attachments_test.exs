@@ -41,8 +41,13 @@ defmodule HalC2.AttachmentsTest do
     url
   end
 
-  defp asset_token(url),
-    do: url |> String.replace_prefix("/api/assets/", "") |> String.split("/") |> hd()
+  # Serves a signed URL as the router does: its token, under the name it carries.
+  defp serve_url(url) do
+    [token, name] =
+      url |> String.replace_prefix("/api/assets/", "") |> String.split("/", parts: 2)
+
+    Attachments.serve(token, %{}, name)
+  end
 
   defp collect_stream({:stream, pid, ref}) do
     monitor = Process.monitor(pid)
@@ -248,7 +253,7 @@ defmodule HalC2.AttachmentsTest do
     File.write!(path, bytes)
     url = media_url(path)
 
-    assert {:ok, 200, _headers, stream} = Attachments.serve(asset_token(url))
+    assert {:ok, 200, _headers, stream} = serve_url(url)
     assert {:ok, ^bytes, chunks} = collect_stream(stream)
     assert length(chunks) == 4
     assert Enum.all?(chunks, &(byte_size(&1) <= chunk))
@@ -309,7 +314,7 @@ defmodule HalC2.AttachmentsTest do
     path = Path.join(dir, "cut.mp4")
     File.write!(path, :crypto.strong_rand_bytes(3 * Attachments.chunk_bytes()))
 
-    assert {:ok, 200, headers, stream} = Attachments.serve(asset_token(media_url(path)))
+    assert {:ok, 200, headers, stream} = serve_url(media_url(path))
     assert {"content-length", Integer.to_string(3 * Attachments.chunk_bytes())} in headers
 
     File.write!(path, "short")
@@ -324,12 +329,12 @@ defmodule HalC2.AttachmentsTest do
     secret = Path.join(dir, "secret.txt")
     File.write!(path, "signed video")
     File.write!(secret, "private target")
-    token = asset_token(media_url(path))
+    url = media_url(path)
 
     File.rm!(path)
     File.ln_s!(secret, path)
 
-    assert {:error, 404, "The file is gone."} = Attachments.serve(token)
+    assert {:error, 404, "The file is gone."} = serve_url(url)
   end
 
   test "a link named like media to another file is not signed" do
@@ -437,7 +442,7 @@ defmodule HalC2.AttachmentsTest do
     File.rm!(path)
     File.ln_s!(secret, path)
 
-    assert {:error, 404, "The file is gone."} = Attachments.serve(asset_token(url))
+    assert {:error, 404, "The file is gone."} = serve_url(url)
   end
 
   test "an HTML media file is served sandboxed, never sniffed into place" do
@@ -445,7 +450,7 @@ defmodule HalC2.AttachmentsTest do
     path = Path.join(dir, "page.html")
     File.write!(path, "<script>alert(1)</script>")
 
-    assert {:ok, 200, headers, stream} = Attachments.serve(asset_token(media_url(path)))
+    assert {:ok, 200, headers, stream} = serve_url(media_url(path))
     assert {"x-content-type-options", "nosniff"} in headers
     assert {"content-security-policy", csp} = List.keyfind(headers, "content-security-policy", 0)
     assert csp =~ "sandbox"
@@ -459,9 +464,9 @@ defmodule HalC2.AttachmentsTest do
     bytes = :crypto.strong_rand_bytes(Attachments.chunk_bytes() + 31)
     File.write!(path, bytes)
     File.write!(secret, "private target")
-    token = asset_token(media_url(path))
+    url = media_url(path)
 
-    assert {:ok, 200, _headers, stream} = Attachments.serve(token)
+    assert {:ok, 200, _headers, stream} = serve_url(url)
     File.rm!(path)
     File.ln_s!(secret, path)
 

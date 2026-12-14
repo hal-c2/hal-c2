@@ -26,6 +26,7 @@ ComboBox {
     property string iconName: ""
     property real iconSize: Theme.icon.md
     property real chevronSize: Theme.icon.sm
+    property real fontPixelSize: Theme.type.body.size
     // Rings only when the keyboard reaches it, never after a click.
     readonly property bool showFocusRing: control.visualFocus
     readonly property color accentSurface: Theme.palette.color("accentSurface", "#27272a")
@@ -36,7 +37,7 @@ ComboBox {
     implicitHeight: Theme.control.md
     leftPadding: iconName.length > 0 ? Theme.space.sm + iconSize + Theme.space.sm : Theme.space.sm
     rightPadding: Theme.space.sm + chevronSize + Theme.space.xs
-    font.pixelSize: Theme.type.body.size
+    font.pixelSize: fontPixelSize
     font.weight: Font.Medium
     hoverEnabled: true
     opacity: enabled ? 1 : 0.64

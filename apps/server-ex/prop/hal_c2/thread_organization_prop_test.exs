@@ -9,6 +9,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
   while it waits for its turn, within two minutes either way of now), and a restart of
   the streams.
 
+  An agent can settle its own thread during its turn (`"whenTurnEnds"`): the settle waits
+  as the thread's `settleRequest` for the turn to complete (upstream #17145), and an
+  interrupt, a settle or an unsettle drops it. Turns here only end by an interrupt, so the
+  request is always dropped; the settle on completion is in mcp_test.exs and
+  mcp-thread-tools.feature, and its guards (an archived, deleted or moving thread drops
+  the request) in orchestration_settle_test.exs.
+
   It also links pull requests and asks `Settlement.settled_at/4` whether a thread settles
   on its merge: a pull request linked after it already merged is only a record and never
   settles the thread (upstream #18232), and a merge settles it until the user writes again,
@@ -21,7 +28,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
   (re-settling keeps when it settled, a re-pin and a reorder keep when it was pinned;
   every snooze is stamped afresh, even to the same wake time), that a refused command
   and the other threads changed nothing, and that the sidebar row shows the same
-  organization as the thread.
+  organization as the thread. Archiving an idle thread stops every provider session it
+  has, saying "Thread archived.", and leaves no runtime of it running.
 
   A snooze carries a command id, and the MC can stop while it is recorded: inside the
   store's transaction, which leaves nothing, or after the commit and before its
@@ -124,6 +132,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     always = [
       {3, {:call, __MODULE__, :create, [tid]}},
       {4, {:call, __MODULE__, :settle, [tid]}},
+      {3, {:call, __MODULE__, :settle_after_turn, [tid]}},
       {3, {:call, __MODULE__, :unsettle, [tid]}},
       {4,
        {:call, __MODULE__, :snooze,
@@ -230,7 +239,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
           auto_off: false,
           newest: nil,
           ran: false,
-          pr: nil
+          pr: nil,
+          request: false
         })
   end
 
@@ -259,10 +269,18 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   # What a command the thread accepts does to it.
   defp organized(thread, fun, _) when fun in [:settle, :auto_settle],
-    do: %{thread | override: "settled", unsettled: false, until: nil, pinned: false} |> unplace()
+    do:
+      %{thread | override: "settled", unsettled: false, until: nil, pinned: false, request: false}
+      |> unplace()
 
   defp organized(thread, :unsettle, _),
-    do: %{thread | override: "active", unsettled: true}
+    do: %{thread | override: "active", unsettled: true, request: false}
+
+  # During a turn the settle waits for it; on an idle thread it is a settle.
+  defp organized(%{running: true} = thread, :settle_after_turn, _),
+    do: %{thread | request: true}
+
+  defp organized(thread, :settle_after_turn, args), do: organized(thread, :settle, args)
 
   defp organized(thread, :snooze, [_, until, _id]), do: %{thread | until: until}
   defp organized(thread, :unsnooze, _), do: %{thread | until: nil}
@@ -308,7 +326,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp organized(thread, :stamp, [_, at, _]),
     do: %{thread | newest: later(thread.newest, at), pr: typed(thread.pr, at)}
 
-  defp organized(thread, :interrupt, _), do: %{thread | running: false}
+  defp organized(thread, :interrupt, _), do: %{thread | running: false, request: false}
 
   defp organized(thread, :link_pr, [_, finished]),
     do: %{thread | pr: if(finished, do: :record, else: :open)}
@@ -418,6 +436,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp refusal(%{status: :archived}, fun, tid)
        when fun in [
               :settle,
+              :settle_after_turn,
               :unsettle,
               :snooze,
               :unsnooze,
@@ -436,6 +455,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
         else: :ok
       )
 
+  defp refusal(%{running: true}, :settle_after_turn, _tid), do: :ok
+  defp refusal(thread, :settle_after_turn, tid), do: refusal(thread, :settle, tid)
+
   defp refusal(%{pinned: false}, :pin_reorder, tid),
     do: {:error, "Thread #{tid} is not pinned and cannot be reordered."}
 
@@ -450,6 +472,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: if(thread.override == "settled" and not thread.pinned, do: [], else: ["settledAt"])
 
   defp fresh(_thread, :auto_settle, _), do: ["settledAt"]
+  defp fresh(%{running: true}, :settle_after_turn, _), do: []
+  defp fresh(thread, :settle_after_turn, args), do: fresh(thread, :settle, args)
 
   defp fresh(thread, :unsettle, _),
     do: if(thread.override == "active", do: [], else: ["unsettledAt"])
@@ -528,6 +552,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
         do: [{tid, now[tid] != nil and within?(now[tid].fields["snoozedAt"], window)} | checks],
         else: checks
 
+    # An idle thread archived keeps nothing running: every session it had stops, the
+    # ones still up saying why, and its runtime is gone.
+    checks =
+      if fun == :archive and expected == :ok and not state.threads[tid].running,
+        do: [{tid, archived_idle?(tid, before[tid], now[tid])} | checks],
+        else: checks
+
     reply_ok? = reply == expected
 
     unless reply_ok?,
@@ -543,12 +574,29 @@ defmodule HalC2.ThreadOrganizationPropTest do
     reply_ok? and Enum.all?(checks, fn {_, ok} -> ok end)
   end
 
+  defp archived_idle?(_tid, _before, nil), do: false
+
+  defp archived_idle?(tid, before, now) do
+    stopped? =
+      Enum.all?(now.sessions, fn {id, {status, reason}} ->
+        case before.sessions[id] do
+          {"stopped", _} -> now.sessions[id] == before.sessions[id]
+          _ -> status == "stopped" and reason == "Thread archived."
+        end
+      end)
+
+    runtime? =
+      Enum.any?(Registry.lookup(HalC2.Codex.Registry, tid), fn {pid, _} -> Process.alive?(pid) end)
+
+    stopped? and not runtime?
+  end
+
   # The real thread's organization against the model: its values, which stamps are
   # set, the stamps the command did not set anew kept from before, and a sidebar row
   # that shows the same.
   defp matches?(_model, nil, _before, _fresh, _fun), do: false
 
-  defp matches?(model, %{fields: real, row: row, running: running}, before, fresh, fun) do
+  defp matches?(model, %{fields: real, row: row, running: running} = now, before, fresh, fun) do
     stamps_set =
       %{
         "settledAt" => model.override == "settled",
@@ -564,7 +612,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
       real["settledOverride"] == model.override and
         real["snoozedUntil"] == wake_time(model.until) and
         real["pinOrderKey"] == model.pin_key and real["activeOrderKey"] == model.active_key and
-        running == model.running
+        running == model.running and (model.status == :deleted or now.request == model.request)
 
     stamps? =
       Enum.all?(@stamps, fn stamp ->
@@ -607,6 +655,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
   end
 
   def settle(tid), do: organize(tid, "thread.settle")
+
+  # As the organize tool sends its caller's own settle.
+  def settle_after_turn(tid), do: organize(tid, "thread.settle", %{"whenTurnEnds" => true})
   def unsettle(tid), do: organize(tid, "thread.unsettle")
 
   # A snooze found already stamped is backdated first, so a stamp set anew is told
@@ -948,6 +999,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
             fields: Map.new(@organization, &{&1, JS.get(thread, &1)}),
             row: Map.new(@organization -- ["activeOrderKey"], &{&1, row[&1]}),
             running: Enum.any?(statuses, &(&1 in @active)),
+            request: JS.get(thread, "settleRequest") != nil,
+            sessions:
+              Map.new(
+                StreamState.list(state, "provider-session"),
+                &{&1["id"], {&1["status"], &1["stopReason"]}}
+              ),
             updated_at: state.updated_at
           }
       end

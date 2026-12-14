@@ -184,10 +184,13 @@ defmodule HalC2.Orchestration.Settlement do
           branch_pull_request(row, checkout, [])
 
         ref ->
+          # Not answered, or the read failed (`{:error, _}`): nothing to settle from.
           with %{} = summary <- summaries[ref] do
             summary
-            |> Map.take(~w(state mergedAt closedAt))
+            |> Map.take(~w(number state mergedAt closedAt))
             |> reused_branch(row, checkout, settings, now)
+          else
+            _ -> nil
           end
       end
 
@@ -201,13 +204,14 @@ defmodule HalC2.Orchestration.Settlement do
 
   # A finished pull request that would settle the thread, unless its branch now shows an
   # open one in the project's repository: the branch was used again. A held open answer
-  # is trusted; anything else is asked fresh, once, as the thread is about to settle.
+  # is trusted, unless it is this very pull request from before it finished; anything else
+  # is asked fresh, once, as the thread is about to settle.
   defp reused_branch(%{"state" => state} = finished, row, checkout, settings, now)
        when state != "open" do
     with true <- row["branch"] != nil,
          true <- settled_at(row, finished, now, resolved(settings, row["projectId"])) != nil,
          %{"state" => "open"} = open <-
-           open_or_nil(branch_pull_request(row, checkout, [])) ||
+           open_or_nil(branch_pull_request(row, checkout, []), finished["number"]) ||
              branch_pull_request(row, checkout, fresh: true) do
       open
     else
@@ -217,8 +221,11 @@ defmodule HalC2.Orchestration.Settlement do
 
   defp reused_branch(pull_request, _row, _checkout, _settings, _now), do: pull_request
 
-  defp open_or_nil(%{"state" => "open"} = pull_request), do: pull_request
-  defp open_or_nil(_), do: nil
+  defp open_or_nil(%{"state" => "open", "number" => number} = pull_request, finished)
+       when number != finished,
+       do: pull_request
+
+  defp open_or_nil(_, _), do: nil
 
   # A live project's sidebar row and its remote, or nil.
   defp checkout(project_id) do
@@ -232,14 +239,14 @@ defmodule HalC2.Orchestration.Settlement do
   end
 
   # The pull request of the thread's branch, read where discovery reads it: its worktree,
-  # or the project folder once the worktree is gone. Nil when there is none, the project
-  # is not a GitHub checkout, or it cannot be read.
+  # or the project folder once the worktree is gone or no longer a checkout. Nil when there
+  # is none, the project is not a GitHub checkout, or it cannot be read.
   defp branch_pull_request(row, checkout, opts) do
     with branch when is_binary(branch) <- row["branch"],
          {project, %{kind: "github"} = remote} <- checkout,
          worktree = row["worktreePath"],
          root = project["workspaceRoot"],
-         cwd = if(worktree && File.dir?(worktree), do: worktree, else: root),
+         cwd = if(worktree && File.exists?(Path.join(worktree, ".git")), do: worktree, else: root),
          {:ok, %{} = pull_request} <-
            HalC2.PullRequests.Discovery.branch_pull_request(project, remote, cwd, branch, opts) do
       pull_request

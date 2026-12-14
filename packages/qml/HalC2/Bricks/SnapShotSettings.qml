@@ -34,34 +34,42 @@ SettingsPage {
         Layout.fillWidth: true
         spacing: Theme.space.md
 
-        ColumnLayout {
+        Item {
             Layout.fillWidth: true
-            spacing: Theme.space.xxs
+            implicitWidth: rowTextCol.implicitWidth
+            implicitHeight: rowTextCol.implicitHeight
 
-            Label {
-                text: row.heading
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-            }
+            ColumnLayout {
+                id: rowTextCol
 
-            Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: row.description
-                color: Theme.palette.color("inkTertiary", "#a1a1aa")
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
-            }
+                width: parent.width
+                spacing: Theme.space.xxs
 
-            Label {
-                objectName: "status"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: row.status
-                color: Theme.palette.color("inkTertiary", "#a1a1aa")
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
+                Label {
+                    text: row.heading
+                    color: Theme.palette.color("ink", "#e4e4e7")
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: row.description
+                    color: Theme.palette.color("inkTertiary", "#a1a1aa")
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "status"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: row.status
+                    color: Theme.palette.color("inkTertiary", "#a1a1aa")
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
             }
         }
 
@@ -251,23 +259,31 @@ SettingsPage {
                     Layout.fillWidth: true
                     spacing: Theme.space.sm
 
-                    ColumnLayout {
+                    Item {
                         Layout.fillWidth: true
-                        spacing: Theme.space.xxs
+                        implicitWidth: permTextCol.implicitWidth
+                        implicitHeight: permTextCol.implicitHeight
 
-                        Label {
-                            text: modelData.title
-                            color: Theme.palette.color("ink", "#e4e4e7")
-                            font.pixelSize: Theme.type.meta.size
-                            font.weight: Font.Medium
-                        }
+                        ColumnLayout {
+                            id: permTextCol
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: modelData.description
-                            color: snap.muted
-                            font.pixelSize: Theme.type.meta.size
-                            wrapMode: Text.Wrap
+                            width: parent.width
+                            spacing: Theme.space.xxs
+
+                            Label {
+                                text: modelData.title
+                                color: Theme.palette.color("ink", "#e4e4e7")
+                                font.pixelSize: Theme.type.meta.size
+                                font.weight: Font.Medium
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.description
+                                color: snap.muted
+                                font.pixelSize: Theme.type.meta.size
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
 
@@ -319,42 +335,58 @@ SettingsPage {
             }
 
             // Advanced: undoing what setup did.
-            ColumnLayout {
+            Item {
                 Layout.fillWidth: true
                 visible: snap.wizard?.step === "access" && (snap.wizard?.advanced ?? []).length > 0
-                spacing: Theme.space.sm
+                implicitWidth: advancedCol.implicitWidth
+                implicitHeight: advancedCol.implicitHeight
 
-                ShellButton {
-                    id: advancedToggle
-                    objectName: "advanced"
-                    property bool open: false
-                    subtle: true
-                    text: open ? qsTr("Hide advanced") : qsTr("Advanced")
-                    onClicked: open = !open
-                }
+                ColumnLayout {
+                    id: advancedCol
 
-                Repeater {
-                    model: advancedToggle.open ? (snap.wizard?.advanced ?? []) : []
+                    width: parent.width
+                    spacing: Theme.space.sm
 
-                    delegate: ColumnLayout {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        spacing: Theme.space.xxs
+                    ShellButton {
+                        id: advancedToggle
+                        objectName: "advanced"
+                        property bool open: false
+                        subtle: true
+                        text: open ? qsTr("Hide advanced") : qsTr("Advanced")
+                        onClicked: open = !open
+                    }
 
-                        ShellButton {
-                            objectName: "advanced-" + modelData.action
-                            subtle: true
-                            text: modelData.label
-                            onClicked: Shell.dispatch("snapShot.setup.action", { action: modelData.action })
-                        }
+                    Repeater {
+                        model: advancedToggle.open ? (snap.wizard?.advanced ?? []) : []
 
-                        Label {
+                        delegate: Item {
+                            required property var modelData
                             Layout.fillWidth: true
-                            visible: text.length > 0
-                            text: modelData.note ?? ""
-                            color: snap.muted
-                            font.pixelSize: Theme.type.meta.size
-                            wrapMode: Text.Wrap
+                            implicitWidth: grantCol.implicitWidth
+                            implicitHeight: grantCol.implicitHeight
+
+                            ColumnLayout {
+                                id: grantCol
+
+                                width: parent.width
+                                spacing: Theme.space.xxs
+
+                                ShellButton {
+                                    objectName: "advanced-" + modelData.action
+                                    subtle: true
+                                    text: modelData.label
+                                    onClicked: Shell.dispatch("snapShot.setup.action", { action: modelData.action })
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: text.length > 0
+                                    text: modelData.note ?? ""
+                                    color: snap.muted
+                                    font.pixelSize: Theme.type.meta.size
+                                    wrapMode: Text.Wrap
+                                }
+                            }
                         }
                     }
                 }

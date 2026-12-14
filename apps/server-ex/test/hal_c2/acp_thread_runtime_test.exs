@@ -8,6 +8,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.TurnWatch
+  alias HalC2.Test.{CallTrace, Env}
 
   @moduletag :tmp_dir
   @fake_acp Path.expand("../support/fake_acp.py", __DIR__)
@@ -17,7 +18,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     work = Path.join(dir, "work")
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-    Application.put_env(:hal_c2, :home, dir)
+    Env.put_app(:home, dir)
 
     # OpenCode runs through a wrapper that records, per process it starts, the
     # `OPENCODE_CONFIG_CONTENT` it was started with.
@@ -33,7 +34,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     File.chmod!(wrapper, 0o755)
 
-    Application.put_env(:hal_c2, :acp_commands, %{
+    Env.put_app(:acp_commands, %{
       "opencode" => [wrapper],
       "grok" => [
         "env",
@@ -45,7 +46,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     })
 
     File.write!(Path.join(dir, "config.json"), "{}")
-    Application.put_env(:hal_c2, :settings_check_ms, nil)
+    Env.put_app(:settings_check_ms, nil)
     start_supervised!(HalC2.Settings)
     for id <- @instances, do: HalC2.Acp.forget(id)
 
@@ -54,8 +55,6 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     System.delete_env("OPENCODE_CONFIG_CONTENT")
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :acp_commands)
-      Application.delete_env(:hal_c2, :settings_check_ms)
       for id <- @instances, do: HalC2.Acp.forget(id)
       if had, do: System.put_env("OPENCODE_CONFIG_CONTENT", had)
     end)
@@ -188,8 +187,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     trace = Path.join(dir, "opencode_work.log")
     commands = Application.get_env(:hal_c2, :acp_commands)
 
-    Application.put_env(
-      :hal_c2,
+    Env.put_app(
       :acp_commands,
       Map.put(commands, "opencode_work", [
         "env",
@@ -279,13 +277,10 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   test "a connection killed during a session load ends the turn without waiting out the load",
        %{work: work} do
     # The fake never answers `session/load`, and offers no `session/resume`.
-    System.put_env("FAKE_ACP_CAPS", ~s({"loadSession": true, "sessionCapabilities": {}}))
-    System.put_env("FAKE_ACP_HANG_LOAD", "1")
-
-    on_exit(fn ->
-      System.delete_env("FAKE_ACP_CAPS")
-      System.delete_env("FAKE_ACP_HANG_LOAD")
-    end)
+    fake_env(%{
+      "FAKE_ACP_CAPS" => ~s({"loadSession": true, "sessionCapabilities": {}}),
+      "FAKE_ACP_HANG_LOAD" => "1"
+    })
 
     thread_id = create_thread(work, "opencode", "gpt-5.4")
     {:ok, _} = send_message(thread_id, "m1", "say done")
@@ -299,18 +294,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     # Trace the load request: it names the connection and says the runtime is now
     # blocked waiting for the reply.
-    :erlang.trace_pattern(
-      {HalC2.JsonRpc.Connection, :ask, 4},
-      [{[:_, "session/load", :_, :_], [], []}],
-      [:global]
-    )
-
-    :erlang.trace(:all, true, [:call, {:tracer, self()}])
-
-    on_exit(fn ->
-      :erlang.trace(:all, false, [:call])
-      :erlang.trace_pattern({HalC2.JsonRpc.Connection, :ask, 4}, false, [:global])
-    end)
+    CallTrace.calls({HalC2.JsonRpc.Connection, :ask, 4}, [[:_, "session/load", :_, :_]])
 
     # Dispatching the turn waits on the runtime, so it runs apart from the test.
     dispatch = Task.async(fn -> send_message(thread_id, "m2", "say done") end)
@@ -336,24 +320,11 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
          %{work: work, dir: dir} do
       hold = Path.join(dir, "hold-open")
       File.write!(hold, "")
-      System.put_env("FAKE_ACP_HOLD_OPEN", hold)
-      on_exit(fn -> System.delete_env("FAKE_ACP_HOLD_OPEN") end)
+      fake_env(%{"FAKE_ACP_HOLD_OPEN" => hold})
 
       thread_id = create_thread(work, unquote(instance), "default")
       trace = Path.join(dir, "#{unquote(instance)}.log")
-
-      :erlang.trace_pattern(
-        {HalC2.JsonRpc.Connection, :call, 4},
-        [{[:_, "session/new", :_, :_], [], []}],
-        [:global]
-      )
-
-      :erlang.trace(:all, true, [:call, {:tracer, self()}])
-
-      on_exit(fn ->
-        :erlang.trace(:all, false, [:call])
-        :erlang.trace_pattern({HalC2.JsonRpc.Connection, :call, 4}, false, [:global])
-      end)
+      CallTrace.calls({HalC2.JsonRpc.Connection, :call, 4}, [[:_, "session/new", :_, :_]])
 
       # Starting the turn waits on the opening the fake holds, so it runs aside.
       sending = Task.async(fn -> send_message(thread_id, "m1", "never sent") end)
@@ -491,6 +462,18 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
         10_000 -> flunk("no assistant message said #{inspect(text)}")
       end
     end
+  end
+
+  # Starts this test's agents with the fake's settings in `vars`, and no one else's.
+  defp fake_env(vars) do
+    env = for {name, value} <- vars, do: "#{name}=#{value}"
+
+    Env.put_app(
+      :acp_commands,
+      Map.new(Application.fetch_env!(:hal_c2, :acp_commands), fn {id, command} ->
+        {id, ["env" | env] ++ command}
+      end)
+    )
   end
 
   defp update_settings(changes) do

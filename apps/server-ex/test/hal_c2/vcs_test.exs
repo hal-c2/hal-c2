@@ -447,14 +447,12 @@ defmodule HalC2.VcsTest do
              Enum.find(refs, &(&1["name"] == "github/main"))
   end
 
-  # A fresh branch look-up that sees its pull request open asks the sync sweep
-  # to read it again only where a link to it has left the sweep, and names the
-  # repository the host named (here `acme/app`, not the `alice/app` origin).
-  test "a branch look-up revives only a linked pull request that left the sweep",
-       %{repo: repo, tmp_dir: dir} do
+  # A branch look-up that reads the host tells the sync sweep what it saw, naming the
+  # repository the host named (here `acme/app`, not the `alice/app` origin). Which
+  # links that syncs is the sweep's to decide (`HalC2.PullRequests.Sync.seen/1`). A
+  # held answer is no read, so it tells nothing.
+  test "a branch look-up tells the sync sweep what the host said", %{repo: repo} do
     git!(repo, ~w(remote set-url origin https://github.com/alice/app.git))
-    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
-    start_supervised!(HalC2.Shell)
 
     test = self()
     sync = spawn(fn -> sync_dummy(test) end)
@@ -475,63 +473,28 @@ defmodule HalC2.VcsTest do
        fetch: fetch, fetch_open: fn _cwd, _host, _repo -> {:ok, %{pulls: [], complete: true}} end}
     )
 
-    link = %{
-      "host" => "github.com",
-      "repository" => "acme/app",
-      "number" => 12,
-      "url" => "https://github.com/acme/app/pull/12",
-      "source" => "manual"
-    }
-
-    put_thread = fn snapshot, extra ->
-      row =
-        Map.merge(
-          %{"id" => "t1", "pullRequests" => [Map.put(link, "snapshot", snapshot)]},
-          extra
-        )
-
-      HalC2.Shell.put_row("t1", {"thread", row})
-      :ok = HalC2.Shell.sync()
-      :ok = HalC2.PullRequests.Branches.forget(repo)
-    end
+    seen = [
+      %{"host" => "github.com", "repository" => "acme/app", "number" => 12, "state" => "open"}
+    ]
 
     publish!(repo, "feature/x")
-    put_thread.(%{"state" => "closed", "closedAt" => "2026-08-24T00:00:00Z"}, %{})
     assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
+    assert_receive {:sync_cast, {:seen, ^seen}}
 
-    assert_receive {:sync_cast, {:request, ref}}
-    assert ref["repository"] == "acme/app"
-    assert ref["number"] == 12
-
-    put_thread.(%{"state" => "open"}, %{})
     assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
     refute_receive {:sync_cast, _}, 100
 
-    # An open snapshot on a settled thread would stay revivable forever:
-    # asking again on every fresh look-up repeats a host read, and a settled
-    # thread hears nothing anyway.
-    put_thread.(%{"state" => "open"}, %{"settledOverride" => "settled"})
+    :ok = HalC2.PullRequests.Branches.forget(repo)
     assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
-    refute_receive {:sync_cast, _}, 100
-
-    # Settled by override or on its own, a closed snapshot still revives.
-    put_thread.(
-      %{"state" => "closed", "closedAt" => "2026-08-24T00:00:00Z"},
-      %{"settledAt" => "2026-09-01T00:00:00Z"}
-    )
-
-    assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
-    assert_receive {:sync_cast, {:request, _ref}}
+    assert_receive {:sync_cast, {:seen, ^seen}}
   end
 
-  # The repository's open list is read once for every checkout polling it, so
-  # only one poll per cache window sees `read?`. That one revives every open
-  # pull request the list holds, whichever branch it heads.
-  test "a pooled read revives every linked pull request in the open list for all polling branches",
-       %{repo: repo, tmp_dir: dir} do
+  # The repository's open list is read once for every checkout polling it, so only
+  # one poll per cache window reads the host. That one tells of every open pull request
+  # the list holds, whichever branch it heads.
+  test "a pooled read tells of every pull request in the open list once for all polling branches",
+       %{repo: repo} do
     git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
-    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
-    start_supervised!(HalC2.Shell)
 
     test = self()
     sync = spawn(fn -> sync_dummy(test) end)
@@ -556,41 +519,23 @@ defmodule HalC2.VcsTest do
        end}
     )
 
-    link = fn number, snapshot ->
-      %{
-        "host" => "github.com",
-        "repository" => "acme/app",
-        "number" => number,
-        "url" => "https://github.com/acme/app/pull/#{number}",
-        "source" => "manual",
-        "snapshot" => snapshot
-      }
-    end
-
-    HalC2.Shell.put_row(
-      "t1",
-      {"thread",
-       %{
-         "id" => "t1",
-         "pullRequests" => [
-           link.(12, %{"state" => "closed", "closedAt" => "2026-08-24T00:00:00Z"}),
-           link.(13, %{"state" => "open"})
-         ]
-       }}
-    )
-
-    :ok = HalC2.Shell.sync()
-
     # Pushed: a branch never pushed has no pull request to ask for.
     for branch <- ~w(feature/x feature/y), do: publish!(repo, branch)
 
-    # The first poll reads the open list but heads none of its pull requests; it
-    # still revives the closed link the list shows open again.
+    # The first poll reads the open list but heads none of its pull requests; it still
+    # tells of both.
     assert Vcs.branch_pull_request(repo, "feature/x") == nil
-    assert_receive {:sync_cast, {:request, %{"number" => 12}}}
+
+    assert_receive {:sync_cast,
+                    {:seen,
+                     [
+                       %{"repository" => "acme/app", "number" => 12, "state" => "open"},
+                       %{"repository" => "acme/app", "number" => 13, "state" => "open"}
+                     ]}}
+
     refute_receive {:sync_cast, _}, 100
 
-    # The next poll hits the held list and has nothing to add.
+    # The next poll hits the held list and has nothing to tell.
     assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/y")
     refute_receive {:sync_cast, _}, 100
   end

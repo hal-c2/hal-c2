@@ -58,14 +58,11 @@ defmodule HalC2.ScheduledTasksFlowsTest do
   # node `node_id` through `Flows.update_node/1` (nil when it sent none).
   defp traced_send_update(node_id, fun) do
     update = {Flows, :update_node, 1}
-    :erlang.trace_pattern(update, true, [:global])
     task = Task.async(fn -> receive(do: (:go -> fun.())) end)
-    :erlang.trace(task.pid, true, [:call, {:tracer, self()}])
+    HalC2.Test.CallTrace.calls(update, [[:_]], task.pid)
     send(task.pid, :go)
     result = Task.await(task, @wait)
-    ref = :erlang.trace_delivered(task.pid)
-    assert_receive {:trace_delivered, _, ^ref}
-    :erlang.trace_pattern(update, false, [:global])
+    HalC2.Test.CallTrace.delivered(task.pid)
     {result, sent_config(task.pid, node_id, nil)}
   end
 

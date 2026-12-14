@@ -51,37 +51,45 @@ Dialog {
         font.weight: Font.DemiBold
         color: dialog.foreground
     }
-    contentItem: ColumnLayout {
-        spacing: 12
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("The conversation after turn %1 is discarded. Reverting the files too puts the workspace back as it was after that turn. This cannot be undone.").arg(dialog.turn)
-            color: dialog.foreground
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
-            Item {
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
+
+        ColumnLayout {
+            id: content
+
+            width: parent.width
+            spacing: 12
+            Label {
                 Layout.fillWidth: true
+                text: qsTr("The conversation after turn %1 is discarded. Reverting the files too puts the workspace back as it was after that turn. This cannot be undone.").arg(dialog.turn)
+                color: dialog.foreground
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
             }
-            ShellButton {
-                objectName: "revertCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
-            }
-            ShellButton {
-                objectName: "revertKeepFiles"
-                text: qsTr("Keep files")
-                onClicked: dialog.source.confirmRevert(false)
-            }
-            ShellButton {
-                objectName: "revertFiles"
-                text: qsTr("Revert files too")
-                tint: Theme.palette.color("diffRemoved", "#ef4444")
-                onClicked: dialog.source.confirmRevert(true)
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+                Item {
+                    Layout.fillWidth: true
+                }
+                ShellButton {
+                    objectName: "revertCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "revertKeepFiles"
+                    text: qsTr("Keep files")
+                    onClicked: dialog.source.confirmRevert(false)
+                }
+                ShellButton {
+                    objectName: "revertFiles"
+                    text: qsTr("Revert files too")
+                    tint: Theme.palette.color("diffRemoved", "#ef4444")
+                    onClicked: dialog.source.confirmRevert(true)
+                }
             }
         }
     }

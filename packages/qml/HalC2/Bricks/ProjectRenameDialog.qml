@@ -53,39 +53,47 @@ Dialog {
         color: Theme.palette.color("text", "#e4e4e7")
         elide: Text.ElideRight
     }
-    contentItem: ColumnLayout {
-        spacing: 12
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
 
-        ShellTextField {
-            id: field
+        ColumnLayout {
+            id: content
 
-            objectName: "projectRenameField"
-            Layout.fillWidth: true
-            Accessible.name: qsTr("Project title")
-            onAccepted: dialog.submit()
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: (dialog.rename?.environment ?? "") !== "" ? qsTr("Environment: %1").arg(dialog.rename.environment) : ""
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
-            Item { Layout.fillWidth: true }
-            ShellButton {
-                objectName: "projectRenameCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
+            width: parent.width
+            spacing: 12
+
+            ShellTextField {
+                id: field
+
+                objectName: "projectRenameField"
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Project title")
+                onAccepted: dialog.submit()
             }
-            ShellButton {
-                objectName: "projectRenameSave"
-                text: qsTr("Save")
-                onClicked: dialog.submit()
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: (dialog.rename?.environment ?? "") !== "" ? qsTr("Environment: %1").arg(dialog.rename.environment) : ""
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                ShellButton {
+                    objectName: "projectRenameCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "projectRenameSave"
+                    text: qsTr("Save")
+                    onClicked: dialog.submit()
+                }
             }
         }
     }

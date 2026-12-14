@@ -2,7 +2,8 @@
 .import "settingsRows.js" as Rows
 
 // The settings sections, in order.
-// Each section's page is <brick>.qml in this module.
+// Each section's page is <brick>.qml in this module and must also be listed in
+// SettingsHost.qml (checked by shell_tree::settings_host_matches_settings_pages_js).
 //
 //   action     dispatched instead of settings.navigate
 //   prefix     the section is every route under `to` (one MC plugin's settings

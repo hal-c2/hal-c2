@@ -50,169 +50,193 @@ Dialog {
         font.weight: Font.DemiBold
         color: dialog.foreground
     }
-    contentItem: ColumnLayout {
-        spacing: 8
+    contentItem: Item {
+        implicitWidth: editorContent.implicitWidth
+        implicitHeight: editorContent.implicitHeight
 
-        Caption {
-            Layout.fillWidth: true
-            text: qsTr("Actions are project-scoped commands you can run from the top bar or keybindings.")
-        }
-        Caption {
-            text: qsTr("Name")
-        }
-        ShellTextField {
-            objectName: "projectActionName"
-            Layout.fillWidth: true
-            placeholderText: qsTr("Test")
-            text: dialog.editor?.name ?? ""
-            onTextEdited: dialog.set("name", text)
-        }
-        Caption {
-            text: qsTr("Command")
-        }
-        ShellTextField {
-            objectName: "projectActionCommand"
-            Layout.fillWidth: true
-            placeholderText: qsTr("bun test")
-            font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-            text: dialog.editor?.command ?? ""
-            onTextEdited: dialog.set("command", text)
-        }
-        RowLayout {
-            Layout.fillWidth: true
+        ColumnLayout {
+            id: editorContent
+
+            width: parent.width
             spacing: 8
 
-            ColumnLayout {
-                spacing: 8
-
-                Caption {
-                    text: qsTr("Icon")
-                }
-                ShellComboBox {
-                    objectName: "projectActionIcon"
-                    outline: true
-                    model: dialog.icons
-                    currentIndex: Math.max(0, dialog.icons.indexOf(dialog.editor?.icon ?? "play"))
-                    onActivated: index => dialog.set("icon", dialog.icons[index])
-                }
+            Caption {
+                Layout.fillWidth: true
+                text: qsTr("Actions are project-scoped commands you can run from the top bar or keybindings.")
             }
-            ColumnLayout {
+            Caption {
+                text: qsTr("Name")
+            }
+            ShellTextField {
+                objectName: "projectActionName"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Test")
+                text: dialog.editor?.name ?? ""
+                onTextEdited: dialog.set("name", text)
+            }
+            Caption {
+                text: qsTr("Command")
+            }
+            ShellTextField {
+                objectName: "projectActionCommand"
+                Layout.fillWidth: true
+                placeholderText: qsTr("bun test")
+                font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                text: dialog.editor?.command ?? ""
+                onTextEdited: dialog.set("command", text)
+            }
+            RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Caption {
-                    text: qsTr("Keybinding")
-                }
-                ShellTextField {
-                    objectName: "projectActionKeybinding"
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Press a shortcut, Backspace to clear")
-                    readOnly: true
-                    text: dialog.editor?.keybinding ?? ""
-                    Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab || event.key === Qt.Key_Escape)
-                            return;
-                        event.accepted = true;
-                        if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) {
-                            dialog.set("keybinding", "");
-                            return;
+                Item {
+                    implicitWidth: iconCol.implicitWidth
+                    implicitHeight: iconCol.implicitHeight
+
+                    ColumnLayout {
+                        id: iconCol
+
+                        width: parent.width
+                        spacing: 8
+
+                        Caption {
+                            text: qsTr("Icon")
                         }
-                        const recorded = Keybindings.recordKey(event.key, event.modifiers);
-                        if (recorded.length > 0)
-                            dialog.set("keybinding", recorded);
+                        ShellComboBox {
+                            objectName: "projectActionIcon"
+                            outline: true
+                            model: dialog.icons
+                            currentIndex: Math.max(0, dialog.icons.indexOf(dialog.editor?.icon ?? "play"))
+                            onActivated: index => dialog.set("icon", dialog.icons[index])
+                        }
+                    }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    implicitWidth: keyCol.implicitWidth
+                    implicitHeight: keyCol.implicitHeight
+
+                    ColumnLayout {
+                        id: keyCol
+
+                        width: parent.width
+                        spacing: 8
+
+                        Caption {
+                            text: qsTr("Keybinding")
+                        }
+                        ShellTextField {
+                            objectName: "projectActionKeybinding"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Press a shortcut, Backspace to clear")
+                            readOnly: true
+                            text: dialog.editor?.keybinding ?? ""
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab || event.key === Qt.Key_Escape)
+                                    return;
+                                event.accepted = true;
+                                if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) {
+                                    dialog.set("keybinding", "");
+                                    return;
+                                }
+                                const recorded = Keybindings.recordKey(event.key, event.modifiers);
+                                if (recorded.length > 0)
+                                    dialog.set("keybinding", recorded);
+                            }
+                        }
                     }
                 }
             }
-        }
-        Caption {
-            text: qsTr("Preview address")
-        }
-        ShellTextField {
-            objectName: "projectActionPreviewUrl"
-            Layout.fillWidth: true
-            placeholderText: qsTr("http://localhost:3000")
-            text: dialog.editor?.previewUrl ?? ""
-            onTextEdited: dialog.set("previewUrl", text)
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            ShellSwitch {
-                objectName: "projectActionAutoOpenPreview"
-                enabled: dialog.editor?.canAutoOpenPreview ?? false
-                checked: dialog.editor?.autoOpenPreview ?? false
-                onToggled: dialog.set("autoOpenPreview", checked)
-            }
             Caption {
-                Layout.fillWidth: true
-                text: qsTr("Open the preview automatically when the action runs")
+                text: qsTr("Preview address")
             }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
+            ShellTextField {
+                objectName: "projectActionPreviewUrl"
+                Layout.fillWidth: true
+                placeholderText: qsTr("http://localhost:3000")
+                text: dialog.editor?.previewUrl ?? ""
+                onTextEdited: dialog.set("previewUrl", text)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
 
-            ShellSwitch {
-                objectName: "projectActionSetup"
-                checked: dialog.editor?.runOnWorktreeCreate ?? false
-                onToggled: dialog.set("runOnWorktreeCreate", checked)
+                ShellSwitch {
+                    objectName: "projectActionAutoOpenPreview"
+                    enabled: dialog.editor?.canAutoOpenPreview ?? false
+                    checked: dialog.editor?.autoOpenPreview ?? false
+                    onToggled: dialog.set("autoOpenPreview", checked)
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    text: qsTr("Open the preview automatically when the action runs")
+                }
             }
-            Caption {
+            RowLayout {
                 Layout.fillWidth: true
-                text: qsTr("Run automatically on worktree creation")
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
+                spacing: 8
 
-            ShellSwitch {
-                objectName: "projectActionWait"
-                enabled: dialog.editor?.runOnWorktreeCreate ?? false
-                checked: dialog.editor?.waitForSetup ?? false
-                onToggled: dialog.set("waitForSetup", checked)
+                ShellSwitch {
+                    objectName: "projectActionSetup"
+                    checked: dialog.editor?.runOnWorktreeCreate ?? false
+                    onToggled: dialog.set("runOnWorktreeCreate", checked)
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    text: qsTr("Run automatically on worktree creation")
+                }
             }
-            Caption {
+            RowLayout {
                 Layout.fillWidth: true
-                text: qsTr("Start the agent only after it finishes")
-            }
-        }
-        Label {
-            objectName: "projectActionError"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: dialog.editor?.error ?? ""
-            color: Theme.palette.color("errorForeground", "#ef4444")
-            font.pixelSize: Theme.type.meta.size
-            wrapMode: Text.Wrap
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
+                spacing: 8
 
-            ShellButton {
-                objectName: "projectActionDelete"
-                visible: dialog.editing
-                text: qsTr("Delete")
-                tint: Theme.palette.color("errorForeground", "#ef4444")
-                onClicked: Shell.dispatch("projectActions.delete", {})
+                ShellSwitch {
+                    objectName: "projectActionWait"
+                    enabled: dialog.editor?.runOnWorktreeCreate ?? false
+                    checked: dialog.editor?.waitForSetup ?? false
+                    onToggled: dialog.set("waitForSetup", checked)
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    text: qsTr("Start the agent only after it finishes")
+                }
             }
-            Item {
+            Label {
+                objectName: "projectActionError"
                 Layout.fillWidth: true
+                visible: text.length > 0
+                text: dialog.editor?.error ?? ""
+                color: Theme.palette.color("errorForeground", "#ef4444")
+                font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.Wrap
             }
-            ShellButton {
-                objectName: "projectActionCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
-            }
-            ShellButton {
-                objectName: "projectActionSave"
-                primary: true
-                enabled: !(dialog.editor?.saving ?? false)
-                text: dialog.editing ? qsTr("Save changes") : qsTr("Save action")
-                onClicked: Shell.dispatch("projectActions.save")
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+
+                ShellButton {
+                    objectName: "projectActionDelete"
+                    visible: dialog.editing
+                    text: qsTr("Delete")
+                    tint: Theme.palette.color("errorForeground", "#ef4444")
+                    onClicked: Shell.dispatch("projectActions.delete", {})
+                }
+                Item {
+                    Layout.fillWidth: true
+                }
+                ShellButton {
+                    objectName: "projectActionCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "projectActionSave"
+                    primary: true
+                    enabled: !(dialog.editor?.saving ?? false)
+                    text: dialog.editing ? qsTr("Save changes") : qsTr("Save action")
+                    onClicked: Shell.dispatch("projectActions.save")
+                }
             }
         }
     }

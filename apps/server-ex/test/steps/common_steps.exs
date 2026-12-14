@@ -102,8 +102,14 @@ defmodule HalC2.Steps.Common do
     %{context | mc: Mc.restart(context.mc), clients: %{}}
   end
 
+  # A scenario that gave the MC a launcher's environment (`HalC2.Test.Launch`) has it
+  # read the login shell as boot does; `context.booted` is what it then runs with.
   step "the MC starts", context do
-    %{context | mc: Mc.restart(context.mc), clients: %{}}
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+
+    if launch = context[:launch],
+      do: Map.put(context, :booted, HalC2.Test.Launch.boot(launch)),
+      else: context
   end
 
   # --- shared outcomes -----------------------------------------------------------------
@@ -1389,6 +1395,12 @@ defmodule HalC2.Steps.Common do
   # `fields` such as "runtimeMode") with a message, and waits for its turn to end.
   # Without one, sends "Hello" to the scenario's existing FakeAcp thread.
   step "the user sends a message", context do
+    if context[:self_settle],
+      do: HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "user message"),
+      else: user_sends_message(context)
+  end
+
+  defp user_sends_message(context) do
     if World.fakes_feature?(context) do
       # A thread the scenario described but has not started yet starts with this message.
       context =
@@ -1494,6 +1506,12 @@ defmodule HalC2.Steps.Common do
 
   # Used both to delete a thread and to observe that it was deleted.
   step "the user interrupts the turn", context do
+    if context[:self_settle],
+      do: HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "interrupted"),
+      else: user_interrupts_turn(context)
+  end
+
+  defp user_interrupts_turn(context) do
     if World.fakes_feature?(context) do
       title = World.current_thread(context)
 
@@ -1844,8 +1862,21 @@ defmodule HalC2.Steps.Common do
     )
   end
 
-  # Also used by mc/orchestration/threads.feature.
+  # Also used by mc/orchestration/threads.feature. In mcp-thread-tools.feature it is a
+  # Given: the thread is renamed to the title.
   step "thread {string} is titled {string}", %{args: [thread, title]} = context do
+    if String.ends_with?(context[:feature_file] || "", "mcp-thread-tools.feature") do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.metadata.update",
+          "commandId" => "cmd-title-#{System.unique_integer([:positive])}",
+          "threadId" => World.thread_id(context, thread),
+          "title" => title
+        })
+
+      World.await_row(World.thread_id(context, thread), &(&1["title"] == title))
+    end
+
     assert World.thread(context, thread)["title"] == title
     context
   end

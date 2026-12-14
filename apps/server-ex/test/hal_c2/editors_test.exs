@@ -86,4 +86,27 @@ defmodule HalC2.EditorsTest do
     assert Path.type(target) == :absolute
     assert String.ends_with?(target, "--inspect=9229")
   end
+
+  test "an off-PATH editor the MC's user cannot run is not found", %{tmp_dir: dir} do
+    home = System.get_env("HOME")
+    System.put_env("HOME", dir)
+    Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+    on_exit(fn -> System.put_env("HOME", home) end)
+
+    cursor = Path.join(dir, ".local/bin/cursor")
+    File.mkdir_p!(Path.dirname(cursor))
+    File.write!(cursor, "#!/bin/sh\n")
+    # An execute bit for others, not for the owner who runs the MC.
+    File.chmod!(cursor, 0o641)
+
+    {uid, 0} = System.cmd("id", ["-u"])
+
+    if String.trim(uid) != "0" do
+      assert {:error, %{"_tag" => "ExternalLauncherCommandNotFoundError"}} =
+               HalC2.Editors.open(%{"cwd" => dir, "editor" => "cursor"})
+
+      File.chmod!(cursor, 0o741)
+      refute match?({:error, _}, HalC2.Editors.open(%{"cwd" => dir, "editor" => "cursor"}))
+    end
+  end
 end

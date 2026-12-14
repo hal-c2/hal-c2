@@ -1532,6 +1532,12 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
           "settledAt" => World.iso_from_now(0)
         })
 
+      # A settle the agent asked for in its turn: it is done, and no longer waits.
+      context[:self_settle] == thread and result == "settled" ->
+        context = await_organized(context, thread, result)
+        assert World.thread(context, thread)["settleRequest"] == nil
+        context
+
       true ->
         await_organized(context, thread, result)
     end
@@ -2773,6 +2779,324 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
       "mimeType" => "text/plain",
       "sizeBytes" => 5
     })
+  end
+
+  # --- an agent settling its own thread (Upstream #17145, #31815) ---------------------
+  # "Ship checkout" runs a turn its scenario ends with gate files: `ship` ends the turn
+  # the agent asks in, `follow-up` the one a notification starts. "!fail" fails the turn,
+  # anything else completes it. `context.self_settle` names the thread, for the shared
+  # ending steps ("the turn completes", "the user interrupts the turn", ...).
+
+  @ship_gate "ship"
+  @follow_up_gate "follow-up"
+
+  step ~r/^the agent in "(?<thread>[^"]+)" (?:asks|asked) to settle (?:"[^"]+"|its own thread) during its turn$/,
+       %{args: [thread]} = context do
+    context =
+      if context.scenario_name =~ "survives an MC restart", do: durable(context), else: context
+
+    context =
+      World.launch_titled(context, thread, "demo", "answer from gate file #{@ship_gate}")
+
+    World.await_runs(context, thread, ["running"])
+    [run] = World.runs(context, thread)
+    result = World.mcp_tool(context, thread, "hal_c2_thread_organize", %{"action" => "settle"})
+
+    context
+    |> Map.put(:mcp_result, result)
+    |> Map.put(:self_settle, thread)
+    |> Map.put(:asking_run, run["id"])
+  end
+
+  step "the answer says the thread settles when the turn ends", context do
+    assert {:ok, %{"settlesWhenTurnEnds" => true, "message" => message}} = context.mcp_result
+    assert message =~ "settles when this turn ends"
+    refute World.thread(context, context.self_settle)["settledOverride"] == "settled"
+    context
+  end
+
+  step ~r/^(?<follow_up>a background command notification|a delegated task's delivery) starts another turn before the thread settles$/,
+       %{args: [follow_up]} = context do
+    thread = context.self_settle
+    id = World.thread_id(context, thread)
+
+    message =
+      case follow_up do
+        "a background command notification" ->
+          %{
+            "notification" => %{
+              "source" => %{"kind" => "background_command"},
+              "outcome" => "completed",
+              "summary" => "Background command finished",
+              "detail" => "npm test"
+            }
+          }
+
+        "a delegated task's delivery" ->
+          %{
+            "createdBy" => "system",
+            "creationSource" => "server",
+            "delegatedCompletion" => %{
+              "parentRunId" => context.asking_run,
+              "taskIds" => [],
+              "acceptedAt" => nil
+            }
+          }
+      end
+
+    # As `HalC2.Orchestration.Wake` (and a delegated result) sends it: after the turn.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(
+        Map.merge(
+          %{
+            "type" => "message.dispatch",
+            "commandId" => "cmd-follow-up-#{System.unique_integer([:positive])}",
+            "threadId" => id,
+            "messageId" => "msg-follow-up",
+            "text" => "answer from gate file #{@follow_up_gate}",
+            "attachments" => [],
+            "modelSelection" => World.thread(context, thread)["modelSelection"],
+            "dispatchMode" => %{"type" => "queue_after_active"},
+            "createdBy" => "agent",
+            "creationSource" => "provider"
+          },
+          message
+        )
+      )
+
+    # The asking turn ends, and the follow-up starts before anything settles the thread.
+    World.open_gate(context, @ship_gate, "Done.")
+
+    World.await_thread(context, thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "run"),
+        &(&1["userMessageId"] == "msg-follow-up" and &1["status"] == "running")
+      )
+    end)
+
+    refute World.thread(context, thread)["settledOverride"] == "settled"
+    context
+  end
+
+  step "the follow-up turn completes", context do
+    context |> World.open_gate(@follow_up_gate, "Done.") |> self_settle_idle()
+  end
+
+  step "the follow-up turn fails", context do
+    context |> World.open_gate(@follow_up_gate, "!fail") |> self_settle_idle()
+  end
+
+  step "the user steers the follow-up turn", context do
+    thread = context.self_settle
+    run = Enum.find(World.runs(context, thread), &(&1["status"] == "running"))
+
+    World.post_message(context, thread, "check the logs too", %{
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run["id"]}
+    })
+
+    self_settle_idle(context)
+  end
+
+  step "the user queues a message before the turn completes", context do
+    World.post_message(context, context.self_settle, "say and then?")
+    context |> World.open_gate(@ship_gate, "Done.") |> self_settle_idle()
+  end
+
+  step "the MC restarts before the turn ends", context do
+    thread = context.self_settle
+    await_saved_turn(context, thread)
+    HalC2.Orchestration.Recovery.leaving(true)
+    stop_runtimes()
+    context = %{context | mc: HalC2.Test.Mc.restart(context.mc)}
+    :ok = HalC2.Streams.subscribe(World.thread_id(context, thread), self(), nil)
+    # The program outlived the MC, and the turn goes on under the new one.
+    World.await_thread(context, thread, fn state ->
+      StreamState.get(state, "run")[context.asking_run]["status"] == "running"
+    end)
+
+    context
+  end
+
+  step "the turn then completes", context do
+    context |> World.open_gate(@ship_gate, "Done.") |> self_settle_idle()
+  end
+
+  @doc """
+  An ending of the asking turn in a self-settle scenario (`context.self_settle`), for the
+  shared ending steps: "completes", "fails" or "interrupted".
+  """
+  def self_settle_ending(context, "completes"),
+    do: context |> World.open_gate(@ship_gate, "Done.") |> self_settle_idle()
+
+  def self_settle_ending(context, "fails"),
+    do: context |> World.open_gate(@ship_gate, "!fail") |> self_settle_idle()
+
+  def self_settle_ending(context, "interrupted") do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, context.self_settle)
+      })
+
+    self_settle_idle(context)
+  end
+
+  # The user's message while the follow-up runs: it waits behind it, and the follow-up
+  # then completes.
+  def self_settle_ending(context, "user message") do
+    World.post_message(context, context.self_settle, "say one more thing")
+    context |> World.open_gate(@follow_up_gate, "Done.") |> self_settle_idle()
+  end
+
+  defp self_settle_idle(context) do
+    World.await_idle(context, context.self_settle)
+    context
+  end
+
+  # Programs outlive the MC (`HalC2.Subprocess.Durable`), as in reattach-after-restart.
+  defp durable(context) do
+    Application.put_env(:hal_c2, :durable_programs, true)
+    Application.put_env(:hal_c2, :durable_look_seconds, 1)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.put_env(:hal_c2, :durable_programs, false)
+      Application.delete_env(:hal_c2, :durable_look_seconds)
+      HalC2.Orchestration.Recovery.leaving(false)
+    end)
+
+    context
+  end
+
+  # The boot adopts a program only once a snapshot of its running turn is saved.
+  defp await_saved_turn(context, thread, tries \\ 500) do
+    run = context.asking_run
+
+    saved? =
+      with %{dir: dir} <-
+             HalC2.Subprocess.Durable.survivors_peek()[World.thread_id(context, thread)],
+           {:ok, binary} <- File.read(Path.join(dir, "snapshot")),
+           %{state: %{turn: turn}} <- :erlang.binary_to_term(binary),
+           do: match?(%{ids: %{run: ^run}}, turn),
+           else: (_ -> false)
+
+    cond do
+      saved? -> :ok
+      tries == 0 -> flunk("no saved turn for #{thread}")
+      true -> Process.sleep(10) && await_saved_turn(context, thread, tries - 1)
+    end
+  end
+
+  # Every provider runtime stops, as all go with a real VM; the programs stay.
+  defp stop_runtimes do
+    for registry <- [HalC2.Codex.Registry],
+        Process.whereis(registry),
+        thread <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
+        {pid, _} <- Registry.lookup(registry, thread) do
+      state = :sys.get_state(pid)
+      channel = state[:conn] || state[:session]
+      ref = channel && Process.monitor(channel)
+      GenServer.stop(pid, :shutdown)
+      if ref, do: assert_receive({:DOWN, ^ref, :process, _, _}, 5_000)
+    end
+  end
+
+  # --- thread links in tool results (Upstream #24784, #33255) ---------------------------
+  # "the agent of {string} sends {string} to {string}" is in moving_between_machines_steps.exs.
+
+  step "the agent of {string} searches threads for {string}",
+       %{args: [caller, word]} = context do
+    assert %{"status" => "completed"} = World.finish_turn(context, "t2", "say the #{word} forms")
+    result = World.mcp_tool(context, caller, "hal_c2_thread_search", %{"query" => word})
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the agent of {string} delegates a task and checks its status",
+       %{args: [caller]} = context do
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(context, caller, "delegate_task", %{"task" => "wait for it"})
+
+    result = World.mcp_tool(context, caller, "task_status", %{"taskId" => task})
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "each thread in the result carries a thread link holding its exact id", context do
+    assert {:ok, result} = context.mcp_result
+    environment = HalC2.Environment.id()
+    named = named_threads(result)
+    assert named != []
+
+    for {id, link} <- named do
+      assert is_binary(link), "no thread link for #{id} in #{inspect(result)}"
+      assert link =~ ~r/\]\(hal-c2:\/\/thread\/#{environment}\/#{Regex.escape(id)}\)$/
+    end
+
+    context
+  end
+
+  step "the link to {string} in the result is labelled {string}",
+       %{args: [thread, title]} = context do
+    assert {:ok, result} = context.mcp_result
+    id = World.thread_id(context, thread)
+    assert {^id, link} = Enum.find(named_threads(result), &(elem(&1, 0) == id))
+    assert String.starts_with?(link, "[#{title}](")
+    Map.put(context, :link, {id, link})
+  end
+
+  step "the link still holds the exact id of {string}", %{args: [thread]} = context do
+    {id, link} = context.link
+    assert id == World.thread_id(context, thread)
+    assert String.ends_with?(link, "/#{id})")
+    context
+  end
+
+  # Each thread a result names, with the link it carries: its threads, matches and the
+  # thread it is about.
+  defp named_threads(result) do
+    listed = (result["threads"] || []) ++ (result["matches"] || [])
+    about = Enum.filter([result["thread"], result], &is_map/1)
+
+    for item <- listed ++ about,
+        id = item["threadId"] || item["childThreadId"],
+        is_binary(id),
+        uniq: true,
+        do: {id, item["threadLink"]}
+  end
+
+  # --- the orchestration instructions ------------------------------------------------------
+
+  step "an agent reads the orchestration instructions", context do
+    Map.put(context, :instructions, HalC2.Mcp.Instructions.orchestration())
+  end
+
+  step "they say a thread is linked by its id with a thread link, not by a copied title",
+       context do
+    assert context.instructions =~ "Link a thread with the `threadLink`"
+    assert context.instructions =~ "exact id"
+    assert context.instructions =~ "Never point at a thread by a copied title"
+    context
+  end
+
+  step "they say a subagent asked for in the background is started with delegate_task",
+       context do
+    assert context.instructions =~
+             "A subagent the user asks to run in the background is a `delegate_task`"
+
+    context
+  end
+
+  step "that the provider's own subagent is for lookups that finish within the turn", context do
+    assert context.instructions =~
+             "only for quick read-only lookups that finish within the current turn"
+
+    context
+  end
+
+  step "they say a request to settle a thread is carried out with the thread organize tool",
+       context do
+    assert context.instructions =~
+             "When asked to settle a thread, this one included, settle it with `hal_c2_thread_organize`"
+
+    context
   end
 
   defp attachments_dir, do: Path.join(Application.fetch_env!(:hal_c2, :home), "attachments")

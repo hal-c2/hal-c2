@@ -39,7 +39,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -161,6 +161,10 @@ struct State {
     shortcuts: Vec<Json>,
     /// What the app menu bar shows of each command (`menu`).
     menu: Json,
+    /// A rebuild of `menu` is waiting for the running controller to return.
+    menu_queued: bool,
+    /// How many times `menu` was built (`menu_builds`).
+    menu_builds: u64,
     rows: Vec<Json>,
     saving: u32,
     file_path: String,
@@ -529,12 +533,16 @@ impl Keymap {
                 .collect();
             count
         };
+        // Every row whose label changes notifies; the menu is built once,
+        // below, not once per row.
+        let registering = std::mem::replace(&mut self.0.state.borrow_mut().registering, true);
         Commands::of(engine).set_shortcuts(
             engine,
             Rc::new(|engine: &Engine, command: &str| {
                 Keymap::of(engine).shortcut_label(engine, command)
             }),
         );
+        self.0.state.borrow_mut().registering = registering;
         self.refresh_shortcuts(engine);
         // A rule that changes nothing in force (one that does not parse)
         // still counts.
@@ -745,6 +753,22 @@ impl Keymap {
         }
     }
 
+    /// Rebuilds the app menu bar's commands (`menu`) once the running
+    /// controller returns, at once when none is: what a controller changes
+    /// in one run (every command it adds, the route, the turn and the
+    /// draft it publishes) costs one rebuild, not one per change.
+    fn refresh_menu(&self, engine: &Engine) {
+        if std::mem::replace(&mut self.0.state.borrow_mut().menu_queued, true) {
+            return;
+        }
+        let keymap = self.clone();
+        let bridge = Bridge::of(engine);
+        bridge.defer(engine, move |engine| {
+            keymap.0.state.borrow_mut().menu_queued = false;
+            bridge.if_open(engine, || keymap.build_menu(engine));
+        });
+    }
+
     /// `{command: {title, enabled, chrome, composer, editable, terminal,
     /// preview}}` for every command in the registry, as the app menu bar
     /// (AppMenuBar) shows it: each focus's entry is the key that runs the
@@ -752,7 +776,7 @@ impl Keymap {
     /// the focus it is in only, so the system's menu, which hears a key
     /// before the window does, never takes one the focused control or
     /// another command owns.
-    fn refresh_menu(&self, engine: &Engine) {
+    fn build_menu(&self, engine: &Engine) {
         let focuses = [
             Focus::default(),
             Focus {
@@ -773,19 +797,12 @@ impl Keymap {
                 ..Focus::default()
             },
         ];
-        let contexts = focuses.map(|focus| self.context(engine, focus));
+        let keys = focuses.map(|focus| self.menu_keys(&self.context(engine, focus)));
         let mut menu = serde_json::Map::new();
         for row in Commands::of(engine).rows() {
-            // The key that runs the command with the keyboard in each
-            // place, or empty.
-            let [chrome, composer, editable, terminal, preview] = contexts.each_ref().map(|c| {
-                let sequence = self.sequence_for(&row.command, c);
-                if !sequence.is_empty() && self.resolve_in(&sequence, c) == row.command {
-                    sequence
-                } else {
-                    String::new()
-                }
-            });
+            let [chrome, composer, editable, terminal, preview] = keys
+                .each_ref()
+                .map(|keys| keys.get(&row.command).cloned().unwrap_or_default());
             menu.insert(
                 row.command.clone(),
                 json!({
@@ -802,6 +819,7 @@ impl Keymap {
         let menu = Json::Object(menu);
         {
             let mut s = self.0.state.borrow_mut();
+            s.menu_builds += 1;
             if s.menu == menu {
                 return;
             }
@@ -812,36 +830,59 @@ impl Keymap {
         }
     }
 
-    /// What the app menu bar shows of each command (`refresh_menu`).
+    /// What the app menu bar shows of each command (`build_menu`).
     pub fn menu(&self) -> Json {
         self.0.state.borrow().menu.clone()
     }
 
-    /// The sequence of the shortcut that runs `command` in `context`, or
-    /// empty: `shortcut_label`'s choice, as a sequence.
-    fn sequence_for(&self, command: &str, context: &Context) -> String {
+    /// How many times the menu bar's commands were built: once per
+    /// controller run, however many commands it adds.
+    pub fn menu_builds(&self) -> u64 {
+        self.0.state.borrow().menu_builds
+    }
+
+    /// The key that runs each command with the keyboard in `context`, for
+    /// every command that has one, in one walk of the keymap: the newest
+    /// binding for the command whose key no newer binding has taken
+    /// (`shortcut_label`'s choice), else its menu accelerator, kept only
+    /// when pressing it there runs that command (`resolve_in`).
+    fn menu_keys(&self, context: &Context) -> HashMap<String, String> {
         let s = self.0.state.borrow();
-        let mut claimed = HashSet::new();
+        // What each sequence runs (`bound`), and each command's sequence.
+        let mut runs: HashMap<&str, &str> = HashMap::new();
+        let mut chosen: HashMap<&str, &str> = HashMap::new();
         for (index, binding) in s.bindings.iter().enumerate().rev() {
             if !keymap::evaluate(binding.when.as_ref(), context) {
                 continue;
             }
-            let sequence = &s.sequences[index];
-            if !claimed.insert(sequence.clone()) {
+            let sequence = s.sequences[index].as_str();
+            if runs.contains_key(sequence) {
                 continue;
             }
-            if binding.command == command {
-                return sequence.clone();
-            }
+            runs.insert(sequence, &binding.command);
+            chosen.entry(&binding.command).or_insert(sequence);
         }
-        MENU_KEYS
-            .iter()
-            .zip(&s.menu_sequences)
-            .find(|((_, menu_command), sequence)| {
-                *menu_command == command && !claimed.contains(*sequence)
+        // The menu's accelerators, on the keys no binding takes.
+        let mut accelerators: HashMap<&str, &str> = HashMap::new();
+        for ((_, command), sequence) in MENU_KEYS.iter().zip(&s.menu_sequences) {
+            if runs.contains_key(sequence.as_str()) {
+                continue;
+            }
+            accelerators.entry(sequence).or_insert(command);
+            chosen.entry(command).or_insert(sequence);
+        }
+        runs.extend(accelerators);
+        chosen
+            .into_iter()
+            .filter(|(command, sequence)| {
+                // The palette is not modal: while it is open every other
+                // key stays with it.
+                !sequence.is_empty()
+                    && runs.get(sequence) == Some(command)
+                    && (!s.palette_open || OVER_PALETTE.contains(command))
             })
-            .map(|(_, sequence)| sequence.clone())
-            .unwrap_or_default()
+            .map(|(command, sequence)| (command.to_owned(), sequence.to_owned()))
+            .collect()
     }
 
     /// The label of the shortcut that runs `command` outside any focus, or

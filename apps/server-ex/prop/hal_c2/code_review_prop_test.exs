@@ -92,8 +92,9 @@ defmodule HalC2.CodeReviewPropTest do
 
   @id "code-review"
   @server HalC2Plugins.CodeReview
-  # Only ends a wait that went wrong: on a busy machine work can take this long to settle.
-  @settle_ms 60_000
+  # How long drain/0 sees nothing change before it calls code-review stuck. Not a
+  # deadline for settling: a process ending, or one more held, starts it again.
+  @hang_ms 300_000
   @package Path.expand("../../../../plugins/code-review", __DIR__)
   @support Path.expand("../../test/support", __DIR__)
   @prompt "Review \#{{pr.number}} {{pr.title}} in {{repository}}. answer from gate"
@@ -2944,16 +2945,19 @@ defmodule HalC2.CodeReviewPropTest do
   # --- settling -------------------------------------------------------------------------
 
   # Returns once the plugin has nothing in flight but runs held at the fetch and posts
-  # held at GitHub, and has heard from everything that ended. Settled comes before the
-  # deadline: this process can be late to look, and work that finished meanwhile is not
-  # stuck.
-  defp drain, do: drain(System.monotonic_time(:millisecond) + @settle_ms, false)
+  # held at GitHub, and has heard from everything that ended. It waits on what it is
+  # waiting for, not a clock: only `@hang_ms` with nothing changing makes it give up,
+  # naming where each process is.
+  defp drain, do: drain(nil, System.monotonic_time(:millisecond), false)
 
-  defp drain(deadline, settled_once) do
+  defp drain(seen, since, settled_once) do
     with pid when is_pid(pid) <- Process.whereis(@server),
+         before = watched(pid),
          {:ok, state} <- get_state(pid) do
       kids = kids(pid)
       held = parked(kids)
+      now = {Enum.sort(kids), held, state.polling}
+      since = if now == seen, do: since, else: System.monotonic_time(:millisecond)
       settled? = state.polling == nil and length(kids) == held
 
       cond do
@@ -2962,28 +2966,42 @@ defmodule HalC2.CodeReviewPropTest do
 
         # Once more, for what the processes that just ended told it.
         settled? ->
-          drain(deadline, true)
+          drain(now, since, true)
 
-        System.monotonic_time(:millisecond) > deadline ->
+        await_any(Enum.uniq(before ++ kids), holding?(), since + @hang_ms) == :stuck and
+            unchanged?(pid, now) ->
           problem(
-            "code-review never settled: #{length(kids)} processes, #{held} held, polling: #{state.polling != nil}"
+            "code-review stuck: nothing changed for #{div(@hang_ms, 1000)} s, #{length(kids)} processes, #{held} held, polling: #{state.polling != nil}" <>
+              Enum.map_join([pid | kids], &whereabouts/1)
           )
 
         true ->
-          await_any(kids)
-          drain(deadline, false)
+          drain(now, since, false)
       end
     else
       _ -> :ok
     end
   end
 
-  # `:gone` for a server that ended. One that does not answer is not settled, and says so.
+  # A wait that ran out looks once more before calling it a stall: what changed in its
+  # last stretch (polling cleared, a process ended) is progress, and the wait starts over.
+  defp unchanged?(pid, seen) do
+    case get_state(pid) do
+      {:ok, state} ->
+        kids = kids(pid)
+        {Enum.sort(kids), parked(kids), state.polling} == seen
+
+      _ ->
+        false
+    end
+  end
+
+  # `:gone` for a server that ended. One that does not answer is stuck, and says where.
   defp get_state(pid) do
-    {:ok, :sys.get_state(pid, @settle_ms)}
+    {:ok, :sys.get_state(pid, @hang_ms)}
   catch
     :exit, {:timeout, _} ->
-      problem("code-review did not answer for #{@settle_ms} ms")
+      problem("code-review did not answer for #{div(@hang_ms, 1000)} s" <> whereabouts(pid))
 
     :exit, _ ->
       :gone
@@ -2995,6 +3013,17 @@ defmodule HalC2.CodeReviewPropTest do
     Enum.filter(links, &(is_pid(&1) and &1 != parent))
   end
 
+  # What drain/3 waits on, taken before it reads the state: the processes code-review
+  # links and those it monitors. A look that ended is gone from its links before the
+  # server hears it ended, and a state read meanwhile still shows it polling; while the
+  # server has not heard, it still monitors the look, so waiting on that wakes on it.
+  defp watched(pid) do
+    case Process.info(pid, :monitors) do
+      {:monitors, monitors} -> kids(pid) ++ for({:process, p} <- monitors, is_pid(p), do: p)
+      nil -> []
+    end
+  end
+
   # The look under way: the one process the plugin both links and monitors. A monitor
   # alone will not do: the server's own calls in flight (a file it saves goes through
   # the file server) monitor their callee for as long as they last.
@@ -3004,16 +3033,40 @@ defmodule HalC2.CodeReviewPropTest do
     Enum.find_value(monitors, fn {:process, p} -> p in links and p end)
   end
 
-  defp await_any(kids) do
-    refs = Enum.map(kids, &Process.monitor/1)
+  # Back on one of `pids` ending (one that already has wakes it at once), or `:stuck`
+  # at `until`. A run reaching a hold ends nothing and sends nothing: fake-ssh writes a
+  # file, a post waits at the gate, a run backs off from a lock in
+  # `:global.random_sleep/1`. So while a hold is set it also looks again every 20 ms,
+  # as it does with nothing to wait on: a look that ended between the state read and
+  # `kids/1` leaves the server polling until it hears, and nothing to wake on.
+  defp await_any(pids, holding?, until) do
+    refs = Enum.map(pids, &Process.monitor/1)
+    left = max(until - System.monotonic_time(:millisecond), 0)
+    wait = if holding? or pids == [], do: min(20, left), else: left
 
-    receive do
-      {:DOWN, ref, :process, _, _} when is_reference(ref) -> :ok
-    after
-      20 -> :ok
-    end
+    woke =
+      receive do
+        {:DOWN, ref, :process, _, _} when is_reference(ref) -> :ok
+      after
+        wait -> if wait == left, do: :stuck, else: :ok
+      end
 
     for ref <- refs, do: Process.demonitor(ref, [:flush])
+    woke
+  end
+
+  defp holding?, do: File.exists?(fx_path("fetch.hold")) or File.exists?(fx_path("gate.closed"))
+
+  # Where a process of code-review is, for a wait that gave up on it.
+  defp whereabouts(pid) do
+    case Process.info(pid, [:current_function, :current_stacktrace]) do
+      [current_function: {m, f, a}, current_stacktrace: trace] ->
+        "\n  #{inspect(pid)} in #{Exception.format_mfa(m, f, a)}\n" <>
+          Exception.format_stacktrace(trace)
+
+      nil ->
+        "\n  #{inspect(pid)} ended"
+    end
   end
 
   # Runs held at the fetch, runs waiting behind one on the clone's fetch lock,

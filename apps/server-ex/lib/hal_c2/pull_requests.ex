@@ -995,6 +995,15 @@ defmodule HalC2.PullRequests do
         )
 
       with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
+        HalC2.PullRequests.Sync.seen([
+          %{
+            "host" => project.host,
+            "repository" => project.repository,
+            "number" => ctx.number,
+            "state" => detail["state"]
+          }
+        ])
+
         {:ok,
          detail
          |> Map.merge(%{
@@ -1220,8 +1229,10 @@ defmodule HalC2.PullRequests do
   asked for (`%{"host", "repository", "number"}`, with `"projectId"` when known). On
   GitHub they are read in one batch per host through any checkout there; on Forgejo
   through the ref's own checkout when it is on that server, else any checkout there
-  (`HalC2.PullRequests.Forgejo`). A ref no checkout here can answer for, or the host
-  left unanswered, is absent.
+  (`HalC2.PullRequests.Forgejo`). A ref the host left unanswered is absent; one no
+  checkout here can answer for, or whose GitHub read failed (the host unreachable, a
+  rate limit), is `{:error, reason}`, so a caller can tell the host saying nothing from
+  not being heard.
   """
   def summaries(refs) do
     # A host whose plugin is off answers no summaries, so thread wakes and
@@ -1286,7 +1297,7 @@ defmodule HalC2.PullRequests do
               do: {ref, summary}
 
         nil ->
-          []
+          for ref <- refs, do: {ref, {:error, :no_checkout}}
       end
     end)
     |> Map.new()
@@ -1702,16 +1713,19 @@ defmodule HalC2.PullRequests do
       refuse("linkedThreads", "Could not load linked threads.")
   end
 
-  # A row carries a bounded share of its thread's finished links
-  # (`HalC2.Projection.PullRequests.for_row/1`); the thread has the rest.
-  defp all_links(%{"pullRequestsOmitted" => omitted} = row) when omitted > 0 do
+  @doc """
+  Every link of thread row `row`: a row carries a bounded share of its thread's
+  finished links (`HalC2.Projection.PullRequests.for_row/1`), and the thread has the
+  rest.
+  """
+  def all_links(%{"pullRequestsOmitted" => omitted} = row) when omitted > 0 do
     case HalC2.StreamState.get(HalC2.Streams.state(row["id"]), "thread")[row["id"]] do
       nil -> row["pullRequests"] || []
       thread -> HalC2.Projection.PullRequests.of(thread)
     end
   end
 
-  defp all_links(row), do: row["pullRequests"] || []
+  def all_links(row), do: row["pullRequests"] || []
 
   defp linked?(link, host, repository, number) do
     normalized = HalC2.Projection.PullRequests.normalize(link)

@@ -1980,6 +1980,12 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   step "the turn completes", context do
+    if context[:self_settle],
+      do: HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "completes"),
+      else: antigravity_turn_completes(context)
+  end
+
+  defp antigravity_turn_completes(context) do
     # A subagent batch held by its scenario is let finish first.
     if context[:batch_pending], do: release_file(context, "release-batch")
     Map.put(context, :run_state, FakeAcp.await_run(context, "completed"))

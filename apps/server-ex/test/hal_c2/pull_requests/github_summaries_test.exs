@@ -3,7 +3,8 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
   `HalC2.PullRequests.GitHub.summaries/2` against the fake `gh`: the merge-queue
   fields ride the batched read, and a host whose schema has no merge queue (an
   older GitHub Enterprise) is read again without them instead of losing every
-  summary on it.
+  summary on it; a read that fails is an error for each pull request it asked about,
+  not an absent summary (#2582).
   """
 
   use ExUnit.Case, async: false
@@ -184,5 +185,35 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
     # And the host is not asked for the queue fields again.
     assert %{{"acme/app", 12} => _} = GitHub.summaries(ctx, [{"acme/app", 12}])
     assert asked_with_queue(dir) == 1
+  end
+
+  test "a failed read is an error, a pull request GitHub has nothing for is absent",
+       %{dir: dir} do
+    ctx = %{cwd: dir, host: "ghes-down-#{System.unique_integer([:positive])}.test"}
+
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stderr" => "error connecting to api.github.com\n",
+        "exit" => 1
+      }
+    ])
+
+    assert %{{"acme/app", 12} => {:error, _}, {"acme/app", 13} => {:error, _}} =
+             GitHub.summaries(ctx, [{"acme/app", 12}, {"Acme/App", 13}])
+
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "viewer" => "monalisa",
+        "summaries" => %{"acme/app#12" => pr_node()}
+      }
+    ])
+
+    assert %{{"acme/app", 12} => %{"state" => "open"}} =
+             found = GitHub.summaries(ctx, [{"acme/app", 12}, {"acme/app", 13}])
+
+    refute Map.has_key?(found, {"acme/app", 13})
   end
 end

@@ -106,15 +106,19 @@ def gate(name):
     while not os.path.exists(path):
         time.sleep(0.01)
 
-# Ends an "answer from gate" turn once the gate file "answer" exists. It runs beside the
-# read loop, so a stop reaches the turn while it waits, as it does a real one.
-def answer_from_gate(ctx, turn_id):
-    path = os.path.join(os.environ["FAKE_CODEX_GATE"], "answer")
+# Ends an "answer from gate" turn once the gate file "answer" exists ("answer from gate
+# file NAME": the gate file NAME). It runs beside the read loop, so a stop reaches the
+# turn while it waits, as it does a real one. A gate file holding "!fail" fails the turn.
+def answer_from_gate(ctx, turn_id, name="answer"):
+    path = os.path.join(os.environ["FAKE_CODEX_GATE"], name)
     while not os.path.exists(path):
         if turn_id in interrupted_turns:
             return
         time.sleep(0.01)
     answer = open(path).read()
+    if answer == "!fail":
+        send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "the turn failed"}}}})
+        return
     if answer:
         send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-gate", "text": ""}}})
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-gate", "text": answer}}})
@@ -436,7 +440,10 @@ for line in sys.stdin:
             print_output(ctx, turn_id, int(text.split()[2]))
             continue
         if "answer from gate" in text:
-            threading.Thread(target=answer_from_gate, args=(ctx, turn_id), daemon=True).start()
+            named = re.search(r"answer from gate file (\S+)", text)
+            threading.Thread(target=answer_from_gate, args=(ctx, turn_id, named.group(1) if named else "answer"), daemon=True).start()
+            # A steer reaches it as it does a waiting turn.
+            waiting_ctx = ctx
             continue
         # "in the background" starts a dev server in a unified exec terminal and ends the
         # turn with it running (or, with "wait", keeps the turn open); Codex reports it

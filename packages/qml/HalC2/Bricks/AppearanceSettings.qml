@@ -60,39 +60,47 @@ SettingsPage {
         return Math.max(0, options.findIndex(option => option.id === id));
     }
 
-    component Heading: ColumnLayout {
+    component Heading: Item {
         property alias text: label.text
         // What acts on the whole section, at the heading's right.
         default property alias actions: actions.data
 
         Layout.fillWidth: true
-        spacing: Theme.space.sm
+        implicitWidth: headingCol.implicitWidth
+        implicitHeight: headingCol.implicitHeight
 
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.space.md
+        ColumnLayout {
+            id: headingCol
+
+            width: parent.width
             spacing: Theme.space.sm
 
-            Label {
-                id: label
-
-                Layout.fillWidth: true
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.title.size
-                font.weight: Font.DemiBold
-            }
-
             RowLayout {
-                id: actions
-
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.space.md
                 spacing: Theme.space.sm
-            }
-        }
 
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: Theme.palette.color("border", "#27272a")
+                Label {
+                    id: label
+
+                    Layout.fillWidth: true
+                    color: Theme.palette.color("ink", "#e4e4e7")
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                }
+
+                RowLayout {
+                    id: actions
+
+                    spacing: Theme.space.sm
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: Theme.palette.color("border", "#27272a")
+            }
         }
     }
 
@@ -238,10 +246,11 @@ SettingsPage {
     }
 
     // Three equal segments, whatever their labels' lengths.
-    RowLayout {
+    Row {
+        id: modesRow
+
         objectName: "modes"
         Layout.fillWidth: true
-        uniformCellSizes: true
         spacing: Theme.space.sm
 
         Repeater {
@@ -251,7 +260,7 @@ SettingsPage {
                 required property var modelData
 
                 objectName: "mode:" + modelData.mode
-                Layout.fillWidth: true
+                width: (modesRow.width - Math.max(0, page.modes.length - 1) * modesRow.spacing) / Math.max(1, page.modes.length)
                 readonly property bool chosen: Themes.mode === modelData.mode
 
                 text: modelData.label

@@ -608,6 +608,55 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert consumes_note?(plan.changes)
   end
 
+  defp fresh_session(state) do
+    ids = %{
+      driver: "claudeAgent",
+      run: "run-2",
+      message: "message:user-2",
+      thread: "t",
+      provider_thread: "pt"
+    }
+
+    Handoff.fresh_session(
+      state,
+      HalC2.StreamState.get(state, "provider-thread")["pt"],
+      ids,
+      2,
+      "2026-10-01T10:02:00Z",
+      %{text: "", attachments: []}
+    )
+  end
+
+  defp native_thread,
+    do:
+      {"provider-thread",
+       %{"id" => "pt", "nativeThreadRef" => %{"driver" => "claudeAgent", "nativeId" => "n"}}}
+
+  test "a fresh session starts a new conversation holding none of the thread" do
+    state = state(turn(1, "first", "answer") ++ [{"thread", %{"id" => "t"}}, native_thread()])
+    plan = fresh_session(state)
+
+    assert plan.new_conversation
+    assert plan.context == nil
+    assert plan.changes == []
+  end
+
+  # A fresh session would otherwise leave them pending, and its task's later runs are
+  # all fresh sessions too.
+  test "a fresh session after a restart or a move takes its note as any run does" do
+    assert consumes_note?(fresh_session(noted()).changes)
+
+    moved =
+      state([
+        {"thread", %{"id" => "t", "arrived" => %{"from" => "/old", "to" => "/new"}}},
+        native_thread()
+      ])
+
+    plan = fresh_session(moved)
+    assert plan.context =~ "is now at /new"
+    assert Enum.any?(plan.changes, &match?({"thread", "t", %{"u" => ["arrived"]}}, &1))
+  end
+
   describe "what a provider thread missed" do
     # Runs alternate between the provider thread "pt" and another, "po": `{ordinal,
     # provider thread, status, request, extra run fields}`, each answered when completed.
@@ -1032,5 +1081,57 @@ defmodule HalC2.Orchestration.HandoffTest do
 
     refute (plan(state(thread.(0) ++ run.(1, "completed")), "message:user-2").context || "") =~
              "message 1"
+  end
+
+  # The core runs every ACP agent but Pi and Muse in one runtime per thread, whatever
+  # its driver: a run on OpenCode stops the agent process Cursor left its subagent in.
+  test "a run on one ACP agent waits for background work another ACP agent left" do
+    left = fn driver ->
+      state([
+        {"provider-thread", %{"id" => "pt", "driver" => "opencode"}},
+        {"provider-thread", %{"id" => "po", "driver" => driver, "providerInstanceId" => driver}},
+        {"run",
+         %{
+           "id" => "run-1",
+           "ordinal" => 1,
+           "providerThreadId" => "po",
+           "status" => "completed",
+           "startedAt" => "2026-10-01T10:00:00Z"
+         }},
+        {"turn-item",
+         %{
+           "id" => "item-1",
+           "runId" => "run-1",
+           "providerThreadId" => "po",
+           "ordinal" => 1,
+           "type" => "subagent",
+           "status" => "running"
+         }}
+      ])
+    end
+
+    plan = fn state ->
+      ids = %{
+        driver: "opencode",
+        instance: "opencode",
+        run: "run-2",
+        thread: "t",
+        provider_thread: "pt"
+      }
+
+      pt = HalC2.StreamState.get(state, "provider-thread")["pt"]
+      Handoff.plan(state, pt, ids, 2, "2026-10-01T11:00:00Z", %{text: "next", attachments: []})
+    end
+
+    for driver <- ["cursor", "grok", "antigravity", "acpRegistry"] do
+      assert %{"code" => "conversation_busy", "retryable" => true} =
+               plan.(left.(driver)).refusal,
+             driver
+    end
+
+    # Pi, Muse and the other providers each run in a runtime of their own.
+    for driver <- ["pi", "muse", "claudeAgent", "codex"] do
+      assert plan.(left.(driver)).refusal == nil, driver
+    end
   end
 end

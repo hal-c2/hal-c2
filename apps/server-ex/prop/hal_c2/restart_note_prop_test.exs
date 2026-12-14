@@ -13,6 +13,8 @@ defmodule HalC2.RestartNotePropTest do
     piece of that work (the `<server_restart>` section `Handoff.plan/6` builds from the
     thread's `restartNote`), and the turn after it does not; a turn the restart's own
     continuation starts, whose message says so, consumes the note without repeating it;
+    a scheduled task's fresh-session run (`Handoff.fresh_session/6`) hears it as the
+    user's turn would;
   - a session-long monitor or a delegated task, which runs on in its own thread, is
     never named, and a restart leaves the task running;
   - a wake (`HalC2.Orchestration.Wake`) whose run had not reached its provider when the
@@ -111,10 +113,11 @@ defmodule HalC2.RestartNotePropTest do
 
   defp work, do: resize(3, list(oneof(@kinds)))
 
-  # What starts the turn: the user, or, once a restart left a note, the continuation it
-  # asked for (a continuation not sent leaves the note to the user's turn).
-  defp started_by(%{note: nil}), do: :user
-  defp started_by(_state), do: frequency([{2, :user}, {1, :continuation}])
+  # What starts the turn: the user, a scheduled task's fresh session, or, once a restart
+  # left a note, the continuation it asked for (a continuation not sent leaves the note
+  # to the next turn).
+  defp started_by(%{note: nil}), do: frequency([{3, :user}, {1, :fresh}])
+  defp started_by(_state), do: frequency([{2, :user}, {1, :continuation}, {1, :fresh}])
 
   def precondition(state, {:call, _, :turn, [n, _, _]}),
     do: not starting?(state) and n == state.runs + 1
@@ -220,8 +223,8 @@ defmodule HalC2.RestartNotePropTest do
           provider_thread: @provider_thread
         }
 
-        plan =
-          Handoff.plan(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
+        handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
+        plan = handoff.(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
 
         {plan.changes, plan.context}
       end)

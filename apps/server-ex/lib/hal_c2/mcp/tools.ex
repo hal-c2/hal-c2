@@ -98,11 +98,14 @@ defmodule HalC2.Mcp.Tools do
   # Delegated tasks belong to their caller thread (`HalC2.Orchestration.Delegation`).
   def call("delegate_task", args, caller) do
     with {:ok, me} <- caller_row(caller),
-         do: HalC2.Orchestration.Delegation.delegate(me, caller.instance, args)
+         do: me |> HalC2.Orchestration.Delegation.delegate(caller.instance, args) |> task_link()
   end
 
   def call("task_status", %{"taskId" => id}, caller),
-    do: HalC2.Orchestration.Delegation.task_status(caller.thread_id, id, acknowledge: true)
+    do:
+      caller.thread_id
+      |> HalC2.Orchestration.Delegation.task_status(id, acknowledge: true)
+      |> task_link()
 
   def call("task_cancel", %{"taskId" => id}, caller),
     do: HalC2.Orchestration.Delegation.cancel(caller.thread_id, id, requested_by: "agent")
@@ -361,7 +364,15 @@ defmodule HalC2.Mcp.Tools do
   def run("hal_c2_thread_search", args, %{row: me}) do
     case HalC2.Search.threads(Map.take(args, ["query", "limit"])) do
       {:ok, %{"matches" => matches}} ->
-        {:ok, %{"matches" => Enum.filter(matches, &(&1["projectId"] == me["projectId"]))}}
+        {:ok,
+         %{
+           "matches" =>
+             for(
+               match <- matches,
+               match["projectId"] == me["projectId"],
+               do: Map.put(match, "threadLink", link_to(match["threadId"]))
+             )
+         }}
 
       {:error, message} ->
         {:error, "invalid_request", message}
@@ -479,8 +490,11 @@ defmodule HalC2.Mcp.Tools do
       bind = args["bindToCurrentThread"]
 
       # Unbound runs launch a fresh worktree each time; bound ones post into the thread.
+      # Binding or unbinding says where runs go anew (`HalC2.ScheduledTasks.upsert/1`).
       input =
-        Map.merge(task, %{
+        task
+        |> then(&if(bind == nil, do: &1, else: Map.delete(&1, "threadMode")))
+        |> Map.merge(%{
           "title" => args["title"] || task["title"],
           "prompt" => args["prompt"] || task["prompt"],
           "enabled" =>
@@ -843,11 +857,40 @@ defmodule HalC2.Mcp.Tools do
     }
   end
 
+  @doc """
+  A ready Markdown link to thread `id` on this MC, labelled with its `title`, for an agent
+  to put in its answer as it is (Upstream #24784, #33255): the clients open
+  `hal-c2://thread/<environment>/<thread>`. Only `\\`, `[` and `]` are escaped in the
+  label, so the title reads as the MC has it.
+  """
+  def thread_link(id, title) do
+    label =
+      if(title in [nil, ""], do: id, else: title)
+      |> String.replace(~r/[\\\[\]]/, "\\\\\\0")
+
+    "[#{label}](hal-c2://thread/#{HalC2.Environment.id()}/#{id})"
+  end
+
+  # A task's child thread is linked like any other, under the task's title.
+  defp task_link({:ok, %{"childThreadId" => child} = task}) when is_binary(child),
+    do: {:ok, Map.put(task, "threadLink", thread_link(child, task["title"]))}
+
+  defp task_link(result), do: result
+
+  @doc "`thread_link/2` for thread `id`, titled as this MC's rows have it."
+  def link_to(id) do
+    case HalC2.Shell.row(node(), id) do
+      {"thread", row} -> thread_link(id, row["title"])
+      _ -> thread_link(id, nil)
+    end
+  end
+
   @doc "A thread as `hal_c2_thread_list` lists it."
   def list_item(row) do
     Map.merge(
       %{
         "threadId" => row["id"],
+        "threadLink" => thread_link(row["id"], row["title"]),
         "projectId" => row["projectId"],
         "title" => row["title"],
         "status" => row["activityRunStatus"] || row["status"],
@@ -1015,6 +1058,7 @@ defmodule HalC2.Mcp.Tools do
         {:ok,
          %{
            "threadId" => row["id"],
+           "threadLink" => thread_link(row["id"], row["title"]),
            "messageId" => message_id,
            "runId" => run && run["id"],
            "status" => (run && run["status"]) || "queued",

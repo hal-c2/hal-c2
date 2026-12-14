@@ -5291,18 +5291,23 @@ Red"} <- StreamState.get(state, "message")[message],
     })
   end
 
+  # host-integration.feature says this too, of a command the MC runs for a client, which
+  # its Given step has already run to its end: only an agent's background command
+  # (`bg_command`) is still pending here.
   step "the command finishes", context do
-    World.codex_notify(context, @thread, "item/completed", %{
-      "threadId" => context.native_thread,
-      "item" => %{
-        "type" => "commandExecution",
-        "id" => "cmd-bg",
-        "command" => context.bg_command,
-        "status" => "completed",
-        "aggregatedOutput" => context.bg_output,
-        "exitCode" => 0
-      }
-    })
+    if context[:bg_command] do
+      World.codex_notify(context, @thread, "item/completed", %{
+        "threadId" => context.native_thread,
+        "item" => %{
+          "type" => "commandExecution",
+          "id" => "cmd-bg",
+          "command" => context.bg_command,
+          "status" => "completed",
+          "aggregatedOutput" => context.bg_output,
+          "exitCode" => 0
+        }
+      })
+    end
 
     context
   end

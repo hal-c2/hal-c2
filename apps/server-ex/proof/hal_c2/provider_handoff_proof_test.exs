@@ -37,6 +37,10 @@ defmodule HalC2.ProviderHandoffProofTest do
   #     turn for holds it only by what was sent: counting a reserve for an answer that
   #     never comes would refuse handoffs a nearly empty conversation has room for,
   #     and counting less than what was sent would overfill it (#1735).
+  #   - Two instances of one provider (two Claude accounts, or any two ACP agents)
+  #     share the thread's one runtime, so a run on one ends the background work the
+  #     other still runs (upstream #23198). Without the hold, the work is cut off; with
+  #     it, a sent run is refused and a queued one holds the queue until that work ends.
   @provider "the provider's side; the MC sees it only through prompts, confirmations and reports"
   @handoff "what a prompt carries; the model counts it by size, not by text"
   @history "what of the thread fits a size; pure, its laws in handoff_history.maude and prop/hal_c2/handoff_history_prop_test.exs"
@@ -56,6 +60,8 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.plan/6" =>
         ~w(resume restart resend busy refuse fresh? mark overfull unsent),
       "HalC2.Orchestration.Handoff.room/3" => ~w(occ reserve unsent never-start),
+      "HalC2.Orchestration.Handoff.background?/3" => ~w(busy left),
+      "HalC2.Orchestration.Handoff.left_busy/2" => ~w(left-busy hold blocked leave),
       "HalC2.Orchestration.Handoff.transcript/5" => ~w(fit done),
       "HalC2.Orchestration.Handoff.fresh_start/2" => "restart",
       "HalC2.Orchestration.TurnWriter.ensure_item/5" => ~w(confirm late-ack clear background),
@@ -66,6 +72,8 @@ defmodule HalC2.ProviderHandoffProofTest do
     },
     abstracts: %{
       "HalC2.Orchestration.Handoff.prompt/2" => @handoff,
+      "HalC2.Orchestration.Handoff.fresh_session/6" =>
+        "a scheduled task's fresh session: a new conversation that carries only its message by design, or plan/6 when a transfer, move, restart or background work is unsettled there",
       "HalC2.Orchestration.Handoff.legacy_summary/1" => @handoff,
       "HalC2.Orchestration.Handoff.history/2" => @history,
       "HalC2.Orchestration.Handoff.select/2" => @history,
@@ -118,6 +126,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "wake-in" =>
         @provider <> ": it takes a wake into its conversation, which adds nothing to it",
       "settle" => @provider <> ": background work it started ends",
+      "unhold" => "the user resumes a queue held for background work once that work has ended",
       "drop" => "a prompt lost on the way to the provider",
       "lose-ack" => "a confirmation lost on the way back",
       "crash" => "the provider's runtime dies with its run"
@@ -130,7 +139,8 @@ defmodule HalC2.ProviderHandoffProofTest do
         "A handoff waits when the first message after a switch asks to compact",
         "A message that cannot fit even a fresh conversation fails the run",
         "Switching back to the first provider resumes its own conversation",
-        "The delta strategy hands over only what the target provider has not seen"
+        "The delta strategy hands over only what the target provider has not seen",
+        "Sending to another instance waits for background work on the one the thread left"
       ],
       "providers/claude.feature" => [
         "A turn that failed before its prompt was sent keeps the Claude session",
@@ -168,6 +178,44 @@ defmodule HalC2.ProviderHandoffProofTest do
        %{proof: proof} do
     init = "start(#{@design}, 8, 1, 1, #{@background})"
     refute_reachable(proof, init, "unsafe", [])
+  end
+
+  # Two instances of one provider share a runtime: run 1 on a may leave background work
+  # running when run 2 switches to b, sent at once or queued.
+  @shared "share hold(true) todo(1, 1) on(1, a) todo(2, 1) on(2, b) todo(3, 1)"
+
+  test "a switch to another instance never ends the background work the one it left runs",
+       %{proof: proof} do
+    refute_reachable(proof, "start(#{@design}, 8, 1, 1, #{@shared})", "unsafe", [])
+  end
+
+  test "a queued switch to another instance never ends the background work either",
+       %{proof: proof} do
+    init = "start(#{@design}, 8, 1, 1, #{@shared} queued(2) queued(3) poke(4, a))"
+    refute_reachable(proof, init, "unsafe", [])
+  end
+
+  test "without the hold, a switch to another instance ends its background work",
+       %{proof: proof} do
+    init = String.replace(@shared, "hold(true)", "hold(false)")
+    assert_reachable(proof, "start(#{@design}, 8, 0, 1, #{init} queued(2))", "orphaned", [])
+  end
+
+  test "a queue held for another instance's background work goes on once the work ends",
+       %{proof: proof} do
+    init = "start(#{@design}, 8, 1, 1, #{@shared} queued(2) queued(3))"
+    # The work ending (settle) is what lets a held queue go on, so it counts as progress.
+    refute_deadlock(proof, init, "settled", besides: @faults ++ ~w(background))
+  end
+
+  test "every run ends when a queue was held for another instance's background work",
+       %{proof: proof} do
+    assert_ltl(
+      proof,
+      "start(#{@design}, 8, 0, 1, #{@shared} queued(2) queued(3))",
+      "<> finished",
+      []
+    )
   end
 
   test "runs never get stuck, with one fault", %{proof: proof} do

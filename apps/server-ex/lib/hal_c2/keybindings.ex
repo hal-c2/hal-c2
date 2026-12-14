@@ -111,19 +111,9 @@ defmodule HalC2.Keybindings do
   end
 
   @doc """
-  Writes the rules. Only `HalC2.Settings` calls it, for an edit or a member's newer
-  rules (`HalC2.Settings.Shared`), so the file is read and written one change at a time.
-  Owner-only, like settings.json, however it was written last.
+  Where the rules are kept. Only `HalC2.Settings` writes them, for an edit or a member's
+  newer rules (`HalC2.Settings.Shared`), so the file is read and written one change at a
+  time, and like settings.json it is saved owner-only where a link to it leads.
   """
-  def write(rules) do
-    file = path()
-    tmp = file <> ".tmp"
-    File.mkdir_p!(Path.dirname(file))
-    File.write!(tmp, JSON.encode!(rules))
-    File.chmod!(tmp, 0o600)
-    File.rename!(tmp, file)
-  end
-
-  @doc "Where the rules are kept."
   def path, do: Path.join(HalC2.Paths.config_dir(), "keybindings.json")
 end

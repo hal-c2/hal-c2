@@ -979,16 +979,25 @@ defmodule HalC2.PullRequests.GitHub do
   @doc """
   Summaries for pull requests anywhere on one host, as `%{{repository, number} =>
   summary}` with the repository lowercased: 25 aliased lookups to a read, so a sweep
-  costs one `gh` call rather than one apiece. One GitHub answered nothing for is absent.
+  costs one `gh` call rather than one apiece. One GitHub answered nothing for is absent;
+  one whose read failed is `{:error, reason}`.
   """
   def summaries(ctx, refs) do
     refs
     |> Enum.uniq_by(fn {repository, number} -> {String.downcase(repository), number} end)
     |> Enum.chunk_every(25)
-    |> Task.async_stream(&summaries_chunk(ctx, &1), max_concurrency: 4, timeout: :infinity)
+    |> Task.async_stream(&{&1, summaries_chunk(ctx, &1)}, max_concurrency: 4, timeout: :infinity)
     |> Enum.reduce(%{}, fn
-      {:ok, {:ok, found}}, acc -> Map.merge(acc, found)
-      _, acc -> acc
+      {:ok, {_chunk, {:ok, found}}}, acc ->
+        Map.merge(acc, found)
+
+      {:ok, {chunk, {:error, _} = error}}, acc ->
+        Enum.reduce(chunk, acc, fn {repository, number}, acc ->
+          Map.put(acc, {String.downcase(repository), number}, error)
+        end)
+
+      _, acc ->
+        acc
     end)
   end
 

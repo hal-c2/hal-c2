@@ -157,7 +157,7 @@ Feature: Scheduled tasks
 
     # Upstream #30326: a task either started a new thread every run or grew one conversation
     # forever, and Settings could not make a one-thread task at all.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario Outline: A task's destination decides where its later runs go
       Given the user creates the task "Check Sentry" with the destination <destination>
       When it has run twice
@@ -170,7 +170,7 @@ Feature: Scheduled tasks
         | "One thread, fresh session each run" | both runs went into that thread, the second starting a fresh session      |
 
     # Upstream #30326: a form opened before the first run cannot unbind the thread it made.
-    @backlog @mc
+    @mc
     Scenario: Saving a one-thread task keeps the thread its first run made
       Given the user opened the task "Check Sentry", destination "One thread", before its first run
       And the first run started the thread "Check Sentry"
@@ -185,7 +185,7 @@ Feature: Scheduled tasks
       Then the editor says deleting its thread deletes the task too
 
     # Upstream #31379: a task's destination was read-only, so moving it meant deleting and recreating it.
-    @backlog @mc @shared @mobile
+    @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A task is moved to another thread in its project
       Given the task "Check Sentry" runs into the thread "Sentry triage" and has run three times
       When the user picks the thread "Ops log" in the same project as its destination

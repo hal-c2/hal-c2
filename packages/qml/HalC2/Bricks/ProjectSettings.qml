@@ -52,55 +52,71 @@ SettingsPage {
         Layout.fillWidth: true
         spacing: Theme.space.md
 
-        ColumnLayout {
+        Item {
             id: words
 
             Layout.fillWidth: true
-            spacing: Theme.space.xxs
-
-            RowLayout {
-                id: heading
-
-                spacing: Theme.space.sm
-
-                Label {
-                    text: row.title
-                    color: row.project.foreground
-                    font.pixelSize: Theme.type.body.size
-                    font.weight: Font.Medium
-                }
-
-                ShellButton {
-                    objectName: "reset"
-                    visible: row.resetKey.length > 0 && row.resettable && row.project.editable
-                    subtle: true
-                    text: row.project.projectScope ? qsTr("Inherit") : qsTr("Reset")
-                    onClicked: row.project.send("reset", { key: row.resetKey })
-                }
-            }
-
-            Label {
-                objectName: "mixed"
-                visible: row.mixed
-                text: qsTr("Mixed across selected machines")
-                color: row.project.warning
-                font.pixelSize: Theme.type.meta.size
-            }
-
-            Caption {
-                id: describing
-
-                objectName: "description"
-                visible: text.length > 0
-                text: row.description
-            }
+            implicitWidth: rowTextCol.implicitWidth
+            implicitHeight: rowTextCol.implicitHeight
 
             ColumnLayout {
-                id: details
+                id: rowTextCol
 
-                Layout.fillWidth: true
-                visible: children.length > 0
-                spacing: Theme.space.xs
+                width: parent.width
+                spacing: Theme.space.xxs
+
+                RowLayout {
+                    id: heading
+
+                    spacing: Theme.space.sm
+
+                    Label {
+                        text: row.title
+                        color: row.project.foreground
+                        font.pixelSize: Theme.type.body.size
+                        font.weight: Font.Medium
+                    }
+
+                    ShellButton {
+                        objectName: "reset"
+                        visible: row.resetKey.length > 0 && row.resettable && row.project.editable
+                        subtle: true
+                        text: row.project.projectScope ? qsTr("Inherit") : qsTr("Reset")
+                        onClicked: row.project.send("reset", { key: row.resetKey })
+                    }
+                }
+
+                Label {
+                    objectName: "mixed"
+                    visible: row.mixed
+                    text: qsTr("Mixed across selected machines")
+                    color: row.project.warning
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                Caption {
+                    id: describing
+
+                    objectName: "description"
+                    visible: text.length > 0
+                    text: row.description
+                }
+
+                Item {
+                    id: detailsWrap
+
+                    Layout.fillWidth: true
+                    visible: details.children.length > 0
+                    implicitWidth: details.implicitWidth
+                    implicitHeight: details.implicitHeight
+
+                    ColumnLayout {
+                        id: details
+
+                        width: parent.width
+                        spacing: Theme.space.xs
+                    }
+                }
             }
         }
 
@@ -108,8 +124,8 @@ SettingsPage {
         RowLayout {
             id: controls
 
-            Layout.alignment: details.visible ? Qt.AlignTop : Qt.AlignVCenter
-            Layout.topMargin: details.visible ? Math.max(0, Math.round((heading.implicitHeight + (describing.visible ? words.spacing + describing.implicitHeight : 0) - implicitHeight) / 2)) : 0
+            Layout.alignment: Qt.AlignTop
+            Layout.topMargin: Math.max(0, Math.round((heading.implicitHeight + (describing.visible ? rowTextCol.spacing + describing.implicitHeight : 0) - implicitHeight) / 2))
             spacing: Theme.space.sm
         }
     }
@@ -332,66 +348,74 @@ SettingsPage {
 
         // Where the default model comes from: the layers it resolves through, and
         // from an environment's view the projects that override it.
-        details: ColumnLayout {
+        details: Item {
             id: sources
 
             readonly property var inheritance: page.settings?.model?.inheritance ?? null
 
             objectName: "modelSources"
             Layout.fillWidth: true
-            spacing: Theme.space.xs
+            implicitWidth: sourcesCol.implicitWidth
+            implicitHeight: sourcesCol.implicitHeight
 
-            // A link under the description of what it explains, flush with its words.
-            ShellButton {
-                objectName: "inspect"
-                subtle: true
-                implicitHeight: Theme.control.sm
-                leftPadding: 0
-                rightPadding: 0
-                hoverFill: "transparent"
-                font.pixelSize: Theme.type.meta.size
-                font.weight: Font.Normal
-                font.underline: hovered
-                tint: Theme.palette.color("inkSecondary", "#b8bdc7")
-                text: sources.inheritance === null ? qsTr("Where this comes from") : qsTr("Hide where this comes from")
-                onClicked: page.send("inspect", { key: sources.inheritance === null ? "model" : "" })
-            }
+            ColumnLayout {
+                id: sourcesCol
 
-            Repeater {
-                model: sources.inheritance?.layers ?? []
+                width: parent.width
+                spacing: Theme.space.xs
 
-                delegate: Caption {
-                    required property var modelData
-
-                    objectName: "layer:" + modelData.key
-                    color: modelData.effective ? page.foreground : page.muted
-                    font.weight: modelData.effective ? Font.DemiBold : Font.Normal
-                    text: modelData.effective ? qsTr("%1: %2 (in effect)").arg(modelData.label).arg(modelData.value) : qsTr("%1: %2").arg(modelData.label).arg(modelData.value)
+                // A link under the description of what it explains, flush with its words.
+                ShellButton {
+                    objectName: "inspect"
+                    subtle: true
+                    implicitHeight: Theme.control.sm
+                    leftPadding: 0
+                    rightPadding: 0
+                    hoverFill: "transparent"
+                    fontPixelSize: Theme.type.meta.size
+                    font.weight: Font.Normal
+                    font.underline: hovered
+                    tint: Theme.palette.color("inkSecondary", "#b8bdc7")
+                    text: sources.inheritance === null ? qsTr("Where this comes from") : qsTr("Hide where this comes from")
+                    onClicked: page.send("inspect", { key: sources.inheritance === null ? "model" : "" })
                 }
-            }
 
-            Repeater {
-                model: sources.inheritance?.overridingProjects ?? []
+                Repeater {
+                    model: sources.inheritance?.layers ?? []
 
-                delegate: RowLayout {
-                    id: overriding
+                    delegate: Caption {
+                        required property var modelData
 
-                    required property var modelData
-
-                    Layout.fillWidth: true
-                    spacing: Theme.space.sm
-
-                    Caption {
-                        text: qsTr("%1 overrides it with %2.").arg(overriding.modelData.title).arg(overriding.modelData.value)
+                        objectName: "layer:" + modelData.key
+                        color: modelData.effective ? page.foreground : page.muted
+                        font.weight: modelData.effective ? Font.DemiBold : Font.Normal
+                        text: modelData.effective ? qsTr("%1: %2 (in effect)").arg(modelData.label).arg(modelData.value) : qsTr("%1: %2").arg(modelData.label).arg(modelData.value)
                     }
+                }
 
-                    ShellButton {
-                        objectName: "clear:" + overriding.modelData.projectId
-                        subtle: true
-                        enabled: page.editable
-                        text: qsTr("Reset")
-                        Accessible.name: qsTr("Reset the override of %1").arg(overriding.modelData.title)
-                        onClicked: page.send("clearOverride", { environmentId: overriding.modelData.environmentId, projectId: overriding.modelData.projectId })
+                Repeater {
+                    model: sources.inheritance?.overridingProjects ?? []
+
+                    delegate: RowLayout {
+                        id: overriding
+
+                        required property var modelData
+
+                        Layout.fillWidth: true
+                        spacing: Theme.space.sm
+
+                        Caption {
+                            text: qsTr("%1 overrides it with %2.").arg(overriding.modelData.title).arg(overriding.modelData.value)
+                        }
+
+                        ShellButton {
+                            objectName: "clear:" + overriding.modelData.projectId
+                            subtle: true
+                            enabled: page.editable
+                            text: qsTr("Reset")
+                            Accessible.name: qsTr("Reset the override of %1").arg(overriding.modelData.title)
+                            onClicked: page.send("clearOverride", { environmentId: overriding.modelData.environmentId, projectId: overriding.modelData.projectId })
+                        }
                     }
                 }
             }

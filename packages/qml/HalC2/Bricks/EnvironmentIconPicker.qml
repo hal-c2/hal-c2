@@ -15,7 +15,7 @@ RowLayout {
 
     objectName: "environmentIconPicker"
     visible: machine !== null
-    spacing: 8
+    spacing: 0
 
     ShellIcon {
         objectName: "environmentIcon"
@@ -25,6 +25,7 @@ RowLayout {
     }
     ShellComboBox {
         objectName: "environmentIconKind"
+        Layout.leftMargin: 8
         outline: true
         enabled: !root.locked
         model: root.kinds.map(entry => entry.kind === root.machine?.detected ? qsTr("%1 (detected)").arg(entry.label) : entry.label)
@@ -35,13 +36,24 @@ RowLayout {
             kind: root.kinds[index].kind
         })
     }
-    Text {
-        objectName: "environmentIconLock"
+    Item {
         Layout.fillWidth: true
-        visible: root.locked
-        text: root.machine?.lock ?? ""
-        color: Theme.palette.color("textMuted", "#8b8b93")
-        font.pixelSize: Theme.type.meta.size
-        wrapMode: Text.Wrap
+        Layout.leftMargin: root.locked ? 8 : 0
+        implicitWidth: lockText.visible ? lockText.implicitWidth : 0
+        implicitHeight: lockText.visible ? lockText.implicitHeight : 0
+
+        Text {
+            id: lockText
+
+            objectName: "environmentIconLock"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.locked
+            text: root.machine?.lock ?? ""
+            color: Theme.palette.color("textMuted", "#8b8b93")
+            font.pixelSize: Theme.type.meta.size
+            wrapMode: Text.Wrap
+        }
     }
 }
