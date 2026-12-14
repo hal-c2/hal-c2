@@ -1229,8 +1229,10 @@ defmodule HalC2.PullRequests do
   asked for (`%{"host", "repository", "number"}`, with `"projectId"` when known). On
   GitHub they are read in one batch per host through any checkout there; on Forgejo
   through the ref's own checkout when it is on that server, else any checkout there
-  (`HalC2.PullRequests.Forgejo`). A ref no checkout here can answer for, or the host
-  left unanswered, is absent.
+  (`HalC2.PullRequests.Forgejo`). A ref the host left unanswered is absent; one no
+  checkout here can answer for, or whose GitHub read failed (the host unreachable, a
+  rate limit), is `{:error, reason}`, so a caller can tell the host saying nothing from
+  not being heard.
   """
   def summaries(refs) do
     # A host whose plugin is off answers no summaries, so thread wakes and
@@ -1295,7 +1297,7 @@ defmodule HalC2.PullRequests do
               do: {ref, summary}
 
         nil ->
-          []
+          for ref <- refs, do: {ref, {:error, :no_checkout}}
       end
     end)
     |> Map.new()

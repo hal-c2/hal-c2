@@ -131,7 +131,7 @@ Rectangle {
     }
 
     // A condition field with its problems under it.
-    component WhenField: ColumnLayout {
+    component WhenField: Item {
         id: whenField
 
         property alias text: input.text
@@ -142,49 +142,57 @@ Rectangle {
         function edit() {
             input.forceActiveFocus();
         }
+        implicitWidth: whenCol.implicitWidth
+        implicitHeight: whenCol.implicitHeight
 
-        spacing: Theme.space.xxs
+        ColumnLayout {
+            id: whenCol
 
-        ShellTextField {
-            id: input
-            objectName: "whenField"
-            Layout.fillWidth: true
-            placeholderText: qsTr("Always")
-            font.family: "monospace"
-            font.pixelSize: Theme.type.meta.size
-            Accessible.name: qsTr("When expression")
-            onAccepted: whenField.accepted()
-        }
+            width: parent.width
 
-        // What the typed condition means, in the words the rows show.
-        Label {
-            objectName: "whenWords"
-            Layout.fillWidth: true
-            visible: input.text.trim().length > 0 && whenField.problem.length === 0
-            text: visible ? Keybindings.whenLabel(input.text) : ""
-            color: page.muted
-            font.pixelSize: Theme.type.caption.size
-            wrapMode: Text.Wrap
-        }
+            spacing: Theme.space.xxs
 
-        Label {
-            objectName: "whenError"
-            Layout.fillWidth: true
-            visible: whenField.problem.length > 0
-            text: whenField.problem
-            color: Theme.palette.color("errorForeground", "#f87171")
-            font.pixelSize: Theme.type.caption.size
-            wrapMode: Text.Wrap
-        }
+            ShellTextField {
+                id: input
+                objectName: "whenField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Always")
+                font.family: "monospace"
+                fontPixelSize: Theme.type.meta.size
+                Accessible.name: qsTr("When expression")
+                onAccepted: whenField.accepted()
+            }
 
-        Label {
-            objectName: "unknownVariables"
-            Layout.fillWidth: true
-            visible: whenField.unknown.length > 0
-            text: qsTr("Unknown: %1").arg(whenField.unknown.join(", "))
-            color: Theme.palette.color("warningForeground", "#f59e0b")
-            font.pixelSize: Theme.type.caption.size
-            wrapMode: Text.Wrap
+            // What the typed condition means, in the words the rows show.
+            Label {
+                objectName: "whenWords"
+                Layout.fillWidth: true
+                visible: input.text.trim().length > 0 && whenField.problem.length === 0
+                text: visible ? Keybindings.whenLabel(input.text) : ""
+                color: page.muted
+                font.pixelSize: Theme.type.caption.size
+                wrapMode: Text.Wrap
+            }
+
+            Label {
+                objectName: "whenError"
+                Layout.fillWidth: true
+                visible: whenField.problem.length > 0
+                text: whenField.problem
+                color: Theme.palette.color("errorForeground", "#f87171")
+                font.pixelSize: Theme.type.caption.size
+                wrapMode: Text.Wrap
+            }
+
+            Label {
+                objectName: "unknownVariables"
+                Layout.fillWidth: true
+                visible: whenField.unknown.length > 0
+                text: qsTr("Unknown: %1").arg(whenField.unknown.join(", "))
+                color: Theme.palette.color("warningForeground", "#f59e0b")
+                font.pixelSize: Theme.type.caption.size
+                wrapMode: Text.Wrap
+            }
         }
     }
 
@@ -274,7 +282,9 @@ Rectangle {
             ColumnLayout {
                 id: draftColumn
 
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: Theme.space.sm
                 spacing: Theme.space.sm
 
@@ -427,45 +437,53 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.space.sm
 
-                        ColumnLayout {
+                        Item {
                             Layout.fillWidth: true
-                            spacing: 0
+                            implicitWidth: rowTextCol.implicitWidth
+                            implicitHeight: rowTextCol.implicitHeight
 
-                            RowLayout {
-                                spacing: Theme.space.sm
+                            ColumnLayout {
+                                id: rowTextCol
 
-                                Label {
-                                    objectName: "label"
-                                    text: row.modelData.label
-                                    color: page.foreground
-                                    font.pixelSize: Theme.type.body.size
-                                    elide: Text.ElideRight
-                                }
+                                width: parent.width
+                                spacing: 0
 
-                                Label {
-                                    objectName: "source"
-                                    visible: row.modelData.source !== "Default"
-                                    text: row.modelData.source
-                                    color: page.muted
-                                    font.pixelSize: Theme.type.caption.size
-                                    leftPadding: Theme.space.xs
-                                    rightPadding: Theme.space.xs
-                                    background: Rectangle {
-                                        radius: Theme.radiusXs
-                                        color: "transparent"
-                                        border.width: 1
-                                        border.color: Theme.palette.color("border", "#27272a")
+                                RowLayout {
+                                    spacing: Theme.space.sm
+
+                                    Label {
+                                        objectName: "label"
+                                        text: row.modelData.label
+                                        color: page.foreground
+                                        font.pixelSize: Theme.type.body.size
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        objectName: "source"
+                                        visible: row.modelData.source !== "Default"
+                                        text: row.modelData.source
+                                        color: page.muted
+                                        font.pixelSize: Theme.type.caption.size
+                                        leftPadding: Theme.space.xs
+                                        rightPadding: Theme.space.xs
+                                        background: Rectangle {
+                                            radius: Theme.radiusXs
+                                            color: "transparent"
+                                            border.width: 1
+                                            border.color: Theme.palette.color("border", "#27272a")
+                                        }
                                     }
                                 }
-                            }
 
-                            Label {
-                                text: row.modelData.command
-                                color: page.muted
-                                font.family: "monospace"
-                                font.pixelSize: Theme.type.caption.size
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
+                                Label {
+                                    text: row.modelData.command
+                                    color: page.muted
+                                    font.family: "monospace"
+                                    font.pixelSize: Theme.type.caption.size
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
                             }
                         }
 

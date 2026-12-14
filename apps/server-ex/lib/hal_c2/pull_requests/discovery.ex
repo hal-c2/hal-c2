@@ -8,7 +8,9 @@ defmodule HalC2.PullRequests.Discovery do
   A thread is looked at when it appears, changes branch, worktree or title, or is
   unarchived, and with a fresh answer when it is unsettled or a run ends. Unsettled,
   unarchived threads are swept every minute; at start, settled threads that never found
-  theirs get a few sweeps to. Only GitHub checkouts are asked, through `gh`.
+  theirs get a few sweeps to, and a settled thread discovery could not decide for (its
+  branch or its pull request's summary could not be read) is swept until it can. Only
+  GitHub checkouts are asked, through `gh`.
 
   Each repository is asked once for its open pull requests, which every thread,
   worktree and reader in it shares (`HalC2.PullRequests.Branches`), and branches and
@@ -56,6 +58,7 @@ defmodule HalC2.PullRequests.Discovery do
        seen: Map.new(threads(), &{&1["id"], Map.take(&1, @watched)}),
        pending: %{},
        backfill: %{},
+       retry: MapSet.new(),
        asked: %{}
      }}
   end
@@ -153,12 +156,19 @@ defmodule HalC2.PullRequests.Discovery do
         else: state.backfill
 
     ids = Enum.map(rows, & &1["id"])
-    state = %{state | backfill: Map.take(backfill, ids), asked: Map.take(state.asked, ids)}
+
+    state = %{
+      state
+      | backfill: Map.take(backfill, ids),
+        retry: MapSet.intersection(state.retry, MapSet.new(ids)),
+        asked: Map.take(state.asked, ids)
+    }
 
     rows
     |> Enum.filter(fn row ->
       row["archivedAt"] == nil and (targets == nil or Map.has_key?(targets, row["id"])) and
-        (not settled?(row) or targets != nil or Map.has_key?(state.backfill, row["id"])) and
+        (not settled?(row) or targets != nil or Map.has_key?(state.backfill, row["id"]) or
+           MapSet.member?(state.retry, row["id"])) and
         (row["branch"] != nil or row["branchPullRequest"] != nil)
     end)
     |> Enum.group_by(&{&1["projectId"], &1["worktreePath"], &1["branch"]})
@@ -452,15 +462,20 @@ defmodule HalC2.PullRequests.Discovery do
   defp summary_ref(linked),
     do: linked |> Links.legacy_key() |> Map.take(~w(host repository number))
 
+  # The host's summary of `linked`: nil when it said nothing, `{:error, _}` when it could
+  # not be read (`HalC2.PullRequests.summaries/1`).
+  defp summary(_summaries, nil), do: nil
+  defp summary(summaries, linked), do: summaries[summary_ref(linked)]
+
   # A finished branch pull request a thread in the project folder keeps while its branch
   # shows none: one of the branch it is on now, not one the folder moved off.
-  defp kept?(summaries, kept, branch),
-    do:
-      terminal?(summaries, kept) and
-        summaries[summary_ref(kept)]["headBranch"] in [nil, branch]
+  defp kept?(summaries, kept, branch) do
+    summary = summary(summaries, kept)
+    terminal?(summary) and summary["headBranch"] in [nil, branch]
+  end
 
-  defp terminal?(summaries, linked),
-    do: linked != nil and summaries[summary_ref(linked)]["state"] in ["merged", "closed"]
+  defp terminal?(%{"state" => state}), do: state in ["merged", "closed"]
+  defp terminal?(_summary), do: false
 
   defp reference(nil), do: nil
   defp reference(found), do: Map.delete(found, "state")
@@ -474,13 +489,24 @@ defmodule HalC2.PullRequests.Discovery do
   defp plan(%{detected: {:ok, found}} = p, state, summaries) do
     reference = reference(found)
 
+    # A thread whose pull request's summary could not be read shows what it showed and
+    # is asked about again next sweep: only the host's answer lets it go.
+    {unread, rows} =
+      Enum.split_with(
+        p.group,
+        &match?({:error, _}, summary(summaries, kept_candidate(&1, found)))
+      )
+
+    state = %{state | asked: Map.drop(state.asked, Enum.map(unread, & &1["id"]))}
+    state = Enum.reduce(unread, state, &fail(&2, &1))
+
     {current, changed} =
-      p.group
+      rows
       |> Enum.map(fn row ->
         kept = kept_candidate(row, found)
         replaced = replaced_candidate(row, found)
         branch_pr = reference || if(kept?(summaries, kept, row["branch"]), do: kept)
-        {row, branch_pr, if(terminal?(summaries, replaced), do: reference)}
+        {row, branch_pr, if(terminal?(summary(summaries, replaced)), do: reference)}
       end)
       |> Enum.split_with(fn {row, branch_pr, replacement} ->
         same?(row["branchPullRequest"], branch_pr) and replacement == nil
@@ -565,12 +591,19 @@ defmodule HalC2.PullRequests.Discovery do
         String.downcase(left["repository"]) == String.downcase(right["repository"]) and
         left["number"] == right["number"] and left["url"] == right["url"]
 
-  defp finish(state, row), do: %{state | backfill: Map.delete(state.backfill, row["id"])}
+  defp finish(state, row),
+    do: %{
+      state
+      | backfill: Map.delete(state.backfill, row["id"]),
+        retry: MapSet.delete(state.retry, row["id"])
+    }
 
+  # A row not decided this pass is swept again: a startup backfill one for its few
+  # attempts, any other (a settled one included) until it is decided.
   defp fail(state, row) do
     case state.backfill[row["id"]] do
-      nil -> state
-      left when left <= 1 -> finish(state, row)
+      nil -> %{state | retry: MapSet.put(state.retry, row["id"])}
+      left when left <= 1 -> %{state | backfill: Map.delete(state.backfill, row["id"])}
       left -> %{state | backfill: Map.put(state.backfill, row["id"], left - 1)}
     end
   end

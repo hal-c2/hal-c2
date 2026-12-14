@@ -26,30 +26,38 @@ SettingsPage {
         Layout.fillWidth: true
         spacing: Theme.space.md
 
-        ColumnLayout {
+        Item {
             Layout.fillWidth: true
-            spacing: Theme.space.xxs
+            implicitWidth: summaryCol.implicitWidth
+            implicitHeight: summaryCol.implicitHeight
 
-            Label {
-                objectName: "sandboxSummary"
-                Layout.fillWidth: true
-                text: sandboxes.status?.summary ?? ""
-                color: sandboxes.kind === "error" ? Theme.palette.color("errorForeground", "#ef4444")
-                     : sandboxes.kind === "ready" || sandboxes.kind === "loading" ? Theme.palette.color("ink", "#e4e4e7")
-                     : Theme.palette.color("warningForeground", "#fbbf24")
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-                wrapMode: Text.Wrap
-            }
+            ColumnLayout {
+                id: summaryCol
 
-            Label {
-                objectName: "sandboxDetail"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: sandboxes.status?.error ?? sandboxes.status?.detail ?? ""
-                color: sandboxes.muted
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
+                width: parent.width
+                spacing: Theme.space.xxs
+
+                Label {
+                    objectName: "sandboxSummary"
+                    Layout.fillWidth: true
+                    text: sandboxes.status?.summary ?? ""
+                    color: sandboxes.kind === "error" ? Theme.palette.color("errorForeground", "#ef4444")
+                         : sandboxes.kind === "ready" || sandboxes.kind === "loading" ? Theme.palette.color("ink", "#e4e4e7")
+                         : Theme.palette.color("warningForeground", "#fbbf24")
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "sandboxDetail"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: sandboxes.status?.error ?? sandboxes.status?.detail ?? ""
+                    color: sandboxes.muted
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
             }
         }
 
@@ -153,7 +161,9 @@ SettingsPage {
         ColumnLayout {
             id: confirmColumn
 
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
             anchors.margins: Theme.space.md
             spacing: Theme.space.sm
 

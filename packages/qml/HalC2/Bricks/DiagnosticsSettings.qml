@@ -21,68 +21,83 @@ SettingsPage {
     objectName: "diagnosticsSettings"
     title: qsTr("Diagnostics")
 
-    component Heading: ColumnLayout {
+    component Heading: Item {
         property alias text: label.text
         default property alias trailing: extra.data
 
         Layout.fillWidth: true
         Layout.topMargin: Theme.space.md
-        spacing: Theme.space.sm
+        implicitWidth: headingCol.implicitWidth
+        implicitHeight: headingCol.implicitHeight
 
-        RowLayout {
-            Layout.fillWidth: true
+        ColumnLayout {
+            id: headingCol
 
-            Label {
-                id: label
-                Layout.fillWidth: true
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.title.size
-                font.weight: Font.DemiBold
-            }
+            width: parent.width
+            spacing: Theme.space.sm
 
             RowLayout {
-                id: extra
-                spacing: Theme.space.sm
-            }
-        }
+                Layout.fillWidth: true
 
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: Theme.palette.color("border", "#27272a")
+                Label {
+                    id: label
+                    Layout.fillWidth: true
+                    color: Theme.palette.color("ink", "#e4e4e7")
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                }
+
+                RowLayout {
+                    id: extra
+                    spacing: Theme.space.sm
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: Theme.palette.color("border", "#27272a")
+            }
         }
     }
 
     // A row of labelled figures.
-    component Stats: RowLayout {
+    component Stats: Item {
         id: stats
 
         property var figures: []
 
         Layout.fillWidth: true
-        spacing: Theme.space.xl
+        implicitWidth: statsRow.implicitWidth
+        implicitHeight: statsRow.implicitHeight
 
-        Repeater {
-            model: stats.figures
+        RowLayout {
+            id: statsRow
 
-            ColumnLayout {
-                id: figure
+            spacing: Theme.space.xl
 
-                required property var modelData
-                spacing: Theme.space.xxs
+            Repeater {
+                model: stats.figures
 
-                Label {
-                    text: figure.modelData[0]
-                    color: Theme.palette.color("inkTertiary", "#a1a1aa")
-                    font.pixelSize: Theme.type.caption.size
-                }
+                ColumnLayout {
+                    id: figure
 
-                Label {
-                    objectName: "stat:" + figure.modelData[0]
-                    text: figure.modelData[1]
-                    color: Theme.palette.color("ink", "#e4e4e7")
-                    font.pixelSize: Theme.type.body.size
-                    font.weight: Font.Medium
+                    required property var modelData
+                    spacing: Theme.space.xxs
+
+                    Label {
+                        text: figure.modelData[0]
+                        color: Theme.palette.color("inkTertiary", "#a1a1aa")
+                        font.pixelSize: Theme.type.caption.size
+                    }
+
+                    Label {
+                        objectName: "stat:" + figure.modelData[0]
+                        text: figure.modelData[1]
+                        color: Theme.palette.color("ink", "#e4e4e7")
+                        font.pixelSize: Theme.type.body.size
+                        font.weight: Font.Medium
+                    }
                 }
             }
         }
@@ -109,15 +124,21 @@ SettingsPage {
         Layout.fillWidth: true
         spacing: Theme.space.md
 
+        Label {
+            Layout.fillWidth: true
+            text: row.cells.length > 0 ? row.cells[0] : ""
+            elide: Text.ElideRight
+            color: row.header ? Theme.palette.color("inkTertiary", "#a1a1aa") : Theme.palette.color("ink", "#e4e4e7")
+            font.pixelSize: Theme.type.meta.size
+        }
+
         Repeater {
-            model: row.cells
+            model: row.cells.slice(1)
 
             Label {
                 required property var modelData
-                required property int index
 
-                Layout.fillWidth: index === 0
-                Layout.preferredWidth: index === 0 ? -1 : 80
+                implicitWidth: 80
                 text: modelData
                 elide: Text.ElideRight
                 color: row.header ? Theme.palette.color("inkTertiary", "#a1a1aa") : Theme.palette.color("ink", "#e4e4e7")
@@ -219,7 +240,7 @@ SettingsPage {
 
                         Label {
                             required property var modelData
-                            Layout.preferredWidth: 80
+                            implicitWidth: 80
                             text: modelData
                             elide: Text.ElideRight
                             color: diagnostics.foreground

@@ -81,4 +81,23 @@ defmodule HalC2.PathsTest do
       assert Bitwise.band(File.stat!(dir).mode, 0o077) != 0
     end
   end
+
+  describe "canonical/2 and real/1" do
+    # `hop/..` is the parent of where `hop` leads, as the system reads it, not `.`.
+    test "resolve a link before the `..` after it", %{tmp_dir: tmp} do
+      dir = Paths.canonical(tmp)
+      File.mkdir_p!(Path.join([dir, "dotfiles", "subdir"]))
+      target = Path.join([dir, "dotfiles", "actual.json"])
+      File.write!(target, "{}")
+      File.ln_s!("dotfiles/subdir", Path.join(dir, "hop"))
+      File.ln_s!("hop/../actual.json", Path.join(dir, "settings.json"))
+
+      assert Paths.canonical(Path.join(dir, "settings.json")) == target
+      assert Paths.canonical(Path.join(dir, "hop/../actual.json")) == target
+      assert Paths.real(Path.join(dir, "settings.json")) == {:ok, target}
+      # Past what exists no link can move a `..`, so it is read as written.
+      assert Paths.canonical(Path.join(dir, "gone/../dotfiles/x")) ==
+               Path.join([dir, "dotfiles", "x"])
+    end
+  end
 end

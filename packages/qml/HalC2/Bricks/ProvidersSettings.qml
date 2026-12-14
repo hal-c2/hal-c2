@@ -101,7 +101,7 @@ Rectangle {
 
     // A driver setting: a text or secret input, or a choice. `commit(value)`
     // runs when the user settles on a value.
-    component ConfigField: ColumnLayout {
+    component ConfigField: Item {
         id: configField
 
         required property var field
@@ -109,78 +109,93 @@ Rectangle {
 
         objectName: "field_" + field.key
         Layout.fillWidth: true
-        spacing: Theme.space.xxs
+        implicitWidth: configFieldCol.implicitWidth
+        implicitHeight: configFieldCol.implicitHeight
 
-        Label {
-            text: configField.field.label
-            color: page.foreground
-            font.pixelSize: Theme.type.meta.size
-            font.weight: Font.Medium
-        }
+        ColumnLayout {
+            id: configFieldCol
 
-        ShellTextField {
-            objectName: "input"
-            Layout.fillWidth: true
-            visible: configField.field.control !== "select"
-            text: configField.field.value
-            placeholderText: configField.field.placeholder
-            echoMode: configField.field.control === "password" ? TextInput.Password : TextInput.Normal
-            Accessible.name: configField.field.label
-            onEditingFinished: if (text !== configField.field.value) configField.commit(text)
-        }
+            width: parent.width
+            spacing: Theme.space.xxs
 
-        ShellComboBox {
-            objectName: "choice"
-            visible: configField.field.control === "select"
-            outline: true
-            model: configField.field.options
-            textRole: "label"
-            valueRole: "value"
-            currentIndex: Math.max(0, indexOfValue(configField.field.value))
-            Accessible.name: configField.field.label
-            onActivated: configField.commit(currentValue)
-        }
+            Label {
+                text: configField.field.label
+                color: page.foreground
+                font.pixelSize: Theme.type.meta.size
+                font.weight: Font.Medium
+            }
 
-        Note {
-            visible: configField.field.description.length > 0
-            text: configField.field.description
+            ShellTextField {
+                objectName: "input"
+                Layout.fillWidth: true
+                visible: configField.field.control !== "select"
+                text: configField.field.value
+                placeholderText: configField.field.placeholder
+                echoMode: configField.field.control === "password" ? TextInput.Password : TextInput.Normal
+                Accessible.name: configField.field.label
+                onEditingFinished: if (text !== configField.field.value) configField.commit(text)
+            }
+
+            ShellComboBox {
+                objectName: "choice"
+                visible: configField.field.control === "select"
+                outline: true
+                model: configField.field.options
+                textRole: "label"
+                valueRole: "value"
+                currentIndex: Math.max(0, indexOfValue(configField.field.value))
+                Accessible.name: configField.field.label
+                onActivated: configField.commit(currentValue)
+            }
+
+            Note {
+                visible: configField.field.description.length > 0
+                text: configField.field.description
+            }
         }
     }
 
     // An accent colour as `#rrggbb`, or none.
-    component AccentField: RowLayout {
+    component AccentField: Item {
         id: accentField
 
         required property string color
         property string name: ""
-        signal commit(string color)
+        signal commit(string hex)
 
         objectName: "accent"
-        spacing: Theme.space.sm
+        implicitWidth: accentRow.implicitWidth
+        implicitHeight: accentRow.implicitHeight
 
-        Rectangle {
-            implicitWidth: 18
-            implicitHeight: 18
-            radius: Theme.radiusPill
-            color: accentField.color.length > 0 ? accentField.color : "transparent"
-            border.color: Theme.palette.color("border", "#27272a")
-        }
+        RowLayout {
+            id: accentRow
 
-        ShellTextField {
-            objectName: "hex"
-            implicitWidth: 110
-            text: accentField.color
-            placeholderText: "#2563eb"
-            font.family: "monospace"
-            Accessible.name: qsTr("Accent color for %1").arg(accentField.name)
-            onEditingFinished: if (text !== accentField.color) accentField.commit(text)
-        }
+            spacing: Theme.space.sm
 
-        ShellButton {
-            visible: accentField.color.length > 0
-            subtle: true
-            text: qsTr("Clear color")
-            onClicked: accentField.commit("")
+            Rectangle {
+                implicitWidth: 18
+                implicitHeight: 18
+                radius: Theme.radiusPill
+                color: accentField.color.length > 0 ? accentField.color : "transparent"
+                border.color: Theme.palette.color("border", "#27272a")
+            }
+
+            ShellTextField {
+                objectName: "hex"
+                implicitWidth: 110
+                text: accentField.color
+                placeholderText: "#2563eb"
+                font.family: "monospace"
+                Accessible.name: qsTr("Accent color for %1").arg(accentField.name)
+                onEditingFinished: if (text !== accentField.color) accentField.commit(text)
+            }
+
+            ShellButton {
+                visible: accentField.color.length > 0
+                subtle: true
+                text: qsTr("Clear color")
+                onClicked: accentField.commit("")
+            }
         }
     }
 
@@ -353,8 +368,8 @@ Rectangle {
                         spacing: Theme.space.sm
 
                         Image {
-                            Layout.preferredWidth: 20
-                            Layout.preferredHeight: 20
+                            implicitWidth: 20
+                            implicitHeight: 20
                             visible: agentRow.modelData.iconUrl.length > 0
                             source: agentRow.modelData.iconUrl
                             sourceSize: Qt.size(20, 20)
@@ -364,23 +379,31 @@ Rectangle {
                             Accessible.ignored: true
                         }
 
-                        ColumnLayout {
+                        Item {
                             Layout.fillWidth: true
-                            spacing: 0
+                            implicitWidth: agentTextCol.implicitWidth
+                            implicitHeight: agentTextCol.implicitHeight
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: agentRow.modelData.name
-                                color: page.foreground
-                                font.pixelSize: Theme.type.meta.size
-                                elide: Text.ElideRight
-                            }
+                            ColumnLayout {
+                                id: agentTextCol
 
-                            Note {
-                                visible: text.length > 0
-                                text: agentRow.modelData.description
-                                maximumLineCount: 2
-                                elide: Text.ElideRight
+                                width: parent.width
+                                spacing: 0
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: agentRow.modelData.name
+                                    color: page.foreground
+                                    font.pixelSize: Theme.type.meta.size
+                                    elide: Text.ElideRight
+                                }
+
+                                Note {
+                                    visible: text.length > 0
+                                    text: agentRow.modelData.description
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
                             }
                         }
 
@@ -439,7 +462,7 @@ Rectangle {
                 AccentField {
                     color: wizardCard.wizard.accentColor
                     name: wizardLabel.text
-                    onCommit: color => wizardCard.send("Accent", { color: color })
+                    onCommit: hex => wizardCard.send("Accent", { color: hex })
                 }
 
                 Label {
@@ -470,23 +493,31 @@ Rectangle {
                 }
             }
 
-            ColumnLayout {
+            Item {
                 Layout.fillWidth: true
                 visible: wizardCard.wizard.step === 2
-                spacing: Theme.space.sm
+                implicitWidth: stepTwoCol.implicitWidth
+                implicitHeight: stepTwoCol.implicitHeight
 
-                Note {
-                    visible: wizardCard.wizard.fields.length === 0
-                    text: qsTr("%1 needs no further setup.").arg(wizardCard.wizard.driverLabel)
-                }
+                ColumnLayout {
+                    id: stepTwoCol
 
-                Repeater {
-                    model: wizardCard.wizard.fields
+                    width: parent.width
+                    spacing: Theme.space.sm
 
-                    delegate: ConfigField {
-                        required property var modelData
-                        field: modelData
-                        onCommit: value => wizardCard.send("Field", { key: modelData.key, value: value })
+                    Note {
+                        visible: wizardCard.wizard.fields.length === 0
+                        text: qsTr("%1 needs no further setup.").arg(wizardCard.wizard.driverLabel)
+                    }
+
+                    Repeater {
+                        model: wizardCard.wizard.fields
+
+                        delegate: ConfigField {
+                            required property var modelData
+                            field: modelData
+                            onCommit: value => wizardCard.send("Field", { key: modelData.key, value: value })
+                        }
                     }
                 }
             }
@@ -770,7 +801,6 @@ Rectangle {
                                 }
 
                                 RowLayout {
-                                    Layout.fillWidth: true
                                     spacing: Theme.space.sm
 
                                     ShellButton {
@@ -868,7 +898,7 @@ Rectangle {
                 // Download progress: a static bar, redrawn only as the MC reports.
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 4
+                    implicitHeight: 4
                     visible: !!(runtimeSection.runtime && runtimeSection.runtime.progress >= 0)
                     radius: Theme.radiusPill
                     color: Theme.palette.color("border", "#27272a")
@@ -1037,7 +1067,7 @@ Rectangle {
                     Layout.fillWidth: true
                     active: !!(card.account && card.account.terminal)
                     visible: active
-                    source: active ? "ProviderAuthTerminal.qml" : ""
+                    source: "ProviderAuthTerminal.qml"
                     onLoaded: {
                         item.instanceId = Qt.binding(() => card.provider.instanceId);
                         item.terminal = Qt.binding(() => card.account ? card.account.terminal : null);
@@ -1045,7 +1075,7 @@ Rectangle {
                 }
 
                 // The credentials the agent asks for.
-                ColumnLayout {
+                Item {
                     id: credentials
 
                     objectName: "credentials"
@@ -1053,44 +1083,60 @@ Rectangle {
                     property var values: ({})
                     Layout.fillWidth: true
                     visible: fields.length > 0
-                    spacing: Theme.space.xs
+                    implicitWidth: credentialsCol.implicitWidth
+                    implicitHeight: credentialsCol.implicitHeight
 
-                    Repeater {
-                        model: credentials.fields
+                    ColumnLayout {
+                        id: credentialsCol
 
-                        delegate: ColumnLayout {
-                            id: credentialField
+                        width: parent.width
+                        spacing: Theme.space.xs
 
-                            required property var modelData
-                            Layout.fillWidth: true
-                            spacing: Theme.space.xxs
+                        Repeater {
+                            model: credentials.fields
 
-                            Label {
-                                text: credentialField.modelData.label || credentialField.modelData.name
-                                color: page.foreground
-                                font.pixelSize: Theme.type.meta.size
-                            }
+                            delegate: Item {
+                                id: credentialField
 
-                            ShellTextField {
-                                objectName: "credential_" + credentialField.modelData.name
+                                required property var modelData
                                 Layout.fillWidth: true
-                                echoMode: credentialField.modelData.secret ? TextInput.Password : TextInput.Normal
-                                maximumLength: 16384
-                                Accessible.name: credentialField.modelData.label || credentialField.modelData.name
-                                onTextEdited: credentials.values[credentialField.modelData.name] = text
-                                onAccepted: connect.clicked()
+                                implicitWidth: overrideCol.implicitWidth
+                                implicitHeight: overrideCol.implicitHeight
+
+                                ColumnLayout {
+                                    id: overrideCol
+
+                                    width: parent.width
+                                    spacing: Theme.space.xxs
+
+                                    Label {
+                                        text: credentialField.modelData.label || credentialField.modelData.name
+                                        color: page.foreground
+                                        font.pixelSize: Theme.type.meta.size
+                                    }
+
+                                    ShellTextField {
+                                        objectName: "credential_" + credentialField.modelData.name
+                                        Layout.fillWidth: true
+                                        echoMode: credentialField.modelData.secret ? TextInput.Password : TextInput.Normal
+                                        maximumLength: 16384
+                                        Accessible.name: credentialField.modelData.label || credentialField.modelData.name
+                                        onTextEdited: credentials.values[credentialField.modelData.name] = text
+                                        onAccepted: connect.clicked()
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    ShellButton {
-                        id: connect
+                        ShellButton {
+                            id: connect
 
-                        objectName: "connect"
-                        text: qsTr("Connect")
-                        onClicked: {
-                            page.act("signInCredentials", card.provider, { values: credentials.values });
-                            credentials.values = {};
+                            objectName: "connect"
+                            text: qsTr("Connect")
+                            onClicked: {
+                                page.act("signInCredentials", card.provider, { values: credentials.values });
+                                credentials.values = {};
+                            }
                         }
                     }
                 }
@@ -1160,7 +1206,7 @@ Rectangle {
                 AccentField {
                     color: card.provider.accentColor
                     name: card.provider.name
-                    onCommit: color => page.act("accent", card.provider, { color: color })
+                    onCommit: hex => page.act("accent", card.provider, { color: hex })
                 }
 
                 Repeater {
@@ -1176,49 +1222,57 @@ Rectangle {
                 Repeater {
                     model: card.provider.secrets
 
-                    delegate: ColumnLayout {
+                    delegate: Item {
                         id: secretRow
 
                         required property var modelData
                         objectName: "secret_" + secretRow.modelData.name
                         Layout.fillWidth: true
-                        spacing: Theme.space.xxs
+                        implicitWidth: mcpCol.implicitWidth
+                        implicitHeight: mcpCol.implicitHeight
 
-                        Label {
-                            text: secretRow.modelData.label
-                            color: page.foreground
-                            font.pixelSize: Theme.type.meta.size
-                            font.weight: Font.Medium
-                        }
+                        ColumnLayout {
+                            id: mcpCol
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.space.sm
+                            width: parent.width
+                            spacing: Theme.space.xxs
 
-                            ShellTextField {
+                            Label {
+                                text: secretRow.modelData.label
+                                color: page.foreground
+                                font.pixelSize: Theme.type.meta.size
+                                font.weight: Font.Medium
+                            }
+
+                            RowLayout {
                                 Layout.fillWidth: true
-                                echoMode: TextInput.Password
-                                placeholderText: secretRow.modelData.stored ? qsTr("Stored secret, enter a new value to replace") : secretRow.modelData.placeholder
-                                Accessible.name: secretRow.modelData.label
-                                onEditingFinished: if (text.length > 0) {
-                                    page.act("secret", card.provider, { name: secretRow.modelData.name, value: text });
-                                    text = "";
+                                spacing: Theme.space.sm
+
+                                ShellTextField {
+                                    Layout.fillWidth: true
+                                    echoMode: TextInput.Password
+                                    placeholderText: secretRow.modelData.stored ? qsTr("Stored secret, enter a new value to replace") : secretRow.modelData.placeholder
+                                    Accessible.name: secretRow.modelData.label
+                                    onEditingFinished: if (text.length > 0) {
+                                        page.act("secret", card.provider, { name: secretRow.modelData.name, value: text });
+                                        text = "";
+                                    }
+                                }
+
+                                // An empty value forgets the stored secret.
+                                ShellButton {
+                                    objectName: "clearSecret"
+                                    visible: secretRow.modelData.stored
+                                    text: qsTr("Clear")
+                                    Accessible.name: qsTr("Clear %1").arg(secretRow.modelData.label)
+                                    onClicked: page.act("secret", card.provider, { name: secretRow.modelData.name, value: "" })
                                 }
                             }
 
-                            // An empty value forgets the stored secret.
-                            ShellButton {
-                                objectName: "clearSecret"
-                                visible: secretRow.modelData.stored
-                                text: qsTr("Clear")
-                                Accessible.name: qsTr("Clear %1").arg(secretRow.modelData.label)
-                                onClicked: page.act("secret", card.provider, { name: secretRow.modelData.name, value: "" })
+                            Note {
+                                visible: secretRow.modelData.description.length > 0
+                                text: secretRow.modelData.description
                             }
-                        }
-
-                        Note {
-                            visible: secretRow.modelData.description.length > 0
-                            text: secretRow.modelData.description
                         }
                     }
                 }
@@ -1260,7 +1314,7 @@ Rectangle {
 
                         ShellTextField {
                             objectName: "variableName"
-                            Layout.preferredWidth: 180
+                            implicitWidth: 180
                             text: variableRow.modelData.name
                             placeholderText: "NAME"
                             font.family: "monospace"
@@ -1441,35 +1495,43 @@ Rectangle {
                 visible: health !== null
                 spacing: Theme.space.md
 
-                ColumnLayout {
+                Item {
                     Layout.fillWidth: true
-                    spacing: Theme.space.xxs
+                    implicitWidth: healthTextCol.implicitWidth
+                    implicitHeight: healthTextCol.implicitHeight
 
-                    RowLayout {
-                        spacing: Theme.space.xs
+                    ColumnLayout {
+                        id: healthTextCol
 
-                        Label {
-                            text: qsTr("Provider health check interval")
-                            color: page.foreground
-                            font.pixelSize: Theme.type.body.size
-                            font.weight: Font.Medium
+                        width: parent.width
+                        spacing: Theme.space.xxs
+
+                        RowLayout {
+                            spacing: Theme.space.xs
+
+                            Label {
+                                text: qsTr("Provider health check interval")
+                                color: page.foreground
+                                font.pixelSize: Theme.type.body.size
+                                font.weight: Font.Medium
+                            }
+
+                            ShellButton {
+                                objectName: "reset"
+                                visible: healthRow.health !== null && healthRow.health.seconds !== healthRow.health.defaultSeconds
+                                subtle: true
+                                iconName: "undo-2"
+                                iconSize: Theme.icon.sm
+                                implicitWidth: Theme.control.sm
+                                implicitHeight: Theme.control.sm
+                                Accessible.name: qsTr("Reset provider health check interval to default")
+                                onClicked: Shell.dispatch("providerSettings.resetHealthInterval")
+                            }
                         }
 
-                        ShellButton {
-                            objectName: "reset"
-                            visible: healthRow.health !== null && healthRow.health.seconds !== healthRow.health.defaultSeconds
-                            subtle: true
-                            iconName: "undo-2"
-                            iconSize: Theme.icon.sm
-                            implicitWidth: Theme.control.sm
-                            implicitHeight: Theme.control.sm
-                            Accessible.name: qsTr("Reset provider health check interval to default")
-                            onClicked: Shell.dispatch("providerSettings.resetHealthInterval")
+                        Note {
+                            text: qsTr("Refresh provider status, versions, and models in the background. Set to 0 to disable.")
                         }
-                    }
-
-                    Note {
-                        text: qsTr("Refresh provider status, versions, and models in the background. Set to 0 to disable.")
                     }
                 }
 

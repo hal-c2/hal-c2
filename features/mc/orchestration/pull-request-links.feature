@@ -275,6 +275,21 @@ Feature: Pull requests linked to a thread
       | closed | still records "acme/app#7" as its branch pull request |
       | open   | records no branch pull request                       |
 
+  # A summary read that fails (GitHub unreachable, rate limited) is no answer: the thread
+  # keeps what it showed until GitHub says otherwise (hal-c2#2582).
+  @mc
+  Scenario Outline: A branch pull request GitHub cannot be asked about is kept
+    Given thread "t1" has no worktree of its own and records "acme/app#7" as its branch pull request
+    And "acme/app#7" is merged
+    And GitHub <answer> about "acme/app#7"
+    When the MC looks for branch pull requests and finds none for "feature/x"
+    Then thread "t1" <outcome>
+
+    Examples:
+      | answer          | outcome                                              |
+      | cannot be asked | still records "acme/app#7" as its branch pull request |
+      | knows nothing   | records no branch pull request                       |
+
   # Upstream #20223: a finished pull request found automatically is kept only while the thread is
   # on its source branch; links the user made stay.
   @mc
