@@ -1244,8 +1244,6 @@ Feature: Adding projects
       When a clone of "shop" finishes into an empty folder
       Then the project's icon is the repository's favicon, not a letter
 
-  # Upstream #26767: a No project thread's folder becomes a project where it is
-  @backlog
     # Upstream #36228: Add to another machine capped ignored files at 200 alphabetically with no
     # search, making ignored files sorting later unreachable.
     @backlog @mc @desktop
@@ -1264,6 +1262,8 @@ Feature: Adding projects
       Then SSH uses an "ssh://" URL that keeps the percent-encoded path intact
       And switching back to HTTPS restores the original repository URL without double-encoding it
 
+  # Upstream #26767: a No project thread's folder becomes a project where it is
+  @backlog
   Rule: Turning a No project thread into a project
 
     Background:

@@ -363,10 +363,6 @@ Feature: Device hosts
       When the user opens the Integrations settings for "Old"
       Then no EAS Simulator section is shown
 
-  # Upstream #25259: a Simlock pool leases iOS simulators and Android emulators from a gateway the
-  # user runs; HAL-C2 never installs Simlock. It is an alpha behind Labs.
-  @priority-low
-
     # Upstream #36951: Expo renamed EAS Simulator to Expo Simulators and updated session limits
     # to paid accounts with 115-minute sessions and 30-minute idle shutdown.
     @backlog @desktop @priority-low
@@ -392,6 +388,9 @@ Feature: Device hosts
       Then it submits the session request directly without a separate client-side access pre-check
       And any refusal returned by Expo is still recorded and shown to the user
 
+  # Upstream #25259: a Simlock pool leases iOS simulators and Android emulators from a gateway the
+  # user runs; HAL-C2 never installs Simlock. It is an alpha behind Labs.
+  @priority-low
   Rule: Simlock pool hosts
 
     # Upstream #25259: the Simlock source is hidden until Labs turns it on.

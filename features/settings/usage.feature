@@ -153,8 +153,6 @@ Feature: Usage and limits
       Then the history of both folders is counted
       And a folder both instances share is counted once
 
-  @priority-low
-
     # Upstream #29366: Codex rollout entries whose cumulative counters rewound to an earlier snapshot were dropped as negative deltas and left a permanent missing-usage warning.
     @backlog @mc
     Scenario: Codex usage bills a request whose cumulative counters rewind to an earlier snapshot
@@ -163,6 +161,7 @@ Feature: Usage and limits
       Then the request's token usage is billed instead of being rejected
       And the Usage page does not keep a permanent missing-usage warning for that request
 
+  @priority-low
   Rule: Prices
 
     @mc

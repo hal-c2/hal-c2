@@ -783,12 +783,6 @@ Feature: Follow-ups while the agent is working
     When a recovered queued edit contains a file uploaded to another environment
     Then the file must be uploaded again or reattached before sending
 
-  # Blocked on Claude's goals: the MC drives Codex's ("/goal drives Codex's own goal",
-  # providers/codex.feature), but "Claude's goal shows as a work state"
-  # (providers/claude.feature) has to land first. The Codex rows also need dispatch to
-  # route a goal command around the queue and stop the running turn for it.
-  @blocked
-
   # Upstream #33405: queued message previews stripped inline image labels to blank spaces when image thumbnails were also shown.
   @backlog @desktop @priority-low
   Scenario: Queued message previews keep inline image labels alongside thumbnails
@@ -815,6 +809,11 @@ Feature: Follow-ups while the agent is working
     Then the unique attachment file is scheduled for cleanup and removed
     And the attachment still referenced by thread history or a live fork is kept
 
+  # Blocked on Claude's goals: the MC drives Codex's ("/goal drives Codex's own goal",
+  # providers/codex.feature), but "Claude's goal shows as a work state"
+  # (providers/claude.feature) has to land first. The Codex rows also need dispatch to
+  # route a goal command around the queue and stop the running turn for it.
+  @blocked
   Rule: A goal command takes over the running turn on Codex and Claude
 
     # Upstream #25426: a new goal, or /goal resume, sent into a running turn stops it and runs first.
