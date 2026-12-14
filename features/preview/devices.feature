@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27084
 #   https://github.com/pingdotgg/t3code/pull/26797
 #   https://github.com/pingdotgg/t3code/pull/25971
 #   https://github.com/pingdotgg/t3code/pull/23339
@@ -44,12 +45,25 @@
 #   https://github.com/pingdotgg/t3code/pull/25248
 #   https://github.com/pingdotgg/t3code/pull/21430
 #   https://github.com/pingdotgg/t3code/pull/28323
+#   https://github.com/pingdotgg/t3code/pull/28353
+#   https://github.com/pingdotgg/t3code/pull/33587
+#   https://github.com/pingdotgg/t3code/pull/28258
+#   https://github.com/pingdotgg/t3code/pull/35468
+#   https://github.com/pingdotgg/t3code/pull/35994
+#   https://github.com/pingdotgg/t3code/pull/25121
 
 Feature: Device panel
   A thread's Device tab lists the simulators and emulators of the thread's environment,
   shows the one the user opens live through the MC, and passes the user's touches,
   keys and buttons to it. The screen always comes through the MC's device proxy, never
   straight from the device.
+
+  # Upstream #27084: explain missing npm during tool updates.
+  @backlog @plugin-devices @mc @desktop
+  Scenario: Device tool updates explain a missing package manager
+    Given neither npm nor pnpm is installed on the device host
+    When the user updates the device hub or agent tools
+    Then the failure explains that a package manager is required
 
   Rule: Choosing a device
 
@@ -282,6 +296,16 @@ Feature: Device panel
     Scenario: A device tab names the machine and the device's version
       Given the thread has "iPhone 17" on iOS 26.0 open on the machine "studio"
       Then the tab's header reads "studio · iOS 26.0"
+
+    # Upstream #35468: pressing Enter to confirm an IME candidate while renaming a Device tab
+    # blurred and saved the unfinished reading immediately.
+    @backlog @desktop @priority-low
+    Scenario: Renaming a device tab ignores Enter while an IME is composing
+      Given the user is renaming the device tab "iPhone 17" with an IME
+      When the user presses Enter to confirm an IME candidate
+      Then the rename input stays open without saving the unfinished reading
+      When the user presses an ordinary Enter after confirming the final name
+      Then the new device tab name is saved
 
   Rule: Watching a device
 
@@ -704,6 +728,31 @@ Feature: Device panel
       When the user opens a simulator or device on the phone
       Then its stream fills the screen at the device's aspect ratio
       And its controls sit in an overlay that shows while connecting and on tap
+
+    # Upstream #28353: iOS screenshots failed with Xcode 26's simctl.
+    @backlog @mc @plugin-devices @priority-low
+    Scenario: An iOS Simulator screenshot works with Xcode 26
+      Given the machine runs Xcode 26
+      When the user takes a screenshot of the iOS Simulator "iPhone 17"
+      Then the screenshot is saved
+
+    # Upstream #35994: when a Simlock device stream closed because its lease expired or was
+    # terminated, the viewer kept retrying and replaced the end reason with a generic disconnect.
+    @backlog @desktop @mobile
+    Scenario: A Simlock device viewer stops retrying an ended lease and keeps its reason
+      Given the user is watching a Simlock device stream
+      When the stream closes because the Simlock lease expired or was terminated
+      Then the viewer stops attempting to reconnect
+      And it keeps showing the lease end reason rather than a generic disconnect message
+
+    # Upstream #25121: adb screencap on Android devices such as multi-display foldables can
+    # emit text warnings around the PNG bytes, producing a corrupt 0x0 screenshot.
+    @backlog @mc @desktop @plugin-devices
+    Scenario: Android screenshots ignore surrounding adb warnings and fail clearly without a valid PNG
+      Given an Android device's screencap output includes warning lines around the PNG payload
+      When a user or agent captures a screenshot of that Android device
+      Then HAL-C2 extracts the valid PNG image and returns it cleanly
+      And if no complete PNG is present in the output, the capture fails with a clear error instead of returning an empty image
 
   Rule: Driving a device
 
@@ -1144,6 +1193,14 @@ Feature: Device panel
       Then each platform's diagnostics and its refresh are shown
       And continuing still waits for a ready hub
 
+    # Upstream #28258: with no npm on the server's path, setup said only that installing device
+    # support failed, and opening a device then said no devices were found.
+    @backlog @desktop @priority-low
+    Scenario: Device setup on a machine without npm says npm is missing
+      Given the machine's MC cannot find npm
+      When the user turns on the device hub
+      Then the wizard says the device tools could not be installed because npm is missing
+
   Rule: A machine preparing its device tools says so
     # A machine is the environment itself or a remote device host; each gets its own banner.
 
@@ -1191,6 +1248,14 @@ Feature: Device panel
       Given the machine "studio" is installing its device tools
       Then the setup wizard shows the banner for "studio"
       And so does the Device tab once setup is done
+
+    # Upstream #33587: a device daemon left by an earlier server ran on forever.
+    @backlog @mc @plugin-devices
+    Scenario: Quitting stops a device daemon an earlier MC left running
+      Given a device daemon from an earlier MC is still running
+      When the MC shuts down
+      Then that daemon is stopped
+      And nothing is installed or started to stop it
 
   Rule: The Tools drawer
     # Every change is one request to the MC; the control then shows what the device confirmed.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "../../shared/src/testing/effect.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

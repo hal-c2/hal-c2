@@ -5,7 +5,7 @@
 #   named                  every directory those groups name, for `rest` to leave out
 #   proofs                 a JSON list of the Maude proofs to run
 #   desktop, phone         "true" or "false": the main check runs the Ljós shell's workflow
-#                          (desktop-ljos.yml, mobile-ljos.yml), scenarios included. A pull
+#                          (desktop.yml, mobile.yml), scenarios included. A pull
 #                          request runs their quick tier in those workflows instead.
 #
 # Run with HEAD a pull request's merge commit or a push to main, so HEAD^1..HEAD is the
@@ -24,8 +24,8 @@
 # thought of runs everything.
 set -euo pipefail
 
-not_mc='^(docs/|apps/(tui|mobile-ljos)/|assets/|[^/]*\.md$|(.*/)?README\.md$)'
-not_tui='^(docs/|apps/(server-ex|mobile-ljos)/|native/|assets/|[^/]*\.md$)'
+not_mc='^(docs/|apps/(tui|mobile)/|assets/|[^/]*\.md$|(.*/)?README\.md$)'
+not_tui='^(docs/|apps/(server-ex|mobile)/|native/(agent-microvm|hyprland-snap-shot|libghostty-vt|machine-files|mermaid|pid-kill|resource-monitor|syntax)/|assets/|[^/]*\.md$)'
 # test/support is shared by every tier, so it is in none of these. Unit tests read neither
 # features/ nor test/steps/, which only scenarios_test.exs loads.
 not_unit='^(features/|apps/server-ex/(prop|proof|test/steps)/)'
@@ -45,8 +45,8 @@ all_proofs='^(apps/server-ex/(mix\.exs|mix\.lock|config/proof\.exs|proof/support
 
 # What each Ljós shell builds from, or holds scenarios of in its RATCHET. Unlike the lists
 # above, these name what it does depend on, as its workflow's pull_request paths do.
-desktop_inputs='^(apps/desktop-ljos/|packages/qml/|apps/server-ex/VERSION$|features/|plugins/|native/syntax/|mise-tasks/desktop-ljos/|\.github/(workflows/(ci|desktop-ljos)\.yml|scripts/ci-changes\.sh)$)'
-phone_inputs='^(apps/(mobile|desktop)-ljos/|packages/qml/|features/|\.github/(workflows/(ci|mobile-ljos)\.yml|scripts/ci-changes\.sh)$)'
+desktop_inputs='^(apps/desktop/|packages/qml/|apps/server-ex/VERSION$|features/|plugins/|native/syntax/|mise-tasks/desktop/|\.github/(workflows/(ci|desktop)\.yml|scripts/ci-changes\.sh)$)'
+phone_inputs='^(apps/(mobile|desktop)/|packages/qml/|features/|\.github/(workflows/(ci|mobile)\.yml|scripts/ci-changes\.sh)$)'
 
 proofs=$(git ls-tree --name-only HEAD apps/server-ex/proof/hal_c2/ | sed -nE 's|.*/(.*)_proof_test\.exs$|\1|p')
 

@@ -9,7 +9,10 @@ defmodule HalC2.PluginsPropTest do
   whose code does not compile, updates that ask for more or fewer permissions), rescan,
   install one while a process is parked in the code now loaded (an update the host
   refuses must leave that version loaded), install one the cache cannot copy (a later
-  scan must load it), enable with whatever a client sends as accepted permissions, disable, restart, save
+  scan must load it), install one from an uploaded zip (`plugins.install`: a zip of one
+  package is the same install, and one with an entry outside its folder (in its central
+  directory or only in an entry's local header), a link, two folders, no manifest or a
+  size it does not inflate to is refused with the plugins directory and the host unchanged), enable with whatever a client sends as accepted permissions, disable, restart, save
   settings, or fill them (`fillMissing`: only the keys nothing is saved for; every
   accepted save moves the plugin's `settingsRevision` on; a package that never ran has no
   code to check them with, so it is not turned on with settings its code refuses, and no
@@ -181,6 +184,7 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :write, [id(), desc()]}},
         {5, {:call, __MODULE__, :install, [id(), desc()]}},
         {2, {:call, __MODULE__, :install_busy, [id(), desc()]}},
+        {3, {:call, __MODULE__, :install_zip, [id(), desc(), zip_how()]}},
         {1, {:call, __MODULE__, :install_mid_call, [id(), desc()]}},
         {1, {:call, __MODULE__, :remove, [id()]}},
         {4, {:call, __MODULE__, :rescan, []}},
@@ -249,6 +253,20 @@ defmodule HalC2.PluginsPropTest do
   end
 
   defp id, do: frequency([{5, "alpha"}, {4, "beta"}, {1, "Gamma"}])
+
+  # The zip a client uploads: the package alone, or with what makes it not one package.
+  defp zip_how,
+    do:
+      frequency([
+        {6, :ok},
+        {1, :escape},
+        {1, :absolute},
+        {1, :symlink},
+        {1, :two},
+        {1, :no_manifest},
+        {1, :renamed},
+        {1, :lying}
+      ])
 
   # How a plugin asked to shape a run can fail.
   defp failure, do: oneof([:raise, :linked_exit, :not_json])
@@ -350,6 +368,9 @@ defmodule HalC2.PluginsPropTest do
     do:
       oneof([
         "ui/main.qml",
+        "ui/Side.ljos",
+        "ui/side.lts",
+        "ui/side.ts",
         "icon.svg",
         "inner.txt",
         "ui/../icon.svg",
@@ -596,6 +617,14 @@ defmodule HalC2.PluginsPropTest do
   # The same: a process in the loaded version's code only changes how the host loads.
   defp act(s, {:call, _, :install_busy, [id, desc]}),
     do: act(s, {:call, nil, :install, [id, desc]})
+
+  # A zip of one package the host can read installs as writing it and scanning does;
+  # any other zip is refused before the plugins directory changes.
+  defp act(s, {:call, _, :install_zip, [id, desc, how]}) do
+    if how == :ok and valid?(id, desc),
+      do: act(s, {:call, nil, :install, [id, desc]}),
+      else: {s, {:tag, "PluginInstallError"}}
+  end
 
   # A call of `swap` without `terminal:operate`, held between the host's reply and its
   # dispatch while a package is installed (hal-c2/hal-c2#1817). Version 2 marks `swap`
@@ -1075,6 +1104,10 @@ defmodule HalC2.PluginsPropTest do
   defp served(id, version, path) when path in ["icon.svg", "ui/../icon.svg"],
     do: {:file, Packages.icon(id, version)}
 
+  # Ljós's API and its TypeScript are served as text, as QML is.
+  defp served(id, version, path) when path in ["ui/Side.ljos", "ui/side.lts", "ui/side.ts"],
+    do: {:file, Packages.part(id, version, Path.extname(path))}
+
   defp served(_id, _version, _path), do: {:tag, "PluginFileNotFound"}
 
   # --- checks -------------------------------------------------------------------
@@ -1255,6 +1288,79 @@ defmodule HalC2.PluginsPropTest do
   def install(id, desc) do
     put_package(id, desc)
     {Plugins.handle("rescan", %{}), observe()}
+  end
+
+  # The package zipped, as a client uploads it (`attachments.createUploadUrl`), then
+  # `plugins.install`. Its links are files in the zip (a zip of links is refused), except
+  # the one `:symlink` keeps. Nothing the install staged may be left in the data dir.
+  def install_zip(id, desc, how) do
+    {marks, _seen} = Process.get({__MODULE__, :marks})
+    stage = Path.join(HalC2.Paths.data_dir(), "zip-source")
+    Packages.write(Path.join(stage, id), id, desc, marks)
+    files = Map.delete(HalC2.Test.PluginZips.files(Path.join(stage, id)), "#{id}/link.txt")
+    File.rm_rf!(stage)
+
+    zip =
+      case how do
+        :ok ->
+          HalC2.Test.PluginZips.zip(files)
+
+        :escape ->
+          HalC2.Test.PluginZips.zip(Map.put(files, "#{id}/../../escaped.txt", "out"))
+
+        # `:zip` strips a leading slash, so the name is set in the zip's bytes.
+        :absolute ->
+          files
+          |> Map.put("Xprop-escaped.txt", "out")
+          |> HalC2.Test.PluginZips.zip()
+          |> :binary.replace("Xprop-escaped.txt", "/prop-escaped.txt", [:global])
+
+        :symlink ->
+          HalC2.Test.PluginZips.zip(files, %{"#{id}/link.txt" => "../../outside.txt"})
+
+        :two ->
+          HalC2.Test.PluginZips.zip(Map.put(files, "other/plugin.json", "{}"))
+
+        :no_manifest ->
+          HalC2.Test.PluginZips.zip(Map.delete(files, "#{id}/plugin.json"))
+
+        # The local header, which `:zip` would write, names a file outside the folder
+        # (of the same length) while the central directory lists one inside it.
+        :renamed ->
+          listed = "#{id}/escaped.txt"
+
+          files
+          |> Map.put(listed, "out")
+          |> HalC2.Test.PluginZips.zip()
+          |> :binary.replace(
+            listed,
+            "../" <> String.duplicate("_", byte_size(id) - 2) <> "escaped.txt"
+          )
+
+        # The manifest declares a size it does not inflate to.
+        :lying ->
+          files
+          |> HalC2.Test.PluginZips.zip()
+          |> HalC2.Test.PluginZips.declare_size("#{id}/plugin.json", 1)
+      end
+
+    {:ok, %{"attachmentId" => upload, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "file",
+        "name" => "plugin.zip",
+        "mimeType" => "application/zip",
+        "sizeBytes" => byte_size(zip)
+      })
+
+    :ok = HalC2.Attachments.store(token, zip)
+    reply = Plugins.handle("install", %{"attachmentId" => upload})
+
+    left =
+      Path.wildcard(Path.join(HalC2.Paths.data_dir(), ".plugin-*"), match_dot: true) ++
+        Path.wildcard(Path.join(HalC2.Paths.data_dir(), "*escaped.txt")) ++
+        List.wrap(HalC2.Attachments.path(%{"id" => upload}))
+
+    {if(left == [], do: reply, else: {:left_behind, left}), observe()}
   end
 
   # An install while a process is parked in the code now loaded for the package, so that
@@ -2081,6 +2187,9 @@ defmodule HalC2.PluginsPropTest do
 
     def main(id, version), do: "#{id} #{version} main"
     def icon(id, version), do: "<svg>#{id} #{version}</svg>"
+    # A part in Ljós's API (`.ljos`) or its TypeScript (`.lts`, `.ts`), with a
+    # character no ASCII guess would keep.
+    def part(id, version, ext), do: "// Ljós #{id} #{version} #{ext}"
 
     def write(dir, id, {variant, version, permissions}, marks) do
       File.rm_rf!(dir)
@@ -2088,6 +2197,10 @@ defmodule HalC2.PluginsPropTest do
       File.write!(Path.join(dir, "plugin.json"), manifest(id, variant, version, permissions))
       File.write!(Path.join(dir, "ui/main.qml"), main(id, version))
       File.write!(Path.join(dir, "icon.svg"), icon(id, version))
+
+      for name <- ~w(Side.ljos side.lts side.ts),
+          do: File.write!(Path.join([dir, "ui", name]), part(id, version, Path.extname(name)))
+
       File.ln_s!("ui/main.qml", Path.join(dir, "inner.txt"))
       File.ln_s!("../../outside.txt", Path.join(dir, "link.txt"))
 

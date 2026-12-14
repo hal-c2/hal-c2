@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Build the pid-kill helper (native/pid-kill) the MC runs"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+cargo build --locked --release --manifest-path native/pid-kill/Cargo.toml

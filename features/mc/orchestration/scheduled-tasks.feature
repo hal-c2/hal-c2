@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32115
+#   https://github.com/pingdotgg/t3code/pull/27716
+#   https://github.com/pingdotgg/t3code/pull/36821
+#   https://github.com/pingdotgg/t3code/pull/28831
+#   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
 #   https://github.com/pingdotgg/t3code/pull/17458
@@ -24,6 +29,13 @@
 #   https://github.com/pingdotgg/t3code/pull/28474
 #   https://github.com/pingdotgg/t3code/pull/29889
 #   https://github.com/pingdotgg/t3code/pull/29620
+#   https://github.com/pingdotgg/t3code/pull/32494
+#   https://github.com/pingdotgg/t3code/pull/34801
+#   https://github.com/pingdotgg/t3code/pull/34811
+#   https://github.com/pingdotgg/t3code/pull/34815
+#   https://github.com/pingdotgg/t3code/pull/34950
+#   https://github.com/pingdotgg/t3code/pull/36103
+#   https://github.com/pingdotgg/t3code/pull/34149
 Feature: Scheduled tasks
   A scheduled task sends a prompt on a schedule, either into a thread it is bound
   to or as the first message of a new thread each time. It is a flow — a schedule
@@ -408,3 +420,122 @@ Feature: Scheduled tasks
     Given a stored task from an older version runs every 30 seconds
     When the MC loads it
     Then it runs every minute rather than being refused
+
+  # Upstream #32494: an agent update that passed "not bound" to an unbound task reset the
+  # task's saved workspace to a new worktree.
+  @backlog @mc
+  Scenario: Updating an unbound task keeps the workspace it was saved with
+    Given task "a" is not bound to a thread and the user set it to use the project checkout
+    When an agent updates task "a" and says it is not bound to its thread
+    Then task "a" still uses the project checkout
+  # Upstream #23609: a recurring task bound to a slow or busy thread piled up multiple queued copies in the thread queue.
+  @backlog @mc
+  Scenario: A recurring task bound to a busy thread keeps at most one queued occurrence
+    Given a recurring scheduled task is bound to an existing thread whose active run stays busy across three due intervals
+    When those due intervals elapse
+    Then at most one occurrence of that task sits queued in the thread while its next scheduled run time keeps advancing
+    And manual "Run now" triggers, webhooks and fresh-thread scheduled tasks are unaffected
+  # Upstream #34801: updating a scheduled task ignored changes to freshSession.
+  @backlog @mc
+  Scenario: Updating a scheduled task applies changes to freshSession
+    Given a scheduled task exists with freshSession turned off
+    When the scheduled task is updated with freshSession turned on
+    Then the stored task has freshSession turned on and its next run starts a fresh session
+
+  # Upstream #34811: a fresh-session schedule refused to fire while an older session of the thread
+  # still had background work running.
+  @backlog @mc
+  Scenario: A fresh-session scheduled task still runs while an older session has background work
+    Given a thread has a scheduled task with freshSession turned on
+    And an older session of that thread still has a background command running
+    When the scheduled task comes due
+    Then the scheduled task starts its fresh session without waiting on the older session's background work
+  # Upstream #34815: missed fixed-time slots and scheduled runs ending in any terminal status
+  # other than completed (failed, stopped, cancelled, rolled back) left the task showing succeeded.
+  # Complements "A missed fixed-time run is skipped when the server wakes up" above.
+  @backlog @mc
+  Scenario Outline: A scheduled task records a failure when a slot is missed or its run does not complete
+    Given a scheduled task is due to run
+    When <event>
+    Then the scheduled task records its last run status as failed with "<reason>"
+    And a newer run's status is never overwritten by a stale outcome
+
+    Examples:
+      | event                                                  | reason                       |
+      | a fixed-time slot is missed while the MC is stopped    | missed fixed-time slot       |
+      | the scheduled run fails without a provider message     | The run failed.              |
+      | the user stops the scheduled run                       | The run was stopped.         |
+      | the queued scheduled run is cancelled before starting  | The run was cancelled.       |
+      | the scheduled run is rolled back                       | The run was rolled back.     |
+
+  # Upstream #34815: the one run that ends uncompleted without failing the task.
+  @backlog @mc
+  Scenario: Promoting a queued scheduled message to steer does not mark the scheduled task failed
+    Given a scheduled task queued a message on a busy thread
+    When the queued message is promoted to steer the active run
+    Then the cancelled queue wrapper does not mark the scheduled task as failed
+  # Upstream #34950: the schedule_task tool schema told agents bindToCurrentThread always
+  # defaults to true, even when scheduling into another project where omitted starts a new thread.
+  @backlog @mc
+  Scenario: The schedule_task tool description states the conditional bindToCurrentThread default
+    When an agent inspects the schema of "schedule_task"
+    Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run
+
+  # Upstream #32115: retain scheduled dispatch refusal reasons.
+  @backlog @mc @shared
+  Scenario: A scheduled send keeps the reason it was refused
+    Given a scheduled task requests a fresh session in its bound thread
+    When the MC refuses the send
+    Then the task's last error still gives the specific reason when reopened
+
+  # Upstream #36821: scheduled tasks in a non-Git project run in its folder instead of failing.
+  @backlog @mc @shared
+  Scenario: Scheduled tasks outside Git run in the project folder
+    Given a project folder is outside any Git repository
+    When the user saves a scheduled task requesting a new worktree
+    Then the task is saved to run in the project folder
+    And its runs start there
+
+  # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
+  @backlog @mc @priority-high
+  Scenario: Agent task lookup requires both the requested task and project to match
+    Given task "nightly" belongs to project "api"
+    When the agent lists task "nightly" scoped to another project
+    Then no tasks are returned
+
+  # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
+  @backlog @mc @priority-high
+  Scenario Outline: Listing or editing a scheduled task never reveals its webhook URL
+    Given a scheduled task has a webhook trigger
+    When the agent <action>
+    Then the response omits the webhook URL
+
+    Examples:
+      | action |
+      | lists the task |
+      | changes its title |
+
+  # Upstream #36103: a fresh-session scheduled run reused the thread's conversation session record,
+  # making later user messages resume the scheduled run's session instead of the user's thread.
+  @backlog @mc
+  Scenario: A fresh-session scheduled run does not take over the thread conversation session
+    Given a thread with an existing conversation session has a scheduled task configured to run in a fresh session
+    When the scheduled task executes in a fresh session on that thread
+    And the user later sends a follow-up message in the thread
+    Then the user's follow-up continues the thread's original conversation session rather than the scheduled run's session
+
+  # Upstream #34149: a thread-bound scheduled run queued while the thread was busy ran with the
+  # provider and model captured at trigger time instead of the thread's current model when dequeued.
+  @backlog @mc
+  Scenario: A queued thread-bound scheduled run follows the thread's current model when it starts
+    Given a thread-bound scheduled task has no explicit model override and queues a delivery while the thread is busy
+    When the user switches the thread's model before the queued delivery starts
+    Then the scheduled delivery runs on the thread's current provider and model
+
+  # Upstream #28831: truncating a long scheduled-task prompt at 80 UTF-16 code units could split
+  # a surrogate pair and store a broken trailing character.
+  @backlog @mc @priority-low
+  Scenario: Truncating a long scheduled-task prompt for its default title does not split an emoji
+    When a scheduled task is created without an explicit title from a long prompt whose 80th UTF-16 unit falls inside an emoji
+    Then the derived default title drops the trailing lone surrogate instead of storing a broken character
+    And a prompt whose first line contains only a lone surrogate falls back to "Scheduled task"

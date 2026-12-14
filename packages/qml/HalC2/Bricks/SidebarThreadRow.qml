@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 
@@ -56,6 +56,10 @@ Item {
     readonly property color textColor: Theme.palette.color("ink", "#e4e4e7")
     readonly property color secondaryColor: Theme.palette.color("inkSecondary", "#b8bdc7")
     readonly property color tertiaryColor: Theme.palette.color("inkTertiary", "#8b919e")
+    readonly property color accentColor: Theme.palette.color("accent", "#346bf1")
+    readonly property color selectedBackground: Theme.palette.color("selectedContentBackground", accentColor)
+    readonly property color unemphasizedSelectedBackground: Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowActive", "#2a2a30"))
+    readonly property color selectedForeground: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
     // Themes may colour the project and branch and mark the active row with
     // a bar; without those roles the text stays neutral and the project's
     // colour is only in its mark.
@@ -65,6 +69,12 @@ Item {
     readonly property color focusColor: Theme.palette.color("focus", "#3b82f6")
     readonly property bool draft: section === "draft"
     readonly property bool selected: item.selected === true
+    readonly property bool highlighted: row.active || row.selected
+    readonly property bool windowActive: row.Window.active
+    // Selected rows in a key window carry the emphasized accent fill with
+    // selectedText; inactive windows step down to the neutral fill and keep
+    // normal sidebar text colours.
+    readonly property bool emphasized: row.highlighted && row.windowActive
     readonly property bool woke: item.wokeAt !== null && item.wokeAt !== undefined
     readonly property bool parked: section === "snoozed" || section === "settled"
     // The thread's environment is unreachable: the row stays, says so, and
@@ -240,8 +250,9 @@ Item {
         row.snoozeRequested(p.x, p.y);
     }
 
-    // Two lines and their padding (52 at the default type), or one control's height.
-    implicitHeight: slim ? Theme.control.lg : Theme.space.sm * 2 + Theme.type.body.lineHeight + Theme.space.xxs + Theme.type.meta.lineHeight
+    // Two lines and their padding (52 at the default type), or one sidebar row's height.
+    // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+    implicitHeight: slim ? Theme.control.md : Theme.space.sm * 2 + Theme.type.body.lineHeight + Theme.space.xxs + Theme.type.meta.lineHeight
     Accessible.role: Accessible.ListItem
     Accessible.name: item.title
     Accessible.description: [statusWord, unsentDraft ? qsTr("Unsent draft") : "", projectName, branchName].filter(part => part.length > 0).join(", ")
@@ -255,10 +266,10 @@ Item {
         id: rowBackground
         objectName: "rowBackground"
         anchors.fill: parent
-        radius: Theme.radiusMd
+        radius: 6
         // Fade alpha without interpolating through black on light themes.
         readonly property color hoverColor: Theme.palette.color("sidebarRowHover", "#1c1c21")
-        color: row.active || row.selected ? Theme.palette.color("sidebarRowActive", "#2a2a30") : Qt.alpha(hoverColor, hover.hovered ? hoverColor.a : 0)
+        color: row.highlighted ? (row.windowActive ? row.selectedBackground : row.unemphasizedSelectedBackground) : Qt.alpha(hoverColor, hover.hovered ? hoverColor.a : 0)
         border.width: row.focused ? 1 : 0
         border.color: row.focusColor
     }
@@ -272,7 +283,7 @@ Item {
         width: Theme.space.xxs
         radius: Theme.radiusPill
         color: row.indicatorColor
-        visible: row.active && row.indicatorColor.a > 0
+        visible: row.active && !row.emphasized && row.indicatorColor.a > 0
     }
 
     HoverHandler {
@@ -404,7 +415,7 @@ Item {
         implicitHeight: Theme.icon.lg
         implicitWidth: Theme.icon.lg
         iconSize: Theme.icon.sm
-        iconTint: hovered ? row.textColor : row.secondaryColor
+        iconTint: row.emphasized ? row.selectedForeground : (hovered ? row.textColor : row.secondaryColor)
     }
 
     RowLayout {
@@ -420,12 +431,14 @@ Item {
             // Centred on the title's line, one or two lines alike.
             Layout.alignment: Qt.AlignTop
             Layout.topMargin: Math.round((row.height - lines.implicitHeight) / 2 + (Theme.type.body.lineHeight - size) / 2)
-            Layout.preferredWidth: size
-            Layout.preferredHeight: size
+            implicitWidth: size
+            implicitHeight: size
             // DIRECTION's 14px mark.
             size: Theme.icon.sm + Theme.space.xxs
             icon: row.projectIcon
             name: row.projectName
+            defaultTint: row.accentColor
+            emphasized: row.emphasized
             visible: row.markShown && kind.length > 0
         }
 
@@ -439,7 +452,7 @@ Item {
                 objectName: "cardTitle"
                 Layout.fillWidth: true
                 text: row.oneLineTitle
-                color: row.recedes ? row.secondaryColor : row.textColor
+                color: row.emphasized ? row.selectedForeground : (row.recedes ? row.secondaryColor : row.textColor)
                 font.pixelSize: Theme.type.body.size
                 font.weight: Font.Medium
                 lineHeight: Theme.type.body.lineHeight
@@ -467,7 +480,7 @@ Item {
                     width: Math.min(implicitWidth, row.branchName.length > 0 ? parent.width / 2 : parent.width)
                     visible: row.detailProject.length > 0
                     text: row.detailProject
-                    color: row.projectColor
+                    color: row.emphasized ? row.selectedForeground : row.projectColor
                     font.pixelSize: Theme.type.meta.size
                     elide: Text.ElideRight
                 }
@@ -479,7 +492,7 @@ Item {
                     visible: projectText.visible && row.branchName.length > 0
                     width: visible ? implicitWidth : 0
                     text: " · "
-                    color: row.tertiaryColor
+                    color: row.emphasized ? row.selectedForeground : row.tertiaryColor
                     font.pixelSize: Theme.type.meta.size
                 }
 
@@ -490,14 +503,16 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: row.branchName.length > 0
                     text: row.branchName
-                    color: row.branchColor
+                    color: row.emphasized ? row.selectedForeground : row.branchColor
                     font.pixelSize: Theme.type.meta.size
                     elide: Text.ElideMiddle
                 }
             }
         }
 
-        PluginMark {}
+        PluginMark {
+            Layout.alignment: Qt.AlignVCenter
+        }
 
         ShellIcon {
             objectName: "unsentDraftMark"
@@ -505,7 +520,7 @@ Item {
             visible: row.unsentDraft
             name: "pencil"
             size: Theme.icon.sm
-            color: row.secondaryColor
+            color: row.emphasized ? row.selectedForeground : row.secondaryColor
             Accessible.role: Accessible.Graphic
             Accessible.name: qsTr("Unsent draft")
         }
@@ -517,7 +532,7 @@ Item {
         Item {
             objectName: "statusSlot"
             // The discard action takes a third place beside the two.
-            Layout.preferredWidth: row.slot === "age" ? Math.min(Math.ceil(ageText.implicitWidth), row.restingSlotWidth)
+            implicitWidth: row.slot === "age" ? Math.min(Math.ceil(ageText.implicitWidth), row.restingSlotWidth)
                 : row.slot === "actions" && row.unsentDraft ? row.slotWidth + Theme.icon.lg + Theme.space.xs : row.slotWidth
             Layout.fillHeight: true
 
@@ -624,7 +639,7 @@ Item {
                 implicitHeight: Theme.icon.lg
                 iconName: "alarm-clock"
                 iconSize: Theme.icon.sm
-                iconTint: Theme.palette.color("warningForeground", "#f59e0b")
+                iconTint: row.emphasized ? row.selectedForeground : Theme.palette.color("warningForeground", "#f59e0b")
                 toolTip: qsTr("Dismiss woke")
                 Accessible.name: qsTr("Dismiss woke")
                 onClicked: row.wokeDismissed()
@@ -640,7 +655,7 @@ Item {
                 visible: row.slot === "status" && !row.woke
                 name: row.statusIcon
                 size: Theme.icon.md
-                color: row.statusColor
+                color: row.emphasized ? row.selectedForeground : row.statusColor
             }
 
             // Never elided: an age wider than the resting slot ("11mo")
@@ -652,7 +667,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: row.slot === "age"
                 text: row.ageLabel
-                color: row.tertiaryColor
+                color: row.emphasized ? row.selectedForeground : row.tertiaryColor
                 font.pixelSize: Theme.type.meta.size
             }
         }
@@ -662,8 +677,8 @@ Item {
     // only for such threads.
     component PluginMark: Loader {
         Layout.alignment: Qt.AlignVCenter
-        Layout.preferredWidth: visible ? item.implicitWidth : 0
-        Layout.preferredHeight: visible ? item.implicitHeight : 0
+        implicitWidth: visible ? item.implicitWidth : 0
+        implicitHeight: visible ? item.implicitHeight : 0
         active: !!row.item.plugin
         // Whether the plugin drew a mark; not item.visible, which is false
         // while this Loader is hidden.

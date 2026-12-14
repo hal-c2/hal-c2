@@ -5,6 +5,10 @@ defmodule HalC2.Application do
 
   @impl true
   def start(_type, _args) do
+    # Before anything logs or serves a request: no log line or trace keeps a credential
+    # from an address (`HalC2.Redact`), and requests are traced while tracing is on.
+    :ok = observe()
+
     children =
       if Application.fetch_env!(:hal_c2, :start_mc) do
         :ok = HalC2.Desktop.configure()
@@ -23,6 +27,12 @@ defmodule HalC2.Application do
       max_restarts: 20,
       max_seconds: 10
     )
+  end
+
+  @doc "Installs the log redaction filter and the request tracer; idempotent."
+  def observe do
+    :ok = HalC2.Redact.install()
+    :ok = HalC2.Traces.attach()
   end
 
   @doc """
@@ -72,6 +82,8 @@ defmodule HalC2.Application do
       HalC2.Orchestration.Wake,
       Supervisor.child_spec({Task, &HalC2.Search.backfill/0}, id: :search_backfill),
       {Registry, keys: :duplicate, name: HalC2.Traces.Registry},
+      # Again here, so a release upgrade that brings them installs them too (`observe/0`).
+      Supervisor.child_spec({Task, &__MODULE__.observe/0}, id: :observe),
       {Registry, keys: :duplicate, name: HalC2.Orchestration.Delegation.Waits},
       {Registry, keys: :unique, name: HalC2.Codex.Registry},
       {Registry, keys: :unique, name: HalC2.Claude.Registry},
@@ -107,6 +119,7 @@ defmodule HalC2.Application do
       HalC2.LocalServers,
       HalC2.Devices,
       HalC2.Diagnostics,
+      HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
       HalC2.PullRequests.Held,
@@ -178,7 +191,7 @@ defmodule HalC2.Application do
   end
 
   # The exit status of an MC that found its HAL-C2 home in use. The desktop app's host
-  # (the desktop's launcher, apps/desktop-ljos's mc_launcher) then uses the MC already running there.
+  # (the desktop's launcher, apps/desktop's mc_launcher) then uses the MC already running there.
   @home_in_use 73
 
   # One MC per home (`HalC2.HomeLock`). A background service waits its turn, since

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36368
+#   https://github.com/pingdotgg/t3code/pull/36355
 #   https://github.com/pingdotgg/t3code/pull/25193
 #   https://github.com/pingdotgg/t3code/pull/18444
 #   https://github.com/pingdotgg/t3code/pull/9221
@@ -24,6 +26,12 @@
 #   https://github.com/pingdotgg/t3code/pull/29604
 #   https://github.com/pingdotgg/t3code/pull/29649
 #   https://github.com/pingdotgg/t3code/pull/29696
+#   https://github.com/pingdotgg/t3code/pull/36020
+#   https://github.com/pingdotgg/t3code/pull/36024
+#   https://github.com/pingdotgg/t3code/pull/36027
+#   https://github.com/pingdotgg/t3code/pull/36022
+#   https://github.com/pingdotgg/t3code/pull/35537
+#   https://github.com/pingdotgg/t3code/pull/33942
 
 Feature: Reattaching to terminals
   A terminal outlives the client that opened it. Any client, on any device, can attach later
@@ -160,6 +168,14 @@ Feature: Reattaching to terminals
       Then attached clients receive "first", then "second", then the exit
       And a client attaching afterwards receives a snapshot that already includes the exit
 
+    # Upstream #33942: attaching to a terminal with a large server history sent megabytes that clients immediately discarded.
+    @backlog @mc @shared
+    Scenario: Attaching to a terminal replays only up to the client's history limit
+      Given a terminal has several megabytes of retained output on the MC
+      When a client attaches with a 512 KiB history limit
+      Then the MC sends only the trailing history within that byte limit
+      And live output continues from where the trimmed snapshot ended
+
   Rule: The MC keeps a bounded, replayable history
 
     @mc
@@ -279,6 +295,21 @@ Feature: Reattaching to terminals
       Given the shell prints a colour change whose bytes arrive in two reads
       When a client attaches and the history is replayed
       Then the colour change is applied and no stray characters appear
+
+    # Upstream #36355: non-ASCII text ending an incomplete CSI survives replay.
+    @backlog @mc @shared
+    Scenario: Non-ASCII text ending an incomplete CSI survives replay
+      Given the terminal prints an unfinished CSI followed by "é build done"
+      When the user reconnects to the session
+      Then the replay includes "é build done"
+
+    # Upstream #36368: trimmed history starts outside terminal control sequences.
+    @backlog @mc @shared
+    Scenario: Trimmed history starts outside terminal control sequences
+      Given the history limit cuts through a long window title command followed by "OK"
+      When the user reconnects to the terminal
+      Then the replay shows "OK" without exposing any of the title as output
+
     # Upstream #25193: a cancelled control sequence swallowed the output after it from saved history.
     @mc @backlog
     Scenario Outline: Output after a cancelled control sequence survives the replay
@@ -319,6 +350,46 @@ Feature: Reattaching to terminals
     Scenario: Invalid bytes in the output become replacement characters
       Given the shell prints bytes that are not valid UTF-8
       Then attached clients see a replacement character in their place
+
+    # Upstream #36020: saved terminal history treated BEL (0x07) inside a DCS sequence as ending
+    # the DCS string early, leaking the trailing payload onto replay.
+    @backlog @mc @priority-low
+    Scenario: A BEL character inside a DCS sequence does not end it early in saved terminal history
+      Given terminal output contains a DCS sequence whose payload includes a BEL byte before ST
+      When a client reconnects and replays saved terminal history
+      Then the entire DCS sequence is stripped or handled intact without leaking its trailing bytes
+
+    # Upstream #36024: saved terminal history kept the obsolete ESC Z (DECID) device identity
+    # query, causing terminals to send stray identity replies on reconnect replay.
+    @backlog @mc @priority-low
+    Scenario: Saved terminal history drops ESC Z identity queries before replay
+      Given terminal output included an ESC Z (DECID) identity query
+      When a client reconnects and replays saved terminal history
+      Then the ESC Z query is omitted so the terminal sends no stray identity reply
+
+    # Upstream #36027: CSI query sequences containing embedded C0 control bytes bypassed query
+    # stripping in saved history while dropping printable C0 effects when mishandled.
+    @backlog @mc @priority-low
+    Scenario: Saved terminal history strips CSI queries with embedded control bytes while keeping C0 effects
+      Given terminal output contains a CSI device query with an embedded C0 control byte such as backspace or newline
+      When a client reconnects and replays saved terminal history
+      Then the CSI query is stripped without triggering a reply while the embedded C0 control effect is preserved
+
+    # Upstream #36022: saved terminal history treated UTF-8 U+009C (C2 9C) as an 8-bit ST string
+    # terminator inside an OSC sequence, terminating the OSC string early.
+    @backlog @mc @priority-low
+    Scenario: A UTF-8 U+009C does not terminate an OSC sequence early in saved terminal history
+      Given terminal output contains an OSC sequence carrying UTF-8 U+009C before its real terminator
+      When a client reconnects and replays saved terminal history
+      Then the OSC sequence stays intact until its actual BEL or ESC backslash terminator
+
+    # Upstream #35537: tertiary Device Attributes (CSI = c / CSI = 0 c) queries were left in replay history and caused terminal emulators to emit replies on attach.
+    @backlog @mc @shared
+    Scenario: Tertiary device-attribute queries are stripped before terminal history is replayed
+      Given a terminal's recorded history contains a tertiary device-attribute query
+      When a client attaches to that terminal
+      Then the replayed history omits the tertiary device-attribute query
+      And the client does not emit an unsolicited device-attribute reply into the shell
 
   Rule: Clients discover terminals and follow them across reconnects
 

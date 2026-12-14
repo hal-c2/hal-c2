@@ -21,9 +21,13 @@ defmodule HalC2.DelegationWakesPropTest do
     many times, and however concurrently, it is told (`Delegation.request_opened/2`),
     one opened while the caller waits on the task included: the wait returns it, or
     tells it once it is over;
+  - an interrupt of a wake turn that is not the user's Stop gives up only the results
+    that wake carried: the rest of its cohort, ended or still working, wakes the caller
+    after it (Upstream #28204);
 
   and once the commands are done and the caller has worked through its queue, every
-  task that ended was named by exactly one wake, and that wake ran to its end.
+  task that ended was named by exactly one wake, and that wake ran to its end or was
+  interrupted.
   """
 
   use ExUnit.Case, async: false
@@ -105,6 +109,7 @@ defmodule HalC2.DelegationWakesPropTest do
     frequency(
       [
         {3, {:call, __MODULE__, :end_turn, [oneof([:report_first, :queue_first])]}},
+        {1, {:call, __MODULE__, :interrupt_wake, [oneof([:report_first, :queue_first])]}},
         {2, {:call, __MODULE__, :start_next, []}},
         {1, {:call, __MODULE__, :user_turn, []}}
       ] ++
@@ -214,7 +219,7 @@ defmodule HalC2.DelegationWakesPropTest do
 
   # With the commands done, the caller works through what it has: each turn ends and
   # the next starts, until nothing is left. Every task that ended was then named by
-  # one wake, which ran to its end.
+  # one wake, which ran to its end or was interrupted with the task's result in it.
   defp drained?(state) do
     drain(length(@tasks) * 2 + 20)
     caller = stream(@parent)
@@ -223,7 +228,7 @@ defmodule HalC2.DelegationWakesPropTest do
 
     Enum.all?(state.ended, fn task ->
       case Enum.filter(wakes, fn {_message, ids} -> task in ids end) do
-        [{message, _ids}] -> runs[message["runId"]]["status"] == "completed"
+        [{message, _ids}] -> runs[message["runId"]]["status"] in ["completed", "interrupted"]
         _ -> false
       end
     end) and
@@ -410,6 +415,36 @@ defmodule HalC2.DelegationWakesPropTest do
         queue = fn -> HalC2.Orchestration.start_next(@parent) end
         steps = if order == :report_first, do: [report, queue], else: [queue, report]
         Enum.each(steps, & &1.())
+    end
+
+    :ok
+  end
+
+  # An interrupt of the caller's active turn, when it is a wake, that is not the user's
+  # Stop: `run.interrupt` stops its wakes, and the turn ends interrupted, reported and
+  # starting the queue in either order as `end_turn/1` does.
+  def interrupt_wake(order) do
+    caller = stream(@parent)
+    messages = StreamState.get(caller, "message")
+
+    wake =
+      Enum.find(StreamState.list(caller, "run"), fn run ->
+        run["status"] in @active and
+          get_in(messages, [run["userMessageId"], "delegatedCompletion", "taskIds"]) != nil
+      end)
+
+    if wake do
+      :ok = Delegation.stop_wakes(@parent, wake["id"], stop: false)
+
+      commit(@parent, [
+        {"run", wake["id"],
+         %{"status" => "interrupted", "completedAt" => "2026-01-01T00:00:00.000Z"}}
+      ])
+
+      report = fn -> Delegation.finished(@parent, wake["id"], "interrupted") end
+      queue = fn -> HalC2.Orchestration.start_next(@parent) end
+      steps = if order == :report_first, do: [report, queue], else: [queue, report]
+      Enum.each(steps, & &1.())
     end
 
     :ok

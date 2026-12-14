@@ -96,6 +96,26 @@ minutes; the thread notice about it offers **Reconnect** to try at once, and aft
 seconds unavailable, **Disconnect** to switch it off. The machine the app runs on
 cannot be disconnected from there.
 
+### If a machine of the cluster is compromised
+
+Remove it on the Cluster page of any other member, or with `hal-c2-service cluster
+remove NAME` (its label or id). Every member then refuses its key, and no machine can use that key to pass as another
+member. Removing it is not enough on its own: while it was a member it could run code on
+every other member, so treat their keys and credentials as exposed too.
+
+On each remaining machine:
+
+1. Revoke its client sessions and unused pairing links under **Settings → Connections**,
+   and pair your devices again.
+2. Replace the provider keys and other secrets it holds, at each provider.
+3. Give it a new cluster key: stop HAL-C2, delete `mc.pem` and `mc.key` from the
+   `cluster` folder in its data directory (`~/.local/share/hal-c2/elixir/cluster` on
+   Linux), and start it again. It makes a new key on start.
+
+The other members still expect each machine's old key, so a machine with a new key no
+longer connects to them. Join the cluster again: on one machine, remove the others, then
+join each of them to it with a new invite.
+
 ### Settings that follow you
 
 Settings about how you work are the same on every machine of a cluster: change one on any

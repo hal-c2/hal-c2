@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35739
+#   https://github.com/pingdotgg/t3code/pull/35681
+#   https://github.com/pingdotgg/t3code/pull/35677
+#   https://github.com/pingdotgg/t3code/pull/36420
+#   https://github.com/pingdotgg/t3code/pull/33189
+#   https://github.com/pingdotgg/t3code/pull/34306
 #   https://github.com/pingdotgg/t3code/pull/27419
 #   https://github.com/pingdotgg/t3code/pull/27418
 #   https://github.com/pingdotgg/t3code/pull/27417
@@ -40,6 +46,12 @@
 #   https://github.com/pingdotgg/t3code/pull/28610
 #   https://github.com/pingdotgg/t3code/pull/29166
 #   https://github.com/pingdotgg/t3code/pull/29680
+#   https://github.com/pingdotgg/t3code/pull/28221
+#   https://github.com/pingdotgg/t3code/pull/33706
+#   https://github.com/pingdotgg/t3code/pull/33994
+#   https://github.com/pingdotgg/t3code/pull/34182
+#   https://github.com/pingdotgg/t3code/pull/33900
+#   https://github.com/pingdotgg/t3code/pull/35008
 
 Feature: Streaming the agent's reply
   While a turn runs, the agent's text and reasoning arrive as they are written. When the
@@ -410,6 +422,7 @@ Feature: Streaming the agent's reply
       | 12-hour | 9:05 AM |
       | 24-hour | 09:05   |
 
+  # Upstream #33189: the phone showed only the time on messages from earlier days.
   @shared
   Scenario Outline: A message from an earlier day also says which day it was sent
     When the user sent a message <when> at 9:05 in the morning
@@ -546,3 +559,91 @@ Feature: Streaming the agent's reply
     Then the turn's work is shown
     When the reply is complete
     Then the turn's work folds behind how long it took
+
+  # Upstream #28221: a paragraph the agent finished stayed hidden until the next one began, so a
+  # pause in a long turn left the last finished paragraph unseen.
+  @backlog @mc @shared
+  Scenario: A finished paragraph shows once the agent pauses
+    Given the agent has written a paragraph and stopped writing mid-turn
+    When about 800 milliseconds pass with nothing new
+    Then the paragraph is shown while the turn is still running
+
+  # Upstream #33706: with Suggest next prompt on, a turn that took a steered message never showed
+  # its suggestion, because the cancelled queued run was taken as the latest.
+  @backlog @mc @desktop
+  Scenario: A turn that took a steer still offers its next-prompt suggestion
+    Given suggestions for the next prompt are on
+    And the user steered a queued message into the running turn
+    When the turn finishes and the provider suggests a next prompt
+    Then the suggestion is offered, also after a reload and on another client
+
+  # Upstream #33994: durations with minutes always show seconds, "12m 0s" instead of "12m".
+  # Dropped: HAL-C2 leaves empty steps out of a duration ("2m"); see the duration outline above.
+  @dropped @shared
+  Scenario: A whole number of minutes shows zero seconds
+    When the thread shows a duration of 12 minutes
+    Then it reads "12m 0s"
+  # Upstream #34182: a reply with no text whose run rendered an HTML preview or an MCP app was
+  # also shown as "(empty response)", so a success looked like a failure.
+  @backlog @shared
+  Scenario: A reply with no text is not called empty when its run shows a rendered result
+    Given the agent's run rendered a page preview and ended with a reply that has no text
+    Then the reply shows no "(empty response)"
+    And a reply with no text in a run that rendered nothing still reads "(empty response)"
+
+  # Upstream #33900: a screen reader heard only a turn's status, so a long turn was silent
+  # between "Working" and "Done". A per-device setting picks how much of the turn is read.
+  @backlog @desktop @mobile
+  Scenario Outline: A screen reader hears as much of a running turn as the user chose
+    Given a screen reader is running and screen reader announcements are set to "<level>"
+    When the agent finishes a message, keeps working, and runs "git status"
+    Then the screen reader reads <read>
+    And it never reads the agent's reasoning, nor the reply that closes the turn
+
+    Examples:
+      | level               | read                                               |
+      | Status only         | only the turn's status, as today                   |
+      | Status and messages | the status and the finished message                |
+      | Everything          | the status, the finished message and "Running git" |
+  # Upstream #34306: a message folded on its length in text, so "Show full message" could reveal
+  # only a few more lines.
+  @backlog @shared
+  Scenario: A message folds only when showing it in full at least doubles it
+    Given a message that is taller than the folded height but less than twice it
+    Then the message is shown in full, with no "Show full message"
+    But a message at least twice the folded height is folded
+  # Upstream #35008: while a run was starting its provider (such as booting Claude CLI or MCP
+  # registration), clients showed "Thinking" before any provider turn existed.
+  @backlog @shared @desktop @mobile
+  Scenario: A starting run says Starting with the provider name until the provider opens its turn
+    Given a thread run is starting or running on Claude and its active attempt has no provider turn yet
+    When the user views the live run row on desktop or mobile
+    Then the row says "Starting Claude" (or "Starting" when no provider session is known) instead of "Thinking"
+    And as soon as the provider emits its first turn update, the label changes to "Thinking"
+    And runs still preparing a workspace keep showing workspace setup instead
+
+  # Upstream #35677: collapsed reasoning previews no longer split an emoji.
+  @backlog @shared @priority-low
+  Scenario: A shortened thought ends before a split emoji
+    When the cutoff in a collapsed reasoning preview falls inside an emoji
+    Then the preview stops just before the emoji
+
+  # Upstream #35681: long screen-reader announcements keep emoji whole at the cutoff.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Shortened announcements end on whole characters
+    When a screen reader announcement would cut an emoji at the message or step limit
+    Then the announcement ends before that emoji
+
+  # Upstream #35739: screen readers at Everything hear context compaction start.
+  @backlog @desktop @mobile
+  Scenario: Everything announces compaction as it starts
+    Given the user chose Everything for screen reader announcements
+    When context compaction begins
+    Then the screen reader announces "Compacting context"
+
+  # Upstream #36420: working time follows the MC's clock.
+  @backlog @mc @shared @priority-high
+  Scenario: Working time follows the MC's clock
+    Given the client's clock is an hour behind the MC
+    When a turn has been running for thirty seconds on the MC
+    Then the thread shows thirty seconds of work and keeps counting

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31754
 #   https://github.com/pingdotgg/t3code/pull/27115
 #   https://github.com/pingdotgg/t3code/pull/23340
 #   https://github.com/pingdotgg/t3code/pull/26441
@@ -39,6 +40,10 @@
 #   apps/web/src/components/settings/RedactedSensitiveText.tsx
 #   apps/desktop-qt/parity/features.backlog.test.ts (SSH environments, network access)
 #   apps/server-ex/test/hal_c2/features_backlog_test.exs (HAL-C2 Connect link)
+#   https://github.com/pingdotgg/t3code/pull/35565
+#   https://github.com/pingdotgg/t3code/pull/27692
+#   https://github.com/pingdotgg/t3code/pull/31723
+#   https://github.com/pingdotgg/t3code/pull/35543
 
 Feature: Connections settings
   The Connections page shows this machine's server, the devices allowed to reach it, and the
@@ -583,6 +588,14 @@ Feature: Connections settings
       When the user turns on publishing agent activity
       Then agent activity reaches mobile notifications and Live Activities without HAL-C2 Connect
 
+    # Upstream #35543: a loopback-bound server exposed through Tailscale Serve still reported itself as local-only in Connections settings.
+    @backlog @desktop
+    Scenario: A loopback server published through Tailscale Serve is reported as network-reachable
+      Given a non-desktop MC listens only on loopback
+      And it advertises a direct Tailscale Serve endpoint verified to belong to this environment
+      When the user views Connections settings
+      Then the server is reported as reachable from other devices rather than local-only
+
   Rule: Authorized clients
 
     @backlog @desktop @priority-high
@@ -1006,6 +1019,23 @@ Feature: Connections settings
       Given the user's session may not manage this machine's access
       Then the user is told administrative access is required
       And no pairing links or clients are listed
+
+    # Upstream #35565: opening Grok Bot from "Use in another app" now pre-fills the setup prompt
+    # via grokbot://app/v1/prompt?text=... while the desktop allowlist rejects other shapes.
+    @backlog @desktop @priority-low
+    Scenario: Opening Grok Bot from external app setup pre-fills the setup message safely
+      When the user clicks the Grok Bot button in external app setup
+      Then the setup message is copied and the desktop opens "grokbot://app/v1/prompt?text=<setup message>"
+      And the desktop external-link allowlist permits only "grokbot://app/v1/prompt" with a single "text" parameter and no bot id, credentials, or fragment
+      And if Grok Bot is not installed the fallback prompt reads "Get Grok Bot"
+
+    # Upstream #27692: pairing code and revoke hints pointed to "Settings > Connections > Create link"
+    # instead of "Settings > Sharing & access > Authorized clients > Create link".
+    @backlog @desktop @mobile @priority-low
+    Scenario: Pairing code and revoke hints point to Sharing and access
+      When the user views the pairing link instructions or revoke hints on desktop or mobile
+      Then the instructions direct the user to "Settings → Sharing & access → Authorized clients → Create link"
+      And revoke hints point to "Sharing & access" on that machine
 
   Rule: Other environments
 
@@ -1545,6 +1575,13 @@ Feature: Connections settings
       And once removed, the GitHub token is empty and "ANTHROPIC_API_KEY" is no longer set
       And "OPENAI_API_KEY" still reads from "Personal"
 
+    # Upstream #31754: a Simlock pool's agent token reading from the provider was left off the list.
+    @backlog @shared @priority-low
+    Scenario: Removing a secret provider lists the Simlock pools whose token reads from it
+      Given the Simlock pool "Sims" takes its agent token from the secret provider "Work"
+      When the user removes "Work"
+      Then the confirmation lists "Sims · Agent Token" as a field that will be unset
+
     # Upstream #31651
     @shared
     Scenario: Removing a secret provider nothing reads from asks only to confirm
@@ -1557,3 +1594,12 @@ Feature: Connections settings
       Given "ANTHROPIC_API_KEY" points at a reference in a secret provider
       When the user opens a terminal in the project
       Then the terminal keeps the "ANTHROPIC_API_KEY" it inherits instead of an empty one
+
+    # Upstream #31723: a secret reference entered in Settings was only checked later when a provider started.
+    @backlog @mc @desktop
+    Scenario: Checking a secret reference validates it on the server and refreshes affected providers
+      Given the user has saved a secret reference for a provider in Settings
+      When the user checks that secret reference
+      Then the MC reads the secret fresh from its secret provider and reports whether it resolved or why it failed
+      And the secret's raw value is never returned to the client
+      And when resolution succeeds, only the provider instances using that secret are refreshed without restarting the MC

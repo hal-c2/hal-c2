@@ -111,14 +111,22 @@ Rectangle {
                         iconName: tab.iconName
                     }
 
-                    Row {
+                    Item {
                         id: tabRow
 
+                        readonly property real labelX: tab.iconName.length > 0 ? tabIcon.width + Theme.space.sm : 0
+
                         anchors.centerIn: parent
-                        spacing: Theme.space.sm
+                        implicitWidth: labelX + tabTitle.width + Theme.space.sm + tabClose.width
+                        width: implicitWidth
+                        implicitHeight: Math.max(tab.iconName.length > 0 ? tabIcon.height : 0, tabTitle.implicitHeight, tabClose.height)
+                        height: implicitHeight
 
                         ShellIcon {
+                            id: tabIcon
+
                             visible: tab.iconName.length > 0
+                            x: 0
                             name: tab.iconName
                             size: 13
                             color: tab.inPane ? stage.foreground : stage.muted
@@ -126,6 +134,9 @@ Rectangle {
                         }
 
                         Text {
+                            id: tabTitle
+
+                            x: tabRow.labelX
                             text: tab.modelData.title
                             width: Math.min(implicitWidth, 112)
                             elide: Text.ElideRight
@@ -135,7 +146,10 @@ Rectangle {
                         }
 
                         ShellButton {
+                            id: tabClose
+
                             objectName: "stageTabClose-" + tab.modelData.id
+                            x: tabRow.labelX + tabTitle.width + Theme.space.sm
                             subtle: true
                             iconName: "x"
                             iconSize: 12
@@ -153,7 +167,7 @@ Rectangle {
                 }
             }
 
-            Row {
+            RowLayout {
                 id: controls
 
                 anchors.right: parent.right
@@ -194,9 +208,8 @@ Rectangle {
 
                         objectName: "stageLayout-" + modelData.layout
                         subtle: true
-                        width: 28
-                        height: 28
-                        anchors.verticalCenter: parent?.verticalCenter
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
                         iconName: modelData.icon
                         iconSize: 14
                         iconTint: current ? stage.foreground : stage.muted
@@ -219,18 +232,16 @@ Rectangle {
                 }
 
                 Rectangle {
-                    width: 1
-                    height: 16
-                    anchors.verticalCenter: parent.verticalCenter
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 16
                     color: stage.line
                 }
 
                 ShellButton {
                     objectName: "stageToggleTimeline"
                     subtle: true
-                    width: 28
-                    height: 28
-                    anchors.verticalCenter: parent.verticalCenter
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
                     iconName: "message-square-text"
                     iconSize: 14
                     iconTint: stage.focusMode ? stage.muted : stage.foreground
@@ -241,9 +252,8 @@ Rectangle {
                 ShellButton {
                     objectName: "stageDismiss"
                     subtle: true
-                    width: 28
-                    height: 28
-                    anchors.verticalCenter: parent.verticalCenter
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
                     iconName: "panel-right"
                     iconSize: 14
                     iconTint: stage.muted
@@ -368,52 +378,55 @@ Rectangle {
                             }
                         }
 
-                        PanelBodySlot {
-                            objectName: "stageBodySlot-" + pane.index
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            visible: pane.tab !== null
-                            bodies: stage.bodies
-                            tabId: pane.modelData
-                        }
-
-                        // An empty pane offers the tabs no pane shows.
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            visible: pane.tab === null
 
-                            Column {
-                                anchors.centerIn: parent
-                                width: Math.min(parent.width - 32, 260)
-                                spacing: Theme.space.sm
+                            PanelBodySlot {
+                                objectName: "stageBodySlot-" + pane.index
+                                anchors.fill: parent
+                                visible: pane.tab !== null
+                                bodies: stage.bodies
+                                tabId: pane.modelData
+                            }
 
-                                Text {
-                                    width: parent.width
-                                    horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.Wrap
-                                    text: qsTr("Drag a tab here, or show one:")
-                                    color: stage.muted
-                                    font.pixelSize: Theme.type.meta.size
-                                }
+                            // An empty pane offers the tabs no pane shows.
+                            Item {
+                                anchors.fill: parent
+                                visible: pane.tab === null
 
-                                Repeater {
-                                    model: (stage.panel?.tabs ?? []).filter(other => !stage.panes.includes(other.id))
+                                Column {
+                                    anchors.centerIn: parent
+                                    width: Math.min(parent.width - 32, 260)
+                                    spacing: Theme.space.sm
 
-                                    delegate: ShellButton {
-                                        required property var modelData
+                                    Text {
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        text: qsTr("Drag a tab here, or show one:")
+                                        color: stage.muted
+                                        font.pixelSize: Theme.type.meta.size
+                                    }
 
-                                        objectName: "stagePanePick-" + pane.index + "-" + modelData.id
-                                        width: parent?.width ?? 0
-                                        height: 28
-                                        subtle: true
-                                        text: modelData.title
-                                        iconName: PanelTabs.tabs[modelData.kind]?.icon ?? ""
-                                        onClicked: Shell.dispatch("rightPanel.dock", {
-                                            id: modelData.id,
-                                            dock: "stage",
-                                            pane: pane.index
-                                        })
+                                    Repeater {
+                                        model: (stage.panel?.tabs ?? []).filter(other => !stage.panes.includes(other.id))
+
+                                        delegate: ShellButton {
+                                            required property var modelData
+
+                                            objectName: "stagePanePick-" + pane.index + "-" + modelData.id
+                                            width: parent?.width ?? 0
+                                            height: 28
+                                            subtle: true
+                                            text: modelData.title
+                                            iconName: PanelTabs.tabs[modelData.kind]?.icon ?? ""
+                                            onClicked: Shell.dispatch("rightPanel.dock", {
+                                                id: modelData.id,
+                                                dock: "stage",
+                                                pane: pane.index
+                                            })
+                                        }
                                     }
                                 }
                             }
