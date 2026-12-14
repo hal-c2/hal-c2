@@ -37,8 +37,9 @@ def steer_item_id():
 # Message ids are unique across fake processes too (a fork's own process numbers its turns
 # from 1 again, and the same id would replace the message it inherited).
 PROCESS_TOKEN = uuid.uuid4().hex[:8]
-# The command item id gets the same suffix, for the same reason; tests match it by the "cmd-1-" prefix.
+# The command and question item ids get the same suffix, for the same reason; tests match them by prefix.
 CMD_ID = f"cmd-1-{PROCESS_TOKEN}"
+ASK_ID = f"ask-1-{PROCESS_TOKEN}"
 
 def trace(entry):
     if TRACE:
@@ -639,7 +640,7 @@ for line in sys.stdin:
         # "ask and approve" asks a question and for an approval in one turn.
         if "ask and approve" in text:
             pending_ctx = ctx
-            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
                 {"id": "color", "header": "Color", "question": "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "inProgress"}}})
             send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": CMD_ID, "command": "touch x"}})
@@ -647,12 +648,12 @@ for line in sys.stdin:
         # "ask nothing" asks with no question to answer, which no client shows.
         if "ask nothing" in text:
             pending_ctx = ctx
-            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": []}})
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": []}})
             continue
         if "ask" in text:
             pending_ctx = ctx
             hold_after_answer = "then hold" in text
-            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
                 {"id": "color", "header": "Color", "question": text.split("ask: ", 1)[1] if "ask: " in text else "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue
         # "capped" stops the turn on a rate limit Codex names no reset for.
