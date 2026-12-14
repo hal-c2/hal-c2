@@ -37,50 +37,33 @@ defmodule HalC2.SourceControl.Cli do
     end
   end
 
+  # A CLI that writes past the limit is stopped there rather than read to its deadline.
   defp spawn(exe, path, args, opts) do
-    max = opts[:max_bytes] || @max_bytes
+    run_opts =
+      [
+        timeout: opts[:timeout] || @timeout,
+        max_bytes: opts[:max_bytes] || @max_bytes,
+        env: opts[:env] || [],
+        input: opts[:input]
+      ] ++ if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: [])
 
-    exile =
-      [stderr: :consume, ignore_epipe: true, env: HalC2.Subprocess.Env.overlay(opts[:env] || [])] ++
-        if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: []) ++
-        if(opts[:input], do: [input: [opts[:input]]], else: [])
+    case HalC2.Command.run(path, args, run_opts) do
+      {:ok, %{code: 0, stdout: out, stderr: err}} ->
+        {:ok, out, err}
 
-    task =
-      Task.async(fn ->
-        [path | args]
-        |> Exile.stream(exile)
-        |> Enum.reduce({[], [], 0, nil}, fn
-          {:stdout, data}, {out, err, size, status} when size < max ->
-            {[out, data], err, size + byte_size(data), status}
-
-          {:stdout, data}, {out, err, size, status} ->
-            {out, err, size + byte_size(data), status}
-
-          {:stderr, data}, {out, err, size, status} ->
-            {out, [err, data], size, status}
-
-          {:exit, status}, {out, err, size, _} ->
-            {out, err, size, status}
-        end)
-      end)
-
-    case Task.yield(task, opts[:timeout] || @timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {_, _, size, _}} when size > max ->
-        {:error, {:too_large, "#{exe} produced more than #{max} bytes of output"}}
-
-      {:ok, {out, err, _, {:status, 0}}} ->
-        {:ok, IO.iodata_to_binary(out), IO.iodata_to_binary(err)}
-
-      {:ok, {out, err, _, _}} ->
-        err = IO.iodata_to_binary(err)
-        out = IO.iodata_to_binary(out)
+      {:ok, %{stdout: out, stderr: err}} ->
         {:error, {classify(exe, err), first_line(err) || first_line(out) || "#{exe} failed"}}
 
-      nil ->
+      {:error, {:output_limit, _}} ->
+        {:error,
+         {:too_large, "#{exe} produced more than #{run_opts[:max_bytes]} bytes of output"}}
+
+      {:error, {:timed_out, _}} ->
         {:error, {:timeout, "#{exe} did not answer in time"}}
+
+      {:error, {:not_started, message}} ->
+        {:error, {:failed, message}}
     end
-  rescue
-    error -> {:error, {:failed, Exception.message(error)}}
   end
 
   @doc """

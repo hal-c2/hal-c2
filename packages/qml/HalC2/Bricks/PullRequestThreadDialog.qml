@@ -37,146 +37,154 @@ Dialog {
 
     Overlay.modal: ShellScrim {}
     background: ShellPopoverSurface {}
-    contentItem: ColumnLayout {
-        spacing: Theme.space.sm
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
 
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("Checkout pull request")
-            color: dialog.foreground
-            font.pixelSize: Theme.type.title.size
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-        }
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("Resolve a pull request, then create the draft thread in the main repo or in a dedicated worktree.")
-            color: dialog.muted
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        Label {
-            Layout.topMargin: 4
-            text: qsTr("Pull request")
-            color: dialog.foreground
-            font.pixelSize: Theme.type.meta.size
-            font.weight: Font.Medium
-        }
-        ShellTextField {
-            id: reference
+        ColumnLayout {
+            id: content
 
-            objectName: "pullRequestThreadReference"
-            Layout.fillWidth: true
-            placeholderText: qsTr("PR URL, checkout command, or #42")
-            enabled: !dialog.starting
-            Accessible.name: qsTr("Pull request")
-            onTextChanged: if (dialog.flow !== null)
-                Shell.dispatch("pullRequestThread.edit", {
-                    reference: text
-                })
-            onAccepted: if (dialog.choosable)
-                Shell.dispatch("pullRequestThread.start", {
-                    mode: "worktree"
-                })
-        }
-        // What is about to be checked out, before choosing where.
-        Rectangle {
-            Layout.fillWidth: true
-            visible: dialog.pullRequest !== null
-            implicitHeight: resolved.implicitHeight + 24
-            radius: Theme.radiusLg
-            color: Theme.palette.color("surfaceRaised", "#27272a")
-            border.color: Theme.palette.color("border", "#3f3f46")
+            width: parent.width
+            spacing: Theme.space.sm
 
-            RowLayout {
-                id: resolved
-
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 12
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-
-                    Label {
-                        objectName: "pullRequestThreadTitle"
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        text: dialog.pullRequest?.title ?? ""
-                        color: dialog.foreground
-                        font.pixelSize: Theme.type.body.size
-                        font.weight: Font.Medium
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        objectName: "pullRequestThreadBranches"
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        text: dialog.pullRequest ? qsTr("#%1 · %2 to %3").arg(dialog.pullRequest.number).arg(dialog.pullRequest.headBranch).arg(dialog.pullRequest.baseBranch) : ""
-                        color: dialog.muted
-                        font.pixelSize: Theme.type.meta.size
-                        elide: Text.ElideRight
-                    }
-                }
-                Label {
-                    Layout.alignment: Qt.AlignTop
-                    readonly property string state: dialog.pullRequest?.state ?? ""
-                    textFormat: Text.PlainText
-                    text: state.length > 0 ? state.charAt(0).toUpperCase() + state.slice(1) : ""
-                    color: state === "merged" ? Theme.palette.color("merged", "#c4b5fd") : state === "open" ? Theme.palette.color("success", "#6ee7b7") : dialog.muted
-                    font.pixelSize: Theme.type.meta.size
-                }
-            }
-        }
-        Label {
-            objectName: "pullRequestThreadResolving"
-            Layout.fillWidth: true
-            visible: dialog.flow?.step === "resolving"
-            text: qsTr("Resolving pull request...")
-            color: dialog.muted
-            font.pixelSize: Theme.type.meta.size
-        }
-        Label {
-            objectName: "pullRequestThreadError"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            textFormat: Text.PlainText
-            text: dialog.flow?.error ?? ""
-            color: Theme.palette.color("errorForeground", "#ef4444")
-            font.pixelSize: Theme.type.meta.size
-            wrapMode: Text.Wrap
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.space.sm
-            spacing: 8
-
-            Item {
+            Label {
                 Layout.fillWidth: true
+                text: qsTr("Checkout pull request")
+                color: dialog.foreground
+                font.pixelSize: Theme.type.title.size
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
             }
-            ShellButton {
-                objectName: "pullRequestThreadCancel"
-                text: qsTr("Cancel")
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Resolve a pull request, then create the draft thread in the main repo or in a dedicated worktree.")
+                color: dialog.muted
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
+            }
+            Label {
+                Layout.topMargin: 4
+                text: qsTr("Pull request")
+                color: dialog.foreground
+                font.pixelSize: Theme.type.meta.size
+                font.weight: Font.Medium
+            }
+            ShellTextField {
+                id: reference
+
+                objectName: "pullRequestThreadReference"
+                Layout.fillWidth: true
+                placeholderText: qsTr("PR URL, checkout command, or #42")
                 enabled: !dialog.starting
-                onClicked: dialog.reject()
+                Accessible.name: qsTr("Pull request")
+                onTextChanged: if (dialog.flow !== null)
+                    Shell.dispatch("pullRequestThread.edit", {
+                        reference: text
+                    })
+                onAccepted: if (dialog.choosable)
+                    Shell.dispatch("pullRequestThread.start", {
+                        mode: "worktree"
+                    })
             }
-            ShellButton {
-                objectName: "pullRequestThreadLocal"
-                text: dialog.starting && dialog.flow.mode === "local" ? qsTr("Preparing local...") : qsTr("Local")
-                enabled: dialog.choosable
-                onClicked: Shell.dispatch("pullRequestThread.start", {
-                    mode: "local"
-                })
+            // What is about to be checked out, before choosing where.
+            Rectangle {
+                Layout.fillWidth: true
+                visible: dialog.pullRequest !== null
+                implicitHeight: resolved.implicitHeight + 24
+                radius: Theme.radiusLg
+                color: Theme.palette.color("surfaceRaised", "#27272a")
+                border.color: Theme.palette.color("border", "#3f3f46")
+
+                RowLayout {
+                    id: resolved
+
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 12
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Label {
+                            objectName: "pullRequestThreadTitle"
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: dialog.pullRequest?.title ?? ""
+                            color: dialog.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            objectName: "pullRequestThreadBranches"
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: dialog.pullRequest ? qsTr("#%1 · %2 to %3").arg(dialog.pullRequest.number).arg(dialog.pullRequest.headBranch).arg(dialog.pullRequest.baseBranch) : ""
+                            color: dialog.muted
+                            font.pixelSize: Theme.type.meta.size
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Label {
+                        Layout.alignment: Qt.AlignTop
+                        readonly property string state: dialog.pullRequest?.state ?? ""
+                        textFormat: Text.PlainText
+                        text: state.length > 0 ? state.charAt(0).toUpperCase() + state.slice(1) : ""
+                        color: state === "merged" ? Theme.palette.color("merged", "#c4b5fd") : state === "open" ? Theme.palette.color("success", "#6ee7b7") : dialog.muted
+                        font.pixelSize: Theme.type.meta.size
+                    }
+                }
             }
-            ShellButton {
-                objectName: "pullRequestThreadWorktree"
-                primary: true
-                text: dialog.starting && dialog.flow.mode === "worktree" ? qsTr("Preparing worktree...") : qsTr("Worktree")
-                enabled: dialog.choosable
-                onClicked: Shell.dispatch("pullRequestThread.start", {
-                    mode: "worktree"
-                })
+            Label {
+                objectName: "pullRequestThreadResolving"
+                Layout.fillWidth: true
+                visible: dialog.flow?.step === "resolving"
+                text: qsTr("Resolving pull request...")
+                color: dialog.muted
+                font.pixelSize: Theme.type.meta.size
+            }
+            Label {
+                objectName: "pullRequestThreadError"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                textFormat: Text.PlainText
+                text: dialog.flow?.error ?? ""
+                color: Theme.palette.color("errorForeground", "#ef4444")
+                font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.space.sm
+                spacing: 8
+
+                Item {
+                    Layout.fillWidth: true
+                }
+                ShellButton {
+                    objectName: "pullRequestThreadCancel"
+                    text: qsTr("Cancel")
+                    enabled: !dialog.starting
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "pullRequestThreadLocal"
+                    text: dialog.starting && dialog.flow.mode === "local" ? qsTr("Preparing local...") : qsTr("Local")
+                    enabled: dialog.choosable
+                    onClicked: Shell.dispatch("pullRequestThread.start", {
+                        mode: "local"
+                    })
+                }
+                ShellButton {
+                    objectName: "pullRequestThreadWorktree"
+                    primary: true
+                    text: dialog.starting && dialog.flow.mode === "worktree" ? qsTr("Preparing worktree...") : qsTr("Worktree")
+                    enabled: dialog.choosable
+                    onClicked: Shell.dispatch("pullRequestThread.start", {
+                        mode: "worktree"
+                    })
+                }
             }
         }
     }

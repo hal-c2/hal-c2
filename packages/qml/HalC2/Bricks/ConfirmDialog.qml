@@ -45,33 +45,41 @@ Dialog {
         color: Theme.palette.color("text", "#e4e4e7")
         wrapMode: Text.Wrap
     }
-    contentItem: ColumnLayout {
-        spacing: Theme.space.md
-        Label {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: dialog.question?.description ?? ""
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.space.sm
-            spacing: Theme.space.sm
-            Item { Layout.fillWidth: true }
-            ShellButton {
-                objectName: "confirmCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
+
+        ColumnLayout {
+            id: content
+
+            width: parent.width
+            spacing: Theme.space.md
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: dialog.question?.description ?? ""
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
             }
-            ShellButton {
-                objectName: "confirmAccept"
-                text: dialog.question?.confirmLabel ?? qsTr("Confirm")
-                // A destructive answer is the solid error fill, not a red label.
-                primary: dialog.question?.destructive !== true
-                destructive: dialog.question?.destructive === true
-                onClicked: dialog.answer(true)
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.space.sm
+                spacing: Theme.space.sm
+                Item { Layout.fillWidth: true }
+                ShellButton {
+                    objectName: "confirmCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "confirmAccept"
+                    text: dialog.question?.confirmLabel ?? qsTr("Confirm")
+                    // A destructive answer is the solid error fill, not a red label.
+                    primary: dialog.question?.destructive !== true
+                    destructive: dialog.question?.destructive === true
+                    onClicked: dialog.answer(true)
+                }
             }
         }
     }

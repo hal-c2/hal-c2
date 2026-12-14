@@ -1,18 +1,28 @@
 defmodule HalC2.PullRequestDiscoveryPropTest do
   @moduledoc """
   A state machine over `HalC2.PullRequests.Discovery` and the GitHub reads it makes
-  through `HalC2.PullRequests.Branches`: three threads, each in a worktree of its own in
-  one GitHub repository, on branches whose pull requests open and merge, forks opening
-  pull requests from branches of the same names, threads switching branch, and the
-  minute sweep. The model checks what the sweep promises
-  (`features/mc/orchestration/pull-request-links.feature`):
+  through `HalC2.PullRequests.Branches`: three threads in one GitHub repository, two in
+  worktrees of their own (whose checkouts can be removed) and one in the project folder,
+  on branches whose pull requests open and merge, forks opening pull requests from
+  branches of the same names, merged pull requests a branch look-up stops finding, threads
+  switching branch, the MC restarting, and the minute sweep. A pull request's summary
+  names its head branch, or (for some) leaves it out. The model checks what the sweep
+  promises (`features/mc/orchestration/pull-request-links.feature`):
 
   - a sweep reads the repository's open pull requests once, however many threads and
     worktrees it has;
   - a branch is asked about on its own only when it shows no open pull request, and
     not at all once nothing has changed for two sweeps;
   - a thread on a branch with an open pull request records it;
-  - a fork's pull request is never a thread's, though its branch has the same name.
+  - a fork's pull request is never a thread's, though its branch has the same name;
+  - a branch is looked up from the thread's worktree while that is a checkout, and from
+    the project folder otherwise;
+  - a thread only ever shows a pull request of the branch it is on;
+  - a thread in the project folder keeps a merged pull request its branch look-up no
+    longer finds while the summary names its branch as the head, and lets it go when the
+    summary leaves the head out or the thread is on another branch; a thread in a worktree
+    keeps nothing its look-up does not find;
+  - once the MC has restarted, every thread shows exactly what its branch answers.
   """
 
   use ExUnit.Case, async: false
@@ -25,8 +35,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   @moduletag timeout: :infinity
 
   @threads ["t1", "t2", "t3"]
+  # The threads in worktrees of their own; t3 works in the project folder.
+  @worktrees ["t1", "t2"]
   @branches ["a", "b", "c"]
   @url "https://github.com/acme/widgets/pull/"
+  @fake_gh Path.expand("../../test/support/fake_gh.py", __DIR__)
 
   property "a sweep reads each repository once and asks a branch alone only when it must",
     numtests: HalC2.Prop.numtests(30),
@@ -36,15 +49,16 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         home = HalC2.Prop.scratch_home("pull-request-discovery")
         world = :ets.new(:world, [:public])
         clock = :atomics.new(1, signed: true)
-        :persistent_term.put({__MODULE__, :world}, {world, clock})
-        Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+        :persistent_term.put({__MODULE__, :world}, {world, clock, home})
+        HalC2.Prop.put_env(:github_clock, fn -> :atomics.get(clock, 1) end)
 
-        # Anything that reaches `gh` itself (the summaries of pull requests a thread
-        # moves off) fails rather than asking GitHub.
-        gh = Path.join(home, "gh")
-        File.write!(gh, "#!/bin/sh\nexit 1\n")
-        File.chmod!(gh, 0o755)
-        Application.put_env(:hal_c2, :gh_command, gh)
+        # What reaches `gh` itself is the summaries of pull requests a thread would move
+        # off, answered from the world (`summaries/0`); anything else fails.
+        File.ln_s!(@fake_gh, Path.join(home, "gh"))
+        HalC2.Prop.put_env(:gh_command, Path.join(home, "gh"))
+        HalC2.Prop.put_system_env("FAKE_GH_RULES", Path.join(home, "rules.json"))
+        HalC2.Prop.put_system_env("FAKE_GH_LOG", Path.join(home, "gh.jsonl"))
+        summaries()
 
         HalC2.Prop.start_services([
           {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -57,15 +71,19 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
 
         for {id, branch} <- Enum.zip(@threads, @branches) do
           {:ok, _} =
-            Orchestration.dispatch(%{
-              "type" => "thread.create",
-              "threadId" => id,
-              "projectId" => "p1",
-              "title" => id,
-              "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-              "branch" => branch,
-              "worktreePath" => "/wt/#{id}"
-            })
+            Orchestration.dispatch(
+              Map.merge(
+                %{
+                  "type" => "thread.create",
+                  "threadId" => id,
+                  "projectId" => "p1",
+                  "title" => id,
+                  "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+                  "branch" => branch
+                },
+                if(id in @worktrees, do: %{"worktreePath" => worktree(home, id)}, else: %{})
+              )
+            )
         end
 
         flush()
@@ -73,8 +91,6 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
 
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :github_clock)
-        Application.delete_env(:hal_c2, :gh_command)
         :ets.delete(world)
 
         (result == :ok)
@@ -85,7 +101,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   defp setup_project(home) do
-    root = Path.join(home, "p1")
+    root = root(home)
     File.mkdir_p!(root)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: root)
 
@@ -101,29 +117,40 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       })
 
     :ok = HalC2.Streams.flush_shell("p1")
+
+    for id <- @worktrees do
+      File.mkdir_p!(worktree(home, id))
+      {_, 0} = System.cmd("git", ~w(init -q -b main), cd: worktree(home, id))
+    end
   end
+
+  defp root(home), do: Path.join(home, "p1")
+  defp worktree(home, id), do: Path.join(home, "wt/#{id}")
 
   # --- GitHub, as Branches asks it --------------------------------------------------
 
-  # The branch's newest pull request.
-  def fetch(_cwd, branch) do
-    {world, _} = :persistent_term.get({__MODULE__, :world})
-    :ets.insert(world, {{:asked, System.unique_integer([:monotonic])}, branch})
+  # The branch's newest pull request, as asked from checkout `cwd`.
+  def fetch(cwd, branch) do
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
+    :ets.insert(world, {{:asked, System.unique_integer([:monotonic])}, {cwd, branch}})
 
     # `gh pr list --head` matches a fork's branch too; the repository's own comes first.
-    case {:ets.lookup(world, {:pr, branch}), :ets.lookup(world, {:fork, branch})} do
-      {[{_, {number, state}}], _} -> {:ok, pull(number, branch, state)}
+    own =
+      if :ets.member(world, {:forgot, branch}), do: [], else: :ets.lookup(world, {:pr, branch})
+
+    case {own, :ets.lookup(world, {:fork, branch})} do
+      {[{_, {number, state, _head}}], _} -> {:ok, pull(number, branch, state)}
       {[], [{_, number}]} -> {:ok, fork_pull(number, branch)}
       {[], []} -> {:ok, nil}
     end
   end
 
   def fetch_open(_cwd, "github.com", "acme/widgets") do
-    {world, _} = :persistent_term.get({__MODULE__, :world})
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
     :ets.update_counter(world, :open_reads, 1, {:open_reads, 0})
 
     pulls =
-      for {{:pr, branch}, {number, "open"}} <- :ets.tab2list(world),
+      for {{:pr, branch}, {number, "open", _head}} <- :ets.tab2list(world),
           do: pull(number, branch, "open")
 
     forks = for {{:fork, branch}, number} <- :ets.tab2list(world), do: fork_pull(number, branch)
@@ -136,35 +163,96 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   defp fork_pull(number, branch),
     do: number |> pull(branch, "open") |> Map.put("crossRepository", true)
 
+  # The summaries `gh` answers: every pull request of the repository, its head branch
+  # left out where the world says it is unknown (GitHub's reading then has none).
+  defp summaries do
+    {world, _, home} = :persistent_term.get({__MODULE__, :world})
+
+    nodes =
+      for {{:pr, branch}, {number, state, head}} <- :ets.tab2list(world), into: %{} do
+        {"acme/widgets##{number}",
+         %{
+           "number" => number,
+           "title" => "PR #{number}",
+           "url" => "#{@url}#{number}",
+           "state" => String.upcase(state),
+           "isDraft" => false,
+           "headRefName" => if(head == :known, do: branch),
+           "baseRefName" => "main",
+           "updatedAt" => "2030-01-01T00:00:00Z",
+           "mergedAt" => if(state == "merged", do: "2030-01-01T00:00:00Z"),
+           "closedAt" => if(state == "merged", do: "2030-01-01T00:00:00Z"),
+           "author" => %{"login" => "octocat"},
+           "commits" => %{"nodes" => []},
+           "comments" => %{"nodes" => []},
+           "reviews" => %{"nodes" => []}
+         }}
+      end
+
+    rules = [
+      %{"args" => ["api graphql"], "stdin" => ["PullRequestSummaries"], "summaries" => nodes}
+    ]
+
+    File.write!(Path.join(home, "rules.json"), JSON.encode!(rules))
+  end
+
   # --- model ----------------------------------------------------------------------
 
-  # world: branch => {number, "open" | "merged"}; on: thread => branch; moved: threads
-  # that switched branch; changed: whether a thread switched since the last sweep;
-  # quiet: sweeps since anything changed; forks: branch => a fork's open pull request
-  # from a branch of that name.
+  # world: branch => {number, "open" | "merged", head}, head :known or :unknown to the
+  # summary; forgotten: branches whose merged pull request a look-up no longer finds;
+  # on: thread => branch; moved: threads that ever switched branch; switched: threads
+  # that switched since the last sweep; changed: whether a thread switched since the last
+  # sweep; quiet: sweeps since anything changed; forks: branch => a fork's open pull
+  # request from a branch of that name; gone: worktree threads whose checkout was
+  # removed; restarted: whether the MC restarted since the last sweep; last: what the
+  # last sweep returned (known only as the commands run).
   def initial_state,
     do: %{
       world: %{},
+      forgotten: MapSet.new(),
       forks: %{},
       next: 1,
       on: Map.new(Enum.zip(@threads, @branches)),
       moved: MapSet.new(),
+      switched: MapSet.new(),
       changed: false,
-      quiet: 0
+      quiet: 0,
+      gone: MapSet.new(),
+      restarted: false,
+      last: nil
     }
 
   def command(state) do
-    open = for {b, {_, "open"}} <- state.world, do: b
+    open = for {b, {_, "open", _}} <- state.world, do: b
+
+    forgettable =
+      for {b, {_, "merged", _}} <- state.world, not MapSet.member?(state.forgotten, b), do: b
+
     free = Enum.reject(@branches, &Map.has_key?(state.world, &1))
     forkless = Enum.reject(@branches, &Map.has_key?(state.forks, &1))
+    present = Enum.reject(@worktrees, &MapSet.member?(state.gone, &1))
 
     frequency(
       [
         {4, {:call, __MODULE__, :sweep, []}},
-        {1, {:call, __MODULE__, :switch, [oneof(@threads), oneof(@branches)]}}
+        {1, {:call, __MODULE__, :switch, [oneof(@threads), oneof(@branches)]}},
+        {1, {:call, __MODULE__, :restart, []}}
       ] ++
-        if(free != [], do: [{2, {:call, __MODULE__, :open, [oneof(free), state.next]}}], else: []) ++
+        if(free != [],
+          do: [
+            {2, {:call, __MODULE__, :open, [oneof(free), state.next, oneof([:known, :unknown])]}}
+          ],
+          else: []
+        ) ++
         if(open != [], do: [{2, {:call, __MODULE__, :merge, [oneof(open)]}}], else: []) ++
+        if(forgettable != [],
+          do: [{1, {:call, __MODULE__, :forget, [oneof(forgettable)]}}],
+          else: []
+        ) ++
+        if(present != [],
+          do: [{1, {:call, __MODULE__, :remove_checkout, [oneof(present)]}}],
+          else: []
+        ) ++
         if(forkless != [],
           do: [{1, {:call, __MODULE__, :fork, [oneof(forkless), state.next]}}],
           else: []
@@ -172,21 +260,29 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     )
   end
 
-  def precondition(state, {:call, _, :open, [branch, number]}),
+  def precondition(state, {:call, _, :open, [branch, number, _head]}),
     do: not Map.has_key?(state.world, branch) and number == state.next
 
   def precondition(state, {:call, _, :fork, [branch, number]}),
     do: not Map.has_key?(state.forks, branch) and number == state.next
 
   def precondition(state, {:call, _, :merge, [branch]}),
-    do: match?({_, "open"}, state.world[branch])
+    do: match?({_, "open", _}, state.world[branch])
+
+  def precondition(state, {:call, _, :forget, [branch]}),
+    do:
+      match?({_, "merged", _}, state.world[branch]) and
+        not MapSet.member?(state.forgotten, branch)
+
+  def precondition(state, {:call, _, :remove_checkout, [thread]}),
+    do: thread in @worktrees and not MapSet.member?(state.gone, thread)
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :open, [branch, number]}),
+  def next_state(state, _result, {:call, _, :open, [branch, number, head]}),
     do: %{
       state
-      | world: Map.put(state.world, branch, {number, "open"}),
+      | world: Map.put(state.world, branch, {number, "open", head}),
         next: number + 1,
         quiet: 0
     }
@@ -197,6 +293,15 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   def next_state(state, _result, {:call, _, :merge, [branch]}),
     do: %{state | world: Map.update!(state.world, branch, &put_elem(&1, 1, "merged")), quiet: 0}
 
+  def next_state(state, _result, {:call, _, :forget, [branch]}),
+    do: %{state | forgotten: MapSet.put(state.forgotten, branch), quiet: 0}
+
+  def next_state(state, _result, {:call, _, :remove_checkout, [thread]}),
+    do: %{state | gone: MapSet.put(state.gone, thread), quiet: 0}
+
+  def next_state(state, _result, {:call, _, :restart, []}),
+    do: %{state | restarted: true, quiet: 0}
+
   def next_state(state, _result, {:call, _, :switch, [thread, branch]}) do
     if state.on[thread] == branch,
       do: state,
@@ -204,21 +309,30 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         state
         | on: Map.put(state.on, thread, branch),
           moved: MapSet.put(state.moved, thread),
+          switched: MapSet.put(state.switched, thread),
           changed: true,
           quiet: 0
       }
   end
 
-  def next_state(state, _result, {:call, _, :sweep, []}),
-    do: %{state | changed: false, quiet: state.quiet + 1}
+  def next_state(state, result, {:call, _, :sweep, []}),
+    do: %{
+      state
+      | changed: false,
+        quiet: state.quiet + 1,
+        switched: MapSet.new(),
+        restarted: false,
+        last: result
+    }
 
   def postcondition(state, {:call, _, :sweep, []}, result) do
-    open = for {b, {n, "open"}} <- state.world, into: %{}, do: {b, n}
+    open = for {b, {n, "open", _}} <- state.world, into: %{}, do: {b, n}
+    asked = Enum.map(result.asked, &elem(&1, 1))
 
     # A switched thread's own look-up may confirm what it found with one more read.
     reads? = if state.changed, do: result.open_reads in 1..2, else: result.open_reads == 1
-    alone? = Enum.all?(result.asked, &(not Map.has_key?(open, &1)))
-    quiet? = state.quiet < 2 or result.asked == []
+    alone? = Enum.all?(asked, &(not Map.has_key?(open, &1)))
+    quiet? = state.quiet < 2 or asked == []
 
     recorded? =
       Enum.all?(@threads, fn t ->
@@ -229,30 +343,128 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     forks = MapSet.new(Map.values(state.forks))
     not_forks? = Enum.all?(result.records, fn {_, n} -> not MapSet.member?(forks, n) end)
 
-    reads? and alone? and quiet? and recorded? and not_forks?
+    where? =
+      Enum.all?(result.asked, fn {cwd, branch} ->
+        Enum.any?(@threads, &(state.on[&1] == branch and cwd(state, &1) == cwd))
+      end)
+
+    ours? =
+      Enum.all?(@threads, fn t ->
+        result.records[t] in [nil, number(state.world[state.on[t]])]
+      end)
+
+    # What each thread that has not switched showed after the last sweep (nothing before
+    # the first), and so still shows now: only a sweep or its own switch writes it.
+    still = fn t ->
+      if not MapSet.member?(state.switched, t),
+        do: {:ok, state.last && state.last.records[t]}
+    end
+
+    kept? =
+      Enum.all?(@threads, fn t ->
+        case still.(t) do
+          {:ok, shown} -> kept(state, t, shown) in [nil, result.records[t]]
+          nil -> true
+        end
+      end)
+
+    exact? =
+      not state.restarted or
+        Enum.all?(@threads, fn t ->
+          case still.(t) do
+            {:ok, shown} -> result.records[t] == expected(state, t, shown)
+            nil -> true
+          end
+        end)
+
+    reads? and alone? and quiet? and recorded? and not_forks? and where? and ours? and kept? and
+      exact?
   end
 
   def postcondition(_state, _call, _result), do: true
 
+  defp number({n, _, _}), do: n
+  defp number(nil), do: nil
+
+  # The checkout a thread's branch is looked up from.
+  defp cwd(state, t) do
+    {_, _, home} = :persistent_term.get({__MODULE__, :world})
+
+    if t in @worktrees and not MapSet.member?(state.gone, t),
+      do: worktree(home, t),
+      else: root(home)
+  end
+
+  # The merged pull request a thread showing `shown` keeps though its branch look-up no
+  # longer finds it: only in the project folder, and only one the summary says is of the
+  # branch the thread is on.
+  defp kept(state, t, shown) do
+    branch = state.on[t]
+
+    case state.world[branch] do
+      {^shown, "merged", :known} when t not in @worktrees ->
+        if MapSet.member?(state.forgotten, branch), do: shown
+
+      _ ->
+        nil
+    end
+  end
+
+  # What a thread showing `shown` shows once its branch is asked about afresh.
+  defp expected(state, t, shown) do
+    branch = state.on[t]
+
+    if MapSet.member?(state.forgotten, branch),
+      do: kept(state, t, shown),
+      else: number(state.world[branch])
+  end
+
   # --- commands -------------------------------------------------------------------
 
-  def open(branch, number) do
-    {world, _} = :persistent_term.get({__MODULE__, :world})
-    :ets.insert(world, {{:pr, branch}, {number, "open"}})
+  def open(branch, number, head) do
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
+    :ets.insert(world, {{:pr, branch}, {number, "open", head}})
+    summaries()
   end
 
   def fork(branch, number) do
-    {world, _} = :persistent_term.get({__MODULE__, :world})
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
     :ets.insert(world, {{:fork, branch}, number})
   end
 
   def merge(branch) do
-    {world, _} = :persistent_term.get({__MODULE__, :world})
-    [{_, {number, _}}] = :ets.lookup(world, {:pr, branch})
-    :ets.insert(world, {{:pr, branch}, {number, "merged"}})
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
+    [{_, {number, _, head}}] = :ets.lookup(world, {:pr, branch})
+    :ets.insert(world, {{:pr, branch}, {number, "merged", head}})
+    summaries()
+  end
+
+  # The branch's look-up stops finding its merged pull request (its summary still has
+  # it), and long enough passes that no look-up of it is believed any more.
+  def forget(branch) do
+    {world, clock, _} = :persistent_term.get({__MODULE__, :world})
+    :ets.insert(world, {{:forgot, branch}, true})
+    :atomics.add(clock, 1, 5 * 60_000 + 1)
+  end
+
+  # The worktree's folder stays but is no checkout any more.
+  def remove_checkout(thread) do
+    {_, _, home} = :persistent_term.get({__MODULE__, :world})
+    settle()
+    File.rm_rf!(Path.join(worktree(home, thread), ".git"))
+  end
+
+  # The MC restarts: discovery forgets which branches it has had answered, and no
+  # look-up made before is believed.
+  def restart do
+    settle()
+    :ok = HalC2.Prop.restart_service(Branches)
+    HalC2.Prop.restart_service(Discovery)
   end
 
   def switch(thread, branch) do
+    settle()
+
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "thread.metadata.update",
@@ -266,7 +478,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # A minute passes and the sweep runs, with what a thread's change set off before it;
   # what GitHub was asked during it.
   def sweep do
-    {world, clock} = :persistent_term.get({__MODULE__, :world})
+    {world, clock, _} = :persistent_term.get({__MODULE__, :world})
     :atomics.add(clock, 1, 61_000)
     flush()
     :ets.insert(world, {:open_reads, 0})
@@ -277,7 +489,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
 
     %{
       open_reads: :ets.lookup_element(world, :open_reads, 2),
-      asked: for({{:asked, _}, branch} <- :ets.tab2list(world), do: branch),
+      asked: for({{:asked, _}, asked} <- :ets.tab2list(world), do: asked),
       records:
         Map.new(@threads, fn t ->
           {t, get_in(thread(t), ["branchPullRequest", "number"])}
@@ -288,6 +500,14 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   defp thread(id) do
     state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
     HalC2.StreamState.get(state, "thread")[id]
+  end
+
+  # Whatever a thread's earlier change set off is done, so the next change starts from
+  # a quiet discovery: the rows reach it, and the run they queue has run.
+  defp settle do
+    flush()
+    _ = :sys.get_state(Discovery)
+    _ = :sys.get_state(Discovery)
   end
 
   defp flush do

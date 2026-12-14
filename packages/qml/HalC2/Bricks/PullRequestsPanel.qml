@@ -120,13 +120,13 @@ Rectangle {
         id: top
 
         anchors.top: header.bottom
-        width: parent.width
+        x: 12
+        width: parent.width - 24
         spacing: Theme.space.sm
 
         Text {
             objectName: "pullRequestsOffline"
-            x: 12
-            width: parent.width - 24
+            width: parent.width
             visible: root.source !== null && !root.online
             wrapMode: Text.Wrap
             text: qsTr("This environment is unreachable. Pull requests show as last synced.")
@@ -136,8 +136,7 @@ Rectangle {
 
         // LinkPullRequestDialog, in place: what the reference links, or why it cannot.
         Item {
-            x: 12
-            width: parent.width - 24
+            width: parent.width
             height: linkField.height
             visible: root.source !== null && root.source.linkOpen && root.online && root.available
 
@@ -176,8 +175,7 @@ Rectangle {
 
         Text {
             objectName: "pullRequestsLinkPreview"
-            x: 12
-            width: parent.width - 24
+            width: parent.width
             visible: root.source !== null && root.source.linkOpen && text.length > 0 && (root.source.problem ?? "").length === 0
             elide: Text.ElideMiddle
             textFormat: Text.PlainText
@@ -189,8 +187,7 @@ Rectangle {
 
         Text {
             objectName: "pullRequestsNotice"
-            x: 12
-            width: parent.width - 24
+            width: parent.width
             visible: text.length > 0
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
@@ -201,8 +198,7 @@ Rectangle {
 
         Text {
             objectName: "pullRequestsProblem"
-            x: 12
-            width: parent.width - 24
+            width: parent.width
             visible: text.length > 0
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
@@ -317,7 +313,7 @@ Rectangle {
             Text {
                 objectName: "projectPullRequestsTitle"
                 visible: root.projectOpen.length > 0 || (root.source?.projectProblem ?? "").length > 0
-                x: 8
+                leftPadding: 8
                 height: 24
                 verticalAlignment: Text.AlignVCenter
                 text: qsTr("Open in this project")
@@ -326,8 +322,9 @@ Rectangle {
                 font.weight: Font.Medium
             }
             Text {
-                x: 8
-                width: parent.width - 16
+                width: parent.width
+                leftPadding: 8
+                rightPadding: 8
                 visible: text.length > 0
                 textFormat: Text.PlainText
                 text: root.source?.projectProblem ?? ""
@@ -527,29 +524,37 @@ Rectangle {
                             })
                     }
                 }
-                Row {
+                Item {
                     id: stackChip
 
                     objectName: "pullRequestStack"
                     visible: row.stackSize > 1
-                    spacing: 2
+                    implicitWidth: stackIcon.width + 2 + stackText.implicitWidth
+                    width: implicitWidth
+                    implicitHeight: Math.max(stackIcon.height, stackText.implicitHeight)
+                    height: implicitHeight
                     ToolTip.visible: stackHover.hovered
                     ToolTip.text: row.stackNote
 
                     ShellIcon {
+                        id: stackIcon
+
+                        x: 0
                         anchors.verticalCenter: parent.verticalCenter
                         name: "layers"
                         size: 11
                         color: root.muted
                     }
                     Text {
+                        id: stackText
+
+                        x: stackIcon.width + 2
                         textFormat: Text.PlainText
                         text: row.stackSize
                         color: root.muted
                         font.pixelSize: Theme.type.caption.size
                     }
 
-                    // A handler, not a MouseArea: the Row would lay one out by its own width.
                     HoverHandler {
                         id: stackHover
                     }

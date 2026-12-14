@@ -1,7 +1,8 @@
 defmodule HalC2.Steps.Files.RemovingAndListingProjects do
   @moduledoc """
   Steps for `features/files/removing-and-listing-projects.feature`: project updates
-  and deletes over `projects.mutate`, and the automatic pull an MC runs at boot.
+  and deletes over `projects.mutate`, the automatic pull an MC runs at boot, and the
+  project commands of the command line (`HalC2.ProjectCommand`).
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -160,6 +161,158 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     {%{"t" => "pong"}, client} = HalC2.Test.WsClient.recv(client, 1_000)
     assert World.await_row(World.project(context).id, & &1)
     World.put_client(context, client)
+  end
+
+  # --- the command line ----------------------------------------------------------
+
+  # The line as the operator types it, in `~` (`/home/sam`) unless they moved: the
+  # scenario's absolute paths are where that machine's are, and "its project id" is
+  # the project's id. An added folder exists, as the operator's would.
+  step "the operator runs {string}", %{args: [line]} = context do
+    home = Host.path(context, "/home/sam")
+
+    ["hal-c2", "project" | argv] =
+      line
+      |> String.replace("its project id", fn _ -> World.project(context).id end)
+      |> OptionParser.split()
+      |> Enum.map(&if(String.starts_with?(&1, "/"), do: Host.path(context, &1), else: &1))
+
+    case argv do
+      ["add", folder | _] -> File.mkdir_p!(String.replace(folder, ~r{^~}, home))
+      _ -> :ok
+    end
+
+    # With the MC stopped there is no store to read before; the command opens it itself.
+    before = if Process.whereis(HalC2.Store), do: HalC2.Projects.stored()
+    reply = HalC2.ProjectCommand.run(argv, context[:operator_cwd] || home, home)
+    context = Map.merge(context, %{command: reply, projects_before: before})
+
+    # A project it added is the scenario's under its title.
+    case {argv, reply} do
+      {["add" | _], {:ok, ["Added " <> line]}} ->
+        [id, title, root] = String.split(line, "\t")
+        put_in(context, [:projects, title], %{id: id, root: root})
+
+      _ ->
+        context
+    end
+  end
+
+  step "the operator is in {string}", %{args: [path]} = context do
+    Map.put(context, :operator_cwd, Host.path(context, path))
+  end
+
+  step "the folder {string} no longer exists", %{args: [path]} = context do
+    File.rm_rf!(Host.path(context, path))
+    context
+  end
+
+  step "the command prints the new project's id, title and folder", context do
+    assert {:ok, [line]} = context.command
+    %{id: id} = World.project(context, "api")
+    assert line == "Added #{id}\tapi\t#{Host.path(context, "/home/sam/code/api")}"
+    context
+  end
+
+  step "the command fails saying an active project already exists for {string}",
+       %{args: [path]} = context do
+    message = "An active project already exists for #{Host.path(context, path)}."
+    assert context.command == {:error, message}
+    context
+  end
+
+  step "{string} is still the only project at that folder", %{args: [project]} = context do
+    root = World.project(context, project).root
+    assert [_] = Enum.filter(HalC2.Projects.stored(), &(&1["workspaceRoot"] == root))
+    context
+  end
+
+  step "the project at {string} is titled {string}", %{args: [path, title]} = context do
+    root = Host.path(context, path)
+    assert %{"id" => id} = Enum.find(HalC2.Projects.stored(), &(&1["workspaceRoot"] == root))
+    World.await_row(id, &(&1["title"] == title))
+    context
+  end
+
+  step "the command fails saying no active project was found for {string}",
+       %{args: [path]} = context do
+    assert context.command ==
+             {:error, "No active project was found for #{Host.path(context, path)}."}
+
+    context
+  end
+
+  step "the command fails saying the project title cannot be empty", context do
+    assert context.command == {:error, "The project title cannot be empty."}
+    context
+  end
+
+  step "the command says {string} is already named that", %{args: [project]} = context do
+    assert context.command == {:ok, ["#{project} is already named #{project}."]}
+    context
+  end
+
+  step "no project changes", context do
+    assert HalC2.Projects.stored() == context.projects_before
+    context
+  end
+
+  step "no change is made", context do
+    assert HalC2.Projects.stored() == context.projects_before
+    context
+  end
+
+  step "{string} has threads", %{args: [project]} = context do
+    context
+    |> World.create_thread("first", project)
+    |> World.create_thread("second", project)
+  end
+
+  step "the command fails and {string} keeps its threads", %{args: [project]} = context do
+    %{id: id} = World.project(context, project)
+
+    assert context.command ==
+             {:error, "Project #{id} is not empty. Pass --force to remove its threads too."}
+
+    assert Enum.any?(HalC2.Projects.stored(), &(&1["id"] == id))
+    for title <- ["first", "second"], do: assert(World.thread(context, title)["deletedAt"] == nil)
+    context
+  end
+
+  step "{string} and its threads are removed", %{args: [project]} = context do
+    %{id: id} = World.project(context, project)
+    assert {:ok, ["Removed " <> _]} = context.command
+    refute Enum.any?(HalC2.Projects.stored(), &(&1["id"] == id))
+
+    for title <- ["first", "second"],
+        do: assert(is_binary(World.thread(context, title)["deletedAt"]))
+
+    context
+  end
+
+  step "the files in {string} are untouched", %{args: [path]} = context do
+    assert File.read!(Path.join(Host.path(context, path), "README.md")) =~ "# "
+    context
+  end
+
+  step "a client is watching the project list", context do
+    World.watch_shell(context)
+  end
+
+  step "the client sees {string} appear without reloading", %{args: [title]} = context do
+    {_frame, client} =
+      Mc.await(World.client(context), fn frame ->
+        frame["t"] == "shell.rows" and
+          Enum.any?(frame["rows"], &match?([_, "project", %{"title" => ^title}], &1))
+      end)
+
+    World.put_client(context, client)
+  end
+
+  step "{string} is listed once the MC starts", %{args: [title]} = context do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    World.await_row(World.project(context, title).id, &(&1["deletedAt"] == nil))
+    context
   end
 
   defp auto_pull(context, project, on) do

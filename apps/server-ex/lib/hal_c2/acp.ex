@@ -64,6 +64,17 @@ defmodule HalC2.Acp do
   @doc "Whether a provider instance runs over ACP."
   def agent?(instance), do: instance(instance) != nil
 
+  @doc """
+  Whether instances of `driver` run in the core's ACP runtime (`HalC2.Acp.ThreadRuntime`),
+  of which a thread has one whatever the driver: a run on one such agent stops the agent
+  process another left running, background work and all. Pi and Muse run in runtimes
+  of their own, and a driver a plugin of someone else's claims runs in that plugin's.
+  """
+  def shared_runtime?(driver) do
+    (driver == @registry or Map.has_key?(@agents, driver)) and driver not in ["pi", "muse"] and
+      HalC2.Plugins.declared(driver) == nil
+  end
+
   # `{driver, instance settings}`; a built-in agent's id is its own default instance.
   defp instance(id) do
     case (HalC2.Settings.settings()["providerInstances"] || %{})[id] do

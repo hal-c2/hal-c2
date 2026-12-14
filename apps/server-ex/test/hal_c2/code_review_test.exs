@@ -3463,9 +3463,182 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
   end
 
+  # ... but not when the machine it shows there asks: that machine gave its claim back
+  # to offer the review again (`reoffer/1`), and read as claimed there the review shows
+  # on that machine as its own, and runs nowhere.
+  @tag :laptop
+  test "a review handed over by the machine it shows claimed on is started",
+       %{laptop: laptop} = context do
+    row = %{"sha" => context.shas[1], "status" => "failed", "claimed" => true}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+    refresh()
+    assert %{"elsewhere" => %{"machine" => "laptop", "claimed" => true}} = review()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch"}
+    assert take(Map.put(ask, "from", to_string(laptop.node))) == {:ok, nil}
+    settle()
+    assert %{"status" => "running", "elsewhere" => nil} = review()
+  end
+
+  # #1834: the machine handing a review over needed it sandboxed; one that would run
+  # it unsandboxed as its own settings say must not take it.
+  test "a review handed over to be sandboxed is refused by a machine that cannot open one" do
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "sandbox" => true}
+    assert take(ask) == {:error, "Review sandboxes can't run on this machine either."}
+    settle()
+    refute match?(%{"status" => status} when status in ~w(queued running), review())
+  end
+
+  # A run under way chose its sandbox when it started: marking the review sandboxed
+  # leaves that run as it is, so the machine handing it over must not read it as taken.
+  test "a review handed over to be sandboxed is refused while it runs here unsandboxed",
+       context do
+    sandboxed!(context)
+    rules!(context, head: 1)
+    %{"threadId" => thread_id} = start_review()
+    assert %{"sandboxed" => false} = review()
+
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "sandbox" => true}
+    assert {:error, message} = take(ask)
+    assert message =~ "outside a sandbox"
+    settle()
+    assert %{"status" => "running", "threadId" => ^thread_id, "sandboxed" => false} = review()
+  end
+
+  # #1835: the machine handing a review over gave up waiting for this one's answer
+  # (`untake/1` with its ask) and went on to another.
+  describe "a review handed over whose ask the machine handing it withdrew" do
+    @ask %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "ask" => "run-1"}
+
+    test "is refused when its take comes after the withdrawal" do
+      assert untake(@ask) == {:ok, nil}
+      assert {:error, message} = take(@ask)
+      assert message =~ "stopped waiting"
+      settle()
+      refute match?(%{"status" => status} when status in ~w(queued running), review())
+    end
+
+    test "is stopped once taken, and only by a withdrawal of the ask that took it" do
+      assert take(@ask) == {:ok, nil}
+      settle()
+      assert %{"status" => "running"} = review()
+
+      assert untake(%{@ask | "ask" => "run-2"}) == {:ok, nil}
+      settle()
+      assert %{"status" => "running"} = review()
+
+      assert untake(@ask) == {:ok, nil}
+      settle()
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
+  end
+
+  # #1836: the machine a review was handed to still runs an earlier head, its row naming
+  # that head until the run ends. Read as nobody's, the review was looked at and handed
+  # over again at once, and again, until then.
+  @tag :laptop
+  test "a review handed to a machine still running an earlier head stays there until that run ends",
+       %{laptop: laptop} do
+    refresh()
+    node = to_string(laptop.node)
+
+    handed = %{
+      "machine" => "laptop",
+      "node" => node,
+      "status" => "queued",
+      "claimed" => false,
+      "handed" => true
+    }
+
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], &Map.put(&1, "elsewhere", handed))
+    end)
+
+    row = %{"sha" => "earlier", "status" => "running", "claimed" => true}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    assert %{@key => _} = peer_claims()
+    assert %{"elsewhere" => %{"handed" => true, "node" => ^node}} = review()
+
+    # Its run over, the laptop has the handed head no more: the review is let go.
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+    peer_claims()
+    assert %{"elsewhere" => nil} = review()
+  end
+
+  # #1833: a review that failed here for want of a sandbox is offered again once a
+  # machine that can open one joins.
+  @tag :laptop
+  test "a review that failed for want of a sandbox is offered to a machine that joins",
+       %{laptop: laptop} = context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed"))
+    assert %{"unboxed" => true} = review()
+
+    # The laptop takes it and shows it queued, as a machine that took it does: read
+    # with no row there, the review would be let go before this test read it handed.
+    row = %{"sha" => context.shas[1], "status" => "queued", "claimed" => false}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
+    send(@server, {:nodeup, laptop.node})
+    await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
+
+    assert %{"sandbox" => true, "ask" => ask} =
+             :erpc.call(laptop.node, :persistent_term, :get, [:taken])
+
+    assert is_binary(ask)
+  end
+
+  # Offered again when the plugin stopped, it is failed as it was, so it is offered
+  # again: failed as an ordinary run cut short, it would never be.
+  test "a review offered again while the plugin restarts is failed for want of a sandbox again",
+       context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed"))
+    file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+    saved = file |> File.read!() |> JSON.decode!()
+    %{"unboxed" => true, "threadId" => thread_id} = failed = saved["reviews"][@key]
+
+    # As `reoffer/1` saves it while the run that offers it is under way.
+    offering =
+      Map.merge(failed, %{
+        "status" => "running",
+        "threadId" => "offer",
+        "unboxed" => nil,
+        "error" => nil,
+        "reoffer" => failed
+      })
+
+    File.write!(file, JSON.encode!(put_in(saved, ["reviews", @key], offering)))
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+
+    assert %{"status" => "failed", "threadId" => ^thread_id} = review()
+
+    assert %{"unboxed" => true, "reoffer" => nil, "claimed" => false} =
+             :sys.get_state(@server, Wait.ms()).reviews[@key]
+  end
+
+  # The server's read of the other machines' claims, which it sends itself: what it
+  # read, once it applied it.
+  defp peer_claims do
+    server = Process.whereis(@server)
+    :erlang.trace(server, true, [:receive])
+    send(server, :peer_claims)
+    assert_receive {:trace, ^server, :receive, {:elsewhere_seen, heads, _, _}}, 15_000
+    :erlang.trace(server, false, [:receive])
+    :sys.get_state(server)
+    heads
+  end
+
   # Compiled when the plugin starts, so unknown to the compiler here.
   defp take(ask), do: apply(@server, :take, [ask])
-  defp untake, do: apply(@server, :untake, [%{"repository" => "acme/api", "number" => 1}])
+
+  defp untake(ask \\ %{"repository" => "acme/api", "number" => 1}),
+    do: apply(@server, :untake, [ask])
 
   defmodule Unreached do
     @moduledoc false
@@ -6509,8 +6682,10 @@ defmodule HalC2.CodeReviewTest do
   end
 
   # A bare node connected to this one (`@tag :laptop`), with no MC: only a `HalC2.Plugins.Host` whose
-  # `peer/3` answers the code-review claims in its `:claims` persistent term, and no
-  # shared starts. It stops with the test, and the distribution started for it too.
+  # `peer/3` answers the code-review claims in its `:claims` persistent term, takes a
+  # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
+  # refuses it otherwise, and has no shared starts. `prefix` starts its node name. It
+  # stops with the test, and the distribution started for it too.
   defp start_laptop(prefix) do
     alive? = Node.alive?()
 
@@ -6557,6 +6732,15 @@ defmodule HalC2.CodeReviewTest do
             Map ->
                 Rows = maps:with(Keys, Map),
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => Rows}}
+        end;
+    peer(<<"code-review">>, take, [Ask]) ->
+        case persistent_term:get(takes, false) of
+            true ->
+                persistent_term:put(taken, Ask),
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            false ->
+                Why = <<"Review sandboxes can't run on this machine either.">>,
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {error, Why}}}
         end;
     peer(<<"code-review">>, Function, _) when Function == starts; Function == count_start ->
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => []}};

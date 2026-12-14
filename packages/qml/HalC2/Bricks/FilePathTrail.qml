@@ -85,35 +85,42 @@ RowLayout {
     Repeater {
         model: trail.parts
 
-        delegate: RowLayout {
+        delegate: Item {
             id: part
 
             required property string modelData
             required property int index
             readonly property bool last: index === trail.parts.length - 1
 
-            spacing: 2
+            implicitWidth: partRow.implicitWidth
+            implicitHeight: partRow.implicitHeight
 
-            ShellButton {
-                objectName: "filePathPart-" + trail.folderAt(part.index)
-                subtle: true
-                implicitHeight: 24
-                // A file outside the project has no folders of the project to list.
-                enabled: !(trail.source?.outsideProject ?? false)
-                checked: siblings.visible && siblings.anchor === this
-                text: part.modelData
-                font.family: trail.mono
-                font.pixelSize: Theme.fontSizeCode
-                // A folder lists its files; the file itself, those beside it.
-                Accessible.name: part.last ? qsTr("Files beside %1").arg(part.modelData) : qsTr("Files in %1").arg(part.modelData)
-                onClicked: siblings.show(part.last ? trail.folderAt(part.index - 1) : trail.folderAt(part.index), this)
-            }
-            Text {
-                visible: !part.last
-                text: "/"
-                color: trail.muted
-                font.family: trail.mono
-                font.pixelSize: Theme.fontSizeCode
+            RowLayout {
+                id: partRow
+
+                spacing: 2
+
+                ShellButton {
+                    objectName: "filePathPart-" + trail.folderAt(part.index)
+                    subtle: true
+                    implicitHeight: 24
+                    // A file outside the project has no folders of the project to list.
+                    enabled: !(trail.source?.outsideProject ?? false)
+                    checked: siblings.visible && siblings.anchor === this
+                    text: part.modelData
+                    font.family: trail.mono
+                    fontPixelSize: Theme.fontSizeCode
+                    // A folder lists its files; the file itself, those beside it.
+                    Accessible.name: part.last ? qsTr("Files beside %1").arg(part.modelData) : qsTr("Files in %1").arg(part.modelData)
+                    onClicked: siblings.show(part.last ? trail.folderAt(part.index - 1) : trail.folderAt(part.index), this)
+                }
+                Text {
+                    visible: !part.last
+                    text: "/"
+                    color: trail.muted
+                    font.family: trail.mono
+                    font.pixelSize: Theme.fontSizeCode
+                }
             }
         }
     }

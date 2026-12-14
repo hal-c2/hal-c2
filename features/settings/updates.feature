@@ -997,15 +997,11 @@ Feature: Updating the server, the desktop app and providers
       When a server asks the desktop app to update
       Then the request fails with "<reason>"
 
+      # A check that never reports fails on the desktop app's own limit, inside the MC's deadline.
       Examples:
         | situation                                         | reason                                              |
         | automatic updates are disabled on this machine    | Automatic updates are disabled on this machine.     |
         | the downloaded update is gone before it is ready  | The desktop app lost the downloaded update.         |
-
-      # The MC gives up on a desktop app that never answers.
-      @backlog
-      Examples:
-        | situation                                         | reason                                              |
         | the check never reports a result                  | The desktop app did not report an update result.    |
 
     @desktop

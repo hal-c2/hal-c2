@@ -113,39 +113,47 @@ Rectangle {
         Repeater {
             model: card.setup?.detailsOpen === true ? card.setup.stages : []
 
-            delegate: ColumnLayout {
+            delegate: Item {
                 id: stage
 
                 required property var modelData
 
                 Layout.fillWidth: true
-                spacing: 2
+                implicitWidth: stageCol.implicitWidth
+                implicitHeight: stageCol.implicitHeight
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
+                ColumnLayout {
+                    id: stageCol
 
+                    width: parent.width
+                    spacing: 2
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: stage.modelData.label
+                            color: stage.modelData.status === "pending" || stage.modelData.status === "skipped" ? card.muted : card.foreground
+                            font.pixelSize: Theme.type.meta.size
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            text: stage.modelData.detail.length > 0 ? stage.modelData.detail : stage.modelData.status
+                            color: stage.modelData.status === "failed" ? Theme.palette.color("errorForeground", "#ef4444") : card.muted
+                            font.pixelSize: Theme.type.meta.size
+                        }
+                    }
                     Label {
                         Layout.fillWidth: true
-                        text: stage.modelData.label
-                        color: stage.modelData.status === "pending" || stage.modelData.status === "skipped" ? card.muted : card.foreground
-                        font.pixelSize: Theme.type.meta.size
-                        elide: Text.ElideRight
+                        visible: stage.modelData.tail.length > 0
+                        text: stage.modelData.tail.join("\n")
+                        color: card.muted
+                        font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                        font.pixelSize: Theme.type.caption.size
+                        wrapMode: Text.WrapAnywhere
                     }
-                    Label {
-                        text: stage.modelData.detail.length > 0 ? stage.modelData.detail : stage.modelData.status
-                        color: stage.modelData.status === "failed" ? Theme.palette.color("errorForeground", "#ef4444") : card.muted
-                        font.pixelSize: Theme.type.meta.size
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: stage.modelData.tail.length > 0
-                    text: stage.modelData.tail.join("\n")
-                    color: card.muted
-                    font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-                    font.pixelSize: Theme.type.caption.size
-                    wrapMode: Text.WrapAnywhere
                 }
             }
         }

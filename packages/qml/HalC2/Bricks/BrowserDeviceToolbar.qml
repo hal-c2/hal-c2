@@ -164,13 +164,21 @@ Rectangle {
             Keys.onEscapePressed: toolbar.draft = null
         }
 
-        Text {
+        Item {
             id: times
 
-            anchors.verticalCenter: parent.verticalCenter
-            text: "×"
-            color: Theme.palette.color("textMuted", "#8b8b93")
-            font.pixelSize: Theme.type.caption.size
+            implicitWidth: timesText.implicitWidth
+            width: implicitWidth
+            height: widthField.height
+
+            Text {
+                id: timesText
+
+                anchors.verticalCenter: parent.verticalCenter
+                text: "×"
+                color: Theme.palette.color("textMuted", "#8b8b93")
+                font.pixelSize: Theme.type.caption.size
+            }
         }
 
         ShellTextField {

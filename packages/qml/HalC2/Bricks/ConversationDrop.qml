@@ -42,13 +42,17 @@ DropArea {
             border.color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), 0.25)
             border.width: 1
 
-            Row {
+            Item {
                 id: hintRow
 
                 anchors.centerIn: parent
-                spacing: 8
+                implicitWidth: hintIcon.implicitWidth + 8 + hintLabel.implicitWidth
+                implicitHeight: Math.max(hintIcon.implicitHeight, hintLabel.implicitHeight)
 
                 ShellIcon {
+                    id: hintIcon
+
+                    x: 0
                     anchors.verticalCenter: parent.verticalCenter
                     name: "paperclip"
                     size: 16
@@ -56,6 +60,9 @@ DropArea {
                 }
 
                 Text {
+                    id: hintLabel
+
+                    x: hintIcon.implicitWidth + 8
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Drop files to attach")
                     color: Theme.palette.color("text", "#e4e4e7")

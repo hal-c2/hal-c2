@@ -3,6 +3,9 @@ import Config
 # Tests start the pieces they need under their own supervisors.
 config :hal_c2, start_mc: false, durable_programs: false
 
+# Tests never run the user's login shell (`HalC2.LoginShell`); steps start a fake one.
+config :hal_c2, login_shell: false
+
 # Tests never touch the host's real systemd user manager unless a test opts in
 # (with `@tag :systemd_scope`) or installs a fake runner (`HalC2.Test.FakeSystemd`).
 config :hal_c2, scope_runner: :disabled
@@ -45,6 +48,10 @@ config :hal_c2, cluster_gossip: :timer.hours(24)
 
 # Every Windows editor scenario fakes its own `reg`, so none may see another's answer.
 config :hal_c2, windows_editor_cache_ms: 0
+
+# Editor scans are not kept between scenarios, and only the scenario's own folders are
+# searched for editors off the PATH, never this machine's /usr/bin.
+config :hal_c2, editor_scan_cache_ms: 0, editor_system_dirs: []
 
 # Each scenario's MC has a fresh home; the Mermaid helper's font choice is kept in one
 # place for them all, so only the first drawing of a run scans the system's fonts.

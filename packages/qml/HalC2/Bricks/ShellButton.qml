@@ -24,6 +24,7 @@ Button {
     // Fills the icon's outline too, for the filled variants (the fast-mode bolt).
     property bool iconFilled: false
     property real chevronSize: Theme.icon.sm
+    property real fontPixelSize: Theme.type.body.size
     readonly property bool filled: primary || destructive
     // The destructive fill is a deep error that carries white text at 4.5:1
     // (the theme's destructiveFill, or its error deepened by ThemeStore).
@@ -49,7 +50,7 @@ Button {
     bottomPadding: 0
     leftPadding: iconOnly || chevronOnly ? glyphPadding : Theme.space.sm
     rightPadding: iconOnly || chevronOnly ? glyphPadding : Theme.space.sm
-    font.pixelSize: Theme.type.body.size
+    font.pixelSize: fontPixelSize
     font.weight: Font.Medium
     hoverEnabled: true
     scale: down ? 0.97 : 1
@@ -85,7 +86,7 @@ Button {
 
             anchors.centerIn: parent
             width: Math.min(parent.width, implicitWidth)
-            spacing: Theme.space.sm
+            spacing: 0
 
             ShellIcon {
                 objectName: "buttonIcon"
@@ -98,12 +99,13 @@ Button {
             }
 
             Text {
-                visible: control.text.length > 0
                 text: control.keptEnd.length > 0 ? control.text.slice(0, -control.keptEnd.length).trim() : control.text
                 font: control.font
                 color: control.tint
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
+                implicitHeight: control.text.length > 0 ? contentHeight : 0
+                Layout.leftMargin: control.text.length > 0 && control.iconName.length > 0 ? Theme.space.sm : 0
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
             }
@@ -115,6 +117,7 @@ Button {
                 visible: control.keptEnd.length > 0
                 implicitWidth: keptEndText.implicitWidth
                 implicitHeight: keptEndText.implicitHeight
+                Layout.leftMargin: control.iconName.length > 0 || control.text.length > 0 ? Theme.space.sm : 0
 
                 Text {
                     id: keptEndText
@@ -132,6 +135,7 @@ Button {
                 direction: "down"
                 size: control.chevronSize
                 color: control.text.length > 0 || control.iconName.length > 0 ? Theme.palette.color("iconMuted", "#8b8b93") : control.tint
+                Layout.leftMargin: control.iconName.length > 0 || control.text.length > 0 || control.keptEnd.length > 0 ? Theme.space.sm : 0
                 Layout.alignment: Qt.AlignVCenter
             }
         }

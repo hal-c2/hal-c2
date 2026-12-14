@@ -111,161 +111,160 @@ Dialog {
             }
         }
 
-        Image {
-            objectName: "attachmentViewerImage"
-            Accessible.name: dialog.attachment?.name ?? ""
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: dialog.kind === "image"
-            source: dialog.kind === "image" ? dialog.attachment.url : ""
-            sourceSize: Qt.size(1440, 1120)
-            fillMode: Image.PreserveAspectFit
-            asynchronous: true
-        }
-        // Its own files behind a Loader, so a machine without the Qt module says
-        // the attachment cannot be shown.
-        Loader {
-            id: media
 
-            readonly property bool wanted: dialog.kind === "video" || dialog.kind === "audio" || dialog.kind === "document"
-
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: wanted && status !== Loader.Error
-            onWantedChanged: load()
-            Component.onCompleted: load()
-            function load() {
-                if (!wanted)
-                    setSource("");
-                else if (dialog.kind === "document")
-                    setSource("DocumentView.qml", { source: dialog.attachment.url });
-                else
-                    setSource("MediaPlayerView.qml", { source: dialog.attachment.url, video: dialog.kind === "video", autoPlay: true });
+            Image {
+                objectName: "attachmentViewerImage"
+                Accessible.name: dialog.attachment?.name ?? ""
+                anchors.fill: parent
+                visible: dialog.kind === "image"
+                source: dialog.kind === "image" ? dialog.attachment.url : ""
+                sourceSize: Qt.size(1440, 1120)
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
             }
-
-            Connections {
-                target: media.item
-                function onFailed() {
-                    Shell.dispatch("attachment.viewer.mediaFailed");
-                }
-            }
-        }
-        Flickable {
-            id: page
-
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: dialog.kind === "text" || dialog.hasSource
-            clip: true
-            contentHeight: (body.item as Item)?.implicitHeight ?? 0
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {
-                Accessible.name: qsTr("Scroll attachment")
-            }
-
+            // Its own files behind a Loader, so a machine without the Qt module says
+            // the attachment cannot be shown.
             Loader {
-                id: body
+                id: media
 
-                width: page.width
-                active: page.visible
-                sourceComponent: dialog.kind === "text" || dialog.source ? plain : dialog.kind === "page" ? page_ : rendered
-            }
-            Component {
-                id: rendered
+                readonly property bool wanted: dialog.kind === "video" || dialog.kind === "audio" || dialog.kind === "document"
 
-                Markdown {
-                    objectName: "attachmentViewerMarkdown"
-                    text: dialog.attachment?.rendered ?? dialog.attachment?.text ?? ""
-                    onLinkActivated: link => Shell.openExternal(link)
+                anchors.fill: parent
+                visible: wanted && status !== Loader.Error
+                onWantedChanged: load()
+                Component.onCompleted: load()
+                function load() {
+                    if (!wanted)
+                        setSource("");
+                    else if (dialog.kind === "document")
+                        setSource("DocumentView.qml", { source: dialog.attachment.url });
+                    else
+                        setSource("MediaPlayerView.qml", { source: dialog.attachment.url, video: dialog.kind === "video", autoPlay: true });
                 }
-            }
-            Component {
-                id: page_
 
-                Text {
-                    objectName: "attachmentViewerPage"
-                    text: dialog.attachment?.text ?? ""
-                    textFormat: Text.RichText
-                    color: dialog.foreground
-                    wrapMode: Text.Wrap
-                    onLinkActivated: link => Shell.openExternal(link)
-                }
-            }
-            Component {
-                id: plain
-
-                // Coloured by the attachment's name (its extension picks the language).
-                TextEdit {
-                    id: plainText
-
-                    readonly property string problem: dialog.kind === "page" ? (dialog.attachment?.sourceProblem ?? "") : ""
-
-                    objectName: "attachmentViewerText"
-                    text: problem.length > 0 ? problem : dialog.kind === "page" ? (dialog.attachment?.source ?? "") : (dialog.attachment?.text ?? "")
-                    textFormat: TextEdit.PlainText
-                    // Drawn as a Text would be: a drag still scrolls, a click takes no focus.
-                    readOnly: true
-                    selectByMouse: false
-                    activeFocusOnPress: false
-                    color: dialog.foreground
-                    font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-                    font.pixelSize: Theme.fontSizeCode
-                    wrapMode: TextEdit.Wrap
-
-                    CodeHighlighter {
-                        objectName: "attachmentViewerHighlighter"
-                        document: plainText.textDocument
-                        // A note that the source could not be read is not code.
-                        path: plainText.problem.length > 0 ? "" : (dialog.attachment?.name ?? "")
-                        background: dialog.surface
+                Connections {
+                    target: media.item
+                    function onFailed() {
+                        Shell.dispatch("attachment.viewer.mediaFailed");
                     }
                 }
             }
-        }
-        Label {
-            objectName: "attachmentViewerLoading"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: dialog.kind === "loading"
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            text: qsTr("Loading the attachment…")
-            color: dialog.muted
-        }
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: dialog.kind === "failed"
-            spacing: Theme.space.sm
+            Flickable {
+                id: page
 
-            Item { Layout.fillHeight: true }
+                anchors.fill: parent
+                visible: dialog.kind === "text" || dialog.hasSource
+                clip: true
+                contentHeight: (body.item as Item)?.implicitHeight ?? 0
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {
+                    Accessible.name: qsTr("Scroll attachment")
+                }
+
+                Loader {
+                    id: body
+
+                    width: page.width
+                    active: page.visible
+                    sourceComponent: dialog.kind === "text" || dialog.source ? plain : dialog.kind === "page" ? page_ : rendered
+                }
+                Component {
+                    id: rendered
+
+                    Markdown {
+                        objectName: "attachmentViewerMarkdown"
+                        text: dialog.attachment?.rendered ?? dialog.attachment?.text ?? ""
+                        onLinkActivated: link => Shell.openExternal(link)
+                    }
+                }
+                Component {
+                    id: page_
+
+                    Text {
+                        objectName: "attachmentViewerPage"
+                        text: dialog.attachment?.text ?? ""
+                        textFormat: Text.RichText
+                        color: dialog.foreground
+                        wrapMode: Text.Wrap
+                        onLinkActivated: link => Shell.openExternal(link)
+                    }
+                }
+                Component {
+                    id: plain
+
+                    // Coloured by the attachment's name (its extension picks the language).
+                    TextEdit {
+                        id: plainText
+
+                        readonly property string problem: dialog.kind === "page" ? (dialog.attachment?.sourceProblem ?? "") : ""
+
+                        objectName: "attachmentViewerText"
+                        text: problem.length > 0 ? problem : dialog.kind === "page" ? (dialog.attachment?.source ?? "") : (dialog.attachment?.text ?? "")
+                        textFormat: TextEdit.PlainText
+                        // Drawn as a Text would be: a drag still scrolls, a click takes no focus.
+                        readOnly: true
+                        selectByMouse: false
+                        activeFocusOnPress: false
+                        color: dialog.foreground
+                        font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                        font.pixelSize: Theme.fontSizeCode
+                        wrapMode: TextEdit.Wrap
+
+                        CodeHighlighter {
+                            objectName: "attachmentViewerHighlighter"
+                            document: plainText.textDocument
+                            // A note that the source could not be read is not code.
+                            path: plainText.problem.length > 0 ? "" : (dialog.attachment?.name ?? "")
+                            background: dialog.surface
+                        }
+                    }
+                }
+            }
             Label {
-                objectName: "attachmentViewerProblem"
-                Layout.fillWidth: true
+                objectName: "attachmentViewerLoading"
+                anchors.fill: parent
+                visible: dialog.kind === "loading"
                 horizontalAlignment: Text.AlignHCenter
-                text: dialog.attachment?.problem ?? ""
-                color: dialog.foreground
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("Loading the attachment…")
+                color: dialog.muted
+            }
+            ColumnLayout {
+                anchors.fill: parent
+                visible: dialog.kind === "failed"
+                spacing: Theme.space.sm
+
+                Item { Layout.fillHeight: true }
+                Label {
+                    objectName: "attachmentViewerProblem"
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: dialog.attachment?.problem ?? ""
+                    color: dialog.foreground
+                    wrapMode: Text.Wrap
+                }
+                ShellButton {
+                    objectName: "attachmentViewerRetry"
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Try again")
+                    onClicked: Shell.dispatch("attachment.viewer.retry")
+                }
+                Item { Layout.fillHeight: true }
+            }
+            Label {
+                objectName: "attachmentViewerUnsupported"
+                anchors.fill: parent
+                visible: dialog.kind === "unsupported" || (media.wanted && media.status === Loader.Error)
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("This attachment cannot be shown here.")
+                color: dialog.muted
+                font.pixelSize: Theme.type.body.size
                 wrapMode: Text.Wrap
             }
-            ShellButton {
-                objectName: "attachmentViewerRetry"
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Try again")
-                onClicked: Shell.dispatch("attachment.viewer.retry")
-            }
-            Item { Layout.fillHeight: true }
-        }
-        Label {
-            objectName: "attachmentViewerUnsupported"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: dialog.kind === "unsupported" || (media.wanted && media.status === Loader.Error)
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            text: qsTr("This attachment cannot be shown here.")
-            color: dialog.muted
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
         }
     }
 }

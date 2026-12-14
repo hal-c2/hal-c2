@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Layouts
 import HalC2.Shell
 
 // The header's welded pill: an outline action with a chevron half that opens
@@ -28,7 +27,7 @@ Item {
     signal menuRequested
 
     implicitHeight: Theme.control.sm
-    implicitWidth: row.implicitWidth
+    implicitWidth: Math.min(action.implicitWidth, maximumTextWidth) + 1 + Theme.control.sm
     opacity: enabled ? 1 : 0.64
 
     Rectangle {
@@ -39,57 +38,60 @@ Item {
         border.width: 1
     }
 
-    RowLayout {
-        id: row
+    ShellButton {
+        id: action
+        objectName: "splitAction"
 
-        anchors.fill: parent
-        spacing: 0
+        anchors.left: parent.left
+        anchors.right: separator.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        // The pill is a small control; say so, or the layout lays the
+        // button out below its own implicit height.
+        implicitHeight: Theme.control.sm
+        subtle: true
+        // Nested inside the 1px border.
+        radius: Math.max(0, Theme.radiusMd - 1)
+        leftPadding: Theme.space.sm
+        rightPadding: Theme.space.sm
+        fontPixelSize: Theme.type.meta.size
+        iconName: split.iconName
+        enabled: split.actionEnabled
+        text: split.compact ? "" : split.text
+        Accessible.name: split.text
+        toolTip: split.toolTip
+        onClicked: split.clicked()
+    }
 
-        ShellButton {
-            id: action
-            objectName: "splitAction"
+    Rectangle {
+        id: separator
 
-            // The pill is a small control; say so, or the layout lays the
-            // button out below its own implicit height.
-            implicitHeight: Theme.control.sm
-            Layout.fillHeight: true
-            Layout.maximumWidth: split.maximumTextWidth
-            subtle: true
-            // Nested inside the 1px border.
-            radius: Math.max(0, Theme.radiusMd - 1)
-            leftPadding: Theme.space.sm
-            rightPadding: Theme.space.sm
-            font.pixelSize: Theme.type.meta.size
-            iconName: split.iconName
-            enabled: split.actionEnabled
-            text: split.compact ? "" : split.text
-            Accessible.name: split.text
-            toolTip: split.toolTip
-            onClicked: split.clicked()
-        }
+        anchors.right: menu.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.topMargin: 1
+        anchors.bottomMargin: 1
+        width: 1
+        color: Theme.palette.color("input", "#27272a")
+    }
 
-        Rectangle {
-            Layout.fillHeight: true
-            Layout.topMargin: 1
-            Layout.bottomMargin: 1
-            implicitWidth: 1
-            color: Theme.palette.color("input", "#27272a")
-        }
+    ShellButton {
+        id: menu
+        objectName: "menu"
 
-        ShellButton {
-            objectName: "menu"
-            implicitHeight: Theme.control.sm
-            Layout.fillHeight: true
-            Layout.preferredWidth: Theme.control.sm
-            subtle: true
-            radius: Math.max(0, Theme.radiusMd - 1)
-            chevron: true
-            chevronSize: Theme.icon.md
-            enabled: split.menuEnabled
-            // Two split buttons in one header must not both be "More options".
-            Accessible.name: split.menuName
-            onClicked: split.menuRequested()
-        }
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: Theme.control.sm
+        implicitHeight: Theme.control.sm
+        subtle: true
+        radius: Math.max(0, Theme.radiusMd - 1)
+        chevron: true
+        chevronSize: Theme.icon.md
+        enabled: split.menuEnabled
+        // Two split buttons in one header must not both be "More options".
+        Accessible.name: split.menuName
+        onClicked: split.menuRequested()
     }
 
     // Never drawn: the action half as it would be with and without its label.
@@ -101,7 +103,7 @@ Item {
         subtle: true
         leftPadding: Theme.space.sm
         rightPadding: Theme.space.sm
-        font.pixelSize: Theme.type.meta.size
+        fontPixelSize: Theme.type.meta.size
         iconName: split.iconName
         text: split.text
     }
