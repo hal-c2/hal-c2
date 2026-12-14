@@ -229,12 +229,14 @@ defmodule HalC2.Orchestration.Delegation do
   def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 600_000), 1), 3_600_000)
 
   @doc """
-  `task_status`: a task of the caller thread `thread_id`. With `acknowledge: true`, the
+  `task_status`: a task of the caller thread `thread_id`, named as `task_id/2` takes it. With `acknowledge: true`, the
   agent's own read, reading an ended task's result acknowledges its delivery, as
   reading its child's answer does (`acknowledge_child_read/3`): the caller has it, and
   is not woken for it again (hal-c2#514).
   """
-  def task_status(thread_id, task_id, opts \\ []) do
+  def task_status(thread_id, ref, opts \\ []) do
+    task_id = task_id(thread_id, ref)
+
     case status(thread_id, task_id) do
       nil ->
         {:error, "task_not_found", "The task was not found for this thread."}
@@ -267,15 +269,17 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  `task_cancel`: cancels a task that has not ended, what its child has queued, a user's
-  messages too, and interrupts the child; its result, if any, stays. A task whose child
+  `task_cancel`: cancels a task that has not ended (named as `task_id/2` takes it), what
+  its child has queued, a user's messages too, and interrupts the child; its result, if
+  any, stays. A task whose child
   has nothing left to interrupt is cancelled too: nothing would ever end it otherwise.
 
   The child's interrupt stops what the child delegated in turn, as the user's Stop does,
   unless `stop_delegated: false`: a caller that stops the child's tasks itself
   (`Orchestration.stop_plugin_thread/3`) asks for one cascade, not two.
   """
-  def cancel(thread_id, task_id, opts \\ []) do
+  def cancel(thread_id, ref, opts \\ []) do
+    task_id = task_id(thread_id, ref)
     task = subagent(thread_id, task_id)
     result = cancel(thread_id, task_id, task, opts)
     # The Stop's mark (`stop_delegated/1`) is done with once the cancel has gone
@@ -2084,6 +2088,31 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp subagent(thread_id, task_id), do: StreamState.get(stream(thread_id), "subagent")[task_id]
+
+  @doc """
+  The id of the task of `thread_id` that `ref` names, as `task_status` and `task_cancel`
+  take it: the id `delegate_task` returned, that id without its `node:subagent:` prefix,
+  or the task's child thread id. An agent whose context was compacted may keep only the
+  bare id, or only the worker's thread (hal-c2#2612). `ref` itself when nothing else
+  matches, so the lookup answers `task_not_found` as before.
+  """
+  def task_id(thread_id, ref) when is_binary(ref) do
+    tasks = StreamState.get(stream(thread_id), "subagent")
+
+    if Map.has_key?(tasks, ref) do
+      ref
+    else
+      Enum.find_value(tasks, ref, fn
+        {id, %{"origin" => "app_owned"} = task} ->
+          if id == "node:subagent:" <> ref or task["childThreadId"] == ref, do: id
+
+        _ ->
+          nil
+      end)
+    end
+  end
+
+  def task_id(_thread_id, ref), do: ref
 
   @doc "Waits for the task to end; a timeout leaves it running and returns its state."
   def wait(thread_id, task_id, timeout),
