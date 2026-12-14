@@ -113,6 +113,21 @@ defmodule HalC2.TurnLifecycleTest do
     await_statuses(thread_id, ["interrupted"])
   end
 
+  # A stop pinned to a run that already ended interrupted is refused, as one
+  # pinned to any other ended run is: the run did not end under this stop.
+  test "an interrupt pinned to an already interrupted run is refused",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    [running] = await_statuses(thread_id, ["running"])
+    stop = %{"type" => "run.interrupt", "threadId" => thread_id, "runId" => running["id"]}
+
+    assert {:ok, _} = Orchestration.dispatch(stop)
+    await_statuses(thread_id, ["interrupted"])
+
+    assert {:error, "no running turn"} = Orchestration.dispatch(stop)
+    assert ["interrupted"] = statuses(thread_id)
+  end
+
   # A run id the thread does not have was taken for the active run: the stop was
   # refused, after it had held the queue and marked that run as being stopped (#461).
   test "an interrupt naming a run the thread does not have changes nothing",
