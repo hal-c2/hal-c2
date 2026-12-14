@@ -13,7 +13,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
   as the thread's `settleRequest` for the turn to complete (upstream #17145), and an
   interrupt, a settle or an unsettle drops it. Turns here only end by an interrupt, so the
   request is always dropped; the settle on completion is in mcp_test.exs and
-  mcp-thread-tools.feature.
+  mcp-thread-tools.feature, and its guards (an archived, deleted or moving thread drops
+  the request) in orchestration_settle_test.exs.
 
   It also links pull requests and asks `Settlement.settled_at/4` whether a thread settles
   on its merge: a pull request linked after it already merged is only a record and never

@@ -979,6 +979,40 @@ defmodule HalC2.McpTest do
       assert thread["settleRequest"] == nil
     end
 
+    # A question asked without stopping the turn outlives it; the settle the turn ends
+    # with dismisses it, as a settle by hand does.
+    test "dismisses a question the agent asked in the background", %{gate: gate} do
+      {caller, tool} = caller("answer from gate file ship")
+
+      {:ok, %{"settlesWhenTurnEnds" => true}} =
+        tool.("hal_c2_thread_organize", %{"action" => "settle"})
+
+      {:ok, _} =
+        HalC2.Streams.commit(caller, :thread, [
+          {"runtime-request", "runtime-request:codex:bg",
+           %{
+             "s" => %{
+               "id" => "runtime-request:codex:bg",
+               "status" => "pending",
+               "nodeId" => "node:approval:bg",
+               "responseCapability" => %{"type" => "message"}
+             }
+           }},
+          {"turn-item", "turn-item:approval:bg",
+           %{"s" => %{"id" => "turn-item:approval:bg", "status" => "running", "ordinal" => 0}}}
+        ])
+
+      File.write!(Path.join(gate, "ship"), "Done.")
+      state = await_statuses(caller, ["completed"])
+      assert own_thread(caller)["settledOverride"] == "settled"
+
+      assert %{"status" => "cancelled"} =
+               StreamState.get(state, "runtime-request")["runtime-request:codex:bg"]
+
+      assert %{"status" => "cancelled"} =
+               StreamState.get(state, "turn-item")["turn-item:approval:bg"]
+    end
+
     test "drops the request when the turn is interrupted" do
       {caller, tool} = caller("answer from gate file ship")
 
