@@ -113,6 +113,20 @@ defmodule HalC2.TerminalTest do
       for {_, name} <- owned, do: refute(File.exists?(terminals_dir(name)), name)
       for {_, name} <- shared, do: assert(File.exists?(terminals_dir(name)), name)
     end
+
+    # A thread id too long for the older layout's file name: removing that log failed
+    # with `enametoolong` after the saved output had gone, so every cleanup retried.
+    test "a thread id too long for the older layout's log still closes cleanly",
+         %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      long = String.duplicate("a", 300)
+
+      Terminal.put_scrollback(long, "term-1", "long thread")
+
+      assert {:ok, nil} = Terminal.close(%{"threadId" => long, "deleteHistory" => true})
+      assert Terminal.saved_scrollback(long) == []
+    end
   end
 
   defp terminals_dir(name), do: Path.join([HalC2.Paths.state_dir(), "terminals", name])

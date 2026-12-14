@@ -1119,6 +1119,71 @@ defmodule HalC2.OrchestrationTest do
     assert archived.() == []
   end
 
+  # An archive's terminal cleanup checked that the archive stood, then closed the
+  # thread's terminals and deleted their output: an unarchive committed in between,
+  # and a terminal opened after it lost its output to the earlier archive. The
+  # unarchive now waits for the cleanup's removal.
+  test "an unarchive waits for the removal of an archive's terminal cleanup under way" do
+    start_supervised!({Registry, keys: :unique, name: HalC2.Terminal.Registry})
+    lease = start_supervised!(HalC2.WorkspaceLease)
+    test = self()
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.create",
+        "threadId" => "t1",
+        "projectId" => "project-1",
+        "title" => "Old t1"
+      })
+
+    HalC2.Terminal.put_scrollback("t1", "term-1", "before the archive")
+
+    # The thread's running terminal, which holds its close until let go.
+    terminal =
+      spawn(fn ->
+        {:ok, _} = Registry.register(HalC2.Terminal.Registry, {"t1", "term-1"}, nil)
+        send(test, :registered)
+
+        receive do
+          {:"$gen_call", from, {:close, true}} ->
+            send(test, {:closing, self()})
+            receive do: (:go -> GenServer.reply(from, :ok))
+        end
+      end)
+
+    assert_receive :registered
+
+    archive =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => "t1"})
+      end)
+
+    assert_receive {:closing, ^terminal}, 5_000
+
+    # What the lease server received is the receipt that the unarchive asked.
+    :erlang.trace(lease, true, [:receive])
+
+    unarchive =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => "t1"})
+      end)
+
+    pid = unarchive.pid
+
+    assert_receive {:trace, ^lease, :receive,
+                    {:"$gen_call", {^pid, _}, {:acquire, {:archive, "t1"}}}},
+                   5_000
+
+    :erlang.trace(lease, false, [:receive])
+    assert StreamState.get(HalC2.Streams.state("t1"), "thread")["t1"]["archivedAt"] != nil
+
+    send(terminal, :go)
+    assert {:ok, _} = Task.await(archive)
+    assert {:ok, _} = Task.await(unarchive)
+    assert HalC2.Terminal.saved_scrollback("t1") == []
+    assert StreamState.get(HalC2.Streams.state("t1"), "thread")["t1"]["archivedAt"] == nil
+  end
+
   test "a launch retried with its command id after a reconnect starts one thread with one message" do
     thread_id = "thread-retried"
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)

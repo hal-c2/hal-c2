@@ -1189,10 +1189,13 @@ defmodule HalC2.Terminal do
   #   nothing mints a second id from one UUID with other separators.
   # Any other log may be another thread's, and stays where it is. Ids that put a
   # caller's text beside a parent's UUID (`thread:mcp:<parent>:launch:<key>`) are of
-  # that kind; only the MC mints them, and it never wrote this layout.
+  # that kind; only the MC mints them, and it never wrote this layout. A name too
+  # long for a file was never written either, and asking the disk for it fails.
   defp legacy_log(thread_id) do
-    if thread_id =~ @owns_legacy_log,
-      do: terminals_path(String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_") <> ".log")
+    name = String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_") <> ".log"
+
+    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_file_name,
+      do: terminals_path(name)
   end
 
   @doc """

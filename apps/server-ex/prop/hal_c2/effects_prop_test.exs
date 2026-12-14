@@ -203,6 +203,8 @@ defmodule HalC2.EffectsPropTest do
   # again under the same ids. Provider work held on the thread for the whole case
   # puts anything queued behind it last: a terminal is running exactly while the
   # model says it was opened since the last archive, then and after the drain.
+  # A race archives while another client unarchives and opens a terminal at once:
+  # whichever order they land in, a terminal opened after the unarchive runs on.
   property "an archive closes the terminals it found, never ones opened after unarchiving",
     numtests: HalC2.Prop.numtests(25) do
     forall ops <-
@@ -211,7 +213,9 @@ defmodule HalC2.EffectsPropTest do
                  exactly(:archive),
                  exactly(:unarchive),
                  exactly({:open, "term-1"}),
-                 exactly({:open, "term-2"})
+                 exactly({:open, "term-2"}),
+                 exactly({:race, "term-1"}),
+                 exactly({:race, "term-2"})
                ])
              ) do
       trap_exit do
@@ -294,6 +298,44 @@ defmodule HalC2.EffectsPropTest do
     %{model | open: MapSet.put(model.open, terminal)}
   end
 
+  # The archive lands first or the unarchive does. If the unarchive was refused, the
+  # archive stands and nothing runs. If it went through, the thread is active, the
+  # terminal it opened runs, and of the others only those the archive found after
+  # it may (the cleanup then stood down): the live set is the model's from then on.
+  defp step({:race, terminal}, %{archived: false} = model, work) do
+    archive =
+      Task.async(fn ->
+        HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => "t1"})
+      end)
+
+    reopen =
+      Task.async(fn ->
+        with {:ok, _} <-
+               HalC2.Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => "t1"}) do
+          {:ok, _} =
+            HalC2.Terminal.open(%{"threadId" => "t1", "terminalId" => terminal, "cwd" => work})
+
+          :opened
+        end
+      end)
+
+    {:ok, _} = Task.await(archive, 60_000)
+
+    case Task.await(reopen, 60_000) do
+      {:error, _} ->
+        %{model | archived: true, open: MapSet.new()}
+
+      :opened ->
+        live = live("t1")
+
+        unless MapSet.member?(live, terminal) and
+                 MapSet.subset?(live, MapSet.put(model.open, terminal)),
+               do: raise("after the race: #{inspect(live)}, opened #{terminal}")
+
+        %{model | archived: false, open: live}
+    end
+  end
+
   # Archiving an archived thread, unarchiving an active one: refused, nothing changes.
   defp step(op, model, _work) when op in [:archive, :unarchive] do
     type = if op == :archive, do: "thread.archive", else: "thread.unarchive"
@@ -301,8 +343,8 @@ defmodule HalC2.EffectsPropTest do
     model
   end
 
-  # Only an active thread's terminals are opened.
-  defp step({:open, _}, model, _work), do: model
+  # Only an active thread's terminals are opened, and only an active one races.
+  defp step({op, _}, model, _work) when op in [:open, :race], do: model
 
   # The thread's terminals whose process lives (a closed one leaves the registry a
   # moment after it ends).

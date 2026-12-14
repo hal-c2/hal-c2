@@ -332,11 +332,15 @@ defmodule HalC2.TurnsProofTest do
   # IdleSessions releases a runtime between its check for an active run and a message
   # that starts one there: the runtime keeps a turn it took, and a start it stopped
   # under is tried again.
-  test "no run fails unless something faults", %{proof: proof} do
-    refute_reachable(proof, "turns(0, intr(r1), true, ready)", "failed?", [])
-    refute_reachable(proof, "turns(0, intr(any), true, ready)", "failed?", [])
-    refute_reachable(proof, "turns(0, intr(r1), false, ready)", "failed?", [])
-    refute_reachable(proof, "turns(0, archiving, false, ready)", "failed?", [])
+  for init <- [
+        "turns(0, intr(r1), true, ready)",
+        "turns(0, intr(any), true, ready)",
+        "turns(0, intr(r1), false, ready)",
+        "turns(0, archiving, false, ready)"
+      ] do
+    test "no run fails unless something faults, from #{init}", %{proof: proof} do
+      refute_reachable(proof, unquote(init), "failed?", [])
+    end
   end
 
   for init <- [

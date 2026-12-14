@@ -10,7 +10,9 @@ defmodule HalC2.WorkspaceLease do
   asked. A holder or waiter that dies lets go.
 
   `{:repository, git_dir}` is held apart from every folder: changes to one repository
-  that must not interleave take their turns on it (`HalC2.Vcs`).
+  that must not interleave take their turns on it (`HalC2.Vcs`). So is
+  `{:archive, thread_id}`, which an archive's terminal cleanup and an unarchive of
+  that thread take their turns on (`HalC2.Orchestration`).
   """
 
   use GenServer
@@ -43,6 +45,7 @@ defmodule HalC2.WorkspaceLease do
 
   # Real paths, so a folder reached through a link is the folder it links to.
   defp key({:repository, _} = repository), do: repository
+  defp key({:archive, _} = archive), do: archive
 
   defp key(path) do
     path = Path.expand(path)

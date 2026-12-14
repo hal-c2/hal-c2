@@ -767,56 +767,58 @@ defmodule HalC2.Orchestration do
     at = Entities.now()
 
     result =
-      HalC2.Streams.transact(thread_id, :thread, fn state ->
-        case StreamState.get(state, "thread")[thread_id] do
-          nil ->
-            {[], {:error, "unknown thread #{thread_id}"}}
+      archive_lease(type, thread_id, fn ->
+        HalC2.Streams.transact(thread_id, :thread, fn state ->
+          case StreamState.get(state, "thread")[thread_id] do
+            nil ->
+              {[], {:error, "unknown thread #{thread_id}"}}
 
-          # A deleted thread is gone for good; deleting it again changes nothing.
-          %{"deletedAt" => deleted} when deleted != nil and type == "thread.delete" ->
-            {[], {:ok, nil, %{}}}
+            # A deleted thread is gone for good; deleting it again changes nothing.
+            %{"deletedAt" => deleted} when deleted != nil and type == "thread.delete" ->
+              {[], {:ok, nil, %{}}}
 
-          %{"deletedAt" => deleted} when deleted != nil ->
-            {[], {:error, "Thread #{thread_id} is deleted."}}
+            %{"deletedAt" => deleted} when deleted != nil ->
+              {[], {:error, "Thread #{thread_id} is deleted."}}
 
-          # Read-only while it moves: the destination takes the thread as the move found
-          # it, and a change made here meanwhile would be lost. A visit only marks it read.
-          %{"moving" => %{"label" => to}} = thread when type != "thread.visit" ->
-            {[],
-             {:error, "#{thread["title"]} is moving to #{to}. Try again once it has arrived."}}
+            # Read-only while it moves: the destination takes the thread as the move found
+            # it, and a change made here meanwhile would be lost. A visit only marks it read.
+            %{"moving" => %{"label" => to}} = thread when type != "thread.visit" ->
+              {[],
+               {:error, "#{thread["title"]} is moving to #{to}. Try again once it has arrived."}}
 
-          # The thread lives where it moved: a change to the record left here would be lost.
-          # Deleting its project still deletes the record.
-          %{"movedTo" => %{} = moved} = thread when type not in ~w(thread.visit thread.delete) ->
-            {[], {:error, "#{thread["title"]} has moved to #{moved["label"]}."}}
+            # The thread lives where it moved: a change to the record left here would be lost.
+            # Deleting its project still deletes the record.
+            %{"movedTo" => %{} = moved} = thread when type not in ~w(thread.visit thread.delete) ->
+              {[], {:error, "#{thread["title"]} has moved to #{moved["label"]}."}}
 
-          # A pick made against what the thread no longer runs on is refused first.
-          thread ->
-            case HalC2.Orchestration.Selection.stale(command, thread) ||
-                   refusal(type, command, thread, state) ||
-                   with(
-                     %{} = fields <- thread_fields(type, command, thread, at),
-                     %{} = recovery <- limit_recovery(state, command, thread, at),
-                     do: Map.merge(fields, recovery)
-                   ) do
-              {:error, _} = error ->
-                {[], error}
+            # A pick made against what the thread no longer runs on is refused first.
+            thread ->
+              case HalC2.Orchestration.Selection.stale(command, thread) ||
+                     refusal(type, command, thread, state) ||
+                     with(
+                       %{} = fields <- thread_fields(type, command, thread, at),
+                       %{} = recovery <- limit_recovery(state, command, thread, at),
+                       do: Map.merge(fields, recovery)
+                     ) do
+                {:error, _} = error ->
+                  {[], error}
 
-              fields ->
-                change =
-                  state
-                  |> upsert("thread", thread_id, &Map.merge(&1, fields))
-                  |> quiet_read_state(type)
+                fields ->
+                  change =
+                    state
+                    |> upsert("thread", thread_id, &Map.merge(&1, fields))
+                    |> quiet_read_state(type)
 
-                # A deleted thread's sessions stop before the thread goes.
-                changes =
-                  deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
+                  # A deleted thread's sessions stop before the thread goes.
+                  changes =
+                    deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
 
-                changes = Enum.reject(changes, &is_nil/1)
-                extra = link_reply(type, command, thread, changes, at)
-                {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
-            end
-        end
+                  changes = Enum.reject(changes, &is_nil/1)
+                  extra = link_reply(type, command, thread, changes, at)
+                  {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
+              end
+          end
+        end)
       end)
 
     with {:ok, moved, extra} <- result do
@@ -849,13 +851,14 @@ defmodule HalC2.Orchestration do
       # An archived thread keeps nothing running: its terminals close with their saved
       # output, and an idle session stops, ending the background work it left (a
       # running turn keeps its session until it ends). The terminals close before the
-      # reply, on their own lane rather than behind provider work, so a terminal
-      # opened after the thread is unarchived is never one this archive closes.
+      # reply, on their own lane rather than behind provider work, and only while the
+      # archive this command made stands (`at`, not the thread as read now, which an
+      # unarchive may already have cleared).
       if type == "thread.archive" do
         HalC2.Orchestration.Effects.run_now(
           thread_id,
           "terminal.cleanup",
-          %{"archivedAt" => archived_at(thread_id)},
+          %{"archivedAt" => at},
           nil,
           "terminal"
         )
@@ -3492,18 +3495,22 @@ defmodule HalC2.Orchestration do
         {:ok, checkpoint}
 
       # The terminals close and their saved output goes, running or not. An archive's
-      # cleanup replayed after a restart does nothing once that archive no longer
-      # stands: the terminals then are the unarchived thread's. A file that could not
-      # be removed is retried like any failing effect, then kept as a failed record.
+      # cleanup does nothing once that archive no longer stands: the terminals then
+      # are the unarchived thread's. Its check and the removal hold the thread's
+      # archive lease, which an unarchive takes too (`archive_lease/3`), so a terminal
+      # opened after an unarchive is never one it closes. A file that could not be
+      # removed is retried like any failing effect, then kept as a failed record.
       "terminal.cleanup" ->
-        if Map.has_key?(args, "archivedAt") and args["archivedAt"] != archived_at(thread_id) do
-          :ok
-        else
-          case HalC2.Terminal.close(%{"threadId" => thread_id, "deleteHistory" => true}) do
-            {:ok, _} -> :ok
-            {:error, message} -> {:retry, message}
+        HalC2.WorkspaceLease.with_lease({:archive, thread_id}, fn ->
+          if Map.has_key?(args, "archivedAt") and args["archivedAt"] != archived_at(thread_id) do
+            :ok
+          else
+            case HalC2.Terminal.close(%{"threadId" => thread_id, "deleteHistory" => true}) do
+              {:ok, _} -> :ok
+              {:error, message} -> {:retry, message}
+            end
           end
-        end
+        end)
 
       "attachment.cleanup" ->
         HalC2.Attachments.delete_thread(thread_id)
@@ -4355,12 +4362,19 @@ defmodule HalC2.Orchestration do
     |> with_context(message)
   end
 
-  # The thread fields a command sets.
+  # An unarchive commits holding the thread's archive lease, so it waits for an
+  # archive's terminal cleanup under way to finish its check and removal together.
+  defp archive_lease("thread.unarchive", thread_id, fun),
+    do: HalC2.WorkspaceLease.with_lease({:archive, thread_id}, fun)
+
+  defp archive_lease(_type, _thread_id, fun), do: fun.()
+
   defp archived_at(thread_id) do
     thread = StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
     thread && thread["archivedAt"]
   end
 
+  # The thread fields a command sets.
   defp thread_fields("thread.archive", _, _, at), do: %{"archivedAt" => at}
   defp thread_fields("thread.unarchive", _, _, _), do: %{"archivedAt" => nil}
   defp thread_fields("thread.delete", _, _, at), do: %{"deletedAt" => at}
