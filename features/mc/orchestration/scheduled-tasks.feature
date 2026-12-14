@@ -462,6 +462,7 @@ Feature: Scheduled tasks
       | the queued scheduled run is cancelled before starting  | The run was cancelled.       |
       | the scheduled run is rolled back                       | The run was rolled back.     |
 
+  # Upstream #34815: the one run that ends uncompleted without failing the task.
   @backlog @mc
   Scenario: Promoting a queued scheduled message to steer does not mark the scheduled task failed
     Given a scheduled task queued a message on a busy thread
