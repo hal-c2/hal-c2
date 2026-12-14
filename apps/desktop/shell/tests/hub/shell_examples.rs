@@ -14,6 +14,7 @@ use hal_c2_shell::qml::Roots;
 use hal_c2_shell::runtime::{self, ShellRuntime};
 use ljos::App;
 use ljos::dev::Severity;
+use ljos::item::PointerEvent;
 use ljos::prelude::{Engine, ObjectId, Value};
 use ljos::testing::TestWindow;
 use tempfile::TempDir;
@@ -45,12 +46,26 @@ impl Example {
     /// [`Example::install`] following the cluster through `mc`, which the
     /// test plays, in place of an MC it never reaches.
     fn install_on(name: &str, width: f64, mc: Option<Rc<FakeMc>>) -> Example {
+        Example::install_with(name, width, mc, &[])
+    }
+
+    /// [`Example::install_on`] with `files` (name, content) written into the
+    /// config dir beside the example's, such as a theme.json.
+    fn install_with(
+        name: &str,
+        width: f64,
+        mc: Option<Rc<FakeMc>>,
+        files: &[(&str, &str)],
+    ) -> Example {
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let config = home.path().join("config");
         std::fs::create_dir(&config).unwrap();
         for entry in std::fs::read_dir(examples().join(name)).unwrap() {
             let path = entry.unwrap().path();
             std::fs::copy(&path, config.join(path.file_name().unwrap())).unwrap();
+        }
+        for (file, content) in files {
+            std::fs::write(config.join(file), content).unwrap();
         }
         std::fs::write(
             config.join("preferences.json"),
@@ -207,6 +222,19 @@ impl Example {
 
     fn width(&self, item: ObjectId) -> f64 {
         number(&self.engine, item, "width")
+    }
+
+    /// Presses and releases the left button on `item`'s middle.
+    fn click(&mut self, item: ObjectId) {
+        let (x, y) = self.at(item);
+        let (x, y) = (
+            x + self.width(item) / 2.0,
+            y + number(&self.engine, item, "height") / 2.0,
+        );
+        let now = self.window.now();
+        self.window.pointer(&PointerEvent::press(x, y, now));
+        self.window.pointer(&PointerEvent::release(x, y, now));
+        self.window.settle().unwrap();
     }
 
     fn advance(&mut self, ms: u64) {
@@ -1037,9 +1065,14 @@ fn the_minimal_example_draws_its_title_bar_at_the_top() {
 
 /// The folders example following a FakeMc with a thread open.
 fn with_thread_open(width: f64) -> Example {
+    with_thread_open_and(width, &[])
+}
+
+/// [`with_thread_open`] with `files` in the config dir too.
+fn with_thread_open_and(width: f64, files: &[(&str, &str)]) -> Example {
     use crate::workspace::{project, shell_frame, thread};
     let mc = Rc::new(FakeMc::default());
-    let mut example = Example::install_on("folders", width, Some(mc.clone()));
+    let mut example = Example::install_with("folders", width, Some(mc.clone()), files);
     let engine = example.engine.clone();
     mc.frame(
         &engine,
@@ -1074,12 +1107,8 @@ fn menu_commands(example: &Example) -> Vec<(String, bool)> {
             walk(engine, child, into);
         }
     }
-    let bar = find_where(&example.engine, example.root, &|obj| {
-        text(&example.engine, obj, "objectName") == "appMenuBar"
-    })
-    .expect("the window has an app menu bar");
     let mut found = Vec::new();
-    walk(&example.engine, bar, &mut found);
+    walk(&example.engine, menu_bar(example), &mut found);
     found
 }
 
@@ -1138,6 +1167,14 @@ fn action_enabled(engine: &Engine, item: ObjectId) -> Value {
     }
 }
 
+/// The app menu bar in the example's window.
+fn menu_bar(example: &Example) -> ObjectId {
+    find_where(&example.engine, example.root, &|obj| {
+        text(&example.engine, obj, "objectName") == "appMenuBar"
+    })
+    .expect("the window has an app menu bar")
+}
+
 /// Runs `f` on every item under the app menu bar.
 fn walk_items(example: &Example, f: &mut dyn FnMut(&Engine, ObjectId)) {
     fn walk(engine: &Engine, item: ObjectId, f: &mut dyn FnMut(&Engine, ObjectId)) {
@@ -1146,11 +1183,7 @@ fn walk_items(example: &Example, f: &mut dyn FnMut(&Engine, ObjectId)) {
             walk(engine, child, f);
         }
     }
-    let bar = find_where(&example.engine, example.root, &|obj| {
-        text(&example.engine, obj, "objectName") == "appMenuBar"
-    })
-    .expect("the window has an app menu bar");
-    walk(&example.engine, bar, f);
+    walk(&example.engine, menu_bar(example), f);
 }
 
 #[test]
@@ -1258,4 +1291,104 @@ fn settings_open_in_a_window_of_their_own_and_closing_it_returns_the_keys() {
     );
     let closed = Bridge::of(&engine).published(&engine, "settingsRoute");
     assert_eq!(closed.unwrap()["kind"], "none");
+}
+
+/// The theme.json of a theme that puts the menus in the window.
+const MENUS_IN_THE_WINDOW: (&str, &str) = ("theme.json", r#"{"window":{"menuBar":true}}"#);
+
+#[test]
+fn the_menus_show_in_the_window_off_macos_only_when_the_theme_asks() {
+    for (files, shown) in [(&[][..], false), (&[MENUS_IN_THE_WINDOW][..], true)] {
+        let example = with_thread_open_and(1280.0, files);
+        let bar = menu_bar(&example);
+        assert_eq!(example.shown(bar), shown, "with {files:?}");
+    }
+}
+
+/// The Edit menu in the window takes the keyboard as it opens, as the bar
+/// does when it is clicked: its items still act on the field the user was
+/// in.
+#[test]
+fn the_edit_menu_in_the_window_edits_the_field_the_user_was_in() {
+    let mut example = with_thread_open_and(1280.0, &[MENUS_IN_THE_WINDOW]);
+    let engine = example.engine.clone();
+    let bar = menu_bar(&example);
+    let input = find_where(&engine, example.root, &|obj| {
+        engine.read_by_name(obj, "composerInput") == Value::Bool(true)
+    })
+    .expect("the composer's input");
+    engine
+        .write_by_name(input, "text", Value::from("hello"))
+        .unwrap();
+    engine
+        .invoke_by_name(input, "forceActiveFocus", &[])
+        .unwrap();
+    engine.invoke_by_name(input, "selectAll", &[]).unwrap();
+    example.window.settle().unwrap();
+
+    let edit = find_where(&engine, bar, &|obj| {
+        text(&engine, obj, "objectName") == "editMenu"
+    })
+    .expect("the Edit menu");
+    let title = find_where(&engine, bar, &|obj| {
+        engine.read_by_name(obj, "menu") == Value::Object(edit)
+            && text(&engine, obj, "text") == "Edit"
+    })
+    .expect("the Edit menu's title in the bar");
+    example.click(title);
+    assert_eq!(engine.read_by_name(edit, "visible"), Value::Bool(true));
+    assert_eq!(
+        engine.read_by_name(example.root, "editableFocused"),
+        Value::Bool(false),
+        "the menu has the keyboard"
+    );
+
+    let item = |label: &str| {
+        find_where(&engine, edit, &|obj| {
+            text(&engine, obj, "text") == label
+                && !matches!(
+                    engine.read_by_name(obj, "action"),
+                    Value::Null | Value::Undefined
+                )
+        })
+        .unwrap_or_else(|| panic!("the Edit menu has {label}"))
+    };
+    let copy = item("Copy");
+    assert_eq!(action_enabled(&engine, copy), Value::Bool(true));
+    assert_eq!(action_enabled(&engine, item("Cut")), Value::Bool(true));
+    example.click(copy);
+    assert_eq!(
+        ljos_quick::text_input::Clipboard::of(&engine).text(),
+        "hello",
+        "Copy copied the composer's selection"
+    );
+    assert_eq!(engine.read_by_name(edit, "visible"), Value::Bool(false));
+
+    // Once the keyboard is somewhere that isn't a field or the menus, the
+    // Edit menu has nothing to act on.
+    engine.invoke_by_name(bar, "forceActiveFocus", &[]).unwrap();
+    engine
+        .invoke_by_name(example.centre(), "forceActiveFocus", &[])
+        .unwrap();
+    example.window.settle().unwrap();
+    assert_eq!(engine.read_by_name(bar, "field"), Value::Null);
+}
+
+#[test]
+fn the_view_menu_offers_to_hide_the_preview_once_it_is_open() {
+    let mut example = with_thread_open(1280.0);
+    let label = |example: &Example| {
+        let mut found = Vec::new();
+        walk_items(example, &mut |engine, item| {
+            if text(engine, item, "command") == "preview.toggle" {
+                found.push(text(engine, item, "text"));
+            }
+        });
+        found
+    };
+    assert_eq!(label(&example), ["Show Preview"]);
+    let commands = hal_c2_shell::commands::Commands::of(&example.engine);
+    assert!(commands.run(&example.engine, "preview.toggle"));
+    example.window.settle().unwrap();
+    assert_eq!(label(&example), ["Hide Preview"]);
 }

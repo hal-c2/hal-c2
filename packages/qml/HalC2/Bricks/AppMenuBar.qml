@@ -31,9 +31,12 @@ MenuBar {
     // Which of an entry's per-place keys applies now, as ShellWindow's shortcuts
     // choose.
     readonly property string keyFocus: !window || window.popupHoldsKeys ? "" : window.terminalFocused ? "terminal" : window.previewFocused ? "preview" : window.composerFocused ? "composer" : window.editableFocused ? "editable" : "chrome"
-    // The focused text field, for the Edit menu (hand-forwarded until Ljós
-    // gives menu items the standard edit roles, ljos-ui#1286).
-    readonly property var field: window && window.editableFocused ? window.activeFocusItem : null
+    // The text field the Edit menu acts on (hand-forwarded until Ljós gives
+    // menu items the standard edit roles, ljos-ui#1286): the focused one, or,
+    // while the bar or one of its menus in the window has the keyboard, the
+    // one focused before they took it. The system's menu takes no focus.
+    readonly property var field: window && window.editableFocused ? window.activeFocusItem : heldField
+    property var heldField: null
     readonly property var panel: Shell.state.panel ?? null
     readonly property string panelKind: {
         if (!panel || !panel.isOpen || !panel.tabs)
@@ -56,8 +59,41 @@ MenuBar {
         return entry[keyFocus] ?? "";
     }
 
+    // Keeps the field the keyboard was last in while it is in the menus,
+    // and lets it go once the keyboard is anywhere else.
+    function followFocus() {
+        const item = window ? window.activeFocusItem : heldField;
+        if (item && "cursorPosition" in item)
+            heldField = item;
+        else if (!inMenus(item))
+            heldField = null;
+    }
+
+    // Whether `item` is in the bar, or a menu of the bar's is open (and
+    // has the keyboard, or is about to).
+    function inMenus(item) {
+        for (let node = item; node; node = node.parent) {
+            if (node === bar)
+                return true;
+        }
+        for (let i = 0; i < count; ++i) {
+            const menu = menuAt(i);
+            if (menu && menu.visible)
+                return true;
+        }
+        return false;
+    }
+
     function fieldCan(method) {
         return field !== null && typeof field[method] === "function";
+    }
+
+    Connections {
+        target: bar.window
+
+        function onActiveFocusItemChanged() {
+            bar.followFocus();
+        }
     }
 
     // A command from the registry: disabled while it is not there or says
@@ -151,7 +187,7 @@ MenuBar {
         MenuItem {
             id: undoItem
 
-            // The field's own undo, else the thread's last turn.
+            // The field's own undo, else the thread's (the newest toast's Undo).
             readonly property bool inField: bar.fieldCan("undo")
             readonly property var entry: bar.entries["thread.undo"] ?? null
 
@@ -227,7 +263,7 @@ MenuBar {
             command: "terminal.toggle"
         }
         CommandItem {
-            text: bar.panelKind === "preview" ? qsTr("Hide Preview") : qsTr("Show Preview")
+            text: bar.panelKind === "previews" ? qsTr("Hide Preview") : qsTr("Show Preview")
             command: "preview.toggle"
         }
         CommandItem {
@@ -383,7 +419,7 @@ MenuBar {
         }
         MenuSeparator {}
         CommandItem {
-            text: qsTr("Undo Last Turn")
+            text: qsTr("Undo")
             command: "thread.undo"
         }
     }
