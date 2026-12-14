@@ -2,7 +2,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
   @moduledoc """
   Steps for `features/connections/connection-modes.feature`: where the MC
   listens (loopback, a LAN host from `HAL_C2_MC_HOST`) and pairing over Tailscale Serve
-  HTTPS with `mix hal_c2.pair --tailscale`, against `test/support/fake_tailscale.py`.
+  HTTPS with `mix hal_c2.pair --tailscale`, against `test/support/fake_tailscale.py` (through `HalC2.Test.FakeTailscale`).
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -168,13 +168,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
       })
     )
 
-    script = Path.expand("test/support/fake_tailscale.py")
-
-    Application.put_env(:hal_c2, :tailscale_command, [
-      "env",
-      "FAKE_TAILSCALE_STATE=#{state}",
-      script
-    ])
+    Application.put_env(:hal_c2, :tailscale_command, HalC2.Test.FakeTailscale.command(state))
 
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :tailscale_command) end)
     Map.put(context, :tailscale_state, state)

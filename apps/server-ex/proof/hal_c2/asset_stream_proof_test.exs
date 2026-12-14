@@ -14,7 +14,7 @@ defmodule HalC2.AssetStreamProofTest do
       {:exports, HalC2.Attachments.GitHubMedia}
     ],
     covers: %{
-      "HalC2.Attachments.serve/2" => ~w(open offer consume accept finish),
+      "HalC2.Attachments.serve/3" => ~w(open offer consume accept finish),
       "HalC2.Attachments.GitHubMedia.serve/2" => ~w(open offer consume accept finish)
     },
     abstracts: %{

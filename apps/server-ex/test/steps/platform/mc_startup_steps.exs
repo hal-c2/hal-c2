@@ -6,7 +6,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   alias Exqlite.Sqlite3
   alias HalC2.Paths
-  alias HalC2.Test.{Mc, Storage, WsClient}
+  alias HalC2.Test.{Launch, Mc, Storage, WsClient}
   alias HalC2.Test.Mc.World
 
   # Boot configuration is read the way an MC boots: `config/config.exs` for the
@@ -428,6 +428,11 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   # --- the service wrapper ----------------------------------------------------------------
 
   step "the MC runs under the service wrapper", context do
+    service_wrapper(context)
+  end
+
+  # The real bin/hal-c2-service around a stand-in bin/hal_c2 that logs each start.
+  defp service_wrapper(context) do
     bin = Path.join(Mc.tmp_dir(context.mc, "release"), "bin")
     File.mkdir_p!(bin)
     wrapper = Path.join(bin, "hal-c2-service")
@@ -462,6 +467,28 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   step "any other exit stops the wrapper", context do
     assert context.wrapper_status == 3
+    context
+  end
+
+  step "the MC command is run with a bare word that names no command or existing directory",
+       context do
+    context = service_wrapper(context)
+
+    result =
+      System.cmd(context.wrapper.path, ["strat"],
+        cd: Mc.tmp_dir(context.mc, "cwd"),
+        stderr_to_stdout: true
+      )
+
+    Map.put(context, :wrapper_result, result)
+  end
+
+  step "it fails with help instead of starting a server", context do
+    {out, status} = context.wrapper_result
+    assert status != 0
+    assert out =~ "unknown command 'strat'"
+    assert out =~ "usage: hal-c2-service"
+    refute File.exists?(context.wrapper.log)
     context
   end
 
@@ -578,14 +605,40 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "a user asks to install the background service", context do
-    Mc.release(context.mc, service: false)
-    user_home = Mc.tmp_dir(context.mc, "user-home")
-    World.put_app_env(:service_user_home, user_home)
-    World.put_app_env(:service_platform, {:unix, :linux})
-    for name <- ~w(HAL_C2_MC_HOME HAL_C2_HOME), do: World.put_os_env(name, nil)
-    tools = Storage.service_manager(context)
+    {context, tools} = service_user(context)
     assert {:ok, status} = HalC2.Service.install()
     Map.merge(context, %{service: status, service_tools: tools})
+  end
+
+  step "installing the background service wrote the new version but the service manager could not start it",
+       context do
+    {context, tools} = service_user(context)
+    Storage.service_state(tools, "start-fails", true)
+    assert {:error, _} = HalC2.Service.install()
+    assert File.exists?(HalC2.Service.status()["unitPath"])
+    Map.put(context, :service_tools, tools)
+  end
+
+  # The second ask: what status said going in, then an install the service manager can run.
+  step "a user asks to install the background service again", context do
+    Storage.service_state(context.service_tools, "start-fails", false)
+    before = HalC2.Service.status()
+    assert {:ok, status} = HalC2.Service.install()
+    Map.merge(context, %{service: status, service_before: before})
+  end
+
+  step "the service status says it needs repair", context do
+    assert %{"installed" => true, "current" => false, "problems" => ["service-stopped"]} =
+             context.service_before
+
+    context
+  end
+
+  step "the install starts it again", context do
+    assert %{"current" => true, "problems" => []} = context.service
+    restarts = Enum.count(calls(context), &(&1 == "systemctl --user restart hal-c2.service"))
+    assert restarts == 2
+    context
   end
 
   step "the MC is registered with the system's service manager", context do
@@ -1059,6 +1112,533 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     context
   end
 
+  # --- the login shell's environment ------------------------------------------------------
+
+  # Each scenario's MC gets a launcher's short environment and a fake login shell
+  # (`HalC2.Test.Launch`); "the MC starts" (common_steps.exs) and the steps below boot
+  # it from them.
+
+  step "the MC is started by a service manager or a desktop launcher with a short PATH",
+       context do
+    login_path_shell(context)
+  end
+
+  step "the MC is started with a PATH that names a folder the login shell does not", context do
+    kept = Mc.tmp_dir(context.mc, "kept")
+    context = login_path_shell(context)
+    update_launch(context, &put_in(&1.env["PATH"], "/usr/bin:/bin:" <> kept), kept: kept)
+  end
+
+  step "the MC adds the folders the user's login shell would have on its PATH", context do
+    assert context.login_tools in search_path(context.booted)
+    context
+  end
+
+  step "the folders from the login shell are searched as well", context do
+    assert context.login_tools in search_path(context.booted)
+    context
+  end
+
+  step "the folders from the login shell are on the MC's search path", context do
+    assert context.login_tools in search_path(context.booted)
+    context
+  end
+
+  step "provider and editor commands installed there can be started", context do
+    assert {"agent\neditor\n", 0} =
+             Launch.run(context.booted, "hal-c2-test-agent && hal-c2-test-editor")
+
+    context
+  end
+
+  step "that folder is still searched", context do
+    assert context.kept in search_path(context.booted)
+    context
+  end
+
+  # The shell writes its own pid and its child's, then waits on a child forever with
+  # the stop signals ignored. The MC's limit is set small for the scenario.
+  step "the user's login shell startup ignores being asked to stop and never finishes",
+       context do
+    pids = Mc.tmp_dir(context.mc, "pids")
+
+    context
+    |> World.capture_log()
+    |> with_login_shell("""
+    trap '' TERM HUP INT
+    sleep 1000 &
+    echo $! > #{pids}/child
+    echo $$ > #{pids}/shell
+    wait
+    """)
+    |> update_launch(&%{&1 | opts: Keyword.put(&1.opts, :timeout, 1_000)}, pids: pids)
+  end
+
+  step "the user's login shell startup prints two megabytes of messages", context do
+    tools = login_tools(context)
+
+    context
+    |> World.capture_log()
+    |> with_login_shell("""
+    head -c 2097152 /dev/zero | tr '\\0' x
+    head -c 2097152 /dev/zero | tr '\\0' y >&2
+    export PATH="#{tools}:/usr/bin:/bin"
+    """)
+    |> Map.put(:login_tools, tools)
+  end
+
+  step "the MC starts with a short PATH", context do
+    Map.put(context, :booted, Launch.boot(context.launch))
+  end
+
+  step "the MC takes its PATH from the login shell", context do
+    Map.put(context, :booted, Launch.boot(context.launch))
+  end
+
+  step "the MC gives up on the login shell after {int} seconds and starts",
+       %{args: [seconds]} = context do
+    assert HalC2.LoginShell.timeout() == seconds * 1_000
+    assert context.booted["PATH"] == context.launch.env["PATH"]
+    assert World.logged(context) =~ "gave no environment within 1000 ms"
+    context
+  end
+
+  step "the login shell it started is not left running", context do
+    for name <- ["shell", "child"] do
+      pid = Path.join(context.pids, name) |> File.read!() |> String.trim()
+      assert killed?(pid), "the login shell's #{name} (#{pid}) is still running"
+    end
+
+    context
+  end
+
+  step "the MC does not wait for the {int}-second limit", %{args: [seconds]} = context do
+    assert HalC2.LoginShell.timeout() == seconds * 1_000
+    refute World.logged(context) =~ "could not read the environment"
+    context
+  end
+
+  # A stand-in for Nushell, which takes `-l -c` and not `-i`, running the three commands
+  # of the MC's probe (`print`, `print -n`, `^env`) the way Nushell would.
+  step "the user's login shell is Nushell and its configuration adds {string} to the PATH",
+       %{args: ["~/" <> rest]} = context do
+    nu = Path.join(Mc.tmp_dir(context.mc, "nushell"), "nu")
+
+    File.write!(nu, """
+    #!/bin/sh
+    [ "$1" = -l ] && [ "$2" = -c ] || { echo "nu: unexpected flags $1 $2" >&2; exit 2; }
+    export PATH="$HOME/#{rest}:$PATH"
+    command=$(printf '%s' "$3" | sed \
+      -e 's/print -n "\\([^"]*\\)"/printf %s "\\1"/g' \
+      -e 's/print "\\([^"]*\\)"/printf "%s\\\\n" "\\1"/g' \
+      -e 's/\\^env/env/g')
+    eval "$command"
+    """)
+
+    File.chmod!(nu, 0o755)
+    launch = launch(context)
+
+    context
+    |> Map.put(:launch, put_in(launch.env["SHELL"], nu))
+    |> Map.put(:nushell_path, Path.join(launch.env["HOME"], rest))
+  end
+
+  step "{string} with the home folder filled in is on the MC's search path",
+       %{args: [_]} = context do
+    assert context.nushell_path in search_path(context.booted)
+    context
+  end
+
+  step "a variable the Nushell configuration does not set does not stop the others being read",
+       context do
+    refute Map.has_key?(context.booted, "SSL_CERT_FILE")
+    assert context.nushell_path in search_path(context.booted)
+    context
+  end
+
+  # A mise wrapper finds itself again on the PATH unless mise's record says what mise
+  # added, and gives up as one that timed out would.
+  step "the user's {string} and {string} are wrappers that run the real tool through mise",
+       %{args: names} = context do
+    dir = Mc.tmp_dir(context.mc, "wrappers")
+
+    for name <- names do
+      tool(dir, name, """
+      [ -n "$__MISE_DIFF" ] || { echo "#{name}: mise found this wrapper again" >&2; exit 124; }
+      echo "#{name} 1.0"
+      """)
+    end
+
+    Map.merge(context, %{wrappers: dir, wrapped: names})
+  end
+
+  step "the user's login shell activates mise", context do
+    with_login_shell(context, """
+    export PATH="#{context.wrappers}:/usr/bin:/bin"
+    export MISE_SHELL=sh
+    export __MISE_DIFF=eAFrYmBgYGBkZgCCzLzizLz0vMSi1BIGBgYGBgYGAA
+    export __MISE_SESSION=eAFrYmBgYGBgZgCC
+    """)
+  end
+
+  step "it also takes mise's record of the folders mise added", context do
+    assert context.booted["__MISE_DIFF"] == "eAFrYmBgYGBkZgCCzLzizLz0vMSi1BIGBgYGBgYGAA"
+    assert context.booted["__MISE_SESSION"] == "eAFrYmBgYGBgZgCC"
+    assert context.booted["MISE_SHELL"] == "sh"
+    context
+  end
+
+  step "Claude and Codex answer their status checks instead of timing out", context do
+    for name <- context.wrapped do
+      assert {"#{name} 1.0\n", 0} == Launch.run(context.booted, "#{name} --version")
+    end
+
+    context
+  end
+
+  step "the MC is started by a desktop launcher without {string}", %{args: [name]} = context do
+    context = update_launch(context, &update_in(&1.env, fn env -> Map.delete(env, name) end))
+    Map.put(context, :variable, name)
+  end
+
+  step "the user's login shell exports {string}", %{args: [name]} = context do
+    with_login_shell(context, "export #{name}=/login-shell/#{name}")
+  end
+
+  step "the MC starts a provider's update command", context do
+    Map.put(context, :booted, Launch.boot(context.launch))
+  end
+
+  step "the command sees {string} as the login shell sets it", %{args: [name]} = context do
+    assert {"/login-shell/" <> ^name, 0} = Launch.run(context.booted, ~s(printf %s "$#{name}"))
+    context
+  end
+
+  step "a {string} the MC was started with is kept", %{args: [name]} = context do
+    launch = put_in(context.launch, [:env, name], "/launcher/#{name}")
+    booted = Launch.boot(launch)
+    assert {"/launcher/" <> ^name, 0} = Launch.run(booted, ~s(printf %s "$#{name}"))
+    context
+  end
+
+  step "the user's login shell fails or does not answer when the MC asks for its PATH",
+       context do
+    context |> World.capture_log() |> with_login_shell("exit 1")
+  end
+
+  step "the MC starts with the PATH it was given", context do
+    assert context.booted["PATH"] == context.launch.env["PATH"]
+    context
+  end
+
+  step "the failure is written to the log", context do
+    assert World.logged(context) =~
+             "could not read the environment of login shell #{context.launch.env["SHELL"]}: " <>
+               "it exited with status 1"
+
+    context
+  end
+
+  # The MC never hands its login shell a terminal: the shell runs in a session of its
+  # own with standard input at end of input, whatever holds the MC's terminal. The
+  # shell below notes what it got instead of waiting on it.
+  step "the MC was started from a terminal another program is in the foreground of", context do
+    Map.put(context, :answers, Mc.tmp_dir(context.mc, "answers"))
+  end
+
+  step "the user's shell reads its PATH only when it runs interactively", context do
+    tools = login_tools(context)
+    answers = context.answers
+
+    context
+    |> with_login_shell("""
+    case "$1" in -*i*) export PATH="#{tools}:/usr/bin:/bin" ;; esac
+    if read -r answer; then echo answered > #{answers}/input; else echo end > #{answers}/input; fi
+    if (: </dev/tty) 2>/dev/null; then echo tty > #{answers}/tty; else echo none > #{answers}/tty; fi
+    """)
+    |> Map.put(:login_tools, tools)
+  end
+
+  step "the MC starts with the PATH from the user's interactive login shell", context do
+    assert context.login_tools in search_path(context.booted)
+    context
+  end
+
+  step "the shell's question for input or the terminal is answered as end of input", context do
+    assert File.read!(Path.join(context.answers, "input")) == "end\n"
+    assert File.read!(Path.join(context.answers, "tty")) == "none\n"
+    context
+  end
+
+  step "the MC is started without an SSH agent socket", context do
+    update_launch(context, &update_in(&1.env, fn env -> Map.delete(env, "SSH_AUTH_SOCK") end))
+  end
+
+  step "the user's login shell has one", context do
+    socket = Path.join(Mc.tmp_dir(context.mc, "ssh"), "agent.sock")
+
+    context
+    |> with_login_shell("export SSH_AUTH_SOCK=#{socket}")
+    |> Map.put(:agent_socket, socket)
+  end
+
+  step "SSH connections the MC makes use that agent", context do
+    assert {context.agent_socket, 0} == Launch.run(context.booted, ~s(printf %s "$SSH_AUTH_SOCK"))
+    context
+  end
+
+  step "an agent socket the MC was given is kept", context do
+    booted = Launch.boot(put_in(context.launch, [:env, "SSH_AUTH_SOCK"], "/launcher/agent.sock"))
+    assert booted["SSH_AUTH_SOCK"] == "/launcher/agent.sock"
+    context
+  end
+
+  # A socket path has room for about 100 bytes, so the runtime folder is a short one.
+  step "the MC runs on Linux without a session bus address", context do
+    runtime = Path.join(System.tmp_dir!(), "hc2-run-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(runtime)
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(runtime) end)
+
+    context
+    |> update_launch(fn launch ->
+      env = launch.env |> Map.delete("DBUS_SESSION_BUS_ADDRESS")
+      %{launch | env: Map.put(env, "XDG_RUNTIME_DIR", runtime)}
+    end)
+    |> update_launch(&%{&1 | opts: Keyword.put(&1.opts, :platform, {:unix, :linux})},
+      runtime: runtime
+    )
+  end
+
+  step "the user's runtime folder holds a session bus", context do
+    bus = Path.join(context.runtime, "bus")
+    {:ok, socket} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, String.to_charlist(bus)}])
+    ExUnit.Callbacks.on_exit(fn -> :gen_tcp.close(socket) end)
+    Map.put(context, :bus, bus)
+  end
+
+  step "the MC uses that session bus", context do
+    assert context.booted["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=" <> context.bus
+    context
+  end
+
+  step "the MC is started by a service manager that sets no HOME", context do
+    update_launch(context, &update_in(&1.env, fn env -> Map.delete(env, "HOME") end))
+  end
+
+  step "the MC uses the home folder of the account it runs as", context do
+    assert context.booted["HOME"] == System.user_home!()
+    context
+  end
+
+  step "a HOME it was given is kept", context do
+    booted = Launch.boot(put_in(context.launch, [:env, "HOME"], context.mc.home))
+    assert booted["HOME"] == context.mc.home
+    context
+  end
+
+  # --- a leading tilde ---------------------------------------------------------------------
+
+  step "a folder setting or flag is written as {string}", %{args: [written]} = context do
+    Map.put(context, :written, written)
+  end
+
+  # `HAL_C2_HOME` and `HAL_C2_MC_HOME` (config/runtime.exs), for a user whose home is
+  # "/home/someone-else" so the test's own home plays no part.
+  step "the MC reads it", context do
+    home = "/home/someone-else"
+
+    read =
+      for spec <- [{:root, context.written}, {:mc, context.written}],
+          do: Paths.mc_dirs(spec, %{}, home, :unix).data
+
+    Map.merge(context, %{read: read, reading_home: home})
+  end
+
+  step "the folder is the user's home folder followed by {string}", %{args: [rest]} = context do
+    root = Path.join(context.reading_home, rest)
+
+    assert context.read == [
+             Path.join([root, "data", "elixir"]),
+             Path.join([root, "data"])
+           ]
+
+    context
+  end
+
+  step "{string} is not expanded to another user's home", %{args: [written]} = context do
+    assert Paths.expand_home(written, context.reading_home) == written
+    assert Paths.expand_home(written <> "/work", context.reading_home) == written <> "/work"
+    context
+  end
+
+  # --- secrets reused ------------------------------------------------------------------------
+
+  step "the MC already stored a secret", context do
+    stored = HalC2.Secrets.get_or_create("reused-secret", fn -> "first" end)
+    Map.put(context, :stored_secret, stored)
+  end
+
+  # Every caller brings a secret of its own; only one is ever stored.
+  step "the MC needs that secret again, or two parts of it need it at once", context do
+    again = HalC2.Secrets.get_or_create("reused-secret", fn -> "again" end)
+
+    racers =
+      1..16
+      |> Enum.map(fn n ->
+        Task.async(fn -> HalC2.Secrets.get_or_create("raced-secret", fn -> "racer-#{n}" end) end)
+      end)
+      |> Task.await_many(10_000)
+
+    Map.merge(context, %{again: again, racers: racers})
+  end
+
+  step "every one of them gets the same stored secret", context do
+    assert context.stored_secret == "first"
+    assert context.again == "first"
+    assert [raced] = Enum.uniq(context.racers)
+    assert HalC2.Secrets.get("raced-secret") == raced
+    context
+  end
+
+  # --- the service in the runtime record -----------------------------------------------------
+
+  # The release's wrapper says so in the MC's environment; boot claims it
+  # (`HalC2.Service.claim_launch/0`) and the record is written after.
+  step "the MC runs under the background service", context do
+    World.put_os_env("HAL_C2_SERVICE", "1")
+    World.put_os_env("HAL_C2_WAIT_FOR_HOME", nil)
+    claim_launch()
+    rewrite_record()
+    context
+  end
+
+  step "a local tool reads its runtime record", context do
+    Map.put(context, :read_record, read_record())
+  end
+
+  step "the record says the service manages it", context do
+    assert context.read_record["serviceManaged"] == true
+    context
+  end
+
+  step "an MC started by hand is not marked as service-managed", context do
+    claim_launch()
+    rewrite_record()
+    refute Map.has_key?(read_record(), "serviceManaged")
+    context
+  end
+
+  # A terminal's shell inherits the MC's environment.
+  step "the user starts another MC from one of its terminals", context do
+    Map.put(context, :terminal_env, System.get_env())
+  end
+
+  step "the new MC starts as one started by hand", context do
+    refute Map.has_key?(context.terminal_env, "HAL_C2_SERVICE")
+    refute Map.has_key?(context.terminal_env, "HAL_C2_WAIT_FOR_HOME")
+    context
+  end
+
+  # A service's MC waits for a home in use; one started by hand starts on a free home
+  # at once and is told when its home is in use.
+  step "it is not refused for the service's launch details", context do
+    refute launch_waits?(context.terminal_env)
+    path = HalC2.HomeLock.path(Mc.tmp_dir(context.mc, "terminal-home"))
+    assert HalC2.HomeLock.with_lock(path, fn -> :started end) == :started
+    context
+  end
+
+  # --- a record naming the MC itself, or another live MC ------------------------------------
+
+  # Written over the running MC's own, which it then leaves alone as another's when it
+  # stops (`HalC2.RuntimeRecord.terminate/2`): what an MC killed mid-run leaves.
+  step "the MC stopped uncleanly and left its runtime record", context do
+    left = %{
+      "version" => 1,
+      "pid" => String.to_integer(System.pid()),
+      "port" => 49_998,
+      "origin" => "http://127.0.0.1:49998",
+      "startedAt" => World.iso_from_now(-60)
+    }
+
+    File.write!(HalC2.RuntimeRecord.path(), JSON.encode!(left) <> "\n")
+    Map.put(context, :left_record, left)
+  end
+
+  step "the MC starts again under the same process id", context do
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "it checks for a running MC", context do
+    Map.put(context, :read_record, read_record())
+  end
+
+  step "it starts and replaces the record", context do
+    assert context.read_record["pid"] == context.left_record["pid"]
+    assert context.read_record["port"] == context.mc.port
+    assert context.read_record["startedAt"] != context.left_record["startedAt"]
+    context
+  end
+
+  step "a record naming another live process still stops the start", context do
+    {path, holder} = recorded_live_mc(context)
+    assert HalC2.HomeLock.acquire(path: path) == {:error, :held}
+    kill_holder(holder)
+    context
+  end
+
+  step "the home records an MC that is still alive", context do
+    {path, holder} = recorded_live_mc(context)
+    Map.merge(context, %{lock: path, holder: holder})
+  end
+
+  step "another MC is launched on that home", context do
+    before = File.ls!(Path.dirname(context.lock))
+    claimed = HalC2.HomeLock.acquire(path: context.lock)
+    Map.merge(context, %{claimed: claimed, before_launch: before})
+  end
+
+  step "it is refused before it creates directories or opens state", context do
+    assert context.claimed == {:error, :held}
+    assert File.ls!(Path.dirname(context.lock)) == context.before_launch
+    refute File.exists?(Path.join(Path.dirname(context.lock), "hal-c2.sqlite"))
+    kill_holder(context.holder)
+    context
+  end
+
+  # --- an unreadable record ----------------------------------------------------------------
+
+  step "a runtime record that is damaged", context do
+    home = {:root, Mc.tmp_dir(context.mc, "damaged-runtime")}
+    state = Paths.mc_dirs(home, System.get_env(), Paths.user_home()).state
+    File.mkdir_p!(state)
+    File.write!(Path.join(state, "server-runtime.json"), ~s({"version":1,"pid":))
+    Map.put(context, :damaged_home, home)
+  end
+
+  step "a local tool reads it", context do
+    result =
+      try do
+        {:found, HalC2.RuntimeRecord.running(context.damaged_home)}
+      rescue
+        error in HalC2.RuntimeRecord.Unreadable -> {:unreadable, Exception.message(error)}
+      end
+
+    Map.put(context, :record_read, result)
+  end
+
+  step "the tool is told the record is unreadable", context do
+    assert {:unreadable, message} = context.record_read
+    assert message =~ "server-runtime.json"
+    assert message =~ "cannot be read"
+    context
+  end
+
+  step "it is not told that no MC is running", context do
+    refute context.record_read == {:found, nil}
+    context
+  end
+
   # --- desktop bootstrap edge cases -------------------------------------------------------
 
   step "nothing writes a bootstrap line to the MC's standard input", context do
@@ -1199,6 +1779,122 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   # --- helpers ----------------------------------------------------------------------------
+
+  # --- launch helpers ------------------------------------------------------------------------
+
+  # The launcher's environment so far: a short PATH, a scratch HOME, and a login shell
+  # that changes nothing until a step gives it a startup.
+  defp launch(context) do
+    context[:launch] ||
+      %{
+        env: %{
+          "PATH" => "/usr/bin:/bin",
+          "HOME" => Mc.tmp_dir(context.mc, "home"),
+          "SHELL" => login_shell(context, ":")
+        },
+        opts: []
+      }
+  end
+
+  defp update_launch(context, fun, extra \\ []) do
+    context |> Map.put(:launch, fun.(launch(context))) |> Map.merge(Map.new(extra))
+  end
+
+  defp with_login_shell(context, startup) do
+    shell = login_shell(context, startup)
+    update_launch(context, &put_in(&1.env["SHELL"], shell))
+  end
+
+  # A login shell whose startup is `startup`, then runs the command it is given with
+  # `-ilc`, as sh, bash and zsh do.
+  defp login_shell(context, startup) do
+    path = Path.join(Mc.tmp_dir(context.mc, "shell"), "login-shell")
+    File.write!(path, "#!/bin/sh\n" <> startup <> "\nexec /bin/sh -c \"$2\"\n")
+    File.chmod!(path, 0o755)
+    path
+  end
+
+  # A folder only the login shell's PATH names, with an agent and an editor in it.
+  defp login_tools(context) do
+    dir = Mc.tmp_dir(context.mc, "login-tools")
+    tool(dir, "hal-c2-test-agent", "echo agent")
+    tool(dir, "hal-c2-test-editor", "echo editor")
+    dir
+  end
+
+  defp login_path_shell(context) do
+    tools = login_tools(context)
+
+    context
+    |> with_login_shell(~s(export PATH="#{tools}:/usr/bin:/bin"))
+    |> Map.put(:login_tools, tools)
+  end
+
+  defp tool(dir, name, body) do
+    path = Path.join(dir, name)
+    File.write!(path, "#!/bin/sh\n" <> body)
+    File.chmod!(path, 0o755)
+  end
+
+  defp search_path(env), do: String.split(env["PATH"] || "", ":")
+
+  # Gone, a zombie, or with SIGKILL pending: it runs nothing more.
+  defp killed?(pid) do
+    case File.read("/proc/#{pid}/status") do
+      {:error, _} ->
+        true
+
+      {:ok, status} ->
+        fields =
+          for line <- String.split(status, "\n"),
+              [name, value] <- [String.split(line, ":", parts: 2)],
+              into: %{},
+              do: {name, String.trim(value)}
+
+        String.starts_with?(fields["State"] || "", ["Z", "X"]) or
+          Enum.any?(["SigPnd", "ShdPnd"], fn name ->
+            Bitwise.band(String.to_integer(fields[name] || "0", 16), 0x100) != 0
+          end)
+    end
+  end
+
+  defp claim_launch do
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Service, :launch}) end)
+    HalC2.Service.claim_launch()
+  end
+
+  defp launch_waits?(env), do: "1" in [env["HAL_C2_SERVICE"], env["HAL_C2_WAIT_FOR_HOME"]]
+
+  defp rewrite_record do
+    ExUnit.Callbacks.stop_supervised!(HalC2.RuntimeRecord)
+    ExUnit.Callbacks.start_supervised!(HalC2.RuntimeRecord)
+  end
+
+  defp read_record, do: HalC2.RuntimeRecord.path() |> File.read!() |> JSON.decode!()
+
+  # Another home whose MC is an OS process of its own holding the lock (`hold_lock/1`)
+  # and named by the home's runtime record.
+  defp recorded_live_mc(context) do
+    home = {:root, Mc.tmp_dir(context.mc, "recorded-home")}
+    dirs = Paths.mc_dirs(home, %{}, Paths.user_home())
+    File.mkdir_p!(dirs.data)
+    File.mkdir_p!(dirs.state)
+    path = HalC2.HomeLock.path(dirs.data)
+    holder = hold_lock(path)
+    {:os_pid, pid} = Port.info(holder, :os_pid)
+
+    record = %{
+      "version" => 1,
+      "pid" => pid,
+      "port" => 49_997,
+      "origin" => "http://127.0.0.1:49997",
+      "startedAt" => World.iso_from_now(-60)
+    }
+
+    File.write!(Path.join(dirs.state, "server-runtime.json"), JSON.encode!(record) <> "\n")
+    assert HalC2.RuntimeRecord.running(home)["pid"] == pid
+    {path, holder}
+  end
 
   defp project_dir, do: Path.dirname(Mix.Project.project_file())
 
@@ -1405,6 +2101,16 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     do: Path.join(context.checkout, String.trim_trailing(rest, "\""))
 
   defp where(context, "\"" <> rest), do: Storage.path(context, String.trim_trailing(rest, "\""))
+
+  # A Linux user with the service manager stand-ins, no service installed yet.
+  defp service_user(context) do
+    Mc.release(context.mc, service: false)
+    user_home = Mc.tmp_dir(context.mc, "user-home")
+    World.put_app_env(:service_user_home, user_home)
+    World.put_app_env(:service_platform, {:unix, :linux})
+    for name <- ~w(HAL_C2_MC_HOME HAL_C2_HOME), do: World.put_os_env(name, nil)
+    {context, Storage.service_manager(context)}
+  end
 
   defp calls(context),
     do: context.service_tools |> File.read!() |> String.split("\n", trim: true)

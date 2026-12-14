@@ -8,9 +8,12 @@ defmodule HalC2.BackgroundPolicyTest do
   @moduletag :tmp_dir
 
   # Settings read and write under the home, which the module before may have left
-  # holding a settings.json that cannot be read.
+  # holding a settings.json that cannot be read. The MC's own power probe reads no
+  # supplies but the ones a test makes: the host's own come and go (a USB-C source).
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
+    Application.put_env(:hal_c2, :power_supply_dir, Path.join(dir, "no-power-supplies"))
+    on_exit(fn -> Application.delete_env(:hal_c2, :power_supply_dir) end)
     start_supervised!(HalC2.Settings)
     start_supervised!(BackgroundPolicy)
     :ok
@@ -118,12 +121,35 @@ defmodule HalC2.BackgroundPolicyTest do
     assert %{"hostPower" => %{"locked" => "true"}} = BackgroundPolicy.snapshot()
   end
 
+  # Upstream #13253: coming back to the window reads a watched checkout's local status
+  # again (the test stands in for its watcher), and only on the way to the front.
+  test "a client coming to the front has the checkouts it shows read again" do
+    start_supervised!({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    {:ok, _} = Registry.register(HalC2.Vcs.Registry, "/repo", nil)
+
+    report(self(), %{"focused" => false})
+    BackgroundPolicy.snapshot()
+    refute_received {:"$gen_cast", :refresh}
+
+    report(self(), %{})
+    BackgroundPolicy.snapshot()
+    assert_received {:"$gen_cast", :refresh}
+
+    report(self(), %{})
+    BackgroundPolicy.snapshot()
+    refute_received {:"$gen_cast", :refresh}
+
+    report(self(), %{"focused" => false})
+    report(self(), %{"recentlyInteracted" => true, "focused" => false})
+    BackgroundPolicy.snapshot()
+    assert_received {:"$gen_cast", :refresh}
+  end
+
   # The report's stamp is the desktop's clock; staleness is judged from when the MC received
   # it, so a desktop whose clock is ten minutes off either way reads fresh, not stale forever.
   test "a report stamped ten minutes off the MC's clock, received now, reads fresh" do
     # The MC's own reading has no receive age.
-    assert {%{"source" => source}, nil} = BackgroundPolicy.host_power()
-    assert source in ["unknown", "node-linux"]
+    assert {%{"source" => "unknown"}, nil} = BackgroundPolicy.host_power()
 
     for minutes <- [-10, 10] do
       stop_supervised!(BackgroundPolicy)

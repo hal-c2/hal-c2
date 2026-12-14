@@ -195,6 +195,8 @@ defmodule HalC2.Paths do
     do: Map.new(@kinds, &{&1, dir})
 
   def mc_dirs({:mc, dir}, env, user_home, platform) do
+    dir = expand_home(dir, user_home)
+
     if root?(dir, :mc, user_home, platform),
       do: Map.new(@kinds, &{&1, join(platform, [dir, Atom.to_string(&1)])}),
       else: mc_dirs(nil, env, user_home, platform)
@@ -203,13 +205,28 @@ defmodule HalC2.Paths do
   def mc_dirs(spec, env, user_home, platform) do
     app =
       case spec do
-        {:root, dir} -> app_dirs(dir, env, user_home, platform)
+        {:root, dir} -> app_dirs(expand_home(dir, user_home), env, user_home, platform)
         :dev -> app_dirs(nil, env, user_home, platform, @dev_app)
         nil -> app_dirs(nil, env, user_home, platform)
       end
 
     Map.new(@kinds, &{&1, join(platform, [Map.fetch!(app, &1), @mc])})
   end
+
+  @doc """
+  `dir` with a leading `~` meaning `user_home`, as a shell reads it: `~` and `~/rest`
+  (`~\\rest` too). `~name`, another user's home, stays as written, so it is relative.
+  """
+  def expand_home(dir, user_home) when is_binary(dir) do
+    case String.trim(dir) do
+      "~" -> user_home
+      "~/" <> rest -> Path.join(user_home, rest)
+      "~\\" <> rest -> Path.join(user_home, rest)
+      _ -> dir
+    end
+  end
+
+  def expand_home(dir, _user_home), do: dir
 
   @doc """
   HAL-C2's own directories, the ones every client and server shares:

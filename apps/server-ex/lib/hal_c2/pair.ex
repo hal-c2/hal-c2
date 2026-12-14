@@ -294,6 +294,10 @@ defmodule HalC2.Pair do
       # instead must never pair with the wrong MC, so it identity-probes.
       {:ok, HalC2.RuntimeRecord.locate(home, installed)}
     end
+  rescue
+    # Unknown is not "not running": minting into a store that may be served by a
+    # different MC than the one a tool would then reach.
+    error in HalC2.RuntimeRecord.Unreadable -> {:error, Exception.message(error)}
   end
 
   # The home the installed MC runs with in this environment: the `:home` a release or
