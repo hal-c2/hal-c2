@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27109
+#   https://github.com/pingdotgg/t3code/pull/24637
+#   https://github.com/pingdotgg/t3code/pull/31593
+#   https://github.com/pingdotgg/t3code/pull/37022
+#   https://github.com/pingdotgg/t3code/pull/34402
+#   https://github.com/pingdotgg/t3code/pull/36768
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -14,6 +20,7 @@
 #   packages/qml/HalC2/Bricks/Sidebar.qml (Search opens the palette)
 #   packages/contracts/src/rpc.ts (searchThreads)
 #   apps/server-ex/lib/hal_c2/search.ex
+#   https://github.com/pingdotgg/t3code/pull/34991
 
 Feature: Searching threads
   The user finds a thread by its title or by something said in it, across every connected
@@ -283,3 +290,54 @@ Feature: Searching threads
     Given a theme sets the find match and selected find match colours
     When the user finds text in a thread
     Then the matches use the theme's colours
+
+  # Upstream #34991: in-thread find indexed "(empty response)" for an empty assistant message even
+  # when that run rendered an inline HTML page or MCP app.
+  @backlog @mc @priority-low
+  Scenario: In-thread search skips the empty-response placeholder when a run rendered an HTML page or MCP app
+    Given a turn has an empty assistant text reply alongside an inline HTML render or MCP app
+    When the user searches the thread for "empty response"
+    Then that turn is not matched as "(empty response)"
+
+  # Upstream #27109: picking a sidebar search result scrolls the list to that thread.
+  @backlog @shared @priority-high
+  Scenario: Selecting a search result brings the thread into view
+    When the user chooses a sidebar search result for a thread outside the visible list
+    Then the search clears and the list scrolls to the opened thread
+
+  # Upstream #24637: video playback errors are excluded from thread search.
+  @backlog @shared @priority-low
+  Scenario: Video playback errors are excluded from thread search
+    Given a video has a generated failure description
+    When the user searches the thread for words found only in that description
+    Then the search returns no match
+
+  # Upstream #37022: show drag preview inside sidebar search results.
+  @backlog @desktop @priority-low
+  Scenario: Dragging a search result immediately identifies the thread
+    Given the user searched for a thread
+    When the user starts dragging a match as context
+    Then the thread being dragged is identified even within the results
+
+  # Upstream #31593: file mentions of __init__.py keep their name as the label.
+  @backlog @mc @shared
+  Scenario: File mentions are searchable by their literal names
+    Given a message mentions "pkg/__init__.py"
+    When the user searches for "__init__.py"
+    Then the message matches with the underscores intact
+
+  # Upstream #34402: keep thread find working with many matches in one row.
+  @backlog @shared @priority-high
+  Scenario: Find handles many matches in a single message
+    Given one message contains 200000 occurrences of "ab"
+    When the user finds "ab" in the thread
+    Then all 200000 matches can be visited in order
+
+  # Upstream #36768: pressing Escape while renaming a thread title in the header also closed the
+  # open in-thread find bar underneath.
+  @backlog @desktop @priority-low
+  Scenario: Pressing Escape cancels thread renaming without closing the in-thread find bar
+    Given the in-thread find bar is open in the active thread
+    And the user is renaming the thread title in the header
+    When the user presses Escape
+    Then renaming is cancelled and the in-thread find bar remains open

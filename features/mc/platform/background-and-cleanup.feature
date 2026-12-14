@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36649
+#   https://github.com/pingdotgg/t3code/pull/29027
 #   https://github.com/pingdotgg/t3code/pull/15738
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   apps/server-ex/lib/hal_c2/background_policy.ex (presets, leases, run_scope_work?)
@@ -14,6 +16,7 @@
 #   apps/server/src/background/BackgroundPolicy.ts (foreground rule, thermal, suspended, stale power)
 #   apps/server/src/background/HostPowerMonitor.ts (older reports ignored)
 #   https://github.com/pingdotgg/t3code/pull/24362
+#   https://github.com/pingdotgg/t3code/pull/25241
 
 Feature: Background work and storage cleanup on the MC
   The MC only does periodic work that a client in front is looking at, and within the
@@ -231,3 +234,25 @@ Feature: Background work and storage cleanup on the MC
     When the MC sweeps storage
     Then artifacts older than 3 days are removed
     And newer ones stay
+
+  # Upstream #36649: deleted projects keep their worktree cleanup policy.
+  @backlog @mc @shared @priority-high
+  Scenario: Retained worktrees keep the deleted project's cleanup policy
+    Given a project overrides automatic worktree cleanup and its worktrees are retained on deletion
+    When the user deletes the project and the MC restarts
+    Then cleanup still follows the project's override for those worktrees
+
+  # Upstream #25241: worktree storage cleanup could delete clean outer worktrees containing nested independent git repositories or unreadable subdirectories.
+  @backlog @mc
+  Scenario: Worktree cleanup retains worktrees containing nested git repositories or unreadable directories
+    Given an idle managed worktree looks clean at its root but contains a nested git repository, a bare repository layout, or an unreadable subdirectory
+    When storage cleanup scans managed worktrees
+    Then that worktree is retained rather than removed
+
+  # Upstream #29027: storage cleanup kept a finished thread's checkout outside the Scratch folder
+  # when it had no branch, but misreported the reason as "Thread is running or has pending work".
+  @backlog @mc @priority-low
+  Scenario: Storage cleanup names "Thread has no branch" for an idle branchless checkout outside Scratch
+    Given a finished idle thread points to a checkout outside the Scratch folder with no branch
+    When storage cleanup runs
+    Then the folder is kept and reported as "Thread has no branch" rather than busy

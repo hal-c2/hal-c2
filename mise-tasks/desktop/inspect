@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Open the desktop shell on Ljós as mise run desktop does, serving Ljós's MCP inspector (LJOS_MCP, default inspect,input,mutate,eval) for desktop:observe and desktop:attach"
+#MISE dir="{{config_root}}/apps/desktop"
+set -euo pipefail
+export LJOS_MCP="${LJOS_MCP:-inspect,input,mutate,eval}"
+# A turn past 100 ms warns on stderr with what it ran (off in release builds otherwise).
+export LJOS_TURN_BUDGET_MS="${LJOS_TURN_BUDGET_MS:-100}"
+exec "$(dirname "$0")/_default" "$@"

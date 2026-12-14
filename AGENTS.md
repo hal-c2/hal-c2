@@ -7,8 +7,8 @@ HAL-C2 is a minimal GUI for coding agents. It is a fork of [T3 Code](https://git
 HAL-C2 is:
 
 - **The MC** (`hal-c2-mc`, mission control): an Elixir/OTP server in `apps/server-ex`. Each machine runs one MC; MCs cluster and share one sidebar. Clients pair with it like any other environment.
-- **Ljós desktop** in `apps/desktop-ljos`: a Rust shell on Ljós running the QML bricks in `packages/qml`.
-- **Ljós mobile** in `apps/mobile-ljos`, the phone and tablet client: the desktop's Rust shell and QML bricks with a phone root, `HalC2.Mobile` in `packages/qml`. Android first.
+- **Ljós desktop** in `apps/desktop`: a Rust shell on Ljós running the QML bricks in `packages/qml`.
+- **Ljós mobile** in `apps/mobile`, the phone and tablet client: the desktop's Rust shell and QML bricks with a phone root, `HalC2.Mobile` in `packages/qml`. Android first.
 - **QML TUI** in `apps/tui`, rendered by opentui-qml.
 - **No web client.** There is no hosted web app and no locally served one.
 - **Threads move between machines**, including the agent's own session, so work started on one MC continues on another. Specified under `features/threads/`.
@@ -65,8 +65,8 @@ The most common defect in this repo is a change that works on the path you teste
 
 - `mise run install` installs the JS workspace and the MC's Elixir deps. Worktrees get the JS half (`vp i`) from the `hal-c2.json` setup script (a legacy `t3.json` is still read); if module resolution looks broken, it probably did not run.
 - The MC runs with `mise run mc` (from `apps/server-ex`, `mise exec -- mix hal_c2.server`). From any checkout or worktree it keeps dev state in the `elixir` level of the XDG `hal-c2-dev` directories, which are the developer's (rule 2). To run your own MC, point `HAL_C2_MC_HOME` at a scratch directory and `HAL_C2_MC_PORT` at a free port (`mise run mc --home <dir> --port <port>` does both).
-- The desktop runs with `mise run desktop` (or `mise run desktop-ljos`), paired with the running MC (`apps/desktop-ljos/README.md`). The terminal client runs with `mise run tui`.
-- The phone client runs on this machine with `mise run mobile` and on Android with `mise run mobile:android` (`apps/mobile-ljos/README.md`). It pairs with an MC by a pairing link (`mise run mc:pair`); its files go to the worktree's gitignored `.hal-c2/mobile-ljos`.
+- The desktop runs with `mise run desktop`, paired with the running MC (`apps/desktop/README.md`). The terminal client runs with `mise run tui`.
+- The phone client runs on this machine with `mise run mobile` and on Android with `mise run mobile:android` (`apps/mobile/README.md`). It pairs with an MC by a pairing link (`mise run mc:pair`); its files go to the worktree's gitignored `.hal-c2/mobile`.
 - Stop what you started, by the PID you tracked. See rule 1.
 
 ## Test data
@@ -95,7 +95,7 @@ An empty database is a bad test. Seed a scratch MC home with a copy of real data
 - **Do not run repo-wide checks.** No `vp check`, no `vp run -r test`, no `vp run -r typecheck` unless I ask. CI owns the full suite.
 - Backend behavior changes ship with focused tests for that behavior.
 - MC changes to a stateful service (a GenServer, supervisor, the event log, stream subscriptions, orchestration commands, auth, settings, scheduling, thread moves, the plugin host, and the MC part of a plugin under `plugins/`) or to a pure algebra such as `HalC2.Patch` ship with a property test in `apps/server-ex/prop`: extend the service's state machine model, or add one if it has none. A bug a property finds also gets a plain regression test in `test/`. The property tests are GPL-3.0 (PropCheck) and run apart from `mix test`, with `mise exec -- mix prop <files>`; read `apps/server-ex/prop/README.md` first, and never import them or PropCheck from `lib/` or `test/`.
-- The Ljós shells follow the same rule: a change to Rust whose behaviour depends on the order of calls and MC messages (the MC client, caches and stores, list models, controllers) ships with a proptest state machine property, and a bug one finds also gets a plain regression test. The desktop's live beside its hub tests under `apps/desktop-ljos/shell/tests`; the phone's are `apps/mobile-ljos/tests/*_prop.rs`, run with `mise run prop:mobile <names>`.
+- The Ljós shells follow the same rule: a change to Rust whose behaviour depends on the order of calls and MC messages (the MC client, caches and stores, list models, controllers) ships with a proptest state machine property, and a bug one finds also gets a plain regression test. The desktop's live beside its hub tests under `apps/desktop/shell/tests`; the phone's are `apps/mobile/tests/*_prop.rs`, run with `mise run prop:mobile <names>`.
 - A protocol between MCs or processes (thread moves, the cluster, leases) also has a Maude model in `apps/server-ex/proof`, checked over every interleaving, crash and partition up to a bound with `mise exec -- mix proof <files>`. Change the model with the code: the proof fails when they stop matching. Read `apps/server-ex/proof/README.md` first; Maude and ex_maude never reach `lib/`.
 - The server is event-sourced and its async flows emit typed receipts. Wait on receipts and worker drains, never on sleeps or polling. A test that needs a timeout to pass is wrong.
 - Upon request, user-visible frontend changes should get one integrated pass in a real client (`mise run desktop`, `mise run mobile`, `mise run tui`). The primary agent does this once after integrating. Subagents do not launch their own dev servers. Ask permission before doing computer use.
@@ -137,7 +137,7 @@ Full glossary with file links: `docs/internals/glossary.md`
 ## Where code lives
 
 - `apps/server-ex` - the MC (Elixir/OTP): run and test with `mise exec -- mix ...`; read its README first.
-- `apps/desktop-ljos` - the desktop: a Ljós Rust shell with its QML bricks in `packages/qml`. `apps/mobile-ljos` - the phone: desktop-ljos's shell with the phone's own controllers and its root, `HalC2.Mobile` in `packages/qml`; read `docs/internals/mobile.md` first. `apps/tui` - the QML TUI on opentui-qml; its scenarios run with `TUI_FEATURES="<globs>.feature" bun test ./features/runner.ts`.
+- `apps/desktop` - the desktop: a Ljós Rust shell with its QML bricks in `packages/qml`. `apps/mobile` - the phone: the desktop's shell with the phone's own controllers and its root, `HalC2.Mobile` in `packages/qml`; read `docs/internals/mobile.md` first. `apps/tui` - the QML TUI on opentui-qml; its scenarios run with `TUI_FEATURES="<globs>.feature" bun test ./features/runner.ts`.
 - The site lives in the `hal-c2/hal-c2-site` repo. `plugins/` holds the plugins. `native/` holds native helpers such as the SnapShot capture helpers and libghostty-vt.
 - `features/` - the Gherkin behaviour ledger; see `features/README.md`.
 - `packages/contracts` - Effect/Schema contracts plus small derived helpers. No heavy runtime logic.

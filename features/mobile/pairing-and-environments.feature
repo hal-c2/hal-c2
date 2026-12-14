@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28322
 #   https://github.com/pingdotgg/t3code/pull/17677
 #   https://github.com/pingdotgg/t3code/pull/15107
 #   https://github.com/pingdotgg/t3code/pull/17092
@@ -28,16 +29,16 @@
 #   apps/mobile/src/lib/storage.test.ts, connection.ts (what the phone keeps of an environment, unreadable saved lists)
 #   apps/mobile/src/lib/authClientMetadata.ts (how the phone presents itself when it pairs)
 #   apps/mobile/app.config.ts (local network usage, camera)
-#   apps/mobile-ljos/src/pairing.rs (pairing.pair, pairing.forget; pairing with another beside the first:
+#   apps/mobile/src/pairing.rs (pairing.pair, pairing.forget; pairing with another beside the first:
 #     pairing.add, pairing.cancel, SavedEnvironmentsController; a link from outside the app is shown and never
 #     spent: openLink; a session is saved before it is paired with)
 #   https://github.com/hal-c2/hal-c2/issues/1092 (several environments at once)
-#   apps/mobile-ljos/src/scanner.rs (the camera while the scanner shows, camera access, a code that is not a pairing
+#   apps/mobile/src/scanner.rs (the camera while the scanner shows, camera access, a code that is not a pairing
 #     code, a camera that gives no picture: scanner.retry)
-#   apps/mobile-ljos/src/scan_camera.rs (a camera that does not start or stops, a device with none)
-#   apps/mobile-ljos/src/qr_reader.rs (reading a QR code off a camera frame)
-#   apps/mobile-ljos/src/main.rs (the handler of hal-c2: links)
-#   apps/mobile-ljos/android/AndroidManifest.qt.xml (hal-c2://pair, the camera permission)
+#   apps/mobile/src/scan_camera.rs (a camera that does not start or stops, a device with none)
+#   apps/mobile/src/qr_reader.rs (reading a QR code off a camera frame)
+#   apps/mobile/src/main.rs (the handler of hal-c2: links)
+#   apps/mobile/android/AndroidManifest.qt.xml (hal-c2://pair, the camera permission)
 #   packages/qml/HalC2/Mobile/PairingScreen.qml
 #   packages/qml/HalC2/Mobile/ScanScreen.qml
 #   packages/qml/HalC2/Bricks/PairingSettings.qml (the environment in Settings, pairing with another,
@@ -301,7 +302,7 @@ Feature: Pairing a phone with environments
     Then "My MacBook" is listed once
 
   # From here to the links: the first environment is the phone's own connection, and every other
-  # one is paired beside it on a connection of its own (apps/mobile-ljos/src/pairing.rs).
+  # one is paired beside it on a connection of its own (apps/mobile/src/pairing.rs).
   @mobile
   Scenario: A paired phone is told pairing with another environment adds it beside the first
     Given the phone is paired with "My MacBook"
@@ -828,3 +829,10 @@ Feature: Pairing a phone with environments
     When the user switches "Alpha" off in the list of environments
     Then "Alpha" is off and "Beta" stays on
     And "Alpha"'s details are not opened
+
+  # Upstream #28322: removing an environment no longer fails when a queued message can't be read.
+  @backlog @mobile @priority-high
+  Scenario: Unreadable local drafts cannot prevent removing an environment
+    Given a queued message or composer draft on the phone cannot be read
+    When the user removes its environment
+    Then removal succeeds and the cleanup failure is logged
