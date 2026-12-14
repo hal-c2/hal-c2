@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32738
 #   https://github.com/pingdotgg/t3code/pull/32713
 #   https://github.com/pingdotgg/t3code/pull/25947
 #   https://github.com/pingdotgg/t3code/pull/34509
@@ -1801,3 +1802,10 @@ Feature: Acting on a pull request
     Given a project checkout is a fork whose GitHub base repository is the upstream repository
     When the user creates a pull request from a branch pushed to the fork
     Then the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds
+
+  # Upstream #32738: fast-forward-only repositories can merge pull requests.
+  @backlog @mc @shared
+  Scenario: Forgejo accepts a fast-forward only merge
+    Given a Forgejo repository permits only fast-forward merges
+    When the user merges an eligible pull request
+    Then the target advances to the head without a merge commit

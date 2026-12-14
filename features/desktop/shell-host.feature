@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35806
+#   https://github.com/pingdotgg/t3code/pull/35056
 #   https://github.com/pingdotgg/t3code/pull/24421
 #   https://github.com/pingdotgg/t3code/pull/29672
 #   https://github.com/pingdotgg/t3code/pull/34512
@@ -59,6 +61,13 @@ Feature: The desktop app runs its own MC
     Then the app closes
 
   Rule: Starting the desktop app starts its MC and connects to it
+
+    # Upstream #35056: wait for the server's database upgrade instead of reporting a failed start.
+    @backlog @mc @desktop @priority-high
+    Scenario: Desktop startup waits for a database upgrade
+      Given the local MC is still upgrading its database after three minutes
+      When the desktop checks startup progress
+      Then it keeps waiting for the upgrade without reporting startup failure
 
     @desktop @backlog-desktop
     Scenario: Starting the desktop app starts an MC with the desktop's HAL-C2 home
@@ -683,6 +692,14 @@ Feature: The desktop app runs its own MC
       And the desktop app quits with a failure code
 
   Rule: What only a browser tab did has no replacement
+
+    # Upstream #35806: "Try again" recovers from a failed page chunk load.
+    # Dropped because the native desktop ships without web page scripts.
+    @dropped @desktop
+    Scenario: Try again recovers a failed web page import
+      Given a failed page script download is cached and the script becomes available
+      When the user chooses Try again
+      Then the web client reloads and opens the page
 
     # Legacy: apps/web/src/lib/chunkReloadGuard.ts. The native app ships whole; nothing loads lazily from a server.
     @dropped @desktop

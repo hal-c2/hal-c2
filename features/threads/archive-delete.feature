@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26078
 #   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
@@ -357,3 +358,10 @@ Feature: Archiving and deleting threads
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
     Then the session of "t1" is let go and its MCP credentials no longer work
+
+  # Upstream #26078: archive refuses a thread with running delegated tasks.
+  @backlog @mc @shared @priority-high
+  Scenario: Archiving waits for delegated work
+    Given an idle thread has a running task delegated through the MC
+    When the user tries to archive the thread
+    Then the MC refuses and leaves the thread available to receive the result

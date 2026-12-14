@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35781
+#   https://github.com/pingdotgg/t3code/pull/35778
 #   https://github.com/pingdotgg/t3code/pull/34595
 #   https://github.com/pingdotgg/t3code/pull/29879
 #   https://github.com/pingdotgg/t3code/pull/24744
@@ -511,3 +513,17 @@ Feature: Committing with written or generated messages
     When the user commits only "sub/dir/a.txt"
     Then the commit holds only "sub/dir/a.txt"
     And "b.txt" remains uncommitted
+
+  # Upstream #35778: Commit finishes a merge resolved to the current branch's tree.
+  @backlog @mc @shared
+  Scenario: Commit finishes a merge resolved entirely in favour of the current branch
+    Given a resolved merge has no changes against HEAD
+    When the user commits
+    Then the merge commit records both parents
+
+  # Upstream #35781: a failed commit keeps the commit message you typed.
+  @backlog @shared @priority-high
+  Scenario: A rejected commit keeps the typed message
+    Given a hook rejects the user's commit
+    When the user tries to commit again
+    Then the message they wrote is still available

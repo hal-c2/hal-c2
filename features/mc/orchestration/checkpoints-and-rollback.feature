@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23671
 #   https://github.com/pingdotgg/t3code/pull/28431
 #   https://github.com/pingdotgg/t3code/pull/23624
 #   https://github.com/pingdotgg/t3code/pull/18395
@@ -684,3 +685,10 @@ Feature: Checkpoints, diffs and rewinding
     When the user rewinds "t1" to run 1 restoring files
     Then the rewind fails
     And the leftover worktree folder and its untracked file are put back in place
+
+  # Upstream #23671: new turns wait for overlapping checkpoint file restores.
+  @backlog @mc @priority-high
+  Scenario: New turns wait for overlapping file restores
+    Given a thread is restoring checkpoint files while provider rollback is pending
+    When another turn starts in the same checkout through a symlink or an overlapping parent or child folder
+    Then provider work waits until the restore finishes

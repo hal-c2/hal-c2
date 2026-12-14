@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35700
 #   https://github.com/pingdotgg/t3code/pull/34101
 #   plugins/dictation/plugin.json (the settings, the composer.actions slot)
 #   plugins/dictation/mc/dictation.ex (the speech backend: the transcription program, the recording's life)
@@ -90,3 +91,10 @@ Feature: Dictation
     Given removing filler words is on
     When a transcript reads "First paragraph." and then "Second paragraph." after a blank line
     Then the text keeps the blank line between them
+
+  # Upstream #35700: a C# dictionary term no longer rewrites standalone letters.
+  @backlog @mc @priority-low
+  Scenario: A dictionary entry for C# leaves a lone letter alone
+    Given the speech dictionary contains "C#"
+    When the user dictates "type c here"
+    Then the standalone "c" stays "c"

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35715
 #   https://github.com/pingdotgg/t3code/pull/27376
 #   https://github.com/pingdotgg/t3code/pull/20764
 #   https://github.com/pingdotgg/t3code/pull/17396
@@ -227,6 +228,12 @@ Feature: Settings search and navigation
       Then every navigation group exposes a heading name, including visually hidden headings for the unnamed groups
 
   Rule: Searching settings
+
+    # Upstream #35715: find scheduled tasks in Settings search.
+    @backlog @shared
+    Scenario: Settings search finds scheduled tasks
+      When the user searches settings for "scheduled" and opens Scheduled tasks
+      Then the user reaches the scheduled tasks settings
 
     @desktop
     Scenario: Search results show each setting with its section

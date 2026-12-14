@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35768
+#   https://github.com/pingdotgg/t3code/pull/33214
+#   https://github.com/pingdotgg/t3code/pull/33389
 #   https://github.com/pingdotgg/t3code/pull/29595
 #   https://github.com/pingdotgg/t3code/pull/23848
 #   https://github.com/pingdotgg/t3code/pull/25052
@@ -1185,12 +1188,13 @@ Feature: Threads that work on or link pull requests
     When it delegates a task
     Then the child thread starts with no pull request links
 
+  # Upstream #33214: a watch holds a thread while checks are pending.
   @backlog @shared
-  Scenario: A thread watching a pull request stays in Working between wakes
+  Scenario: A thread stays in Working between wakes while checks run
     Given a thread whose agent ended its turn while watching a pull request
-    When nothing has woken it yet
+    When checks are still running and nothing has woken it yet
     Then the thread stays in Working with a "Waiting" status and does not settle by itself
-    And it returns to the inbox when the watch ends, the pull request merges or closes, the agent asks a question, or the run fails
+    And it returns to the inbox when the checks finish, the watch ends, the pull request merges or closes, the agent asks a question, or the run fails
 
   @backlog @shared
   Scenario: The composer names the pull request a waiting thread watches
@@ -1241,3 +1245,32 @@ Feature: Threads that work on or link pull requests
     And a closed pull request offers reopen
     And a draft offers ready for review
     And a pull request from another repository acts through that repository's project
+
+  # Upstream #33389: reject PR watches when hosting dependencies are unavailable.
+  @backlog @mc @shared
+  Scenario: A watch requires the tools to read the pull request
+    Given the MC has no glab command
+    When an agent asks to watch a GitLab merge request
+    Then the request names the missing command and saves no watch
+
+  # Upstream #33214: a watched PR stops holding its thread once its checks finish.
+  @backlog @mc @shared @priority-high
+  Scenario: Finished checks release the thread without ending the watch
+    Given the agent has finished and only its pull request watch is keeping the thread working
+    When the last check finishes or needs human approval
+    Then the thread returns to the inbox with a completion alert
+    And the watch can still wake the agent for comments or conflicts
+
+  # Upstream #33214: a watched PR stops holding its thread once its checks finish.
+  @backlog @mc @shared @priority-high
+  Scenario: A push invalidates the previous checks
+    Given the agent pushes a fix while an earlier check read is in flight
+    When the old result arrives as the agent finishes
+    Then the thread keeps waiting for checks on the new head
+
+  # Upstream #35768: fork PR worktrees no longer fail when a local branch owns the t3code/pr-<n> prefix.
+  @backlog @mc @shared
+  Scenario: A fork checkout avoids branch prefix collisions
+    Given a local branch already owns the prefix intended for a fork pull request
+    When the user opens the pull request in a worktree
+    Then the worktree uses a free branch name and preserves the existing branch

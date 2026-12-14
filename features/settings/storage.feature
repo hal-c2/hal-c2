@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35941
+#   https://github.com/pingdotgg/t3code/pull/25735
 #   https://github.com/pingdotgg/t3code/pull/25883
 #   https://github.com/pingdotgg/t3code/pull/32941
 #   https://github.com/pingdotgg/t3code/pull/31069
@@ -45,6 +47,20 @@ Feature: Storage cleanup
     Given an MC with a project "api"
 
   Rule: The MC removes worktrees only when nothing can be lost
+
+    # Upstream #35941: unchanged-worktree cleanup waits for the thread to settle or archive.
+    @backlog @mc @priority-high
+    Scenario: Unchanged worktrees stay until settlement or archive
+      Given only unchanged worktree cleanup is enabled for an idle thread without new commits
+      When the MC sweeps before the thread is settled or archived
+      Then the sweep keeps the worktree
+
+    # Upstream #25735: storage cleanup treats symlinked spellings of a worktree as one checkout.
+    @backlog @mc @priority-high
+    Scenario: A symlink cannot hide a shared checkout from cleanup
+      Given two independent threads use the same worktree through real and symlinked paths
+      When one becomes eligible for storage cleanup
+      Then the MC keeps the checkout as shared
 
     @mc
     Scenario Outline: A worktree is removed by the rule the user turned on
@@ -127,11 +143,12 @@ Feature: Storage cleanup
 
     # Upstream #27175: in a repository with no remote, unchanged-worktree cleanup failed with
     # "No git remote is configured" and left the worktrees behind.
+    # Upstream #35941: the unchanged rule waits for settlement or archive.
     @backlog @mc
     Scenario Outline: Unchanged worktrees of a repository without a remote are compared with its checkout
       Given "api" has no remote and its own checkout is on <checkout>
       And the user turned on deleting unchanged worktrees
-      And an idle thread's worktree <commits>
+      And a settled thread's worktree <commits>
       When the MC sweeps storage
       Then the worktree is <outcome>
 

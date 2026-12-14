@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35929
 #   https://github.com/pingdotgg/t3code/pull/29575
 #   https://github.com/pingdotgg/t3code/pull/27960
 #   https://github.com/pingdotgg/t3code/pull/29579
@@ -788,3 +789,9 @@ Feature: Reviewing working tree and branch changes
     Given the user scrolled far down the diff tab of a thread with many changed files
     When the user switches to a thread in another repository and returns
     Then the diff tab keeps loading files until the saved scroll position is reachable and restores it
+
+  # Upstream #35929: TF400733 throttling fails diffs as rate-limited.
+  @backlog @mc @shared
+  Scenario: Azure DevOps throttling cannot produce a partial diff
+    When Azure DevOps reports TF400733 without an HTTP status while reading a file
+    Then the diff fails with a rate limit error instead of showing an empty file change

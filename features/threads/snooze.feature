@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35661
 #   https://github.com/pingdotgg/t3code/pull/17118
 #   https://github.com/pingdotgg/t3code/pull/21019
 #   https://github.com/pingdotgg/t3code/pull/21026
@@ -469,3 +470,10 @@ Feature: Snoozing threads
       | event                                    |
       | the agent starts a turn with the message |
       | the agent session fails                  |
+
+  # Upstream #35661: snooze no longer waits two minutes after a steered queued message.
+  @backlog @mc @shared @priority-high
+  Scenario: Steering with queued input leaves Snooze ready at turn end
+    Given the user steered a running turn with a queued message
+    When the turn finishes
+    Then the user can snooze the thread immediately

@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26127
+#   https://github.com/pingdotgg/t3code/pull/32854
+#   https://github.com/pingdotgg/t3code/pull/25862
 #   https://github.com/pingdotgg/t3code/pull/28255
 #   https://github.com/pingdotgg/t3code/pull/34580
 #   https://github.com/pingdotgg/t3code/pull/26055
@@ -243,6 +246,26 @@ Feature: Agents drive the preview browser
         | a failure without any details | Preview automation client desktop-1 returned a malformed response for click. |
 
   Rule: Agents use the preview tools
+
+    # Upstream #26127: preview_navigate returns the committed page when load is slow.
+    @backlog @mc
+    Scenario: A slow resource does not hide a successful navigation
+      Given a document has committed but an image is still loading
+      When the agent's navigation wait expires
+      Then the result names the committed page and reports that it is still loading
+
+    # Upstream #32854: preview resize and status report the real size of desktop tabs.
+    @backlog @mc @desktop
+    Scenario: Agents see the applied desktop viewport
+      When the agent resizes a desktop browser tab
+      Then the resize result and subsequent status both give the size the page actually received
+
+    # Upstream #25862: bound stalled screenshot captures.
+    @backlog @mc @desktop
+    Scenario: A stalled screenshot releases the preview
+      Given a hidden desktop tab stops answering screenshot requests
+      When the agent requests a screenshot
+      Then the capture times out after three seconds and the tab accepts other actions
 
     @mc
     Scenario: An agent opens a preview and it follows the user's preference

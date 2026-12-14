@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35658
 #   https://github.com/pingdotgg/t3code/pull/27859
 #   https://github.com/pingdotgg/t3code/pull/25511
 #   https://github.com/pingdotgg/t3code/pull/28044
@@ -1167,3 +1168,11 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user opens the model choices for Codex
     Then the favourites list does not open empty
     And a favourite whose model is gone can still be unfavourited in settings
+
+  # Upstream #35658: auto-balanced drafts recheck machine load before sending.
+  @backlog @mc @desktop @tui @priority-high
+  Scenario: Auto balance checks load again at first send
+    Given another eligible machine became less busy while the user wrote an automatic draft
+    When the user sends the first message
+    Then the choice uses fresh load readings and the chosen machine's context
+    And the selected models and worktree base are preserved

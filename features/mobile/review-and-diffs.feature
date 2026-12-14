@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34207
+#   https://github.com/pingdotgg/t3code/pull/35682
 #   https://github.com/pingdotgg/t3code/pull/24276
 #   https://github.com/pingdotgg/t3code/pull/24682
 #   https://github.com/pingdotgg/t3code/pull/24602
@@ -872,3 +874,23 @@ Feature: Reviewing changes on a phone
     Given the user opens a pull request review, inline comment or comment edit sheet on Android
     When the keyboard opens or the comment text grows tall
     Then the sheet content scrolls so the submit action stays reachable
+
+  # Upstream #35682: refreshing a review diff keeps unfolded files open.
+  @backlog @mobile
+  Scenario: An unfolded file stays open across diff refreshes
+    Given the user unfolded a file in review
+    When another file changes and the diff refreshes
+    Then the first file remains unfolded
+
+  # Upstream #35682: refreshing a review diff keeps unfolded files open.
+  @backlog @mobile
+  Scenario: Two changes at one path have independent review states
+    Given a file replaced by a symlink appears as a deletion and an addition
+    When the user unfolds and marks the deletion viewed
+    Then the addition stays folded and unviewed
+
+  # Upstream #34207: Android sheets scroll without per-feature platform checks.
+  @backlog @mobile @priority-low
+  Scenario: Android users can reach every linked pull request
+    When the user scrolls a long Git overview on Android
+    Then even the last linked pull request is reachable

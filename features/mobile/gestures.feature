@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33852
 #   https://github.com/pingdotgg/t3code/pull/23205
 #   https://github.com/pingdotgg/t3code/pull/17648
 #   https://github.com/pingdotgg/t3code/pull/21401
@@ -425,3 +426,10 @@ Feature: Touch gestures on a phone
     Given the user settled a thread and the MC has not answered yet
     When the user un-settles the thread
     Then the thread is active once the MC answers
+
+  # Upstream #33852: retain inline image zoom on iOS.
+  @backlog @mobile @priority-low
+  Scenario: An inline image stays zoomed where the user pinched
+    When the user pinches to enlarge part of a chat image on iOS and lets go
+    Then that part remains enlarged in the conversation
+    And zooming back to fit lets the user scroll the conversation again

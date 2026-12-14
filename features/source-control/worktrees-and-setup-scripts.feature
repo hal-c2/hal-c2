@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35769
+#   https://github.com/pingdotgg/t3code/pull/35718
 #   https://github.com/pingdotgg/t3code/pull/32927
 #   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
@@ -204,6 +206,7 @@ Feature: Worktrees and setup scripts
     When the temporary branch is renamed to "feature/add-tax"
     Then the subagent keeps the branch of the worktree it moved to
 
+  # Upstream #35718: native subagents recheck the branch after a prefixed rename.
   @mc @backlog @priority-low
   Scenario: A provider's own subagent made on the temporary branch records the worktree's current branch
     Given the temporary branch of a new worktree was renamed to "feature/add-tax"
@@ -863,6 +866,7 @@ Feature: Worktrees and setup scripts
     When a worktree is created
     Then submodules are not initialized
 
+  # Upstream #35718: temporary branches use the project's static prefix.
   @mc @priority-low
   Scenario Outline: A temporary worktree branch gets its name from the prefix
     Given <state>
@@ -955,3 +959,17 @@ Feature: Worktrees and setup scripts
     When that worktree is removed on Windows or another platform
     Then the HEAD watch checks whether its git directory still exists and closes once it is gone
     And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #35718: honor worktree prefixes when automatic naming fails.
+  @backlog @mc @shared
+  Scenario: Automatic naming failure preserves the project prefix
+    Given the project uses the branch prefix "team/"
+    When automatic naming of a new worktree fails
+    Then the temporary branch name still starts with "team/"
+
+  # Upstream #35769: restored worktrees find pushed thread work on a non-origin remote.
+  @backlog @mc @shared @priority-high
+  Scenario: Recreating a worktree recovers pushed work from the primary remote
+    Given a thread's worktree and branch are gone and its only remote is "upstream"
+    When the user restores the worktree
+    Then the branch starts at its pushed tip on "upstream"

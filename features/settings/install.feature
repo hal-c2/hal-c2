@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35854
 #   https://github.com/pingdotgg/t3code/pull/21592
 #   https://github.com/pingdotgg/t3code/pull/33150
 #   https://github.com/pingdotgg/t3code/pull/33153
@@ -321,3 +322,9 @@ Feature: Installing and uninstalling
   Scenario: The desktop's Linux packages install no file another local user can change
     When the desktop app is installed from its Linux package
     Then no installed file or folder of the app can be written by other users or its group
+
+  # Upstream #35854: name the archive when its download fails.
+  @backlog @mc @priority-low
+  Scenario: A failed installer identifies the missing archive
+    When the release archive download fails in a noninteractive install
+    Then the error names the archive that could not be downloaded

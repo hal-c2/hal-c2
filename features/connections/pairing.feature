@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35690
 #   https://github.com/pingdotgg/t3code/pull/27817
 #   https://github.com/pingdotgg/t3code/pull/22089
 #   https://github.com/pingdotgg/t3code/pull/23343
@@ -495,3 +496,10 @@ Feature: Pairing a client with an environment
     When the first server dies uncleanly leaving the route pointing at a dead loopback port
     Then the surviving MC detects the dead route on its periodic check and repairs Tailscale Serve to point at itself
     But if the user removes the route entirely with "tailscale serve off", the MC respects that and does not re-add it
+
+  # Upstream #35690: t3 pair's protocol mismatch hint keeps --base-dir.
+  @backlog @mc
+  Scenario: Pairing advice preserves a custom home
+    Given the pairing command and MC speak different protocols
+    When the operator requests a link for a custom home containing spaces
+    Then the suggested command selects the same home as one quoted argument

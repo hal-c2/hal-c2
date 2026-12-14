@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35739
+#   https://github.com/pingdotgg/t3code/pull/35681
+#   https://github.com/pingdotgg/t3code/pull/35677
 #   https://github.com/pingdotgg/t3code/pull/33189
 #   https://github.com/pingdotgg/t3code/pull/34306
 #   https://github.com/pingdotgg/t3code/pull/27419
@@ -617,3 +620,22 @@ Feature: Streaming the agent's reply
     Then the row says "Starting Claude" (or "Starting" when no provider session is known) instead of "Thinking"
     And as soon as the provider emits its first turn update, the label changes to "Thinking"
     And runs still preparing a workspace keep showing workspace setup instead
+
+  # Upstream #35677: collapsed reasoning previews no longer split an emoji.
+  @backlog @shared @priority-low
+  Scenario: A shortened thought ends before a split emoji
+    When the cutoff in a collapsed reasoning preview falls inside an emoji
+    Then the preview stops just before the emoji
+
+  # Upstream #35681: long screen-reader announcements keep emoji whole at the cutoff.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Shortened announcements end on whole characters
+    When a screen reader announcement would cut an emoji at the message or step limit
+    Then the announcement ends before that emoji
+
+  # Upstream #35739: screen readers at Everything hear context compaction start.
+  @backlog @desktop @mobile
+  Scenario: Everything announces compaction as it starts
+    Given the user chose Everything for screen reader announcements
+    When context compaction begins
+    Then the screen reader announces "Compacting context"

@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27209
+#   https://github.com/pingdotgg/t3code/pull/33036
+#   https://github.com/pingdotgg/t3code/pull/32334
 #   https://github.com/pingdotgg/t3code/pull/23486
 #   https://github.com/pingdotgg/t3code/pull/32830
 #   https://github.com/pingdotgg/t3code/pull/30709
@@ -1003,3 +1006,23 @@ Feature: Moving through a thread and following links
     Given a long thread was started by an agent with no user turn and has earlier messages and work rows
     When the user clicks "Load earlier turns" from the initial snapshot
     Then the MC resolves the cursor against the unfolded rows and returns the adjacent earlier page without dropping middle messages
+
+  # Upstream #32334: triple-click selects the whole line around links and file chips.
+  @backlog @desktop @priority-low
+  Scenario: Selecting a line includes its links
+    When the user triple-clicks text on a line containing a web link and a file reference
+    Then the selection spans the whole line including both references
+
+  # Upstream #33036: minimap Next turn no longer sticks on adjacent user messages.
+  @backlog @desktop
+  Scenario: Next turn advances past consecutive messages
+    Given two user messages in a row precede a later turn
+    When the user chooses Next turn twice from the first message
+    Then the conversation advances to the second message and then the later turn
+
+  # Upstream #27209: arrow and page keys scroll the conversation again after a click or F6.
+  @backlog @desktop @priority-high
+  Scenario: Keyboard scrolling follows conversation focus
+    Given the user focuses the conversation by clicking empty space or using F6
+    When the user presses an arrow or page key
+    Then the conversation scrolls in the requested direction

@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35951
+#   https://github.com/pingdotgg/t3code/pull/35869
+#   https://github.com/pingdotgg/t3code/pull/35862
+#   https://github.com/pingdotgg/t3code/pull/35844
+#   https://github.com/pingdotgg/t3code/pull/35866
+#   https://github.com/pingdotgg/t3code/pull/35836
+#   https://github.com/pingdotgg/t3code/pull/35805
+#   https://github.com/pingdotgg/t3code/pull/26959
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/33604
 #   https://github.com/pingdotgg/t3code/pull/34246
@@ -2892,3 +2900,75 @@ Feature: ACP registry agents
     When the user sends a follow-up message
     Then the MC retries the prompt until the agent accepts it and completes the turn
     And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
+
+  # Upstream #26959: agents get T3's runtime notes once per session, not on every message.
+  @backlog
+  Scenario: An ACP session receives runtime notes once per revision
+    Given an ACP agent received the runtime notes with its first prompt
+    When another prompt arrives in that session
+    Then the agent receives the notes again only if they changed
+
+  # Upstream #35805: ACP terminal MCP calls answer interleaved server requests.
+  @backlog
+  Scenario: An MCP ping can finish during an ACP terminal call
+    Given an MCP server waits for a ping reply before returning a tool result
+    When an ACP agent calls the tool from its terminal
+    Then the MC replies on the same session and the agent receives the result
+
+  # Upstream #35836: ACP streamed chunks compare message ids exactly.
+  @backlog @shared
+  Scenario: ACP message identifiers preserve whitespace
+    When an agent streams chunks under "reply" and " reply "
+    Then the conversation shows two separate messages
+
+  # Upstream #35866: compaction is refused when Kiro does not advertise _kiro/session/compact.
+  @backlog @shared
+  Scenario: Kiro compaction requires advertised support
+    Given Kiro did not advertise its compact session extension
+    When the user requests compaction
+    Then the request is refused as unsupported without starting a failing turn
+
+  # Upstream #35844: linked terminal output no longer reopens a completed tool call.
+  @backlog @shared
+  Scenario: Late terminal output leaves a completed ACP call complete
+    Given the agent marked a tool call complete
+    When its linked terminal prints more output
+    Then the call still shows as complete
+
+  # Upstream #35862: root tool content replacements replace streamed output.
+  @backlog @shared
+  Scenario: A full ACP tool result replaces streamed content
+    Given a tool in the root session streamed partial output
+    When the agent replaces its content with the final result
+    Then only the final result appears as output
+
+  # Upstream #35862: root tool content replacements replace streamed output.
+  @backlog @shared
+  Scenario: A streamed ACP diff preserves preceding text
+    When an ACP tool streams text followed by a patch
+    Then the output includes the text followed by the patch
+
+  # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
+  @backlog @shared
+  Scenario: ACP v2 can clear earlier tool details
+    When the agent clears the title and content of a tool call with explicit null values in ACP v2
+    Then the old title and content disappear
+
+  # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
+  @backlog @shared
+  Scenario: ACP tool input replacement discards obsolete arguments
+    When an ACP v2 agent replaces a tool's input with only a new path
+    Then the displayed arguments contain only that path
+
+  # Upstream #35951: ACP threads accept a model change after their session detaches.
+  @backlog @shared @priority-high
+  Scenario: A detached ACP thread accepts a different model
+    Given settling detached the session but kept the native conversation
+    When the user chooses another model and sends a message
+    Then the next session uses that model for the same conversation
+
+  # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
+  @backlog @shared
+  Scenario: An ACP v1 null name preserves the tool's identity
+    When an ACP v1 agent sends a null name while updating a named tool call
+    Then the call keeps its original name

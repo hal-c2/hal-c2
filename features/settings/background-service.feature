@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35968
+#   https://github.com/pingdotgg/t3code/pull/35966
+#   https://github.com/pingdotgg/t3code/pull/35958
+#   https://github.com/pingdotgg/t3code/pull/34128
+#   https://github.com/pingdotgg/t3code/pull/35691
 #   https://github.com/pingdotgg/t3code/pull/34524
 #   https://github.com/pingdotgg/t3code/pull/29244
 #   https://github.com/pingdotgg/t3code/pull/23541 (dropped)
@@ -43,6 +48,33 @@ Feature: Background activity and the background service
     Then the user is told which launcher ran, which version the update needs, and how to install it
 
   Rule: Background activity follows the user's profile
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc
+    Scenario: An MC crash releases its hold on idle sleep
+      Given an agent is keeping the computer awake
+      When the MC exits unexpectedly
+      Then the computer can sleep again
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc @shared
+    Scenario: The user can allow idle sleep during agent work
+      When the user disables keeping the computer awake during agent work
+      Then the MC lets the computer sleep even during a turn
+      And enabling it again keeps the machine awake during active work
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc
+    Scenario: Idle sleep returns after the last active run
+      Given the last active agent finishes or starts waiting for an answer or approval
+      When 60 seconds pass without another active run
+      Then the MC releases its hold on idle sleep
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc @shared
+    Scenario: Agent work prevents idle sleep by default
+      When an agent begins preparing a turn with the default settings
+      Then the MC keeps the computer awake through startup and execution
 
     @mc
     Scenario Outline: Each profile sets how often background work runs
@@ -255,6 +287,33 @@ Feature: Background activity and the background service
       And restoring defaults clears the legacy interval too
 
   Rule: The background service keeps the MC running
+
+    # Upstream #35968: refuse a Linux service for a T3 home systemd cannot load.
+    @backlog @mc
+    Scenario: Installation rejects an executable path systemd cannot load
+      Given the home puts a quote or backslash in the Linux service executable path
+      When the user installs the background service
+      Then the installer explains the invalid path before writing runtime or service state
+
+    # Upstream #35966: launcher repoints the unit the systemd manager loads.
+    @backlog @mc
+    Scenario: An update repairs the unit systemd actually loads
+      Given the Linux service and the user manager have different configuration directories
+      When the service updates its runtime
+      Then the unit loaded by the manager points to the updated executable
+
+    # Upstream #35958: service launcher keeps a T3 home that ends in a space.
+    @backlog @mc @priority-low
+    Scenario: The service keeps a trailing space in its home
+      When the background service starts with a home whose name ends in a space
+      Then it reads service state from that exact home
+
+    # Upstream #35691: t3 status no longer suggests --no-lan under a T3CODE_HOST override.
+    @backlog @mc @priority-low
+    Scenario: Service status respects an explicit listen address
+      Given a host override decides where the service listens
+      When the user checks service status
+      Then the advice omits the suggestion to disable the old LAN default
 
     @mc
     Scenario: The service starts the MC again after an update restart

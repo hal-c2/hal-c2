@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35874
+#   https://github.com/pingdotgg/t3code/pull/35771
+#   https://github.com/pingdotgg/t3code/pull/35779
+#   https://github.com/pingdotgg/t3code/pull/35775
+#   https://github.com/pingdotgg/t3code/pull/26191
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -922,3 +927,38 @@ Feature: How clients reach an environment
     When the user opens SSH host suggestions in Add environment
     Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
     And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
+
+  # Upstream #26191: an SSH reconnect during a desktop update no longer locks the updated app out of its T3 home.
+  @backlog @mc @desktop @priority-high
+  Scenario: SSH reconnect waits out a desktop update
+    Given a remote desktop has stopped its MC to install an update
+    When the SSH client reconnects during the restart
+    Then it joins the updated MC without claiming its home for a second server
+
+  # Upstream #35775: timed-out SSH commands no longer leave a proxy helper running.
+  @backlog @mc @desktop @priority-low
+  Scenario: A timed-out SSH command leaves no proxy running
+    Given a proxy helper ignores the request to terminate
+    When the SSH command times out
+    Then the helper is forcibly stopped after one second
+
+  # Upstream #35779: an alias no longer hides known_hosts entries on other ports.
+  @backlog @desktop @priority-low
+  Scenario: SSH aliases hide only matching ports
+    Given an alias names a host on port 22 and known_hosts lists it on port 2222 too
+    When the user looks for SSH hosts
+    Then the alias and the address on port 2222 are both available
+
+  # Upstream #35771: host discovery follows Include globs in directory components.
+  @backlog @desktop @priority-low
+  Scenario: SSH discovery follows wildcard directories
+    Given the SSH configuration includes "teams/*/hosts.conf"
+    When the user looks for SSH hosts
+    Then aliases from each matching file are suggested
+
+  # Upstream #35874: a slow reconnect no longer replaces a healthy port forward.
+  @backlog @desktop
+  Scenario: A slow healthy SSH forward survives reconnect
+    Given an existing SSH forward takes three seconds to answer
+    When the desktop reconnects
+    Then it keeps the existing forward

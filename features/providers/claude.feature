@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23831
+#   https://github.com/pingdotgg/t3code/pull/35737
+#   https://github.com/pingdotgg/t3code/pull/26668
+#   https://github.com/pingdotgg/t3code/pull/33806
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -3154,3 +3158,30 @@ Feature: Claude
     When the user runs native "/clear" and Claude initializes a new session id
     Then the thread records the new session id
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
+
+  # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+  @backlog @shared @priority-high
+  Scenario: Claude's context meter follows its environment window
+    Given Auto-compact after is blank and CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
+    When the user checks Claude's context meter
+    Then the compaction marker uses the 150000 token window
+
+  # Upstream #26668: Claude background commands show how long they have run.
+  @backlog @shared
+  Scenario: Claude background commands show elapsed time
+    When the user checks a command Claude is running in the background
+    Then the user sees how long it has been running
+
+  # Upstream #35737: Claude's auto-compact setting now wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+  @backlog @shared @priority-high
+  Scenario: An explicit Claude compaction window overrides the environment
+    Given CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
+    When the user sets Auto-compact after to 180000 and starts Claude
+    Then Claude and the context meter both use 180000 tokens
+
+  # Upstream #23831: show self-resumed Claude subagents as running.
+  @backlog @shared @priority-high
+  Scenario: A Claude subagent can resume while its parent is idle
+    Given a background subagent reported completion while waiting
+    When Claude resumes it under its original task while the parent is idle
+    Then the same subagent shows as running in the thread and lineage with live progress

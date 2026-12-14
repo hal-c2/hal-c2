@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35709
 #   https://github.com/pingdotgg/t3code/pull/24803
 #   https://github.com/pingdotgg/t3code/pull/14626
 #   https://github.com/pingdotgg/t3code/pull/18854
@@ -642,3 +643,9 @@ Feature: Pull requests linked to a thread
     When the sync sweep runs 15 minutes after the last read
     Then the host is asked about "acme/app#12"
     And a read a client asks for reaches the host at once
+
+  # Upstream #35709: watched GitHub pull requests react when a check suite completes.
+  @backlog @mc @shared @plugin-github
+  Scenario: A completed GitHub check suite refreshes a watched pull request
+    When GitHub reports a completed check suite on the watched head commit
+    Then the MC refreshes the checks for the agent and open clients before the next sweep
