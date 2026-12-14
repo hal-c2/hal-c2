@@ -161,20 +161,35 @@ export const ScheduledTaskSchedule = Schema.Union([
 });
 export type ScheduledTaskSchedule = typeof ScheduledTaskSchedule.Type;
 
+const ScheduledTaskIntervalUpsertSchedule = Schema.Struct({
+  type: Schema.Literal("interval").annotate({
+    description: "Select interval scheduling.",
+  }),
+  everyMs: ScheduledTaskIntervalMs.check(
+    Schema.isGreaterThanOrEqualTo(MIN_SCHEDULED_TASK_INTERVAL_MS),
+  ).annotate({
+    description: "Interval in milliseconds, with a minimum of 60000 (one minute).",
+  }),
+}).annotate({
+  description: "Run repeatedly after a fixed number of milliseconds.",
+});
+
+/**
+ * A timed schedule as a save writes it: what a Space page's cadence takes, since only a
+ * scheduled task has a webhook URL.
+ */
+export const ScheduledTaskTimedUpsertSchedule = Schema.Union([
+  ScheduledTaskIntervalUpsertSchedule,
+  ScheduledTaskFixedTimeSchedule,
+  ScheduledTaskOnceSchedule,
+]).annotate({
+  description: "Writable schedule. Pass an object with type 'interval', 'fixed_time' or 'once'.",
+});
+export type ScheduledTaskTimedUpsertSchedule = typeof ScheduledTaskTimedUpsertSchedule.Type;
+
 /** Mutation model: newly created or updated interval schedules run at most once per minute. */
 export const ScheduledTaskUpsertSchedule = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("interval").annotate({
-      description: "Select interval scheduling.",
-    }),
-    everyMs: ScheduledTaskIntervalMs.check(
-      Schema.isGreaterThanOrEqualTo(MIN_SCHEDULED_TASK_INTERVAL_MS),
-    ).annotate({
-      description: "Interval in milliseconds, with a minimum of 60000 (one minute).",
-    }),
-  }).annotate({
-    description: "Run repeatedly after a fixed number of milliseconds.",
-  }),
+  ScheduledTaskIntervalUpsertSchedule,
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskOnceSchedule,
   ScheduledTaskWebhookUpsertSchedule,

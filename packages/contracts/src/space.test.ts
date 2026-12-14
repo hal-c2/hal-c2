@@ -8,6 +8,7 @@ import {
   SpaceCreateInput,
   SpaceDeckCreateInput,
   SpacePageAskAgentInput,
+  SpacePageScheduleSetInput,
   SpaceSlideMoveInput,
 } from "./space.ts";
 
@@ -18,8 +19,17 @@ const decodeDeck = Schema.decodeUnknownSync(SpaceDeckCreateInput);
 const decodeSlideMove = Schema.decodeUnknownSync(SpaceSlideMoveInput);
 const decodeAsk = Schema.decodeUnknownSync(SpacePageAskAgentInput);
 const decodeInsert = Schema.decodeUnknownSync(SpaceBlockInsertInput);
+const decodeScheduleSet = Schema.decodeUnknownSync(SpacePageScheduleSetInput);
 
 describe("Space contracts", () => {
+  it("updates a live page on a timed cadence, never on a webhook", () => {
+    const page = { spaceId: "s", pageId: "p", instruction: "Refresh the numbers" };
+    expect(
+      decodeScheduleSet({ ...page, cadence: { type: "interval", everyMs: 60_000 } }).cadence,
+    ).toEqual({ type: "interval", everyMs: 60_000 });
+    expect(() => decodeScheduleSet({ ...page, cadence: { type: "webhook" } })).toThrow();
+  });
+
   it("refuses a Space with a blank name", () => {
     expect(() => decodeCreate({ name: "  " })).toThrow();
   });

@@ -1483,9 +1483,14 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     {status, headers}
   end
 
+  # Only this connection's socket messages, so the scenario's other mail (shell
+  # pushes, closed sockets of earlier clients) stays in the mailbox.
   defp response(conn, ref, status, headers) do
+    socket = Mint.HTTP.get_socket(conn)
+
     receive do
-      message ->
+      message
+      when is_tuple(message) and tuple_size(message) >= 2 and elem(message, 1) == socket ->
         {:ok, conn, parts} = Mint.HTTP.stream(conn, message)
 
         {status, headers, done} =

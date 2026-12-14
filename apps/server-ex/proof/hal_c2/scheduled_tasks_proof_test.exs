@@ -89,10 +89,10 @@ defmodule HalC2.ScheduledTasksProofTest do
       # the task has no run (else it answers busy), but answers at once and leaves no
       # caller waiting on the run; the run itself is the modelled one from there on.
       # prop/hal_c2/scheduled_task_webhooks_prop_test.exs checks what it lets through.
-      "HalC2.ScheduledTasks.deliver/2" =>
+      "HalC2.ScheduledTasks.deliver/3" =>
         "starts a run under run-now's guard with no caller waiting; its checks are the webhook property's",
       "HalC2.ScheduledTasks handle_call {:deliver, _, _}" =>
-        "the same start as deliver/2: run-now's guard, no caller waiting on the run",
+        "the same start as deliver/3: run-now's guard, no caller waiting on the run",
       "HalC2.ScheduledTasks.webhook/2" => "reads a task and its URL token: #{@plain}",
       "HalC2.ScheduledTasks.webhook_deliveries/1" => @plain,
       "HalC2.ScheduledTasks.webhook_url/1" => @plain,

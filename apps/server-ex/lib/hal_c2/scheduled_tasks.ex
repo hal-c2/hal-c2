@@ -47,7 +47,7 @@ defmodule HalC2.ScheduledTasks do
   that does not answer in time is left for the next tick (`by_space/4`).
 
   A task whose trigger is a webhook has no next run: a request to its URL runs it
-  (`webhook/2`, `deliver/2`, `HalC2.ScheduledTasks.WebhookEndpoint`). The URL's token
+  (`webhook/2`, `deliver/3`, `HalC2.ScheduledTasks.WebhookEndpoint`). The URL's token
   and the signature's secret are MC secrets named after the task
   (`HalC2.Secrets`), never in its flow. Its timer record keeps the delivery log
   (`webhookDeliveries`, the last 50 that passed its checks, and `webhookIgnored`,
@@ -88,6 +88,7 @@ defmodule HalC2.ScheduledTasks do
   @webhook_ignored 20
   @webhook_key_ms 7 * 24 * 60 * 60_000
   @webhook_keys 2_000
+  @no_auto_actions "This MC does not run tasks on its own."
   # A webhook task's id is part of its URL and of its secret's file name.
   @url_id ~r/^[A-Za-z0-9_-]{1,128}$/
 
@@ -175,18 +176,19 @@ defmodule HalC2.ScheduledTasks do
 
       true ->
         # A webhook's token is kept before its flow is saved, so the task has
-        # its URL as soon as it is one.
-        if webhook?(input["schedule"]), do: put_webhook_secrets(id, secret)
+        # its URL as soon as it is one. A task becoming one gets a new token and
+        # only the secret it is given: a URL or secret left from before is never
+        # its again.
+        if webhook?(input["schedule"]),
+          do: put_webhook_secrets(id, secret, if(webhook_task?(parts), do: :keep, else: :new))
 
-        case save_task(id, input, parts) do
-          :ok ->
-            if Map.has_key?(input, "schedule") and not webhook?(input["schedule"]),
-              do: delete_webhook_secrets(id)
-
-            {:ok, %{"task" => view_entry(id)}}
-
-          {:error, _} = failed ->
-            failed
+        with :ok <- save_task(id, input, parts),
+             :ok <-
+               if(Map.has_key?(input, "schedule") and not webhook?(input["schedule"]),
+                 do: delete_webhook_secrets(id),
+                 else: :ok
+               ) do
+          {:ok, %{"task" => view_entry(id)}}
         end
     end
   end
@@ -225,7 +227,8 @@ defmodule HalC2.ScheduledTasks do
       refused = Webhook.refused(schedule) ->
         {:error, refused}
 
-      schedule["signature"] != nil and secret == nil and webhook_secrets(id)["secret"] == nil ->
+      schedule["signature"] != nil and secret == nil and
+          (stored == %{} or webhook_secrets(id)["secret"] == nil) ->
         {:error, "A signature needs its secret."}
 
       true ->
@@ -257,12 +260,14 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
-  # Keeps the task's token, made the first time, and a new secret when one is given.
-  defp put_webhook_secrets(id, secret, token \\ nil) do
-    stored = webhook_secrets(id)
+  # Writes the task's token and secret. `:keep` keeps the stored token (made the first
+  # time) and `:rotate` makes a new one, both keeping the stored secret unless given
+  # one; `:new` keeps nothing stored, for a task becoming a webhook.
+  defp put_webhook_secrets(id, secret, how) do
+    stored = if how == :new, do: %{}, else: webhook_secrets(id)
 
     secrets = %{
-      "token" => token || stored["token"] || new_token(),
+      "token" => (how == :keep && stored["token"]) || new_token(),
       "secret" => secret || stored["secret"]
     }
 
@@ -272,9 +277,18 @@ defmodule HalC2.ScheduledTasks do
     :ok
   end
 
+  # `{:error, %{"message" => ...}}` when they are still there, so the save or
+  # delete that dropped them says so and running it again retries.
   defp delete_webhook_secrets(id) do
-    if Regex.match?(@url_id, id), do: HalC2.Secrets.delete(webhook_secret_name(id))
-    :ok
+    with true <- Regex.match?(@url_id, id),
+         {:error, reason} <- HalC2.Secrets.remove(webhook_secret_name(id)) do
+      error(
+        "This task's old webhook URL and secret could not be removed (#{:file.format_error(reason)}). Try again.",
+        id
+      )
+    else
+      _ -> :ok
+    end
   end
 
   defp new_token, do: Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
@@ -353,21 +367,27 @@ defmodule HalC2.ScheduledTasks do
             )
 
           _owner ->
-            # The timer record first: ending it answers whoever waits on its run.
-            if parts.timer, do: GenServer.call(__MODULE__, {:delete, parts.timer["id"]})
-
-            case Flows.delete(id) do
-              {:ok, _} ->
-                delete_webhook_secrets(id)
-                {:ok, %{"id" => id}}
-
-              {:error, %{"message" => message}} ->
-                error(message, id)
-
-              other ->
-                other
+            # Its webhook secrets first, so a delete that cannot remove them
+            # leaves the task whole and can be run again. Then the timer record:
+            # ending it answers whoever waits on its run.
+            with :ok <- delete_webhook_secrets(id) do
+              if parts.timer, do: GenServer.call(__MODULE__, {:delete, parts.timer["id"]})
+              delete_flow(id)
             end
         end
+    end
+  end
+
+  defp delete_flow(id) do
+    case Flows.delete(id) do
+      {:ok, _} ->
+        {:ok, %{"id" => id}}
+
+      {:error, %{"message" => message}} ->
+        error(message, id)
+
+      other ->
+        other
     end
   end
 
@@ -430,15 +450,17 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
+  defp webhook_task?(nil), do: false
+
   defp webhook_task?(parts),
     do: webhook?(HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}))
 
   # --- webhooks ----------------------------------------------------------------
 
   @doc """
-  The webhook task `id` whose URL token is `token`: `{:ok, hook}` for
-  `deliver/2`, else `:not_found` — for a wrong token, an unknown task and a task
-  that does not run on a webhook alike, so the URL tells a guesser nothing.
+  The webhook task `id` whose URL token is `token`: `{:ok, hook}`, else
+  `:not_found` — for a wrong token, an unknown task and a task that does not run
+  on a webhook alike, so the URL tells a guesser nothing.
   """
   def webhook(id, token) when is_binary(id) and is_binary(token) do
     with %{"token" => stored} = secrets <- webhook_secrets(id),
@@ -455,14 +477,29 @@ defmodule HalC2.ScheduledTasks do
   def webhook(_id, _token), do: :not_found
 
   @doc """
-  Runs a webhook task for a request (`HalC2.ScheduledTasks.Webhook.request/3`),
-  checked in this order: its signature (401), its filters (202, logged as
-  filtered), the task being on (202), 60 deliveries a minute (429), its
-  duplicate key (202, logged as a duplicate), and its run still going (503,
-  the key not kept, so a retry runs). One that passes starts a run whose prompt
-  is filled in from the request, and answers `{:accepted, delivery_id}` at once.
+  Runs the webhook task `id` for a request (`HalC2.ScheduledTasks.Webhook.request/3`)
+  to its URL with `token`, checked in this order: the token (`:not_found`), its
+  signature (401), its filters (202, logged as filtered), the task being on and this
+  MC running tasks on its own (202), 60 deliveries a minute (429), its duplicate
+  key (202, logged as a duplicate; 429 when it holds as many keys as it keeps), and
+  its run still going (503, the key not kept, so a retry runs). One that passes
+  starts a run, which fills its prompt in from the request, and answers
+  `{:accepted, delivery_id}` at once.
+
+  The token, the task and its settings are read under the task's save lock, as a
+  rotation and a save change them, so a request is never let in on a URL or
+  secret that was replaced while its body was read.
   """
-  def deliver(%{parts: parts, schedule: schedule, secret: secret}, request) do
+  def deliver(id, token, request) do
+    locked(id, fn ->
+      case webhook(id, token) do
+        {:ok, hook} -> admit(hook, request)
+        :not_found -> :not_found
+      end
+    end)
+  end
+
+  defp admit(%{parts: parts, schedule: schedule, secret: secret}, request) do
     signed = Webhook.signed?(schedule["signature"], secret, request)
 
     filtered =
@@ -474,20 +511,23 @@ defmodule HalC2.ScheduledTasks do
       end
 
     key =
-      case Webhook.key((schedule["dedupe"] || %{})["replayKey"], request) do
-        nil -> nil
-        key -> Base.encode16(:crypto.hash(:sha256, key), case: :lower)
+      case signed and Webhook.key((schedule["dedupe"] || %{})["replayKey"], request) do
+        key when is_binary(key) -> Base.encode16(:crypto.hash(:sha256, key), case: :lower)
+        other when other in [:too_large, false, nil] -> other
       end
 
     info = %{
       signed: signed,
       filtered: filtered,
       enabled: parts.flow["enabled"] == true,
-      key: key,
-      prompt: Webhook.render((parts.send["config"] || %{})["prompt"] || "", request)
+      key: if(is_binary(key), do: key),
+      # Filled in by the run, once the request is let in (`fire_run/4`).
+      prompt: {(parts.send["config"] || %{})["prompt"] || "", request}
     }
 
-    GenServer.call(__MODULE__, {:deliver, ensure_timer(parts), info})
+    if key == :too_large,
+      do: {:refused, 413, "The request's duplicate request key is over 2 MiB."},
+      else: GenServer.call(__MODULE__, {:deliver, ensure_timer(parts), info})
   end
 
   @doc "A webhook task's delivery log, newest first."
@@ -513,7 +553,7 @@ defmodule HalC2.ScheduledTasks do
   @doc "Gives a webhook task a new URL; the old one stops working at once."
   def rotate_webhook_token(%{"id" => id}) do
     with_webhook(id, fn ->
-      put_webhook_secrets(id, nil, new_token())
+      put_webhook_secrets(id, nil, :rotate)
       url_answer(id)
     end)
   end
@@ -838,11 +878,14 @@ defmodule HalC2.ScheduledTasks do
     if title != parts.flow["name"], do: Flows.rename(id, title)
 
     if Map.has_key?(input, "schedule") do
-      Flows.update_node(%{
-        "flowId" => id,
-        "nodeId" => parts.schedule["id"],
-        "config" => Flows.schedule_config(input["schedule"])
-      })
+      Flows.update_node(
+        %{
+          "flowId" => id,
+          "nodeId" => parts.schedule["id"],
+          "config" => Flows.schedule_config(input["schedule"])
+        },
+        webhook: true
+      )
     end
 
     Flows.update_node(%{
@@ -905,12 +948,15 @@ defmodule HalC2.ScheduledTasks do
 
   defp add_task_node(flow_id, type, x, config) do
     {:ok, node} =
-      Flows.add_node(%{
-        "flowId" => flow_id,
-        "type" => type,
-        "position" => %{"x" => x, "y" => 0},
-        "config" => config
-      })
+      Flows.add_node(
+        %{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => x, "y" => 0},
+          "config" => config
+        },
+        webhook: true
+      )
 
     node
   end
@@ -1018,7 +1064,10 @@ defmodule HalC2.ScheduledTasks do
         # A run this MC was in the middle of when it stopped did not finish.
         task =
           if task["lastRunStatus"] == "running",
-            do: finished(task, {:error, "The server stopped during this run."}, now()),
+            do:
+              task
+              |> stopped_deliveries()
+              |> finished({:error, "The server stopped during this run."}, now()),
             else: task
 
         {task["id"], task}
@@ -1182,19 +1231,25 @@ defmodule HalC2.ScheduledTasks do
   def handle_call({:put_page_task, input}, _from, state) do
     existing = state.tasks[input["id"]]
 
-    if invalid_schedule?(input["schedule"]) do
-      {:reply, error("The schedule is not valid.", input["id"]), state}
-    else
-      enabled = if existing, do: existing["enabled"], else: true
+    cond do
+      invalid_schedule?(input["schedule"]) ->
+        {:reply, error("The schedule is not valid.", input["id"]), state}
 
-      task =
-        input
-        |> Map.merge(%{"enabled" => enabled, "creationSource" => "space"})
-        |> build(existing, now())
-        |> Map.put("page", input["page"])
+      # A page's record has no URL to be called on; it updates on a timed schedule.
+      webhook?(input["schedule"]) ->
+        {:reply, error("A page updates on a timed schedule, not a webhook.", input["id"]), state}
 
-      state = state |> heard(task) |> put(task) |> changed()
-      {:reply, {:ok, %{"task" => state.tasks[task["id"]]}}, state}
+      true ->
+        enabled = if existing, do: existing["enabled"], else: true
+
+        task =
+          input
+          |> Map.merge(%{"enabled" => enabled, "creationSource" => "space"})
+          |> build(existing, now())
+          |> Map.put("page", input["page"])
+
+        state = state |> heard(task) |> put(task) |> changed()
+        {:reply, {:ok, %{"task" => state.tasks[task["id"]]}}, state}
     end
   end
 
@@ -1289,6 +1344,11 @@ defmodule HalC2.ScheduledTasks do
         {state, delivery} = ignored_entry(state, task, "paused", "The task is paused.", at)
         {:reply, {:ignored, "paused", delivery}, state}
 
+      # The same switch that keeps timed tasks from firing (`handle_info(:tick)`).
+      not Application.get_env(:hal_c2, :auto_actions, true) ->
+        {state, delivery} = ignored_entry(state, task, "paused", @no_auto_actions, at)
+        {:reply, {:ignored, "paused", delivery}, state}
+
       length(hits) >= @webhook_rate ->
         {:reply, {:refused, 429, "This task takes #{@webhook_rate} requests a minute."},
          ignored(state, task, "rateLimited", "Over #{@webhook_rate} requests a minute.", at)}
@@ -1300,6 +1360,13 @@ defmodule HalC2.ScheduledTasks do
           ignored_entry(state, task, "duplicate", "Its duplicate request key was seen.", at)
 
         {:reply, {:ignored, "duplicate", delivery}, state}
+
+      # A key is kept its whole week: a full store turns new keys away rather than
+      # forgetting one early, which would let its request run twice.
+      info.key != nil and map_size(keys) >= webhook_keys() ->
+        state = put_in(state.webhook_hits[id], [ms | hits])
+        message = "This task holds #{webhook_keys()} duplicate request keys. Send it again later."
+        {:reply, {:refused, 429, message}, ignored(state, task, "rateLimited", message, at)}
 
       running?(state, id) ->
         state = put_in(state.webhook_hits[id], [ms | hits])
@@ -1322,7 +1389,7 @@ defmodule HalC2.ScheduledTasks do
 
         task =
           task
-          |> Map.put("webhookKeys", capped_keys(keys))
+          |> Map.put("webhookKeys", keys)
           |> Map.put(
             "webhookDeliveries",
             Enum.take([entry | task["webhookDeliveries"] || []], @webhook_deliveries)
@@ -1332,7 +1399,7 @@ defmodule HalC2.ScheduledTasks do
           %{state | webhook_hits: Map.put(state.webhook_hits, id, [ms | hits])}
           |> put(task)
           |> start_run(task, "webhook", nil, %{
-            "webhookPrompt" => info.prompt,
+            prompt: info.prompt,
             delivery: delivery,
             key: info.key
           })
@@ -1503,8 +1570,7 @@ defmodule HalC2.ScheduledTasks do
     {pid, ref} =
       :erlang.spawn_opt(
         fn ->
-          fired = Map.merge(running, Map.take(extras, ["webhookPrompt"]))
-          send(parent, {:run_done, self(), fire(fired, fire_key, thread_id)})
+          send(parent, {:run_done, self(), fire_run(running, extras, fire_key, thread_id)})
         end,
         [:link, :monitor]
       )
@@ -1531,6 +1597,17 @@ defmodule HalC2.ScheduledTasks do
     |> Map.update!(:runs, &Map.put(&1, pid, run))
     |> changed()
   end
+
+  # A webhook run fills its prompt in from its request here, in the run, so a
+  # request turned away never pays for it; a prompt over its size fails the run.
+  defp fire_run(task, %{prompt: {template, request}}, fire_key, thread_id) do
+    case Webhook.render(template, request) do
+      {:ok, prompt} -> fire(Map.put(task, "webhookPrompt", prompt), fire_key, thread_id)
+      {:error, _message} = failed -> failed
+    end
+  end
+
+  defp fire_run(task, _extras, fire_key, thread_id), do: fire(task, fire_key, thread_id)
 
   defp arm_timeout(pid, delay \\ nil),
     do: Process.send_after(self(), {:run_timeout, pid}, delay || run_timeout_ms())
@@ -1874,13 +1951,32 @@ defmodule HalC2.ScheduledTasks do
 
   defp recent_keys(_keys, _ms), do: %{}
 
-  defp capped_keys(keys) when map_size(keys) <= @webhook_keys, do: keys
-
-  defp capped_keys(keys),
-    do: keys |> Enum.sort_by(&elem(&1, 1), :desc) |> Enum.take(@webhook_keys) |> Map.new()
+  # How many duplicate keys a task holds; `:scheduled_tasks_webhook_keys` lowers it for
+  # the property test, which cannot send 2000 requests.
+  defp webhook_keys,
+    do: Application.get_env(:hal_c2, :scheduled_tasks_webhook_keys, @webhook_keys)
 
   defp release_key(task, nil), do: task
   defp release_key(task, key), do: Map.update(task, "webhookKeys", %{}, &Map.delete(&1, key))
+
+  # The deliveries whose run a stopped MC cut short, failed as their run is.
+  defp stopped_deliveries(%{"webhookDeliveries" => [_ | _] = deliveries} = task) do
+    deliveries =
+      Enum.map(deliveries, fn
+        %{"status" => "running"} = entry ->
+          Map.merge(entry, %{
+            "status" => "failed",
+            "error" => "The server stopped during this run."
+          })
+
+        entry ->
+          entry
+      end)
+
+    %{task | "webhookDeliveries" => deliveries}
+  end
+
+  defp stopped_deliveries(task), do: task
 
   defp delivered(task, nil, _result), do: task
 

@@ -76,8 +76,12 @@ defmodule HalC2.Flows.Nodes.Schedule do
     run_at = text(config, "runAt")
 
     cond do
+      # Checked as written, so a signature holding its secret is refused, not
+      # read past (`schedule/1` reads only what a signature is).
       is_map(config["webhook"]) ->
-        case HalC2.ScheduledTasks.Webhook.refused(schedule(config)) do
+        written = Map.put(schedule(config), "signature", config["webhook"]["signature"])
+
+        case HalC2.ScheduledTasks.Webhook.refused(written) do
           nil -> :ok
           message -> {:error, message}
         end
@@ -118,7 +122,12 @@ defmodule HalC2.Flows.Nodes.Schedule do
   def schedule(%{"webhook" => %{} = hook}) do
     %{
       "type" => "webhook",
-      "signature" => hook["signature"],
+      # Only what a signature is: its secret is never read from a node.
+      "signature" =>
+        case hook["signature"] do
+          %{} = signature -> Map.take(signature, ~w(header encoding prefix))
+          other -> other
+        end,
       "filters" => hook["filters"] || [],
       "dedupe" => hook["dedupe"] || %{}
     }

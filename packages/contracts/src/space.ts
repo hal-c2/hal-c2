@@ -19,7 +19,7 @@ import { ChatAttachment, UploadChatAttachment } from "./chatAttachment.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
-import { ScheduledTaskRunStatus, ScheduledTaskUpsertSchedule } from "./scheduledTask.ts";
+import { ScheduledTaskRunStatus, ScheduledTaskTimedUpsertSchedule } from "./scheduledTask.ts";
 
 /**
  * Spaces hold Pages that people and agents write together, and slide decks. Clients
@@ -75,7 +75,7 @@ export type SpaceProjectSpace = typeof SpaceProjectSpace.Type;
  */
 export const SpacePageSchedule = Schema.Struct({
   instruction: TrimmedNonEmptyString,
-  cadence: ScheduledTaskUpsertSchedule,
+  cadence: ScheduledTaskTimedUpsertSchedule,
   /** False while the update is paused. */
   enabled: Schema.Boolean,
   /** Null while paused, or while the page is in the trash. */
@@ -670,7 +670,7 @@ export const SpacePageScheduleSetInput = Schema.Struct({
   spaceId: SpaceId,
   pageId: SpacePageId,
   instruction: TrimmedNonEmptyString,
-  cadence: ScheduledTaskUpsertSchedule,
+  cadence: ScheduledTaskTimedUpsertSchedule,
 });
 export type SpacePageScheduleSetInput = typeof SpacePageScheduleSetInput.Type;
 

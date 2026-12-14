@@ -1494,6 +1494,13 @@ export function makeV3Session(input: {
         WS_METHODS.scheduledTasksSetEnabled,
       ),
       [WS_METHODS.scheduledTasksRunNow]: scheduledTaskCommand(WS_METHODS.scheduledTasksRunNow),
+      ...Object.fromEntries(
+        [
+          WS_METHODS.scheduledTasksListWebhookDeliveries,
+          WS_METHODS.scheduledTasksWebhookUrl,
+          WS_METHODS.scheduledTasksRotateWebhookToken,
+        ].map((tag) => [tag, scheduledTaskCommand(tag)]),
+      ),
       [WS_METHODS.serverRefreshProviders]: refreshProviders,
       [WS_METHODS.providerConsumeResetCredit]: consumeResetCredit,
       [WS_METHODS.serverUpdateProvider]: forward(
