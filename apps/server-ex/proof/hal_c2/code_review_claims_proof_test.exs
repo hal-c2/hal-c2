@@ -76,13 +76,19 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_info {:start_deadline, _}" =>
         ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
-      "HalC2Plugins.CodeReview handle_call {:take, _, _}" => ~w(offer takes failedAt taken),
+      "HalC2Plugins.CodeReview handle_call {:take, _, _}" =>
+        ~w(offer takes failedAt taken claimedThere there take-late withdrawn),
+      "HalC2Plugins.CodeReview handle_call {:untake, _, _}" => ~w(untake withdrawn halt),
+      "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer),
+      "HalC2Plugins.CodeReview handle_info {:nodeup, _}" => ~w(connect wake reoffer offerable),
+      "HalC2Plugins.CodeReview handle_info :reoffer" => ~w(reoffer offerable boot),
+      "HalC2Plugins.CodeReview state :withdrawn" => ~w(withdrawn take-late),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
       "HalC2Plugins.CodeReview handle_info {:polled, _}" => ~w(polled pump away orAway),
       "HalC2Plugins.CodeReview handle_info {:resume, _}" => ~w(resume pump),
       "HalC2Plugins.CodeReview handle_info {:DOWN, _, :process, _, _}" => "polled",
       "HalC2Plugins.CodeReview handle_info {:nodedown, _}" => ~w(nodedown relook on),
-      "HalC2Plugins.CodeReview handle_info :peer_claims" => "peer-claims",
+      "HalC2Plugins.CodeReview handle_info :peer_claims" => ~w(peer-claims orHanded),
       "HalC2Plugins.CodeReview handle_info {:elsewhere_seen, _, _, _}" =>
         ~w(elsewhere-seen relook shown restarting away orAway),
       "HalC2Plugins.CodeReview state :reviews" => ~w(rv rowOf withHeld applied queued holding),
@@ -137,9 +143,6 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:settings, _}" =>
         "a save applies from the next step: the model looks at any time, starts a queued review in the step that queues it and has no display",
       "HalC2Plugins.CodeReview handle_cast {:launched, _}" => @shown,
-      "HalC2Plugins.CodeReview handle_info {:nodeup, _}" =>
-        "a machine back in reach no longer shows out of reach, nor a review held while it was apart as held; " <>
-          @shown,
       "HalC2Plugins.CodeReview handle_info _" =>
         "nodeup and the rest change nothing; connect stands for a nodeup",
       "HalC2Plugins.CodeReview state :settings" => @look,
@@ -270,7 +273,11 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "A commit a machine posted just before it restarted is published without posting it again",
         "Machines out of each other's reach each have only their share of the limits",
         "A machine that cannot run review sandboxes leaves the review to one that can",
-        "A review that needs a sandbox fails when no machine of the cluster can run it"
+        "A review that needs a sandbox fails when no machine of the cluster can run it",
+        "A review handed over to be sandboxed is refused by a machine that cannot open one",
+        "A review handed over too late to be waited for is stopped",
+        "A review handed to a machine still running another commit stays shown there",
+        "A review that failed for want of a sandbox moves to a machine that can run it once they meet"
       ]
     }
 
@@ -442,5 +449,46 @@ defmodule HalC2.CodeReviewClaimsProofTest do
          %{proof: proof} do
       refute_reachable(proof, unquote(init), "unsafe", [])
     end
+  end
+
+  # b is still running its review of an earlier head when a hands the new head to it:
+  # a shows the review there until b's run ends, rather than looking again at every
+  # :peer_claims and taking the review back (#1836).
+  @tag shard: :handoff
+  test "a machine that handed its review over does not look again and again while the other runs an earlier head",
+       %{proof: proof} do
+    refute_reachable(proof, "pending(true)", "polling", [])
+    refute_reachable(proof, "pending(true)", "unsafe", [])
+    assert_reachable(proof, "pending(false)", "polling")
+  end
+
+  # The review a, which cannot open review sandboxes, failed alone gets done once b,
+  # which can, connects (#1833).
+  @tag shard: :handoff
+  test "a review that failed for want of a sandbox gets done when a machine that can run it joins",
+       %{proof: proof} do
+    assert_ltl(proof, "rejoin", "<> [] boxed", fair: ~w(connect reoffer unoffered) ++ @handing)
+    refute_reachable(proof, "rejoin", "unsafe", [])
+  end
+
+  # The same with b connected throughout as a's plugin restarts: no {:nodeup, ...} comes,
+  # and the plugin offers it on its own; a restart while it offers it, too.
+  @tag shard: :handoff
+  test "a review that failed for want of a sandbox gets done when its plugin restarts with a machine that can run it connected",
+       %{proof: proof} do
+    for init <- ~w[restarted(false) restarted(true)] do
+      assert_ltl(proof, init, "<> [] boxed", fair: ~w(restart reoffer unoffered) ++ @handing)
+      refute_reachable(proof, init, "unsafe", [])
+    end
+  end
+
+  # A take that comes after a stopped waiting for it is stopped, or refused if the
+  # withdrawal came first (#1835).
+  @tag shard: :handoff
+  test "a take that came after the machine handing the review over stopped waiting does not stay",
+       %{proof: proof} do
+    init = "boxless(0,0,0,0,0,0,0,1)"
+    assert_reachable(proof, init, "lateTake")
+    refute_deadlock(proof, init, "settledTake", besides: proof.rules -- ["untake"])
   end
 end
