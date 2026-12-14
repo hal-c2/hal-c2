@@ -83,7 +83,9 @@ ShellWindow {
     function dismissOverlays() {
         if (root.compact && root.sidebarVisible)
             Shell.dispatch("sidebar.toggle");
-        if (root.inspectorOverlay && rightPanel.open)
+        // Only a sheet that shows: an inspector hidden behind a plugin's
+        // page keeps its open state for the thread.
+        if (root.inspectorOverlay && root.inspectorShown)
             Shell.dispatch("rightPanel.toggle");
     }
 
