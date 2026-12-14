@@ -401,6 +401,47 @@ fn the_menu_bar_gets_each_commands_key_and_where_it_runs() {
 }
 
 #[test]
+fn the_menu_bar_is_built_once_per_run_not_once_per_command() {
+    let (hub, keymap) = hub();
+    let commands = Commands::of(&hub.engine);
+    // Starting: once per controller that adds commands, not once per
+    // command.
+    assert!(
+        keymap.menu_builds() * 4 < commands.len() as u64,
+        "{} builds for {} commands",
+        keymap.menu_builds(),
+        commands.len()
+    );
+    let before = keymap.menu_builds();
+    Bridge::main(&hub.engine).hold(&hub.engine, || {
+        for n in 0..100 {
+            commands.add(
+                &hub.engine,
+                &format!("test.many.{n}"),
+                &format!("Many {n}"),
+                |_| {},
+            );
+        }
+        commands.set_enabled(&hub.engine, "test.many.7", false);
+    });
+    assert_eq!(keymap.menu_builds() - before, 1);
+    let menu = keymap.menu();
+    assert_eq!(menu["test.many.99"]["title"], "Many 99");
+    assert_eq!(menu["test.many.7"]["enabled"], false);
+    // keybindings.json reloaded: every row's label changes, one build.
+    push(
+        &hub,
+        json!([{"key": "mod+shift+y", "command": "diff.toggle"}]),
+    );
+    assert_eq!(keymap.menu_builds() - before, 2);
+    assert_eq!(keymap.menu()["diff.toggle"]["chrome"], "Ctrl+Shift+Y");
+    // Outside any run, a change shows at once.
+    commands.set_title(&hub.engine, "test.many.0", "First");
+    assert_eq!(keymap.menu_builds() - before, 3);
+    assert_eq!(keymap.menu()["test.many.0"]["title"], "First");
+}
+
+#[test]
 fn a_pushed_rule_applies_at_once_and_is_confirmed_once_in_two_seconds() {
     let (hub, keymap) = hub();
     assert_eq!(keymap.shortcut_label(&hub.engine, "thread.undo"), "Ctrl+Z");
