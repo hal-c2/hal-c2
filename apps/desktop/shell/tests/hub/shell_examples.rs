@@ -1094,6 +1094,49 @@ fn every_menu_item_runs_a_command_the_shell_has() {
         .map(|(command, _)| command.as_str())
         .collect();
     assert!(missing.is_empty(), "no such commands: {missing:?}");
+    // Each item is enabled as its command is: a command that can't run is
+    // greyed out, and read out as such.
+    let mut differ = Vec::new();
+    walk_items(&example, &mut |engine, item| {
+        if let Value::Object(entry) = engine.read_by_name(item, "entry") {
+            let runs = engine.read_by_name(entry, "enabled") == Value::Bool(true);
+            let shown = engine.read_by_name(item, "enabled") == Value::Bool(true);
+            if runs != shown {
+                differ.push(text(engine, item, "command"));
+            }
+        }
+    });
+    assert!(
+        differ.is_empty(),
+        "enabled unlike their commands: {differ:?}"
+    );
+    // One that can't run any more is greyed out.
+    let commands = hal_c2_shell::commands::Commands::of(&example.engine);
+    commands.set_enabled(&example.engine, "chat.new", false);
+    let mut example = example;
+    example.window.settle().unwrap();
+    let mut greyed = Vec::new();
+    walk_items(&example, &mut |engine, item| {
+        if text(engine, item, "command") == "chat.new" {
+            greyed.push(engine.read_by_name(item, "enabled"));
+        }
+    });
+    assert_eq!(greyed, vec![Value::Bool(false)]);
+}
+
+/// Runs `f` on every item under the app menu bar.
+fn walk_items(example: &Example, f: &mut dyn FnMut(&Engine, ObjectId)) {
+    fn walk(engine: &Engine, item: ObjectId, f: &mut dyn FnMut(&Engine, ObjectId)) {
+        f(engine, item);
+        for child in engine.children(item) {
+            walk(engine, child, f);
+        }
+    }
+    let bar = find_where(&example.engine, example.root, &|obj| {
+        text(&example.engine, obj, "objectName") == "appMenuBar"
+    })
+    .expect("the window has an app menu bar");
+    walk(&example.engine, bar, f);
 }
 
 #[test]

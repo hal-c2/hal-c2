@@ -68,8 +68,9 @@ MenuBar {
         property string command
         readonly property var entry: bar.entries[command] ?? null
 
-        enabled: entry !== null && entry.enabled
+        // On the action, which the item and the system's menu both follow.
         action: T.Action {
+            enabled: commandItem.entry !== null && commandItem.entry.enabled
             text: commandItem.text
             shortcut: bar.shortcutOf(commandItem.command)
             onTriggered: Keybindings.commands.run(commandItem.command)
@@ -84,12 +85,16 @@ MenuBar {
         property int standardKey
         property bool can: bar.fieldCan(method)
 
-        enabled: can
         action: T.Action {
+            enabled: fieldItem.can
             text: fieldItem.text
             shortcut: bar.systemBar && fieldItem.can ? fieldItem.standardKey : ""
             onTriggered: {
-                if (bar.fieldCan(fieldItem.method))
+                // A field with a paste of its own (the composer's, which
+                // attaches copied pictures and files) is pasted into by it.
+                if (fieldItem.method === "paste" && bar.fieldCan("menuPaste"))
+                    bar.field.menuPaste();
+                else if (bar.fieldCan(fieldItem.method))
                     bar.field[fieldItem.method]();
             }
         }
@@ -152,8 +157,8 @@ MenuBar {
 
             objectName: "menuUndo"
             text: qsTr("Undo")
-            enabled: inField ? bar.field.canUndo !== false : entry !== null && entry.enabled
             action: T.Action {
+                enabled: undoItem.inField ? bar.field.canUndo !== false : undoItem.entry !== null && undoItem.entry.enabled
                 text: qsTr("Undo")
                 shortcut: !bar.systemBar ? "" : undoItem.inField ? StandardKey.Undo : bar.shortcutOf("thread.undo")
                 onTriggered: undoItem.inField ? bar.field.undo() : Keybindings.commands.run("thread.undo")
