@@ -33,6 +33,7 @@ mod composer_suggestions_parity_prop;
 mod composer_suggestions_prop;
 mod connection_health;
 mod connections;
+mod desktop_update_requests_prop;
 mod desktop_updater_parity_prop;
 mod device_settings;
 mod diagnostics;
