@@ -18,6 +18,8 @@
 #   https://github.com/pingdotgg/t3code/pull/25706
 #   https://github.com/pingdotgg/t3code/pull/24741
 #   https://github.com/pingdotgg/t3code/pull/24269
+#   https://github.com/pingdotgg/t3code/pull/33456
+#   https://github.com/pingdotgg/t3code/pull/26800
 # Drafting and sending are specified in features/composer/ and features/threads/. This file covers
 # the phone's new task screens: choosing where the task runs before the first message is sent.
 
@@ -312,6 +314,14 @@ Feature: Starting a task from a phone
     Then the project choice reads "No project"
     And No project is marked as chosen in the project picker
 
+  # Upstream #26800: picking a new project for an Unsent draft whose original project had been
+  # removed lost the draft text and attachments.
+  @backlog @mobile @priority-high
+  Scenario: Choosing a project for a draft whose original project is gone keeps the draft
+    Given an Unsent draft on the phone belongs to a project that was removed
+    When the user opens the draft and chooses another project for it
+    Then the draft moves to the chosen project with its text and attachments intact
+
 # Upstream #24741: New thread starts in the current or last project, else the picker.
 Rule: New thread starts in the project the user is working in
 
@@ -356,3 +366,11 @@ Rule: New thread starts in the project the user is working in
     And the user left that flow and opened another screen before the project was listed
     When the project is listed
     Then the user stays on the screen they opened
+
+  # Upstream #33456: with the keyboard up, the new task sheet's project and environment
+  # pickers slid out of reach.
+  @backlog @mobile @priority-low
+  Scenario: The project and environment pickers stay reachable while typing a new task
+    Given the user is writing a new task with the on-screen keyboard up
+    Then the project and environment pickers are still shown above the keyboard
+    And choosing either keeps what the user wrote

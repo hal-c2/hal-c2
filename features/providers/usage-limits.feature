@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34506
 #   https://github.com/pingdotgg/t3code/pull/27593
 #   https://github.com/pingdotgg/t3code/pull/28090
 #   https://github.com/pingdotgg/t3code/pull/26234
@@ -30,6 +31,11 @@
 #   https://github.com/pingdotgg/t3code/pull/28097
 #   https://github.com/hal-c2/hal-c2/pull/1712 (a usage percentage that is not a number is not read as unused)
 #   https://github.com/pingdotgg/t3code/pull/25579
+#   https://github.com/pingdotgg/t3code/pull/27791
+#   https://github.com/pingdotgg/t3code/pull/33800
+#   https://github.com/pingdotgg/t3code/pull/34106
+#   https://github.com/pingdotgg/t3code/pull/21897
+#   https://github.com/pingdotgg/t3code/pull/18622
 #   docs/user/usage.md (Track subscription limits, Subscription usage widget)
 #   docs/user/plugins.md (CLIProxyAPI usage limit hubs)
 #   apps/server-ex/lib/hal_c2/provider_usage_limits.ex, apps/server-ex/lib/hal_c2/provider_usage_limits/codex.ex,
@@ -47,6 +53,10 @@
 #   apps/server-ex/lib/hal_c2/web/socket.ex (config shape with usageLimitsCommand)
 #   apps/desktop-qt/src/native/UsageController.cpp (limits, one account per driver and email)
 #   apps/web/src/components/chat/ComposerUsageLimits.tsx (the /usage-limits answer above the composer)
+#   https://github.com/pingdotgg/t3code/pull/34243
+#   https://github.com/pingdotgg/t3code/pull/34780
+#   https://github.com/pingdotgg/t3code/pull/35427
+#   https://github.com/pingdotgg/t3code/pull/34146
 
 Feature: Subscription limits
   Provider plugins that can read a subscription's remaining allowance report it as
@@ -677,6 +687,77 @@ Feature: Subscription limits
     Then Antigravity shows the Gemini 5-hour and weekly limits
     And a Gemini Argon weekly limit is named "Gemini 4 Argon · Weekly", apart from "Gemini · Weekly"
 
+  # Upstream #18622: a custom Codex route published the subscription quota of a ChatGPT login
+  # found in its home, so another account's quota showed against the custom provider.
+  @backlog @mc @plugin-codex
+  Scenario: A Codex instance routed to a custom endpoint shows no ChatGPT quota
+    Given the Codex instance "codex-proxy" routes to a custom endpoint and its home holds a ChatGPT login
+    When the user opens Usage → Limits
+    Then "codex-proxy" shows no subscription limits
+    And it does not report a failed usage check either
+  # Upstream #34243: a seat-based Codex workspace giving members a zero-credit cap read as out of
+  # usage even with session and weekly room left.
+  @backlog @mc
+  Scenario: A zero-credit cap does not mark seat-based Codex out of usage
+    Given a seat-based Codex workspace gives its members a monthly credit cap of zero
+    And the session and weekly limits have room left
+    When the usage limits are read
+    Then Codex is not out of usage
+  # Upstream #34780: a single transient failure when reading refreshed limits after redeeming a
+  # reset credit reported the redemption as unconfirmed instead of retrying.
+  @backlog @mc @priority-low
+  Scenario: Redeeming a reset credit retries transient limit-read failures before calling it unconfirmed
+    Given the user redeems a reset credit for a provider account
+    When reading the refreshed usage limits fails once with a transient error and succeeds on the retry
+    Then the redemption is reported as confirmed with the refreshed limits
+    And only after three failed reads is it reported as unconfirmed
+  # Upstream #35427: pooled usage limits averaged every account equally instead of weighting
+  # each account by its plan capacity (e.g. ChatGPT Pro 20x vs Plus 1x, or Claude Max/Ultra vs Pro).
+  @backlog @shared
+  Scenario: Pooled usage limits weight remaining quota and reset recovery by plan capacity
+    Given a usage pool combines an exhausted ChatGPT Pro 200 (20x) account and an unused Plus (1x) account
+    When the user views the pooled limits
+    Then the pool shows 5% remaining rather than 50%
+    And the Pro account's reset shows it restores 95% of the pool
+    And if any member of a pool has an unknown plan all members are weighted equally
+
+  # Upstream #34146: OpenCode usage limits now read Go allowances and Console workspace budgets
+  # from the connected OpenCode server instead of only local credentials.
+  @backlog @mc @plugin-opencode
+  Scenario: OpenCode reads usage limits and Console budgets from the connected server
+    Given an OpenCode instance is connected to a server that exposes its usage limits endpoint
+    When the MC refreshes usage limits for OpenCode
+    Then Go allowances, Console workspace budgets, reset times and model-specific limits are shown
+    And an external OpenCode server never falls back to reading local credentials on the host
+    And an older OpenCode server without the endpoint still falls back to the legacy local reader
+
+
+  # Upstream #27791: Codex limits read at the first request lost their reset time.
+  @backlog @mc @plugin-codex
+  Scenario: Codex limits read at the first request keep their reset time
+    When the first request of a Codex session reports its limits
+    Then each limit shows when it resets
+
+  # Upstream #33800: Usage → Limits lacked Muse Code's limits and the xAI and Antigravity accounts
+  # a CLIProxyAPI hub manages.
+  @backlog @mc @plugin-muse
+  Scenario: Muse Code's limits are shown once its CLI reports them
+    When Muse Code reports its usage in a thread
+    Then Limits shows its session and weekly limits, with its tier as the plan
+
+  # Upstream #33800: the hub's accounts are read through the hub; its token stays there.
+  @backlog @mc @plugin-cliproxyapi
+  Scenario: Limits shows xAI and Antigravity accounts from a CLIProxyAPI hub
+    Given a CLIProxyAPI hub manages an xAI account and an Antigravity account
+    Then Limits shows both accounts' limits
+    And an account also signed in on this machine is shown once
+  # Upstream #34506: Cursor unified usage plans showed duplicate pooled meters instead of one meter.
+  @backlog @mc @plugin-cursor
+  Scenario: A Cursor unified usage plan shows one meter
+    Given a Cursor account is on a unified usage plan
+    When HAL-C2 reads its usage limits
+    Then the plan is shown as a single unified meter rather than duplicated across pools
+
   # Upstream #26164: new threads fall back when the default model's usage pool is exhausted
   @backlog
   Rule: A fallback model for new threads when the default is out of usage
@@ -762,3 +843,32 @@ Feature: Subscription limits
       When a Codex turn fails at its usage limit
       Then Codex's limits are checked again right away and read 100% used
       And the next new thread opens on the fallback model
+
+  # Upstream #34106: Claude banks two kinds of reset, and the Fable reset refills only the Fable
+  # allowance; both kinds were offered as one.
+  Rule: Claude offers each kind of banked reset on its own
+
+    @backlog @mc @plugin-claude
+    Scenario: Claude's weekly and Fable resets are offered and used apart
+      Given Claude has one weekly reset and two Fable resets banked
+      When the user looks at Claude's limits
+      Then the weekly reset and the Fable resets are offered apart, each with its count and expiry
+      When the user uses a Fable reset and confirms
+      Then only the Fable allowance is refilled
+      And the weekly reset is still banked
+
+  # Upstream #21897: Grok and Cursor never showed pace or the even-spend line, because their
+  # windows had no length although both report when the period started.
+  Rule: A billing period's start gives its limit a pace
+
+    @backlog @mc @plugin-grok @plugin-cursor @priority-low
+    Scenario Outline: A <provider> limit shows its pace from the period it reports
+      Given <provider> reports a billing period from the 1st to the 31st of the month
+      When the user opens Usage → Limits on the 16th
+      Then the <provider> limit shows its pace and the even-spend line at half the period
+      But a period whose start is missing or not before its end shows no pace
+
+      Examples:
+        | provider |
+        | Grok     |
+        | Cursor   |

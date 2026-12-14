@@ -1,4 +1,16 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33863
+#   https://github.com/pingdotgg/t3code/pull/34263
+#   https://github.com/pingdotgg/t3code/pull/23807
+#   https://github.com/pingdotgg/t3code/pull/34563
+#   https://github.com/pingdotgg/t3code/pull/34564
+#   https://github.com/pingdotgg/t3code/pull/33246
+#   https://github.com/pingdotgg/t3code/pull/34183
+#   https://github.com/pingdotgg/t3code/pull/34343
+#   https://github.com/pingdotgg/t3code/pull/28173
+#   https://github.com/pingdotgg/t3code/pull/30166
+#   https://github.com/pingdotgg/t3code/pull/34505
+#   https://github.com/pingdotgg/t3code/pull/25159
 #   https://github.com/pingdotgg/t3code/pull/23804
 #   https://github.com/pingdotgg/t3code/pull/27935
 #   https://github.com/pingdotgg/t3code/pull/27957
@@ -162,7 +174,32 @@
 #   https://github.com/pingdotgg/t3code/pull/29220
 #   https://github.com/pingdotgg/t3code/pull/30511
 #   https://github.com/pingdotgg/t3code/pull/29803
+#   https://github.com/pingdotgg/t3code/pull/33707
+#   https://github.com/pingdotgg/t3code/pull/33008
+#   https://github.com/pingdotgg/t3code/pull/32951
+#   https://github.com/pingdotgg/t3code/pull/34176
+#   https://github.com/pingdotgg/t3code/pull/22964
 #   https://github.com/hal-c2/hal-c2/issues/1507 (a command moved to the background on its timeout was closed)
+#   https://github.com/pingdotgg/t3code/pull/33291
+#   https://github.com/pingdotgg/t3code/pull/17042
+#   https://github.com/pingdotgg/t3code/pull/14170
+#   https://github.com/pingdotgg/t3code/pull/23629
+#   https://github.com/pingdotgg/t3code/pull/26086
+#   https://github.com/pingdotgg/t3code/pull/26649
+#   https://github.com/pingdotgg/t3code/pull/23648
+#   https://github.com/pingdotgg/t3code/pull/25986
+#   https://github.com/pingdotgg/t3code/pull/34482
+#   https://github.com/pingdotgg/t3code/pull/30114
+#   https://github.com/pingdotgg/t3code/pull/34762
+#   https://github.com/pingdotgg/t3code/pull/34818
+#   https://github.com/pingdotgg/t3code/pull/34822
+#   https://github.com/pingdotgg/t3code/pull/34821
+#   https://github.com/pingdotgg/t3code/pull/34848
+#   https://github.com/pingdotgg/t3code/pull/34784
+#   https://github.com/pingdotgg/t3code/pull/34938
+#   https://github.com/pingdotgg/t3code/pull/34934
+#   https://github.com/pingdotgg/t3code/pull/35037
+#   https://github.com/pingdotgg/t3code/pull/35054
 
 @plugin-claude @mc
 Feature: Claude
@@ -657,6 +694,8 @@ Feature: Claude
   # chip with the token count; switching it to the full history is a choice for one send.
   # Upstream #17127: same change as #16631.
   # Upstream #27935: the phone compacts a long idle Claude thread before sending, as the desktop does.
+  # Upstream #34263: the phone compacted before sending without saying so; it now shows the same
+  # choice, and dismissing it keeps the full history for one send.
   @backlog @shared
   Scenario: Sending to a long idle Claude thread compacts it first
     Given a Claude thread with 140,000 tokens of history that has been idle for 2 hours
@@ -678,6 +717,26 @@ Feature: Claude
     Given the user switched the compact chip to "Keep 140k" on a long idle Claude thread
     When the send fails
     Then the chip still says "Keep 140k"
+
+  # Upstream #34482: on mobile, tapping "Keep full history" hid the idle-compaction notice so the
+  # user could not toggle back to compacting before sending.
+  @backlog @mobile @priority-high
+  Scenario: Switching to full history on mobile keeps the toggle to compact first
+    Given a long idle Claude thread on mobile offers to compact before sending
+    When the user switches the notice to keep full history
+    Then the notice stays visible with a "Compact first" action
+    When the user chooses "Compact first"
+    Then sending compacts the thread before the message runs
+
+  # Upstream #25986: switching a cold idle Claude thread to another provider still triggered Claude
+  # compaction before handing off.
+  @backlog @shared @priority-high
+  Scenario: Switching a cold idle Claude thread to another provider sends without compacting first
+    Given a long idle Claude thread that would compact before its next Claude send
+    When the user switches the thread's model to Codex
+    Then the compact chip disappears from the composer
+    When the user sends a message
+    Then the thread hands off to Codex immediately without compacting Claude first
 
   @backlog @shared
   Scenario Outline: A Claude thread that is not long and idle sends without compacting
@@ -2485,6 +2544,15 @@ Feature: Claude
     When Claude asks a question whose option "Postgres" has a preview
     Then the question the clients receive carries the preview of "Postgres"
 
+  # Upstream #34784: Claude question option previews are shown under their option on desktop and
+  # mobile, preserving single line breaks so multi-line previews do not collapse onto one line.
+  @backlog @desktop @mobile @plugin-claude
+  Scenario: A Claude question shows each option's preview with its line breaks kept
+    Given Claude asks a question whose option "Postgres" has a multi-line preview
+    When the question is shown to the user
+    Then the preview appears under the "Postgres" option
+    And single line breaks inside the preview stay on separate lines
+
   # Upstream #14445: Haiku 4.5 showed Thinking Off though Claude's default is On.
   @backlog @shared @priority-low
   Scenario: Claude Haiku 4.5 shows thinking on until the user turns it off
@@ -2816,4 +2884,273 @@ Feature: Claude
   Scenario: A Claude tool cannot show another MCP server's app
     Given two MCP servers whose names would share a prefix in Claude's tool names
     When a tool of one returns an app of the other
-    Then the app is not shown and the tool's plain result is
+    Then the app is not shown and the tool's plain result shows instead
+
+  # Upstream #33291: Claude reports an interrupted compaction as failed, so steering during
+  # /compact read "Context compaction failed · API Error: Request was aborted."
+  @backlog @shared
+  Scenario: Steering while Claude compacts shows the compaction stopped, not failed
+    Given Claude is compacting the conversation of "t1"
+    When the user steers "t1" with a new message
+    Then the compaction reads "Context compaction stopped"
+    And no compaction failure or error is recorded
+  # Upstream #33707: an MCP server's request for input through Claude offered no way to allow it
+  # for the rest of the session.
+  @backlog
+  Scenario: A Claude MCP request for input can be allowed for the session
+    Given an MCP server asks for input through Claude
+    When the user answers "Always allow this session"
+    Then the request is accepted
+    And the same server's later requests in that session are not asked again
+
+  # Upstream #33008: a Claude CLI that exited before its first message left the turn running.
+  @backlog @priority-high
+  Scenario: A Claude CLI that exits before answering fails the turn
+    Given the user sent a message to a Claude thread
+    When the Claude CLI exits before it sends anything
+    Then the turn fails with the reason the CLI gave
+    And the thread is no longer shown as working
+
+  # Upstream #32951: a signed-out second Claude instance said to sign in without saying where.
+  @backlog @priority-low
+  Scenario: A signed-out Claude instance says which config directory to sign in to
+    Given a Claude instance uses the config directory "~/.claude-work"
+    And the CLI is not signed in there
+    Then the instance's sign-in hint names "~/.claude-work"
+  # Upstream #34176: a custom endpoint that rewrote Claude Code's version got the model refused with
+  # "Run claude update", which could not help; the error now names the endpoint.
+  @backlog @mc @plugin-claude @priority-low
+  Scenario: A model refused for an old version reported by a custom endpoint names that endpoint
+    Given Claude Code 2.1.322 runs through the custom API endpoint "gateway.example.test"
+    When a turn fails because the model needs a newer Claude Code than the 2.1.280 the endpoint reported
+    Then the turn's error says "gateway.example.test" rewrote the version and updating Claude Code will not fix it
+    And without a custom endpoint the error is Claude's own
+
+  # Upstream #22964: Claude plugins whose Stop hook returns a passive summary added a warning after
+  # every turn, burying the hook warnings that need action.
+  @backlog @mc @plugin-claude
+  Scenario: A passive summary from a Claude Stop hook is not shown as a warning
+    Given a Claude plugin's Stop hook reports "Stop says: 40 scans, 0 findings" as a notice
+    When a Claude turn ends
+    Then the thread shows no warning for that summary
+    And a Stop hook warning or one that stops the agent continuing is still shown
+  # Upstream #17042: a Claude subagent whose agent definition sets its own effort showed the
+  # parent's effort, which it might never use.
+  @backlog @shared
+  Scenario: A Claude subagent shows only an effort it was started with or reported
+    Given the agent of "t1" starts a Claude subagent whose agent definition sets its own effort
+    And "t1" runs with effort "high"
+    When the user opens the subagent's thread
+    Then it shows no effort until Claude reports the one it uses
+
+  # Upstream #14170: a Claude behind a plain launcher script offered claude update, which could
+  # report success without updating the install that owns it.
+  @backlog
+  Scenario: Claude behind a launcher the MC cannot trace can only be updated by hand
+    Given Claude is run through a launcher script that is not Claude's native install
+    When the user opens the update details for Claude
+    Then the user is told to update Claude by hand
+    And Claude's own updater is not offered
+
+  # Upstream #23629: with a maximum effort set in Claude Code's own settings, the composer still
+  # offered and showed Max while the turn ran at the lower level.
+  @backlog @shared
+  Scenario: Effort levels above Claude Code's own maximum are marked as capped
+    Given Claude Code's own settings cap the effort at "xhigh"
+    When the user opens the effort choices for a Claude model
+    Then "Max" is marked as capped at "xhigh"
+    And a turn sent at "Max" is shown as running at "xhigh"
+
+  # Upstream #26086: a Claude process killed mid-turn left only "Provider turn failed".
+  @backlog
+  Scenario Outline: A Claude process that dies mid-turn says how it ended
+    Given a Claude turn is running
+    When the Claude process <ends>
+    Then the turn fails saying Claude <says>
+
+    Examples:
+      | ends                        | says                        |
+      | is killed with SIGABRT      | was terminated by SIGABRT   |
+      | exits with code 3           | exited with code 3          |
+
+  # Upstream #26649: "~" in the --settings and --append-system-prompt-file launch arguments was
+  # read as a folder of the project, so the first message failed.
+  @backlog @priority-low
+  Scenario: Claude's settings and prompt file launch arguments expand "~"
+    Given Claude's launch arguments are "--settings ~/.claude/settings.json"
+    When the user sends the first message in a project
+    Then Claude runs with the settings file in the user's home folder
+
+  # Upstream #23648: a thread whose Claude scheduled its own wakeup and ended the turn left
+  # Working as if done.
+  @backlog @shared
+  Scenario: A Claude thread waiting on a wakeup it scheduled stays working
+    Given Claude scheduled a wakeup in ten minutes and ended its turn
+    Then the thread is still shown as working
+    And it is shown as done once Claude ends a turn without a pending wakeup
+  # Upstream #23807: Stop during a foreground command could drop a steer that still looked
+  # delivered, and the next turn never saw it.
+  @backlog @mc @plugin-claude @priority-high
+  Scenario: Stopping Claude says which steers it may not have received
+    Given Claude is running a foreground command
+    And the user steers with "use the staging database"
+    When the user stops the turn before Claude confirms it received the steer
+    Then the thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
+  # Upstream #34563: an effort change waited for the next turn.
+  @backlog @mc @plugin-claude
+  Scenario: Changing Claude's effort applies to the running turn
+    Given a Claude turn is running at high effort
+    When the user switches the effort to extra high
+    Then the running turn continues at extra high effort
+
+  # Upstream #34564: a model change sent with a steer was not applied to the turn it joined.
+  @backlog @mc @plugin-claude
+  Scenario: A model change sent with a steer applies to the running turn
+    Given a Claude turn is running on Claude Sonnet 5.5
+    When the user switches to Claude Haiku 5.5 and steers with "what model are you?"
+    Then the steer is answered by Claude Haiku 5.5
+
+  # Upstream #33246: after a command printed a lot between reads, its live output started with a
+  # broken character.
+  @backlog @mc @plugin-claude @priority-low
+  Scenario: Live output of a noisy Claude command starts on a whole character
+    Given a Claude command prints more than 256 KiB of text with accented letters between two reads
+    When the user opens the command's details while it runs
+    Then the output shown starts on a whole character
+
+  # Upstream #34183: a tool call Claude cancelled because the user steered showed as failed.
+  @backlog @mc @plugin-claude
+  Scenario: A Claude tool call cut short by a steer shows as stopped
+    Given Claude is waiting in a long tool call
+    When the user sends a message that steers the turn and Claude cancels the call
+    Then the call shows as stopped, not failed
+
+  # Upstream #33863: a delegated task finishing just before the cache expired looked idle to the
+  # compaction check, and the thread compacted in the middle of its work.
+  @backlog @mc @plugin-claude
+  Scenario: Idle compaction does not run while a delegated result is being delivered
+    Given idle Claude threads are set to compact "Before the cache expires"
+    And a Claude thread's delegated task finishes just before its cache expires
+    When the task's result starts a turn on the thread
+    Then the thread is not compacted
+  # Upstream #34343: Claude in Plan mode paused for approval on every hal_c2_background_wait call.
+  @backlog @mc @plugin-claude
+  Scenario: Claude in Plan mode runs hal_c2_background_wait without asking for approval
+    Given a Claude thread is running in Plan mode
+    When Claude calls "hal_c2_background_wait"
+    Then the call runs without showing an approval prompt
+
+  # Upstream #28173: one failed Claude background-task wake dispatch dropped every later wake.
+  @backlog @mc @plugin-claude @priority-high
+  Scenario: A failed Claude wake dispatch does not drop subsequent wakes
+    Given dispatching a Claude background-task wake fails transiently
+    When another background-task wake arrives for that Claude thread
+    Then the later wake still dispatches instead of being silently dropped
+
+  # Upstream #30166: slow Claude CLI boot on a busy host consumed the 90-second MCP registration deadline.
+  @backlog @mc @plugin-claude
+  Scenario: Claude turns on busy hosts start the MCP registration deadline after CLI boot
+    Given the host is heavily loaded so the Claude CLI takes tens of seconds to boot
+    When a Claude turn starts and registers its MCP tools
+    Then MCP tool registration gets its own deadline after CLI initialization rather than timing out during boot
+
+  # Upstream #34505: closing a Claude session left behind background jobs the CLI had moved out of its process group.
+  @backlog @mc @plugin-claude
+  Scenario: Closing a Claude session stops background jobs moved out of its process group
+    Given a Claude turn spawned a background job that moved into its own process group
+    When the Claude session closes
+    Then the MC also terminates that descendant background job
+
+  # Upstream #25159: a worktree handoff closing a streaming Claude session errored when cleanup wrote an interrupt to the closed transport.
+  @backlog @mc @plugin-claude
+  Scenario: Interrupting a Claude turn after session teardown succeeds cleanly
+    Given a Claude session is torn down while a turn is still streaming
+    When cleanup attempts to interrupt that turn
+    Then it skips writing to the closed transport without raising an error
+  # Upstream #30114: cancelling a queued continuation before it ran left the continuation latch set,
+  # dropping later background wakes.
+  @backlog @priority-high
+  Scenario: Cancelling a queued Claude continuation does not drop later wakes
+    Given a Claude thread has a queued continuation waiting for the active turn
+    When that queued continuation is cancelled before it starts
+    And a background command finishes later and wakes the thread
+    Then the wake turn runs normally instead of being dropped
+
+  # Upstream #34762: a resume attempt that failed before Claude accepted the prompt cleared the
+  # thread's native session id and fell back to a context-handoff summary.
+  @backlog @priority-high
+  Scenario: A Claude resume rejected before the prompt keeps the native session
+    Given a Claude thread has an existing Claude session
+    When resuming that session fails before the prompt reaches Claude
+    Then the turn fails without clearing the thread's Claude session
+    And retrying resumes the native Claude session instead of replacing it with a summary
+
+  # Upstream #34818: a /goal prompt mentioning a $skill had the skill instruction prepended ahead
+  # of /goal, preventing Claude from recognising /goal.
+  @backlog
+  Scenario: A Claude /goal prompt mentioning a skill sets the goal and runs the skill
+    Given a Claude thread with the skill "review"
+    When the user sends "/goal ship the fix using $review"
+    Then the prompt keeps "/goal" at the start so Claude sets the goal and runs "review"
+
+  # Upstream #34822: resumed Claude sessions started with MCP_CONNECTION_NONBLOCKING enabled, so
+  # resumed turns could run before slow MCP servers connected.
+  @backlog
+  Scenario: A resumed Claude session waits for its MCP servers to connect
+    Given a Claude thread is resuming a previous session with MCP servers configured
+    When the resumed turn starts without MCP_CONNECTION_NONBLOCKING set by the user
+    Then Claude waits for its MCP servers to connect before running the turn
+    And an explicit user MCP_CONNECTION_NONBLOCKING setting is still respected
+
+  # Upstream #34821: Claude subagent results began with Claude Code's "<tools-used-before-summary>"
+  # accounting note, polluting the parent's subagent summary.
+  @backlog @priority-low
+  Scenario: A Claude subagent result omits Claude Code's tools-used note
+    Given a Claude subagent finishes with a leading tools-used-before-summary note followed by "All tests pass."
+    When the parent receives the subagent's result
+    Then the summary reads "All tests pass." without the leading tools-used note
+  # Upstream #34848: context: fork skills never stream their assistant frames, so the MC now reads
+  # the finished subagent transcript on turn result to record the model it ran on.
+  @backlog @mc @plugin-claude
+  Scenario: A Claude forked skill records the model it ran on from its subagent transcript
+    Given a Claude turn ran a forked skill whose subagent transcript records the model it used
+    When the turn finishes
+    Then the subagent and its child thread record that model while leaving effort blank
+    And if the transcript cannot be read, a warning is logged and the model stays blank
+
+  # Upstream #34938: custom Claude models named opus, sonnet, haiku or fable were expanded by the
+  # Claude CLI to its built-in models instead of reaching the API unchanged.
+  @backlog @mc @plugin-claude
+  Scenario: A custom Claude model named like a built-in alias reaches the API unchanged
+    Given a custom Claude model is named "opus"
+    When a Claude turn runs on that custom model
+    Then Claude Code is configured so the "opus" alias resolves to "opus" instead of a built-in model
+    And a user's settings environment cannot override that mapping
+
+  # Upstream #34934: finished Claude delegates kept their CLI process alive until the idle timer,
+  # while releasing early when background work was active killed dev servers and watchers.
+  @backlog @mc @plugin-claude
+  Scenario: A finished Claude delegate releases its process once no background work remains
+    Given a delegated Claude child task has finished and delivered its result
+    When it has no pending background commands or monitors
+    Then its Claude CLI process is released without waiting for the idle timer
+    But if a background command or monitor is still running, the process stays pinned until it finishes
+
+  # Upstream #35037: Claude root stream_event text deltas were dropped, so replies appeared only as
+  # per-block snapshots and paragraph streaming stopped working.
+  @backlog @mc @plugin-claude @priority-high
+  Scenario: Claude root replies stream incrementally as text deltas arrive
+    When Claude streams a root assistant reply as text deltas
+    Then the running assistant message updates incrementally so paragraph streaming works
+    And when the finished block snapshot arrives, it corrects the text only if it differs without duplicating the message
+
+  # Upstream #35054: after a native /clear started a new Claude session, the thread kept its old
+  # native id and reopened into the pre-clear session or failed with "No conversation found".
+  @backlog @mc @plugin-claude @priority-high
+  Scenario: A Claude thread resumes the new session started by native /clear
+    Given a Claude thread is running on an existing Claude session
+    When the user runs native "/clear" and Claude initializes a new session id
+    Then the thread records the new session id
+    And reopening or continuing the thread later resumes the post-clear session instead of the cleared one

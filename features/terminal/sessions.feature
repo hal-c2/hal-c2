@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/22295
 #   https://github.com/pingdotgg/t3code/pull/13359
 #   https://github.com/pingdotgg/t3code/pull/19685
 #   https://github.com/pingdotgg/t3code/pull/16039
@@ -28,6 +29,7 @@
 #   apps/mobile/src/features/terminal/ThreadTerminalRouteScreen.tsx
 #   Cross-domain: files/ owns project scripts that run in a terminal; navigation/appearance.feature
 #   owns terminal fonts.
+#   https://github.com/pingdotgg/t3code/pull/9954
 
 Feature: Terminal sessions
   Every thread can run shells on the environment that owns it. The MC owns each shell, so
@@ -73,6 +75,13 @@ Feature: Terminal sessions
         | not set           | "zsh"       |
         | not set, no zsh   | "bash"      |
         | not set, no bash  | "sh"        |
+
+    # Upstream #22295: Bash on macOS started as a plain shell and never read "~/.bash_profile".
+    @backlog @mc @priority-low
+    Scenario: Bash on macOS starts as a login shell
+      Given the MC runs on macOS and the user's shell is Bash
+      When a terminal opens
+      Then Bash starts as a login shell and reads "~/.bash_profile"
 
     @mc @priority-low
     Scenario Outline: On Windows the MC picks a PowerShell and falls back to the command prompt
@@ -332,6 +341,13 @@ Feature: Terminal sessions
       Given a subagent thread whose id is 200 characters long
       When the user opens a terminal in it
       Then a shell starts in the thread's workspace
+
+    # Upstream #9954: shells did not say which terminal they ran in, or said another one's name.
+    @backlog @mc @priority-low
+    Scenario: A new shell knows it runs in HAL-C2's terminal
+      When a terminal opens
+      Then the shell sees TERM_PROGRAM "hal-c2" and TERM_PROGRAM_VERSION the MC's version
+      But a value the user set for either is kept
 
   Rule: Clients open and hide the terminal without stopping it
 

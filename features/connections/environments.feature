@@ -38,6 +38,7 @@
 #   https://github.com/pingdotgg/t3code/pull/14972
 #   https://github.com/pingdotgg/t3code/pull/15467
 #   https://github.com/pingdotgg/t3code/pull/22962
+#   https://github.com/pingdotgg/t3code/pull/34745
 
 Feature: Managing environments on a client
   A client keeps a list of the environments it has paired with. Each shows its machine, label
@@ -504,3 +505,11 @@ Feature: Managing environments on a client
     Given the MC answers the desktop's first sign-in with a temporary failure
     Then the desktop retries for up to 15 seconds
     And a rejected credential fails at once
+
+  # Upstream #34745: when sshd listened only on the machine's Tailscale IPv4 address, the MC did
+  # not advertise the Tailscale MagicDNS SSH name (or leaked mDNS names).
+  @backlog @mc @priority-low
+  Scenario: An sshd listening only on the Tailscale IPv4 address advertises the Tailscale MagicDNS name
+    Given sshd on the MC listens only on the machine's Tailscale IPv4 address
+    When the MC advertises its SSH names
+    Then it advertises the Tailscale MagicDNS name and omits mDNS names

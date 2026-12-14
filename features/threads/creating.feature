@@ -36,6 +36,7 @@
 #   https://github.com/pingdotgg/t3code/pull/15356
 #   https://github.com/pingdotgg/t3code/pull/15391
 #   https://github.com/pingdotgg/t3code/pull/26301
+#   https://github.com/pingdotgg/t3code/commit/6f8c7433d018351caea8e3858105ff2096a37fad
 
 Feature: Creating threads
   A thread is the durable conversation for a project. Starting one keeps the user's
@@ -627,3 +628,25 @@ Feature: Creating threads
     When the user opens the draft's project picker
     Then "No project" is not among its rows
     And "or start without a project" under the headline moves the draft out of the project
+
+  # Upstream 6f8c7433d018351caea8e3858105ff2096a37fad: a new thread started with no thread or
+  # draft open used the first project in the sidebar, not the one the user had worked in.
+  @backlog @shared
+  Scenario: A new thread started from Settings uses the last used project and environment
+    Given the environments "laptop" and "desk" both have the project "shop" and other projects
+    And the user last worked in "shop" on "desk"
+    When the user starts a new thread from Settings
+    Then the draft is in "shop" on "desk"
+
+  # Upstream 6f8c7433d018351caea8e3858105ff2096a37fad: a project that is gone falls back to the sidebar.
+  @backlog @shared @priority-low
+  Scenario Outline: A new thread falls back to the sidebar's first project when the last used one is <state>
+    Given the user last worked in "shop"
+    And "shop" is <state>
+    When the user starts a new thread from Settings
+    Then the draft is in the first project of the sidebar
+
+    Examples:
+      | state    |
+      | removed  |
+      | archived |

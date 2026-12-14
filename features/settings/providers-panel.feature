@@ -46,6 +46,9 @@
 #   https://github.com/pingdotgg/t3code/pull/29894
 #   https://github.com/pingdotgg/t3code/pull/28928
 #   https://github.com/pingdotgg/t3code/pull/29480
+#   https://github.com/pingdotgg/t3code/pull/30115
+#   https://github.com/pingdotgg/t3code/pull/34858
+#   https://github.com/pingdotgg/t3code/pull/35100
 
 Feature: Providers settings panel
   The Providers page lists the agent providers configured on one environment. The user adds
@@ -832,6 +835,23 @@ Feature: Providers settings panel
       When the user hides it again
       Then it is scrambled again
 
+    # Upstream #35100: typing an invalid provider field value such as "300k" for Claude's
+    # auto-compact window saved into the instance config and caused the MC to mark Claude offline.
+    @backlog @desktop @priority-high
+    Scenario: An invalid provider setting value is refused at its field instead of taking the provider offline
+      Given the user is editing a Claude provider instance
+      When the user enters an invalid value such as "300k" for the auto-compact window
+      Then the field rejects the value and leaves the saved provider configuration unchanged
+      And Claude stays available instead of failing config validation
+
+    # Upstream #30115: a variable row the user was still typing vanished when another client saved a variable.
+    @backlog @shared
+    Scenario: A variable being typed survives another client's change to the instance
+      Given the user is typing a new environment variable "API_URL" on the instance
+      When another client saves the variable "TOKEN" on the same instance
+      Then the row "API_URL" still holds what the user typed
+      And "TOKEN" is listed
+
   # Antigravity is the one provider whose runtime the MC installs itself; the
   # MC's side is in providers/provider-setup.feature.
   @priority-low
@@ -1290,6 +1310,14 @@ Feature: Providers settings panel
       Given "Codex" is on its latest release
       When the user opens the version details of "Codex"
       Then no update or warning is shown
+
+    # Upstream #34858: toggling a provider or saving provider settings waited behind an in-flight
+    # update of another provider.
+    @backlog @mc @desktop
+    Scenario: Toggling a provider or saving its settings does not wait for another provider's update
+      Given "Codex" is currently running a provider update
+      When the user disables "Claude" or saves a setting on "Claude"
+      Then the change saves immediately without waiting for the "Codex" update to finish
 
   Rule: The models list
 

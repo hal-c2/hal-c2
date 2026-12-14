@@ -10,6 +10,9 @@
 #   https://github.com/pingdotgg/t3code/pull/13689
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/30071
+#   https://github.com/pingdotgg/t3code/pull/33752
+#   https://github.com/pingdotgg/t3code/pull/33548
+#   https://github.com/pingdotgg/t3code/pull/22861
 #   packages/contracts/src/orchestrationV2.ts (thread.pull-request.link, thread.pull-request.unlink,
 #     thread.pull-request-link.sync, thread.pull-request.sync, thread.pull-request-synced,
 #     thread.metadata.update linkedPullRequest)
@@ -24,6 +27,8 @@
 #   https://github.com/hal-c2/hal-c2/issues/984
 #   apps/server/src/pullRequest/linkedThreads.ts (pullRequests.linkedThreads)
 #   apps/server/src/pullRequest/pullRequestSyncKey.ts (checkout-scoped reference to host-level key)
+#   https://github.com/pingdotgg/t3code/pull/34218
+#   https://github.com/pingdotgg/t3code/pull/17800
 Feature: Pull requests linked to a thread
   A thread can carry several pull requests: ones the user or an agent linked,
   the one discovered for its branch, and the layers of a native stack. The
@@ -589,3 +594,51 @@ Feature: Pull requests linked to a thread
     Given the thread's project had no remote when the turn started
     When the turn adds the remote "origin" and opens a pull request for its branch
     Then the pull request is linked to the thread when the turn ends
+
+  # Upstream #33752: one finished turn looked up the thread's pull request several times.
+  @backlog @mc @priority-low
+  Scenario: A finished turn looks up its pull request once
+    Given the thread's branch has a pull request
+    When a turn finishes
+    Then the MC looks up the pull request once
+  # Upstream #33548: watched pull requests noticed a push, review, merge or conflict only at the next
+  # sweep; GitHub's event stream now reports them as they happen.
+  @backlog @mc @plugin-github
+  Scenario: A watched GitHub pull request is read again as soon as GitHub reports a change
+    Given the user is signed in to GitHub through the app and watches pull request 42
+    When a review is submitted on pull request 42
+    Then the MC reads pull request 42 again without waiting for the sweep
+    And a pull request on a host that reports no events is still read on the sweep
+
+  # Upstream #22861: a worktree cut from a non-default base such as "dev" tracked "origin/dev" and
+  # showed the newest merged "dev" release pull request, though the branch had none.
+  @backlog @mc
+  Scenario: A worktree cut from a non-default base is not given the base's pull request
+    Given "feature/cart" was cut from "dev" and tracks "origin/dev"
+    And "dev" has a merged pull request into "main"
+    When the environment looks for pull requests
+    Then "feature/cart" is not linked to the pull request of "dev"
+  # Upstream #34218: a new thread on a long-lived branch took a pull request of that branch that
+  # was merged or closed before the thread existed. A thread checked out from a finished pull
+  # request keeps it.
+  @backlog @mc @priority-high
+  Scenario Outline: A new thread takes a finished pull request of its branch only when it checked it out
+    Given pull request "acme/app#12" of branch "develop" was <state> before the thread was created
+    When a thread is created on "develop" <how>
+    Then pull request "acme/app#12" <linked> linked to the thread
+
+    Examples:
+      | state  | how                                 | linked |
+      | merged | from the branch                     | is not |
+      | closed | from the branch                     | is not |
+      | merged | by checking out "acme/app#12"       | is     |
+
+  # Upstream #17800: a pull request the host said was missing was read on every one-minute sweep.
+  @backlog @mc
+  Scenario: A pull request the host says is missing is read again only every 15 minutes
+    Given pull request "acme/app#12" is linked to an active thread and its last read said it is missing
+    When the sync sweep runs a minute after the last read
+    Then the host is not asked about "acme/app#12"
+    When the sync sweep runs 15 minutes after the last read
+    Then the host is asked about "acme/app#12"
+    And a read a client asks for reaches the host at once

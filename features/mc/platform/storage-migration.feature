@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30823
 #   https://github.com/pingdotgg/t3code/pull/25301
 #   packages/shared/src/devHome.ts (the ~/.hal-c2 and ~/.t3 homes and T3CODE_HOME being replaced)
 #   apps/server/src/config.ts (userdata and dev state dirs, caches, worktrees, runtime)
@@ -298,6 +299,14 @@ Feature: Moving in from T3 Code and the old HAL-C2 home
       Then both unfinished copies are removed before it copies again
       And the running HAL-C2's copy is kept
       And a copy that cannot be removed is logged and the start goes on
+
+
+    # Upstream #30823: a malformed timestamp on a legacy V1 thread row crashed MC startup after upgrade.
+    @backlog @mc
+    Scenario: A malformed timestamp on a legacy thread row does not block MC startup
+      Given an existing legacy database contains a thread row with a malformed timestamp
+      When the MC starts up and migrates legacy records
+      Then startup succeeds without crashing on the malformed timestamp
 
 
   Rule: Background services installed before still work

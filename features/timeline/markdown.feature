@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32190
+#   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
 #   https://github.com/pingdotgg/t3code/pull/29755
 #   https://github.com/pingdotgg/t3code/pull/23954
@@ -98,6 +100,24 @@
 #   https://github.com/pingdotgg/t3code/pull/28637
 #   https://github.com/pingdotgg/t3code/pull/30762
 #   https://github.com/pingdotgg/t3code/pull/30606
+#   https://github.com/pingdotgg/t3code/pull/26630
+#   https://github.com/pingdotgg/t3code/pull/33643
+#   https://github.com/pingdotgg/t3code/pull/33943
+#   https://github.com/pingdotgg/t3code/pull/34006
+#   https://github.com/pingdotgg/t3code/pull/33820
+#   https://github.com/pingdotgg/t3code/commit/a11ad7424d60f6224aef2652727c3e8adc9a4e86
+#   https://github.com/pingdotgg/t3code/pull/23203
+#   https://github.com/pingdotgg/t3code/pull/22239
+#   https://github.com/pingdotgg/t3code/pull/24433
+#   https://github.com/pingdotgg/t3code/pull/27781
+#   https://github.com/pingdotgg/t3code/pull/34527
+#   https://github.com/pingdotgg/t3code/pull/34759
+#   https://github.com/pingdotgg/t3code/pull/34831
+#   https://github.com/pingdotgg/t3code/pull/35036
+#   https://github.com/pingdotgg/t3code/pull/35031
+#   https://github.com/pingdotgg/t3code/pull/35267
+#   https://github.com/pingdotgg/t3code/pull/35552
+#   https://github.com/pingdotgg/t3code/pull/35535
 
 Feature: Formatted messages
   Messages are written in Markdown. The timeline shows headings, lists, quotes, code and
@@ -384,6 +404,7 @@ Feature: Formatted messages
 
   # The same renderer draws diagrams in pages and the file viewer
   # (features/space/markdown.feature).
+  # Upstream #32190: the phone draws Mermaid and math fences as the web does, and opens a tapped diagram full screen.
   # https://github.com/hal-c2/hal-c2/issues/843
   @shared @backlog-mobile @priority-low
   Scenario: A Mermaid diagram in a reply is drawn
@@ -1820,3 +1841,177 @@ Feature: Formatted messages
     Given a reply links "shots/after.png" on the environment "server"
     And the file is not there
     Then the media says it was not found on "server" at its full path
+
+  # Upstream #26630: plain scrolling zoomed the image viewer, so a zoomed image could not be panned.
+  @backlog @desktop
+  Scenario Outline: Scrolling pans an opened image while Ctrl-scroll zooms it
+    Given the user opened <image> from a reply in the image viewer and zoomed in
+    When the user scrolls with the wheel or trackpad, in any direction
+    Then the view pans and the zoom stays the same
+    When the user scrolls while holding Ctrl, or pinches
+    Then the view zooms
+
+    Examples:
+      | image             |
+      | an image          |
+      | a Mermaid diagram |
+  # Upstream #33643: a relative file link written with Windows backslashes did not open the file.
+  @backlog @shared @priority-low
+  Scenario: A relative file link with backslashes opens the file
+    Given the agent's reply links "src\app\main.ts"
+    When the user opens the link
+    Then "src/app/main.ts" in the thread's workspace opens
+
+  # Upstream #33943: agents cite paths relative to a package, so chat links often opened the
+  # "file could not be accessed" page. A missing relative link now opens the one workspace file it
+  # ends, and agents are asked to link the files they cite by absolute path.
+  @backlog @shared
+  Scenario Outline: A relative file link that misses opens the one file it names
+    Given the thread's workspace has <files>
+    When the user opens the link "<link>"
+    Then <result>
+
+    Examples:
+      | files                                      | link                          | result                                     |
+      | only "packages/core/src/state/prs.ts"      | core/src/state/prs.ts         | "packages/core/src/state/prs.ts" opens     |
+      | only one "http.ts", in "apps/server/src"   | http.ts:42                    | "apps/server/src/http.ts" opens at line 42 |
+      | an "index.ts" in two packages              | index.ts                      | the link opens as written                  |
+
+  # Upstream #34006: a line range such as "http.ts:42-64" was plain code, not a file link.
+  @backlog @shared
+  Scenario Outline: A file link with a line range opens at its first line
+    When the agent's reply cites "<citation>"
+    Then it is a file link labelled "L42–64"
+    And opening it opens "http.ts" at line 42
+
+    Examples:
+      | citation          |
+      | http.ts:42-64     |
+      | http.ts#L42-L64   |
+
+  # Upstream #33820: a sent message renumbered a list typed as 3 and 5 to read 3 and 4.
+  @backlog @shared
+  Scenario: A sent message keeps the numbers the user typed on list items
+    When the user sends a message with the list items "3. foo" and "5. bar"
+    Then the sent message shows them numbered 3 and 5
+    And an agent's reply with "1." on every item still reads 1, 2, 3
+
+  # Upstream a11ad7424d60f6224aef2652727c3e8adc9a4e86: a link to a macOS app bundle showed the
+  # app's icon and offered to open the app, on the machine the user sits at.
+  @backlog @desktop @priority-low
+  Scenario: A link to a Mac app shows its icon and opens the app
+    Given the desktop runs on a Mac against the MC on the same machine
+    When the agent's reply links "/Applications/Calculator.app"
+    Then the link shows Calculator's icon
+    And opening it opens Calculator
+  # Upstream #23203: inline `I/W217:220` became a "W217 · L220" file chip that opened a missing
+  # file and lost the spreadsheet notation.
+  @backlog @shared
+  Scenario Outline: Inline code that only looks like a path with a line stays code
+    When the agent's reply has the inline code "<code>"
+    Then it is shown as <shown>
+
+    Examples:
+      | code           | shown                   |
+      | I/W217:220     | inline code             |
+      | bin/run:12     | inline code             |
+      | ./bin/run:12   | a file chip for line 12 |
+      | src/app.ts:12  | a file chip for line 12 |
+      | docs/README:12 | a file chip for line 12 |
+
+  # Upstream #22239: Claude's explanatory styles wrap notes in "★ Insight" box-drawing fences,
+  # which wrapped through the chat text.
+  @backlog @shared @plugin-claude @priority-low
+  Scenario: A Claude insight is shown as a titled callout
+    When the agent's reply has a note fenced as "★ Insight"
+    Then the note is shown as a callout titled "Insight", without the fence lines
+    And the stored reply is unchanged
+    But an insight inside a code block or a user's message stays as written
+  # Upstream #24433: a selection from a command into the prose around it was copied with code
+  # fences, which then landed in the terminal it was pasted into.
+  @backlog @shared
+  Scenario: Copying a command together with the prose around it adds no code fences
+    Given a reply holds a shell command in a code block between two sentences
+    When the user selects from the command into the next sentence and copies it
+    Then the clipboard holds the command and the sentence without code fences
+  # Upstream #23573: single-digit numbered list markers clipped on the left when using a wide or monospace interface font.
+  @backlog @desktop @priority-low
+  Scenario: Single-digit numbered list markers do not clip in wide interface fonts
+    Given the user uses a wide or monospace interface font
+    When an assistant reply contains a numbered list starting at 1
+    Then the leading digit of each single-digit list marker is fully visible without clipping
+  # Upstream #27781: external link labels containing inline code, bold or emphasis overflowed table
+  # cells and narrow layouts instead of wrapping.
+  @backlog @shared @priority-low
+  Scenario: Formatted link labels wrap inside table cells
+    Given an agent reply contains a Markdown table cell with a link whose label is inline code or bold text wider than the column
+    When the reply is rendered
+    Then the link label wraps inside its cell without overflowing into the neighbouring column
+
+  # Upstream #34527: the syntax-highlight cache keyed blocks by length and a 32-bit hash, so two
+  # same-length code blocks whose hashes collided rendered the first block's code twice.
+  @backlog @desktop @priority-low
+  Scenario: Two code blocks of the same length with colliding hashes each render their own code
+    Given an agent reply contains two fenced code blocks of the same language and length whose short hashes collide
+    When the reply is rendered
+    Then each code block displays its own source text
+
+  # Upstream #34759: bracketed filenames such as Next.js "[id].tsx" lost their disambiguating
+  # folder labels when Markdown links were built from them.
+  @backlog @shared @priority-low
+  Scenario: Links to bracketed filenames keep their folder labels
+    Given an agent reply links to "apps/web/routes/[id].tsx" and "apps/admin/routes/[id].tsx"
+    When the reply is rendered
+    Then each link keeps enough of its folder path to tell the two "[id].tsx" files apart
+
+  # Upstream #34831: file links relative to a nested git worktree under a gitignored directory
+  # failed to resolve because the worktree was omitted from the file index.
+  @backlog @shared
+  Scenario: A file link inside a gitignored nested git worktree resolves and opens
+    Given the project has a gitignored nested git worktree at ".worktrees/fix/src/app.ts"
+    And the thread runs in ".worktrees/fix"
+    When the user clicks a file link to "src/app.ts" in an agent reply
+    Then ".worktrees/fix/src/app.ts" opens in the file preview
+  # Upstream #35036: when an agent cited a file from another project in the same environment, the
+  # file link failed to open; links now fall back to a unique match in another project while still
+  # preferring a thread-local file (including a gitignored bare basename) when it exists locally.
+  @backlog @desktop @mobile
+  Scenario: A file link citing another project's file opens it unless the file exists locally
+    Given project "app-a" does not contain "rules/categories.ts" while project "app-b" uniquely contains it
+    When the agent in a thread of "app-a" cites "rules/categories.ts" and the user clicks the link
+    Then the file from "app-b" opens
+    But if the agent cites a bare filename such as "notes.md" that exists in "app-a" (even if gitignored), clicking it opens "app-a"'s file instead of another project's
+  # Upstream #35031: a relative Markdown image in a remote thread fell back to reading a
+  # matching file on the desktop machine when the remote workspace path was missing or matched
+  # a local path.
+  @backlog @desktop
+  Scenario: A relative image in a remote thread never falls back to a file on the desktop
+    Given the user opens a thread on a remote environment whose workspace path also exists locally
+    When the agent's reply embeds the relative image "docs/diagram.png"
+    Then the image is fetched from the remote environment rather than read from the desktop's disk
+    And if the remote workspace path is unknown the image shows as unavailable instead of loading a local file
+
+  # Upstream #35267: bare URLs followed directly by CJK or full-width punctuation swallowed the
+  # punctuation and broke surrounding emphasis like **http://localhost:18780**（已重启）。.
+  @backlog @desktop
+  Scenario: Bare URLs end before Chinese and Japanese punctuation
+    Given an agent message contains "**http://localhost:18780**（已重启）。"
+    When the message is rendered in the timeline
+    Then "http://localhost:18780" is linked in bold without absorbing "（已重启）。"
+    And an explicit Markdown link or percent-encoded URL keeps its full address
+
+  # Upstream #35552: mobile inline-code file-link detection only matched ASCII path characters,
+  # leaving non-ASCII file paths like `src/數學.ts:2` as plain inline code instead of file pills.
+  @backlog @mobile
+  Scenario: Mobile turns inline-code file paths with non-ASCII names into clickable file pills
+    Given an agent message contains inline code for "src/數學.ts:2" and "數學/math.ts:2"
+    When the user views the message on the phone
+    Then both inline-code paths render as file pills and tapping them opens the file at line 2
+
+  # Upstream #35535: on mobile, block HTML tags like <p>, <div>, <details>, and <summary> inside
+  # a Markdown table cell emitted blank lines that broke the GFM table row into paragraphs.
+  @backlog @mobile
+  Scenario: Block HTML tags inside a Markdown table cell stay inside the row on mobile
+    Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
+    When the table is rendered on the phone
+    Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below

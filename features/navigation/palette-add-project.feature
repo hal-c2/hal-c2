@@ -1,6 +1,8 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/25236
 #   https://github.com/pingdotgg/t3code/pull/24016
+#   https://github.com/pingdotgg/t3code/pull/32605
+#   https://github.com/pingdotgg/t3code/pull/32576
 #   apps/web/src/components/CommandPalette.tsx (add project flow)
 #   apps/web/src/components/CommandPalette.logic.ts
 #   Command palette entries: action:add-project, action:add-project:wsl-folder
@@ -337,3 +339,16 @@ Feature: Adding a project from the command palette
     When the user presses the shortcut to copy a thread's reference
     Then the palette stays open
 
+  # Upstream #32605: Tab never reached the add-project buttons.
+  @backlog @desktop
+  Scenario: Tab reaches the add-project buttons
+    Given the user is adding a project from the palette
+    When the user presses Tab from the folder field
+    Then focus reaches the button that adds the project
+
+  # Upstream #32576: a screen reader did not hear the add-project button's shortcut.
+  @backlog @desktop @priority-low
+  Scenario: A screen reader hears the add-project button's shortcut
+    Given the user is adding a project from the palette with a screen reader
+    When focus reaches the button that adds the project
+    Then the screen reader announces its shortcut

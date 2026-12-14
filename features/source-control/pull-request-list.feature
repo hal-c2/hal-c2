@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27941
+#   https://github.com/pingdotgg/t3code/pull/32932
 #   https://github.com/pingdotgg/t3code/pull/27100
 #   https://github.com/pingdotgg/t3code/pull/32395
 #   https://github.com/pingdotgg/t3code/pull/23635
@@ -73,6 +75,12 @@
 #   https://github.com/pingdotgg/t3code/pull/30433
 #   https://github.com/pingdotgg/t3code/pull/30686
 #   https://github.com/pingdotgg/t3code/pull/23588
+#   https://github.com/pingdotgg/t3code/pull/30150
+#   https://github.com/pingdotgg/t3code/pull/28732
+#   https://github.com/pingdotgg/t3code/pull/21530
+#   https://github.com/pingdotgg/t3code/pull/26992
+#   https://github.com/pingdotgg/t3code/pull/35070
+#   https://github.com/pingdotgg/t3code/pull/35376
 
 @plugin-github @plugin-forgejo
 Feature: Browsing pull requests
@@ -769,6 +777,22 @@ Feature: Browsing pull requests
     Given the user is on the pull requests page
     When the user opens #7 from the pull requests page
     Then the user is offered to start a thread on #7
+
+  # Upstream #27941: a lone settled thread opened by itself, and settled threads were mixed in with live ones.
+  @backlog @mc @shared @mobile
+  Scenario: Continuing a pull request keeps settled threads apart
+    Given "Fix tax" and "Tax rounding" work on #12 and "Tax rounding" is settled
+    When the user continues #12 from the pull requests page
+    Then "Fix tax" can be opened directly
+    And "Tax rounding" is offered under the pull request's settled threads
+    And starting a new thread on #12 is still offered
+
+  # Upstream #27941
+  @backlog @shared @mobile
+  Scenario: A pull request whose only thread is settled asks before opening it
+    Given only the settled thread "Tax rounding" works on #12
+    When the user continues #12 from the pull requests page
+    Then the user chooses between opening "Tax rounding" and starting a new thread
 
   @desktop
   Scenario: A pull request opens on its host
@@ -2491,3 +2515,67 @@ Feature: Browsing pull requests
     Given a pull request refresh signal arrives
     When no view shows a query that is only kept by its idle time
     Then it is marked stale and refreshes the next time a view reads it
+
+  # Upstream #30150: a query copied from github.com read is:, state: and repo: as labels, so
+  # nothing matched; the list's own controls already set scope, state and order.
+  @backlog @desktop @mobile
+  Scenario: A search copied from GitHub lists pull requests
+    Given the user is on the pull requests page
+    When the user pastes "is:pr state:open -draft:true repo:acme/shop author:alice author:bob" into the search
+    Then pull requests by "alice" or "bob" that are not drafts are listed
+    And "is:", "state:" and "repo:" are neither labels nor words to search for
+
+  # Upstream #28732: label chips showed only a label's name and colour, though hosts let a label
+  # carry a description that explains a shorthand name.
+  @backlog @desktop @priority-low
+  Scenario: A label's description shows when the user points at it
+    Given pull request 42 has the label "size:S" described as "Fewer than 50 lines changed"
+    When the user points at the label on pull request 42
+    Then "Fewer than 50 lines changed" is shown
+
+  # Upstream #21530: with one repository on two servers, "All servers" hid its pull requests
+  # when the preferred server could not read the repository's host.
+  @backlog @desktop @mobile
+  Scenario: All servers lists a shared repository's pull requests from a server that can read them
+    Given "shop" is a project on the servers "laptop" and "build", and only "build" can reach its host
+    When the user chooses "All servers"
+    Then the pull requests of "shop" are listed, read through "build"
+    And when neither can read the host the list says why
+  # Upstream #26992: a partial word matched pull requests until the host's search answered with
+  # none, because the host matches whole words only.
+  @backlog @mc @shared
+  Scenario: Searching pull requests by part of a word keeps what it matches
+    Given pull request 42 is titled "Completed toast"
+    When the user searches pull requests for "toa"
+    Then pull request 42 is listed
+    And it is still listed once the host's own search has answered
+  # Upstream #32932: a GitHub remote spelled as an SSH alias looked for credentials under the
+  # alias and listed no pull requests.
+  @backlog @mc @plugin-github
+  Scenario: Pull requests are listed for a GitHub remote spelled as an SSH alias
+    Given the project "shop" has the remote "git@github-work:acme/shop.git" and "github-work" is an SSH alias of github.com
+    And gh lists open pull requests for "acme/shop"
+    When the user opens the pull requests of "shop"
+    Then they are listed
+  # Upstream #35070: every finished agent turn invalidated cached pull request listings across
+  # every project, hammering GitHub API rate limits; turns now refresh only their own project
+  # while a git push still refreshes cached listings so newly created pull requests appear.
+  @backlog @mc
+  Scenario: A finished turn refreshes only its own project's pull request listings
+    Given projects "alpha" and "beta" both have cached pull request listings
+    When an agent turn finishes in "alpha"
+    Then only "alpha"'s pull request listings are invalidated and "beta"'s cache stays warm
+    When a branch is pushed
+    Then cached pull request listings refresh so newly opened pull requests appear
+  # Upstream #35376: numeric author or labels URL query parameters (such as ?author=4089 or
+  # ?labels=4089) reached the Pull Requests page as numbers and crashed it.
+  @backlog @desktop @priority-low
+  Scenario Outline: A numeric author or labels query parameter does not crash Pull Requests
+    When the user opens the Pull Requests page with "<query>" in the address
+    Then the non-text filter parameter is ignored instead of crashing the page
+    And the pull request list still renders
+
+    Examples:
+      | query       |
+      | author=4089 |
+      | labels=4089 |

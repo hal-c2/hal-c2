@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34460
+#   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
 #   https://github.com/pingdotgg/t3code/pull/29817
 #   https://github.com/pingdotgg/t3code/pull/31928
@@ -42,6 +44,10 @@
 #   https://github.com/pingdotgg/t3code/pull/29180
 #   https://github.com/pingdotgg/t3code/pull/29670
 #   https://github.com/pingdotgg/t3code/pull/30085
+#   https://github.com/pingdotgg/t3code/pull/33263
+#   https://github.com/pingdotgg/t3code/pull/19553
+#   https://github.com/pingdotgg/t3code/pull/34916
+#   https://github.com/pingdotgg/t3code/pull/35119
 
 Feature: Repository status and working tree changes
   The checkout behind a thread reports its branch, its uncommitted changes and how it stands
@@ -742,3 +748,52 @@ Feature: Repository status and working tree changes
     Given the MC keeps the status of "shop" fresh in the background
     When the user runs "git checkout" or "git commit" in "shop" while a status read is under way
     Then the user's git command is not refused for a lock the MC holds
+
+  # Upstream #33263: opening the branch menu wiped the thread's pull request status.
+  @backlog @shared
+  Scenario: Opening the branch menu keeps the pull request status
+    Given the thread's branch has an open pull request with passing checks
+    When the user opens the branch menu
+    Then the pull request and its checks are still shown
+  # Upstream #19553: the Changes totals kept the automatic comparison after the panel picked
+  # another base or hid whitespace, so the row and the panel disagreed.
+  @backlog @desktop @mobile
+  Scenario: The Changes totals follow the comparison the diff panel shows
+    Given the thread's branch has one whitespace-only edit and one added line
+    When the user hides whitespace changes in the diff panel
+    Then the Changes totals read +1 -0, as the panel does
+    When the user picks the branch's own head as the base
+    Then the Changes totals read +0 -0
+  # Upstream #34460: a folder whose untracked files failed to list once failed the same way on
+  # every status refresh, each time walking the whole tree.
+  @backlog @mc @priority-low
+  Scenario: Branch totals stop listing untracked files that failed to list
+    Given listing the untracked files of "shop" failed because there were too many
+    When the MC refreshes the status of "shop" again
+    Then it does not list the untracked files again for a while
+    And the branch totals are still shown for tracked changes
+
+  # Upstream #33423: git 2.56 words a worktree whose .git points at a missing folder differently,
+  # and such a folder read as a git failure.
+  @backlog @mc
+  Scenario: A worktree whose git folder is gone is not a repository
+    Given the folder "old-tree" has a .git file pointing at a git folder that no longer exists
+    When the MC reads the status of "old-tree" with git 2.56 or later
+    Then "old-tree" is treated as a folder that is not a repository
+  # Upstream #34916: counting lines across huge untracked trees timed out branch status, and
+  # unstaged copies of staged-deleted (git rm --cached) files were miscounted against the budget.
+  @backlog @mc
+  Scenario: Huge untracked files report branch totals unavailable instead of timing out status
+    Given a repository has untracked files whose total size exceeds 256 MiB
+    When the MC computes branch change totals
+    Then it skips counting those oversized untracked files and reports the totals as unavailable instead of timing out
+    And unstaged files corresponding to staged deletions (git rm --cached) are not counted against the untracked budget
+
+  # Upstream #35119: when the MC ran inside a git hook or environment with GIT_DIR or
+  # GIT_WORK_TREE set, child git commands read that repository instead of the project's checkout.
+  @backlog @mc @priority-high
+  Scenario: Git commands ignore inherited GIT_DIR and GIT_WORK_TREE from the MC's environment
+    Given the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository
+    When the MC runs git commands for a project checkout
+    Then inherited Git repository override variables are cleared so commands operate on the project's own repository
+    And command-specific Git environment variables passed explicitly still apply

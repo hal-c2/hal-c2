@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27894
 #   https://github.com/pingdotgg/t3code/pull/24985
 #   https://github.com/pingdotgg/t3code/pull/28825
 #   https://github.com/pingdotgg/t3code/pull/21071
@@ -31,6 +32,7 @@
 #   apps/desktop-qt/src/native/LayoutController.cpp (sidebarMode: the slim rows and rail a window without modes never gets)
 #   docs/internals/mobile.md (one root, two layouts)
 #   apps/mobile/src/lib/adaptive-navigation.ts, layout.ts (thread and file selection beside the list, sidebar and inspector widths, reading width)
+#   https://github.com/pingdotgg/t3code/pull/33213
 # Keybinding ids and the desktop command palette are specified in features/navigation/.
 # This file covers the tablet layout and hardware keyboards attached to phones and tablets.
 
@@ -790,3 +792,22 @@ Feature: Tablet layout and hardware keyboards
     And a pending task is waiting in "shop"
     When the user chooses the pending task in the thread list
     Then the pending task opens for editing beside the list
+
+  # Upstream #33213: the thread bar's generic "Show inspector" toggle read as a second sidebar
+  # button; the inspector now opens from what it shows and closes from its own bar.
+  @backlog @mobile @priority-low
+  Scenario: The thread's bar has no inspector toggle
+    Given the layout is split
+    When the user opens a thread
+    Then its bar offers to hide and show the thread sidebar
+    And its bar has no control that only shows or hides the inspector
+    When the user opens the thread's files from the thread
+    Then the files open in the inspector
+    And the inspector's bar closes it
+  # Upstream #27894: on iPad, switching the sidebar tab away from Chats and back froze new thread updates.
+  @backlog @mobile
+  Scenario: The tablet sidebar keeps showing new threads after switching sidebar tabs
+    Given the layout is split on a tablet with Chats open in the sidebar
+    When the user switches the sidebar to another tab and back to Chats
+    And a new thread is created
+    Then the new thread appears in the Chats sidebar list

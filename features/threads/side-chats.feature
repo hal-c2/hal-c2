@@ -1,10 +1,15 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32315
 #   https://github.com/pingdotgg/t3code/pull/29752
 #   https://github.com/pingdotgg/t3code/pull/26901
 #   https://github.com/pingdotgg/t3code/pull/31114
 #   https://github.com/pingdotgg/t3code/pull/31709
+#   https://github.com/pingdotgg/t3code/pull/33160
 #   docs/orchestration-v2/thread-lineage-and-context-transfer.md (upstream: side chats are hidden forks)
 #   threads/fork-and-lineage.feature (forks and Bring back, which side chats build on)
+#   https://github.com/pingdotgg/t3code/pull/32929
+#   https://github.com/pingdotgg/t3code/pull/34686
+#   https://github.com/pingdotgg/t3code/pull/34845
 
 Feature: Side chats beside a thread
   A side chat asks about a thread without derailing it. It is a hidden fork that opens beside
@@ -78,6 +83,14 @@ Feature: Side chats beside a thread
     When the user switches the side chat to supervised
     Then the side chat's next turn asks before it acts
     And "Plan billing" stays in full access
+
+  # Upstream #32315: a side chat took the thread's stored settings, not ones changed in its composer but not yet sent.
+  @backlog @shared @mobile
+  Scenario: A side chat starts with the settings its thread's composer would send
+    Given "Plan billing" last ran in full access on "GPT-5.5" with high effort
+    And the user switched its composer to supervised, "Haiku" and low effort without sending
+    When the user asks a side chat of it a question
+    Then the side chat's first turn runs in supervised on "Haiku" with low effort
 
   # Upstream #29752: a side chat's first message compared its model with the parent's latest turn,
   # so it opened with a model change from a run it never showed.
@@ -170,3 +183,38 @@ Feature: Side chats beside a thread
     When the user opens "Plan billing" on the phone
     Then its side chats are listed
     And the user can open the side chat and answer the approval
+
+  # Upstream #32929: a new side chat focused its "Bring back" button, so typing went nowhere.
+  @backlog @desktop @priority-low
+  Scenario Outline: A new side chat focuses its message input
+    When the user opens a new side chat of "Plan billing" from <entry>
+    And the user types "hi"
+    Then the side chat's message input shows "hi"
+
+    Examples:
+      | entry               |
+      | the side panel      |
+      | its keybinding      |
+      | the command palette |
+  # Upstream #33160: Go to source on a side chat's quote opened it away from the parent.
+  @backlog @shared
+  Scenario: Going to the source of a side chat's quote shows it in the parent
+    Given a side chat quotes a paragraph of its parent thread
+    When the user chooses Go to source on the quote
+    Then the parent thread shows that paragraph
+    And the side chat stays open beside it
+  # Upstream #34686: an abandoned worktree setup from an earlier attempt kept blocking side chats
+  # even after a later run completed on the thread.
+  @backlog @shared
+  Scenario: Side chats open after an earlier abandoned worktree setup is superseded by a completed run
+    Given a thread had an earlier worktree setup abandoned before a later run completed
+    When the user opens a side chat beside that thread
+    Then the side chat opens normally
+
+  # Upstream #34845: forking a side chat while the parent thread was busy failed to recover parent
+  # history or showed a misleading same-model context handoff row.
+  @backlog @mc @shared
+  Scenario: A side chat forked while its parent is busy recovers parent history cleanly
+    Given a parent thread has prior turns and is currently running a turn
+    When the user starts a side chat on the same model
+    Then the side chat inherits the parent's history without showing a same-model context handoff row

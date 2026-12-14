@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26737
+#   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
 #   hal-c2.linkEnvironment, hal-c2.unlinkEnvironment and hal-c2.environmentLinks methods, the
 #   shell's links form and the desktop's link settings were removed with this decision.
@@ -18,12 +20,18 @@
 #   https://github.com/pingdotgg/t3code/pull/29914
 #   https://github.com/pingdotgg/t3code/pull/29847
 #   https://github.com/pingdotgg/t3code/pull/29779 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/34139 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/34208 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/28543
+#   https://github.com/pingdotgg/t3code/pull/34659
+#   https://github.com/pingdotgg/t3code/pull/34721
 #
 # Dropped, every scenario: two MCs connect only by clustering (Erlang distribution over
 # mutual TLS, cluster.feature). A websocket is how a client talks to its MC, never how one
 # MC talks to another, so an MC no longer pairs with an environment outside its cluster and
 # relays its clients to it. A machine joins the cluster to be reached; one it cannot join is
 # paired by each client directly.
+#   https://github.com/pingdotgg/t3code/pull/34870
 
 Feature: Linking an MC to environments outside its cluster
   An MC can pair with another MC it is not clustered with and keep that link. Its
@@ -391,3 +399,64 @@ Feature: Linking an MC to environments outside its cluster
   Scenario: The user mentions a machine to link it
     When the user writes "hand this off to my @beast" and chooses the machine "beast"
     Then the agent is told which environment "beast" is, so it can link to it and delegate there
+
+  # Upstream #26737: turning linked environments on or off reloads the tools of running agent sessions.
+  # Dropped to follow upstream.
+  @dropped @mc
+  Scenario: Turning linking on or off updates a running agent's tools at its next turn
+    Given an agent session started while linking was off
+    When the user turns linking on and sends the next message
+    Then the agent has the linking tools in the same conversation
+
+  # Upstream #28060: linking a peer whose certificate was rejected said nothing answered. Dropped to follow upstream.
+  @dropped @mc
+  Scenario: Linking a peer whose certificate is rejected names the certificate
+    When the user links "beast" and its HTTPS certificate is rejected
+    Then the error names "beast"'s address and the certificate problem
+  # Upstream #34139: a link request named the machine only from addresses the app already knew
+  # for it, and any other address needed a pasted pairing code. Dropped with linking: a client
+  # pairs with each MC itself.
+  @dropped @mc
+  Scenario: A link request names the machine only from an address the app knows for it
+    Given the MC knows "beast" at its reported and saved addresses
+    When a link request arrives for an address the MC does not know
+    Then the link needs a pasted pairing code
+
+  # Upstream #34208: one dropped probe listed a live linked peer as unreachable, because its
+  # single retry fired inside the same network drop. Dropped with linking.
+  @dropped @mc
+  Scenario: A linked environment is not called unreachable for one dropped probe
+    Given the MC is linked to "beast"
+    When one probe of "beast" fails during a brief network drop
+    Then "beast" is still listed as online
+  # Upstream #28543: listing linked environments probed each address in turn, so one asleep peer
+  # held the list for ten seconds an address. Dropped: no linked environments.
+  @dropped @mc
+  Scenario: Listing linked environments does not wait on one that is asleep
+    Given the MC is linked to "beast" and "beast" is asleep
+    When a client lists the MC's linked environments
+    Then the list arrives without waiting on "beast"
+    And "beast" is shown as unreachable
+  # Upstream #34659: the Android "Link a machine" sheet did not scroll when its content exceeded
+  # the viewport. Dropped because HAL-C2 has no linked environments; MCs connect only by clustering.
+  @dropped @mobile
+  Scenario: The Link a machine sheet scrolls on Android
+    Given the user opens the Link a machine sheet on a small Android screen
+    Then the sheet's contents can be scrolled to reach its controls
+
+  # Upstream #34721: messages forwarded via t3_thread_send to a linked environment carried the
+  # calling thread in a T3-Sender-Thread header so the receiver named the sending thread instead of
+  # "Agent". Dropped because HAL-C2 has no linked environments; MCs connect only by clustering.
+  @dropped @mc @shared
+  Scenario: A message forwarded from a linked environment names the sending thread
+    Given an agent sends a message to a thread on a linked environment
+    Then the receiving thread displays the sending thread's title and offers to open it
+  # Upstream #34870: a parent thread with a delegated task on a linked environment was trimmed
+  # out of shell snapshots once it was an older settled thread or idle subagent, stranding the
+  # task as a top-level row.
+  # Dropped: HAL-C2 has no linked environments; clustered machines sync threads directly.
+  @dropped @mc
+  Scenario: A parent thread with a task on a linked environment stays in trimmed shell snapshots
+    Given a settled parent thread older than the newest 25 has a task delegated to a linked environment
+    When a client requests a trimmed shell snapshot
+    Then the parent thread stays in the snapshot so the remote task remains nested under it

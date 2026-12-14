@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24482
+#   https://github.com/pingdotgg/t3code/pull/25532
+#   https://github.com/pingdotgg/t3code/pull/33126
+#   https://github.com/pingdotgg/t3code/pull/29761
 #   https://github.com/pingdotgg/t3code/pull/29717
 #   https://github.com/pingdotgg/t3code/pull/26739
 #   https://github.com/pingdotgg/t3code/pull/25573
@@ -61,8 +65,12 @@
 #   apps/mobile/src/features/files/ (attachment screen, remove from draft)
 #   packages/qml/HalC2/Mobile/ThreadScreen.qml (the shared Composer brick on a phone: stop, model and effort, drafts)
 #   packages/qml/HalC2/Bricks/TurnRequests.qml (the queue the shared Composer stacks)
+#   https://github.com/pingdotgg/t3code/pull/21687
+#   https://github.com/pingdotgg/t3code/pull/33611
 # Drafting, sending, queueing and steering are specified in features/composer/. This file
 # covers the phone twist: the on-screen keyboard, touch attachments and small-screen sheets.
+#   https://github.com/pingdotgg/t3code/pull/35062
+#   https://github.com/pingdotgg/t3code/pull/35092
 
 Feature: Writing to an agent from a phone
   The composer must stay usable with an on-screen keyboard, accept attachments from the
@@ -537,6 +545,27 @@ Feature: Writing to an agent from a phone
   Scenario: Long pasted text becomes an attachment
     When the user pastes a long log into the composer
     Then the log is attached as a text file instead of filling the composer
+
+  # Upstream #24482: a paste from the Android keyboard's clipboard skipped the folding the paste menu does.
+  @backlog @mobile @priority-low
+  Scenario: A long paste from the keyboard's clipboard becomes an attachment too
+    When the user pastes a long log from the keyboard's clipboard suggestion
+    Then the log is attached as a text file instead of filling the composer
+
+  # Upstream #25532: an image dragged from Photos onto the iOS message input was not attached.
+  @backlog @mobile @priority-low
+  Scenario: An image dropped on the composer is attached
+    When the user drags a photo from another app onto the composer
+    Then the photo is attached to the draft
+    And the draft's text is kept
+
+  # Upstream #33126: on Android a tap on a chip's right half moved the cursor instead of opening it.
+  @backlog @mobile @priority-low
+  Scenario: A tap anywhere on a composer chip opens it
+    Given the draft holds a file chip
+    When the user taps the right half of the chip
+    Then the chip opens
+    And a tap in the blank space below a chip that ends the draft does not open it
 
   @backlog @mobile
   Scenario: Pasted text too large for a message is refused
@@ -1650,3 +1679,56 @@ Feature: Writing to an agent from a phone
     When the user answers it
     Then the composer shows "also check refunds"
     And the user can go on typing after it
+
+  # Upstream #21687: Android's hardware keyboards have Ctrl where Apple's have Cmd, and the
+  # on-screen keyboard's Return sent the message.
+  @backlog @mobile @priority-low
+  Scenario Outline: On Android, Ctrl-Return plays Cmd-Return's part and only a hardware Return sends
+    Given the app runs on Android
+    And the user set the Return key to "<setting>"
+    When the user presses <keys> in the composer
+    Then <outcome>
+
+    Examples:
+      | setting         | keys                            | outcome                |
+      | Insert new line | Ctrl-Return                     | the message is sent    |
+      | Send message    | Ctrl-Return                     | a new line is inserted |
+      | Send message    | the hardware keyboard's Return  | the message is sent    |
+      | Send message    | the on-screen keyboard's Return | a new line is inserted |
+
+  # Upstream #33611: on Android the thread ended up short of its last reply after the keyboard
+  # opened or the sidebar was toggled.
+  @backlog @mobile @priority-low
+  Scenario Outline: The thread stays at its end when <change> on Android
+    Given the user is at the end of a long thread on Android
+    When <change>
+    Then the last reply and its footer are shown above the composer
+
+    Examples:
+      | change                        |
+      | the on-screen keyboard opens  |
+      | the on-screen keyboard closes |
+      | the user toggles the sidebar  |
+  # Upstream #29761: an existing Cursor thread without an explicit fastMode option could not turn Fast on from mobile.
+  @backlog @mobile
+  Scenario: Fast can be turned on from mobile for an existing Cursor thread
+    Given an existing Cursor thread whose saved model selection does not specify Fast mode
+    When the user opens its model options on mobile and turns Fast on
+    Then Fast mode turns on and is sent with the next message
+  # Upstream #35062: long thread titles in the mobile @ mention picker pushed the trailing "Thread"
+  # badge off screen, and empty search results showed no empty-state text.
+  @backlog @mobile @priority-low
+  Scenario: Mobile @ mention picker keeps the Thread marker visible and reports no matches
+    Given a thread has a very long title
+    When the user opens the @ mention picker on mobile
+    Then the title truncates so the trailing "Thread" marker stays visible
+    When the user types a filter that matches no mentions
+    Then the picker shows "No matching mentions."
+
+  # Upstream #35092: drag-scrolling a long draft in the Android composer jumped the caret into the
+  # scrolled viewport instead of keeping the caret where the user left it.
+  @backlog @mobile @priority-low
+  Scenario: Scrolling the Android composer keeps the caret at its original position
+    Given the user has a multi-line draft in the Android composer with the caret near the top
+    When the user drags to scroll through the draft
+    Then the text scrolls without moving the caret into the scrolled viewport

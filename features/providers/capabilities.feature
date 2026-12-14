@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28633
 #   https://github.com/pingdotgg/t3code/pull/23174
 #   https://github.com/pingdotgg/t3code/pull/18309
 #   https://github.com/pingdotgg/t3code/pull/24899
@@ -289,3 +290,10 @@ Feature: Provider capabilities
     Given the folder of thread "t1" was deleted
     When the user keeps the composer of "t1" open
     Then the skills of the folder are asked for at most 3 times
+
+  # Upstream #28633: skills from Claude Code plugins synced from claude.ai were missing from the skill list.
+  @backlog @mc @plugin-claude
+  Scenario: Skills from plugins synced from claude.ai are listed
+    Given Claude Code has plugins synced from the user's claude.ai account
+    When HAL-C2 lists available skills for a Claude thread
+    Then skills from those synced plugins are offered alongside locally installed plugin skills

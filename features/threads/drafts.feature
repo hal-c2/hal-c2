@@ -14,6 +14,7 @@
 #   from the start: the window opens on a draft in "proj-1".
 #   threads/creating.feature owns what a new thread is; this file owns how the desktop keeps
 #   its drafts.
+#   https://github.com/pingdotgg/t3code/pull/35406
 
 Feature: Drafts on the desktop
   A new thread is a draft until its first message is sent. The desktop keeps its drafts on
@@ -105,6 +106,14 @@ Feature: Drafts on the desktop
       When the user types "Fix the build" into the new thread
       Then the new window's sidebar lists the draft reading "Fix the build"
       And the sidebar lists no drafts
+
+    # Upstream #35406: sidebar draft previews showed raw "[Assistant quote](t3-citation://...)"
+    # markup instead of the cited assistant text.
+    @backlog @desktop
+    Scenario: A sidebar draft preview expands assistant citations to plain text
+      Given a draft in "proj-1" starts with a cited assistant paragraph followed by "Why beside sum?"
+      When the user looks at the draft row in the sidebar
+      Then the preview and its accessible label show the quoted text and "Why beside sum?" instead of raw citation link markup
 
   Rule: A draft's opening line moves it to another project
 

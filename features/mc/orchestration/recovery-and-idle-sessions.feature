@@ -48,6 +48,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28646
 #   https://github.com/pingdotgg/t3code/pull/29647
 #   https://github.com/pingdotgg/t3code/pull/30560
+#   https://github.com/pingdotgg/t3code/pull/27192
 Feature: Recovering from restarts and releasing idle sessions
   Provider processes that cannot go on through a restart (reattach-after-restart.feature)
   are killed at the next boot, before any thread goes on. At boot the engine ends
@@ -863,3 +864,17 @@ Feature: Recovering from restarts and releasing idle sessions
     And a wake of "t1" was still starting when the MC stopped, after a settled run whose background work was lost
     When the MC restarts
     Then "t1" is continued from the settled run that lost the work
+
+  # Upstream #27192: a run cancelled by a restart or shutdown looked like one the user or the
+  # provider stopped.
+  @backlog @mc @priority-high
+  Scenario Outline: A run cut off by the MC <stopping> says so in the thread
+    Given "t1" has a running turn
+    When the MC <stopping>
+    Then the cancelled run of "t1" shows "<notice>" once
+    And a queued run that never started shows no notice
+
+    Examples:
+      | stopping           | notice           |
+      | restarts           | Server restarted |
+      | shuts down cleanly | Server shut down |

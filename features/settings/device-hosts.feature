@@ -11,6 +11,9 @@
 #   https://github.com/pingdotgg/t3code/pull/30941
 #   https://github.com/pingdotgg/t3code/pull/27763
 #   https://github.com/pingdotgg/t3code/pull/30159
+#   https://github.com/pingdotgg/t3code/pull/33554
+#   https://github.com/pingdotgg/t3code/pull/33325
+#   https://github.com/pingdotgg/t3code/pull/32587
 #   apps/web/src/components/settings/DeviceHostsSettings.tsx
 #   apps/web/src/components/settings/DeviceHostEditor.tsx
 #   apps/web/src/components/settings/deviceHostsSettings.logic.ts (updateDeviceHosts)
@@ -23,6 +26,7 @@
 #     and their tests, DeviceMultiHost.test.ts (the SSH transport, remote helper lifecycle, skipping a host
 #     that is this machine, several hosts side by side; all dropped with SSH hosts, a remote machine is
 #     an MC of the cluster)
+#   https://github.com/pingdotgg/t3code/pull/27564
 
 @plugin-devices
 Feature: Device hosts
@@ -146,6 +150,29 @@ Feature: Device hosts
       Then the forward is kept
       And it is reconnected only after three health checks in a row are missed
 
+    # Upstream #33554: an SSH device host's tunnel was used before it was ready.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: An SSH device host's tunnel is used only once it is ready
+      Given the MC opens a tunnel to the device host "mac-mini"
+      When a device is opened before the tunnel answers
+      Then the device waits for the tunnel instead of failing
+
+    # Upstream #33325: an Intel Mac device host got the wrong helper archive.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: An Intel Mac device host gets a helper built for it
+      Given the device host "old-mac" is an Intel Mac
+      When the MC sets the host up
+      Then it installs the helper built for Intel Macs
+
+    # Upstream #32587: two launches on one SSH device host at once broke each other.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: Two devices launched at once on one SSH device host both start
+      Given the device host "mac-mini" is set up
+      When two threads launch a device on it at the same moment
+      Then both devices start
   # Upstream #21846: an EAS Simulator host runs iOS simulators in Expo's cloud for one
   # environment, which holds the Expo credential and starts the sessions. Sessions bill the
   # Expo account until they stop, so every session is bounded. Not an SSH host and not a
@@ -416,3 +443,12 @@ Feature: Device hosts
       Given the user opened an Android emulator from the Simlock pool
       Then they can go Home, Back and to Recents
       And rotation, appearance, text size and screenshots are not offered
+
+    # Upstream #27564: a Simlock device that failed to open said only "The device host sent no
+    # details" though the device tool had said why.
+    @backlog @desktop @mobile
+    Scenario: A Simlock device that fails to open says what the pool reported
+      Given the Simlock gateway answers an open with "404 Not Found"
+      When the user opens a device from the Simlock pool
+      Then the failure shows "404 Not Found"
+      And an agent opening the device is told the same

@@ -66,6 +66,12 @@
 #   https://github.com/pingdotgg/t3code/pull/22887
 #   https://github.com/pingdotgg/t3code/pull/31269
 #   https://github.com/pingdotgg/t3code/pull/27231
+#   https://github.com/pingdotgg/t3code/pull/33783
+#   https://github.com/pingdotgg/t3code/pull/34878
+#   https://github.com/pingdotgg/t3code/pull/34596
+#   https://github.com/pingdotgg/t3code/pull/35426
+#   https://github.com/pingdotgg/t3code/pull/35522
+#   https://github.com/pingdotgg/t3code/pull/35499
 
 Feature: The thread list
   The thread list shows every thread the user can act on, grouped by how much attention
@@ -1229,3 +1235,55 @@ Feature: The thread list
     When the user settles "Active 1" from the thread list
     Then the thread list stays at the top
     And the next thread is shown and in view
+
+  # Upstream #33783: a new thread was listed as a draft, then idle, then Working, because it is
+  # created a moment before its first run; the phone also listed it under "Unsent" while sending.
+  @backlog @shared
+  Scenario: A new thread moves from draft to Working in one step
+    Given the user is connected to the environment
+    When the user sends the first message of a new thread
+    Then the thread moves from its draft row straight to Working
+    And it is not listed as idle or unsent on the way
+  # Upstream #34878: after a thread's worktree folder was deleted, its sidebar row still displayed
+  # its saved branch name and worktree icon; missing worktrees now clear branch and icon while a
+  # real detached-HEAD repository keeps its worktree status.
+  @backlog @mc @shared
+  Scenario: A thread whose worktree folder was deleted drops its branch label and worktree icon
+    Given a thread points at a worktree folder that has been deleted from disk
+    When the sidebar refreshes the thread's branch status
+    Then the sidebar row hides the stale branch name and worktree icon
+    But a thread in an existing repository on a detached HEAD keeps its repository indicator
+  # Upstream #34596: a thread whose run ended while the app was closed stayed in the Working
+  # section for two seconds on launch before moving out.
+  @backlog @desktop @mobile
+  Scenario: A thread whose run ended over a minute ago leaves the Working section at once
+    Given the Working section is on
+    And "Fix login" finished its run more than a minute ago while the client was closed
+    When the client opens the thread list
+    Then "Fix login" is outside the Working section immediately without waiting two seconds
+
+  # Upstream #35426: filtering the sidebar to projects that only have settled threads left a
+  # blank working area above Settled with no explanation or quick reset button.
+  @backlog @desktop
+  Scenario: A project filter that hides every active thread explains why and offers Show all projects
+    Given project "alpha" has active threads and project "beta" has only a settled thread
+    When the user scopes the sidebar project filter to "beta"
+    Then the sidebar says "No active threads in beta" above the Settled shelf
+    And offers a "Show all projects" button that clears the project filter and restores "alpha"'s threads
+
+  # Upstream #35522: clicking "Show 25 more" in the Settled sidebar disabled the button while
+  # loading, dropping focus and causing focus recovery to jump the sidebar back to the open thread.
+  @backlog @desktop
+  Scenario: Loading more settled threads keeps focus on the pagination button without jumping
+    Given the user scrolled down in the Settled section and clicked "Show 25 more"
+    And the next page of settled threads is still loading
+    Then the pagination button stays focusable with aria-disabled so the sidebar keeps its scroll position
+    And activating it again while loading does not trigger duplicate page requests
+
+  # Upstream #35499: keyboard-focusing a collapsed project folder's New thread button showed the
+  # action icon on top of the still-visible hidden-thread count.
+  @backlog @desktop @priority-low
+  Scenario: Focusing a collapsed folder's New thread button hides the hidden-thread count
+    Given a collapsed project folder in the sidebar shows a hidden-thread count
+    When the user moves keyboard focus to that folder's "New thread" button
+    Then the hidden-thread count hides while the button is focused and reappears when focus leaves

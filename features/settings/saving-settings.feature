@@ -9,6 +9,7 @@
 #   apps/desktop-qt/tests/native/tst_Features.cpp (runs these scenarios against a fake MC)
 #   settings/scopes-and-inheritance.feature holds the MC's side of the document.
 #   https://github.com/pingdotgg/t3code/pull/23427
+#   https://github.com/pingdotgg/t3code/pull/35110
 
 Feature: Saving settings from the desktop
   The desktop reads and saves the MC's settings document, and keeps what belongs to this
@@ -115,6 +116,7 @@ Feature: Saving settings from the desktop
       Then the app is drawn dark
 
     # Every desktop on one home (a second desktop process, the Ljós desktop) shares the file.
+    # Upstream #35110: saving client settings in one window no longer overwrites what another saved.
     @desktop
     Scenario: A save keeps the preferences another app on this device saved
       Given the desktop shell is connected to its MC
@@ -165,3 +167,12 @@ Feature: Saving settings from the desktop
         | the project name              |
         | the branch naming             |
         | the worktree location         |
+
+    # Upstream #35110: saving a stashed prompt or composer draft in one window overwrote the entire
+    # local store and erased entries saved by another window on the same home.
+    @backlog @desktop @priority-low
+    Scenario: Saving a stashed prompt or composer draft keeps entries saved by another window
+      Given two desktop windows share one home
+      And the second window saves a composer draft for "t2" and stashes a prompt
+      When the first window saves a composer draft for "t1" or stashes its own prompt
+      Then the second window's draft for "t2" and stashed prompt are kept alongside the first window's changes

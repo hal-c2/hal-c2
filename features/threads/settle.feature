@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32400
+#   https://github.com/pingdotgg/t3code/pull/32401
+#   https://github.com/pingdotgg/t3code/pull/33095
 #   https://github.com/pingdotgg/t3code/pull/21271
 #   https://github.com/pingdotgg/t3code/pull/17547
 #   https://github.com/pingdotgg/t3code/pull/16674
@@ -19,6 +22,8 @@
 #   https://github.com/pingdotgg/t3code/pull/24760
 #   https://github.com/pingdotgg/t3code/pull/24830
 #   https://github.com/pingdotgg/t3code/pull/26395
+#   https://github.com/pingdotgg/t3code/pull/29025
+#   https://github.com/pingdotgg/t3code/pull/19665
 
 Feature: Settling threads
   Settling marks a thread as done without archiving it. Threads also settle on their own
@@ -275,6 +280,32 @@ Feature: Settling threads
     Then the pull request is read fresh before the run ends
     And the thread settles as soon as its turn ends
 
+  # Upstream #32400: glab's "mr accept" alias for "mr merge" was not seen as a merge.
+  @backlog @mc
+  Scenario Outline: A GitLab merge by any of glab's spellings counts as a shell merge
+    Given the thread is linked to an open merge request
+    When the agent runs "<command>" and the command ends
+    Then the merge request is read fresh before the run ends
+
+    Examples:
+      | command         |
+      | glab mr merge 7 |
+      | glab mr accept 7 |
+
+  # Upstream #32401: tea's "pull" and "m" aliases were not seen as a merge or close.
+  @backlog @mc @plugin-forgejo
+  Scenario Outline: A Forgejo or Gitea merge by any of tea's spellings counts as a shell merge
+    Given the thread is linked to an open pull request on Forgejo
+    When the agent runs "<command>" and the command ends
+    Then the pull request is read fresh before the run ends
+
+    Examples:
+      | command          |
+      | tea pulls merge 7 |
+      | tea pull merge 7  |
+      | tea pr m 7        |
+      | tea pull close 7  |
+
   # Upstream #24830: a branch pull request the thread never linked was read from a minute-old
   # cache, so the thread showed in the inbox and only settled later.
   @backlog @mc
@@ -298,5 +329,35 @@ Feature: Settling threads
     When its agent starts a subagent thread or delegates a task
     Then the new thread is not pinned
     And "Cart totals" stays pinned
-    And the new thread settles on its own once it has been idle long enough
+    And the new thread settles once "Cart totals" settles and the new thread is idle
 
+
+  # Upstream #29025: the per-thread menu offered "Enabled", which only meant "follow the
+  # environment's rules" and stayed checked while auto-settle was off in Settings.
+  @backlog @shared @priority-low
+  Scenario: A thread's auto-settle choices say what they do
+    When the user opens the auto-settle choices of "Ship checkout"
+    Then the choices are "Follow settings" and "Never"
+    And "Follow settings" is chosen
+  # Upstream #19665: subagent threads were swept on their own, empty ones never settled, and their
+  # pull requests were looked up for nothing. They now settle with their parent.
+  @backlog @mc
+  Scenario Outline: A subagent thread settles once its parent <ends> and it is idle
+    Given "Cart totals" has an idle subagent thread
+    When "Cart totals" <ends>
+    Then the subagent thread settles
+    And no pull request is looked up for the subagent thread
+
+    Examples:
+      | ends                                                    |
+      | settles                                                 |
+      | is archived                                             |
+      | is deleted                                              |
+      | is settled by the user while settling on its own is off |
+  # Upstream #33095: settled threads are left out of the pull request sweep, so a thread settled
+  # just before its pull request merged kept showing it open.
+  @backlog @mc
+  Scenario: Settling a thread reads its pull request's state once more
+    Given thread "Cart totals" is linked to pull request 42, which merges as the thread is settled
+    When the user settles "Cart totals"
+    Then "Cart totals" shows pull request 42 as merged

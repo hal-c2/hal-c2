@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30859
+#   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
 #   https://github.com/pingdotgg/t3code/pull/24139
 #   https://github.com/pingdotgg/t3code/pull/15632
@@ -36,6 +38,14 @@
 #   https://github.com/pingdotgg/t3code/pull/30690
 #   https://github.com/pingdotgg/t3code/pull/28004
 #   https://github.com/pingdotgg/t3code/pull/28952
+#   https://github.com/pingdotgg/t3code/pull/13809
+#   https://github.com/pingdotgg/t3code/pull/33661
+#   https://github.com/pingdotgg/t3code/pull/33721
+#   https://github.com/pingdotgg/t3code/pull/20276
+#   https://github.com/pingdotgg/t3code/pull/25430
+#   https://github.com/pingdotgg/t3code/pull/35179
+#   https://github.com/pingdotgg/t3code/pull/35423
+#   https://github.com/pingdotgg/t3code/pull/35497
 
 Feature: Usage
   Usage adds up token use and estimated API-equivalent cost from the provider CLIs' own
@@ -642,3 +652,86 @@ Feature: Usage
       | dir              | counted                                                                       |
       | /srv/pi-sessions | the sessions in "/srv/pi-sessions" and in Pi's own directory are counted once |
       | pi-sessions      | only the sessions in Pi's own directory are counted                           |
+
+  # Upstream #13809: Antigravity records named with effort or routing suffixes were left unpriced.
+  @backlog @mc @plugin-antigravity @priority-low
+  Scenario Outline: An Antigravity Gemini Flash variant is priced as its base model
+    Given Antigravity's history records tokens for "<model>"
+    When the user opens Usage
+    Then those tokens are priced as "gemini-3-flash"
+
+    Examples:
+      | model                 |
+      | gemini-3-flash-low    |
+      | gemini-3-flash-high   |
+      | gemini-3-flash-tiered |
+
+  # Upstream #33661: Antigravity history can name a model only by a number, which a fixed table
+  # left unknown or priced as the wrong model.
+  @backlog @mc @plugin-antigravity @priority-low
+  Scenario: Antigravity usage learns model names from its own history
+    Given Antigravity's history records tokens for model 1319 without a name
+    And another record in its history names model 1319 "Gemini 3.5 Flash"
+    When the user opens Usage
+    Then the tokens of model 1319 are counted and priced as "Gemini 3.5 Flash"
+    And this works while no Antigravity session is connected
+  # Upstream #33721: Mythos 5.2 had no price, so its usage was not costed.
+  @backlog @mc @priority-low
+  Scenario: Mythos 5.2 usage is priced at its Bedrock rate
+    When a thread's usage includes Mythos 5.2 tokens
+    Then their cost uses Mythos 5.2's Bedrock price
+  # Upstream #20276: Claude writes copies of one request, and the first copy can carry only part
+  # of the output, so keeping it undercounted subagent tokens and cost.
+  @backlog @mc @plugin-claude
+  Scenario: Copies of one Claude request count their fullest usage
+    Given a Claude subagent transcript has two copies of one request
+    And the first copy reports 10 output tokens and the second 900
+    When the user opens Usage
+    Then that request counts 900 output tokens, once
+  # Upstream #25430: requests past a model's long-context threshold were priced at base rates, so
+  # a large Codex request cost half what it did.
+  @backlog @mc
+  Scenario: A request past the long-context threshold is priced at the higher rate
+    Given the price table charges "gpt-6-sol" more per token above 272,000 input tokens
+    When a turn on "gpt-6-sol" sends 300,000 input tokens
+    Then that request is priced at the long-context rate
+  # Upstream #30859: a hung or slow Muse CLI blocked the whole Usage summary for 15 seconds.
+  @backlog @mc @plugin-muse
+  Scenario: Opening Usage does not wait on slow Muse home discovery
+    Given the Muse CLI on PATH hangs while resolving its home directory
+    When the user opens Usage
+    Then other providers' usage totals appear right away while Muse refreshes in the background
+
+  # Upstream #30683: OpenCode Go usage dropped its providerID and fell back to wrong bare-model rates.
+  @backlog @mc @plugin-opencode
+  Scenario: OpenCode Go usage is priced from opencode_go rates
+    Given OpenCode recorded usage under providerID "opencode-go" for a model whose bare name has different reseller rates
+    When the user opens Usage
+    Then the MC prices that usage using the "opencode_go" rates rather than the bare model's rates
+  # Upstream #35179: usage buckets estimated unpriced tokens from the share of unpriced records,
+  # skewing unpriced token totals and cost per million tokens when record sizes differed.
+  @backlog @mc @shared
+  Scenario: Usage model details count the actual tokens of unpriced records
+    Given a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens
+    When the user opens Usage and inspects that model's details
+    Then the unpriced token count is 9,900 rather than a record-share estimate
+    And the cost per million tokens reflects only the 100 priced tokens
+
+  # Upstream #35423: Claude 1-hour ephemeral cache writes were priced at the 5-minute cache write
+  # rate instead of the 1-hour rate when the model's pricing table includes a 1-hour rate.
+  @backlog @mc @plugin-claude @shared
+  Scenario: Claude 1-hour cache writes are priced at the 1-hour rate
+    Given a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens
+    And the model has a distinct 1-hour cache-write rate
+    When the user views Claude Code usage cost
+    Then the 600,000 one-hour cache-write tokens are billed at the 1-hour rate and the 400,000 at the 5-minute rate
+
+  # Upstream #35497: Codex usage scanning dropped tokens when context counters rewound on resume
+  # or compaction, and kept stale skipped-record warnings after transcripts were compressed.
+  @backlog @mc @plugin-codex
+  Scenario: Codex usage counts per-request ledgers across resume and replaces archived cache entries
+    Given a Codex transcript contains identified per-request ledger records across a resume and compaction
+    And an older uncompressed transcript was later archived
+    When the MC scans Codex usage
+    Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
+    And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning

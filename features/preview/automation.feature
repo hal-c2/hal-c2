@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28255
+#   https://github.com/pingdotgg/t3code/pull/34580
+#   https://github.com/pingdotgg/t3code/pull/26055
+#   https://github.com/pingdotgg/t3code/pull/32846
+#   https://github.com/pingdotgg/t3code/pull/33931
+#   https://github.com/pingdotgg/t3code/pull/34252
 #   https://github.com/pingdotgg/t3code/pull/23489
 #   https://github.com/pingdotgg/t3code/pull/23396
 #   https://github.com/pingdotgg/t3code/pull/22062
@@ -62,6 +68,18 @@
 #   https://github.com/pingdotgg/t3code/pull/28613
 #   https://github.com/pingdotgg/t3code/pull/29600
 #   https://github.com/pingdotgg/t3code/pull/29865
+#   https://github.com/pingdotgg/t3code/pull/23589
+#   https://github.com/pingdotgg/t3code/pull/26570
+#   https://github.com/pingdotgg/t3code/pull/31925
+#   https://github.com/pingdotgg/t3code/pull/33666
+#   https://github.com/pingdotgg/t3code/pull/32861
+#   https://github.com/pingdotgg/t3code/pull/33745
+#   https://github.com/pingdotgg/t3code/pull/22948
+#   https://github.com/pingdotgg/t3code/pull/34205
+#   https://github.com/pingdotgg/t3code/pull/10495
+#   https://github.com/pingdotgg/t3code/pull/34204
+#   https://github.com/pingdotgg/t3code/pull/18588
+#   https://github.com/pingdotgg/t3code/pull/25978
 
 Feature: Agents drive the preview browser
   An agent can open, read and operate the thread's browser tabs through its preview tools. The
@@ -581,6 +599,14 @@ Feature: Agents drive the preview browser
       Then the screenshot is saved under the MC's browser artifacts named for "example-com"
       And the tool result gives the saved file's path
 
+    # Upstream #28255: a saved screenshot was the image the agent sees, shrunk to 1280 pixels wide.
+    @backlog @mc @desktop @priority-low
+    Scenario: A saved screenshot keeps the capture's full resolution
+      Given an agent's current tab is 1280×800 on a display scaled to 150%
+      When the agent takes a snapshot, asks for the image and saves it
+      Then the saved file is 1920×1200
+      And the image the agent is given is still no wider than 1280 pixels
+
     @mc
     Scenario: A screenshot that cannot be saved fails the snapshot
       Given the MC cannot write its browser artifacts folder
@@ -950,6 +976,106 @@ Feature: Agents drive the preview browser
       When the tab navigates to another page before the request is answered
       Then the tab no longer asks for a file
       And an agent that uploads a file there is told no file picker is open
+
+    # Upstream #23589: agents saw a tab the desktop was showing as hidden, and a call without a
+    # tab could act on a hidden tab instead.
+    @backlog @mc
+    Scenario: The tab the desktop shows counts as visible to agents
+      Given the thread has the preview tabs "Shop" and "Docs"
+      And the desktop shows "Shop" beside the thread
+      When the agent reads the preview status
+      Then "Shop" is visible
+      And "Docs" is not
+      When the agent clicks without naming a tab
+      Then the click goes to "Shop"
+
+    # Upstream #26570: agents refused a page's WebMCP write tool even when the user asked for that change.
+    @backlog @mc
+    Scenario: An agent uses a page's write tool when the user asked for the change
+      Given the page in "Notes" offers a WebMCP tool that saves a note
+      When the user asks the agent to save the note "buy milk" on that page
+      Then the agent may call the page's save tool
+      But an agent asked only about the page's data does not call its write tools
+    # Upstream #31925: an agent's script with a top-level await failed to evaluate.
+    @backlog @mc
+    Scenario: An agent's script can await at its top level
+      Given an agent controls the preview
+      When it evaluates "await fetch('/health').then(r => r.status)"
+      Then it gets the status back
+    # Upstream #33745: a page with a large accessibility tree returned its snapshot text as "…",
+    # because the tree took the whole size budget first.
+    @backlog @mc
+    Scenario: A snapshot of a page with a large accessibility tree keeps the page's text
+      Given the preview shows a page with long text and an accessibility tree of 2,000 rows
+      When an agent takes a snapshot
+      Then the snapshot holds both part of the page text and part of the tree
+      And it stays within its size limit
+
+    # Upstream #22948: evaluating script in the preview returned some results by reference, which an
+    # agent cannot read.
+    @backlog @mc
+    Scenario: Evaluating script in the preview always returns the value
+      Given the preview shows a page
+      When an agent evaluates script that returns an object
+      Then the agent receives the object's value
+
+    # Upstream #34205: a valid selector that matched several elements was reported as an invalid
+    # selector.
+    @backlog @mc
+    Scenario: An action on a selector that matches several elements says so
+      Given the preview shows a page with two "Save" buttons
+      When an agent clicks the selector for "Save"
+      Then the click is refused, saying the selector matches 2 elements
+      And the selector is not called invalid
+    # Upstream #10495: a recording made while the preview was resized ended with frames that
+    # could not be played.
+    @backlog @desktop
+    Scenario: A recording stays playable after the preview is resized
+      Given an agent is recording the preview
+      When the preview is resized during the recording
+      And the agent stops the recording
+      Then the whole recording plays, before and after the resize
+
+    # Upstream #18588: a page that failed to load showed the browser's own error address, and the
+    # tools did not say which address failed or why.
+    @backlog @desktop
+    Scenario: The preview tools say which page failed to load and why
+      Given an agent's current tab navigated to "https://self-signed.example.test/" and the certificate was refused
+      When the agent reads the preview's status or a snapshot
+      Then it is told "https://self-signed.example.test/" failed to load because of its certificate
+    # Upstream #34580: an open that failed before the MC reached the tab came back as a success on
+    # the browser's own error page.
+    @backlog @mc
+    Scenario: An open whose page fails to load says what failed
+      When an agent opens a preview of "http://localhost:6381" and the browser cannot reach it
+      Then the open fails naming "http://localhost:6381" and the browser's error
+      And the tab's status names "http://localhost:6381", not the browser's error page
+
+    # Upstream #26055: an open that asked to show the tab answered before the user's view attached,
+    # so the agent told the user the browser was hidden.
+    @backlog @mc
+    Scenario: An open that shows the tab reports it as visible
+      Given the user has the thread open
+      When an agent opens a preview and asks for it to be shown
+      Then the open waits up to a second for the user's view of the tab
+      And it reports the tab as visible
+
+    # Upstream #32846: a wait whose checks stopped answering ran past its timeout, and the tab's
+    # later actions timed out behind it.
+    @backlog @mc
+    Scenario: Waiting for a page that stops answering ends at the timeout
+      Given the page in the agent's tab stops answering
+      When the agent waits up to 5 seconds for the text "Saved"
+      Then the wait fails after 5 seconds
+      And the agent's next action on the tab is run
+
+    # Upstream #33931: a recording stopped just after an action could end before the action's result
+    # was painted.
+    @backlog @mc
+    Scenario: An agent's recording ends on the page as it was when the recording stopped
+      Given an agent is recording its tab
+      When the agent clicks "Save" and stops the recording as the page settles
+      Then the recording's last frame shows the page after the click
 
   Rule: The desktop hosts the agent's browser
 
@@ -1334,3 +1460,40 @@ Feature: Agents drive the preview browser
     Given the user is typing in the composer
     When the agent clicks in the preview
     Then the composer keeps keyboard focus
+
+    # Upstream #33666: reloading the desktop window lost the preview tab a background agent drove.
+    @backlog @desktop @mc
+    Scenario: An agent's preview tab survives a reload of the desktop window
+      Given a background agent is driving a preview tab
+      When the desktop window reloads
+      Then the agent's tab is still there and the agent can keep driving it
+
+    # Upstream #32861: a fresh blank tab on the desktop could not be driven by the agent.
+    @backlog @desktop
+    Scenario: A new blank preview tab can be driven by the agent
+      Given the user opened a new blank preview tab
+      When the agent drives that tab
+      Then its actions reach the tab
+    # Upstream #34204: a copy read that a busy frame delayed took the entry of a later copy key in
+    # another frame, so that copy was lost.
+    @backlog @desktop @priority-low
+    Scenario: An agent's later copy in another frame is kept while a busy frame answers late
+      Given an agent's current tab shows a page with two frames, one of them busy
+      When the agent presses the copy key in the busy frame and then in the other frame
+      Then the other frame's selection is copied
+
+    # Upstream #25978: a screenshot of a hidden preview tab never got a frame, so the app held the
+    # display awake for hours.
+    @backlog @desktop
+    Scenario: A screenshot of a hidden preview tab does not keep the display awake
+      Given an agent's preview tab is hidden
+      When the agent takes a screenshot of the tab
+      Then the screenshot ends, taken or failed
+      And the machine's display can sleep afterwards
+  # Upstream #34252: a tab the desktop let go of while it was being set up never finished setting
+  # up, and every later tab waited behind it.
+  @backlog @mc @desktop
+  Scenario: A tab let go of while it is set up does not hold up later tabs
+    Given the desktop lets go of an agent's tab while the MC is setting it up
+    When the agent opens another tab
+    Then the new tab is set up and ready

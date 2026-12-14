@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/21592
+#   https://github.com/pingdotgg/t3code/pull/33150
+#   https://github.com/pingdotgg/t3code/pull/33153
 #   https://github.com/pingdotgg/t3code/pull/28351
 #   https://github.com/pingdotgg/t3code/pull/29241
 #   https://github.com/pingdotgg/t3code/pull/17351
@@ -45,6 +48,7 @@ Feature: Installing and uninstalling
   # Dropped: a release runs under the operating system's service manager
   # (background-service.feature) and a checkout under a mise daemon. There is no web app
   # to open and no npm package to run.
+  # Upstream #33150: npx t3 offers once to install the t3 command; dropped with the npm package.
   @dropped @mc
   Scenario Outline: The user starts the server
     When the user runs "<command>"
@@ -286,6 +290,8 @@ Feature: Installing and uninstalling
   # Upstream #17351: the t3 command warns instead of installing behind another t3
   # Upstream #27286: Install is also disabled up front while another t3 blocks it, and Remove stays
   # offered for the app's own shadowed link; dropped with the rest of the bundled command.
+  # Upstream #33153: a fresh desktop install sets up t3 on first launch; dropped with the rest of
+  # the bundled command.
   @dropped @desktop
   Scenario: The desktop app will not put its command behind another one on the PATH
     Given another "t3" comes earlier on the PATH than the folder the app would link into
@@ -301,6 +307,13 @@ Feature: Installing and uninstalling
     Then the agent cannot read the project
     When the user grants Full Disk Access to the hal-c2 executable the service runs
     Then the agent can work in the project
+
+  # Upstream #21592: calendar commands failed with no prompt because the app declared no Calendar use.
+  @backlog @mc @priority-low
+  Scenario: A command that reads the calendar on macOS asks for Calendar access
+    Given the background service runs on macOS
+    When an agent runs a command that reads the user's calendar
+    Then macOS asks the user to give HAL-C2 Calendar access
 
   # Upstream #28351: Electron's Linux download ships its files world-writable and the .deb kept
   # those modes, so any local user could replace the app the next person launched.

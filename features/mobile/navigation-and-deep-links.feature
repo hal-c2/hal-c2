@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27576
 #   https://github.com/pingdotgg/t3code/pull/27089
 #   https://github.com/pingdotgg/t3code/pull/24262
 #   https://github.com/pingdotgg/t3code/pull/24750
@@ -26,6 +27,7 @@
 # This file covers links into the phone app and moving between phone screens. The one link the
 # QML client answers so far, the link that pairs (hal-c2://pair), is in
 # pairing-and-environments.feature.
+#   https://github.com/pingdotgg/t3code/pull/35415
 
 Feature: Navigating the phone app and opening links into it
   Every screen a user can reach has a link, so a notification, widget, shortcut or shared
@@ -396,6 +398,13 @@ Feature: Navigating the phone app and opening links into it
     Then the navigation spans the full width of the screen
     And new task is offered in the header beside search, not beside the navigation
 
+  # Upstream #27576: Android drew the system navigation bar for the system theme, not the app's.
+  @backlog @mobile @priority-low
+  Scenario: The system navigation bar follows the app's appearance
+    Given the phone's system theme is light
+    When the user sets the app's appearance to dark
+    Then the system navigation bar is drawn for a dark app
+
   # Upstream #24524: Settings is a workspace tab whose list stays in the sidebar beside its page.
   @backlog @mobile
   Scenario: Settings on a split layout keeps its list beside the page
@@ -417,3 +426,19 @@ Feature: Navigating the phone app and opening links into it
     Given the layout is split and Settings was last on "Environments"
     When the user returns to Settings from Chats
     Then "Environments" is marked in the settings list as soon as it shows
+
+  # Upstream #35415: deep links to the mobile browser or fullscreen MCP-app route with blank
+  # (whitespace-only) environment, thread, or item IDs threw a schema error and crashed the screen.
+  @backlog @mobile @priority-low
+  Scenario Outline: Browser and MCP-app deep links with blank IDs show a safe empty state
+    When the phone opens a deep link to "<route>" with a blank "<param>" ID
+    Then the screen does not crash with a schema error
+    And it shows "<fallback>" with a working close control
+
+    Examples:
+      | route   | param       | fallback                   |
+      | browser | environment | an empty Browser sheet     |
+      | browser | thread      | an empty Browser sheet     |
+      | apps    | environment | This app cannot be shown.  |
+      | apps    | thread      | This app cannot be shown.  |
+      | apps    | item        | This app cannot be shown.  |

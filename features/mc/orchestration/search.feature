@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/29759
 #   https://github.com/pingdotgg/t3code/pull/30332
+#   https://github.com/pingdotgg/t3code/pull/22553
 #   packages/contracts/src/rpc.ts (orchestration.searchThreads)
 #   packages/contracts/src/orchestration.ts (OrchestrationSearchThreadsInput, OrchestrationThreadSearchMatch)
 #   apps/server-ex/lib/hal_c2/search.ex
@@ -177,3 +178,13 @@ Feature: Searching threads by what was said
       | written | typed |
       | don’t   | don't |
       | don't   | don’t |
+
+  # Upstream #22553: a quote is stored as an encoded link, so phrases inside a quote or its
+  # comment never matched, and words from the quote's hidden context did.
+  @backlog @mc
+  Scenario: Thread search finds a phrase inside a quote and its comment
+    Given a message in "Build search" quotes "what are you talking about" with the comment "is this right"
+    When the user searches threads for "what are you talking about"
+    Then the MC answers with "Build search"
+    And searching for "is this right" finds it too
+    But a word from the text around the quote, which the message never showed, does not find it

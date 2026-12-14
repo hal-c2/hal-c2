@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
 #   https://github.com/pingdotgg/t3code/pull/24109
@@ -18,6 +19,9 @@
 #   apps/desktop-qt/src/native/ArchivedThreadsController.cpp (the desktop's Archive section)
 #   apps/desktop-qt/src/native/SidebarController.cpp (park: where the window goes)
 #   apps/desktop-qt/src/native/SidebarModel.cpp (fallbackAfterDelete)
+#   https://github.com/pingdotgg/t3code/pull/29164
+#   https://github.com/pingdotgg/t3code/pull/29832
+#   https://github.com/pingdotgg/t3code/pull/30370
 
 Feature: Archiving and deleting threads
   Archiving hides a thread and can be undone. Deleting clears its history for good, and
@@ -321,3 +325,35 @@ Feature: Archiving and deleting threads
       | unarchive | Failed to unarchive thread |
       | delete    | Failed to delete thread    |
 
+
+  # Upstream #29164: deleting an archived thread left its draft, staged uploads and terminal state behind.
+  @backlog @shared
+  Scenario: Deleting an archived thread clears what it left in the composer and terminal
+    Given "Old spike" has unsent text, a staged attachment and an open terminal
+    And "Old spike" is archived
+    When the user deletes "Old spike" from the archived threads
+    Then its draft and its terminal state are cleared
+    And its staged attachment is released
+
+  # Upstream #29832: deleting a thread left its side chats' drafts and uploads behind.
+  @backlog @shared
+  Scenario: Deleting a thread clears its side chats' drafts
+    Given "Old spike" has a side chat with unsent text and a staged attachment
+    When the user deletes "Old spike"
+    Then the side chat's draft is cleared
+    And its staged attachment is released
+
+  # Upstream #30370: the thread opened after deleting the open one could be a side chat or a subagent.
+  @backlog @shared
+  Scenario: Deleting the open thread opens another of the project's sidebar threads
+    Given the user is viewing "Old spike"
+    And the newest other threads in "shop" are a side chat and a subagent run, then "Cart totals"
+    When the user deletes "Old spike"
+    Then "Cart totals" opens
+  # Upstream #34199: deleting threads skipped provider sessions that had failed, though such a
+  # session can still hold a running provider and its MCP credentials.
+  @backlog @mc
+  Scenario: Deleting a thread whose provider session failed lets go of the session
+    Given thread "t1" has a provider session that failed but still holds a running provider
+    When the project of "t1" is removed and its threads are deleted
+    Then the session of "t1" is let go and its MCP credentials no longer work

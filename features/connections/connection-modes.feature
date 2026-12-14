@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33273
+#   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
 #   https://github.com/pingdotgg/t3code/pull/30910
 #   https://github.com/pingdotgg/t3code/pull/23437
@@ -44,6 +46,19 @@
 #   settings/connections.feature holds the desktop network access, Tailscale HTTPS and add-over-SSH controls.
 #   https://github.com/pingdotgg/t3code/pull/22123
 #   https://github.com/pingdotgg/t3code/pull/23025
+#   https://github.com/pingdotgg/t3code/pull/34192
+#   https://github.com/pingdotgg/t3code/pull/26963
+#   https://github.com/pingdotgg/t3code/pull/23785
+#   https://github.com/pingdotgg/t3code/pull/34928
+#   https://github.com/pingdotgg/t3code/pull/35018
+#   https://github.com/pingdotgg/t3code/pull/35063
+#   https://github.com/pingdotgg/t3code/pull/35389
+#   https://github.com/pingdotgg/t3code/pull/35418
+#   https://github.com/pingdotgg/t3code/pull/35538
+#   https://github.com/pingdotgg/t3code/pull/35547
+#   https://github.com/pingdotgg/t3code/pull/35545
+#   https://github.com/pingdotgg/t3code/pull/35544
+#   https://github.com/pingdotgg/t3code/pull/35556
 
 Feature: How clients reach an environment
   An MC listens on loopback unless told otherwise. Clients reach it directly on a LAN or
@@ -780,3 +795,130 @@ Feature: How clients reach an environment
       | 100.101.102.103     | the MC reported that address as a tailnet address       | Tailscale |
       | devbox.tail1.ts.net | the host is a Tailscale name                            | Tailscale |
       | 100.96.0.1          | the MC reported that address as a local network address | VPN       |
+
+  # Upstream #34192: the window was never told when a password request ended, so after sleep or
+  # an unanswered background reconnect expired prompts stacked and only a restart cleared them.
+  @backlog @desktop
+  Scenario: A password prompt whose request ended leaves instead of stacking
+    Given the desktop app asked for the password of "build" during a background reconnect
+    When the request times out or is cancelled before the user answers
+    Then its prompt closes
+    And no expired prompt is left behind it for the user to dismiss
+  # Upstream #26963: after a host restart the saved process id could name another process, so
+  # every reconnect waited a minute and failed as "still running but not ready".
+  @backlog @desktop
+  Scenario: An SSH reconnect ignores a saved process that is no longer the server
+    Given the host "build" restarted and its saved server process id now names another process
+    When the user reconnects to the SSH environment "build"
+    Then a new server is started on "build"
+    And disconnecting leaves the other process running
+
+  # Upstream #23785: an untrusted host key failed with only "Host key verification failed".
+  @backlog @desktop
+  Scenario: An SSH host whose key is not trusted says how to recover
+    Given the SSH host "build" offers a key this machine does not trust
+    When the user adds it as an SSH environment
+    Then adding fails saying the host key could not be verified
+    And the message says how to check and trust the host's key
+  # Upstream #33273: an Include file name with a non-breaking space was split in two, and one
+  # with a line separator dropped the whole line.
+  @backlog @desktop @priority-low
+  Scenario: An SSH config include whose file name has Unicode spaces is read
+    Given the SSH config includes "team one.conf" written with a non-breaking space
+    And that file names the host "build"
+    When the user looks for an SSH host to add
+    Then "build" is suggested
+  # Upstream #29264: a slow or failing SSH runtime download was masked as a generic startup timeout.
+  @backlog @shared
+  Scenario: A slow SSH runtime download reports its download error instead of a startup timeout
+    Given reconnecting to an SSH environment needs to download a newer MC runtime on the remote host
+    When that download fails or stalls
+    Then the user sees the runtime download error rather than a generic startup timeout
+  # Upstream #34928: when downloading the remote runtime archive over SSH failed, curl/wget
+  # stderr was discarded; the error now keeps the downloader output and names the version, URL
+  # and manual install command.
+  @backlog @desktop
+  Scenario: A failed remote runtime download over SSH reports the cause and manual install command
+    Given provisioning an SSH environment fails while downloading the remote runtime archive
+    When the download command exits with an error
+    Then the error keeps the downloader's stderr output and names the target version, download URL and manual install command
+
+  # Upstream #35018: installing a desktop update relaunched without closing active SSH tunnel
+  # child processes, leaving orphaned ssh port-forward processes behind.
+  @backlog @desktop
+  Scenario: Installing a desktop update closes active SSH tunnels before relaunching
+    Given the desktop app has active SSH port forwards open to remote environments
+    When the user installs a desktop update and the app quits to relaunch
+    Then all active SSH tunnel processes are closed before relaunch so no orphaned ssh processes remain
+
+  # Upstream #35063: saving an SSH environment from an ~/.ssh/config alias stored the resolved
+  # port as explicit, so later Port edits in ~/.ssh/config were ignored on reconnect.
+  @backlog @desktop
+  Scenario: An SSH environment from an SSH config alias follows later Port edits unless pinned
+    Given the user saves an SSH environment from an SSH config alias without entering an explicit port
+    When the user later changes the Port for that alias in their SSH config and reconnects
+    Then the desktop connects using the updated port from the SSH config
+    But if the user entered an explicit port, reconnect keeps using that explicit port
+  # Upstream #35389: SSH setup on a remote host with GNU tar and no gzip failed with a raw tar
+  # child error instead of telling the user to install gzip, while BusyBox tar hosts still work.
+  @backlog @desktop
+  Scenario: SSH setup on a host without gzip explains that gzip is missing
+    Given an SSH host has GNU tar but no gzip executable
+    When the user adds that host as an SSH environment and unpacking the release archive fails
+    Then the error tells the user the remote host needs gzip to unpack the archive and to install gzip and try again
+    And a host whose tar unpacks gzip internally without a separate gzip binary still succeeds
+
+  # Upstream #35418: SSH tunnel readiness probes timed out at 1 second per probe, so links with
+  # around a second of round-trip latency could never connect inside the 20-second budget.
+  @backlog @desktop
+  Scenario: An SSH environment connects over a high-latency link
+    Given an SSH host is reachable over a link with roughly one second of round-trip time
+    When the user connects to that SSH environment
+    Then each tunnel readiness probe allows up to five seconds inside the overall connection budget
+    And the SSH environment connects instead of timing out every probe at one second
+
+  # Upstream #35538: Tailscale Serve setup trusted `tailscale serve --bg`'s exit code even when
+  # the tailnet lacked the HTTPS capability, falsely logging success with nothing served.
+  @backlog @mc
+  Scenario: Tailscale Serve setup fails explicitly when the tailnet has not enabled HTTPS
+    Given the tailnet reports HTTPS certificates are disabled in Tailscale status
+    When the MC attempts to configure Tailscale Serve
+    Then setup fails with an error explaining that HTTPS certificates must be enabled on the tailnet
+    And it does not invoke "tailscale serve --bg" or report Serve as configured
+
+  # Upstream #35547: `pair --tailscale` only checked the Serve port by fetching MagicDNS, so a
+  # DNS or connection error let it overwrite another live app's Tailscale Serve route.
+  @backlog @mc
+  Scenario: Tailscale pairing refuses to replace another live app's Serve route
+    Given another live local app already holds the Tailscale Serve root on the target HTTPS port
+    And the host's MagicDNS name cannot be reached or resolved from the machine
+    When an operator asks for a Tailscale pairing link on that port
+    Then pairing reads Tailscale Serve status and refuses without overwriting the existing route
+    And the error suggests picking another Serve port
+
+  # Upstream #35545: when Tailscale Serve refused a non-loopback bind address (such as on macOS
+  # where Serve rejects non-default-route destinations), callers showed only a generic error.
+  @backlog @mc
+  Scenario: A bind address refused by Tailscale Serve tells the user to bind 127.0.0.1 or 0.0.0.0
+    Given the MC is bound to a specific non-loopback address that Tailscale Serve refuses to proxy
+    When Tailscale Serve is configured at startup or through Tailscale pairing
+    Then the warning or error names the refused bind address and advises binding "127.0.0.1" or "0.0.0.0"
+
+  # Upstream #35544: probing the Tailscale HTTPS endpoint accepted any valid environment
+  # descriptor, so a Serve route pointing at a different MC made this desktop advertise HTTPS
+  # as available and create pairing links to the wrong server.
+  @backlog @desktop @mc
+  Scenario: Tailscale HTTPS counts as available only when Serve reaches this MC
+    Given Tailscale Serve on port 8443 proxies to a different MC's environment
+    When this desktop or MC checks whether its Tailscale HTTPS endpoint is available
+    Then it compares the served descriptor's environment ID against its own environment ID
+    And reports Tailscale HTTPS unavailable and omits the foreign URL from pairing links
+
+  # Upstream #35556: SSH host suggestions collapsed known_hosts entries that differed only by
+  # port (and dropped explicit ports in favor of port 22), and IPv6 host:port keys could collide.
+  @backlog @desktop
+  Scenario: SSH host suggestions from known_hosts preserve distinct ports including IPv6
+    Given known_hosts contains "[100.64.0.1]:2222", "[100.64.0.1]:2223" and "[fd7a:115c:a1e0::1]:2222"
+    When the user opens SSH host suggestions in Add environment
+    Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
+    And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22

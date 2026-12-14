@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33157
+#   https://github.com/pingdotgg/t3code/pull/27748
+#   https://github.com/pingdotgg/t3code/pull/32186
 #   https://github.com/pingdotgg/t3code/pull/26151
 #   https://github.com/pingdotgg/t3code/pull/30805
 #   https://github.com/pingdotgg/t3code/pull/26145
@@ -34,6 +37,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29825
 #   https://github.com/pingdotgg/t3code/pull/29727
 #   https://github.com/pingdotgg/t3code/pull/30257
+#   https://github.com/pingdotgg/t3code/pull/33663
 #   apps/server-ex/lib/hal_c2/mcp.ex (POST /mcp, per-thread bearer credentials, JSON-RPC methods)
 #   apps/server-ex/lib/hal_c2/mcp/tools.ex (advertised tools, caller access rules, escalation checks)
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex (a turn whose MCP server changed resumes in a new process)
@@ -49,6 +53,11 @@
 #   apps/server/src/provider/HalC2OrchestrationInstructions.ts (instructions in ACP prompts)
 #   apps/server/src/provider/RuntimeInstructions.ts, apps/server/src/provider/userInputAttachments.ts
 #   (runtime info and pull-request linking instructions; first-run and system-prompt delivery)
+#   https://github.com/pingdotgg/t3code/pull/33196
+#   https://github.com/pingdotgg/t3code/pull/33600
+#   https://github.com/pingdotgg/t3code/pull/33632
+#   https://github.com/pingdotgg/t3code/pull/33645
+#   https://github.com/pingdotgg/t3code/pull/34532
 Feature: The HAL-C2 MCP server agents receive
   Every agent running in a thread gets an MCP server named "hal-c2" so it can
   work with HAL-C2 itself. Each call acts as the thread whose agent made it, and an
@@ -740,6 +749,23 @@ Feature: The HAL-C2 MCP server agents receive
     And the value leaves the secret store, and the file is removed 24 hours after it was made
     And the transcript never holds the value
 
+  # Upstream #33157: a sign-in link in the card's reason could not be clicked, and one in a note was summarized away.
+  @backlog @mc @shared @mobile
+  Scenario: A secret card shows the agent's sign-in link as a button
+    Given an agent signing a CLI in asks for the code with the sign-in address "https://auth.example.com/device"
+    Then the card offers "Open auth.example.com"
+    And the full address is shown as text the user can copy
+    And an address that is not http or https is refused
+
+  # Upstream #27748: agents asked for a sudo password gave up instead of asking through a card.
+  @backlog @mc
+  Scenario: An agent asks for a sudo password through a private card
+    Given sudo on the machine asks for a password
+    When the user asks the agent to run a command with sudo
+    Then the agent asks for the password through a card that delivers it as a file
+    And sudo reads the password from that file, never from the command line or chat
+    And on a machine where sudo needs no password the agent asks for nothing and runs the command once
+
   # Upstream #31670: a user who keeps the secret in 1Password had to copy it out into the card.
   @backlog @mc @shared
   Scenario: A secret card is answered with a secret provider reference
@@ -854,6 +880,19 @@ Feature: The HAL-C2 MCP server agents receive
     And the user chooses how much access it gets, from read only to full access
     And the agent can then use the tools that access allows
 
+  # Upstream #32186: the sign-in started on read only; it now starts on Auto, or on a managed policy's highest allowed mode.
+  @backlog @mc
+  Scenario Outline: An outside agent's sign-in starts on the highest access the user would usually give
+    Given <policy>
+    When an agent outside HAL-C2 asks to sign in to the MC
+    Then the access chosen when the sign-in opens is <chosen>
+    And read only and the other allowed choices can still be picked
+
+    Examples:
+      | policy                                                   | chosen      |
+      | no managed policy limits agent access                    | auto        |
+      | a managed policy allows agents no more than auto-accept edits | auto-accept edits |
+
   @backlog @mc @priority-low
   Scenario: A hosted agent can sign in with an https callback
     Given a hosted agent such as ChatGPT registers an https callback address
@@ -887,3 +926,55 @@ Feature: The HAL-C2 MCP server agents receive
     When an agent reads a thread with "afterPosition" set to null
     Then the thread is read as if "afterPosition" had not been given
     And an argument where null means clearing, such as a project's icon, still clears it
+
+  # Upstream #33196: one-click approval of an outside agent with no code started at Auto; it now
+  # starts at Read only, and a typed code is always checked as a code.
+  @backlog @mc @shared
+  Scenario Outline: An outside agent's sign-in starts at <level> when the code field is <field>
+    Given an agent outside HAL-C2 is asking to sign in to the MC
+    When the user approves it with the code field <field>
+    Then the access it is offered starts at <level>
+    And the MC's access policy still caps what can be granted
+
+    Examples:
+      | field                        | level     |
+      | left empty                   | Read only |
+      | holding a valid pairing code | Auto      |
+
+  # Upstream #33196: "Use T3 Code in another app (MCP)" walked app, access and connect over T3
+  # Connect's public tunnel, with codes that carry the access level. HAL-C2 Connect was removed;
+  # outside agents reach the MC at its own address.
+  @dropped @mc @shared
+  Scenario: A wizard connects another app to the MC through a hosted tunnel
+    When the user chooses "Use in another app (MCP)"
+    Then the wizard checks the hosted tunnel, then walks the user through the app, the access level and a code that carries it
+
+  # Upstream #33600: outside agents could approve their sign-in with a T3 Connect account.
+  # HAL-C2 Connect was removed; sign-in is approved with a pairing code or as an administrator.
+  @dropped @mc @shared
+  Scenario: An outside agent's sign-in is approved with a hosted account
+    Given an agent outside HAL-C2 is asking to sign in to the MC
+    When the user approves it by signing in to a hosted account
+    Then the agent gets the access the user chose
+
+  # Upstream #33632: an agent sign-in arriving over T3 Connect is approved on the hosted web app.
+  # Upstream #33645: the hosted approval page bound its form token to the browser's relay key.
+  # HAL-C2 has no hosted web app and no Connect relay.
+  @dropped @mc
+  Scenario: An outside agent's sign-in over a hosted tunnel is approved on a hosted page
+    Given an agent's sign-in reaches the MC over a hosted tunnel
+    Then the MC sends the user to a hosted page to approve it
+  # Upstream #33663: "Use in another app (MCP)" opened Grok Bot's web page, not the app.
+  @backlog @desktop @priority-low
+  Scenario: Setting up HAL-C2 in Grok Bot opens the Grok Bot app
+    Given the user is setting up HAL-C2 for use in another app
+    When the user chooses Grok Bot
+    Then the setup message is copied and the Grok Bot app opens
+    And its web page opens when the app cannot
+  # Upstream #34532: per-thread MCP token expiry relied only on wall-clock time, so a clock step
+  # backward kept an idle or already-expired token alive past 24 hours.
+  @backlog @mc @priority-high
+  Scenario: A per-thread MCP token still expires after 24 idle hours if the host clock steps back
+    Given a thread's MCP token has been idle for 24 hours
+    When the host wall clock steps backward
+    Then the token is still rejected as expired until a new turn refreshes it

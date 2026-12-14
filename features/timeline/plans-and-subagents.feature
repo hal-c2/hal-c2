@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25325
 #   https://github.com/pingdotgg/t3code/pull/22064
 #   https://github.com/pingdotgg/t3code/pull/31888
 #   https://github.com/pingdotgg/t3code/pull/28446
@@ -85,6 +86,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28592
 #   https://github.com/pingdotgg/t3code/pull/30391
 #   https://github.com/pingdotgg/t3code/pull/28995
+#   https://github.com/pingdotgg/t3code/pull/34177
 
 Feature: Plans and subagents
   An agent in plan mode proposes a plan the user can refine or implement. An agent can
@@ -1474,3 +1476,18 @@ Feature: Plans and subagents
     When the user expands the previous agents or asks to see more
     Then the lineage grows
     And the workspace selector and git actions stay available
+
+  # Upstream #34177: a collapsed turn that compacted more than once showed every divider stacked
+  # under "Worked for", like one line shown twice.
+  @backlog @shared
+  Scenario: A collapsed turn that compacted twice shows one compaction marker
+    Given a finished turn compacted the context twice
+    When the turn is collapsed
+    Then the turn shows one "Context compacted" marker
+    And expanding it shows both where they happened
+  # Upstream #25325: workflow members waiting for a free slot showed as running, with a timer.
+  @backlog @shared @plugin-claude
+  Scenario: A Claude workflow member waiting for a slot shows as queued
+    Given a Claude workflow has more members than it runs at once
+    When the user looks at the workflow's members
+    Then the members still waiting show as queued, with no running timer

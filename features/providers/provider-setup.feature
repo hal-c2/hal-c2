@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/21524
+#   https://github.com/pingdotgg/t3code/pull/33974
+#   https://github.com/pingdotgg/t3code/pull/33975
+#   https://github.com/pingdotgg/t3code/pull/34485
+#   https://github.com/pingdotgg/t3code/pull/31186
+#   https://github.com/pingdotgg/t3code/pull/27706
+#   https://github.com/pingdotgg/t3code/pull/30641
+#   https://github.com/pingdotgg/t3code/pull/34309
 #   https://github.com/pingdotgg/t3code/pull/24763
 #   https://github.com/pingdotgg/t3code/pull/27321
 #   https://github.com/pingdotgg/t3code/pull/22941
@@ -39,6 +47,9 @@
 #   https://github.com/pingdotgg/t3code/pull/28278
 #   https://github.com/pingdotgg/t3code/pull/24655
 #   https://github.com/pingdotgg/t3code/pull/27992
+#   https://github.com/pingdotgg/t3code/pull/33448
+#   https://github.com/pingdotgg/t3code/pull/34885
+#   https://github.com/pingdotgg/t3code/pull/35086
 
 @mc
 Feature: Provider setup, updates and sign-in
@@ -164,9 +175,24 @@ Feature: Provider setup, updates and sign-in
   # which declined to update a package-managed install and still reported success.
   @backlog @priority-low
   Scenario: A provider behind a mise command wrapper is not updated by its own updater
-    Given Claude's executable on the path is a mise command wrapper
+    Given Claude's executable on the path is a mise command wrapper for a pinned version
     When the user opens Claude's update details
     Then no update command is offered for Claude
+
+  # Upstream #21524: mise is checked first; a provider mise installs as "latest" updates with mise's upgrade,
+  # however it is reached, and a pinned one stays manual. Narrows the scenario above to pinned wrappers.
+  @backlog
+  Scenario Outline: A provider mise installed is updated through mise when mise tracks its latest version
+    Given Claude was installed by mise <how> and is reached through <path>
+    When the user opens Claude's update details
+    Then <outcome>
+
+    Examples:
+      | how                 | path                      | outcome                                                        |
+      | as "latest"         | a mise shim               | the update runs "mise upgrade claude" to mise's latest version |
+      | as "latest"         | a mise command wrapper    | the update runs "mise upgrade claude" to mise's latest version |
+      | pinned to a version | a mise shim               | no update command is offered for Claude                        |
+      | as "latest"         | a "mise x" wrapper script | no update command is offered for Claude                        |
 
   # Upstream #28278: OpenCode's own upgrade asked "Install anyways?" and waited forever, or failed,
   # for installs it could not identify, so the update spun until it timed out.
@@ -612,3 +638,79 @@ Feature: Provider setup, updates and sign-in
     When the user selects the update offer in either place it shows
     Then the version details open, with copy and update as separate actions
     And a read-only connection can read and copy but not update
+
+  # Upstream #33448: checking a provider's status made mise download tools, and a failed
+  # "--version" still published a version.
+  @backlog
+  Scenario: Checking a provider's status installs nothing and reports no version it could not read
+    Given the provider's CLI is run through mise
+    When the MC checks the provider's status
+    Then mise downloads nothing
+    And when the CLI's version check fails the provider shows no version
+  # Upstream #33974: an update command that read its input waited until it timed out.
+  @backlog @mc
+  Scenario: A provider update that asks for input fails at once
+    Given a provider's update command stops to read an answer
+    When the user updates the provider
+    Then the update fails with the command's own message
+    And it does not wait until it times out
+
+  # Upstream #33975: an update cut off when its client went away stayed running for good.
+  @backlog @mc
+  Scenario: A provider update cut off before it finished ends as failed
+    Given the user started a provider update
+    When the client that asked for it disconnects before it finishes
+    Then the update ends as failed with "Update stopped before it finished."
+  # Upstream #34485: applying provider settings returned a cached failed sign-in snapshot when the provider's own fields were unchanged.
+  @backlog @mc
+  Scenario: Applying settings rechecks a provider whose previous sign-in failed
+    Given a provider's last probe reported a sign-in failure
+    And the user signs in externally without changing the provider's saved settings
+    When settings are applied
+    Then the MC re-probes that provider instead of reusing the failed sign-in snapshot
+
+  # Upstream #31186: provider turns and text generation started while a one-click provider update was still installing.
+  @backlog @mc
+  Scenario: Provider launches and text generation wait for an in-progress provider update
+    Given a one-click update is currently installing for a provider
+    When a thread launch or text generation request targets that provider
+    Then it waits for the update to finish before starting the provider process
+
+  # Upstream #27706: a provider CLI installed in the read-only Nix store offered an update that could never modify it.
+  @backlog @mc
+  Scenario: A provider installed in the Nix store does not offer an in-app update
+    Given a provider CLI binary resides in the read-only Nix store
+    When HAL-C2 checks for updates to that provider
+    Then it does not offer an in-app update action that would fail on the read-only store
+
+  # Upstream #30641: bun-global installs advertised versions newer than bun's minimumReleaseAge that bun would refuse to install.
+  @backlog @mc @priority-low
+  Scenario: A provider installed via bun global only offers versions bun will install
+    Given a provider CLI is installed with bun global and bun has a minimum release age configured
+    When HAL-C2 checks for newer versions
+    Then it ignores versions too new for bun's minimum release age
+
+  # Upstream #34309: the npm latest-version cache returned one registry's version for another lookup environment.
+  @backlog @mc @priority-low
+  Scenario: npm version checks isolate caches by lookup environment and registry
+    Given two provider lookups use different npm registries or lookup environments for the same package
+    When HAL-C2 checks the latest version for each
+    Then one lookup does not reuse the cached version from the other environment
+  # Upstream #34885: a single transient non-auth periodic status failure replaced a Ready snapshot
+  # for a full 5-minute interval; periodic checks now defer one failure and recheck after 30 seconds.
+  @backlog @mc @priority-high
+  Scenario: One transient periodic status check failure does not mark a ready provider unavailable
+    Given an enabled provider is ready
+    When a periodic status check returns a non-authentication error
+    Then the provider stays marked ready and schedules a recheck in 30 seconds
+    And only if the recheck also fails does the provider become unavailable
+    But an unauthenticated result still updates the provider status immediately
+
+  # Upstream #35086: Vite+ system_first shims checked XDG config before VP_HOME, so updates could
+  # follow PATH to a different install than the shim actually ran.
+  @backlog @mc @priority-low
+  Scenario: Vite+ system_first shims honour VP_HOME when resolving which install to update
+    Given a provider CLI is invoked through a Vite+ shim with VP_HOME set
+    When HAL-C2 resolves which installation owns the binary
+    Then it reads the Vite+ configuration under VP_HOME and only falls back to XDG config when VP_HOME is unset
+    And updates target the installation the shim actually runs

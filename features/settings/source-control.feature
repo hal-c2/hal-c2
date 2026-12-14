@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23410
 #   https://github.com/pingdotgg/t3code/pull/21606
 #   https://github.com/pingdotgg/t3code/pull/27102
 #   https://github.com/pingdotgg/t3code/pull/13253
@@ -19,6 +20,9 @@
 #   apps/server-ex/lib/hal_c2/source_control.ex (discover)
 #   apps/server-ex/lib/hal_c2/background_policy.ex (automaticGitFetchInterval)
 #   apps/tui/src/host/sections/sourceControl.ts (the terminal client's tools page)
+#   https://github.com/pingdotgg/t3code/pull/23610
+#   https://github.com/pingdotgg/t3code/pull/34777
+#   https://github.com/pingdotgg/t3code/pull/34978
 
 Feature: Source Control settings
   The Source Control panel shows which version control and hosting tools the server
@@ -193,11 +197,19 @@ Feature: Source Control settings
     And its hint says "/usr/local/bin/gh" is built for another processor and should be removed or replaced
     And the same holds for a "git" or "jj" built for another processor
 
-  @backlog @desktop @priority-low
-  Scenario: A tool's availability is shown, not changed
-    When the user looks at a tool's availability
-    Then it shows on only when the tool is available and, for a hosting tool, signed in
-    And the user cannot change it from the panel
+  # Upstream #34978: provider switches in Settings > Source control now control which hosts
+  # appear in Add project, New project publish, and Publish Repository (GitHub on by default;
+  # other hosts off until turned on per environment). Supersedes the older read-only switch scenario.
+  @backlog @mc @desktop @mobile
+  Scenario: Provider switches control which hosts are offered when adding or publishing a project
+    Given the user has not changed which source control hosts are offered on the environment
+    When the user opens Settings > Source control
+    Then GitHub is switched on and every other hosting provider is switched off
+    And Add project, New project publish and the Publish Repository dialog list only GitHub
+    When the user turns GitLab on in Settings > Source control
+    Then GitLab is saved for that environment and appears in Add project and publish pickers
+    And projects already added from a switched-off host keep their pull request features
+    And cloning by Git URL still works for any host
 
   @backlog @desktop @priority-low
   Scenario: Git's details open from its row or from a search for the fetch interval
@@ -421,3 +433,32 @@ Feature: Source Control settings
     Given the settings file holds settings for a source control host this MC does not ship
     When the MC saves other settings
     Then that host's settings are still in the file
+
+  # Upstream #23410: a slow or failing hosting CLI probe told the user to install a tool that was already on PATH.
+  @backlog @mc @shared
+  Scenario Outline: A slow or broken hosting CLI explains the probe failure instead of asking to install it
+    Given <cli> is on the MC's PATH but its version probe <failure>
+    When the user rescans Git and hosting integrations
+    Then <host> reports the probe failure and the resolved executable path instead of showing install instructions
+
+    Examples:
+      | cli | failure                      | host            |
+      | gh  | times out                    | GitHub          |
+      | gh  | exits with a non-zero status | GitHub          |
+      | fj  | times out and tea is absent  | Forgejo / Gitea |
+  # Upstream #23610: Source Control discovery cached the process PATH from startup, so tools
+  # installed after the MC started were not found even after clicking Rescan.
+  @backlog @mc
+  Scenario: Rescanning source control tools finds tools installed after the MC started
+    Given "gh" was not on PATH when the MC started
+    And the user installs "gh" into a directory on their login shell PATH
+    When the user triggers Rescan in Source Control settings
+    Then the MC refreshes the login shell PATH and detects "gh"
+
+  # Upstream #34777: a TLS or transport error from "fj" against an HTTP-only Forgejo host was
+  # reported as unauthenticated instead of unknown.
+  @backlog @mc @plugin-forgejo
+  Scenario: An HTTP-only Forgejo login is not reported as unauthenticated on a TLS transport error
+    Given "fj" is logged in to an HTTP-only Forgejo host and probing it fails with a TLS or transport error
+    When the MC scans Forgejo status
+    Then the Forgejo tool status is reported as unknown rather than unauthenticated

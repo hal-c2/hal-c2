@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33152
+#   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
 #   https://github.com/pingdotgg/t3code/pull/23313
 #   https://github.com/pingdotgg/t3code/pull/19646
@@ -38,6 +40,8 @@
 #   apps/server/src/provider/Errors.ts (ProviderInstanceNotFoundError),
 #     apps/server/src/provider/Services/ProviderInstanceRegistry.ts
 #   docs/internals/glossary.md
+#   https://github.com/pingdotgg/t3code/pull/34912
+#   https://github.com/pingdotgg/t3code/pull/35013
 Feature: Runs and turns
   Sending a message to an idle thread starts a run. The engine records the
   message, the run, its attempt and its root node, starts the provider turn, and
@@ -868,3 +872,46 @@ Feature: Runs and turns
     Given a provider session is still starting
     When the user stops the thread before the start completes
     Then the half-started provider session is cleaned up
+
+  # Upstream #33152: a provider that announced a retry and then went silent left the turn, its
+  # run and any delegated task running for good.
+  @backlog @mc @priority-high
+  Scenario: A turn stuck retrying fails once the provider has been silent too long
+    Given the provider announced a retry in 30 seconds for the running turn of "t1"
+    When the provider sends nothing more for 15 minutes and 30 seconds
+    Then the turn of "t1" fails
+    And a parent waiting on "t1" as a delegated task hears that it failed
+
+  # Upstream #33152: Claude and Pi stream long replies without other events, so a retry counts as
+  # recovered as soon as the reply starts.
+  @backlog @mc @plugin-claude @plugin-pi
+  Scenario: A retry counts as recovered once the reply starts
+    Given Claude announced a retry for the running turn
+    When Claude starts streaming its reply
+    Then the retry shows as recovered
+    And a long reply is not cut off as silence
+
+  # Upstream #33269: /compact on a provider that cannot compact failed with the generic "could not
+  # start this turn", so the user retried in vain.
+  @backlog @mc
+  Scenario: Compacting on a provider that cannot compact says why
+    Given a thread on a provider with no compaction of its own
+    When the user sends "/compact"
+    Then the turn fails saying the provider cannot compact a conversation
+    And it does not suggest retrying
+  # Upstream #34912: a Stop that arrived while a turn was starting could finish before the
+  # provider opened its turn, leaving the newly started turn running orphaned on the provider.
+  @backlog @mc @priority-high
+  Scenario: Stopping a thread interrupts a provider turn that opens while the stop is in flight
+    Given a thread's run is starting and the user triggers Stop before the provider confirms the turn
+    When the provider opens the turn right as or after the stop is recorded
+    Then the MC immediately interrupts that provider turn so it does not keep running orphaned
+
+  # Upstream #35013: if reading recovery state threw a transient storage error while resuming a run,
+  # the recovery fiber died and left the thread stuck in "starting" forever.
+  @backlog @mc @priority-high
+  Scenario: A run whose recovery state cannot be read retries and then settles as failed
+    Given a thread has a run left in "starting" state when recovery runs
+    When reading its recovery state fails transiently
+    Then recovery retries and resumes the run if a retry succeeds
+    And if retries are exhausted, the run settles as failed with an error item instead of staying "starting"

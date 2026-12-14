@@ -8,6 +8,7 @@
 #   apps/web/src/components/settings/IntegrationsSettings.tsx (Import from, browser profiles)
 #   apps/desktop/src/preview/BrowserImport (browser and profile discovery, running detection, cookie reading and writing)
 #   plugins/browser-import (the plugin importing belongs to now; its own scenarios are features/plugins/browser-import.feature)
+#   https://github.com/pingdotgg/t3code/pull/29243
 
 @plugin-browser-import @priority-low
 Feature: Importing cookies from another browser
@@ -108,6 +109,14 @@ Feature: Importing cookies from another browser
       When the import is attempted
       Then the user is told that browser profile no longer exists
       And no file outside Chrome's own folder is read
+
+    # Upstream #29243: Linux browsers were only looked for under ~/.config, ignoring XDG_CONFIG_HOME.
+    @backlog @desktop
+    Scenario: Linux browsers are found under XDG_CONFIG_HOME
+      Given the user is on Linux with XDG_CONFIG_HOME set to "~/cfg"
+      And Chrome keeps its profiles in "~/cfg/google-chrome"
+      When the user chooses to import cookies
+      Then Chrome's profiles are offered
 
   Rule: Importing
 

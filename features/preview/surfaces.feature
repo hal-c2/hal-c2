@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23537
+#   https://github.com/pingdotgg/t3code/pull/34315
+#   https://github.com/pingdotgg/t3code/pull/24829
 #   https://github.com/pingdotgg/t3code/pull/28236 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/19456 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/26633
@@ -109,6 +112,23 @@
 #   https://github.com/pingdotgg/t3code/pull/27537
 #   https://github.com/pingdotgg/t3code/pull/29655
 #   https://github.com/pingdotgg/t3code/pull/29646 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/27046
+#   https://github.com/pingdotgg/t3code/pull/28814
+#   https://github.com/pingdotgg/t3code/pull/29287
+#   https://github.com/pingdotgg/t3code/pull/29308
+#   https://github.com/pingdotgg/t3code/pull/33518
+#   https://github.com/pingdotgg/t3code/pull/34094
+#   https://github.com/pingdotgg/t3code/pull/22960
+#   https://github.com/pingdotgg/t3code/pull/26211
+#   https://github.com/pingdotgg/t3code/pull/34750
+#   https://github.com/pingdotgg/t3code/pull/34796
+#   https://github.com/pingdotgg/t3code/pull/34859
+#   https://github.com/pingdotgg/t3code/pull/34936
+#   https://github.com/pingdotgg/t3code/pull/24425
+#   https://github.com/pingdotgg/t3code/pull/35038
+#   https://github.com/pingdotgg/t3code/pull/35066
+#   https://github.com/pingdotgg/t3code/pull/35431
+#   https://github.com/pingdotgg/t3code/pull/35424
 
 Feature: In-app preview browser
   A thread can keep browser tabs beside it for the app it is building. The MC remembers each
@@ -372,6 +392,14 @@ Feature: In-app preview browser
       Given an agent opened a browser tab in the background
       When the user opens the preview panel while its tabs are being refreshed
       Then the agent's tab is listed
+
+    # Upstream #23537: closing a headless preview tab skipped beforeunload handlers and dropped lifecycle beacons.
+    @backlog @mc
+    Scenario: Closing a headless preview tab runs its beforeunload handlers
+      Given a headless preview tab is open on a page with a beforeunload handler
+      When the preview tab is closed
+      Then the page's beforeunload handler runs, any unsaved-changes dialog is accepted, and outgoing beacons can flush
+
 
   Rule: The MC suggests local web servers to preview
 
@@ -2475,6 +2503,157 @@ Feature: In-app preview browser
       And the user opens thread "b"
       Then the page at "http://localhost:5173" is already loaded beside the thread
 
+    # Upstream #27046: the recording cursor vanished while the page showed a modal dialog.
+    @backlog @desktop @priority-low
+    Scenario: The recording cursor stays visible over a page's modal dialog
+      Given the user is recording the preview tab "Shop"
+      When the page opens a modal dialog
+      Then the recording still shows the user's and the agent's cursors above the dialog
+
+    # Upstream #28814: a page that redirected while loading reached its target but showed a navigation error.
+    @backlog @desktop
+    Scenario: A page that redirects while loading shows no navigation error
+      When the user opens "http://localhost:5173/login", which redirects to "/dashboard" while loading
+      Then the tab shows "http://localhost:5173/dashboard"
+      And no navigation error is shown
+
+    # Upstream #28814: a page that refuses to be left still reports the failed navigation.
+    @backlog @desktop @priority-low
+    Scenario: A navigation a page blocks to keep unsaved work still fails
+      Given the page in the tab asks before it is left with unsaved work
+      When the agent navigates the tab elsewhere and the page blocks it
+      Then the navigation is reported as failed
+
+    # Upstream #29287: annotating inside a page's dialog or popover closed it, or the comment could not be typed.
+    @backlog @desktop
+    Scenario Outline: Annotating inside a page's <overlay> leaves it open
+      Given the page shows a <overlay>
+      When the user annotates an element inside it and types a comment
+      Then the <overlay> stays open
+      And the comment holds what the user typed
+
+      Examples:
+        | overlay      |
+        | modal dialog |
+        | popover      |
+        | menu         |
+
+    # Upstream #29308: two downloads with the same name at once could overwrite each other.
+    @backlog @desktop
+    Scenario: Two downloads with the same name are both kept
+      When the page downloads "report.txt" twice at once
+      Then the downloads folder holds "report.txt" and "report (1).txt"
+      And each file is complete
+
+    # Upstream #33518: Cmd+W did nothing while DevTools had focus.
+    @backlog @desktop @priority-low
+    Scenario: Closing with the window shortcut while DevTools have focus closes DevTools
+      Given DevTools for the tab "Shop" have keyboard focus
+      When the user presses Cmd+W
+      Then DevTools close
+      And the tab "Shop" stays open
+    # Upstream #22960: the in-app browser had no find on page, so searching a page needed DevTools.
+    @backlog @desktop
+    Scenario: Ctrl+F finds text in the page the preview shows
+      Given the preview shows a page with "checkout" on it three times
+      When the user presses Ctrl+F in the preview and types "checkout"
+      Then a find bar shows "1/3" and the first match is highlighted
+      When the user presses Enter
+      Then the second match is highlighted
+      When the user presses Escape
+      Then the find bar closes and the page has focus again
+    # Upstream #26211: the select, region, draw and erase keys stopped working once a tool was
+    # picked with the pointer.
+    @backlog @desktop @priority-low
+    Scenario: The annotation tool keys still work after a tool was picked with the pointer
+      Given the user is annotating a page in a browser tab
+      When the user picks the region tool with the pointer
+      And presses the select tool's key
+      Then the select tool is chosen
+    # Upstream #34315: toggling a preview popout closed while startup was still in flight reported a false error.
+    @backlog @desktop @priority-low
+    Scenario: Cancelling a preview popout while it is starting does not report a false error
+      Given the user starts a preview mini-player popout
+      When the user cancels or closes the popout before startup finishes
+      Then no error is reported, while genuine failures of an active popout are still reported
+
+    # Upstream #24829: desktop browser snapshots timed out after the preview relay reconnected to an existing tab.
+    @backlog @desktop
+    Scenario: Desktop preview snapshots keep working after the relay reconnects
+      Given a desktop preview tab is open
+      When the preview relay disconnects and reconnects to that existing tab
+      Then subsequent browser snapshots of that tab succeed instead of timing out
+
+    # Upstream #34750: pressing Enter in the preview address bar while an IME was composing
+    # navigated prematurely instead of confirming composition.
+    @backlog @desktop @priority-low
+    Scenario: Pressing Enter during IME composition in the preview address bar does not navigate
+      Given the user is typing in the preview address bar with an input method active
+      When the user presses Enter to confirm the composed text
+      Then the preview does not navigate until the user presses Enter outside composition
+
+    # Upstream #34796: starting preview annotation left focus on the toolbar button so Escape and
+    # tool shortcuts (V, R, D, E) did not work until the user clicked the canvas.
+    @backlog @desktop
+    Scenario: Escape and annotation tool keys work as soon as preview annotation starts
+      Given a preview tab is open
+      When the user starts preview annotation from the toolbar
+      Then focus moves to the preview annotation surface immediately
+      And pressing tool keys such as "R" or "Escape" works without clicking the page first
+    # Upstream #34859: URLs visited in an Incognito browser tab leaked into project browser
+    # history; Incognito tabs now stay out of history while non-Incognito tabs still record visits.
+    @backlog @desktop
+    Scenario: Pages visited in an Incognito browser tab stay out of project browser history
+      Given the user opens a browser tab in Incognito mode
+      When the user navigates to a URL in that Incognito tab
+      Then the URL is not added to the project's browser history
+      But pages visited in a regular profile tab still appear in project browser history
+
+    # Upstream #24425: desktop browser tabs stopped at ERR_CERT_AUTHORITY_INVALID on local HTTPS
+    # services with self-signed certificates with no way to inspect or approve the certificate.
+    @backlog @desktop
+    Scenario: Desktop browser panel can inspect and approve an untrusted local HTTPS certificate
+      Given a reachable local HTTPS service serves an untrusted self-signed certificate
+      When the user opens it in a desktop browser tab
+      Then the tab shows an explicit certificate warning that lets the user inspect and trust the certificate for that profile, endpoint, fingerprint and error
+      And approvals in a regular profile persist across restarts while Incognito approvals stay in memory only
+      And clearing cookies for that profile revokes its certificate approvals while clearing cache keeps them
+
+    # Upstream #35038: newly opened desktop browser tabs set to System appearance rendered light
+    # until the user switched Appearance away and back.
+    @backlog @desktop @priority-low
+    Scenario: A newly opened desktop browser tab on System appearance immediately follows dark mode
+      Given the operating system is in dark mode and the browser appearance is set to System
+      When the user opens a new desktop browser tab on a page that adapts to the color scheme
+      Then the page immediately renders in the dark scheme without switching Appearance away and back
+    # Upstream #35066: a floating browser preview whose page failed to load stayed a blank
+    # panel instead of showing the unreachable-page error and Reload control.
+    @backlog @desktop
+    Scenario: A failed page in a floating preview shows the error and can be reloaded
+      Given a floating preview of a browser tab
+      When that tab's page fails to load with "ERR_CONNECTION_REFUSED"
+      Then the floating preview shows the unreachable-page error with its address and a Reload button
+      When the server starts and the user clicks Reload in the floating preview
+      Then the floating preview shows the loaded page
+
+    # Upstream #35431: typing in a preview annotation comment box still reached capture-phase
+    # key listeners on the previewed page, stealing Space and arrow keys and firing page shortcuts.
+    @backlog @desktop
+    Scenario: Typing in a preview annotation comment does not trigger the page's shortcuts
+      Given a previewed page listens for Space and ArrowLeft in the window capture phase
+      When the user opens an annotation comment box on the page and types "hello world" then presses ArrowLeft
+      Then the comment box receives every character and moves the caret normally
+      And the page's keyboard shortcut listeners do not fire
+
+    # Upstream #35424: when the desktop backend ran without a desktop browser channel (such as
+    # WSL-only mode), server tabs were not marked headless so typed URLs and local-server clicks
+    # failed to load in the Browser pane.
+    @backlog @desktop
+    Scenario: Browser pane navigates through the headless server tab when no desktop browser channel exists
+      Given the desktop backend started without a desktop browser channel
+      When the user opens the Browser pane and enters "example.com" or clicks a detected local server
+      Then the server marks the tab headless and streams the loaded page to the Browser pane
+
   Rule: Only the desktop draws pages
 
     # The phone and the TUI have no in-app browser; a page they open goes to
@@ -2557,6 +2736,8 @@ Feature: In-app preview browser
       When the user scrolls quickly and then clicks in the page
       Then the click reaches the page without waiting for each scroll step before it
 
+    # Upstream #34936: the browser setup command named whichever t3 was on PATH rather than
+    # the running executable. Dropped with the setup command itself.
     # Upstream #22639: the suggested setup command named whichever t3 was on the PATH rather
     # than this install's. Dropped with the setup command itself.
     # Upstream #29646: the server browser's errors suggested "sudo t3 browser setup" without the
@@ -2625,3 +2806,14 @@ Feature: In-app preview browser
     Given a preview tab playing audio
     When the user mutes it from the tab or its menu
     Then it is silent until unmuted
+
+  # Upstream #34094: any page in the app, a previewed one included, could call the desktop's
+  # handlers meant only for the app's own window.
+  Rule: A previewed page cannot reach the app
+
+    @backlog @desktop @priority-high
+    Scenario: A previewed page cannot call what only the app may call
+      Given the preview shows a page the user does not control
+      When the page tries to call the desktop app's own functions
+      Then the call is refused
+      And the app's own window still reaches them

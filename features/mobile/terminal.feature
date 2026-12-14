@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32666
 #   https://github.com/pingdotgg/t3code/pull/22161
 #   https://github.com/pingdotgg/t3code/pull/24928
 #   https://github.com/pingdotgg/t3code/pull/18063
@@ -11,6 +12,7 @@
 #   apps/mobile/modules/hal-c2-terminal
 #   apps/mobile/src/features/threads/ThreadGitControls.tsx (terminal menu: scripts, sessions, new terminal)
 #   apps/mobile/src/features/threads/ThreadRouteScreen.tsx (terminal needs a workspace folder)
+#   https://github.com/pingdotgg/t3code/pull/25828
 # Terminal sessions are specified in features/terminal/. This file covers using a terminal
 # with a touch keyboard on a small screen.
 
@@ -216,6 +218,7 @@ Feature: Using a terminal on a phone
     When the user touches the terminal while it is scrolling
     Then it stops
 
+  # Upstream #32666: an Android hardware keyboard's arrows, Tab, Shift+Tab and Escape sent nothing to the terminal.
   @mobile
   Scenario Outline: A keyboard attached to a tablet types control keys into the terminal
     Given a hardware keyboard is attached to a tablet
@@ -605,3 +608,26 @@ Feature: Using a terminal on a phone
     Then the user is told the terminal is shown as plain text
     And the shell's output is shown and can be selected
     And the user can still type into it
+
+  # Upstream #25828: output such as a sign-in address could not be selected or copied.
+  @backlog @mobile
+  Scenario: A long press on the terminal offers Paste and Select Text
+    Given the terminal shows a sign-in address wrapped over two lines
+    When the user long-presses the terminal
+    Then the user is offered "Paste" and "Select Text"
+    When the user chooses "Select Text"
+    Then the visible output opens as text the user can select and copy
+    And the wrapped address is one link
+
+  # Upstream #25828: the toolbar's Paste scrolled off screen.
+  @backlog @mobile @priority-low
+  Scenario: The paste button stays on screen beside the keyboard toggle
+    When the user scrolls the accessory row to its end
+    Then the paste button is still shown beside the button that hides the keyboard
+
+  # Upstream #25828: many title changes or bells in a session froze the app.
+  @backlog @mobile @priority-high
+  Scenario: A shell that rings the bell many times does not freeze the app
+    Given the shell has changed its title or rung the bell more than 64 times
+    When the shell prints more output and the user closes the terminal
+    Then the output is shown and the terminal closes without the app freezing

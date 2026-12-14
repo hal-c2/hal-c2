@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32287
 #   https://github.com/pingdotgg/t3code/pull/13767
 #   https://github.com/pingdotgg/t3code/pull/26435
 #   apps/desktop-qt/src/native/LocalCache.cpp (the client's SQLite cache: thread list rows, thread copies and their cursors)
@@ -73,6 +74,7 @@ Feature: What a client keeps between runs
     And the thread shows the conversation it kept
     And the client resumes from the new log after a reconnect
 
+  # Upstream #32287: every cold start loaded the whole thread list, and a gap too large to replay came as a full snapshot on the socket.
   @desktop @mobile @backlog-mobile
   Scenario: A restarted client is sent only the thread list rows that changed
     Given the app quit with the threads "Tax line" and "Checkout" in the list

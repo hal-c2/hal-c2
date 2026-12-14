@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30889
+#   https://github.com/pingdotgg/t3code/pull/34597
 #   https://github.com/pingdotgg/t3code/pull/27310
 #   https://github.com/pingdotgg/t3code/pull/23240
 #   https://github.com/pingdotgg/t3code/pull/24248
@@ -37,6 +39,10 @@
 #   https://github.com/pingdotgg/t3code/pull/26355
 #   https://github.com/pingdotgg/t3code/pull/25877
 #   https://github.com/pingdotgg/t3code/pull/21594
+#   https://github.com/pingdotgg/t3code/pull/29601
+#   https://github.com/pingdotgg/t3code/pull/24138
+#   https://github.com/pingdotgg/t3code/pull/20809
+#   https://github.com/pingdotgg/t3code/pull/24785
 
 Feature: Follow-ups while the agent is working
   A message sent while a turn is running either waits in the queue or steers
@@ -677,6 +683,61 @@ Feature: Follow-ups while the agent is working
     Given the thread runs on OpenCode
     When the user sends "/goal ship the fix"
     Then the running turn keeps working
+
+  # Upstream #24138: a follow-up sent while the provider compacted its context on its own was
+  # queued as a turn of its own the agent never saw; only a /compact the user sent is its own turn.
+  @backlog @shared @priority-high
+  Scenario: A steer during a compaction the provider started on its own steers the turn
+    Given follow-ups steer
+    And the running turn is compacting its context on its own
+    When the user sends "use the new API"
+    Then "use the new API" steers the running turn
+    And it is not queued as a turn of its own
+
+  # Upstream #20809: a repeated Stop landed on Resume, which takes Stop's place when the turn
+  # ends, and resumed the queue; Stop also gave no sign it was on its way.
+  @backlog @desktop @mobile @priority-high
+  Scenario: Stopping a turn shows it is stopping and a repeated stop resumes nothing
+    Given "later" is queued behind the running turn
+    When the user chooses to stop
+    Then stopping shows as pending and cannot be chosen again
+    When the user chooses the same place again as the turn ends
+    Then the queue is not resumed and "later" does not start
+
+  # Upstream #24785: a Claude steer sent while a command ran in the foreground said "Steered the
+  # active turn" before Claude had taken it.
+  @backlog @shared
+  Scenario: A steer the provider has not taken yet says it is waiting
+    Given Claude is running a command in the foreground of the turn
+    When the user steers the turn
+    Then the thread shows the steer waiting for Claude to take it
+    And it shows the turn as steered once Claude takes it
+
+  # Upstream #29601: removing a queued message's attachment did not count as an edit, so the
+  # message ran with the attachment when its run started before the edit was saved.
+  @backlog @shared
+  Scenario: Removing a queued message's attachment counts as an edit when the message runs
+    Given "check the logs" is queued with the attachment "trace.log"
+    And the user is editing it and removed "trace.log"
+    When the queued message starts running before the edit is saved
+    Then the user is told the edit was kept in the composer
+    And the composer holds "check the logs" without "trace.log"
+  # Upstream #30889: editing a queued message dropped thread and machine mention chips and left stale edit drafts.
+  @backlog @desktop
+  Scenario: Editing a queued message preserves its thread and machine mention chips
+    Given a queued follow-up message contains a thread mention chip and a machine mention chip
+    When the user edits that queued message
+    Then the edit composer keeps both mention chips
+    And saving persists only the mentions still present in the edited text
+    And if the queued message leaves the queue mid-edit, the edit draft is cleared when moved to the composer
+
+  # Upstream #34597: steering that cut off a streaming Claude reply did not mark the cut-off reply as interrupted.
+  @backlog @mc @plugin-claude
+  Scenario: Steering that cuts off a streaming Claude reply marks the reply as interrupted
+    Given Claude is streaming a reply to a turn
+    When the user steers the running turn and cuts off that streaming reply
+    Then the cut-off Claude reply is marked as interrupted
+
 
   # Blocked on Claude's goals: the MC drives Codex's ("/goal drives Codex's own goal",
   # providers/codex.feature), but "Claude's goal shows as a work state"

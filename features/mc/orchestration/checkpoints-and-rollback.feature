@@ -18,6 +18,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29795
 #   https://github.com/pingdotgg/t3code/pull/28647
 #   https://github.com/pingdotgg/t3code/pull/29826
+#   https://github.com/pingdotgg/t3code/pull/32374
 #   packages/contracts/src/orchestrationV2.ts (checkpoint.captured, checkpoint-scope.created,
 #     checkpoint.rollback, checkpoint.rollback-requested, run.updated, provider-thread.updated)
 #   packages/contracts/src/rpc.ts (orchestration.getTurnDiff, orchestration.getFullThreadDiff)
@@ -31,6 +32,11 @@
 #     CheckpointRestoreSafety.ts (repeated captures, shared workspaces, provider changes)
 #   apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts (which turns a rewind drops)
 #   docs/user/ (diffs and rewinding a thread)
+#   https://github.com/pingdotgg/t3code/pull/18379
+#   https://github.com/pingdotgg/t3code/pull/28957
+#   https://github.com/pingdotgg/t3code/pull/34849
+#   https://github.com/pingdotgg/t3code/pull/35194
+#   https://github.com/pingdotgg/t3code/pull/35291
 Feature: Checkpoints, diffs and rewinding
   Each finished run captures its workspace as a hidden git commit, so every turn
   can be diffed and the thread can be rewound to any of them. Captures never touch
@@ -614,3 +620,67 @@ Feature: Checkpoints, diffs and rewinding
   Scenario: Nested checkpoint scopes for subagent runs
     Given a run of "t1" delegated work to a subagent in the same worktree
     Then the subagent's work is captured in a nested checkpoint scope under the run
+
+  # Upstream #32374: a blank line in .gitignore left the turn's new files out of its checkpoint.
+  @backlog @mc @priority-high
+  Scenario: Blank lines in .gitignore do not leave new files out of a checkpoint
+    Given the project's ".gitignore" has blank lines
+    When the agent creates "src/new.ts" in a turn
+    Then the turn's checkpoint holds "src/new.ts"
+    And rolling back the turn removes it
+  # Upstream #18379: a thread in a folder that is not a git repository could not rewind its
+  # conversation, because its checkpoints held no files.
+  @backlog @mc @shared
+  Scenario: A thread outside git rewinds its conversation without its files
+    Given thread "t2" works in a folder that is not a git repository
+    And runs 1 and 2 of "t2" completed
+    When the user rewinds "t2" to run 1 without restoring files
+    Then run 2 is rolled back
+    And restoring files is not offered
+
+  # Upstream #28957: a git failure such as a bad .git/config read as "not a repository", so the
+  # turn's checkpoints were recorded as missing and its changed files disappeared without a word.
+  @backlog @mc @priority-high
+  Scenario: A git failure while checkpointing is reported instead of recording the checkpoint as missing
+    Given the thread's project is a git repository whose config git cannot read
+    When a turn ends
+    Then the turn's checkpoint is not recorded as missing
+    And the thread says git failed and why
+  # Upstream #34849: a slow baseline git checkpoint held up every prompt for 30 seconds before
+  # timing out; capping it at 5 seconds keeps turns responsive on slow repositories.
+  @backlog @mc
+  Scenario: A slow baseline checkpoint times out after 5 seconds without stalling the turn
+    Given capturing the baseline git checkpoint takes longer than 5 seconds
+    When the user sends a message
+    Then baseline checkpoint capture gives up after 5 seconds and the turn proceeds
+  # Upstream #35194: rewinding with file restore failed when a managed worktree folder still
+  # existed without its ".git" checkout, and had to verify isolation before removing leftover
+  # files so a shared workspace is never wiped.
+  @backlog @mc
+  Scenario: File-restoring rewind recreates an isolated worktree folder that lost its checkout
+    Given runs 1 and 2 of "t1" completed with checkpoints in its isolated managed worktree
+    And the worktree folder still exists on disk without its ".git" checkout
+    When the user rewinds "t1" to run 1 restoring files
+    Then the managed worktree checkout is recreated and restored to run 1
+
+  # Upstream #35194: when another thread shares a leftover worktree folder without ".git",
+  # file-restoring rewind must reject before touching leftover files.
+  @backlog @mc
+  Scenario: File-restoring rewind refuses a shared leftover worktree folder without deleting files
+    Given thread "t2" shares the managed worktree path of "t1"
+    And the worktree folder exists without ".git" and holds an unsaved file
+    When the user rewinds "t1" to run 1 restoring files
+    Then the command fails explaining that file restore requires an isolated worktree
+    And the unsaved file in the leftover folder is left untouched
+
+  # Upstream #35291: when recreating a leftover managed worktree folder failed during file-
+  # restoring rewind, the folder's untracked files had already been deleted; it is now set aside
+  # and restored if recreation fails or is interrupted.
+  @backlog @mc
+  Scenario: A failed file-restoring rewind puts a leftover worktree folder back
+    Given runs 1 and 2 of "t1" completed in its isolated managed worktree
+    And the worktree folder exists without ".git" and holds an untracked file
+    And recreating the worktree checkout fails because its branch is gone
+    When the user rewinds "t1" to run 1 restoring files
+    Then the rewind fails
+    And the leftover worktree folder and its untracked file are put back in place

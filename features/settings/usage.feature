@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25755
 #   https://github.com/pingdotgg/t3code/pull/24940
 #   https://github.com/pingdotgg/t3code/pull/23768
 #   https://github.com/pingdotgg/t3code/pull/21939
@@ -338,6 +339,15 @@ Feature: Usage and limits
         | gemini-4-argon-low     |
         | gemini-4-argon-medium  |
         | gemini-4-argon-high    |
+
+    # Upstream #25755: opening Custom model prices via Set price flagged missing prices before the user typed anything.
+    @backlog @desktop @priority-low
+    Scenario: Setting a price on an unpriced model does not flag errors before a price is entered
+      Given an unpriced model is shown on the Usage page
+      When the user chooses "Set price"
+      Then the Custom model prices dialog opens with the model ID filled in and Save disabled
+      And no validation error is flagged until the user attempts to save or enters an invalid value
+
 
   Rule: Reading usage
 

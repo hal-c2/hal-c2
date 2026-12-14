@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33188
 #   https://github.com/pingdotgg/t3code/pull/27393
 #   https://github.com/pingdotgg/t3code/pull/24748
 #   https://github.com/pingdotgg/t3code/pull/27184
@@ -21,8 +22,11 @@
 #   apps/mobile/src/state/pending-thread-creation.ts (stand-in thread while a new task is sent)
 #   apps/mobile/src/components/ProjectFavicon.tsx, apps/mobile/src/lib/projectFaviconRequests.ts, projectFaviconDatabaseCache.ts (project icon placeholder and cache)
 #   apps/mobile/src/state/use-thread-selection.ts, use-thread-pr.ts, thread-pr-presentation.ts
+#   https://github.com/pingdotgg/t3code/pull/32467
 # Thread lifecycle (settle, snooze, pin) is specified in features/threads/. This file covers
 # the phone home screen, which lists threads across every paired environment.
+#   https://github.com/pingdotgg/t3code/pull/34596
+#   https://github.com/pingdotgg/t3code/pull/35325
 
 Feature: Home screen and thread list on a phone
   The phone opens on a single list of threads from every paired environment, grouped by
@@ -165,6 +169,39 @@ Feature: Home screen and thread list on a phone
       When the user opens archived threads
       Then the user is told not every archive could be loaded and why
       And the archived threads of "My MacBook" are still listed
+
+    # Upstream #33188: with every environment off, the tablet's sidebar said "No threads yet" and
+    # offered no way out.
+    @backlog @mobile
+    Scenario: A sidebar with no environment ready offers to add one
+      Given no paired environment is connected
+      When the user looks at the thread list on a tablet
+      Then the user is told "No environments connected"
+      And the user is offered to add an environment
+
+    # Upstream #33188: a search matching only message text showed the old list and then a blank
+    # screen until the results came.
+    @backlog @mobile
+    Scenario: A search on the phone says it is searching messages
+      When the user searches threads for words found only in messages
+      Then the list says "Searching thread messages…" until the results arrive
+
+    # Upstream #33188: environments failing the same way repeated the same usage-limit line.
+    @backlog @mobile @priority-low
+    Scenario: The same usage-limit notice from several environments is shown once
+      Given two environments report the same usage limit for the same provider
+      When the user opens the usage limits
+      Then the notice is shown once
+    # Upstream #34596: on launch with several environments, the thread list reorganized once
+    # per environment as each cache loaded and socket synced.
+    @backlog @mobile
+    Scenario: The thread list holds its rows while environments sync on startup
+      Given the phone is paired with several environments that hold cached threads
+      When the app starts and those environments connect and sync within two seconds of each other
+      Then the splash screen waits briefly for cached threads so the first frame shows them
+      And the list holds its displayed rows while environments sync and applies the synced batch together
+      And drag reordering is disabled while rows wait to show
+      And a local action such as settling a thread still takes effect at once
 
   Rule: With one environment paired
 
@@ -645,3 +682,26 @@ Feature: Home screen and thread list on a phone
       When the icon of "shop" is changed on the environment
       Then the thread list shows the new icon
       And the old icon is not shown again
+
+    # Upstream #32467: rows of threads on several instances of one ACP agent looked the same
+    # when the agent had no icon.
+    @backlog @mobile @plugin-acp-registry @priority-low
+    Scenario: A thread row names its agent instance when several share an iconless agent
+      Given two instances "Kimi work" and "Kimi home" of an ACP agent without an icon
+      And "shop" has a thread on each
+      When the user views the thread list
+      Then each row names its instance
+    # Upstream #35325: on a phone, visiting another tab and returning to Chats left the thread
+    # list visibility store marked hidden so server updates stopped appearing until backgrounded.
+    @backlog @mobile
+    Scenario Outline: The thread list shows live updates after returning from another tab
+      Given the phone is showing the Chats thread list
+      When the user visits the <tab> tab and returns to Chats
+      And a thread is renamed on the environment
+      Then the thread list shows the new title without needing to background the app
+
+      Examples:
+        | tab      |
+        | Settings |
+        | PRs      |
+        | Usage    |

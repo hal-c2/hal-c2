@@ -8,6 +8,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25686
 #   https://github.com/pingdotgg/t3code/pull/27540
 #   https://github.com/pingdotgg/t3code/pull/28298
+#   https://github.com/pingdotgg/t3code/pull/33395
 #   apps/web/src/components/settings/settingsSearch.ts
 #   apps/web/src/components/settings/useAvailableSettingsSearchItems.ts
 #   apps/web/src/components/settings/SettingsSidebarNav.tsx
@@ -34,6 +35,8 @@
 #   apps/desktop-qt/src/native/DraftController.cpp (back to nowhere lands on a draft)
 #   apps/tui/src/components/SettingsView.tsx
 #   apps/tui/src/keymap.ts
+#   https://github.com/pingdotgg/t3code/pull/30841
+#   https://github.com/pingdotgg/t3code/pull/35101
 
 Feature: Settings search and navigation
   Settings are grouped into sections the user can move between, and one search finds any
@@ -147,6 +150,27 @@ Feature: Settings search and navigation
       When the user presses escape
       Then the conversation is shown again
 
+    # Upstream #33395: "/" and mod+f focused the settings search only when the layout typed
+    # exactly "/" or "f", so neither worked on a Russian or Ukrainian layout.
+    @backlog @desktop @priority-low
+    Scenario Outline: The settings search shortcuts follow the physical key on a <layout> layout
+      Given the user's keyboard layout is <layout>
+      And the user is in settings with focus outside a text field
+      When the user presses <keys>
+      Then the settings search has focus
+
+      Examples:
+        | layout  | keys                             |
+        | Russian | mod and the key where US has "f" |
+        | Russian | the key where US has "/"         |
+    # Upstream #30841: the sections list had one Tab stop and hid its group headings, so a screen
+    # reader could not browse it or Tab past the open section.
+    @backlog @desktop @priority-low
+    Scenario: A screen reader browses and Tabs through the settings sections
+      Given a screen reader is in browse mode in settings
+      Then it reads the section groups as headings and each section as a link
+      And Tab moves through every section in turn
+
   # Upstream #25651: the desktop's settings regrouped by concern, under headed groups.
   # Upstream #25686: the phone's settings follow the same groups.
   # HAL-C2's own sections (Cluster and the like) join the group of their concern.
@@ -194,6 +218,13 @@ Feature: Settings search and navigation
       When the user opens a section with advanced settings
       Then they are in one "Advanced" fold at the end of the section
       And a settings search for one of them opens the fold
+
+    # Upstream #35101: the first and last Settings navigation groups had no heading and left
+    # their group unlabeled for screen readers.
+    @backlog @desktop @priority-low
+    Scenario: Every settings navigation group has an accessible name for screen readers
+      When the user navigates Settings with a screen reader
+      Then every navigation group exposes a heading name, including visually hidden headings for the unnamed groups
 
   Rule: Searching settings
 

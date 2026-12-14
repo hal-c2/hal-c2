@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34346
 #   https://github.com/pingdotgg/t3code/pull/21258
 #   https://github.com/pingdotgg/t3code/pull/17132
 #   https://github.com/pingdotgg/t3code/pull/17378
@@ -25,6 +26,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23398
 #   https://github.com/pingdotgg/t3code/pull/28521
 #   https://github.com/pingdotgg/t3code/pull/29650
+#   https://github.com/pingdotgg/t3code/pull/35067
 
 Feature: Exploring project files
   The user can walk a project's files from any client without leaving the thread.
@@ -354,3 +356,18 @@ Feature: Exploring project files
       | folder       |
       | exports\2026 |
       | ..\archive   |
+
+  # Upstream #34346: Ctrl+F in the files panel did nothing, and opening the panel left the
+  # keyboard on the button that opened it.
+  @backlog @desktop
+  Scenario: Ctrl+F in the files panel searches the files
+    Given the user opened the files panel
+    When the user presses Ctrl+F
+    Then the keyboard is in the panel's file search
+  # Upstream #35067: restoring hundreds of saved expanded folders recursively could overflow or
+  # lose expanded state on remount.
+  @backlog @desktop @priority-low
+  Scenario: Files tree restores many saved expanded folders cleanly on remount
+    Given a project has many expanded folders saved in the Files tree
+    When the Files tree remounts
+    Then every saved expanded folder is restored without overflowing or losing state

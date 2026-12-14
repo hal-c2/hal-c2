@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33134
+#   https://github.com/pingdotgg/t3code/pull/27595
+#   https://github.com/pingdotgg/t3code/pull/34607
 #   https://github.com/pingdotgg/t3code/pull/29567
 #   https://github.com/pingdotgg/t3code/pull/25988
 #   https://github.com/pingdotgg/t3code/pull/24392
@@ -127,6 +130,15 @@
 #   https://github.com/pingdotgg/t3code/pull/29907
 #   https://github.com/pingdotgg/t3code/pull/30704
 #   https://github.com/pingdotgg/t3code/pull/29774
+#   https://github.com/pingdotgg/t3code/pull/30392
+#   https://github.com/pingdotgg/t3code/pull/33989
+#   https://github.com/pingdotgg/t3code/pull/30535
+#   https://github.com/pingdotgg/t3code/pull/34168
+#   https://github.com/pingdotgg/t3code/pull/30575
+#   https://github.com/pingdotgg/t3code/pull/34644
+#   https://github.com/pingdotgg/t3code/pull/32283
+#   https://github.com/pingdotgg/t3code/pull/35111
+#   https://github.com/pingdotgg/t3code/pull/35114
 
 @plugin-github @plugin-forgejo
 Feature: Reviewing a pull request
@@ -3031,6 +3043,16 @@ Feature: Reviewing a pull request
     When the user reads its review state
     Then it is "changes requested"
 
+  # Upstream #33134: comments and reviews a maintainer hid on GitHub still showed, and hidden reviews set the review state.
+  @backlog @mc
+  Scenario: Comments and reviews hidden on GitHub are left out
+    Given a GitHub pull request where a maintainer hid a review requesting changes by "spammer" and one of its comments
+    When the user reads the pull request's reviews and comments
+    Then the hidden review and comment are not listed
+    And "spammer" is not listed as a reviewer
+    And the hidden review does not make the pull request "changes requested"
+    And a new comment after the hidden ones in a long thread still wakes the thread watching it
+
   # Upstream #30423: a GitLab thread on a line a later push changed still showed as current.
   @backlog @mc @priority-low
   Scenario: A GitLab thread on code that has since changed is outdated
@@ -3586,6 +3608,80 @@ Feature: Reviewing a pull request
     When a new commit is pushed to its source branch
     Then the watch reports that the merge request's head moved
 
+  # Upstream #30392: review text capped for a fixing thread could end in half an emoji.
+  @backlog @shared @priority-low
+  Scenario: Review text cut short for a fixing thread never ends in a broken character
+    Given a review comment longer than the limit has an emoji where it is cut
+    When the user chooses to fix the findings from its review
+    Then the comment handed to the thread ends with "..." after a whole character
+  # Upstream #30535: a review comment on a GitLab merge request could cover only one line.
+  @backlog @mc @priority-low
+  Scenario: A review comment on a GitLab merge request covers a range of lines
+    Given the user drafted a review comment on lines 12 to 15 of "src/cart.ts" in merge request 5
+    When the user submits the review
+    Then GitLab shows the comment on lines 12 to 15
+  # Upstream #30575: a GitLab thread on the merge request itself, not on a line, could not be
+  # resolved, and the review dropped it.
+  @backlog @mc @shared
+  Scenario: A GitLab thread on the merge request as a whole can be resolved and reopened
+    Given merge request 7 has an unresolved thread on no file or line
+    When the user reads the review threads
+    Then the thread is listed as on the overview
+    When the user resolves it
+    Then the thread is resolved
+    When the user unresolves it
+    Then the thread is open again
+  # Upstream #27595: opening a pull request on a host paused by a rate limit failed without sending
+  # a request; the reads behind an opened pull request now skip the pause.
+  @backlog @mc
+  Scenario: A pull request opened while its host is rate-limited still loads
+    Given the MC paused its reads of Bitbucket after a rate limit
+    When the user opens a pull request on Bitbucket
+    Then the pull request and its activity are read and shown
+    But the MC's background reads of Bitbucket stay paused until the limit resets
+
+  # Upstream #34607: links to a file of a GitLab merge request's changes opened only the merge
+  # request, since only GitHub's form of those links was read.
+  @backlog @shared
+  Scenario: A link to a file and line of a GitLab merge request opens that file
+    Given a project on GitLab with merge request 4330
+    When the user opens a link to line 253 of a file in the changes of merge request 4330
+    Then the review of merge request 4330 opens at that file and line
+  # Upstream #35111: slicing a long pull request comment hover excerpt by UTF-16 code units
+  # could cut a surrogate-pair emoji in half and show a replacement character.
+  @backlog @desktop @priority-low
+  Scenario: Truncated pull request comment hover excerpts do not split an emoji
+    Given a pull request review comment has a multi-code-unit emoji right at the hover excerpt length boundary
+    When the user hovers the comment marker to see its excerpt
+    Then the excerpt truncates on a whole character boundary with no replacement character
+
+  # Upstream #35114: marking a file Viewed sent the latest PR head SHA rather than the revision
+  # actually drawn in the diff, hiding commits pushed right before the user clicked Viewed.
+  @backlog @mc @desktop
+  Scenario: Marking a file Viewed records the revision currently drawn in the diff
+    Given the user is reviewing a pull request diff drawn from commit A
+    And commit B modifying that file is pushed before the user refreshes the diff
+    When the user marks the file Viewed
+    Then the MC records commit A as viewed so the file shows as Changed against commit B instead of Viewed
+
+  # Upstream #34644: resolved review conversations took full vertical space in the diff; they now
+  # fold into up to 3 author avatars on their diff line and preserve any unsent reply when toggled.
+  @backlog @desktop @priority-low
+  Scenario: Resolved review conversations fold into author avatars on their diff line
+    Given pull request 42 has a resolved review conversation on line 18 of "src/cart.ts"
+    When the user views the diff of "src/cart.ts"
+    Then the resolved conversation is folded into author avatars on line 18
+    When the user clicks the avatars to expand it, types an unsent reply, collapses it and expands it again
+    Then the unsent reply is still there
+
+  # Upstream #32283: collapsed pull request summary comments showed raw HTML tags and entities in
+  # their one-line preview.
+  @backlog @shared @priority-low
+  Scenario: Collapsed pull request summary comments show decoded text instead of raw HTML
+    Given pull request 42 has a collapsed summary comment containing HTML tags and entities like "&amp;"
+    When the user views the collapsed comment preview
+    Then the preview shows plain decoded text with no raw HTML tags or entities
+
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.
   Rule: How much of a pull request is code
@@ -3672,3 +3768,49 @@ Feature: Reviewing a pull request
       Given pull request 42 changes "src/cart.ts", "src/cart.test.ts" and "fixtures/cart.json"
       When the user hides test files on the phone
       Then only "src/cart.ts" is listed
+
+  # Upstream #33989: pull request links in a thread opened the pull request at its top, even when
+  # the link named a comment, review, diff line, the checks or a commit; the phone ignored them too.
+  Rule: A link into a pull request opens at what it names
+
+    @backlog @desktop @mobile
+    Scenario Outline: A link to <target> of a pull request opens there
+      Given a message in the thread links to <target> of pull request 42
+      When the user follows the link
+      Then pull request 42 opens at <shown>
+
+      Examples:
+        | target                   | shown                                 |
+        | a comment                | that comment, marked and held in view |
+        | a review with no body    | the comment the review posted         |
+        | lines 12 to 15 of a file | that file's diff at lines 12 to 15    |
+        | the checks               | its checks                            |
+        | the commits              | its commits                           |
+        | one commit               | that commit's changes                 |
+
+  # Upstream #34168: files marked Viewed folded, but unfolded again when the Code tab was reopened
+  # or the commit scope changed, while their Viewed tick stayed.
+  Rule: A file marked viewed stays folded
+
+    @backlog @desktop
+    Scenario Outline: A viewed file is still folded after the user <leaves>
+      Given "src/cart.ts" is marked viewed in pull request 42 and "src/tax.ts" is not
+      When the user <leaves>
+      Then "src/cart.ts" is folded and "src/tax.ts" is not
+
+      Examples:
+        | leaves                                         |
+        | closes the pull request's code and reopens it  |
+        | changes which commits the code shows           |
+
+    @backlog @desktop
+    Scenario: A viewed file that changed again opens like any other
+      Given "src/cart.ts" was marked viewed and has changed since
+      When the user opens the pull request's code
+      Then "src/cart.ts" is not folded
+
+    @backlog @desktop
+    Scenario: Expanding every file opens viewed files too
+      Given "src/cart.ts" is marked viewed in pull request 42
+      When the user expands every file
+      Then "src/cart.ts" is not folded

@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/20841
 #   https://github.com/pingdotgg/t3code/pull/18565
 #   https://github.com/pingdotgg/t3code/pull/17962
+#   https://github.com/pingdotgg/t3code/pull/18187
 #   apps/web/src/components/ConfirmDialogHost.tsx (the question and detail, Cancel and Confirm, closing)
 #   apps/web/src/confirmDialog.ts (one at a time, declined when the host goes away)
 #   apps/web/src/components/ui/alert-dialog.tsx (a confirmation is not dismissed by a click outside it)
@@ -11,6 +12,7 @@
 #     outside press, arrow keys that wrap, type-ahead, focus back on the trigger)
 #   Shared domain: navigation/windows.feature owns the context menus the shell draws itself;
 #   navigation/command-palette.feature owns the palette's own keys.
+#   https://github.com/pingdotgg/t3code/pull/32643
 
 Feature: Menus, pickers and confirmations
   A menu, picker or popover closes when the user asks it to and gives focus back to what
@@ -94,6 +96,15 @@ Feature: Menus, pickers and confirmations
       When the window closes before the user answers
       Then the action is declined and never done
 
+    # Upstream #18187: update and install confirmations focused Cancel under an emphasized
+    # primary action, so Enter cancelled.
+    @backlog @desktop @priority-low
+    Scenario: Enter in an update confirmation runs the update
+      When the user asks to update and the confirmation opens
+      Then its primary action has focus
+      And pressing Enter runs the update
+      But a confirmation that deletes something still opens with Cancel focused
+
   @priority-low
   Rule: Menus and pickers
 
@@ -145,3 +156,11 @@ Feature: Menus, pickers and confirmations
         | presses Escape                   |
         | chooses its close button         |
         | clicks outside the dialog        |
+
+    # Upstream #32643: a list long enough to reach the top of the window put its first item over
+    # the title bar, where clicks dragged the window instead.
+    @backlog @desktop @priority-low
+    Scenario: A menu item over the title bar takes its click
+      Given the window is short and the "Transcribe with" list opens up to the window's top edge
+      When the user clicks "Off", which lies over the title bar
+      Then "Off" is chosen and the list closes

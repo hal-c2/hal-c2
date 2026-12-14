@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32266
+#   https://github.com/pingdotgg/t3code/pull/29598
 #   https://github.com/pingdotgg/t3code/pull/21659
 #   https://github.com/pingdotgg/t3code/pull/26175
 #   apps/mobile/src/features/sharing/ (incoming share inbox, project choice, warnings, retry)
@@ -290,6 +292,26 @@ Feature: Sharing into and out of the phone app
     Given the draft has a photo attached
     When the user shares the photo out and another app edits it
     Then the photo in the draft is unchanged
+
+  # Upstream #32266: the Android PDF viewer offered only the file name and Close.
+  @backlog @mobile
+  Scenario: A PDF open full screen can be saved or shared
+    Given the user opened the attachment "spec.pdf" full screen
+    When the user chooses to save or share it
+    Then the system share sheet offers "spec.pdf"
+    And it is shared from the attachment itself, even after its viewing address has expired
+
+  # Upstream #29598: saving a chart from a chat took a trip through the share sheet.
+  @backlog @mobile
+  Scenario Outline: An image is saved to the phone's photos from its menu
+    Given a chat shows the image <image>
+    When the user long-presses it and chooses "Save image"
+    Then <outcome>
+
+    Examples:
+      | image         | outcome                                                          |
+      | "chart.png"   | "chart.png" is in the phone's photos and the menu's other item reads "Share" |
+      | "diagram.svg" | "Save image" is not offered and "Save or share" still is         |
 
   @backlog @mobile
   Scenario: Sharing a file out while offline explains how to recover

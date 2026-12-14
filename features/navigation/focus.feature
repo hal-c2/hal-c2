@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33192
 #   https://github.com/pingdotgg/t3code/pull/18850
 #   https://github.com/pingdotgg/t3code/pull/14786
 #   https://github.com/pingdotgg/t3code/pull/14595
@@ -10,6 +11,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23780
 #   https://github.com/pingdotgg/t3code/pull/25877
 #   https://github.com/pingdotgg/t3code/pull/26690
+#   https://github.com/pingdotgg/t3code/pull/32569
 #   docs/user/keyboard-focus.md
 #   packages/qml/HalC2/Bricks/Sidebar.qml (list keyboard navigation)
 #   packages/qml/HalC2/Bricks/SettingsNav.qml
@@ -211,6 +213,13 @@ Feature: Keyboard focus and keyboard-only use
       Then the composer still has keyboard focus
       And a screen reader hears that the sidebar is shown
 
+    # Upstream #33192: a prompt answered in the conversation took its focused control away, leaving focus nowhere.
+    @backlog @desktop
+    Scenario: Answering a prompt in the conversation puts focus back in the composer
+      Given the agent asks for a password in the conversation
+      When the user submits the password
+      Then the composer has keyboard focus
+
   Rule: Keyboard-only thread list
 
     @desktop @backlog-desktop
@@ -384,6 +393,13 @@ Feature: Keyboard focus and keyboard-only use
         | Close    |
         | Minimize |
         | Maximize |
+
+    # Upstream #32569: closing the right panel by its shortcut left focus on the panel's toggle.
+    @backlog @desktop
+    Scenario: Closing the right panel returns focus to where it was
+      Given the user is typing in the composer
+      When the user opens the right panel with its shortcut and closes it again
+      Then focus is back in the composer
 
   Rule: The conversation and the palette are announced
 

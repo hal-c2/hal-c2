@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34595
 #   https://github.com/pingdotgg/t3code/pull/29879
 #   https://github.com/pingdotgg/t3code/pull/24744
 #   https://github.com/pingdotgg/t3code/pull/31819
@@ -31,6 +32,10 @@
 #   https://github.com/pingdotgg/t3code/pull/29580
 #   https://github.com/pingdotgg/t3code/pull/28275
 #   https://github.com/pingdotgg/t3code/pull/29126
+#   https://github.com/pingdotgg/t3code/pull/35120
+#   https://github.com/pingdotgg/t3code/pull/35128
+#   https://github.com/pingdotgg/t3code/pull/35132
+#   https://github.com/pingdotgg/t3code/commit/49b858b807faf994569bd435c942abee478adcaf
 
 Feature: Committing with written or generated messages
   The user reviews what goes into a commit, may leave the message to the writer model,
@@ -459,3 +464,50 @@ Feature: Committing with written or generated messages
     Given the host reports the pull request as not mergeable
     When its status is read
     Then mergeability is unknown, not conflicted
+
+  # Upstream #34595: preparing a generated commit message stored a copy of every changed file in
+  # the repository, kept until git cleaned it up even when no commit followed.
+  @backlog @mc @priority-low
+  Scenario: Generating a commit message stores nothing in the repository
+    Given "shop" has a large changed data file
+    When the user asks for a commit message and then cancels the commit
+    Then the repository holds no new objects
+  # Upstream #35120: partial commits with selected files were blocked during a merge but allowed
+  # during a cherry-pick or revert, silently dropping the rest of the operation's changes.
+  @backlog @mc @priority-high
+  Scenario Outline: Committing selected files is refused during an in-progress cherry-pick or revert
+    Given a repository has an in-progress <operation>
+    When the user tries to commit only selected files
+    Then the commit is refused naming the in-progress <operation>
+    And the repository's <operation> state stays intact
+
+    Examples:
+      | operation   |
+      | cherry-pick |
+      | revert      |
+
+  # Upstream #35128: staging or committing thousands of selected files passed every path as a CLI
+  # argument and failed with E2BIG; file paths are now passed over stdin with --pathspec-from-file.
+  @backlog @mc
+  Scenario: Committing a very large selection of files passes paths via stdin instead of hitting E2BIG
+    Given the user selects thousands of files whose combined paths exceed the OS argument length limit
+    When the user commits the selected files
+    Then the MC streams the file paths over stdin so the commit succeeds without an E2BIG error
+
+  # Upstream #35132: committing could accidentally commit unresolved conflict markers in unmerged
+  # files, while a naive check for "=======" falsely rejected Markdown or text headings.
+  @backlog @mc @priority-high
+  Scenario: Committing refuses unmerged files that still hold conflict markers but accepts resolved headings
+    Given an unmerged file still contains conflict markers with opening and closing boundaries
+    When the user tries to commit
+    Then the commit is refused naming the unresolved conflict markers
+    But a resolved file that contains a standalone "=======" heading line is accepted for commit
+  # Upstream 49b858b807faf994569bd435c942abee478adcaf: selected-file commits resolved git's
+  # index and object paths against the symlinked cwd instead of the physical path.
+  @backlog @mc
+  Scenario: Selected-file commits work when the project is opened through a symlinked subdirectory
+    Given a project's path is a symlink to a nested directory inside a git repository
+    And "sub/dir/a.txt" and "b.txt" are both changed
+    When the user commits only "sub/dir/a.txt"
+    Then the commit holds only "sub/dir/a.txt"
+    And "b.txt" remains uncommitted

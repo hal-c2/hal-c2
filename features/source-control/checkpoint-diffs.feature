@@ -18,6 +18,7 @@
 #   apps/desktop-qt/src/native/DiffModel.cpp (collapsed large files, split view)
 #   packages/qml/HalC2/Bricks/DiffPanel.qml
 #   apps/desktop-qt/tests/native/features/PanelSteps.cpp
+#   https://github.com/pingdotgg/t3code/pull/35075
 
 @priority-high
 Feature: What each turn changed
@@ -213,3 +214,11 @@ Feature: What each turn changed
     And turn 3 moved the submodule "vendor/ui" to another commit
     When the user opens the diff of turn 3
     Then "vendor/ui" has an entry showing its old and new commit
+
+  # Upstream #35075: the Changes file tree split paths on both "/" and "\", turning a POSIX
+  # filename containing a literal backslash into bogus nested folders.
+  @backlog @desktop @priority-low
+  Scenario: A POSIX file name containing a backslash stays one file in the Changes tree
+    Given a checkpoint diff on POSIX touches a file whose name contains a literal backslash
+    When the user views the Changes tree
+    Then the file appears as a single file entry rather than splitting at the backslash into nested folders
