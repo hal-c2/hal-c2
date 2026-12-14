@@ -42,7 +42,7 @@ Feature: The thread side-panel slot
     When the user opens a thread's side panel
     Then both parts are shown, in the order they declared
 
-  # The part's width is proved by apps/desktop-ljos/shell/tests/hub/plugin_part.rs;
+  # The part's width is proved by apps/desktop/shell/tests/hub/plugin_part.rs;
   # no desktop step loads an MC plugin into the slot yet.
   @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A part is as wide as the panel

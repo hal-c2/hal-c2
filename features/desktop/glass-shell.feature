@@ -1,9 +1,9 @@
 # Sources:
 #   packages/qml/HalC2/Bricks/GlassShell.qml (the Liquid Glass shell)
-#   apps/desktop-ljos/qml/Main.qml (the built-in shell per platform)
-#   apps/desktop-ljos/examples/glass (the example that is GlassShell)
+#   apps/desktop/qml/Main.qml (the built-in shell per platform)
+#   apps/desktop/examples/glass (the example that is GlassShell)
 #   Apple Human Interface Guidelines, "Materials", "Toolbars", "Sidebars" (macOS 26)
-#   Proved today by apps/desktop-ljos/shell/tests/hub/glass_shell.rs; no Gherkin step loads a
+#   Proved today by apps/desktop/shell/tests/hub/glass_shell.rs; no Gherkin step loads a
 #   shell by name yet.
 
 @desktop @backlog-desktop
