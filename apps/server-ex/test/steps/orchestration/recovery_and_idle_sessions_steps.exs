@@ -1439,6 +1439,11 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   # as if the app-server reported it.
   step "thread {string} left a Codex command running in the background",
        %{args: [thread]} = context do
+    codex_command_left(context, thread)
+  end
+
+  @doc "The step above, for the auto-settle steps, which stop the command after a switch."
+  def codex_command_left(context, thread) do
     context = idle_turn(context, thread)
     context = World.dispatch_message(context, thread, "Start the dev server in the background")
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
