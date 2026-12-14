@@ -387,7 +387,6 @@ Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/o
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | tmp
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/terminal.ex | id_path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/terminal.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/text_generation.ex | base and suffix
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/thread_archive.ex | path
