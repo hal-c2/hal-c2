@@ -7,11 +7,14 @@ defmodule HalC2.StorageCleanupPropTest do
   and go in every status, and sweeps run under each "Keep worktrees with local
   changes" choice, one of them unknown, sometimes with the agent writing a file just
   before removal, inside the worktree's lease, and every other case with the MC's
-  home reached through a symbolic link.
+  home reached through a symbolic link. The thread's agent session opens and stops
+  between them, and a stop sweeps on its own exactly when the last sweep kept the
+  worktree (hal-c2/hal-c2#2457).
 
-  The worktree goes exactly when no cleanup of the deletion waits or runs (a failed
-  effect, or any other kind, holds nothing) and nothing the choice counts is in it;
-  a worktree that stays has lost nothing, not even what the choice would let go.
+  The worktree goes exactly when no session is open in it, no cleanup of the
+  deletion waits or runs (a failed effect, or any other kind, holds nothing) and
+  nothing the choice counts is in it; a worktree that stays has lost nothing, not
+  even what the choice would let go.
   """
 
   use ExUnit.Case, async: false
@@ -141,6 +144,8 @@ defmodule HalC2.StorageCleanupPropTest do
   end
 
   defp end_case do
+    with pid when is_pid(pid) <- Process.get(:session), do: Process.exit(pid, :kill)
+    Process.delete(:session)
     HalC2.Prop.stop_services()
     Application.delete_env(:hal_c2, :storage_cleanup_first_ms)
     Application.delete_env(:hal_c2, :storage_cleanup_hook)
@@ -151,19 +156,33 @@ defmodule HalC2.StorageCleanupPropTest do
   # --- model ------------------------------------------------------------------
 
   # files: the kinds in the worktree. effects: type => status of its one record.
-  def initial_state, do: %{files: MapSet.new(), effects: %{}, removed: false}
+  # session: the thread's agent session is open. choice: the "Keep worktrees with
+  # local changes" choice set, nil before the rule is on. kept: the last sweep kept
+  # the worktree.
+  def initial_state,
+    do: %{
+      files: MapSet.new(),
+      effects: %{},
+      removed: false,
+      session: false,
+      choice: nil,
+      kept: false
+    }
 
-  def command(_state) do
+  def command(state) do
     frequency([
       {3, {:call, __MODULE__, :put, [oneof(@kinds)]}},
       {3, {:call, __MODULE__, :effect, [oneof(@types), oneof(@statuses)]}},
-      {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(@late)]}}
+      {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(@late)]}},
+      {2, {:call, __MODULE__, if(state.session, do: :stop_session, else: :open_session), []}}
     ])
   end
 
   def precondition(state, {:call, _, :put, [kind]}),
     do: not state.removed and kind not in state.files
 
+  def precondition(state, {:call, _, :open_session, []}), do: not state.session
+  def precondition(state, {:call, _, :stop_session, []}), do: state.session
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :put, [kind]}),
@@ -175,21 +194,37 @@ defmodule HalC2.StorageCleanupPropTest do
   def next_state(state, _result, {:call, _, :effect, [type, status]}),
     do: %{state | effects: Map.put(state.effects, type, status)}
 
-  def next_state(state, _result, {:call, _, :sweep, [choice, late]}) do
-    case outcome(state, choice, late) do
-      {:kept, files} -> %{state | files: files}
-      :removed -> %{state | removed: true}
-    end
+  def next_state(state, _result, {:call, _, :sweep, [choice, late]}),
+    do: swept(%{state | choice: choice}, outcome(state, choice, late))
+
+  def next_state(state, _result, {:call, _, :open_session, []}), do: %{state | session: true}
+
+  def next_state(state, _result, {:call, _, :stop_session, []}) do
+    state = %{state | session: false}
+    if stop_sweeps?(state), do: swept(state, outcome(state, state.choice, nil)), else: state
   end
 
-  def postcondition(state, {:call, _, :sweep, [choice, late]}, {exists, intact}) do
-    case outcome(state, choice, late) do
-      {:kept, _files} -> exists and intact
-      :removed -> not exists
-    end
+  def postcondition(state, {:call, _, :sweep, [choice, late]}, {exists, intact}),
+    do: holds?(outcome(state, choice, late), exists, intact)
+
+  def postcondition(state, {:call, _, :stop_session, []}, {exists, intact}) do
+    state = %{state | session: false}
+
+    if stop_sweeps?(state),
+      do: holds?(outcome(state, state.choice, nil), exists, intact),
+      else: exists == not state.removed and (state.removed or intact)
   end
 
   def postcondition(_state, _call, result), do: result == :ok
+
+  defp swept(state, {:kept, files}), do: %{state | files: files, kept: true}
+  defp swept(state, :removed), do: %{state | removed: true, kept: false}
+
+  defp holds?({:kept, _files}, exists, intact), do: exists and intact
+  defp holds?(:removed, exists, _intact), do: not exists
+
+  # The last sweep, with the deletion rule on, kept the worktree the session ran in.
+  defp stop_sweeps?(state), do: state.choice != nil and state.kept and not state.removed
 
   # A sweep that reaches removal (nothing pending, nothing to lose) is when the agent
   # writes `late`, after every look but the last.
@@ -198,7 +233,7 @@ defmodule HalC2.StorageCleanupPropTest do
 
     cond do
       state.removed -> :removed
-      pending?(state) or loses?(state.files, choice) -> {:kept, state.files}
+      state.session or pending?(state) or loses?(state.files, choice) -> {:kept, state.files}
       loses?(late_files, choice) -> {:kept, late_files}
       true -> :removed
     end
@@ -273,6 +308,28 @@ defmodule HalC2.StorageCleanupPropTest do
 
     :ok = HalC2.StorageCleanup.sweep()
     Application.delete_env(:hal_c2, :storage_cleanup_hook)
+    exists = File.dir?(path)
+
+    {exists,
+     exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
+  end
+
+  # A live session of the thread, registered as the provider runtimes are.
+  def open_session do
+    name = {:via, Registry, {HalC2.Codex.Registry, "t"}}
+    {:ok, pid} = Agent.start(fn -> nil end, name: name)
+    Process.put(:session, pid)
+    :ok
+  end
+
+  # The session stops and tells the sweep, as releasing a session does. A sweep it
+  # starts has finished once a call queued behind it returns.
+  def stop_session do
+    path = Process.get(:path)
+    before = snapshot(path)
+    :ok = Agent.stop(Process.delete(:session))
+    HalC2.StorageCleanup.session_stopped("t")
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
     exists = File.dir?(path)
 
     {exists,
