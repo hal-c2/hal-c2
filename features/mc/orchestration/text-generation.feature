@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33147
 #   https://github.com/pingdotgg/t3code/pull/22442
 #   https://github.com/pingdotgg/t3code/pull/27191
 #   https://github.com/pingdotgg/t3code/pull/25025
@@ -17,6 +18,8 @@
 #   https://github.com/pingdotgg/t3code/pull/29607
 #   https://github.com/pingdotgg/t3code/pull/30331
 #   https://github.com/pingdotgg/t3code/pull/29656
+#   https://github.com/pingdotgg/t3code/pull/33741
+#   https://github.com/pingdotgg/t3code/pull/25743
 #   apps/server-ex/lib/hal_c2/text_generation.ex (model selection, fallback, thread titles,
 #     branch names, output normalization)
 #   apps/server-ex/lib/hal_c2/text_generation/prompts.ex, style.ex
@@ -38,6 +41,11 @@
 #     sourceControlWriterModelSelection, sourceControlWritingStyle)
 #   The commit flow and writing style instructions are covered in
 #   source-control/commit-and-generated-messages.feature; here only who writes and PR templates.
+#   https://github.com/pingdotgg/t3code/pull/26272
+#   https://github.com/pingdotgg/t3code/pull/28918
+#   https://github.com/pingdotgg/t3code/pull/35212
+#   https://github.com/pingdotgg/t3code/pull/35391
+#   https://github.com/pingdotgg/t3code/pull/22881
 Feature: Generated titles, branch names and source control text
   The engine asks a coding agent for short structured text: a thread's title from
   its first message, a branch name for a new worktree, and commit and pull request
@@ -858,3 +866,97 @@ Feature: Generated titles, branch names and source control text
     When it asks for pull request text for a thread
     Then the request is refused
     But committing and pushing for that thread are still allowed
+
+  # Upstream #33147: a model API, not a coding agent, can write titles, commits and transcript cleanup.
+  @backlog @mc @shared
+  Scenario Outline: A text generator writes <text> without starting an agent
+    Given the user added an OpenAI-compatible text generator for their Ollama server
+    And chose it to write <text>
+    When <text> is written
+    Then the server's model writes it directly, with no agent session
+
+    Examples:
+      | text                   |
+      | thread titles          |
+      | commit messages        |
+      | the transcript cleanup |
+
+  # Upstream #33147: a review guide needs to read the checkout, which a text generator cannot.
+  @backlog @mc
+  Scenario: A review guide falls back from a text generator to a coding agent
+    Given the source control writer is an Anthropic text generator
+    When a review guide is written
+    Then Codex or Claude writes it
+    And with neither ready the user is told a review guide needs one of them
+
+  # Upstream #33147: text generators write text only.
+  @backlog @shared
+  Scenario: A text generator is never offered to run a thread
+    Given the user added an Anthropic text generator
+    Then it is offered in the text generation, source control and cleanup pickers
+    And it is not offered as a provider in the composer or for a new thread
+  # Upstream #33741: falling back to another provider for titles and commit messages ignored the
+  # project's provider settings.
+  @backlog @mc
+  Scenario: Text generation does not fall back to a provider the project turned off
+    Given the project "shop" turns Codex off
+    And the text generation provider cannot run
+    When the MC writes a commit message for "shop"
+    Then it falls back to a provider "shop" allows, never Codex
+  # Upstream #25743: a writer that echoed the schema key answered {"title":"title"}, and the
+  # thread was renamed "title".
+  @backlog @mc
+  Scenario: A title of just the word "title" is not used
+    Given a thread with the seed title "$implement Issue #140"
+    When the writing agent answers the title as a JSON object whose "title" field is "Title"
+    Then the title writing fails
+    And the thread keeps the title "$implement Issue #140"
+  # Upstream #26272: slow title generations after a restart took every background worker, so
+  # recovered turns stayed on Working for minutes.
+  @backlog @mc
+  Scenario: Slow title generations do not hold up other background work
+    Given five title generations are slow after the MC restarted
+    When a recovered turn needs its background work done
+    Then that work runs without waiting for the title generations
+
+  # Upstream #28918: with every built-in provider disabled and only a custom instance enabled,
+  # text generation still ran through the disabled default.
+  @backlog @mc
+  Scenario: Text generation falls back to an enabled custom provider instance
+    Given every built-in provider is disabled
+    And only the custom instance "customClaude" of Claude is enabled
+    When a branch name is generated
+    Then "customClaude" writes it
+  # Upstream #35212: PR template discovery only checked uppercase PULL_REQUEST_TEMPLATE/
+  # directories, missing lowercase pull_request_template/ directories on case-sensitive systems.
+  @backlog @mc @plugin-github
+  Scenario Outline: Pull request templates in a lowercase pull_request_template directory are found
+    Given a GitHub repository has a template file at "<path>"
+    And following change request templates is on
+    When the MC generates a pull request description
+    Then the writer follows the template from "<path>"
+
+    Examples:
+      | path                                      |
+      | .github/pull_request_template/feature.md  |
+      | pull_request_template/feature.md          |
+      | docs/pull_request_template/feature.md     |
+
+  # Upstream #35391: falling back from an unavailable text-generation provider always chose
+  # the fallback driver's built-in default model instead of keeping the thread default's custom
+  # model on that fallback instance.
+  @backlog @mc
+  Scenario: Text-generation fallback prefers the thread default's custom model when usable
+    Given the primary text-generation provider is unavailable
+    And the fallback provider instance is ready and the thread default targets one of its custom models
+    When the MC falls back to generate a commit message or title
+    Then it uses that custom model with its saved options when enabled and within usage limits
+    And if that custom model's usage window is exhausted it falls back to the instance's driver default model
+
+  # Upstream #22881: pull request description generation discovered GitHub and GitLab templates
+  # but ignored Azure DevOps template locations (.azuredevops, .vsts, docs, and repo root).
+  @backlog @mc
+  Scenario: Pull request description generation reads Azure DevOps pull request templates
+    Given an Azure DevOps repository commits a pull request template under ".azuredevops", ".vsts", "docs" or the repository root
+    When the MC generates a pull request description for a branch in that repository
+    Then the committed Azure DevOps pull request template is supplied to description generation

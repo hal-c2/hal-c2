@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31894
+#   https://github.com/pingdotgg/t3code/pull/33109
+#   https://github.com/pingdotgg/t3code/pull/32242
 #   https://github.com/pingdotgg/t3code/pull/23156
 #   https://github.com/pingdotgg/t3code/pull/24032
 #   https://github.com/pingdotgg/t3code/pull/25133
@@ -26,6 +29,8 @@
 #   action:change-theme, action:change-appearance,
 #   action:theme-editor (plugins/theme-editor.feature), action:pull-requests,
 #   action:usage, action:settings, action:project-settings, setting:<id>, theme:<id>, appearance:<mode>
+#   https://github.com/pingdotgg/t3code/pull/35430
+#   https://github.com/pingdotgg/t3code/pull/29288
 
 Feature: Command palette
   The command palette is one keyboard-driven place to run actions, jump to threads,
@@ -98,6 +103,13 @@ Feature: Command palette
       Then the search field is empty
       And the palette shows an "Actions" group
 
+    # Upstream #29288: on narrow viewports, the command palette footer hints clipped trailing items like Esc Close.
+    @backlog @desktop @priority-low
+    Scenario: Command palette footer hints wrap on narrow viewports
+      Given the window is narrow
+      When the user opens the command palette
+      Then the footer shortcut hints wrap onto multiple lines so trailing hints such as "Esc Close" remain visible
+
   Rule: The root list
 
     @desktop
@@ -162,6 +174,15 @@ Feature: Command palette
       And a thread titled "Refactor notes" the user opens every day
       When the user searches the palette for "refactor"
       Then the second "Refactor" is listed first, then the other, then "Refactor notes"
+
+    # Upstream #32242: threads opened often whose titles only started with the words buried a title holding them whole.
+    @backlog @mc @desktop @mobile
+    Scenario: A title holding every searched word whole ranks above busier titles that only start with them
+      Given 15 threads titled "Share authentication cleanup" the user opens every day
+      And an older settled thread titled "Share auth across worktrees"
+      When the user searches for "share auth"
+      Then "Share auth across worktrees" is listed first
+      And words shorter than three letters, such as "in" or "to", do not decide this
 
     # Upstream #25133: a thread shown before its details had loaded was never counted as
     # opened, so it did not rise in search.
@@ -311,6 +332,16 @@ Feature: Command palette
       Then "New thread" is listed before "Renew token"
       And commands that only match by subsequence are listed last
 
+    # Upstream #35430: thread search stripped the "t3/" temporary-branch prefix but not the
+    # flat "t3-" prefix (e.g. "t3-abcd1234"), causing "t3" searches to match unrelated threads.
+    @backlog @shared
+    Scenario: Thread search ignores the generated prefix of flat temporary worktree branches
+      Given a thread "Add search" in project "connect" runs on the flat temporary branch "t3-abcd1234"
+      When the user searches threads for "t3" or "t3 connect"
+      Then "Add search" is not matched by its temporary branch prefix
+      When the user searches for "t3-abcd" or "t3-abcd1234 connect"
+      Then "Add search" is found by the hex part of its branch
+
   Rule: Choosing entries
 
     @shared @backlog-mobile @priority-high
@@ -410,6 +441,14 @@ Feature: Command palette
       Given the palette shows the "New thread in..." submenu
       When the user types "add project"
       Then "Add project" is offered
+
+    # Upstream #33109: a pinned project came before the current one, so Enter started the thread in the wrong project.
+    @backlog @desktop
+    Scenario: "New thread in..." lists the current project first, above pinned ones
+      Given the user is in a thread of "shop" and has pinned "web"
+      When the palette shows the "New thread in..." submenu
+      Then "shop" is listed first, tagged "Current"
+      And "web" follows, then the other projects
 
     @desktop
     Scenario: A command that fails says so
@@ -564,3 +603,17 @@ Feature: Command palette
       When the user presses the new-thread shortcut
       Then no thread is started
       And the command palette stays open
+
+    # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
+    @backlog @desktop @mobile @priority-high
+    Scenario: Opening a project skips settled and snoozed threads
+      Given the two newest main threads are settled and snoozed respectively
+      When the user chooses the project from the command palette
+      Then its most recent active main thread opens
+
+    # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
+    @backlog @desktop @mobile @priority-high
+    Scenario: A project with only settled or snoozed threads opens a fresh draft
+      Given every main thread in the project is settled or snoozed
+      When the user chooses the project from the command palette
+      Then a new thread opens in that project

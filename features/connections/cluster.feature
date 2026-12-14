@@ -143,6 +143,16 @@ Feature: Clustering one person's machines
     Then the TLS handshake fails
     And it never joins the cluster
 
+  # Each member's certificate is pinned for that member alone: a member, or anyone who
+  # took its key, cannot use it to pass as another member.
+  @mc
+  Scenario: A pin presented by another node is refused
+    Given a cluster of three members
+    And the third is offline
+    When a machine holding the second's certificate connects to the first as the third
+    Then the first refuses it
+    And the first logs that it refused a machine claiming to be the third
+
   @mc
   Scenario: Members find each other again after restarting
     Given a cluster of two members

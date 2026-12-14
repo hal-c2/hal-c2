@@ -1,7 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36726
+#   https://github.com/pingdotgg/t3code/pull/27458
+#   https://github.com/pingdotgg/t3code/pull/25866
+#   https://github.com/pingdotgg/t3code/pull/24313
 #   https://github.com/pingdotgg/t3code/pull/17540
 #   https://github.com/pingdotgg/t3code/pull/22520
 #   https://github.com/pingdotgg/t3code/pull/29146
+#   https://github.com/pingdotgg/t3code/pull/32719
+#   https://github.com/pingdotgg/t3code/pull/32520
 #   apps/web/src/components/ThreadNotificationCoordinator.tsx (titles, transitions only, archived threads skipped, toast only when focused elsewhere, Open thread, badge)
 #   apps/web/src/threadNotifications.ts (notification modes, sounds, badge)
 #   apps/web/src/shell/ShellToastBridge.tsx
@@ -15,6 +21,7 @@
 #   apps/desktop-qt/tests/native/features/AlertSteps.cpp
 #   packages/contracts/src/settings.ts (notificationMode, inAppNotificationsEnabled)
 #
+#   https://github.com/pingdotgg/t3code/pull/33585
 # The desktop raises its alerts itself (AlertController); the page's coordinator stays off in
 # the shell. The TUI shows in-app alerts only (apps/tui/src/host/notificationsState.ts). Mobile
 # push lives in docs/user/mobile-notifications.md and is out of scope. The desktop and the TUI
@@ -217,3 +224,54 @@ Feature: Alerts when a thread needs the user
     And 3 alerts are shown with "+2 more alerts"
     When the user clicks "+2 more alerts"
     Then the notifications list offers all 5 alerts
+
+  # Upstream #32719: a new request that replaced a pending one sent no notification.
+  @backlog @shared
+  Scenario: A request that replaces a pending one notifies the user
+    Given the agent is waiting for the user to approve a command
+    When the agent replaces it with a new request
+    Then the user is notified of the new request
+
+  # Upstream #32520: every line from a Claude monitor woke the thread with a completion alert.
+  @backlog @shared
+  Scenario: A monitor's output does not alert on every line
+    Given Claude watches a command with a monitor
+    When the monitor wakes the thread with each new line
+    Then the user gets no completion alert for those wakes
+  # Upstream #25866: queuing another message on a thread waiting for approval or input re-announced the same pending request.
+  @backlog @shared
+  Scenario: A pending approval or input request is announced once while waiting
+    Given thread "t1" is waiting on an approval or input request and has announced it
+    When another message is queued onto "t1" while that same request is still waiting
+    Then HAL-C2 does not re-announce that pending request
+
+  # Upstream #24313: opening a thread left its earlier in-app notification toasts lingering on screen.
+  @backlog @desktop
+  Scenario: Opening a thread dismisses its in-app notification toasts
+    Given an in-app notification toast is showing for thread "t1" alongside a toast for thread "t2"
+    When the user opens "t1" from the sidebar or by keyboard shortcut
+    Then the toast for "t1" is dismissed
+    And the toast for "t2" stays visible
+
+  # Upstream #33585: when a delegated background agent requested a user-only secret or link card, the parent thread did not raise an Input needed notification or waiting_for_input status.
+  @backlog @mc @shared
+  Scenario: A delegated subagent requesting a user-only secret or link notifies the parent thread
+    Given a thread has a delegated background agent that requests a user-only secret or link card
+    Then the parent thread surfaces an "Input needed" notification and publishes a waiting-for-input status
+    And ordinary delegated questions that route to the parent agent do not trigger a user notification
+
+  # Upstream #36726: removing an environment left stale in-app notification toasts for that
+  # environment's threads visible on screen.
+  @backlog @desktop @priority-low
+  Scenario: Removing an environment dismisses any open notification toasts for its threads
+    Given an in-app notification toast is visible for a thread in the environment "staging"
+    When the user removes the environment "staging"
+    Then all notification toasts belonging to "staging" are dismissed immediately
+
+  # Upstream #27458: a snoozed thread that finished its work still triggered a completion
+  # notification, interrupting the user despite being snoozed.
+  @backlog @desktop @mobile
+  Scenario: Snoozed threads do not send completion notifications
+    Given the thread "Tax fix" is snoozed while finishing a background turn
+    When "Tax fix" completes
+    Then no completion toast or system notification is raised for "Tax fix"
