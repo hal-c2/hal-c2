@@ -2,7 +2,7 @@
 //! window shows, the user's `<config>/shell.ljos` or `<config>/shell.qml`
 //! or the built-in one, and why the user's is not shown.
 //!
-//! Each window's root is `Main` (qml/Main.qml), a `ShellLoader` of Ljós
+//! Each window's root is `Main` (qml/Main.ljos), a `ShellLoader` of Ljós
 //! whose source is the user's shell, as this module names it, and whose
 //! fallback is the built-in shell. The loader shows the shell's `Window` as
 //! the window, and the application's user QML (`App::user_qml`,
@@ -27,7 +27,7 @@ use ljos::prelude::{
 use crate::bridge::Bridge;
 use crate::controller;
 
-/// The key of each window's root, qml/Main.qml: the `ShellLoader`.
+/// The key of each window's root, qml/Main.ljos: the `ShellLoader`.
 pub const MAIN: &str = "Main";
 
 /// The names the user's shell may have in the config dir, the one shown
@@ -152,7 +152,7 @@ pub fn install(engine: &Engine, config_dir: Option<&Path>) {
 }
 
 /// The name the loaders give the user's shell now: `shell.qml`, as
-/// Main.qml has it, when there is no config dir.
+/// Main.ljos has it, when there is no config dir.
 fn user_shell_source(engine: &Engine) -> &'static str {
     RuntimeState::of(engine)
         .config_dir
@@ -365,7 +365,7 @@ pub fn user_shell_failed(engine: &Engine) -> Option<String> {
 
 /// The loader for the window of `bridge`, made in its scope so that it,
 /// and every shell it makes, reads the window's own singletons. Its source
-/// is the user's shell as it is named now, not Main.qml's `shell.qml`.
+/// is the user's shell as it is named now, not Main.ljos's `shell.qml`.
 fn make_loader(engine: &Engine, bridge: Bridge) -> Result<ObjectId, String> {
     let source = Value::Url(Atom::from(user_shell_source(engine)));
     bridge

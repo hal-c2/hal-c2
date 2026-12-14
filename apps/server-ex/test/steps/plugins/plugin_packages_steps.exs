@@ -69,7 +69,7 @@ defmodule HalC2.Steps.Plugins.Packages do
           %{
             "kind" => "review",
             "label" => "Review",
-            "rowMark" => "ui/ReviewRowMark.qml",
+            "rowMark" => "ui/ReviewRowMark.ljos",
             "header" => "ui/ReviewHeader.qml"
           }
         ],

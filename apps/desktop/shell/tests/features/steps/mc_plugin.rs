@@ -228,9 +228,12 @@ fn extension(mc: &mut FakeMc) {
         .insert("*/pages/Reviews.qml".into(), reviews_source("1"));
     fake.files
         .insert("2/pages/Reviews.qml".into(), reviews_source("2"));
+    // In Ljós's own API, as code-review's own mark is: a `.ljos` part is
+    // compiled as Ljós where the app keeps the plugin's files.
     fake.files.insert(
-        "*/threads/ReviewMark.qml".into(),
-        text_part("\"[review mark]\""),
+        "*/threads/ReviewMark.ljos".into(),
+        "import Ljos.Ui\n\nText {\n    property unknown plugin\n    property unknown thread\n    text: \"[review mark]\"\n}\n"
+            .into(),
     );
     fake.files.insert(
         "*/threads/ReviewHeader.qml".into(),
@@ -434,7 +437,7 @@ fn code_review() -> Json {
             "pages": [{"id": "reviews", "title": "Reviews", "icon": "git-pull-request",
                        "qml": "pages/Reviews.qml"}],
             "threadKinds": [{"kind": "review", "label": "Review",
-                             "rowMark": "threads/ReviewMark.qml",
+                             "rowMark": "threads/ReviewMark.ljos",
                              "header": "threads/ReviewHeader.qml"}],
         },
     })
