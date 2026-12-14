@@ -1575,14 +1575,30 @@ defmodule HalC2.Acp do
 
   defp check_version(_id, _driver, _entry), do: :ok
 
+  @doc """
+  `:ok`, or `{:error, message}` when the last Pi version HAL-C2 read for `id` is below
+  the floor. `HalC2.Pi.launch/2` asks before passing `--no-approve` (Pi 0.79.0 added it;
+  the floor is newer), so an older Pi fails closed naming the floor instead of with Pi's
+  own flag error. No version read yet is `:ok`: the health check owns that case.
+  """
+  def pi_floor(id) do
+    case :persistent_term.get({__MODULE__, id, :version}, nil) do
+      version when is_binary(version) -> pi_floor_error(version)
+      _ -> :ok
+    end
+  end
+
+  defp pi_floor_error(version) do
+    if Version.compare(version, @pi_minimum) == :lt,
+      do: {:error, "Pi #{version} is unsupported. Update to Pi #{@pi_minimum} or newer."},
+      else: :ok
+  end
+
   defp pi_version(id, output) do
     case Regex.run(~r/\d+\.\d+\.\d+/, output) do
       [version] ->
         stage(id, :version, version)
-
-        if Version.compare(version, @pi_minimum) == :lt,
-          do: {:error, "Pi #{version} is unsupported. Update to Pi #{@pi_minimum} or newer."},
-          else: :ok
+        pi_floor_error(version)
 
       nil ->
         {:error,

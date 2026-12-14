@@ -77,4 +77,32 @@ defmodule HalC2.PiExtensionTest do
     assert "--approve" in trusted
     refute "--no-approve" in trusted
   end
+
+  # `--no-approve` arrived in Pi 0.79.0; HAL-C2's floor (0.80.5) is above it.
+  test "an untrusted launch below the Pi floor is refused naming the floor, a trusted one is not" do
+    id = "pi-floor-test"
+    key = {HalC2.Acp, id, :version}
+    on_exit(fn -> :persistent_term.erase(key) end)
+
+    assert {:ok, _argv, _env} = HalC2.Pi.launch(id, trusted: false)
+
+    for {version, below?} <- [
+          {"0.79.0", true},
+          {"0.80.4", true},
+          {"0.80.5", false},
+          {"1.7.0", false}
+        ] do
+      :persistent_term.put(key, version)
+
+      assert {:ok, _, _} = HalC2.Pi.launch(id, trusted: true)
+
+      if below? do
+        assert {:error, "Pi #{version} is unsupported. Update to Pi 0.80.5 or newer."} ==
+                 HalC2.Pi.launch(id, trusted: false)
+      else
+        assert {:ok, argv, _} = HalC2.Pi.launch(id, trusted: false)
+        assert "--no-approve" in argv
+      end
+    end
+  end
 end

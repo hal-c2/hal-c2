@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.Files.ProjectFile do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/files/project-file.feature`: how deep `vcs.createWorktree`
   fills submodules (the checkout's hal-c2.json against the project's settings), which
@@ -295,7 +297,7 @@ defmodule HalC2.Steps.Files.ProjectFile do
   defp setup(name),
     do: %{
       "name" => name,
-      "command" => "echo '#{name}' > ran.txt",
+      "command" => "echo #{sh(name)} > ran.txt",
       "icon" => "configure",
       "runOnWorktreeCreate" => true,
       "async" => false
