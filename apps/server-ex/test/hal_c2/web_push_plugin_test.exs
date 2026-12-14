@@ -146,7 +146,7 @@ defmodule HalC2Plugins.WebPush.PayloadTest do
                "kind" => "completed",
                "title" => "Thread a",
                "body" => "Agent finished",
-               "link" => "hal-c2://threads/env/a",
+               "link" => "hal-c2://thread/env/a",
                "environmentId" => "env",
                "threadId" => "a"
              } = Payload.alert([due("completed", "a")])

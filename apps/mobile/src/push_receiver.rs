@@ -83,7 +83,7 @@ mod tests {
             serde_json::from_str(&receive(data, &body, true, 36)).unwrap();
         assert_eq!(
             effects["alert"]["link"],
-            json!("hal-c2://threads/env-a/thread-1")
+            json!("hal-c2://thread/env-a/thread-1")
         );
         // Not permitted: nothing is shown and nothing is recorded,
         // so the same push shows once it may. A fresh alert id, so
@@ -104,7 +104,7 @@ mod tests {
             serde_json::from_str(&receive(data, &body, true, 36)).unwrap();
         assert_eq!(
             effects["alert"]["link"],
-            json!("hal-c2://threads/env-a/thread-1"),
+            json!("hal-c2://thread/env-a/thread-1"),
             "unpermitted recorded nothing, so the same push shows once it may"
         );
         // A dismissal takes the card down.

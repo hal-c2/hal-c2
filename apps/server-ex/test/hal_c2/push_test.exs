@@ -115,7 +115,7 @@ defmodule HalC2.PushTest do
     assert %{"kind" => "completed", "title" => "Fix checkout", "body" => "Agent finished"} =
              alert
 
-    assert alert["link"] == "hal-c2://threads/#{context.mc.environment}/#{alert["threadId"]}"
+    assert alert["link"] == "hal-c2://thread/#{context.mc.environment}/#{alert["threadId"]}"
     assert Enum.all?(PushPhone.posted_urls(), &(&1 == phone.endpoint))
   end
 

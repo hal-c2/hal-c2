@@ -426,9 +426,14 @@ impl Navigation {
         self.go(engine, route, true);
     }
 
-    /// `hal-c2://thread/<environment>/<thread>` opens the thread.
+    /// `hal-c2://thread/<environment>/<thread>` opens the thread. The
+    /// older `threads/` spelling opens it too: push alerts used to
+    /// write it, and copies of those links must still work.
     pub fn open_link(&mut self, engine: &Engine, url: &str) -> bool {
-        let Some(path) = url.strip_prefix("hal-c2://thread/") else {
+        let Some(path) = url
+            .strip_prefix("hal-c2://thread/")
+            .or_else(|| url.strip_prefix("hal-c2://threads/"))
+        else {
             return false;
         };
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
