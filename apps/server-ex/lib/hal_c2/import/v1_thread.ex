@@ -258,7 +258,8 @@ defmodule HalC2.Import.V1Thread do
     |> Map.put("updatedAt", p["updatedAt"])
   end
 
-  defp fields("thread.pull-request-linked", p, thread),
+  # A link that is not an object is damaged: the thread keeps the links it has.
+  defp fields("thread.pull-request-linked", %{"link" => link} = p, thread) when is_map(link),
     do: %{
       "pullRequests" => upsert_links(thread["pullRequests"], [p["link"]]),
       "updatedAt" => p["updatedAt"]

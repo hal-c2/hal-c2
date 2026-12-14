@@ -28,7 +28,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   - while summaries cannot be read, a thread in the project folder keeps the pull
     request it showed, though its branch no longer finds it, and lets one of a branch it
     left go once they can be read again, settled or not;
-  - a settled thread is looked at only when it changes, or until it could be decided;
+  - a settled thread is looked at only when it changes, or until it could be decided,
+    and the threads it could not decide stay marked across a restart;
   - once the MC has restarted, every unsettled thread shows exactly what its branch
     answers;
   - automatic settlement settles a thread from the merged pull request it records once
@@ -475,6 +476,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     end)
   end
 
+  # A thread discovery could not decide is swept until it is, restart or not.
+  def postcondition(_state, {:call, _, :restart, []}, {before, now}), do: before == now
+
   def postcondition(_state, _call, _result), do: true
 
   defp number({n, _, _}), do: n
@@ -563,11 +567,13 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   # The MC restarts: discovery forgets which branches it has had answered, and no
-  # look-up made before is believed.
+  # look-up made before is believed. The threads it could not decide, before and after.
   def restart do
     settle()
+    before = :sys.get_state(Discovery).retry
     :ok = HalC2.Prop.restart_service(Branches)
-    HalC2.Prop.restart_service(Discovery)
+    :ok = HalC2.Prop.restart_service(Discovery)
+    {before, :sys.get_state(Discovery).retry}
   end
 
   # The user settles the thread, or makes it active again (`thread.unsettle`).

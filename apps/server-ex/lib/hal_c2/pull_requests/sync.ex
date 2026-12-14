@@ -216,8 +216,15 @@ defmodule HalC2.PullRequests.Sync do
         _ ->
           carried = MapSet.new(carried)
 
+          # A thread whose links cannot be read has none to sync.
+          all =
+            case HalC2.PullRequests.all_links(row) do
+              {:ok, all} -> all
+              :error -> []
+            end
+
           links =
-            for link <- Links.visible(HalC2.PullRequests.all_links(row)),
+            for link <- Links.visible(all),
                 not MapSet.member?(carried, Links.key(link)),
                 do: link
 
