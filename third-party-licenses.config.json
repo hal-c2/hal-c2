@@ -1,7 +1,7 @@
 {
   "customNotices": [
     {
-      "bundles": ["mobile-ljos", "desktop-ljos"],
+      "bundles": ["mobile", "desktop"],
       "license": "CC0-1.0",
       "name": "Folder_Whoosh.wav by BaggoNotes",
       "sourceUrl": "https://freesound.org/people/BaggoNotes/sounds/704258/",
@@ -15,7 +15,7 @@
       ]
     },
     {
-      "bundles": ["mobile-ljos", "desktop-ljos"],
+      "bundles": ["mobile", "desktop"],
       "license": "CC0-1.0",
       "name": "Contarex camera shutter.wav by Tonik1105",
       "sourceUrl": "https://freesound.org/people/Tonik1105/sounds/520684/",
@@ -30,7 +30,7 @@
     },
     {
       "bundles": ["device-tools"],
-      "includeInBundles": ["desktop-ljos"],
+      "includeInBundles": ["desktop"],
       "license": "MIT",
       "name": "agent-device",
       "sourceUrl": "https://github.com/callstack/agent-device",
@@ -44,7 +44,7 @@
     },
     {
       "bundles": ["device-tools"],
-      "includeInBundles": ["desktop-ljos"],
+      "includeInBundles": ["desktop"],
       "license": "MIT AND Apache-2.0 AND BSD-3-Clause",
       "name": "expo-device-hub",
       "sourceUrl": "https://github.com/expo/expo-device-hub",
@@ -67,7 +67,7 @@
       ]
     },
     {
-      "bundles": ["mobile-ljos", "desktop-ljos"],
+      "bundles": ["mobile", "desktop"],
       "license": "MIT",
       "name": "QR Code generator",
       "sourceUrl": "https://github.com/nayuki/QR-Code-generator",
@@ -79,14 +79,14 @@
       ]
     },
     {
-      "bundles": ["mobile-ljos", "desktop-ljos"],
+      "bundles": ["mobile", "desktop"],
       "license": "MIT",
       "name": "libghostty-vt",
       "noticeFile": "native/libghostty-vt/LICENSE",
       "sourceUrl": "https://github.com/ghostty-org/ghostty"
     },
     {
-      "bundles": ["mobile-ljos", "desktop-ljos"],
+      "bundles": ["mobile", "desktop"],
       "license": "ISC AND MIT",
       "name": "Lucide",
       "sourceUrl": "https://github.com/lucide-icons/lucide",
@@ -108,7 +108,7 @@
       ]
     },
     {
-      "bundles": ["desktop-ljos"],
+      "bundles": ["desktop"],
       "license": "Apache-2.0",
       "name": "Erlang/OTP",
       "sourceUrl": "https://github.com/erlang/otp",
@@ -123,7 +123,7 @@
       ]
     },
     {
-      "bundles": ["desktop-ljos"],
+      "bundles": ["desktop"],
       "license": "Apache-2.0",
       "name": "Elixir",
       "sourceUrl": "https://github.com/elixir-lang/elixir",
@@ -138,7 +138,7 @@
       ]
     },
     {
-      "bundles": ["desktop-ljos"],
+      "bundles": ["desktop"],
       "license": "MIT",
       "name": "mermaid-rs-renderer",
       "sourceUrl": "https://github.com/1jehuang/mermaid-rs-renderer",
@@ -153,7 +153,7 @@
       ]
     },
     {
-      "bundles": ["desktop-ljos"],
+      "bundles": ["desktop"],
       "license": "MIT",
       "name": "mmdflux",
       "sourceUrl": "https://github.com/kevinswiber/mmdflux",
@@ -168,7 +168,7 @@
       ]
     },
     {
-      "bundles": ["desktop-ljos"],
+      "bundles": ["desktop"],
       "license": "MIT",
       "name": "Node.js",
       "sourceUrl": "https://github.com/nodejs/node",
@@ -183,20 +183,20 @@
       ]
     },
     {
-      "bundles": ["mobile-ljos", "desktop-ljos"],
+      "bundles": ["mobile", "desktop"],
       "license": "Various (MIT, Apache-2.0, BSD)",
       "name": "bat syntaxes",
       "sourceUrl": "https://github.com/sharkdp/bat/tree/master/assets/syntaxes",
       "noticeFiles": ["native/syntax/SYNTAXES-NOTICE.md"]
     },
     {
-      "bundles": ["mobile-ljos", "desktop-ljos"],
+      "bundles": ["mobile", "desktop"],
       "license": "MIT",
       "name": "Pierre themes",
       "noticeFiles": ["native/syntax/themes/LICENSE-pierre"]
     },
     {
-      "bundles": ["desktop-ljos"],
+      "bundles": ["desktop"],
       "license": "BSD-2-Clause",
       "name": "Oniguruma",
       "sourceUrl": "https://github.com/kkos/oniguruma",
@@ -211,7 +211,7 @@
       ]
     },
     {
-      "bundles": ["desktop-ljos"],
+      "bundles": ["desktop"],
       "license": "BSD-3-Clause",
       "name": "Chromium Embedded Framework",
       "sourceUrl": "https://bitbucket.org/chromiumembedded/cef",
