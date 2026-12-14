@@ -528,7 +528,7 @@ defmodule HalC2.Rpc do
 
   # Turning a plugin off revokes what it was granted, as turning it on grants it.
   def required_scopes("plugins." <> method, _payload)
-      when method in ~w(rescan enable disable restart compile),
+      when method in ~w(rescan enable disable restart compile install),
       do: ["access:write", "terminal:operate"]
 
   def required_scopes("server." <> method, _payload)
