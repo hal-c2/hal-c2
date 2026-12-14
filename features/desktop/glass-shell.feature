@@ -95,7 +95,16 @@ Feature: The Liquid Glass shell
     Given the glass shell showing a thread with its stage <placement>
     When the user drops a file on the stage
     Then nothing is attached to the draft
-    And a file dropped on the composer is still attached
+
+    Examples:
+      | placement                  |
+      | beside the conversation    |
+      | over the put-away timeline |
+
+  Scenario Outline: Files dropped on the composer beside a thread's stage are attached
+    Given the glass shell showing a thread with its stage <placement>
+    When the user drops a file on the composer
+    Then the file is attached to the draft
 
     Examples:
       | placement                  |
@@ -141,10 +150,13 @@ Feature: The Liquid Glass shell
     When the user starts a new draft
     Then the stage is gone
 
-  Scenario: A user shell's toolbar and navigation panel show in the glass shell
-    Given a shell.qml built on the glass shell with its own toolbar and navigation panel
+  Scenario: A user shell's toolbar shows in the glass shell
+    Given a shell.qml built on the glass shell with its own toolbar
     Then the toolbar sits under the toolbar band, across the content
-    And the navigation panel sits beside the thread list in a wide window
+
+  Scenario: A user shell's navigation panel shows in the glass shell
+    Given a shell.qml built on the glass shell with its own navigation panel
+    Then the navigation panel sits beside the thread list in a wide window
     When the window is narrowed
     Then the navigation panel sits under the thread list
 
