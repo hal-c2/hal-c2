@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Run the desktop's feature scenarios (desktop-ljos's runner): [globs relative to features/] [--backlog] [--raise] [--list]"
-#MISE dir="{{config_root}}"
+#MISE description="Run the desktop feature scenarios against the Ljós desktop with a coverage report: [globs relative to features/] [--backlog] [--raise] [--list]"
+#MISE dir="{{config_root}}/apps/desktop"
+# No globs runs the runner's default scope (default-globs.txt). A glob may name scenarios after a colon
+# (threads/snooze.feature:Snoozing*). --backlog runs the @backlog and
+# @backlog-desktop scenarios instead; --raise adds the scenarios that newly
+# pass to shell/tests/features/RATCHET; --list names the scenarios and runs none.
 set -euo pipefail
-# The desktop is desktop-ljos (#1661); `mise run features:desktop-ljos` is the same.
-exec mise run features:desktop-ljos "$@"
+exec mise exec -- cargo test -q -p hal_c2_shell --test features -- "$@"

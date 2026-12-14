@@ -279,7 +279,7 @@ Feature: Formatted messages
     When the user expands the table cells
     Then the long cell wraps
 
-  # desktop-ljos drew every row at its padding alone, the text spilling over the row lines: the
+  # the desktop drew every row at its padding alone, the text spilling over the row lines: the
   # row's height did not follow the cells made after it.
   @desktop @mobile @backlog-mobile
   Scenario: A table's rows grow to fit their wrapped cells
