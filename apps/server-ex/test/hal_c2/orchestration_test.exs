@@ -4083,7 +4083,9 @@ defmodule HalC2.OrchestrationTest do
     end
 
     # #1233: a wake sends Claude nothing, so what another provider did before it is
-    # still Claude's to hear, from the next run that sends it something.
+    # still Claude's to hear, from the next run that sends it something. Only work
+    # Claude left in the background wakes it, and only that work keeps its process
+    # through another provider's turn (provider-handoff.feature).
     test "a wake leaves the runs Claude missed to the next run that sends it a message",
          %{tmp_dir: dir} do
       log = Path.join(dir, "prompts.jsonl")
@@ -4093,20 +4095,84 @@ defmodule HalC2.OrchestrationTest do
 
       thread_id = launch("hello", "claudeAgent")
       _ = await_run(thread_id, "completed")
-      assert {:ok, _} = send_message(thread_id, "m2", "codex was here", selection.("codex"))
-      _ = await_statuses(thread_id, ~w(completed completed))
 
-      # Claude takes a turn by itself, as a background task's end wakes it.
+      # Claude leaves a command running in the background.
+      claude_says(thread_id, %{
+        "type" => "assistant",
+        "message" => %{
+          "id" => "m-bash",
+          "content" => [
+            %{
+              "type" => "tool_use",
+              "id" => "bash-bg",
+              "name" => "Bash",
+              "input" => %{"command" => "mix test", "run_in_background" => true}
+            }
+          ]
+        }
+      })
+
+      claude_says(thread_id, task_started("task-bash-bg", "bash-bg", "local_bash"))
+
+      claude_says(thread_id, %{
+        "type" => "user",
+        "message" => %{
+          "content" => [
+            %{"type" => "tool_result", "tool_use_id" => "bash-bg", "content" => "running"}
+          ]
+        }
+      })
+
+      claude_says(thread_id, %{"type" => "result", "subtype" => "success", "is_error" => false})
+      _ = await_statuses(thread_id, ~w(completed completed))
+      [{claude_pid, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+
+      assert {:ok, _} = send_message(thread_id, "m2", "codex was here", selection.("codex"))
+      _ = await_statuses(thread_id, ~w(completed completed completed))
+      assert [{^claude_pid, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+
+      # The command's end wakes Claude, which takes a turn by itself.
+      claude_says(thread_id, notification("task-bash-bg", "bash-bg", "completed", "ok"))
+
       claude_says(thread_id, %{
         "type" => "assistant",
         "message" => %{"id" => "m-wake", "content" => [%{"type" => "text", "text" => "Woke"}]}
       })
 
       claude_says(thread_id, %{"type" => "result", "subtype" => "success", "is_error" => false})
-      _ = await_statuses(thread_id, ~w(completed completed completed))
+      _ = await_statuses(thread_id, ~w(completed completed completed completed))
 
       assert {:ok, _} = send_message(thread_id, "m4", "back to claude", selection.("claudeAgent"))
-      _ = await_statuses(thread_id, ~w(completed completed completed completed))
+      _ = await_statuses(thread_id, ~w(completed completed completed completed completed))
+
+      assert [_hello, back] =
+               log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+
+      assert back =~ "codex was here"
+      assert back =~ "back to claude"
+    end
+
+    # provider-handoff.feature: handing the thread to another provider stops the one it
+    # left. An idle Claude has nothing left to wake it, so another provider's turn ends
+    # its process, and the next run on Claude is handed what it missed.
+    test "another provider's turn stops an idle Claude, and the next Claude run hears it",
+         %{tmp_dir: dir} do
+      log = Path.join(dir, "prompts.jsonl")
+      claude = ["env", "FAKE_CLAUDE_PROMPT_LOG=" <> log, "python3", "-u", @fake_claude]
+      Application.put_env(:hal_c2, :claude_command, claude)
+      selection = &%{"modelSelection" => %{"instanceId" => &1, "model" => "gpt-5.4"}}
+
+      thread_id = launch("hello", "claudeAgent")
+      _ = await_run(thread_id, "completed")
+      [{claude_pid, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+      ref = Process.monitor(claude_pid)
+
+      assert {:ok, _} = send_message(thread_id, "m2", "codex was here", selection.("codex"))
+      assert_receive {:DOWN, ^ref, :process, ^claude_pid, _}, 5_000
+      _ = await_statuses(thread_id, ~w(completed completed))
+
+      assert {:ok, _} = send_message(thread_id, "m3", "back to claude", selection.("claudeAgent"))
+      _ = await_statuses(thread_id, ~w(completed completed completed))
 
       assert [_hello, back] =
                log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
