@@ -51,7 +51,7 @@ Dialog {
     }
 
     ColumnLayout {
-        anchors.fill: parent
+        width: parent.width
         spacing: 16
 
         TextField {
