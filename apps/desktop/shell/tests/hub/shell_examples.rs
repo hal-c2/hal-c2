@@ -652,7 +652,9 @@ fn notices(example: &Example) -> Vec<ObjectId> {
 fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
     let engine = example.engine.clone();
     connected(&engine);
-    example.advance(50);
+    // Past the shell's opening animations (the terminal example's sidebar
+    // slides to its width), so the sizes below are the settled ones.
+    example.advance(1000);
     assert!(
         notices(example).is_empty(),
         "{label} shows no chip while connected"
