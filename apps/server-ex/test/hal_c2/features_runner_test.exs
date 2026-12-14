@@ -94,7 +94,7 @@ defmodule HalC2.FeaturesRunnerTest do
     # `:httpc` would sit out the 30 seconds and send the request again.
     assert {503, headers, "busy"} = Mc.request(%{port: port}, :post, "/hook", json: %{a: 1})
     assert {"retry-after", "30"} in headers
-    assert_received :answered
+    assert_receive :answered
     refute_received :answered
     _ = server
   end

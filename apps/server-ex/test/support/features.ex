@@ -58,7 +58,7 @@ defmodule HalC2.Test.Features do
   scrolls past while the step reads `nil`: a scenario can pass without testing anything.
   """
   def discover!(opts) do
-    {result, diagnostics} = Code.with_diagnostics(fn -> Cucumber.Discovery.discover(opts) end)
+    {result, diagnostics} = Code.with_diagnostics([log: true], fn -> Cucumber.Discovery.discover(opts) end)
 
     case Enum.filter(diagnostics, &unset_attribute?/1) do
       [] ->

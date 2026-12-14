@@ -574,6 +574,9 @@ defmodule HalC2.Test.Mc do
 
     {status, resp_headers, resp} = receive_response(conn, ref, {nil, [], []})
 
+    # Lowercase names, as `:httpc` gave them: steps look headers up by lowercase key.
+    resp_headers = for {k, v} <- resp_headers, do: {String.downcase(k), v}
+
     body =
       case List.keyfind(resp_headers, "content-type", 0) do
         {_, "application/json" <> _} when resp != "" -> JSON.decode!(resp)
