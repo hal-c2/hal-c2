@@ -137,8 +137,8 @@ Feature: Running agents in a sandbox
 
   # CLIENT SCENARIOS (settings row, composer indicator) go below this line.
 
-  # Desktop: apps/desktop-ljos/shell/tests/features (steps/project_settings.rs). The phone shows
-  # the same ProjectSettings brick from the desktop shell's controller (apps/desktop-ljos/shell/src/controllers/project_settings.rs),
+  # Desktop: apps/desktop/shell/tests/features (steps/project_settings.rs). The phone shows
+  # the same ProjectSettings brick from the desktop shell's controller (apps/desktop/shell/src/controllers/project_settings.rs),
   # which no test drives yet. The TUI's rows: apps/tui/src/host/sections/projects.test.ts.
   @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: The user turns a project's agent sandbox on and back off
@@ -156,7 +156,7 @@ Feature: Running agents in a sandbox
     Then "shop" lets its agents reach "example.com", "*.example.org" and "host:8443"
 
   # A refused host's notice (HalC2.AgentSandbox.Refusals) in the turn: packages/qml Timeline.qml's
-  # Allow, desktop-ljos steps/sandbox_refusal.rs. The TUI prints the notice's message but offers
+  # Allow, desktop steps/sandbox_refusal.rs. The TUI prints the notice's message but offers
   # no notice actions yet (nor a plugin notice's Stop, features/plugins/turn-hooks.feature).
   @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: A host the sandbox refused offers to allow it from the thread

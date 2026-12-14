@@ -21,6 +21,9 @@
 #   apps/web/src/components/settings/customModelEditor.logic.ts
 #   packages/contracts/src/model.ts (ModelSelection, CustomModelEntry, defaults, aliases)
 #   packages/contracts/src/server.ts (ServerProvider models, optionDescriptors)
+#   https://github.com/pingdotgg/t3code/pull/33500
+#   https://github.com/pingdotgg/t3code/pull/33511
+#   https://github.com/pingdotgg/t3code/pull/33515
 
 @mc
 Feature: Models
@@ -118,11 +121,12 @@ Feature: Models
     Then "claude-sonnet-5-5" is offered in the model picker for Claude
 
   # Upstream #16903: Haiku 5.5 joins the current Claude models; Opus 5 and Sonnet 5 move to legacy.
+  # Upstream #33500: Fable 5.2 replaces Fable 5.1 among the current models.
   @backlog @priority-high
-  Scenario: The Claude catalog's current models are the 5.5 family and Fable 5.1
+  Scenario: The Claude catalog's current models are the 5.5 family and Fable 5.2
     Given the MC uses its bundled model manifest
     When the user opens the model picker for Claude
-    Then the current models are "Fable 5.1", "Opus 5.5", "Sonnet 5.5" and "Haiku 5.5"
+    Then the current models are "Fable 5.2", "Opus 5.5", "Sonnet 5.5" and "Haiku 5.5"
     And "Opus 5" and "Sonnet 5" are listed as legacy
     And the aliases "opus", "sonnet" and "haiku" pick the 5.5 models
 
@@ -368,3 +372,44 @@ Feature: Models
     Given a provider that cannot change models inside a thread
     When the user picks another model in an existing thread
     Then the user is offered to start a new thread with that model
+
+  # Upstream #33500: Claude Fable 5.2 joins the current models and takes the "fable" alias.
+  @backlog @mc @plugin-claude
+  Scenario: The Claude catalog offers Fable 5.2 as its current Fable
+    Given the MC uses its bundled model manifest
+    When the user opens the model picker for Claude
+    Then "Fable 5.2" is listed among the current models with the effort options and 1M context of Fable 5.1
+    And "Fable 5.1" is listed as legacy
+    And the alias "fable" picks "Fable 5.2"
+
+  # Upstream #33511: a model shipped after the MC's hourly manifest fetch stayed hidden for up to an hour.
+  @backlog @mc @shared
+  Scenario: Opening the model picker checks for new models
+    Given the MC fetched its model manifest more than five minutes ago
+    And a new model has been published since
+    When the user opens the model picker
+    Then the MC fetches the manifest again
+    And the open picker lists the new model without being reopened
+
+  # Upstream #33511: providers are probed again only when the manifest changed.
+  @backlog @mc @priority-low
+  Scenario: Opening the model picker soon after a check does not fetch again
+    Given the MC fetched its model manifest two minutes ago
+    When the user opens the model picker
+    Then the MC does not fetch the manifest
+    And no provider is probed
+
+  # Upstream #33511: the check follows the provider update setting.
+  @backlog @mc @priority-low
+  Scenario: Opening the model picker does not check while provider update checks are off
+    Given provider update checks are off
+    When the user opens the model picker
+    Then the MC does not fetch the manifest
+
+  # Upstream #33515: a new model showed before the provider update that runs it.
+  @backlog @mc
+  Scenario: A new model shows together with the provider update that supports it
+    Given the MC remembers that Claude's newest version is the one installed
+    When opening the model picker finds a changed manifest
+    Then the MC checks Claude's newest version again before probing it
+    And the new model and the Claude update are offered together

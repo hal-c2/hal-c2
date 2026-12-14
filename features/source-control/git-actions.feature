@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29651
+#   https://github.com/pingdotgg/t3code/pull/34324
 #   https://github.com/pingdotgg/t3code/pull/24473
 #   https://github.com/pingdotgg/t3code/pull/24117
 #   https://github.com/pingdotgg/t3code/pull/23999
@@ -7,6 +9,8 @@
 #   https://github.com/pingdotgg/t3code/pull/22119
 #   https://github.com/pingdotgg/t3code/pull/23242
 #   https://github.com/pingdotgg/t3code/pull/28494
+#   https://github.com/pingdotgg/t3code/pull/33695
+#   https://github.com/pingdotgg/t3code/pull/31972
 #   docs/user/source-control.md
 #   docs/internals/consistency-action-names.md
 #   apps/web/src/components/GitActionsControl.logic.ts (buildMenuItems, resolveQuickAction)
@@ -20,6 +24,7 @@
 #   apps/server-ex/lib/hal_c2/web/socket.ex (the error while a cluster member is offline)
 #   apps/tui/src/gitActions.logic.ts (resolveGitQuickAction, buildGitMenuItems, buildGitPanelActions)
 #   apps/tui/src/components/RightPanel.tsx
+#   https://github.com/pingdotgg/t3code/pull/34788
 
 Feature: Recommended git action and the git menu
   Next to every thread sits one recommended git action for the state the checkout is in,
@@ -306,6 +311,50 @@ Feature: Recommended git action and the git menu
     Then the commit starts once the checkout has finished
     And it lands on the pull request's branch
 
+  # Upstream #33695: Commit, push & PR on the base branch pushed the base into itself.
+  @backlog @mc @shared
+  Scenario: Commit, push and open a pull request refuses on the base branch
+    Given the thread's checkout is on "main", the repository's base branch
+    When the user runs Commit, push & PR
+    Then nothing is pushed and no pull request is opened
+    And the user is told to work on another branch first
+  # Upstream #31972: on a clean branch up to date with its upstream, the git actions menu
+  # opened with every action disabled.
+  @backlog @desktop @priority-low
+  Scenario: The git actions menu does not open when nothing in it can be used
+    Given the thread's branch is clean and up to date with its upstream
+    Then the git actions menu is disabled
+    But it opens when it has a note to show, such as a detached HEAD or a branch behind its upstream
+  # Upstream #29651: an action that failed partway left the git panel showing the state from
+  # before it, though a commit or a branch had already been made.
+  @backlog @mc
+  Scenario: A git action that fails partway refreshes the git status
+    Given "Commit & push" commits and then the push is rejected
+    When the action fails
+    Then the git status is read again and shows the new commit
+    And the push's failure is reported
+
+
+  # Upstream #34324: Git remote URLs containing spaces were dropped when listing or ensuring remotes.
+  @backlog @mc
+  Scenario: Git remote URLs containing spaces are preserved
+    Given a repository has a remote whose URL is a path containing spaces
+    When the MC lists remotes or ensures that remote exists
+    Then the remote's fetch and push URLs are preserved intact and the existing remote is reused
+
+
+  # Upstream #34788: No project threads offered Initialize Git in the shared scratch root and
+  # hid linked PR rows when there was no branch selector; Fix/Resolve also failed trying to open
+  # a new No project checkout and merge confirmations used the scratch project's merge method.
+  @backlog @desktop @priority-high
+  Scenario: No project threads hide Git controls and act on linked pull requests in the thread
+    Given a thread belongs to "No project" and has a linked pull request
+    When the user opens the thread details card
+    Then Initialize Git and other Git controls are not offered, and Git controls stay hidden until server config and project data finish loading
+    And the linked pull request row is still shown without a branch selector
+    When the user chooses Fix or Resolve on that pull request row
+    Then the task is added to the current thread's composer telling the agent to check out or switch to the pull request branch rather than claiming a checkout was prepared
+    And the merge confirmation uses merge settings from a project that holds the pull request's repository rather than an unrelated project
 
   Rule: Publishing a repository without a remote
 

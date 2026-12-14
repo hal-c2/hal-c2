@@ -1,4 +1,15 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25445
+#   https://github.com/pingdotgg/t3code/pull/36435
+#   https://github.com/pingdotgg/t3code/pull/31593
+#   https://github.com/pingdotgg/t3code/pull/31541
+#   https://github.com/pingdotgg/t3code/pull/23166
+#   https://github.com/pingdotgg/t3code/pull/30583
+#   https://github.com/pingdotgg/t3code/pull/29834
+#   https://github.com/pingdotgg/t3code/pull/33341
+#   https://github.com/pingdotgg/t3code/pull/34181
+#   https://github.com/pingdotgg/t3code/pull/32702
+#   https://github.com/pingdotgg/t3code/pull/34479
 #   https://github.com/pingdotgg/t3code/pull/27837
 #   https://github.com/pingdotgg/t3code/pull/27741
 #   https://github.com/pingdotgg/t3code/pull/18322
@@ -63,6 +74,22 @@
 #   https://github.com/pingdotgg/t3code/pull/23447
 #   https://github.com/pingdotgg/t3code/pull/29013
 #   https://github.com/pingdotgg/t3code/pull/30345
+#   https://github.com/pingdotgg/t3code/pull/31207
+#   https://github.com/pingdotgg/t3code/pull/28667
+#   https://github.com/pingdotgg/t3code/pull/30714
+#   https://github.com/pingdotgg/t3code/pull/32471
+#   https://github.com/pingdotgg/t3code/pull/33990
+#   https://github.com/pingdotgg/t3code/pull/33440
+#   https://github.com/pingdotgg/t3code/pull/28084
+#   https://github.com/pingdotgg/t3code/pull/26311
+#   https://github.com/pingdotgg/t3code/pull/22148
+#   https://github.com/pingdotgg/t3code/pull/33124
+#   https://github.com/pingdotgg/t3code/pull/28352
+#   https://github.com/pingdotgg/t3code/pull/35137
+#   https://github.com/pingdotgg/t3code/pull/36104
+#   https://github.com/pingdotgg/t3code/pull/27851
+#   https://github.com/pingdotgg/t3code/pull/27414
+#   https://github.com/pingdotgg/t3code/pull/35701
 
 Feature: Referencing files, skills, commands and context
   The user pulls things into a message by typing a trigger character or by
@@ -634,6 +661,13 @@ Feature: Referencing files, skills, commands and context
       | a Claude thread                            |
       | a Codex draft that carries an image        |
 
+  # Upstream #36435: a bare @ lists workspace files before a search term.
+  @backlog @shared @priority-high
+  Scenario: A bare @ lists workspace files before a search term
+    Given the open project's workspace contains files
+    When the user types "@" in the composer
+    Then the user can choose a workspace file immediately
+
   @desktop @mobile @backlog-mobile
   Scenario: A bare @ opens the menu and says nothing matches
     Given a project with an open thread
@@ -809,6 +843,7 @@ Feature: Referencing files, skills, commands and context
   # Upstream #27741: a skill without a display name was title-cased and split on ":", "_" and
   # "-", so "frontend-design:frontend-design" read "Frontend Design Frontend Design". It is now
   # shown as written, in the skill menu and the composer's and messages' chips.
+  # Upstream #26311: the same fix for Claude plugin skills named "<plugin>:<skill>".
   @backlog @desktop
   Scenario Outline: A skill without a display name is shown by its own name
     Given the provider offers the skill "<id>" with no display name
@@ -1124,3 +1159,231 @@ Feature: Referencing files, skills, commands and context
     Given another thread's draft reads "Check this"
     When context is added to that thread while its composer is not open
     Then that thread's draft ends with the new reference after "Check this"
+
+  # Upstream #31207: naming a model for an agent meant typing its exact id from memory.
+  @backlog @shared
+  Scenario: Typing @ and part of a model's name offers that model
+    Given Claude is ready and offers "Opus 5.5"
+    When the user types "@opus" in the composer
+    Then the mention menu offers "Opus 5.5" from Claude
+    When the user picks it
+    Then the draft holds "model:claude/claude-opus-5-5" shown as a chip with Claude's icon
+
+  # Upstream #31207: a word of at least two letters must start a word of the model or provider name.
+  @backlog @shared @priority-low
+  Scenario: A one-letter mention offers no models
+    When the user types "@a" in the composer
+    Then the mention menu offers only files
+
+  # Upstream #31207: the mention names a model in the text; it does not switch the thread.
+  @backlog @shared
+  Scenario: Mentioning a model does not change the model the thread runs on
+    Given the thread runs on "gpt-5.5"
+    When the user sends "review this with model:claude/claude-opus-5-5"
+    Then the agent receives the message text with the model reference as written
+    And the thread still runs on "gpt-5.5"
+
+  # Upstream #31207: only a reference whose provider and model both resolve is drawn as a chip.
+  @backlog @shared
+  Scenario Outline: A model reference that does not resolve stays plain text
+    When a message holds "<reference>"
+    Then it is shown as plain text, not as a model chip
+
+    Examples:
+      | reference                       |
+      | model:claude/claude-imaginary-9 |
+      | model:nowhere/claude-opus-5-5   |
+
+  # Upstream #31207: a title seeded from the message reads the model's name, not the raw reference.
+  @backlog @mc @priority-low
+  Scenario: A thread title taken from a message names a mentioned model readably
+    When the user starts a thread with "ask model:claude/claude-opus-5-5 to review"
+    Then the thread's first title reads "ask claude-opus-5-5 to review"
+
+  # Upstream #28667: reopening a quote's comment put the caret before the saved text.
+  @backlog @desktop @priority-low
+  Scenario: Editing a quote's comment starts with the caret after the saved text
+    Given the draft quotes the assistant's paragraph about caching with a long comment
+    When the user opens the quote's comment to edit it
+    Then the caret is after the last character of the comment
+    And the end of the comment is in view
+
+  # Upstream #30714: a path longer than the search limit sent a search the MC refused.
+  @backlog @shared @priority-low
+  Scenario: A file path longer than 256 characters still gets suggestions
+    Given the project has a file whose path is 270 characters long
+    When the user types "@" and that whole path in the composer
+    Then the file is offered as a suggestion
+    And picking it inserts the whole path
+  # Upstream #32471: once a worktree was removed its project's skills left the picker.
+  @backlog @shared
+  Scenario: A thread whose worktree was removed still offers its project's skills
+    Given the thread's worktree was removed
+    When the user types "$" in the composer
+    Then the project's skills are offered
+
+  # Upstream #33990: threads in the command palette can be dragged into the composer.
+  @backlog @desktop
+  Scenario: Dragging a thread from the command palette references it
+    Given the command palette lists the thread "Fix login"
+    When the user drags it onto the composer
+    Then the draft references "Fix login"
+
+  # Upstream #33440: saving and sending from an empty citation comment left the sent text in the
+  # composer, so the next Enter sent it again.
+  @backlog @desktop
+  Scenario: Sending from an empty citation comment clears the composer
+    Given the draft cites a paragraph and its comment box is open and empty
+    When the user saves and sends from the comment box
+    Then the message is sent and the composer is empty
+  # Upstream #28084: quoting a reply whose ids were longer than 512 characters put the raw citation
+  # link in the composer, with no comment field, and sent it as text.
+  @backlog @shared @priority-low
+  Scenario: A reply with very long ids can still be quoted
+    Given the agent's reply has an id over 512 characters long
+    When the user quotes part of the reply
+    Then the draft carries the quote with a comment field
+    And the sent message carries it as a quote, not as link text
+  # Upstream #22148: on a narrow window the unfocused one-line composer showed a draft's quotes,
+  # context references and file mentions as their raw links.
+  @backlog @desktop @priority-low
+  Scenario: A draft's quotes and references stay chips while the composer is narrow and unfocused
+    Given a one-line draft holds a quote, a context reference and a file mention
+    When the window is narrowed and the composer loses the focus
+    Then the draft still shows each of them as a chip
+  # Upstream #34181: a quote in a sent message showed only its comment, behind a popover.
+  @backlog @shared
+  Scenario: A quote in a sent message shows what it quotes
+    Given the user sent a message quoting a passage of the agent's reply with the comment "why?"
+    When the user looks at the sent message
+    Then the quote shows the quoted passage in its surrounding text, with "why?" under it
+    And choosing the quote goes to the passage in the agent's reply
+    And copying the message copies each quote once, with its comment
+
+  # Upstream #32702: providers were sent raw quote links in place of the quoted text.
+  @backlog @mc @priority-high
+  Scenario: The agent reads the text a message quotes
+    Given the user sends a message quoting a passage of the agent's earlier reply
+    When the message reaches the provider, as a new turn or as a steer
+    Then the provider reads the quoted passage and the user's comment, not a link to them
+  # Upstream #34479: "@" file search returned no results for paths containing square brackets.
+  @backlog @mc @shared
+  Scenario: File search after @ matches paths containing square brackets
+    Given the project contains "src/app/games/[id]/index.tsx"
+    When the user types "@[id]" or "@games/[id]/index" in the composer
+    Then "src/app/games/[id]/index.tsx" appears in the suggestions
+  # Upstream #33124: replying to an assistant response from its hover actions pins a reply bar
+  # above the composer, saves it with the draft, and sends the response as context.
+  @backlog @desktop
+  Scenario: Replying to an assistant response attaches it to the draft
+    Given the thread has an earlier assistant reply "Split the parser into two passes."
+    When the user chooses Reply on that assistant reply
+    Then a "Replying to" bar appears above the composer showing that reply
+    And clicking the bar jumps back to that reply in the timeline
+    And the reply target stays attached to the draft across a reload
+    When the user writes "Do pass one first" and sends it
+    Then the agent receives the referenced assistant reply with the message
+  # Upstream #28352: stashing a prompt that ended in a skill or file reference chip lost the chip
+  # when restored, while unfinished "@query" or "$skill" text must stay plain text.
+  @backlog @shared @priority-low
+  Scenario: Restoring a stashed prompt keeps trailing skill and file chips without turning unfinished queries into chips
+    Given the user stashes a prompt ending in a resolved skill or file chip
+    When the user restores that stashed prompt into the composer
+    Then the trailing skill or file chip is restored as a chip
+    And a stashed prompt ending in unfinished "@query" or "$skill" text restores as plain text
+  # Upstream #35137: pull request suggestions sorted update timestamps as strings, so entries
+  # with different UTC offsets (such as GitLab "+02:00" vs "Z") appeared out of order.
+  @backlog @shared
+  Scenario: Pull request suggestions sort by update instant across time-zone offsets
+    Given the project's repository has pull request 10 updated at "2026-04-01T11:30:00+02:00"
+    And pull request 11 updated at "2026-04-01T10:00:00Z"
+    When the user types "#"
+    Then pull request 11 is offered before pull request 10
+
+  # Upstream #25445: manual compaction counts history beyond the loaded page.
+  @backlog @shared @priority-high
+  Scenario: Manual compaction counts earlier pages
+    Given a thread has user messages only before the loaded page of history
+    When the user asks which commands are available
+    Then the user can compact the conversation
+
+  # Upstream #31541: thread chips in the composer can no longer be dragged out as links.
+  @backlog @desktop @priority-high
+  Scenario: Dragging over a thread reference cannot duplicate it
+    Given the draft mentions a thread
+    When the user drags the reference across the draft
+    Then no link drag starts and the thread title is not inserted as extra text
+
+  # Upstream #31593: file mentions of __init__.py keep their name as the label.
+  @backlog @shared @priority-high
+  Scenario: Markdown punctuation stays literal in a file mention
+    Given the draft mentions "pkg/__init__.py"
+    When the user sends it
+    Then the message shows one file reference labelled "__init__.py" without extra emphasized text
+
+  # Upstream #36104: composer review suggestions keyed pull requests only by repo path and
+  # number, so a pull request on a second Git host with the same path and number was dropped.
+  @backlog @shared @priority-low
+  Scenario: Review suggestions keep pull requests from different Git hosts distinct
+    Given two repositories on different Git hosts share the same owner, repository name, and pull request number
+    When the user types "@" to search review suggestions in the composer
+    Then both pull requests are offered as separate suggestions
+
+  # Upstream #27851: typing a Windows-style path like /foo\bar opened the slash-command menu.
+  @backlog @desktop
+  Scenario: A slash path containing a backslash does not open the slash-command menu
+    Given the user is typing in the composer
+    When the user types "/foo\bar"
+    Then the slash-command menu does not open
+
+  # Upstream #27414: long descriptions in the / command and $ skill menus stayed truncated even when highlighted.
+  @backlog @desktop @priority-low
+  Scenario: Highlighting a truncated command or skill suggestion reveals its full description
+    Given the user opens the "/" command menu or "$" skill picker and an item has a long description
+    When the user hovers or arrow-keys onto that suggestion
+    Then a tooltip displays the complete description without shifting menu rows or stealing editor focus
+
+  # Upstream #35701: truncating a long reply context label sliced UTF-16 code units and could
+  # split an emoji surrogate pair in half.
+  @backlog @desktop @mobile
+  Scenario: Shortening a reply context label stops before splitting an emoji
+    Given the user replies to a long message whose cutoff boundary falls inside an emoji
+    When the composer displays the shortened reply context label
+    Then the label truncates cleanly before the emoji instead of emitting a broken surrogate half
+
+  # Upstream #23166: when the composer held only an attached thread context chip and no text,
+  # the Send button stayed disabled even though Enter could send it.
+  @backlog @desktop
+  Scenario: Send is enabled when the composer holds only a thread context reference
+    Given the composer contains an attached thread context reference and no other text
+    Then the Send button is enabled
+    When the user clicks Send
+    Then the turn is sent with that thread context reference
+
+  # Upstream #30583: pasting the same thread URL twice left the second paste as raw text, and
+  # pasting a different thread whose context ID collided resolved to the wrong thread.
+  @backlog @desktop
+  Scenario: Pasting thread links into the composer preserves thread identity across repeated and colliding pastes
+    Given the composer already has an attached reference to thread "t1"
+    When the user pastes a readable link to thread "t1" a second time
+    Then the pasted link becomes a thread reference reusing "t1" rather than staying raw text
+    When the user pastes a thread reference from another environment whose local context ID collides with "t1"
+    Then the pasted reference resolves to its own environment and thread rather than overwriting "t1"
+
+  # Upstream #29834: a preview annotation comment longer than the 8,000-character context limit
+  # failed schema decoding and was silently dropped from the sent message.
+  @backlog @desktop
+  Scenario: A long preview annotation comment is truncated instead of dropped
+    Given the user writes a preview annotation comment longer than 8,000 characters
+    When the user attaches and sends the message
+    Then the preview annotation is kept in the message with its picked elements and screenshot
+    And its comment is truncated to 8,000 characters with a truncation marker
+
+  # Upstream #33341: Claude skill discovery ignored CLAUDE_CODE_PLUGIN_DIRS (from the process
+  # environment or Claude's settings.json env block), so inline plugin skills were missing from
+  # mid-prompt slash menus and $skill mentions.
+  @backlog @mc @plugin-claude
+  Scenario: Skills from CLAUDE_CODE_PLUGIN_DIRS plugins appear in the composer
+    Given Claude's environment or settings.json sets CLAUDE_CODE_PLUGIN_DIRS to a plugin folder with skills
+    When the user opens the slash menu mid-prompt or types a "$" skill mention in a Claude thread
+    Then the skills from that plugin folder are listed and can be invoked

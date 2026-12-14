@@ -10,6 +10,7 @@
 #   packages/contracts/src/orchestrationV2.ts (OrchestrationV2Command, command receipts)
 #   apps/server/src/orchestration-v2/UserFacingErrors.ts, CommandPolicy.ts (refusals in the
 #     provider's name, the most specific reason of a wrapped failure)
+#   https://github.com/pingdotgg/t3code/pull/35027
 Feature: How the engine accepts commands
   Clients and agents change orchestration state only by dispatching commands.
   Each accepted command answers with the thread's sequence after it, so a
@@ -244,3 +245,13 @@ Feature: How the engine accepts commands
       | pins "t1"                                 |
       | resumes the queue of "t1"                 |
       | answers a pending request of "t1"         |
+
+  # Upstream #35027: an unresponsive provider holding the single global effect slot blocked
+  # orchestration effects for every other thread; effects now serialize per thread and yield
+  # the slot if a provider hangs for more than 30 seconds.
+  @backlog @mc @priority-high
+  Scenario: An unresponsive provider on one thread does not stall effects for other threads
+    Given thread "t1" has a provider effect that hangs for more than 30 seconds
+    When another thread "t2" dispatches commands or effects during that time
+    Then "t2" proceeds without waiting on "t1"
+    And effects belonging to "t1" itself remain serialized in order

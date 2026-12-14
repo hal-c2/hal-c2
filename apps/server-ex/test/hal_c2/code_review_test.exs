@@ -3472,6 +3472,7 @@ defmodule HalC2.CodeReviewTest do
     # The cluster's distribution, with no member ever connected.
     def start(_dir, _id), do: :ok
     def connected, do: []
+    def allow(_ids), do: :ok
     def disconnect(_mc), do: :ok
     def send(_mc, _message), do: :ok
     def version_changed(_dir), do: :ok

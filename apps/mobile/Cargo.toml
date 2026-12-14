@@ -1,0 +1,145 @@
+# Its own workspace beside desktop's: a member outside that
+# workspace's root cannot inherit from it, so the pins the desktop
+# builds Ljós at are spelled out here and follow
+# apps/desktop/Cargo.toml's when they move.
+[workspace]
+
+[package]
+name = "hal_c2_mobile"
+description = "The HAL-C2 phone shell on Ljós: HalC2.Mobile over desktop's HalC2.Shell."
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+default-run = "hal-c2-mobile"
+
+# What the Android package asks for (`ljos android`): the MC over the
+# network, whether there is one, the pairing scanner's camera, and the
+# notifications of a turn that finished.
+[package.metadata.ljos.android]
+permissions = ["INTERNET", "ACCESS_NETWORK_STATE", "CAMERA", "POST_NOTIFICATIONS"]
+
+# The library the Android activity loads (`android_main`, src/android.rs),
+# which `ljos android` builds with cargo-ndk; the binary and the tests use
+# it as a Rust library.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "hal-c2-mobile"
+path = "src/main.rs"
+
+# The phone's Gherkin scenarios (features/mobile/) against this shell; see
+# tests/features/main.rs. Opt-in, as desktop's: `cargo test` skips it,
+# `mise run features:mobile` runs it with `--test features`.
+[[test]]
+name = "features"
+path = "tests/features/main.rs"
+harness = false
+test = false
+
+[features]
+# Ljós's inspector, as the desktop shell's (LJOS_MCP).
+mcp = ["hal_c2_shell/mcp"]
+# Compiles the QML from the checkout's directories at start-up instead
+# of running the pack build.rs made, as the desktop shell's: for
+# development only; a release runs the pack, with the user's `<config>`
+# files over it (user-qml).
+dev-qml = ["hal_c2_shell/dev-qml", "ljos/dev-qml"]
+
+[dependencies]
+# The desktop shell as it is: its controllers, its MC client and the
+# native HalC2.Shell under the bricks. The phone adds its own controllers
+# (src/) and its QML entry (qml/, over packages/qml).
+hal_c2_shell = { path = "../desktop/shell" }
+hal_c2_mc = { path = "../desktop/mc" }
+# The app, its window and `--render`, as the desktop shell's main uses
+# them; pinned as the desktop pins Ljós. user-qml: the app runs the
+# QML build.rs compiled (its pack), with the user's files in the config
+# dir laid over it (src/main.rs).
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["shell", "user-qml", "render"] }
+# `--render`'s host for the shell's `Window`, as the desktop shell's
+# main: a window of its own, where its popups find their overlay.
+ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+# Whether the browser tabs can draw here at all (main's one question):
+# through CEF on a desktop, never on a phone (below).
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# A pairing link's origin, as hal_c2_mc takes it.
+url = "2"
+# The credential's expiry the MC renews by (pairing.json's expiresAt).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Web Push (RFC 8291, src/push_crypto.rs): the P-256 agreement ring
+# cannot rebuild from the kept scalar, and the push file's base64url.
+# HMAC and AES-128-GCM are ring's, which hal_c2_mc's rustls brings.
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
+ring = "0.17"
+base64 = "0.23"
+
+# build.rs: the phone's QML compiled into its pack, and its bindings
+# and handlers to Rust, as desktop's.
+[build-dependencies]
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["build"] }
+
+[dev-dependencies]
+# The encoder the desktop draws its codes with, for the round trip.
+qrcodegen = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# `testing`: a window without a platform, on a virtual clock, for the
+# features harness's touches; dev-qml: the shared steps compile the
+# checkout's QML for a brick's scenario, as desktop's.
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["testing", "dev-qml"] }
+# The state machine properties (the pairing's, the terminal row's).
+proptest = "1.11"
+tempfile = "3"
+# The step patterns, as desktop's harness reads them.
+fancy-regex = "0.19"
+# The rest is what desktop's features World, fake MC and steps use,
+# which this runner shares (tests/features/main.rs), at the versions
+# the desktop builds them with.
+ljos_dev = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_runtime = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+ljos_quick = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+regex = "1"
+sha2 = "0.10"
+rusqlite = { version = "0.40", features = ["bundled"] }
+tokio = { version = "1.53", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+minisign-verify = "=0.3.0"
+blake2 = "=0.10.6"
+
+# The activity's host (src/android.rs): GameActivity's glue and the
+# shell's Android loop, which it calls itself until `ljos::run_android`
+# takes a setup (hal-c2/ljos-ui#968). The inspector is linked for the
+# same reason: `ljos android run --mcp` turns on `ljos/mcp`, which the
+# builder's part this crate does by hand cannot see.
+# CEF has no Android build: a phone's browser tabs open in the system
+# browser (start::browser_tabs).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", features = ["cef"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", default-features = false, features = ["android", "mcp"] }
+ljos_shell = { git = "https://github.com/hal-c2/ljos-ui", rev = "bef41022a43937a300518e68a25101ed692df624", features = ["android"] }
+
+# The features runner's own runtime directory (tests/features/main.rs).
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+
+# The Terminal's VT parser is the hot path even in a debug build (see
+# apps/desktop/Cargo.toml).
+[profile.dev.package.libghostty-vt-sys]
+opt-level = 3
+debug = false

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28454
+#   https://github.com/pingdotgg/t3code/pull/33151
 #   https://github.com/pingdotgg/t3code/pull/23856
 #   https://github.com/pingdotgg/t3code/pull/19306
 #   https://github.com/pingdotgg/t3code/pull/19195
@@ -23,6 +25,7 @@
 #   https://github.com/pingdotgg/t3code/pull/32154
 #
 # Steering, the hidden plan/build toggle and the missing rewind are in capabilities.feature.
+#   https://github.com/pingdotgg/t3code/pull/34927
 
 @plugin-muse @mc @priority-low
 Feature: Muse Code
@@ -504,3 +507,32 @@ Feature: Muse Code
     Given a Muse Code turn fails with "Provider rejected this turn: api_key=abc123"
     Then the timeline and the thread's error banner both show "api_key=[REDACTED]"
     And a failure longer than 4,096 characters is cut the same way in both
+
+  # Upstream #28454: a /compact Muse declined showed "Provider turn failed." and the next message failed too.
+  @backlog
+  Scenario: A /compact Muse Code declines says why and leaves the thread usable
+    Given Muse Code is running background work for the thread
+    When the user sends "/compact" and Muse Code declines it as busy
+    Then the thread shows Muse Code's reason for declining
+    And the background work keeps its output
+    And the user's next message starts a turn
+
+  # Upstream #33151: Muse's model retries showed nothing, then stayed pinned as warnings after it recovered.
+  @backlog
+  Scenario Outline: A Muse Code model retry is shown like other providers' retries
+    Given a Muse Code model request failed with HTTP 429 and Muse Code retries it
+    When <ending>
+    Then the turn's work log has one retry entry reading "<title>"
+
+    Examples:
+      | ending                           | title                       |
+      | Muse Code is waiting to retry    | Retrying provider (2/9)     |
+      | the model answers                | Provider recovered          |
+      | the user stops the turn          | Provider retry stopped      |
+  # Upstream #34927: when Muse's launcher exits nonzero with "installed binary is missing", the
+  # generic failure message gave no next step.
+  @backlog @mc @plugin-muse @priority-low
+  Scenario: An unfinished Muse install tells the user how to finish setup
+    Given the Muse launcher exits nonzero reporting that its installed binary is missing
+    When the MC checks Muse's status
+    Then the status says Muse Code has not finished installing and tells the user to run "muse --version" on the host and refresh
