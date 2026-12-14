@@ -5,7 +5,7 @@ import {
   FlowNodeId,
   type FlowNodeTypeSpec,
 } from "@hal-c2/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 import { connectionChoices, orderNodes, readFlowGraph } from "./flows.ts";
 import { EMPTY_STREAM_ENTITIES, foldStreamEntities } from "./streamEntities.ts";
