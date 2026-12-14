@@ -8,7 +8,9 @@ defmodule HalC2.PullRequests.Discovery do
   A thread is looked at when it appears, changes branch, worktree or title, or is
   unarchived, and with a fresh answer when it is unsettled or a run ends. Unsettled,
   unarchived threads are swept every minute; at start, settled threads that never found
-  theirs get a few sweeps to. Only GitHub checkouts are asked, through `gh`.
+  theirs get a few sweeps to, and a settled thread discovery could not decide for (its
+  branch or its pull request's summary could not be read) is swept until it can. Only
+  GitHub checkouts are asked, through `gh`.
 
   Each repository is asked once for its open pull requests, which every thread,
   worktree and reader in it shares (`HalC2.PullRequests.Branches`), and branches and
@@ -56,6 +58,7 @@ defmodule HalC2.PullRequests.Discovery do
        seen: Map.new(threads(), &{&1["id"], Map.take(&1, @watched)}),
        pending: %{},
        backfill: %{},
+       retry: MapSet.new(),
        asked: %{}
      }}
   end
@@ -153,12 +156,19 @@ defmodule HalC2.PullRequests.Discovery do
         else: state.backfill
 
     ids = Enum.map(rows, & &1["id"])
-    state = %{state | backfill: Map.take(backfill, ids), asked: Map.take(state.asked, ids)}
+
+    state = %{
+      state
+      | backfill: Map.take(backfill, ids),
+        retry: MapSet.intersection(state.retry, MapSet.new(ids)),
+        asked: Map.take(state.asked, ids)
+    }
 
     rows
     |> Enum.filter(fn row ->
       row["archivedAt"] == nil and (targets == nil or Map.has_key?(targets, row["id"])) and
-        (not settled?(row) or targets != nil or Map.has_key?(state.backfill, row["id"])) and
+        (not settled?(row) or targets != nil or Map.has_key?(state.backfill, row["id"]) or
+           MapSet.member?(state.retry, row["id"])) and
         (row["branch"] != nil or row["branchPullRequest"] != nil)
     end)
     |> Enum.group_by(&{&1["projectId"], &1["worktreePath"], &1["branch"]})
@@ -581,12 +591,19 @@ defmodule HalC2.PullRequests.Discovery do
         String.downcase(left["repository"]) == String.downcase(right["repository"]) and
         left["number"] == right["number"] and left["url"] == right["url"]
 
-  defp finish(state, row), do: %{state | backfill: Map.delete(state.backfill, row["id"])}
+  defp finish(state, row),
+    do: %{
+      state
+      | backfill: Map.delete(state.backfill, row["id"]),
+        retry: MapSet.delete(state.retry, row["id"])
+    }
 
+  # A row not decided this pass is swept again: a startup backfill one for its few
+  # attempts, any other (a settled one included) until it is decided.
   defp fail(state, row) do
     case state.backfill[row["id"]] do
-      nil -> state
-      left when left <= 1 -> finish(state, row)
+      nil -> %{state | retry: MapSet.put(state.retry, row["id"])}
+      left when left <= 1 -> %{state | backfill: Map.delete(state.backfill, row["id"])}
       left -> %{state | backfill: Map.put(state.backfill, row["id"], left - 1)}
     end
   end
