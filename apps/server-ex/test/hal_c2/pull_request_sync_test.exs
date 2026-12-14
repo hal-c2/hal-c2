@@ -434,6 +434,29 @@ defmodule HalC2.PullRequestSyncTest do
     assert thread(id)["branchPullRequest"] == nil
   end
 
+  # An in-place upgrade from a release that kept the undecided marks only in memory, or
+  # had none (before #2634): the process comes out with `retry` and its marks stored.
+  test "an upgraded discovery stores the undecided marks it held in memory" do
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+    key = "pull-requests.discovery.undecided:t-held"
+
+    upgrade = fn old ->
+      :ok = :sys.suspend(Discovery)
+      :sys.replace_state(Discovery, old)
+      :ok = :sys.change_code(Discovery, Discovery, nil, nil)
+      :ok = :sys.resume(Discovery)
+      :sys.get_state(Discovery)
+    end
+
+    assert upgrade.(&Map.delete(&1, :retry)).retry == MapSet.new()
+
+    assert HalC2.Store.meta(HalC2.Store.path(), key) == nil
+    upgraded = upgrade.(&%{&1 | retry: MapSet.new(["t-held"])})
+    assert upgraded.retry == MapSet.new(["t-held"])
+    assert HalC2.Store.meta(HalC2.Store.path(), key) == "1"
+  end
+
   # A stored record with a link that is not an object: the commands read past it, and
   # the next link writes a list that can be read.
   test "a thread whose stored links are malformed still links and unlinks" do
