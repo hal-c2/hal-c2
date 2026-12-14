@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Test the Mermaid renderer (native/mermaid)"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+cargo test --locked --manifest-path native/mermaid/Cargo.toml

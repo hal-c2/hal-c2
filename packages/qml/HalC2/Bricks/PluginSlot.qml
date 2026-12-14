@@ -71,13 +71,15 @@ Item {
         slot.shown = shown;
     }
 
+    readonly property Item content: slot.vertical ? columnContent : rowContent
+
     // A vertical slot's items take its width, so its own is the widest
     // item's wish, not the column's.
     implicitWidth: slot.fill ? 0 : slot.vertical ? slot.items.reduce((widest, item) => Math.max(widest, item.implicitWidth), fallback.visible ? fallback.implicitWidth : 0) : content.implicitWidth
     implicitHeight: slot.fill ? 0 : content.implicitHeight
     onModeChanged: rebuild()
-    onVerticalChanged: rebuild()
     onFillChanged: rebuild()
+    onVerticalChanged: rebuild()
     Component.onCompleted: {
         PluginRegistry.mount(slot.name, 1);
         rebuild();
@@ -99,21 +101,28 @@ Item {
     }
 
     Grid {
-        id: content
+        id: rowContent
 
-        visible: !slot.fill
-
-        rows: slot.vertical ? -1 : 1
-        columns: slot.vertical ? 1 : -1
-        spacing: slot.spacing
+        visible: !slot.fill && !slot.vertical
+        rows: 1
+        columnSpacing: slot.spacing
+        rowSpacing: 0
         verticalItemAlignment: Grid.AlignVCenter
+    }
 
-        Item {
-            id: fallback
+    Column {
+        id: columnContent
 
-            visible: slot.builtInVisible && children.length > 0
-            implicitWidth: childrenRect.width
-            implicitHeight: childrenRect.height
-        }
+        visible: !slot.fill && slot.vertical
+        spacing: slot.spacing
+    }
+
+    Item {
+        id: fallback
+
+        parent: slot.content
+        visible: slot.builtInVisible && children.length > 0
+        implicitWidth: childrenRect.width
+        implicitHeight: childrenRect.height
     }
 }

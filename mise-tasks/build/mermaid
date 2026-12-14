@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Build the Mermaid renderer (native/mermaid) the MC runs"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+cargo build --locked --release --manifest-path native/mermaid/Cargo.toml
