@@ -216,4 +216,54 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
 
     refute Map.has_key?(found, {"acme/app", 13})
   end
+
+  test "one pull request GitHub no longer has leaves the rest of its batch answered",
+       %{dir: dir} do
+    host = "ghes-gone-#{System.unique_integer([:positive])}.test"
+    ctx = %{cwd: dir, host: host}
+
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "viewer" => "monalisa",
+        "summaries" => %{"acme/app#12" => pr_node(), "acme/app#14" => pr_node(%{"number" => 14})},
+        "errors" => [
+          %{
+            "type" => "NOT_FOUND",
+            "path" => ["s1", "pullRequest"],
+            "message" => "Could not resolve to a PullRequest with the number of 13."
+          }
+        ],
+        "stderr" => "gh: Could not resolve to a PullRequest with the number of 13.\n",
+        "exit" => 1
+      }
+    ])
+
+    found = GitHub.summaries(ctx, [{"acme/app", 12}, {"acme/app", 13}, {"acme/app", 14}])
+
+    assert %{{"acme/app", 12} => %{"state" => "open"}, {"acme/app", 14} => %{"number" => 14}} =
+             found
+
+    refute Map.has_key?(found, {"acme/app", 13})
+  end
+
+  test "an error that is not a missing pull request fails the batch", %{dir: dir} do
+    host = "ghes-forbidden-#{System.unique_integer([:positive])}.test"
+
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "viewer" => "monalisa",
+        "summaries" => %{"acme/app#12" => pr_node()},
+        "errors" => [%{"type" => "FORBIDDEN", "message" => "Resource not accessible."}],
+        "stderr" => "gh: Resource not accessible.\n",
+        "exit" => 1
+      }
+    ])
+
+    assert %{{"acme/app", 12} => {:error, _}} =
+             GitHub.summaries(%{cwd: dir, host: host}, [{"acme/app", 12}])
+  end
 end
