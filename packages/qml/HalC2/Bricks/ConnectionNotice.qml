@@ -63,6 +63,19 @@ Item {
     readonly property bool bare: compact && maximumWidth < wordWidth
     readonly property real minimumWidth: compact ? (flat ? 4 : 10) + Theme.icon.md : wordWidth
     readonly property bool fits: maximumWidth >= minimumWidth
+
+    // A `maximumWidth` for the chip in a page's header `row`, after its
+    // `title`, which fills and elides, in `room` (what holds the row: the
+    // row is as wide as the chip makes it). It is what the row's other
+    // items and the whole title leave, and at least the chip's least, the
+    // title eliding for it, so the chip stays in reach however narrow the
+    // page. Other items that fill count at their least, the rest at their
+    // preferred width, as the layout gives them.
+    function besideTitle(row, title, room) {
+        const others = Array.from(row.children).filter(item => item.visible && item !== notice && item !== title);
+        const need = others.reduce((sum, item) => sum + (item.Layout.fillWidth ? item.Layout.minimumWidth : item.Layout.preferredWidth >= 0 ? item.Layout.preferredWidth : Math.ceil(item.implicitWidth)), 0) + (others.length + 1) * row.spacing;
+        return Math.max(room - need - Math.ceil(title.implicitWidth), Math.min(room, minimumWidth));
+    }
     // A brick's place for the window's connection, by preference (0 first);
     // -1, a shell's own notice, shows wherever it is.
     property int rank: -1

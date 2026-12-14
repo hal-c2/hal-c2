@@ -1674,9 +1674,9 @@ fn the_connection_chip_has_a_place_without_a_thread() {
 }
 
 /// DefaultShell on home, the thread list put away, in a window 640 wide at
-/// 299% (six steps of zoom in), while the MC is slow: the title band has no
-/// room for the chip beside the window's buttons, so the chip shows under
-/// home's message, in the window, not past the window's left edge.
+/// 500%, while the MC is slow: the title band has no room for the chip
+/// beside the window's buttons, so the chip shows under home's message, in
+/// the window, not past the window's left edge.
 #[test]
 fn the_title_band_chip_stays_in_a_zoomed_window() {
     let width = 640.0;
@@ -1692,7 +1692,7 @@ fn the_title_band_chip_stays_in_a_zoomed_window() {
             "sidebarMode": "full",
             "sidebarOverlay": false,
             "contentMinimumWidth": 480,
-            "zoom": 1.2_f64.powi(6),
+            "zoom": 5.0,
         }),
     );
     connected(&engine);
@@ -1719,6 +1719,8 @@ fn the_title_band_chip_stays_in_a_zoomed_window() {
 #[test]
 fn the_page_header_chip_stays_in_a_zoomed_window() {
     let width = 640.0;
+    // Every page's, to see them all at once.
+    let mut outside = Vec::new();
     for kind in ["home", "pullRequests", "usage", "flows"] {
         let mut example = Example::install(DEFAULT, width);
         let engine = example.engine.clone();
@@ -1746,15 +1748,23 @@ fn the_page_header_chip_stays_in_a_zoomed_window() {
             2.0,
             "on {kind} the chip is in the page's header"
         );
-        let button = find_under(&engine, notice, "connectionNoticeButton").unwrap();
-        for item in [notice, button] {
+        // The chip, its button and its word, where it says one.
+        let parts = ["connectionNoticeButton", "connectionNoticeStatus"]
+            .map(|name| find_under(&engine, notice, name).filter(|&item| example.shown(item)));
+        for item in std::iter::once(notice).chain(parts.into_iter().flatten()) {
             let ((x, _), (end, _)) = corners(&engine, item);
-            assert!(
-                x >= -0.5 && end <= width + 0.5,
-                "on {kind} the chip at {x}..{end} is in the window"
-            );
+            if x < -0.5 || end > width + 0.5 {
+                outside.push(format!(
+                    "on {kind} {} at {x}..{end}",
+                    text(&engine, item, "objectName")
+                ));
+            }
         }
     }
+    assert!(
+        outside.is_empty(),
+        "the chip runs out of the window: {outside:?}"
+    );
 }
 
 #[test]

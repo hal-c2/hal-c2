@@ -44,9 +44,13 @@ Rectangle {
                 Shell.dispatch("project.add");
         }
 
-        // Waiting on the connection, the message says how it is doing.
+        // Waiting on the connection, the message says how it is doing: as
+        // wide as home leaves, its icon alone where that is less than its
+        // word's.
         ConnectionNotice {
             rank: 2
+            compact: true
+            maximumWidth: home.width - 2 * Theme.space.md
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Theme.space.sm
         }
