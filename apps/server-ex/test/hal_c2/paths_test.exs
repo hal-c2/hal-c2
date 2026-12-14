@@ -145,5 +145,43 @@ defmodule HalC2.PathsTest do
 
       assert {:error, "Unknown argument --home."} = Paths.home_flags(["--home", dir])
     end
+
+    # The release's wrapper reads the flags before the MC does; the two must agree on
+    # the home, or refuse together.
+    test "agree with the release's wrapper", %{tmp_dir: dir} do
+      script = Path.expand("rel/overlays/bin/hal-c2-data-dir")
+      home = Paths.user_home()
+
+      cases = [
+        ["--home-dir", "/"],
+        ["--base-dir", "/"],
+        ["--home-dir", dir <> "/"],
+        ["--base-dir", dir <> "//a/./b/../c"],
+        ["--home-dir", "--base-dir", dir],
+        ["--home-dir", Path.join(home, "x/../.t3")],
+        ["--home-dir", Path.join(home, ".t3/../mc")],
+        ["--home-dir", dir, "--base-dir", dir]
+      ]
+
+      for args <- cases do
+        {out, status} =
+          System.cmd(
+            "sh",
+            [
+              "-c",
+              ~S|. "$0"; printf '%s\n%s' "${HAL_C2_MC_HOME-}" "${HAL_C2_HOME-}"|,
+              script | args
+            ],
+            env: [{"HAL_C2_MC_HOME", nil}, {"HAL_C2_HOME", nil}],
+            stderr_to_stdout: true
+          )
+
+        case Paths.home_flags(args) do
+          {:ok, {:mc, root}, []} -> assert {out, status} == {root <> "\n", 0}, inspect(args)
+          {:ok, {:root, root}, []} -> assert {out, status} == {"\n" <> root, 0}, inspect(args)
+          {:error, message} -> assert {out, status} == {message <> "\n", 64}, inspect(args)
+        end
+      end
+    end
   end
 end

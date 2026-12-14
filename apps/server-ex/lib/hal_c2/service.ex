@@ -109,7 +109,7 @@ defmodule HalC2.Service do
     end
   end
 
-  defp run_command("status", home), do: {:ok, format_status(status(home))}
+  defp run_command("status", home), do: {:ok, format_status(status(home), home)}
 
   defp run_command("restart", _home) do
     case restart() do
@@ -123,8 +123,11 @@ defmodule HalC2.Service do
     with :ok <- uninstall(), do: {:ok, "Background service removed."}
   end
 
-  @doc "What `mix hal_c2.service status` prints for a `status/0`."
-  def format_status(status) do
+  @doc """
+  What `mix hal_c2.service status` prints for a `status/1`. Its repair commands carry
+  `home`'s `--home-dir` or `--base-dir`, so following them keeps the service's home.
+  """
+  def format_status(status, home \\ nil) do
     cond do
       not status["supported"] ->
         "Background service: not supported on this platform"
@@ -139,12 +142,13 @@ defmodule HalC2.Service do
             else: "Background service: installed, needs an update or repair"
 
         problems =
-          for problem <- status["problems"], do: "  [#{problem}] #{problem_message(problem)}"
+          for problem <- status["problems"],
+              do: "  [#{problem}] #{with_home(problem_message(problem), home)}"
 
         next =
           if status["current"],
             do: [],
-            else: ["  Next: Run `hal-c2-mc install` to repair it."]
+            else: [with_home("  Next: Run `hal-c2-mc install` to repair it.", home)]
 
         Enum.join(
           [headline, "  Unit: #{status["unitPath"]}", "  Logs: #{status["logPath"]}"] ++
@@ -152,6 +156,23 @@ defmodule HalC2.Service do
           "\n"
         )
     end
+  end
+
+  defp with_home(text, home) do
+    args = Enum.map(HalC2.Paths.home_args(home), &shell_word/1)
+
+    String.replace(
+      text,
+      "`hal-c2-mc install`",
+      "`#{Enum.join(["hal-c2-mc install" | args], " ")}`"
+    )
+  end
+
+  # `word` as one shell word: as written when it is safe bare, else single-quoted.
+  defp shell_word(word) do
+    if word =~ ~r{\A[A-Za-z0-9_./:@%+=,-]+\z},
+      do: word,
+      else: "'" <> String.replace(word, "'", ~S('\'')) <> "'"
   end
 
   @doc "How to fix a status problem; `docs/user/background-service.md` lists the codes."

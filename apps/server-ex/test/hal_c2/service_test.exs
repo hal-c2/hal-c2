@@ -189,6 +189,30 @@ defmodule HalC2.ServiceTest do
     end
   end
 
+  describe "format_status/2" do
+    # Repairing without the flag would rewrite the unit onto the usual directories.
+    test "repair commands keep the home flag the status was read with" do
+      status = %{
+        "supported" => true,
+        "installed" => true,
+        "current" => false,
+        "problems" => ["service-disabled", "service-stopped"],
+        "unitPath" => "unit",
+        "logPath" => "log"
+      }
+
+      text = Service.format_status(status, {:mc, "/srv/mc a's"})
+      repair = ~S(`hal-c2-mc install --home-dir '/srv/mc a'\''s'`)
+      assert length(String.split(text, repair)) == 4
+      refute text =~ "`hal-c2-mc install`"
+
+      assert Service.format_status(status, {:root, "/srv/hal-c2"}) =~
+               "`hal-c2-mc install --base-dir /srv/hal-c2` to repair it."
+
+      assert Service.format_status(status) =~ "`hal-c2-mc install` to repair it."
+    end
+  end
+
   describe "unit_value/2" do
     test "a value with an apostrophe reads back as written" do
       for value <- ["/home/o'brien/hal-c2", "it's", "'", "a'b'c"] do
