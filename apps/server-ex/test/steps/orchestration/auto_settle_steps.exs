@@ -414,7 +414,11 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
           do: call
 
     assert [_ | _] = calls
-    assert Enum.all?(calls, &(&1["cwd"] == World.project(context, project).root))
+    root = World.project(context, project).root
+    # By inode, not by string: under a symlinked TMPDIR one side is resolved.
+    assert Enum.all?(calls, &same_folder?(&1["cwd"], root)),
+           "looked up from #{inspect(Enum.map(calls, & &1["cwd"]))}"
+
     context
   end
 
@@ -637,6 +641,13 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
   end
 
   # --- helpers ---------------------------------------------------------------------------
+
+  defp same_folder?(a, b) do
+    case {File.stat(a), File.stat(b)} do
+      {{:ok, x}, {:ok, y}} -> {x.major_device, x.inode} == {y.major_device, y.inode}
+      _ -> false
+    end
+  end
 
   defp set_auto_settle(context, thread, enabled, done) do
     {{:ok, _}, context} =

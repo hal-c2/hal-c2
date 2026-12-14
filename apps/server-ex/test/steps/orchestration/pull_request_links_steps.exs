@@ -787,6 +787,18 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   step("{string} is closed", %{args: [pr]} = context, do: serve_state(context, pr, "CLOSED"))
   step("{string} is open", %{args: [pr]} = context, do: serve_state(context, pr, "OPEN"))
 
+  # A summary read that fails, or one GitHub answers without the pull request.
+  step ~r/^GitHub (?<answer>cannot be asked|knows nothing) about "(?<pr>[^"]+)"$/,
+       %{args: [answer, pr]} = context do
+    case answer do
+      "cannot be asked" ->
+        serve(context, %{"stderr" => "error connecting to api.github.com\n", "exit" => 1})
+
+      "knows nothing" ->
+        context |> Map.update!(:pr_nodes, &Map.delete(&1, pr)) |> serve(%{})
+    end
+  end
+
   step "thread {string} is in its own worktree and records the merged {string} as its branch pull request",
        %{args: [thread, pr]} = context do
     worktree = HalC2.Test.Mc.tmp_dir(context.mc, "own-worktree")

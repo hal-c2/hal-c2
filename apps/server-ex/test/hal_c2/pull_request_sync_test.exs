@@ -293,6 +293,75 @@ defmodule HalC2.PullRequestSyncTest do
     assert %{"number" => 5} = thread(id)["branchPullRequest"]
   end
 
+  # A settled thread is swept only when it changes: one whose kept pull request could
+  # not be read then is swept until it can be, so it does not keep it for good.
+  test "a settled thread whose kept pull request could not be read is decided once it can be",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    branch_rules = [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => []}
+    ]
+
+    failing_summaries = %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "stderr" => "error connecting to api.github.com\n",
+      "exit" => 1
+    }
+
+    rules!(dir, branch_rules ++ [failing_summaries])
+    id = thread!("t-settled-unread", %{"branch" => "feature-5"})
+
+    kept = %{
+      "projectId" => "p1",
+      "repository" => "acme/widgets",
+      "number" => 5,
+      "url" => "#{@url}5"
+    }
+
+    expected = %{
+      "workspaceRoot" => root,
+      "branch" => "feature-5",
+      "worktreePath" => nil,
+      "linkedPullRequest" => nil,
+      "branchPullRequest" => nil
+    }
+
+    {:ok, _} = sync_branch(id, expected, kept)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
+    await_row(id, &(&1["settledOverride"] == "settled"))
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    # The folder moves to a branch with no pull request while summaries cannot be read.
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => id,
+        "branch" => "feature-6"
+      })
+
+    await_row(id, &(&1["branch"] == "feature-6"))
+    :ok = HalC2.Shell.sync()
+    # The change's own run, queued behind the rows that set it off, has run.
+    _ = :sys.get_state(Discovery)
+    _ = :sys.get_state(Discovery)
+    assert length(graphql_calls(dir, "PullRequestSummaries")) == 1
+    assert thread(id)["branchPullRequest"] == kept
+
+    # GitHub answers again: #5 is of feature-5, so the settled thread lets it go.
+    rules!(dir, branch_rules ++ [summary_rule("MERGED", "2026-03-01T00:00:00Z")])
+    :atomics.add(clock, 1, 5 * 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert thread(id)["branchPullRequest"] == nil
+  end
+
   test "a fresh branch look-up asks the branch alone, not the repository's open list",
        %{dir: dir, root: root} do
     rules!(dir, [
@@ -525,6 +594,62 @@ defmodule HalC2.PullRequestSyncTest do
 
     assert %{"settledOverride" => "settled", "settledAt" => settled_at, "createdAt" => settled_at} =
              thread(id)
+  end
+
+  # Found by `HalC2.PullRequestDiscoveryPropTest`: the branch's held answer, from before
+  # the merge, showed the thread's own pull request open, and was taken for the branch
+  # being used again until it expired.
+  test "a thread settles from its merged pull request though its branch last showed it open",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    rules!(dir, [%{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature")]}])
+    id = thread!("t-held-open", %{"branch" => "feature"})
+
+    found = %{
+      "projectId" => "p1",
+      "repository" => "acme/widgets",
+      "number" => 5,
+      "url" => "#{@url}5"
+    }
+
+    expected = %{
+      "workspaceRoot" => root,
+      "branch" => "feature",
+      "worktreePath" => nil,
+      "linkedPullRequest" => nil,
+      "branchPullRequest" => nil
+    }
+
+    {:ok, _} = sync_branch(id, expected, found)
+    await_row(id, &(&1["branchPullRequest"] == found))
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+
+    assert {:ok, %{"number" => 5, "state" => "open"}} =
+             Discovery.branch_pull_request(project, Discovery.remote(root), root, "feature")
+
+    # It merges; the branch's open answer is still held.
+    merged = %{
+      "number" => 5,
+      "url" => "#{@url}5",
+      "state" => "MERGED",
+      "headRefName" => "feature"
+    }
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature"], "stdout" => [merged]},
+      summary_rule("MERGED", "2030-01-01T00:00:00Z")
+    ])
+
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    assert %{"settledOverride" => "settled"} = thread(id)
   end
 
   test "an MC without automatic actions does not poll, and asks when they come back", %{
