@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Test the machine-files helper (native/machine-files)"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+cargo test --locked --manifest-path native/machine-files/Cargo.toml

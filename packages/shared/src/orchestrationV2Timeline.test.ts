@@ -1,5 +1,5 @@
 import { NodeId, RunId } from "@hal-c2/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 import {
   createOrchestrationV2TurnItemVisibility,

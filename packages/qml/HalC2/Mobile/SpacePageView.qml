@@ -26,6 +26,47 @@ ColumnLayout {
     // The kind of block the prompt writes.
     property string newKind: "paragraph"
     readonly property string pageId: Spaces.pageId
+    property string highlightedBlockId: ""
+    property int lastRevealSeq: 0
+    // The mark stays until the reader moves the list or another page opens: a timer would end it
+    // before a slow client had shown it.
+
+    function applyReveal() {
+        if (!visible || blocks.height <= 0)
+            return;
+        const seq = Spaces.revealSeq;
+        const blockId = Spaces.revealBlockId;
+        if (seq === 0 || seq === lastRevealSeq || blockId === "")
+            return;
+        const row = Spaces.blocks.indexOf(blockId);
+        if (row < 0)
+            return;
+        lastRevealSeq = seq;
+        highlightedBlockId = blockId;
+        Qt.callLater(() => {
+            if (Spaces.revealSeq !== seq || Spaces.revealBlockId !== blockId)
+                return;
+            const currentRow = Spaces.blocks.indexOf(blockId);
+            if (currentRow < 0)
+                return;
+            blocks.forceLayout();
+            blocks.positionViewAtIndex(currentRow, ListView.Center);
+        });
+    }
+
+    // A hit on this page with no block to show (its title, or a block since deleted) takes the mark
+    // off and goes to the top; pageId does not change then, so it is read from the reveal ending.
+    function revealChanged() {
+        if (Spaces.revealBlockId === "" && highlightedBlockId !== "") {
+            highlightedBlockId = "";
+            blocks.positionViewAtBeginning();
+            return;
+        }
+        applyReveal();
+    }
+
+    onVisibleChanged: if (visible) applyReveal()
+    Component.onCompleted: applyReveal()
 
     function keepEditingInView() {
         if (editing !== null)
@@ -95,7 +136,23 @@ ColumnLayout {
             slash.close();
         }
     }
-    onPageIdChanged: newKind = "paragraph"
+    onPageIdChanged: {
+        newKind = "paragraph";
+        highlightedBlockId = "";
+        blocks.positionViewAtBeginning();
+        applyReveal();
+    }
+
+    Connections {
+        target: Spaces
+        function onRevealSeqChanged() { view.applyReveal(); }
+        function onRevealBlockIdChanged() { view.revealChanged(); }
+    }
+
+    Connections {
+        target: Spaces.blocks
+        function onCountChanged() { view.applyReveal(); }
+    }
 
     // The words the prompt does not send to an agent come back to be written.
     Connections {
@@ -156,6 +213,7 @@ ColumnLayout {
         id: blocks
 
         objectName: "spaceBlocks"
+        onMovementStarted: view.highlightedBlockId = ""
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true
@@ -164,7 +222,11 @@ ColumnLayout {
         // keep some around.
         cacheBuffer: 600
         model: Spaces.blocks
-        onHeightChanged: Qt.callLater(view.keepEditingInView)
+        onHeightChanged: {
+            Qt.callLater(view.keepEditingInView);
+            if (height > 0)
+                view.applyReveal();
+        }
 
         header: ColumnLayout {
             width: ListView.view.width
@@ -353,6 +415,7 @@ ColumnLayout {
             width: ListView.view.width
             readOnly: view.trashed
             onScreen: view.visible
+            highlighted: blockRow.blockId === view.highlightedBlockId
             onEditingChanged: {
                 if (editing) {
                     view.editing = blockRow;

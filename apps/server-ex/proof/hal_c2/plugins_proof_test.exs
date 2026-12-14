@@ -34,6 +34,8 @@ defmodule HalC2.PluginsProofTest do
       # The shape a release upgrade can find queued, answered as a save without the shell.
       "HalC2.Plugins handle_call {:save_settings, _, _}" => "save_settings",
       "HalC2.Plugins handle_call :rescan" => "rescan",
+      # A zip install (`plugins.install`) puts the package on disk, then scans as :rescan.
+      "HalC2.Plugins handle_call {:install, _}" => "rescan",
       "HalC2.Plugins handle_call {:subscribe, _, _}" => "subscribe",
       "HalC2.Plugins handle_cast {:worker, _, _, _}" => "worker",
       "HalC2.Plugins handle_cast {:unsubscribe, _, _}" => "unsubscribed",

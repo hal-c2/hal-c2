@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36327
+#   https://github.com/pingdotgg/t3code/pull/33107
+#   https://github.com/pingdotgg/t3code/pull/31816
+#   https://github.com/pingdotgg/t3code/pull/34308
+#   https://github.com/pingdotgg/t3code/pull/31246
+#   https://github.com/pingdotgg/t3code/pull/29376
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -32,6 +38,13 @@
 #   https://github.com/pingdotgg/t3code/pull/28566
 #   https://github.com/pingdotgg/t3code/pull/23913
 #   https://github.com/pingdotgg/t3code/pull/29432
+#   https://github.com/pingdotgg/t3code/pull/33558
+#   https://github.com/pingdotgg/t3code/pull/26030
+#   https://github.com/pingdotgg/t3code/pull/33064
+#   https://github.com/pingdotgg/t3code/pull/23743
+#   https://github.com/pingdotgg/t3code/pull/28205
+#   https://github.com/pingdotgg/t3code/pull/35617
+#   https://github.com/pingdotgg/t3code/pull/24656
 
 Feature: The MC working with its host machine
   An MC opens editors on its own machine, lists folders for adding projects, finds
@@ -864,3 +877,111 @@ Feature: The MC working with its host machine
     Given the MC runs on Windows
     When the user opens "C:/work/shop" in the file manager
     Then File Explorer opens the folder "C:\work\shop"
+
+  # Upstream #36327: a stalled network mount leaves other MC requests available.
+  @backlog @mc @shared
+  Scenario: A stalled network mount leaves other MC requests available
+    Given a tool launch waits for a network directory on the executable search path
+    When the user opens a different thread
+    Then the MC serves the thread while the launch is still waiting
+
+  # Upstream #31816: open WSL-mounted Windows drives directly in File Explorer.
+  @backlog @mc @desktop
+  Scenario: Explorer opens a mounted Windows drive directly from WSL
+    Given the project is at "/mnt/c/projects/app" in WSL
+    When the user opens the project folder in Explorer
+    Then Explorer opens "C:\projects\app" directly on the drive
+
+  # Upstream #33107: boot-started linux servers offer and open the file manager.
+  @backlog @mc @desktop
+  Scenario: A Linux MC started at boot can reveal files after login
+    Given the MC started before a graphical session existed
+    When the user signs in to the desktop and chooses to reveal a file
+    Then the file manager is available and opens at that file without an MC restart
+
+  # Upstream #34308: open editors when saving their preference fails.
+  @backlog @desktop
+  Scenario: Opening an editor still works when its preference cannot be saved
+    Given the desktop cannot save the preferred editor
+    When the user chooses an available editor to open a project
+    Then the project opens in that editor
+
+  # Upstream #34308: open editors when saving their preference fails.
+  @backlog @desktop
+  Scenario: An unreadable editor preference falls back to an available editor
+    Given the saved editor preference is unreadable
+    When the user asks to open the project in an editor
+    Then an available editor opens the project
+
+  # Upstream #33558: JetBrains IDEs launched a positioned file link without its project root, opening the file inside whichever window was last active.
+  @backlog @mc @desktop
+  Scenario: Opening a positioned file link in a JetBrains IDE targets the thread's project
+    Given a thread is working in project checkout B while checkout A is open in a JetBrains IDE
+    When the user opens a positioned file link from the thread in that JetBrains IDE
+    Then the IDE is launched with the thread's project root alongside the file, line and column so it opens in checkout B's project window
+
+  # Upstream #26030: when the MC ran inside WSL, Windows drive paths (C:\..., C:/..., file:///C:/...)
+  # were rejected or unresolved instead of mapping to the WSL mount path.
+  @backlog @mc
+  Scenario: Windows drive paths open and resolve when the MC runs under WSL
+    Given the MC runs inside a WSL distribution with Windows drives mounted
+    When a client opens or resolves a Windows drive path such as "C:\work\app\README.md" or "file:///C:/work/app/README.md"
+    Then the MC translates the path to its WSL mount path and opens the file
+
+  # Upstream #33064: revealing a local Windows drive-letter file in File Explorer spawned PowerShell
+  # instead of using the desktop shell's native reveal call.
+  @backlog @desktop @priority-low
+  Scenario: Revealing a local Windows file in File Explorer uses native desktop reveal
+    Given HAL-C2 desktop runs on Windows with a local drive-letter file
+    When the user chooses to reveal that file in File Explorer
+    Then the desktop reveals it natively in File Explorer without waiting on a PowerShell process
+
+  # Upstream #23743: JetBrains Toolbox generates numbered shell scripts (such as "idea1") when
+  # multiple installs exist, which editor discovery missed.
+  @backlog @mc
+  Scenario: JetBrains IDEs with numbered Toolbox launcher scripts are discovered
+    Given JetBrains Toolbox installed IntelliJ IDEA with a numbered launcher script such as "idea1"
+    When the MC discovers installed editors and opens a workspace in IntelliJ IDEA
+    Then IntelliJ IDEA is detected and launches through that Toolbox script
+
+  # Upstream #28205: opening or revealing folders on Windows hardcoded Explorer instead of
+  # respecting a custom default folder handler such as Directory Opus.
+  @backlog @mc
+  Scenario: Opening a folder on Windows respects a custom default file manager
+    Given Windows is configured with a non-Explorer default folder handler such as Directory Opus
+    When the user opens a project folder in the system file manager
+    Then HAL-C2 delegates to the configured default file manager instead of forcing Explorer
+
+  # Upstream #35617: login-shell environment probing failed when the user's shell profile replaced
+  # PATH without standard system directories such as /usr/bin.
+  @backlog @mc
+  Scenario: Login-shell environment probing captures values even when the profile replaces PATH
+    Given the user's login shell profile replaces PATH with a custom path that omits "/usr/bin"
+    When the MC probes the login shell for environment variables
+    Then the exported variables are still captured instead of failing to invoke system utilities
+
+  # Upstream #24656: choosing generic "Zed" on Windows launched a prerelease Zed install when it
+  # appeared earlier on PATH than stable Zed.
+  @backlog @mc
+  Scenario: Choosing Zed on Windows opens stable Zed ahead of a prerelease install on PATH
+    Given both a prerelease Zed binary and stable Zed are installed on Windows with the prerelease earlier on PATH
+    When the user opens a workspace with generic "Zed"
+    Then stable Zed is launched rather than the prerelease install
+
+  # Upstream #31246: Open in preferred editor and Reveal in Finder/Explorer passed literal "~/..."
+  # paths without expanding "~" when the project directory was outside the user's home folder.
+  @backlog @mc
+  Scenario: Open in editor and Reveal expand home-relative file links from projects outside the home folder
+    Given a project is located outside the user's home directory (for example under "/Volumes" or "/tmp")
+    And an agent message links a home-relative file such as "~/notes.md"
+    When the user clicks Open in preferred editor or Reveal in file manager on that link
+    Then the MC expands "~/" to the user's home directory before launching the editor or file manager
+
+  # Upstream #29376: Windows executable discovery read only exact-case env.PATHEXT, ignoring
+  # mixed-case PathExt or lowercase pathext keys.
+  @backlog @mc @priority-low
+  Scenario: Windows command discovery honours PATHEXT regardless of environment key casing
+    Given the MC resolves a bare command on Windows with a mixed-case "PathExt" or lowercase "pathext" restricted to ".CMD"
+    And both ".exe" and ".cmd" shims exist for that command
+    When executable discovery resolves the command and caches the result
+    Then it selects the ".cmd" shim and does not reuse a cached entry from a different PATHEXT casing

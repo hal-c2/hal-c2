@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32959
 #   https://github.com/pingdotgg/t3code/pull/19326
 #   https://github.com/pingdotgg/t3code/pull/26042
 #   https://github.com/pingdotgg/t3code/pull/18454 (prompt links: parser in packages/shared/promptLinks,
@@ -173,3 +174,10 @@ Feature: Sharing a prompt as a link
   Scenario: A prompt link opened in a browser offers to open the app
     When the user opens a hosted prompt link in a web browser
     Then the page offers to open it in the app, continue in the browser, or get HAL-C2
+
+  # Upstream #32959: a prompt link to a thread whose id needs escaping left the composer empty.
+  @backlog @desktop
+  Scenario: A prompt link to a thread whose id has a colon fills its composer
+    Given a thread with the id "mcp:example"
+    When the user opens a link to that thread with the prompt "hello"
+    Then the thread's composer holds "hello"

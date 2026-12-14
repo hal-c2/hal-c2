@@ -495,6 +495,7 @@ defmodule HalC2.VcsTest do
       :ok = HalC2.PullRequests.Branches.forget(repo)
     end
 
+    publish!(repo, "feature/x")
     put_thread.(%{"state" => "closed", "closedAt" => "2026-08-24T00:00:00Z"}, %{})
     assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
 
@@ -580,6 +581,9 @@ defmodule HalC2.VcsTest do
 
     :ok = HalC2.Shell.sync()
 
+    # Pushed: a branch never pushed has no pull request to ask for.
+    for branch <- ~w(feature/x feature/y), do: publish!(repo, branch)
+
     # The first poll reads the open list but heads none of its pull requests; it
     # still revives the closed link the list shows open again.
     assert Vcs.branch_pull_request(repo, "feature/x") == nil
@@ -657,6 +661,7 @@ defmodule HalC2.VcsTest do
 
     for {n, branch} <- [{1, "feat/one"}, {2, "feat/two"}, {3, "feat/three"}] do
       git!(repo, ["checkout", "-q", "-b", branch, "main"])
+      publish!(repo, branch)
       status = Vcs.remote_status(repo, pr: true)
       assert status["pr"]["number"] == n
       assert status["pr"]["state"] == "open"
@@ -667,6 +672,7 @@ defmodule HalC2.VcsTest do
 
     # A branch with no open pull request still gets its one per-branch look-up.
     git!(repo, ["checkout", "-q", "-b", "feat/merged", "main"])
+    publish!(repo, "feat/merged")
     status = Vcs.remote_status(repo, pr: true)
     assert status["pr"]["number"] == 4
     assert status["pr"]["state"] == "merged"
@@ -696,6 +702,10 @@ defmodule HalC2.VcsTest do
 
     sync_dummy(test)
   end
+
+  # As if `branch` were pushed to origin.
+  defp publish!(repo, branch),
+    do: git!(repo, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
 
   defp commit!(repo, message),
     do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])

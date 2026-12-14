@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29377
+#   https://github.com/pingdotgg/t3code/pull/29395
 #   https://github.com/pingdotgg/t3code/pull/12538
 #   apps/server-ex/lib/hal_c2/diagnostics.ex (process list, history, signals, traces)
 #   apps/server-ex/lib/hal_c2/traces.ex (MC spans, client trace forwarding, trace diagnostics)
@@ -13,6 +15,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23438
 #   https://github.com/pingdotgg/t3code/pull/28300
 #   https://github.com/pingdotgg/t3code/pull/30528
+#   https://github.com/pingdotgg/t3code/pull/35116
 
 @priority-low
 Feature: Diagnostics
@@ -219,6 +222,7 @@ Feature: Diagnostics
 
   # Upstream #30528: the history was read once, so on a fresh monitor it stayed empty while the live
   # counters moved, until the user refreshed it.
+  # Upstream #35116: processResourceHistory lacked a refresh interval and now polls every 5 s while mounted.
   @backlog @desktop
   Scenario: Resource history keeps filling in while diagnostics is open
     Given the MC has just started collecting resource samples
@@ -356,3 +360,22 @@ Feature: Diagnostics
 
   # Where traces, metrics and logs are exported is the observability plugin's
   # settings: features/settings/observability.feature (@plugin-observability).
+
+  # Upstream #29377: Diagnostics picked the ms/s unit before rounding, displaying spans between
+  # 999.5 ms and 1 s as "1000 ms" instead of "1 s".
+  @backlog @desktop @priority-low
+  Scenario: Diagnostics span durations round before choosing milliseconds or seconds
+    Given Diagnostics shows a trace span whose duration is 999.6 milliseconds
+    Then the duration renders as "1 s" rather than "1000 ms"
+
+  # Upstream #29395: Diagnostics and Resource telemetry picked CPU time units before rounding,
+  # displaying 59.95 s as "60s" and 59.995 min as "60m".
+  @backlog @desktop @priority-low
+  Scenario Outline: Diagnostics and resource telemetry CPU times round before rolling over units
+    Given the diagnostics process table or resource telemetry panel reports a CPU time of <raw>
+    Then the formatted CPU time reads "<shown>"
+
+    Examples:
+      | raw           | shown |
+      | 59.95 seconds | 1m    |
+      | 59.995 minutes| 1h    |

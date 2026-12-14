@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Test the pid-kill helper (native/pid-kill)"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+cargo test --locked --manifest-path native/pid-kill/Cargo.toml

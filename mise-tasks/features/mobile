@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-#MISE description="Run the phone's feature scenarios (mobile-ljos's runner): [globs relative to features/] [--backlog] [--raise] [--list]"
-#MISE dir="{{config_root}}"
+#MISE description="Run the phone's feature scenarios against the Ljós phone app with a coverage report: [globs relative to features/] [--backlog] [--raise] [--list]"
+#MISE dir="{{config_root}}/apps/mobile"
+# No globs runs tests/features/default-globs.txt. A glob may name scenarios after a colon
+# (mobile/pairing-and-environments.feature:First launch*). --backlog runs the
+# @backlog and @backlog-mobile scenarios instead; --raise adds the scenarios
+# that newly pass to tests/features/RATCHET; --list names the scenarios and
+# runs none.
 set -euo pipefail
-# The phone is mobile-ljos (#2072); `mise run features:mobile-ljos` is the same.
-exec mise run features:mobile-ljos "$@"
+# On Linux, Ljós from its shared runtime (_lib/ljos-dylib.sh).
+# shellcheck source=SCRIPTDIR/../_lib/ljos-dylib.sh
+source "$(dirname "$0")/../_lib/ljos-dylib.sh"
+exec mise exec -- cargo test -q -p hal_c2_mobile "${ljos_dylib[@]+"${ljos_dylib[@]}"}" --test features -- "$@"

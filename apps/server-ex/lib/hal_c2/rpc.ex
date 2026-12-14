@@ -363,6 +363,12 @@ defmodule HalC2.Rpc do
     end
   end
 
+  def handle("hal-c2.deleteStorageNow", _input) do
+    if Process.whereis(HalC2.StorageCleanup),
+      do: {:ok, HalC2.StorageCleanup.delete_now()},
+      else: {:error, "storage cleanup is not running on this MC"}
+  end
+
   def handle(method, _payload), do: {:error, "#{method} is not served by this MC yet"}
 
   @scoped_methods ~w(projects.writeFile hal-c2.writeSettings plugins.saveSettings plugins.call)
@@ -528,7 +534,7 @@ defmodule HalC2.Rpc do
 
   # Turning a plugin off revokes what it was granted, as turning it on grants it.
   def required_scopes("plugins." <> method, _payload)
-      when method in ~w(rescan enable disable restart compile),
+      when method in ~w(rescan enable disable restart compile install),
       do: ["access:write", "terminal:operate"]
 
   def required_scopes("server." <> method, _payload)
