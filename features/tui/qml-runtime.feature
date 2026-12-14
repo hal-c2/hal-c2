@@ -75,8 +75,6 @@ Feature: The opentui-qml runtime
       | a TabBar with three tabs                  | the three tab labels                        |
       | an AsciiText                              | large ASCII lettering                       |
 
-    # Needs opentui-qml hal-c2-port 3e840ed (default syntax palette); the installed build styles nothing.
-    @backlog
     Examples:
       | element                                   | result                                      |
       | a Markdown block                          | styled Markdown                             |
@@ -286,8 +284,7 @@ Feature: The opentui-qml runtime
     Then every file there whose root is Plugin is loaded before "app.qml"
     And helper types in that directory are not treated as plugins
 
-  # Needs opentui-qml hal-c2-port 77b74e3: failures before the root exists never reach pluginError.
-  @backlog @tui
+  @tui
   Scenario Outline: Plugin failures are isolated and reported
     Given a plugins directory with a good plugin and <failure>
     When the document loads

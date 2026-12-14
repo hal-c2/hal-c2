@@ -2,7 +2,13 @@ import { describe, expect, it } from "bun:test";
 import type { SimpleHighlight } from "@opentui/core";
 
 import { THEME, type Palette } from "../theme.ts";
-import { createCodeColours, fenceFiletype, MAX_CHARS, type ReadCode } from "./codeColours.ts";
+import {
+  createCodeColours,
+  fenceFiletype,
+  MAX_CHARS,
+  readWithTreeSitter,
+  type ReadCode,
+} from "./codeColours.ts";
 
 // A reader that colours every `const` as a keyword, for typescript only, and holds each
 // reading until the test lets it go.
@@ -34,10 +40,34 @@ describe("fenceFiletype", () => {
     expect(fenceFiletype("TypeScript {.numbered}")).toBe("typescript");
     expect(fenceFiletype("py")).toBe("python");
     expect(fenceFiletype("exs")).toBe("elixir");
+    expect(fenceFiletype("qml")).toBe("qml");
     expect(fenceFiletype("sh")).toBe("bash");
     expect(fenceFiletype("rs")).toBe("rust");
     expect(fenceFiletype("")).toBeNull();
     expect(fenceFiletype("mermaid")).toBeNull();
+  });
+});
+
+describe("the grammars the terminal client carries", () => {
+  // The colour each word of one line gets, read by the real tree-sitter worker.
+  async function wordColours(info: string, source: string) {
+    const colours = createCodeColours(readWithTreeSitter);
+    colours.lines(info, source, true, THEME);
+    await colours.settled();
+    const line = colours.lines(info, source, true, THEME)?.[0] ?? [];
+    return new Map(line.map((part) => [part.text.trim(), part.fg]));
+  }
+
+  it("colours Elixir's lowercase literals", async () => {
+    const words = await wordColours("exs", "[true, nil, ?a]");
+    expect(words.get("true")).toEqual(THEME.number);
+    expect(words.get("nil")).toEqual(THEME.number);
+    expect(words.get("?a")).toEqual(THEME.string);
+  });
+
+  it("colours a lowercase Python annotation as a type", async () => {
+    const words = await wordColours("py", "x: int = 1");
+    expect(words.get("int")).toEqual(THEME.type);
   });
 });
 
