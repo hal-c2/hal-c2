@@ -35,13 +35,15 @@ ShellWindow {
     readonly property bool inspectorShown: rightPanel.available && rightPanel.open && !root.settingsActive && !root.pluginTab
     // The inspector is a sheet over the content, its toolbar included.
     readonly property bool inspectorSheet: root.inspectorOverlay && inspector.visible
-    // Where the window's connection shows while it is not live: the
-    // toolbar, unless an overlay lies over it. The sheet's tab row once the
-    // sheet has slid in far enough to show its chip, which keeps to the
-    // window's edge while the sheet slides, so one chip is in view all the
-    // way in and out; else the list's band while the list lies over the
-    // content, whose toolbar is out of reach under the scrim.
-    readonly property string noticeAt: root.inspectorSheet && inspector.x <= body.width - 8 - notice.implicitWidth + 0.5 && notice.fits ? "sheet" : root.sidebarOverlay && root.sidebarVisible && navigation.x >= -0.5 ? "sidebar" : "toolbar"
+    // Where the window's connection shows while it is not live: where the
+    // user can press it. The toolbar, until an overlay asked for puts it
+    // under the scrim; then the overlay's own band, all through its slide in
+    // (the chip comes into view with it). The sheet keeps its chip, at the
+    // window's edge, while it slides out over the toolbar's place, and the
+    // chip there shrinks to its icon where a long tab leaves no room for
+    // its word; the list, which never covers the toolbar's chip, hands it
+    // back as it goes.
+    readonly property string noticeAt: root.inspectorSheet && notice.fits && (root.inspectorShown || inspector.x <= body.width - 8 - notice.implicitWidth + 0.5) ? "sheet" : root.sidebarOverlay && root.sidebarVisible ? "sidebar" : "toolbar"
     readonly property bool overlayActive: !root.settingsActive && ((root.sidebarOverlay && root.sidebarVisible) || (root.inspectorOverlay && root.inspectorShown))
     // The sidebar slides unless the system or the "Reduce motion" setting
     // asks for less motion; the inspector moves as the app's right panel
@@ -503,10 +505,10 @@ ShellWindow {
                 ownToggle: false
                 // As a sheet its width is the sheet's, not the panel's own.
                 resizable: !root.inspectorOverlay
-                // Room for the connection at the tab row's end, as a sheet,
-                // while there is a chip to show, all through the sheet's
-                // slide; none while the connection is live.
-                trailingInset: sheetNotice.width > 0 ? sheetNotice.width + 8 : 0
+                // Room for the connection at the tab row's end while the
+                // sheet shows its chip; none while the chip is in the
+                // toolbar or the connection is live.
+                trailingInset: root.noticeAt === "sheet" && sheetNotice.width > 0 ? sheetNotice.width + 8 : 0
                 width: inspector.openWidth - 1
             }
             // The connection while the sheet covers the toolbar's, at the
@@ -527,6 +529,9 @@ ShellWindow {
                     id: notice
 
                     anchors.verticalCenter: parent.verticalCenter
+                    // The only place in reach while the sheet's scrim lies
+                    // over the toolbar: the icon alone beside a long tab.
+                    compact: true
                     // What the tab row leaves: its margin, the shown tab
                     // whole, the scroll, "Open in centre" and add buttons,
                     // and the gaps either side of the chip.

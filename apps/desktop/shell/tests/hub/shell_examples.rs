@@ -824,9 +824,24 @@ fn publish_inspector(
     transition_ms: u64,
     open: bool,
 ) {
-    let tabs: Vec<Json> = kinds
+    let titled: Vec<(&str, &str)> = kinds.iter().map(|&kind| (kind, kind)).collect();
+    publish_titled_inspector(engine, &titled, active, transition_ms, open);
+}
+
+/// [`publish_inspector`] with a title per tab, as the user renamed them.
+fn publish_titled_inspector(
+    engine: &Engine,
+    titled: &[(&str, &str)],
+    active: &str,
+    transition_ms: u64,
+    open: bool,
+) {
+    let kinds: Vec<&str> = titled.iter().map(|&(kind, _)| kind).collect();
+    let tabs: Vec<Json> = titled
         .iter()
-        .map(|kind| serde_json::json!({"id": kind, "kind": kind, "title": kind, "dock": "panel"}))
+        .map(|(kind, title)| {
+            serde_json::json!({"id": kind, "kind": kind, "title": title, "dock": "panel"})
+        })
         .collect();
     Bridge::of(engine).publish(
         engine,
@@ -875,10 +890,7 @@ fn the_glass_chip_stays_in_sight_with_the_inspector_open() {
             "the inspector is in the window at {width}"
         );
         // The room the inspector's tab row leaves at its end for the chip.
-        let panel = find_where(&engine, example.item("glassInspector"), &|obj| {
-            engine.find_property(obj, "trailingInset").is_some()
-        })
-        .expect("the inspector has its RightPanel");
+        let panel = glass_tab_row(&example);
         let inset = |example: &Example| number(&example.engine, panel, "trailingInset");
         connected(&engine);
         example.advance(50);
@@ -903,6 +915,98 @@ fn the_glass_chip_stays_in_sight_with_the_inspector_open() {
             inset(&example),
             room,
             "the inspector's tabs leave room for the chip as a sheet only, at {width}"
+        );
+    }
+}
+
+/// The RightPanel in the glass example's inspector, which leaves the end of
+/// its tab row (`trailingInset`) to the sheet's chip.
+fn glass_tab_row(example: &Example) -> ObjectId {
+    let engine = &example.engine;
+    find_where(engine, example.item("glassInspector"), &|obj| {
+        engine.find_property(obj, "trailingInset").is_some()
+    })
+    .expect("the inspector has its RightPanel")
+}
+
+/// The glass example's inspector as a sheet (900 wide), settled with enough
+/// tabs to scroll on the last, `active`: one chip shows, at the tab row's
+/// end, where the user can press it, unclipped, in the sheet and the
+/// window; it leaves the row its controls and the active tab in view whole,
+/// and covers none of them.
+fn sheet_chip_leaves_the_tab_row_its_room(example: &Example, active: &str) {
+    let engine = &example.engine;
+    let shown = notices(example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    assert!(
+        lineage(engine, notice).any(|at| text(engine, at, "objectName") == "glassSheetNotice"),
+        "the chip is at the end of the sheet's tab row, not in the toolbar under the scrim"
+    );
+    let button =
+        find_where(engine, notice, &|obj| presses(engine, obj)).expect("the chip is a button");
+    assert!(reachable(example, button), "the user can press the chip");
+    let (cx, cy) = example.at(notice);
+    let (cw, ch) = (example.width(notice), number(engine, notice, "height"));
+    for at in lineage(engine, notice).skip(1) {
+        if engine.read_by_name(at, "clip") == Value::Bool(true) {
+            let (x, y) = example.at(at);
+            let (w, h) = (example.width(at), number(engine, at, "height"));
+            assert!(
+                cx >= x - 0.5 && cy >= y - 0.5 && cx + cw <= x + w + 0.5 && cy + ch <= y + h + 0.5,
+                "the chip at ({cx}, {cy}) {cw}x{ch} is clipped by {} at ({x}, {y}) {w}x{h}",
+                text(engine, at, "objectName")
+            );
+        }
+    }
+    let sheet = example.item("glassInspector");
+    let (sx, _) = example.at(sheet);
+    let sheet_end = sx + example.width(sheet);
+    let window = number(engine, example.root, "width");
+    assert!(
+        cx >= sx && cx + cw <= sheet_end && cx + cw <= window && cy >= 0.0,
+        "the chip at {cx}..{} is in the sheet at {sx}..{sheet_end} and the window",
+        cx + cw
+    );
+    assert_eq!(
+        number(engine, glass_tab_row(example), "trailingInset"),
+        cw + 8.0,
+        "the tab row leaves the chip its room"
+    );
+    let tabs = find_where(engine, sheet, &|obj| {
+        engine.find_property(obj, "overflowing").is_some()
+    })
+    .expect("the sheet has its tab row");
+    let (tx, _) = example.at(tabs);
+    let viewport = example.width(tabs);
+    let active = example.item(&format!("panelTab-{active}"));
+    assert!(
+        viewport >= example.width(active),
+        "the tab row has room for the active tab ({}) whole in {viewport}, in a sheet {} \
+         wide beside a chip {cw} wide",
+        example.width(active),
+        example.width(sheet),
+    );
+    let (ax, _) = example.at(active);
+    let active_end = ax + example.width(active);
+    assert!(
+        ax >= tx - 0.5 && active_end <= tx + viewport + 0.5,
+        "the tab row scrolls the active tab, at {ax}..{active_end}, into its view at \
+         {tx}..{}",
+        tx + viewport
+    );
+    let mut controls = vec!["panelAdd", "panelMaximize"];
+    if engine.read_by_name(tabs, "overflowing").to_boolean() {
+        controls.extend(["panelScrollLeft", "panelScrollRight"]);
+    }
+    for name in controls {
+        let control = example.item(name);
+        let (x, _) = example.at(control);
+        let end = x + example.width(control);
+        assert!(
+            example.shown(control) && x >= tx + viewport && end <= cx && end <= sheet_end,
+            "{name} at {x}..{end} shows between the tabs (to {}) and the chip (at {cx})",
+            tx + viewport
         );
     }
 }
@@ -934,63 +1038,62 @@ fn the_glass_sheet_chip_leaves_the_tab_row_its_room() {
         }),
     );
     example.advance(1000);
+    sheet_chip_leaves_the_tab_row_its_room(&example, "notes");
+}
 
-    let shown = notices(&example);
-    assert_eq!(shown.len(), 1, "one chip shows");
-    let notice = shown[0];
+/// The glass example's inspector as a sheet (900 wide), its shown tab
+/// renamed to something long, while the MC is slow: the tab row has no room
+/// for the chip's word, so the chip shows as its icon at the row's end,
+/// where the user can still press it, rather than in the toolbar the sheet's
+/// scrim puts out of reach.
+#[test]
+fn the_glass_sheet_chip_stays_reachable_beside_a_long_tab() {
+    let width = 900.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    let titled = [
+        ("diff", "diff"),
+        ("files", "files"),
+        ("browser", "browser"),
+        ("terminal", "terminal"),
+        (
+            "notes",
+            "Notes on why the reconnect flow keeps the old socket open",
+        ),
+    ];
+    publish_titled_inspector(&engine, &titled, "notes", 0, true);
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    sheet_chip_leaves_the_tab_row_its_room(&example, "notes");
+}
+
+/// The glass example's chip in its toolbar, `frame` frames into a slide:
+/// the user can press it, so no overlay's scrim lies over the toolbar.
+fn toolbar_chip_in_reach(example: &Example, notice: ObjectId, frame: usize) {
+    let engine = &example.engine;
     assert!(
-        lineage(&engine, notice).any(|at| text(&engine, at, "objectName") == "glassSheetNotice"),
-        "the chip is at the end of the sheet's tab row"
+        lineage(engine, notice).any(|at| text(engine, at, "objectName") == "glassTitleBand"),
+        "the chip is in the toolbar, the sheet's tab row or the list's band, {frame} \
+         frames into the slide"
     );
-    let sheet = example.item("glassInspector");
-    let (sx, _) = example.at(sheet);
-    let sheet_end = sx + example.width(sheet);
-    let (cx, _) = example.at(notice);
-    let tabs = find_where(&engine, sheet, &|obj| {
-        engine.find_property(obj, "overflowing").is_some()
-    })
-    .expect("the sheet has its tab row");
-    let (tx, _) = example.at(tabs);
-    let viewport = example.width(tabs);
-    let active = example.item("panelTab-notes");
+    let button =
+        find_where(engine, notice, &|obj| presses(engine, obj)).expect("the chip is a button");
     assert!(
-        viewport >= example.width(active),
-        "the tab row has room for the active tab ({}) whole in {viewport}, in a sheet {} \
-         wide beside a chip {} wide",
-        example.width(active),
-        example.width(sheet),
-        example.width(notice)
+        reachable(example, button),
+        "the toolbar's chip is out of reach under the scrim {frame} frames into the slide"
     );
-    let (ax, _) = example.at(active);
-    let active_end = ax + example.width(active);
-    assert!(
-        ax >= tx - 0.5 && active_end <= tx + viewport + 0.5,
-        "the tab row scrolls the active tab, at {ax}..{active_end}, into its view at \
-         {tx}..{}",
-        tx + viewport
-    );
-    let mut controls = vec!["panelAdd", "panelMaximize"];
-    if engine.read_by_name(tabs, "overflowing").to_boolean() {
-        controls.extend(["panelScrollLeft", "panelScrollRight"]);
-    }
-    for name in controls {
-        let control = example.item(name);
-        let (x, _) = example.at(control);
-        let end = x + example.width(control);
-        assert!(
-            example.shown(control) && x >= tx + viewport && end <= cx && end <= sheet_end,
-            "{name} at {x}..{end} shows between the tabs (to {}) and the chip (at {cx})",
-            tx + viewport
-        );
-    }
 }
 
 /// The glass example's inspector sliding in as a sheet (900 wide) while the
-/// MC is slow, and out again: the chip stays in view all the way, in the
-/// toolbar until the sheet covers it, then at the end of the sheet's tab
-/// row, and back.
+/// MC is slow, and out again: one chip all the way, in the sheet's tab row
+/// from the moment the sheet's scrim puts the toolbar out of reach, kept to
+/// the window's edge while the sheet slides, and back to the toolbar once
+/// the sheet has slid off it; the tab row keeps room at its end only on the
+/// frames the chip is there.
 #[test]
-fn the_glass_chip_stays_in_view_while_the_sheet_slides() {
+fn the_glass_chip_stays_reachable_while_the_sheet_slides() {
     let width = 900.0;
     let mut example = Example::install("glass", width);
     let engine = example.engine.clone();
@@ -1000,8 +1103,9 @@ fn the_glass_chip_stays_in_view_while_the_sheet_slides() {
     example.advance(1000);
     let sheet = example.item("glassInspector");
     let sheet_notice = example.item("glassSheetNotice");
+    let tab_row = glass_tab_row(&example);
     let slide = |example: &mut Example, open: bool| {
-        let mut places = Vec::new();
+        let mut places = vec![!open];
         for frame in 0..40 {
             example.advance(16);
             let shown = notices(example);
@@ -1011,13 +1115,27 @@ fn the_glass_chip_stays_in_view_while_the_sheet_slides() {
                 "one chip shows {frame} frames into the slide"
             );
             let notice = shown[0];
+            let in_sheet = lineage(&engine, notice).any(|at| at == sheet_notice);
+            if !in_sheet {
+                toolbar_chip_in_reach(example, notice, frame);
+            }
             let (x, y) = example.at(notice);
             let end = x + example.width(notice);
             assert!(
                 x >= 0.0 && end <= width && y >= 0.0,
                 "the chip at {x}..{end} is in the window {frame} frames into the slide"
             );
-            let in_sheet = lineage(&engine, notice).any(|at| at == sheet_notice);
+            let inset = number(&engine, tab_row, "trailingInset");
+            let room = if in_sheet {
+                example.width(sheet_notice) + 8.0
+            } else {
+                0.0
+            };
+            assert_eq!(
+                inset, room,
+                "the tab row keeps room for the chip only while it shows there, {frame} \
+                 frames into the slide (the chip in the sheet: {in_sheet})"
+            );
             if !in_sheet && example.visible(sheet) {
                 let edge = example.at(sheet).0;
                 assert!(
@@ -1097,6 +1215,71 @@ fn the_glass_chip_stays_reachable_with_the_sidebar_over_the_content() {
         "the chip at {x}..{end} sits between the list's toggle (to {toggle_end}) and its \
          edge ({list_end})"
     );
+}
+
+/// The thread list as LayoutController publishes it for a 640-wide window:
+/// over the content, open or put away.
+fn publish_overlay_list(engine: &Engine, open: bool) {
+    Bridge::of(engine).publish(
+        engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": !open,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": true,
+            "contentMinimumWidth": 480,
+            "zoom": 1.0,
+        }),
+    );
+}
+
+/// The glass example 640 wide while the MC is slow, its list sliding in
+/// over the content and out again, frame by frame: one chip all the way,
+/// never in the toolbar while the list's scrim lies over it; in the list's
+/// band while the list is asked for, and back in the toolbar once it is put
+/// away.
+#[test]
+fn the_glass_chip_stays_reachable_while_the_list_slides() {
+    let width = 640.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    publish_overlay_list(&engine, false);
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    let band = example.item("glassSidebarNotice");
+    let in_band = |example: &Example| {
+        let shown = notices(example);
+        shown.len() == 1 && lineage(&example.engine, shown[0]).any(|at| at == band)
+    };
+    assert!(!in_band(&example), "the chip starts in the toolbar");
+    for open in [true, false] {
+        publish_overlay_list(&engine, open);
+        let mut places = vec![!open];
+        for frame in 0..30 {
+            example.advance(16);
+            let shown = notices(&example);
+            assert_eq!(
+                shown.len(),
+                1,
+                "one chip shows {frame} frames into the list's slide (open: {open})"
+            );
+            let here = in_band(&example);
+            if !here {
+                toolbar_chip_in_reach(&example, shown[0], frame);
+            }
+            if places.last() != Some(&here) {
+                places.push(here);
+            }
+        }
+        assert_eq!(
+            places,
+            [!open, open],
+            "the chip moves once, between the toolbar and the list's band"
+        );
+    }
 }
 
 /// DefaultShell in narrow windows, a thread open whose computer, with a long

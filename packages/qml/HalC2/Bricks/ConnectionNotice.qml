@@ -55,7 +55,13 @@ Item {
     // (the icon and a letter or two) shows no chip, and the window's
     // connection goes to the next place on screen.
     property real maximumWidth: Infinity
-    readonly property real minimumWidth: (flat ? 8 : 20) + Theme.icon.md + Theme.space.sm + 2 * Theme.type.meta.size
+    // For a place that is the window's only one in reach (a sheet over the
+    // rest): with no room for the word the chip is its icon alone, whose
+    // tooltip and accessible name still say it all.
+    property bool compact: false
+    readonly property real wordWidth: (flat ? 8 : 20) + Theme.icon.md + Theme.space.sm + 2 * Theme.type.meta.size
+    readonly property bool bare: compact && maximumWidth < wordWidth
+    readonly property real minimumWidth: compact ? (flat ? 4 : 10) + Theme.icon.md : wordWidth
     readonly property bool fits: maximumWidth >= minimumWidth
     // A brick's place for the window's connection, by preference (0 first);
     // -1, a shell's own notice, shows wherever it is.
@@ -235,7 +241,8 @@ Item {
 
         objectName: "connectionNoticeButton"
         anchors.fill: parent
-        implicitWidth: chipRow.implicitWidth + (notice.flat ? 8 : 20)
+        // The icon alone sits in a circle.
+        implicitWidth: chipRow.implicitWidth + (notice.bare ? (notice.flat ? 4 : 10) : notice.flat ? 8 : 20)
         implicitHeight: chipRow.implicitHeight + (notice.flat ? 4 : 10)
         hoverEnabled: true
         Accessible.name: notice.plainTip
@@ -271,6 +278,7 @@ Item {
                     id: status
 
                     objectName: "connectionNoticeStatus"
+                    visible: !notice.bare
                     // A long word (a computer's label) elides rather than
                     // widening the area the chip is in; the tooltip and the
                     // accessible name keep all of it.
