@@ -33,6 +33,28 @@ defmodule HalC2.Test.StopSignalTest do
     assert {_, 3} = run(script)
   end
 
+  test "a run halts after the exit hooks registered before it" do
+    # As `mix test --listen-on-stdin` registers its restart before test_helper.exs runs.
+    script = """
+    System.at_exit(fn _ -> IO.puts("EARLIER HOOK") end)
+    HalC2.Test.StopSignal.fail_run(200)
+    """
+
+    assert {out, 0} = run(script)
+    assert out =~ "EARLIER HOOK"
+  end
+
+  test "a run's last log messages reach its output" do
+    script = """
+    HalC2.Test.StopSignal.fail_run(200)
+    require Logger
+    Logger.error("LAST WORDS")
+    """
+
+    assert {out, 0} = run(script)
+    assert out =~ "LAST WORDS"
+  end
+
   # Runs `script` in a VM of its own; one that does not end is killed by the pid it started with.
   defp run(script) do
     paths = Enum.flat_map(:code.get_path(), &["-pa", to_string(&1)])

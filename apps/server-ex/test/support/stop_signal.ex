@@ -26,7 +26,20 @@ defmodule HalC2.Test.StopSignal do
         :erlang.halt(143, flush_timeout: flush_timeout)
       end)
 
-    # The first hook registered runs last, with the status the others settled on.
-    System.at_exit(fn status -> :erlang.halt(status, flush_timeout: flush_timeout) end)
+    # Deferred to a later round of exit hooks, so it halts after every hook registered
+    # before it too (`mix test --listen-on-stdin` registers its restart before this
+    # runs), with the status they settled on. The CLI flushes Logger only after its
+    # hooks, so this flushes it first.
+    System.at_exit(fn _ ->
+      System.at_exit(fn status ->
+        flush_logger(flush_timeout)
+        :erlang.halt(status, flush_timeout: flush_timeout)
+      end)
+    end)
+  end
+
+  defp flush_logger(timeout) do
+    task = Task.async(&Logger.flush/0)
+    Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill)
   end
 end

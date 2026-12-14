@@ -302,8 +302,9 @@ jobs:
     # both install steps' own 10-minute limits, with room to spare, so a stalled
     # download can't cancel a passing suite: at 15 one was cancelled as it finished
     # (#1494). The time is the sync suite; the Test step ends by listing the slowest
-    # tests and modules.
-    timeout-minutes: 40
+    # tests and modules. The Test step has 30 of these; the rest covers setup, whose
+    # install steps can each take up to their own limit before it starts.
+    timeout-minutes: 45
     env:
       MIX_ENV: test
     defaults:
