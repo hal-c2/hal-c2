@@ -38,8 +38,16 @@ defmodule HalC2.Test.StopSignal do
     end)
   end
 
+  # Unlinked, so a flush that crashes cannot take the hook down before its halt.
   defp flush_logger(timeout) do
-    task = Task.async(&Logger.flush/0)
-    Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill)
+    {pid, ref} = spawn_monitor(&Logger.flush/0)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      timeout ->
+        Process.exit(pid, :kill)
+        :ok
+    end
   end
 end
