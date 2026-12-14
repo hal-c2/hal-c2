@@ -372,8 +372,11 @@ jobs:
       - name: Test
         timeout-minutes: 33
         run: |
-          echo "::notice::a hung run uploads the BEAM's crash dump as the mc-crash-dump artifact"
-          timeout --signal=USR1 --kill-after=60 30m mix test
+          timeout --signal=USR1 --kill-after=60 30m mix test || {
+            status=$?
+            [ "$status" = 124 ] && echo "::error::mix test hung; the BEAM's crash dump is the mc-crash-dump artifact"
+            exit "$status"
+          }
         env:
           HAL_C2_TEST_SLOWEST: 25
           ERL_CRASH_DUMP: ${{ runner.temp }}/erl_crash.dump
@@ -689,8 +692,10 @@ jobs:
         run: cargo build --locked --release --manifest-path ../../native/mermaid/Cargo.toml
 
       - name: Scenarios
+        timeout-minutes: 33
         env:
           DIRS: ${{ matrix.dirs }}
+          ERL_CRASH_DUMP: ${{ runner.temp }}/erl_crash.dump
         run: |
           if [ "$DIRS" = rest ]; then
             globs=$(cd ../../features && find . -name '*.feature' -printf '%h\n' | sed 's|^\./||' | sort -u \
@@ -701,7 +706,22 @@ jobs:
           echo "$globs"
           # scenario_home_test.exs runs here as well: this is the job whose `node` is
           # vite-plus's shim, which a scenario's $HOME must not cut off from its home (#1944).
-          HAL_C2_FEATURES="$globs" mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
+          # A hung run leaves a crash dump, as in the mc job's Test step.
+          HAL_C2_FEATURES="$globs" timeout --signal=USR1 --kill-after=60 30m \
+            mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs || {
+            status=$?
+            [ "$status" = 124 ] && echo "::error::the scenarios hung; the BEAM's crash dump is the mc-scenarios-crash-dump-${{ strategy.job-index }} artifact"
+            exit "$status"
+          }
+
+      - name: Upload the crash dump
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mc-scenarios-crash-dump-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/erl_crash.dump
+          if-no-files-found: ignore
+          retention-days: 3
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
