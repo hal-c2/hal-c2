@@ -156,6 +156,7 @@ defmodule HalC2.Test.Mc do
     :ok = HalC2.Orchestration.Recovery.continue()
     # Threads from before the search index are indexed, as at boot.
     HalC2.Search.backfill()
+    :ok = HalC2.Projects.drop_deleted_overrides()
     :ok = HalC2.Projects.auto_pull()
     :ok = HalC2.Projects.identify_repositories()
     mc

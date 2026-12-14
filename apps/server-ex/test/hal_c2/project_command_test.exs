@@ -50,4 +50,38 @@ defmodule HalC2.ProjectCommandTest do
     assert {:ok, ["Removed " <> _]} = ProjectCommand.run(["remove", "api", "--force"], dir, dir)
     assert {:ok, []} = ProjectCommand.run(["list"], dir, dir)
   end
+
+  # With the MC stopped no Settings runs to drop the removed project's overrides; the
+  # MC drops them as it starts, and keeps those of ids that are not projects here.
+  test "overrides of a project removed with the MC stopped are dropped when the MC starts",
+       %{tmp_dir: dir} do
+    root = Path.join(dir, "api")
+    File.mkdir_p!(root)
+    start_supervised!({HalC2.Store, path: HalC2.Store.home_path()})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.Shell)
+    {:ok, ["Added " <> line]} = ProjectCommand.perform(%{"command" => "add", "folder" => root})
+    [id | _] = String.split(line, "\t")
+    for service <- [HalC2.Shell, HalC2.Streams, HalC2.Store], do: stop_supervised!(service)
+
+    settings = Path.join(HalC2.Paths.config_dir(), "settings.json")
+    File.mkdir_p!(Path.dirname(settings))
+
+    File.write!(
+      settings,
+      Jason.encode!(%{
+        "projectSettingsOverrides" => %{id => %{"defaultAutoPull" => true}, "other" => %{}}
+      })
+    )
+
+    assert {:ok, ["Removed " <> _]} = ProjectCommand.run(["remove", "api"], dir, dir)
+
+    start_supervised!({HalC2.Store, path: HalC2.Store.home_path()})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.Settings)
+    assert Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"], id)
+
+    assert :ok = HalC2.Projects.drop_deleted_overrides()
+    assert Map.keys(HalC2.Settings.settings()["projectSettingsOverrides"]) == ["other"]
+  end
 end
