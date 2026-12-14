@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36677
+#   https://github.com/pingdotgg/t3code/pull/33857
+#   https://github.com/pingdotgg/t3code/pull/34620
+#   https://github.com/pingdotgg/t3code/pull/36855
+#   https://github.com/pingdotgg/t3code/pull/34581
 #   https://github.com/pingdotgg/t3code/pull/27141
 #   https://github.com/pingdotgg/t3code/pull/27221
 #   https://github.com/pingdotgg/t3code/pull/16926
@@ -12,6 +17,11 @@
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/25837
 #   https://github.com/pingdotgg/t3code/pull/17885
+#   https://github.com/pingdotgg/t3code/pull/33591
+#   https://github.com/pingdotgg/t3code/pull/32899
+#   https://github.com/pingdotgg/t3code/pull/32902
+#   https://github.com/pingdotgg/t3code/pull/34163
+#   https://github.com/pingdotgg/t3code/pull/22425
 #   apps/server-ex/priv/mcp_tools.json (hal_c2_thread_interrupt, holdQueue)
 #   packages/contracts/src/orchestrationV2.ts (message.dispatch dispatchMode and deliveryIntent,
 #     queued-run.cancel, queued-run.edit, queued-run.reorder, queued-message.promote-to-steer,
@@ -196,7 +206,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #27141: Antigravity ignored the cancel of a restarted turn; Stop then looked only for
   # the new attempt's turn, found none, and the old turn blocked every later message.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Stopping during a restart also stops the turn the provider did not give up
     Given "t1" has a running turn on a provider that ignores a request to end its turn
     And the user sent "Instead" to "t1" to restart the active turn
@@ -422,6 +432,21 @@ Feature: Queueing, steering and restarting
     And the run for "Something else" has ordinal 2
     And the thread's latest run is the run for "A"
 
+  # Upstream #34620: queued messages and task results now run in request order, preserving manual reordering.
+  @backlog @mc @priority-high
+  Scenario: A later delegated result waits behind an earlier queued message
+    Given "t1" has a running turn and a queued message "Next"
+    And a delegated task finishes after "Next" was queued
+    When the running turn completes
+    Then "Next" starts before the turn carrying the task result
+
+  # Upstream #34620: queued messages and task results now run in request order, preserving manual reordering.
+  @backlog @mc @priority-high
+  Scenario: Ordering delegated results by request time preserves manual message order
+    Given the user moved queued message "B" ahead of "A" while a turn was running
+    When a delegated task finishes and the running turn ends
+    Then "B" runs before "A" and both precede the later result
+
   @mc
   Scenario: A queued delegated task result runs before the user's queued messages
     Given "t1" has a running turn and a queued message "Next"
@@ -536,7 +561,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #27221: messages from agents, MCP tools and scheduled tasks that arrived while the
   # thread was busy joined the hold, and nobody ever resumed it (165 issue dispatches sat held).
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A held message no person wrote starts once the thread completes a run
     Given "t1" has a held queued message "A" the user wrote
     And <source> queued "B" on "t1" while a turn was running
@@ -551,7 +576,7 @@ Feature: Queueing, steering and restarting
       | a scheduled task |
 
   # Upstream #27221
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A run that did not complete releases nothing held
     Given another agent's message "B" is held on "t1"
     When <ending>
@@ -565,7 +590,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #17885: a Claude wake queued while a run was settling took on an older held user
   # message, so it never started and its subagents stayed Running after they finished.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: A provider's wake queued while a run settles starts past an older held message
     Given "t1" on Claude has a held queued message "A"
     And a run of "t1" is settling
@@ -574,7 +599,7 @@ Feature: Queueing, steering and restarting
     And "A" is still queued
 
   # Upstream #17885: a wake does not pass the hold once the user has stopped the run.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A provider's wake does not pass a held message once the user stopped the run
     Given "t1" on Claude has a held queued message "A"
     And the user stopped the running turn of "t1"
@@ -619,7 +644,8 @@ Feature: Queueing, steering and restarting
       | /compact | Context compaction must run as a separate turn. Queue it or wait for the active turn to finish. |
       | /logout  | Signing out must run as a separate turn. Queue it or wait for the active turn to finish.        |
 
-  @mc
+  # Replaced by the scenario below (upstream #20184).
+  @mc @dropped
   Scenario Outline: A turn that is compacting or signing out cannot be steered
     Given "t1" has a running turn started by "<command>" sent by itself
     When the user sends "Also check the docs" to "t1" as a steer
@@ -631,8 +657,8 @@ Feature: Queueing, steering and restarting
       | /logout  | Wait for sign-out to finish before steering the thread.           |
 
   # Upstream #20184 queues these steers instead of refusing them, so the message is no
-  # longer stuck in the composer. Replaces the scenario above once the MC carries it.
-  @mc @backlog
+  # longer stuck in the composer.
+  @mc
   Scenario Outline: A steer sent while a thread compacts or signs out is queued
     Given "t1" has a running turn started by "<command>" sent by itself
     When the user sends "Also check the docs" to "t1" as a steer
@@ -644,6 +670,16 @@ Feature: Queueing, steering and restarting
       | /compact |
       | /logout  |
 
+  # A steer queued behind the compaction is still a steer, not the user sending a message:
+  # it leaves a queue held by a Stop or a restart held.
+  @mc
+  Scenario: A steer queued behind a compaction leaves a held queue held
+    Given "t1" has a held queued message "A"
+    And a turn no person started is running "/compact" on "t1"
+    When the user sends "Also check the docs" to "t1" as a steer
+    Then "Also check the docs" is queued to run after the active turn
+    And "A" is still held
+
   @shared @backlog
   Scenario: The composer offers to queue while the thread compacts
     Given the user's follow-up behaviour is to steer
@@ -653,7 +689,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #25837: Send now on a queued message during a compaction did nothing; it now stops
   # the compaction and runs the message next, leaving the context uncompacted.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: Sending a queued message now during a compaction skips the compaction
     Given "t1" is running "/compact" and "<message>" is queued
     When the user sends "<message>" now
@@ -682,3 +718,78 @@ Feature: Queueing, steering and restarting
       | action                           |
       | promote "Next" to a steer        |
       | resume the queue of "t1"         |
+
+  # Upstream #33591: a queued message sent without a model ran on the thread's old model even
+  # after the user picked another for a message ahead of it.
+  @backlog @mc
+  Scenario: A queued message without a model uses the model picked ahead of it
+    Given the thread runs on "gpt-6"
+    And the user queued a message on "claude-opus" and then one without a model
+    When the second message runs
+    Then it runs on "claude-opus"
+
+  # Upstream #32899: a restarted message whose turn had already ended was lost.
+  @backlog @mc
+  Scenario: A restart that misses its turn starts a new turn
+    Given the user asked to restart the running turn with a new message
+    When the turn ends before the restart reaches it
+    Then the message starts a new turn
+  # Upstream #32902: a restart send to a running Claude thread failed, because Claude cannot
+  # redirect a running turn; it now queues the message first and stops the turn.
+  @backlog @mc @plugin-claude
+  Scenario: A restart on a provider that cannot redirect a running turn stops it and runs the message next
+    Given "t1" runs a Claude turn and has a held queued message "Old"
+    When an agent sends "Instead" to "t1" to restart the active turn
+    Then "Instead" is first in the queue and not held
+    And the running turn is stopped
+    And a run for "Instead" starts when the stopped turn ends
+    And "Old" stays held
+    And the send reports that the turn was restarted
+
+  # Upstream #34163: an agent's automatic send to a thread whose run was being stopped was taken
+  # as a steer and refused; it now queues like the user's own send.
+  @backlog @mc
+  Scenario: An agent's automatic send while a turn is being stopped queues
+    Given "t1" has a running turn and a queued message "Next"
+    And the user stopped the running turn of "t1" and the provider is still stopping it
+    When an agent sends "Also" to "t1" with automatic delivery
+    Then "Also" is queued after "Next" without steering the stopping turn
+    And the queue stays held as the user's Stop left it
+
+  # Upstream #22425: a turn that succeeded on another provider released a queue that was held
+  # by a usage limit, so each queued message ran into the limit and was used up.
+  @backlog @mc
+  Scenario: A queue held by one provider's limit stays held after another provider's turn
+    Given "t1" has messages for Codex queued, held because Codex reached its usage limit
+    When the user finishes a turn on "t1" with Claude
+    Then the Codex messages stay queued and held
+  # Upstream #34581: a steer sent while the thread's worktree was still being set up waited for
+  # the turn to end, as a queued message.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer sent while the worktree is set up joins the turn when it starts
+    Given thread "t1" is still setting up its worktree for its first turn
+    When the user steers "t1" with "use pnpm"
+    Then "use pnpm" is delivered to the turn as soon as it starts
+    And it does not wait for the turn to end
+
+  # Upstream #36677: Resume keeps unaccepted replacement images.
+  @backlog @mc @shared @priority-high
+  Scenario: Resume sends an unaccepted replacement with its images
+    Given the user restarted a turn with replacement text and an image and stopped it before acceptance
+    When the user resumes the turn
+    Then the provider receives the replacement text and image as the current request
+    And later resumes do not resend accepted input
+
+  # Upstream #33857: a send to an idle thread with a queue now waits behind it.
+  @backlog @mc @shared @priority-high
+  Scenario: A new send waits behind work already queued on an idle thread
+    Given a run just ended and an earlier queued message is ready
+    When the user sends another message before the queue advances
+    Then the earlier message runs first and the new message waits its turn
+
+  # Upstream #36855: a steer that missed its turn used to appear under the previous run.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer that misses its turn appears in the run it starts
+    Given the provider finished the turn before accepting a steer
+    When the steer starts the next run
+    Then its message appears once in that run before the answer or start error

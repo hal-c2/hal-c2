@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29149
+#   https://github.com/pingdotgg/t3code/pull/36360
+#   https://github.com/pingdotgg/t3code/pull/35913
+#   https://github.com/pingdotgg/t3code/pull/30976
+#   https://github.com/pingdotgg/t3code/pull/27588
 #   https://github.com/pingdotgg/t3code/pull/18143
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/23899
@@ -24,6 +29,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30564
 #   https://github.com/pingdotgg/t3code/pull/30375
 #   https://github.com/pingdotgg/t3code/pull/29810
+#   https://github.com/pingdotgg/t3code/pull/24545
 Feature: Agents managing queues, projects, worktrees and pull requests through MCP
   Beyond threads themselves, an agent can manage queued messages, answer
   questions, decide the approvals of the workers it delegated to, register
@@ -437,3 +443,38 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
   Scenario: An agent's guide requests are named in the thread's work log
     When the agent of "caller" starts review guides and later reads one
     Then the work log reads "Started review guides" and "Read a review guide"
+
+  # Upstream #36360: a successful Claude or Pi handoff completes the old run and starts its continuation.
+  # Upstream #24545: a handoff that worked marked the old run as interrupted by the provider.
+  @backlog @mc @shared
+  Scenario: A handoff that worked does not show the old run as interrupted
+    When the agent of "caller" hands off to a worktree on new branch "feature/x" with a continuation prompt
+    And the continuation starts in the worktree
+    Then the thread does not show the run before the handoff as interrupted
+  # Upstream #27588: an agent's clone took the two-minute deadline of a clone a client waits on,
+  # and its failure did not say it had timed out.
+  @backlog @mc
+  Scenario: An agent's clone is not cut off after two minutes
+    Given the agent of "caller" clones a repository that takes five minutes to transfer
+    Then the clone keeps running until git finishes
+    And a clone that does time out fails saying it timed out
+
+  # Upstream #29149: a null model selection options value is treated as omitted.
+  @backlog @mc @priority-high
+  Scenario: A project model accepts null options
+    When an agent updates the project's default model with null options
+    Then the update succeeds as if the options were omitted
+
+  # Upstream #35913: read_pull_request_guide reads no-checkout hosts through the caller's project.
+  @backlog @mc
+  Scenario: An agent reads a public review guide without a matching checkout
+    Given no local project matches a public pull request on a host that supports remote reads
+    When the agent requests its review guide
+    Then the MC reads the guide using the caller's project
+
+  # Upstream #30976: MCP list tools rejected a limit above their hidden maximum with a schema error
+  # instead of clamping it to the maximum like hal_c2_thread_read does.
+  @backlog @mc
+  Scenario: MCP list tools clamp oversized limit arguments instead of failing
+    When an agent calls "hal_c2_project_list", "hal_c2_queue_list", or "hal_c2_preview_list" with a limit above its maximum
+    Then the MC clamps the limit to the tool's upper bound and returns results instead of failing argument validation

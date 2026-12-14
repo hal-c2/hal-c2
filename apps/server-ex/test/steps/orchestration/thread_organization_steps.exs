@@ -418,4 +418,204 @@ defmodule HalC2.Steps.Orchestration.ThreadOrganization do
     assert organized == Map.take(context[{:organized, thread}], Map.keys(organized))
     organized
   end
+
+  # --- automatic settling and what brings a settled thread back --------------------
+
+  # The sweep's command (`HalC2.Orchestration.Settlement`), from a snapshot of the stream.
+  defp auto_settle_command(context, thread) do
+    state = World.state(context, thread)
+
+    %{
+      "type" => "thread.auto-settle",
+      "commandId" => "server:auto-settle:#{System.unique_integer([:positive])}",
+      "threadId" => World.thread_id(context, thread),
+      "snapshotAt" => HalC2.Projection.JS.iso(state.updated_at),
+      "settledAt" => World.iso_from_now(0)
+    }
+  end
+
+  step "the MC settles {string} automatically", %{args: [thread]} = context do
+    command = auto_settle_command(context, thread)
+
+    Map.merge(context, %{
+      thread: thread,
+      reply: World.normalize_reply(HalC2.Orchestration.dispatch(command))
+    })
+  end
+
+  # Done four days ago, so nothing but the race holds the settle back.
+  step "the MC decided to settle {string} automatically", %{args: [thread]} = context do
+    at = World.iso_from_now(-World.days(4))
+
+    context =
+      context
+      |> World.patch_thread(thread, %{"createdAt" => at})
+      |> World.add_message(thread, "user", "Ship it", at)
+      |> World.add_run(thread, "completed", at)
+
+    Map.put(context, :auto_settle, auto_settle_command(context, thread))
+  end
+
+  step "a client unsettles {string} before the MC's settle is applied",
+       %{args: [thread]} = context do
+    organize(context, thread, "thread.unsettle") |> ok!()
+  end
+
+  step "the MC's automatic settle is applied", context do
+    Map.put(
+      context,
+      :reply,
+      World.normalize_reply(HalC2.Orchestration.dispatch(context.auto_settle))
+    )
+  end
+
+  # A settled thread whose agent works on (a turn the user did not start, such as a
+  # delegated task's result waking it) and then asks the user something.
+  step ~r/^the provider raises (?<need>an approval request|a question for the user) on "(?<thread>[^"]+)"$/,
+       %{args: [need, thread]} = context do
+    context = World.running_turn(context, thread)
+
+    context =
+      World.patch_thread(context, thread, %{
+        "settledOverride" => "settled",
+        "settledAt" => World.iso_from_now(0),
+        "unsettledAt" => nil
+      })
+
+    {pid, runtime} = World.codex_runtime(context, thread)
+    id = 900_000 + System.unique_integer([:positive])
+
+    request =
+      case need do
+        "an approval request" ->
+          {:request, id, "item/commandExecution/requestApproval",
+           %{"itemId" => "approval-#{id}", "command" => "rm -rf build"}}
+
+        "a question for the user" ->
+          {:request, id, "item/tool/requestUserInput",
+           %{
+             "itemId" => "question-#{id}",
+             "questions" => [
+               %{
+                 "id" => "color",
+                 "question" => "Which color?",
+                 "options" => [%{"label" => "Red"}]
+               }
+             ]
+           }}
+      end
+
+    send(pid, {:json_rpc, runtime.conn, request})
+
+    World.await_state(context, thread, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+    end)
+
+    context
+  end
+
+  # A request with no question in it (Codex keeps no `allowCustomAnswer`): dismissed at once.
+  step "the provider raises a question nobody could answer on {string}",
+       %{args: [thread]} = context do
+    context = World.running_turn(context, thread)
+
+    context =
+      World.patch_thread(context, thread, %{
+        "settledOverride" => "settled",
+        "settledAt" => World.iso_from_now(0),
+        "unsettledAt" => nil
+      })
+
+    {pid, runtime} = World.codex_runtime(context, thread)
+    id = 900_000 + System.unique_integer([:positive])
+
+    send(
+      pid,
+      {:json_rpc, runtime.conn,
+       {:request, id, "item/tool/requestUserInput",
+        %{"itemId" => "question-#{id}", "questions" => []}}}
+    )
+
+    World.await_state(context, thread, fn state ->
+      requests = HalC2.StreamState.list(state, "runtime-request")
+      requests != [] and Enum.all?(requests, &(&1["status"] != "pending"))
+    end)
+
+    context
+  end
+
+  step "thread {string} is still settled", %{args: [thread]} = context do
+    assert %{"settledOverride" => "settled", "unsettledAt" => nil} = World.thread(context, thread)
+    context
+  end
+
+  step "the request is pending on {string}", %{args: [thread]} = context do
+    assert Enum.any?(
+             World.entities(context, thread, "runtime-request"),
+             &(&1["status"] == "pending")
+           )
+
+    context
+  end
+
+  # As a message brings a settled thread back: no override is left, so it can settle
+  # again once the user is done with it.
+  step "thread {string} is no longer settled", %{args: [thread]} = context do
+    organized = World.thread(context, thread)
+    assert %{"settledOverride" => nil, "settledAt" => nil} = organized
+    assert is_binary(organized["unsettledAt"])
+    context
+  end
+
+  # --- the user's newest message waiting for its turn --------------------------------
+
+  @offsets %{
+    "30 seconds ago" => -30_000,
+    "30 seconds from now" => 30_000,
+    "5 minutes ago" => -300_000,
+    "5 minutes from now" => 300_000
+  }
+
+  step ~r/^the user's newest message on "(?<thread>[^"]+)" is stamped (?<stamped>.+) and no turn has picked it up$/,
+       %{args: [thread, stamped]} = context do
+    World.add_message(context, thread, "user", "Ship it", World.iso_from_now(@offsets[stamped]))
+  end
+
+  step "the user's newest message on {string} arrived 30 seconds ago",
+       %{args: [thread]} = context do
+    World.add_message(context, thread, "user", "Ship it", World.iso_from_now(-30_000))
+    |> Map.put(:thread, thread)
+  end
+
+  step "a turn requested after that message has ended", context do
+    World.add_run(context, context.thread, "completed", World.iso_from_now(-20_000))
+  end
+
+  # The MC records a provider session that failed on the run it was taking.
+  step "the provider session of {string} is in an error state", %{args: [thread]} = context do
+    World.add_run(context, thread, "failed", World.iso_from_now(-90_000))
+  end
+
+  # The ids `HalC2.AgentSessions` gives an imported message and its turn item.
+  step "the newest message on {string} was imported from an agent session a minute ago",
+       %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+    at = World.iso_from_now(-60_000)
+
+    context
+    |> World.add_message(thread, "user", "Ship it", at, %{
+      "id" => "#{id}:000001",
+      "creationSource" => "server"
+    })
+    |> World.put_entity(thread, "turn-item", "agent-session-import:turn-item:#{id}:000001", %{
+      "s" => %{
+        "id" => "agent-session-import:turn-item:#{id}:000001",
+        "threadId" => id,
+        "type" => "user_message",
+        "messageId" => "#{id}:000001",
+        "status" => "completed",
+        "updatedAt" => at
+      }
+    })
+  end
 end
