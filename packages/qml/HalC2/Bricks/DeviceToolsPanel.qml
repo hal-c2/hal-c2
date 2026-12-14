@@ -271,24 +271,40 @@ Rectangle {
             }
         }
 
-        Text {
-            objectName: "toolsError"
-            x: 12
-            width: parent.width - 24
+        Item {
+            width: parent.width
             visible: root.view !== null && root.view.error.length > 0
-            wrapMode: Text.Wrap
-            text: root.view ? root.view.error : ""
-            color: root.errorColor
-            font.pixelSize: Theme.type.meta.size
+            implicitHeight: toolsErrorText.implicitHeight
+            height: implicitHeight
+
+            Text {
+                id: toolsErrorText
+
+                objectName: "toolsError"
+                x: 12
+                width: parent.width - 24
+                wrapMode: Text.Wrap
+                text: root.view ? root.view.error : ""
+                color: root.errorColor
+                font.pixelSize: Theme.type.meta.size
+            }
         }
-        Text {
-            objectName: "toolsLoading"
-            x: 12
-            width: parent.width - 24
+        Item {
+            width: parent.width
             visible: root.view !== null && !root.view.loaded && root.view.error.length === 0
-            text: qsTr("Reading device settings…")
-            color: root.muted
-            font.pixelSize: Theme.type.meta.size
+            implicitHeight: toolsLoadingText.implicitHeight
+            height: implicitHeight
+
+            Text {
+                id: toolsLoadingText
+
+                objectName: "toolsLoading"
+                x: 12
+                width: parent.width - 24
+                text: qsTr("Reading device settings…")
+                color: root.muted
+                font.pixelSize: Theme.type.meta.size
+            }
         }
     }
 

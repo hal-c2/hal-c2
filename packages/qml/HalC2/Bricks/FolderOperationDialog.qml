@@ -56,57 +56,65 @@ Dialog {
         font.weight: Font.DemiBold
         color: Theme.palette.color("text", "#e4e4e7")
     }
-    contentItem: ColumnLayout {
-        spacing: 12
-        Label {
-            Layout.fillWidth: true
-            text: dialog.targetPath
-            font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-            font.pixelSize: Theme.type.caption.size
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            wrapMode: Text.WrapAnywhere
-        }
-        Label {
-            Layout.fillWidth: true
-            text: dialog.operation === "trash" ? qsTr("This moves the folder and everything inside it to your system Trash. It does not remove a project or its conversations from HAL-C2. Type the folder name to confirm.") : dialog.operation === "move" ? qsTr("Enter an existing destination folder inside the open folder tree. Existing folders will never be overwritten.") : qsTr("Choose a folder name. Existing folders will never be overwritten.")
-            color: Theme.palette.color("text", "#e4e4e7")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-        ShellTextField {
-            id: entry
-            objectName: "folderOperationInput"
-            Layout.fillWidth: true
-            placeholderText: dialog.operation === "trash" ? dialog.folderName : dialog.operation === "move" ? qsTr("Absolute destination folder") : qsTr("Folder name")
-            Accessible.name: placeholderText
-            onAccepted: if (submit.enabled) dialog.commit()
-        }
-        Label {
-            id: errorLabel
-            objectName: "folderOperationError"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            color: Theme.palette.color("errorForeground", "#ef4444")
-            wrapMode: Text.Wrap
-            font.pixelSize: Theme.type.meta.size
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
-            Item { Layout.fillWidth: true }
-            ShellButton {
-                objectName: "folderOperationCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
+
+        ColumnLayout {
+            id: content
+
+            width: parent.width
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                text: dialog.targetPath
+                font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                font.pixelSize: Theme.type.caption.size
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                wrapMode: Text.WrapAnywhere
             }
-            ShellButton {
-                id: submit
-                objectName: "folderOperationConfirm"
-                text: dialog.operation === "trash" ? qsTr("Move to Trash") : dialog.operation === "create" ? qsTr("Create folder") : dialog.operation === "rename" ? qsTr("Rename") : qsTr("Move")
-                enabled: entry.text.trim().length > 0 && (dialog.operation !== "trash" || entry.text === dialog.folderName)
-                tint: dialog.operation === "trash" ? Theme.palette.color("errorForeground", "#ef4444") : Theme.palette.color("text", "#e4e4e7")
-                onClicked: dialog.commit()
+            Label {
+                Layout.fillWidth: true
+                text: dialog.operation === "trash" ? qsTr("This moves the folder and everything inside it to your system Trash. It does not remove a project or its conversations from HAL-C2. Type the folder name to confirm.") : dialog.operation === "move" ? qsTr("Enter an existing destination folder inside the open folder tree. Existing folders will never be overwritten.") : qsTr("Choose a folder name. Existing folders will never be overwritten.")
+                color: Theme.palette.color("text", "#e4e4e7")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
+            }
+            ShellTextField {
+                id: entry
+                objectName: "folderOperationInput"
+                Layout.fillWidth: true
+                placeholderText: dialog.operation === "trash" ? dialog.folderName : dialog.operation === "move" ? qsTr("Absolute destination folder") : qsTr("Folder name")
+                Accessible.name: placeholderText
+                onAccepted: if (submit.enabled) dialog.commit()
+            }
+            Label {
+                id: errorLabel
+                objectName: "folderOperationError"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                color: Theme.palette.color("errorForeground", "#ef4444")
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.meta.size
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                ShellButton {
+                    objectName: "folderOperationCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    id: submit
+                    objectName: "folderOperationConfirm"
+                    text: dialog.operation === "trash" ? qsTr("Move to Trash") : dialog.operation === "create" ? qsTr("Create folder") : dialog.operation === "rename" ? qsTr("Rename") : qsTr("Move")
+                    enabled: entry.text.trim().length > 0 && (dialog.operation !== "trash" || entry.text === dialog.folderName)
+                    tint: dialog.operation === "trash" ? Theme.palette.color("errorForeground", "#ef4444") : Theme.palette.color("text", "#e4e4e7")
+                    onClicked: dialog.commit()
+                }
             }
         }
     }

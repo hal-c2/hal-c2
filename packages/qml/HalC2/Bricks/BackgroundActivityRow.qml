@@ -7,7 +7,7 @@ import HalC2.Shell
 // `backgroundActivity`): the profile the selected environments gate their
 // background work by, and with Advanced the Git fetch interval and whether
 // work pauses while the host is locked.
-ColumnLayout {
+Item {
     id: row
 
     required property var spec
@@ -19,92 +19,99 @@ ColumnLayout {
 
     objectName: "settingsRow:" + spec.id
     Layout.fillWidth: true
-    spacing: Theme.space.sm
+    implicitWidth: contentCol.implicitWidth
+    implicitHeight: contentCol.implicitHeight
 
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.space.md
+    ColumnLayout {
+        id: contentCol
 
-        ColumnLayout {
+        width: parent.width
+        spacing: Theme.space.sm
+        RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.space.xxs
+            spacing: Theme.space.md
 
-            Label {
-                text: row.spec.title
-                color: row.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.xxs
+
+                Label {
+                    text: row.spec.title
+                    color: row.foreground
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: row.spec.description
+                    color: row.muted
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
             }
+
+            ShellComboBox {
+                objectName: "control"
+                enabled: row.editable
+                outline: true
+                implicitWidth: 220
+                model: row.profiles
+                textRole: "label"
+                currentIndex: row.model?.mixed ? -1 : row.profiles.findIndex(profile => profile.value === (row.model?.profile ?? "balanced"))
+                displayText: row.model?.mixed ? qsTr("Mixed") : currentText
+                Accessible.name: row.spec.title
+                onActivated: index => Shell.dispatch("backgroundActivity.profile", { value: row.profiles[index].value })
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space.md
+            visible: row.model?.advanced ?? false
+            spacing: Theme.space.md
 
             Label {
                 Layout.fillWidth: true
-                text: row.spec.description
-                color: row.muted
-                font.pixelSize: Theme.type.meta.size
+                text: qsTr("Git fetch interval, in seconds (0 never fetches in the background)")
+                color: row.foreground
+                font.pixelSize: Theme.type.body.size
                 wrapMode: Text.Wrap
+            }
+
+            ShellSpinBox {
+                objectName: "fetchSeconds"
+                enabled: row.editable
+                from: 0
+                to: 86400
+                editable: true
+                value: row.model?.fetchSeconds ?? 0
+                Accessible.name: qsTr("Git fetch interval in seconds")
+                onValueModified: Shell.dispatch("backgroundActivity.set", { fetchSeconds: value })
             }
         }
 
-        ShellComboBox {
-            objectName: "control"
-            enabled: row.editable
-            outline: true
-            implicitWidth: 220
-            model: row.profiles
-            textRole: "label"
-            currentIndex: row.model?.mixed ? -1 : row.profiles.findIndex(profile => profile.value === (row.model?.profile ?? "balanced"))
-            displayText: row.model?.mixed ? qsTr("Mixed") : currentText
-            Accessible.name: row.spec.title
-            onActivated: index => Shell.dispatch("backgroundActivity.profile", { value: row.profiles[index].value })
-        }
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.leftMargin: Theme.space.md
-        visible: row.model?.advanced ?? false
-        spacing: Theme.space.md
-
-        Label {
+        RowLayout {
             Layout.fillWidth: true
-            text: qsTr("Git fetch interval, in seconds (0 never fetches in the background)")
-            color: row.foreground
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
+            Layout.leftMargin: Theme.space.md
+            visible: row.model?.advanced ?? false
+            spacing: Theme.space.md
 
-        ShellSpinBox {
-            objectName: "fetchSeconds"
-            enabled: row.editable
-            from: 0
-            to: 86400
-            editable: true
-            value: row.model?.fetchSeconds ?? 0
-            Accessible.name: qsTr("Git fetch interval in seconds")
-            onValueModified: Shell.dispatch("backgroundActivity.set", { fetchSeconds: value })
-        }
-    }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Pause background work while the host is locked")
+                color: row.foreground
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
+            }
 
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.leftMargin: Theme.space.md
-        visible: row.model?.advanced ?? false
-        spacing: Theme.space.md
-
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("Pause background work while the host is locked")
-            color: row.foreground
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-
-        ShellSwitch {
-            objectName: "pauseWhenLocked"
-            enabled: row.editable
-            checked: row.model?.pauseWhenLocked ?? true
-            Accessible.name: qsTr("Pause while the host is locked")
-            onToggled: Shell.dispatch("backgroundActivity.set", { pauseWhenLocked: checked })
+            ShellSwitch {
+                objectName: "pauseWhenLocked"
+                enabled: row.editable
+                checked: row.model?.pauseWhenLocked ?? true
+                Accessible.name: qsTr("Pause while the host is locked")
+                onToggled: Shell.dispatch("backgroundActivity.set", { pauseWhenLocked: checked })
+            }
         }
     }
 }

@@ -57,114 +57,122 @@ Dialog {
         font.weight: Font.DemiBold
         color: Theme.palette.color("text", "#e4e4e7")
     }
-    contentItem: ColumnLayout {
-        spacing: 12
+    contentItem: Item {
+        implicitWidth: content.implicitWidth
+        implicitHeight: content.implicitHeight
 
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("Choose when snoozed threads return to your inbox.")
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
+        ColumnLayout {
+            id: content
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.space.sm
+            width: parent.width
+            spacing: 12
 
-            ShellButton {
-                objectName: "customSnoozeDateMode"
+            Label {
                 Layout.fillWidth: true
-                text: qsTr("Date and time")
-                primary: dialog.mode === "date"
-                onClicked: dialog.mode = "date"
+                text: qsTr("Choose when snoozed threads return to your inbox.")
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
             }
-            ShellButton {
-                objectName: "customSnoozeDurationMode"
+
+            RowLayout {
                 Layout.fillWidth: true
-                text: qsTr("Duration")
-                primary: dialog.mode === "duration"
-                onClicked: dialog.mode = "duration"
+                spacing: Theme.space.sm
+
+                ShellButton {
+                    objectName: "customSnoozeDateMode"
+                    Layout.fillWidth: true
+                    text: qsTr("Date and time")
+                    primary: dialog.mode === "date"
+                    onClicked: dialog.mode = "date"
+                }
+                ShellButton {
+                    objectName: "customSnoozeDurationMode"
+                    Layout.fillWidth: true
+                    text: qsTr("Duration")
+                    primary: dialog.mode === "duration"
+                    onClicked: dialog.mode = "duration"
+                }
             }
-        }
 
-        RowLayout {
-            Layout.fillWidth: true
-            visible: dialog.mode === "date"
-            spacing: 8
-
-            ShellTextField {
-                id: dateField
-
-                objectName: "customSnoozeDate"
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: qsTr("YYYY-MM-DD")
-                Accessible.name: qsTr("Date")
-                onAccepted: dialog.submit()
+                visible: dialog.mode === "date"
+                spacing: 8
+
+                ShellTextField {
+                    id: dateField
+
+                    objectName: "customSnoozeDate"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("YYYY-MM-DD")
+                    Accessible.name: qsTr("Date")
+                    onAccepted: dialog.submit()
+                }
+                ShellTextField {
+                    id: timeField
+
+                    objectName: "customSnoozeTime"
+                    Layout.preferredWidth: 90
+                    placeholderText: qsTr("HH:MM")
+                    Accessible.name: qsTr("Time")
+                    onAccepted: dialog.submit()
+                }
             }
-            ShellTextField {
-                id: timeField
 
-                objectName: "customSnoozeTime"
-                Layout.preferredWidth: 90
-                placeholderText: qsTr("HH:MM")
-                Accessible.name: qsTr("Time")
-                onAccepted: dialog.submit()
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            visible: dialog.mode === "duration"
-            spacing: 8
-
-            ShellTextField {
-                id: amountField
-
-                objectName: "customSnoozeAmount"
+            RowLayout {
                 Layout.fillWidth: true
-                inputMethodHints: Qt.ImhFormattedNumbersOnly
-                Accessible.name: qsTr("Amount")
-                onAccepted: dialog.submit()
+                visible: dialog.mode === "duration"
+                spacing: 8
+
+                ShellTextField {
+                    id: amountField
+
+                    objectName: "customSnoozeAmount"
+                    Layout.fillWidth: true
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    Accessible.name: qsTr("Amount")
+                    onAccepted: dialog.submit()
+                }
+                ShellComboBox {
+                    id: unitBox
+
+                    objectName: "customSnoozeUnit"
+                    Layout.preferredWidth: 120
+                    outline: true
+                    model: [qsTr("Minutes"), qsTr("Hours"), qsTr("Days")]
+                    Accessible.name: qsTr("Unit")
+                }
             }
-            ShellComboBox {
-                id: unitBox
 
-                objectName: "customSnoozeUnit"
-                Layout.preferredWidth: 120
-                outline: true
-                model: [qsTr("Minutes"), qsTr("Hours"), qsTr("Days")]
-                Accessible.name: qsTr("Unit")
-            }
-        }
-
-        Label {
-            objectName: "customSnoozeError"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: dialog.request?.error ?? ""
-            color: Theme.palette.color("errorForeground", "#ef4444")
-            font.pixelSize: Theme.type.body.size
-            wrapMode: Text.Wrap
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
-
-            Item {
+            Label {
+                objectName: "customSnoozeError"
                 Layout.fillWidth: true
+                visible: text.length > 0
+                text: dialog.request?.error ?? ""
+                color: Theme.palette.color("errorForeground", "#ef4444")
+                font.pixelSize: Theme.type.body.size
+                wrapMode: Text.Wrap
             }
-            ShellButton {
-                text: qsTr("Cancel")
-                onClicked: dialog.reject()
-            }
-            ShellButton {
-                objectName: "customSnoozeAccept"
-                text: qsTr("Snooze")
-                primary: true
-                onClicked: dialog.submit()
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+
+                Item {
+                    Layout.fillWidth: true
+                }
+                ShellButton {
+                    text: qsTr("Cancel")
+                    onClicked: dialog.reject()
+                }
+                ShellButton {
+                    objectName: "customSnoozeAccept"
+                    text: qsTr("Snooze")
+                    primary: true
+                    onClicked: dialog.submit()
+                }
             }
         }
     }
