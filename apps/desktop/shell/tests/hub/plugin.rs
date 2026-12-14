@@ -378,7 +378,8 @@ fn horizontal_slot_vertically_centres_items_of_different_heights() {
     hal_c2_shell::register(&snapshot);
     let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
     let compiled = ljos::dev::compile_quiet(&paths, Some(&snapshot)).expect("bricks compile");
-    hub.engine.set_component_text_compiler(Some(ljos::dev::text_compiler(&paths, Some(&hub.engine))));
+    hub.engine
+        .set_component_text_compiler(Some(ljos::dev::text_compiler(&paths, Some(&hub.engine))));
     let (probe, _window): (ObjectId, _) = hub.show(compiled.source, "PluginSlotProbe");
     hub.advance(0);
 

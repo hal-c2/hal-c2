@@ -120,8 +120,8 @@ fn same_value(warning: &str) -> bool {
 fn route_view_matches_centre_views_js() {
     use std::collections::BTreeSet;
 
-    let bricks_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../packages/qml/HalC2/Bricks");
+    let bricks_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/qml/HalC2/Bricks");
     let views_js = std::fs::read_to_string(bricks_dir.join("js/centreViews.js"))
         .expect("centreViews.js is readable");
     let route_qml = std::fs::read_to_string(bricks_dir.join("RouteView.qml"))
