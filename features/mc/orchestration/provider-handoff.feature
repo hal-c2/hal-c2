@@ -212,9 +212,22 @@ Feature: Changing model and provider mid-thread
     Then the background command keeps running
     And the run says the conversation cannot be replaced while that work runs
 
+  # Only work the thread leaves holds a queue: a queued message whose own full conversation cannot
+  # be replaced while work runs in it fails as a message sent at once does, and the queue goes on.
+  @mc
+  Scenario: A queued message that cannot replace a conversation busy with background work fails
+    Given the "codex" conversation of "t1" has no room left for the incoming handoff
+    And a background command started in that conversation is still running
+    And "t1" is in the middle of a turn on "claudeAgent"
+    And the user queues "Back to codex" for "codex"
+    And the user queues "Stay on Claude" for "claudeAgent"
+    When the current run finishes
+    Then the run for "Back to codex" fails with the code "conversation_busy"
+    And the run for "Stay on Claude" completes on "claudeAgent"
+
   # Upstream #30401: a queued message that switched provider ended background agents and commands
   # that a message sent at once would have waited for.
-  @backlog @mc
+  @mc
   Scenario Outline: A queued provider switch leaves background work running
     Given "t1" has a background command running in its "claudeAgent" conversation
     And a message queued behind the current run switches "t1" to <target>
@@ -224,7 +237,7 @@ Feature: Changing model and provider mid-thread
 
     Examples:
       | target                                 | outcome                                                                     |
-      | "codex"                                | the queued message runs on "codex"                                          |
+      | "codex"                                | the queued message runs on the "codex" instance                             |
       | another account of "claudeAgent"       | the queue is held, and resuming it once the work has ended runs the message |
 
   # Upstream #25610: a handoff too big even for a fresh conversation still fails.
@@ -459,7 +472,7 @@ Feature: Changing model and provider mid-thread
     Then the ACP agent's prompt starts with "/review the last change"
     And it is handed over with the next ordinary message
 
-  @backlog @mc
+  @mc
   Scenario: A queued message for another provider is handed what the turns ahead of it produced
     Given "t1" has a running turn on "codex" and two more "codex" messages queued
     And the user queues "Prompt 4" for "claudeAgent"
@@ -468,21 +481,21 @@ Feature: Changing model and provider mid-thread
     And a handoff appears in the timeline just before "Prompt 4"
     And the handoff carries the results of all three "codex" turns
 
-  @backlog @mc
+  @mc
   Scenario: A queued message whose provider cannot take a handoff fails and the queue goes on
     Given "t1" has a running turn on "codex"
     And the user queues "Needs claude" for a provider that cannot take handoff summaries
     And the user queues "Later" for "codex"
     When the running turn completes
     Then the run for "Needs claude" fails with the code "context_handoff_unsupported"
-    And "t1" stays on "codex"
+    And "t1" stays on the "codex" instance
     And the run for "Later" starts on "codex" with the conversation intact
 
   # Upstream #15477: a handoff between two accounts of the same provider and model is a handoff
   # like any other, its marker naming the account on each side. An account with its own home
   # cannot resume the first account's conversation (see "Moving to another instance of the same
   # provider starts a conversation there"); one sharing the home restarts in place instead.
-  @backlog @mc
+  @mc
   Scenario: A queued switch to another account of the same provider hands the conversation over
     Given "t1" has a running turn on the "codex" instance
     And a second Codex instance "codex-work" with its own home
@@ -532,7 +545,7 @@ Feature: Changing model and provider mid-thread
       | the interaction mode |
       | the model's options  |
 
-  @backlog @mc
+  @mc
   Scenario: Handing the thread to another provider stops the one it left
     Given "t1" has a live provider process on "codex"
     When the user switches "t1" to "claudeAgent" and sends a message
@@ -540,7 +553,7 @@ Feature: Changing model and provider mid-thread
 
   # Upstream #23198: a send to a second Claude instance with its own history left the first
   # instance's session and process running.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Sending to another Claude instance releases the one the thread left
     Given "t1" has a live provider process on the "claude" instance
     And a second Claude instance "claude-work" with its own home
@@ -548,7 +561,7 @@ Feature: Changing model and provider mid-thread
     Then the "claude" process of "t1" stops
 
   # Upstream #23198: background work, Claude's own subagents included, would have been cut off.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Sending to another instance waits for background work on the one the thread left
     Given "t1" on the "claude" instance has a subagent still running in the background
     And a second Claude instance "claude-work" with its own home

@@ -6,7 +6,12 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   alias HalC2.Orchestration.Entities
   alias HalC2.Test.Mc.World
 
-  @models %{"codex" => "gpt-5.4", "claudeAgent" => "claude-haiku", "opencode" => "openai/gpt-5"}
+  @models %{
+    "codex" => "gpt-5.4",
+    "claudeAgent" => "claude-haiku",
+    "claude-work" => "claude-haiku",
+    "opencode" => "openai/gpt-5"
+  }
   @history_start "<conversation_history>\nThis conversation started in another agent session. Continue from it."
   @history_end "\n</conversation_history>"
 
@@ -982,7 +987,10 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
                "coveredRunOrdinals" => %{"from" => 3, "to" => 3},
                "summaryText" => ^transcript
              }
-           ] = World.entities(context, context.thread, "context-handoff")
+           ] =
+             context
+             |> World.entities(context.thread, "context-handoff")
+             |> Enum.filter(&(&1["targetRunId"] == run["id"]))
 
     assert run_id == run["id"]
     assert run["providerInstanceId"] == provider
@@ -1251,9 +1259,23 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   step "the {string} conversation of {string} has no room left for the incoming handoff",
        %{args: [provider, thread]} = context do
     context = switch(context, thread, "claudeAgent", @models["claudeAgent"])
-    context = run(context, thread, "Carry on")
+    # What happened on Claude is recorded, not run: a run there would release the
+    # provider runtime the thread left, before the scenario's background work in it
+    # (started there before the switch) exists.
+    on = %{
+      "providerInstanceId" => "claudeAgent",
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => @models["claudeAgent"]},
+      "providerThreadId" =>
+        Entities.provider_thread_id("claudeAgent", World.thread_id(context, thread)),
+      "ordinal" => length(finished(context, thread)) + 1
+    }
+
+    context = World.add_run(context, thread, "completed", nil, on)
+    run = %{"runId" => World.latest_run(context, thread)["id"]}
 
     context
+    |> World.add_message(thread, "user", "Carry on", nil, run)
+    |> World.add_message(thread, "assistant", "Carried on", nil, run)
     |> long_conversation(thread)
     |> report(thread, provider, 150_000, 200_000)
   end
@@ -1339,7 +1361,9 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   end
 
   step "the background command keeps running", context do
-    assert Process.alive?(context.codex_pid)
+    pid = context[:codex_pid] || elem(context.live, 1)
+    refute_received {:DOWN, _, :process, ^pid, _}
+    assert Process.alive?(pid)
 
     assert World.state(context, context.thread).entities["turn-item"][context.background][
              "status"
@@ -1515,7 +1539,455 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  # --- queued switches ----------------------------------------------------------------
+
+  step "{string} has a running turn on {string} and two more {string} messages queued",
+       %{args: [thread, "codex", "codex"]} = context do
+    context
+    |> World.running_turn(thread)
+    |> queue_for(thread, "repeat Prompt 2", "codex")
+    |> queue_for(thread, "repeat Prompt 3", "codex")
+  end
+
+  step ~r/^"(?<thread>[^"]+)" has a running turn on the "codex" instance$/,
+       %{args: [thread]} = context do
+    World.running_turn(context, thread)
+  end
+
+  step "the user queues {string} for {string}", %{args: [text, instance]} = context do
+    queue_for(context, context.thread, text, instance)
+  end
+
+  step "the user queues {string} for a provider that cannot take handoff summaries",
+       %{args: [text]} = context do
+    capabilities = HalC2.Plugins.ProviderAdapter.capabilities() -- [:context_handoff]
+
+    context
+    |> HalC2.Steps.Plugins.Fixtures.install(
+      "nohandoff",
+      HalC2.Steps.Plugins.Fixtures.provider("nohandoff",
+        name: "No Handoff",
+        capabilities: capabilities
+      )
+    )
+    |> HalC2.Steps.Plugins.Fixtures.enable("nohandoff")
+    |> queue_for(context.thread, text, "nohandoff", "nohandoff-1")
+  end
+
+  step "the user queues {string} for {string} and the running turn completes",
+       %{args: [text, instance]} = context do
+    context
+    |> queue_for(context.thread, text, instance)
+    |> complete_queue()
+  end
+
+  step "the three {string} turns finish and the queue reaches {string}", context do
+    complete_queue(context)
+  end
+
+  step "the earlier turns ran on {string} with no handoff", %{args: [instance]} = context do
+    earlier = [context.running | Enum.take(context.queued, 2)]
+    handoffs = World.entities(context, context.thread, "context-handoff")
+
+    for id <- earlier do
+      run = queued_run(context, id)
+      assert %{"status" => "completed", "providerInstanceId" => ^instance} = run
+      refute Enum.any?(handoffs, &(&1["targetRunId"] == id))
+    end
+
+    for request <- World.codex_requests(context, "turn/start"),
+        do: refute(hd(request["input"])["text"] =~ "<conversation_history>")
+
+    context
+  end
+
+  step "a handoff appears in the timeline just before {string}", %{args: [text]} = context do
+    run = named_run(context, text)
+
+    assert [handoff] =
+             context
+             |> World.entities(context.thread, "context-handoff")
+             |> Enum.filter(&(&1["targetRunId"] == run["id"]))
+
+    assert handoff["coveredRunOrdinals"]["to"] == run["ordinal"] - 1
+    Map.put(context, :handoff, handoff)
+  end
+
+  step "the handoff carries the results of all three {string} turns", context do
+    summary = context.handoff["summaryText"]
+    earlier = [context.running | Enum.take(context.queued, 2)]
+
+    for id <- earlier do
+      run = queued_run(context, id)
+      assert summary =~ "## Run #{run["ordinal"]} (codex)"
+    end
+
+    assert summary =~ "User: repeat Prompt 2\n\nAssistant: repeat Prompt 2"
+    assert summary =~ "User: repeat Prompt 3\n\nAssistant: repeat Prompt 3"
+    assert prompt(context) =~ summary
+    context
+  end
+
+  step "the run for {string} fails with the code {string}", %{args: [text, code]} = context do
+    run = named_run(context, text)
+    assert %{"status" => "failed", "refused" => true} = run
+    assert %{"code" => ^code} = failure(context, run)
+    context
+  end
+
+  step "the run for {string} starts on {string} with the conversation intact",
+       %{args: [text, instance]} = context do
+    run = named_run(context, text)
+    first = context |> finished(context.thread) |> hd()
+    assert %{"status" => "completed", "providerInstanceId" => ^instance} = run
+    assert run["providerThreadId"] == first["providerThreadId"]
+    assert hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"] == text
+    assert Enum.count(World.codex_methods(context), &(&1 == "thread/start")) == 1
+    context
+  end
+
+  step "the run for {string} starts a new provider thread on {string}",
+       %{args: [text, instance]} = context do
+    run = named_run(context, text)
+    id = Entities.provider_thread_id(instance, World.thread_id(context, context.thread))
+    assert %{"status" => "completed", "providerThreadId" => ^id} = run
+
+    assert %{"providerInstanceId" => ^instance} =
+             World.state(context, context.thread).entities["provider-thread"][id]
+
+    context
+  end
+
+  step "a handoff from {string} to {string} carries the earlier conversation",
+       %{args: [from, to]} = context do
+    run = World.latest_run(context, context.thread)
+    thread_id = World.thread_id(context, context.thread)
+
+    assert [handoff] =
+             context
+             |> World.entities(context.thread, "context-handoff")
+             |> Enum.filter(&(&1["targetRunId"] == run["id"]))
+
+    assert handoff["fromProviderThreadIds"] == [Entities.provider_thread_id(from, thread_id)]
+    assert handoff["toProviderThreadId"] == Entities.provider_thread_id(to, thread_id)
+    assert handoff["summaryText"] =~ "User: repeat one\n\nAssistant: repeat one"
+    assert prompt(context) =~ handoff["summaryText"]
+    context
+  end
+
+  # --- leaving a provider -------------------------------------------------------------
+
+  # The process the thread's last run on `name` ran in: Codex's runtime, or Claude's CLI.
+  step ~r/^"(?<thread>[^"]+)" has a live provider process on (?:the )?"(?<name>[^"]+)"(?: instance)?$/,
+       %{args: [thread, name]} = context do
+    instance = instance(name)
+
+    context =
+      if instance == "codex" do
+        context
+      else
+        context = switch(context, thread, instance, @models[instance])
+        assert {:ok, _} = context.reply
+        run(context, thread, "repeat on Claude")
+      end
+
+    Map.put(context, :live, live(context, thread, instance))
+  end
+
+  step "{string} on the {string} instance has a subagent still running in the background",
+       %{args: [thread, name]} = context do
+    instance = instance(name)
+    context = switch(context, thread, instance, @models[instance])
+    assert {:ok, _} = context.reply
+    context = run(context, thread, "repeat on Claude")
+    id = World.thread_id(context, thread)
+    run = context |> finished(thread) |> List.last()
+    item = "turn-item:claude:background-subagent"
+
+    context
+    |> World.put_entity(thread, "turn-item", item, %{
+      "s" => %{
+        "id" => item,
+        "threadId" => id,
+        "runId" => run["id"],
+        "providerThreadId" => Entities.provider_thread_id(instance, id),
+        "ordinal" => HalC2.Orchestration.next_ordinal(World.state(context, thread)),
+        "type" => "subagent",
+        "status" => "running",
+        "title" => "Review the cart"
+      }
+    })
+    |> Map.merge(%{live: live(context, thread, instance), background: item})
+  end
+
+  step ~r/^a second Claude instance "(?<instance>[^"]+)" with its own home$/,
+       %{args: [instance]} = context do
+    claude_instance(context, instance)
+  end
+
+  step "the {string} process of {string} stops", %{args: [name, _thread]} = context do
+    assert {instance, pid} = context.live
+    assert instance == instance(name)
+    assert_receive {:DOWN, _, :process, ^pid, _}
+    context
+  end
+
+  step "the send is refused because background work is still running", context do
+    run = World.latest_run(context, context.thread)
+    assert %{"status" => "failed", "providerInstanceId" => "claude-work"} = run
+    assert %{"code" => "conversation_busy", "message" => message} = failure(context, run)
+    assert message =~ "still runs in the background"
+    {_instance, pid} = context.live
+    refute_received {:DOWN, _, :process, ^pid, _}
+    assert Process.alive?(pid)
+    context
+  end
+
+  step "once that work ends, sending again starts {string} and stops {string}",
+       %{args: [to, from]} = context do
+    item = World.state(context, context.thread).entities["turn-item"][context.background]
+
+    context =
+      context
+      |> World.put_entity(context.thread, "turn-item", item["id"], %{
+        "s" => Map.put(item, "status", "completed")
+      })
+      |> run(context.thread, "Carry on again")
+
+    assert %{"status" => "completed", "providerInstanceId" => ^to} =
+             World.latest_run(context, context.thread)
+
+    assert {instance, pid} = context.live
+    assert instance == instance(from)
+    assert_receive {:DOWN, _, :process, ^pid, _}
+    context
+  end
+
+  # --- queued switches away from background work (upstream #30401) ------------------
+
+  # Claude's turn starts a background command and holds its answer until the current
+  # run finishes, so messages queue behind it.
+  step "{string} has a background command running in its {string} conversation",
+       %{args: [thread, instance]} = context do
+    context = switch(context, thread, instance, @models[instance])
+    assert {:ok, _} = context.reply
+
+    context =
+      World.dispatch_message(
+        context,
+        thread,
+        "only the command in the background, and hold the turn"
+      )
+
+    assert {:ok, _} = context.reply
+    owner = Entities.provider_thread_id(instance, World.thread_id(context, thread))
+
+    state =
+      World.await_state(context, thread, &(background_command(&1, owner) != nil), 30_000)
+
+    context
+    |> Map.delete(:reply)
+    |> Map.merge(%{
+      thread: thread,
+      running: World.latest_run(context, thread)["id"],
+      background: background_command(state, owner)["id"],
+      live: live(context, thread, instance)
+    })
+  end
+
+  step ~r/^a message queued behind the current run switches "(?<thread>[^"]+)" to "(?<instance>[^"]+)"$/,
+       %{args: [thread, instance]} = context do
+    queue_for(context, thread, "Carry on there", instance)
+  end
+
+  step ~r/^a message queued behind the current run switches "(?<thread>[^"]+)" to another account of "(?<driver>[^"]+)"$/,
+       %{args: [thread, driver]} = context do
+    context
+    |> claude_instance("claude-work")
+    |> queue_for(thread, "Carry on there", "claude-work", @models[driver])
+  end
+
+  # Claude's turn holds its answer until the current run finishes.
+  step "{string} is in the middle of a turn on {string}", %{args: [thread, instance]} = context do
+    context = World.dispatch_message(context, thread, "hold the turn")
+    assert {:ok, _} = context.reply
+    run = World.await_latest_run(context, thread, "running", 30_000)
+    assert run["providerInstanceId"] == instance
+
+    context
+    |> Map.delete(:reply)
+    |> Map.merge(%{thread: thread, running: run["id"]})
+  end
+
+  # The held turn ends; the queue behind it runs out or is held.
+  step "the current run finishes", context do
+    gate = Path.join(context.mc.home, "gate")
+    File.mkdir_p!(gate)
+    File.write!(Path.join(gate, "turn-released"), "")
+
+    World.await_state(
+      context,
+      context.thread,
+      fn state ->
+        state.entities["run"][context.running]["status"] == "completed" and
+          Enum.all?(context.queued, fn id ->
+            run = state.entities["run"][id]
+            run["queueHeld"] == true or run["status"] in ~w(completed failed interrupted)
+          end)
+      end,
+      30_000
+    )
+
+    context
+  end
+
+  step "the run for {string} completes on {string}", %{args: [text, instance]} = context do
+    assert %{"status" => "completed", "providerInstanceId" => ^instance} =
+             named_run(context, text)
+
+    context
+  end
+
+  step "{string} stays on the {string} instance", %{args: [title, instance]} = context do
+    assert %{"modelSelection" => %{"instanceId" => ^instance}} = World.thread(context, title)
+    context
+  end
+
+  step "the queued message runs on the {string} instance", %{args: [instance]} = context do
+    assert %{"status" => "completed", "providerInstanceId" => ^instance} =
+             named_run(context, "Carry on there")
+
+    context
+  end
+
+  step "the queue is held, and resuming it once the work has ended runs the message", context do
+    [queued] = context.queued
+    assert %{"status" => "queued", "queueHeld" => true} = queued_run(context, queued)
+    item = World.state(context, context.thread).entities["turn-item"][context.background]
+
+    context =
+      context
+      |> World.put_entity(context.thread, "turn-item", item["id"], %{
+        "s" => Map.put(item, "status", "completed")
+      })
+      |> World.command(%{
+        "type" => "queue.resume",
+        "threadId" => World.thread_id(context, context.thread)
+      })
+
+    assert {:ok, _} = context.reply
+
+    assert %{"status" => "completed", "providerInstanceId" => "claude-work"} =
+             named_run(context, "Carry on there")
+
+    context
+  end
+
   # --- helpers ----------------------------------------------------------------------
+
+  # The built-in Claude instance, as scenarios name it beside another of Claude's.
+  defp instance("claude"), do: "claudeAgent"
+  defp instance(name), do: name
+
+  # Configures Claude instance `instance` with a home of its own.
+  defp claude_instance(context, instance) do
+    home = HalC2.Test.Mc.tmp_dir(context.mc, instance)
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        instance => %{
+          "driver" => "claudeAgent",
+          "enabled" => true,
+          "config" => %{"homePath" => home}
+        }
+      }
+    })
+
+    context
+  end
+
+  # The background command provider thread `owner` still runs, or nil.
+  defp background_command(state, owner) do
+    state
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.find(
+      &(&1["providerThreadId"] == owner and &1["type"] == "command_execution" and
+          &1["status"] == "running")
+    )
+  end
+
+  # `{instance, pid}` of the process the thread's conversation on `instance` runs in.
+  defp live(context, thread, "codex") do
+    {pid, _runtime} = World.codex_runtime(context, thread)
+    Process.monitor(pid)
+    {"codex", pid}
+  end
+
+  defp live(context, thread, instance) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, thread))
+    %{session: session} = :sys.get_state(pid)
+    assert is_pid(session)
+    Process.monitor(session)
+    {instance, session}
+  end
+
+  # Queues `text` behind the active run on `instance`, its run named by the text.
+  defp queue_for(context, thread, text, instance, model \\ nil) do
+    current = World.thread(context, thread)["modelSelection"]
+
+    model =
+      model ||
+        if(current["instanceId"] == instance, do: current["model"], else: @models[instance]) ||
+        @models["codex"]
+
+    before = MapSet.new(World.entities(context, thread, "run"), & &1["id"])
+
+    context =
+      World.dispatch_message(context, thread, text, %{
+        "dispatchMode" => %{"type" => "queue_after_active"},
+        "modelSelection" => %{"instanceId" => instance, "model" => model}
+      })
+
+    assert {:ok, _} = context.reply
+
+    [queued] =
+      for run <- World.entities(context, thread, "run"),
+          not MapSet.member?(before, run["id"]),
+          do: run
+
+    context
+    |> Map.delete(:reply)
+    |> Map.update(:queued, [queued["id"]], &(&1 ++ [queued["id"]]))
+    |> Map.update(:named, %{text => queued["id"]}, &Map.put(&1, text, queued["id"]))
+  end
+
+  # Ends the running Codex turn and waits until the queue behind it has run out.
+  defp complete_queue(context) do
+    context |> World.complete_codex_turn(context.thread) |> await_queue()
+  end
+
+  defp await_queue(context) do
+    ids = [context.running | context.queued]
+
+    World.await_state(
+      context,
+      context.thread,
+      fn state ->
+        Enum.all?(ids, &(state.entities["run"][&1]["status"] in ~w(completed failed interrupted)))
+      end,
+      30_000
+    )
+
+    context
+  end
+
+  defp queued_run(context, id), do: World.state(context, context.thread).entities["run"][id]
+
+  # The run queued with `text`, once the queue it waited in has run out.
+  defp named_run(context, text) do
+    await_queue(context)
+    queued_run(context, Map.fetch!(context.named, text))
+  end
 
   # The provider's newest report from its conversation in the thread: `used` tokens of a
   # `window` (nil when it never said), on the turn it came in.
@@ -1539,8 +2011,9 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     do: context |> World.codex_methods() |> Enum.count(&(&1 == "thread/start"))
 
   # The failure the latest run's timeline shows.
-  defp failure(context) do
-    run = World.latest_run(context, context.thread)
+  # The error a run ended with, as its timeline shows it.
+  defp failure(context, run \\ nil) do
+    run = run || World.latest_run(context, context.thread)
 
     assert %{"failure" => failure} =
              context

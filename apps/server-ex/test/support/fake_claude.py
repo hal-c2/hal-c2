@@ -525,6 +525,18 @@ for line in sys.stdin:
         lifecycle("started")
         send({"type": "assistant", "session_id": session, "uuid": f"half-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer"}]}})
         continue
+    # "hold the turn": Claude starts the turn and answers once the test lets it end (the
+    # gate file "turn-released" in FAKE_CLAUDE_GATE), so messages can queue behind it.
+    if text.split("</conversation_history>")[-1].strip() == "hold the turn":
+        lifecycle("started")
+        gate = os.path.join(os.environ["FAKE_CLAUDE_GATE"], "turn-released")
+        for _ in range(3000):  # bounded: 30 s at most
+            if os.path.exists(gate):
+                break
+            time.sleep(0.01)
+        send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}r", "role": "assistant", "content": [{"type": "text", "text": "Released"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "Released", "session_id": session})
+        continue
     # "leave a tool pending": Claude calls Bash (tool-pending-N) and the call runs on, so
     # the turn stays open with a tool call pending.
     if "leave a tool pending" in text:
@@ -688,7 +700,9 @@ for line in sys.stdin:
         send({"type": "result", "subtype": "success", "is_error": False, "result": "They are running", "session_id": session})
         continue
     # "in the background": a background subagent (agent-N) and command (bash-N); "only
-    # the subagent" or "only the command" leaves the other out.
+    # the subagent" or "only the command" leaves the other out. "..., and hold the turn"
+    # holds the turn's answer until the test lets it end (the gate file "turn-released"
+    # in FAKE_CLAUDE_GATE), so messages can queue behind it.
     if "in the background" in text:
         agent, bash = f"agent-{turn}", f"bash-{turn}"
         if "only the command" not in text:
@@ -705,6 +719,12 @@ for line in sys.stdin:
                   "description": "Build", "task_type": "local_bash"})
             send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": bash,
                   "content": f"Command running in background with ID: task-{bash}", "is_error": False}]}})
+        if "and hold the turn" in text:
+            gate = os.path.join(os.environ["FAKE_CLAUDE_GATE"], "turn-released")
+            for _ in range(3000):  # bounded: 30 s at most
+                if os.path.exists(gate):
+                    break
+                time.sleep(0.01)
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "Both are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "Both are running", "session_id": session})
         continue
