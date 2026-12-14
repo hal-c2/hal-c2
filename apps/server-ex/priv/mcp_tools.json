@@ -4284,7 +4284,7 @@
   },
   {
     "name": "update_scheduled_task",
-    "description": "Update an existing scheduled task by scheduledTaskId (from list_scheduled_tasks). Only the provided fields change; omit a field to leave it as-is. Use enabled=false to pause a task without deleting it. Set bindToCurrentThread to move the task between posting into this thread and launching a fresh thread per run.",
+    "description": "Update an existing scheduled task by scheduledTaskId (from list_scheduled_tasks). Only the provided fields change; omit a field to leave it as-is. Use enabled=false to pause a task without deleting it. Set bindToCurrentThread to move the task between posting into this thread and launching a fresh thread per run. Giving a webhook task a schedule (interval, fixed_time or once) deletes its webhook URL and signing secret; omit schedule to keep the webhook.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4312,6 +4312,7 @@
           ]
         },
         "schedule": {
+          "description": "The new schedule; omit it to keep the current one. On a webhook task, naming a schedule replaces the webhook: its URL and signing secret are deleted.",
           "anyOf": [
             {
               "anyOf": [

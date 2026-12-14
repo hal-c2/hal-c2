@@ -97,6 +97,10 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) {
             Value::Null
         };
         let tasks = fake.tasks.entry(environment.clone()).or_default();
+        // As the MC does, a save without a schedule keeps the task's own.
+        if let (Some(at), None) = (at, task.get("schedule")) {
+            task["schedule"] = tasks[at]["schedule"].clone();
+        }
         task["lastRunStatus"] = match at {
             Some(at) => tasks[at]["lastRunStatus"].clone(),
             None => json!("never"),

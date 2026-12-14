@@ -140,7 +140,7 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
     prompt: task.prompt,
     enabled: task.enabled,
     // A timed schedule would drop a webhook's URL and secret (the MC refuses one), so a
-    // trigger without a form here is carried through untouched.
+    // trigger without a form here is left out of the save and the MC keeps its own.
     scheduleMode:
       schedule.type === "interval"
         ? "interval"
@@ -197,9 +197,11 @@ export function draftToUpsert(
       },
     };
   }
-  let schedule: Record<string, unknown>;
+  // A trigger this editor cannot show (a webhook) is left out, so the MC keeps the one it
+  // has now, not the copy read when the editor opened.
+  let schedule: Record<string, unknown> | null;
   if (draft.scheduleMode === "kept" && draft.keptSchedule !== null) {
-    schedule = { ...draft.keptSchedule };
+    schedule = null;
   } else if (draft.scheduleMode === "interval") {
     const minutes = Number(draft.intervalMinutes.trim());
     if (draft.intervalMinutes.trim() === "" || !Number.isFinite(minutes) || minutes < 1) {
@@ -271,7 +273,7 @@ export function draftToUpsert(
       title,
       prompt,
       enabled: draft.enabled,
-      schedule,
+      ...(schedule === null ? {} : { schedule }),
       projectId: draft.projectId,
       threadId: draft.threadId,
       workspaceStrategy,

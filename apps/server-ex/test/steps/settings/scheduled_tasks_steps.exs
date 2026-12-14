@@ -916,43 +916,63 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
-  step "a wrong token and an unknown task both answer 404", context do
+  step "requests arrive with a wrong token and for an unknown task", context do
     [_, "hooks", "scheduled-tasks", id, token] = String.split(context.hook, "/")
 
-    for path <- [
-          "/hooks/scheduled-tasks/#{id}/#{String.reverse(token)}",
-          "/hooks/scheduled-tasks/hal-c2-missing/#{token}"
-        ] do
-      assert {404, _, "Not found."} = Mc.request(context.mc, :post, path, body: "{}")
-    end
+    responses =
+      for path <- [
+            "/hooks/scheduled-tasks/#{id}/#{String.reverse(token)}",
+            "/hooks/scheduled-tasks/hal-c2-missing/#{token}"
+          ] do
+        Mc.request(context.mc, :post, path, body: "{}")
+      end
 
-    assert %{"runCount" => 1} = task(context)
+    settle()
+    Map.put(context, :responses, responses)
+  end
+
+  step "both are answered 404", context do
+    assert [{404, _, "Not found."}, {404, _, "Not found."}] = context.responses
     context
   end
 
-  step "a signature can be required, with its header, encoding and prefix set, and a write-only secret",
-       context do
+  step "the user requires a signature with its header, encoding and prefix set", context do
     context = sign_with(context, "a write-only secret")
+    assert task(context)["schedule"]["signature"] == signature()
+    context
+  end
+
+  step "an unsigned request is answered 401 and does not run the task", context do
+    assert {401, _, _} = deliver(%{context | secret: nil}, %{"text" => "unsigned"}).response
+    assert %{"runCount" => 0} = task(context)
+    context
+  end
+
+  step "a correctly signed request runs the task", context do
+    context = deliver(context, %{"text" => "signed"})
+    assert {202, _, %{"outcome" => "accepted"}} = context.response
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task(context)
+    context
+  end
+
+  step "the task says it has a secret", context do
+    assert task(context)["webhook"] == %{"hasSecret" => true}
+    context
+  end
+
+  step "neither the task nor its URL shows the secret", context do
     task = task(context)
-    assert task["schedule"]["signature"] == signature()
-    assert task["webhook"] == %{"hasSecret" => true}
 
     {{:ok, url}, context} =
       World.call(context, "scheduledTasks.webhookUrl", %{"id" => task["id"]})
 
-    refute inspect({task, url}) =~ "a write-only secret"
-
-    unsigned = %{context | secret: nil}
-    assert {401, _, _} = deliver(unsigned, %{"text" => "unsigned"}).response
-    context = deliver(context, %{"text" => "signed"})
-    assert {202, _, %{"outcome" => "accepted"}} = context.response
-    assert %{"runCount" => 2} = task(context)
+    refute inspect({task, url}) =~ context.secret
     context
   end
 
-  # A minute after the last request, 60 requests with one duplicate key start one run
-  # and use up the minute; the 61st is turned away.
-  step "a task is limited to 60 requests a minute and 1 MiB a body", context do
+  # A minute after the last request, 60 requests with one replay key start one run (so the
+  # agent is not run 60 times) and use up the minute; the 61st is turned away.
+  step "61 requests arrive within a minute", context do
     context = save_schedule(context, %{"dedupe" => %{"replayKey" => "{{headers.x-delivery}}"}})
     set_clock(DateTime.add(now(), 1, :minute))
 
@@ -965,11 +985,24 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
       end
 
     assert Enum.frequencies(outcomes) == %{"accepted" => 1, "duplicate" => 59}
-    assert {429, headers, _} = deliver(context, %{"text" => "more"}).response
-    assert {"retry-after", "60"} in headers
+    deliver(context, %{"text" => "more"})
+  end
 
-    big = String.duplicate("a", 1_048_577)
-    assert {413, _, _} = Mc.request(context.mc, :post, context.hook, body: big)
+  step "the 61st is answered 429 with a retry after 60 seconds", context do
+    assert {429, headers, _} = context.response
+    assert {"retry-after", "60"} in headers
+    context
+  end
+
+  step "something sends the task's secret URL a body over 1 MiB", context do
+    big = JSON.encode!(%{"text" => String.duplicate("a", 1_048_576)})
+    response = Mc.request(context.mc, :post, context.hook, body: big)
+    settle()
+    Map.put(context, :response, response)
+  end
+
+  step "it is answered 413", context do
+    assert {413, _, _} = context.response
     context
   end
 

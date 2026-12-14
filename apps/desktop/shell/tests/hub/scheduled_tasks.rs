@@ -372,14 +372,15 @@ fn editing_a_one_time_task_keeps_it_one_time() {
 }
 
 // HAL-C2 #2637: the editor has no webhook form; a timed schedule in its place
-// would drop the task's URL and secret.
+// would drop the task's URL and secret, and the trigger as read when the editor
+// opened would undo a signature or filter set since, so the save leaves it out.
 #[test]
 fn editing_a_webhook_task_keeps_its_trigger_and_workspace() {
     let hook = json!({"type": "webhook",
         "signature": {"header": "X-Hub-Signature-256", "encoding": "hex", "prefix": "sha256="},
         "filters": [{"path": "body.action", "op": "equals", "value": "opened"}]});
     let mut webhook = task("a", true);
-    webhook["schedule"] = hook.clone();
+    webhook["schedule"] = hook;
     webhook["workspaceStrategy"] =
         json!({"type": "worktree", "baseRef": "release", "startFromOrigin": true});
     let (hub, _dir) = ready(&[webhook]);
@@ -398,7 +399,8 @@ fn editing_a_webhook_task_keeps_its_trigger_and_workspace() {
 
     hub.dispatch("scheduledTasks.save", json!({"draft": draft(&editing)}));
     let sent = last(&hub, "env-1", UPSERT);
-    assert_eq!(sent["schedule"], hook);
+    assert_eq!(sent.get("schedule"), None, "sent {sent}");
+    assert_eq!(sent["title"], "Nightly");
     assert_eq!(
         sent["workspaceStrategy"],
         json!({"type": "worktree", "baseRef": "release", "startFromOrigin": true})

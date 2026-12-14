@@ -735,12 +735,11 @@ impl ScheduledTasks {
             return;
         }
         let colon = colon.unwrap_or_default();
-        let schedule = if at(&draft, "scheduleMode") == "kept" {
-            self.editor
-                .task
-                .get("schedule")
-                .cloned()
-                .unwrap_or(Json::Null)
+        // A trigger this editor cannot show (a webhook) is left out of the save, so the
+        // MC keeps the one it has now, not the copy read when the editor opened.
+        let kept = at(&draft, "scheduleMode") == "kept";
+        let schedule = if kept {
+            Json::Null
         } else if at(&draft, "scheduleMode") == "interval" {
             let minutes = at(&draft, "intervalMinutes").trim().parse::<f64>();
             let every_ms = minutes
@@ -844,6 +843,11 @@ impl ScheduledTasks {
             "interactionMode": match at(task, "interactionMode") { "" => "default", mode => mode },
             "creationSource": "web",
         });
+        if kept {
+            if let Some(input) = input.as_object_mut() {
+                input.remove("schedule");
+            }
+        }
         if !task.is_null() {
             input["id"] = json!(at(task, "id"));
             input["requireExisting"] = json!(true);

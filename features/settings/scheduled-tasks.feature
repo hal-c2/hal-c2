@@ -804,9 +804,45 @@ Feature: Scheduled tasks
       Given a task whose trigger is a webhook
       When something sends the task's secret URL a request
       Then the prompt runs with the request as its input
-      And a wrong token and an unknown task both answer 404
-      And a signature can be required, with its header, encoding and prefix set, and a write-only secret
-      And a task is limited to 60 requests a minute and 1 MiB a body
+
+    # Upstream #15085: the URL's token is the credential; nothing says whether a task exists.
+    @mc
+    Scenario: A webhook request with a wrong token or for an unknown task is answered 404
+      Given a task whose trigger is a webhook
+      When requests arrive with a wrong token and for an unknown task
+      Then both are answered 404
+      And the task does not run
+
+    # Upstream #15085: a webhook can require a signature, with its header, encoding and prefix set.
+    @mc
+    Scenario: A webhook that requires a signature runs only signed requests
+      Given a task whose trigger is a webhook
+      When the user requires a signature with its header, encoding and prefix set
+      Then an unsigned request is answered 401 and does not run the task
+      And a correctly signed request runs the task
+
+    # Upstream #15085: the signing secret is write-only.
+    @mc
+    Scenario: A webhook's signing secret is never shown again
+      Given a task whose trigger is a webhook
+      When the user requires a signature with its header, encoding and prefix set
+      Then the task says it has a secret
+      And neither the task nor its URL shows the secret
+
+    # Upstream #15085: a task is limited to 60 requests a minute, duplicates included.
+    @mc
+    Scenario: A webhook task takes at most 60 requests a minute
+      Given a task whose trigger is a webhook
+      When 61 requests arrive within a minute
+      Then the 61st is answered 429 with a retry after 60 seconds
+
+    # Upstream #15085: a request body is limited to 1 MiB.
+    @mc
+    Scenario: A webhook request with a body over 1 MiB is refused
+      Given a task whose trigger is a webhook
+      When something sends the task's secret URL a body over 1 MiB
+      Then it is answered 413
+      And the task does not run
 
     # Upstream #25291: a HEAD probe from a link checker or chat unfurler started a real run.
     @mc @priority-high
@@ -956,6 +992,11 @@ Feature: Scheduled tasks
       Given a webhook task with two filters
       When a client saves the task with a new title and no filters
       Then the task keeps its two filters
+
+    # Upstream #22194: an empty list of filters is how a client clears them.
+    @mc
+    Scenario: Saving a webhook task with an empty list of filters clears them
+      Given a webhook task with two filters
       When a client saves the task with an empty list of filters
       Then the task has no filters
 
@@ -967,8 +1008,18 @@ Feature: Scheduled tasks
       When a client saves the task with a new title and a daily 09:00 schedule
       Then the save is refused because the task runs on a webhook
       And the task still runs on its webhook, signed and filtered
+
+    # HAL-C2 #2637: a client that sends back the webhook trigger it read keeps the webhook.
+    @mc @priority-high
+    Scenario: Saving a webhook task with the trigger it read keeps its webhook
+      Given a signed webhook task with a filter
       When a client saves the task with a new title and the schedule it read
       Then the task is renamed and still runs on its webhook, signed and filtered
+
+    # HAL-C2 #2637: a save that says it replaces the webhook turns it into a timed task.
+    @mc @priority-high
+    Scenario: A save that says it replaces a webhook gives the task a timed schedule
+      Given a signed webhook task with a filter
       When a client saves the task with a daily 09:00 schedule that replaces the webhook
       Then the task runs at 09:00 and has no webhook URL
 
