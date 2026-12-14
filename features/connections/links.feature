@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30884
 #   https://github.com/pingdotgg/t3code/pull/26944
 #   https://github.com/pingdotgg/t3code/pull/31946
+#   https://github.com/pingdotgg/t3code/pull/28907
 #   https://github.com/pingdotgg/t3code/pull/26737
 #   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
@@ -515,3 +516,12 @@ Feature: Linking an MC to environments outside its cluster
     When an agent invokes a tool targeting that peer
     Then the call fails promptly once the handshake deadline expires instead of hanging for minutes
     And the peer's reachability status reflects the failure
+
+  # Upstream #28907: Linked environments refreshed when opened so links made via CLI or another
+  # device appeared without reloading. Dropped because HAL-C2 has no linked environments; MCs
+  # connect only by clustering.
+  @dropped @shared
+  Scenario: Opening Linked environments refreshes links created outside the client
+    Given another client or CLI created a peer link to a second environment
+    When the user opens Linked environments in Settings
+    Then the newly linked environment appears without reloading

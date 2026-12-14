@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28628
 #   https://github.com/pingdotgg/t3code/pull/24309
 #   https://github.com/pingdotgg/t3code/pull/24761
 #   https://github.com/pingdotgg/t3code/pull/25919
@@ -944,3 +945,19 @@ Feature: Connection health
     Given a client's environment connection is disconnected while the platform reports the network as offline
     When the user explicitly triggers Reconnect
     Then the client still attempts to reconnect to the environment instead of refusing because of the offline flag
+
+  # Upstream #28628: on mobile, tapping Reconnect or Retry now on a switched-off environment's
+  # thread pill, terminal, review sheet or file preview did nothing until the user flipped the
+  # switch in Settings.
+  @backlog @mobile
+  Scenario Outline: Mobile reconnect and Retry now switch a turned-off environment back on
+    Given the environment "build-box" is switched off in Settings on mobile
+    When the user taps "<control>" for "build-box"
+    Then "build-box" is switched back on and reconnects
+
+    Examples:
+      | control                                |
+      | Reconnect on the thread banner         |
+      | Retry now on the terminal notice       |
+      | Retry now on the review sheet notice   |
+      | Retry now on the file preview notice   |

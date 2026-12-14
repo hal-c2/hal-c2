@@ -3,6 +3,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33774
 #   https://github.com/pingdotgg/t3code/pull/30853
 #   https://github.com/pingdotgg/t3code/pull/36999
+#   https://github.com/pingdotgg/t3code/pull/36778
+#   https://github.com/pingdotgg/t3code/pull/28708
 #   https://github.com/pingdotgg/t3code/pull/24482
 #   https://github.com/pingdotgg/t3code/pull/25532
 #   https://github.com/pingdotgg/t3code/pull/33126
@@ -1812,3 +1814,19 @@ Feature: Writing to an agent from a phone
     Given the user opens the model picker on a touch device
     When the user taps a provider in the model picker
     Then the search box is not auto-focused and the on-screen keyboard does not pop up
+
+  # Upstream #36778: switching a mobile draft's branch/worktree while the @path menu was open left
+  # suggestions from the previous worktree clickable until the new query settled.
+  @backlog @mobile
+  Scenario: Switching worktrees clears stale @path suggestions immediately on mobile
+    Given the user typed "@src" in a mobile draft and suggestions from the original worktree are shown
+    When the user switches the draft to a different worktree in the branch picker
+    Then the previous worktree's file suggestions disappear immediately instead of remaining selectable
+
+  # Upstream #28708: the mobile composer showed "This connection cannot control this task" while
+  # session permissions were still loading or after a transient network error on reconnect.
+  @backlog @mobile
+  Scenario: The mobile composer does not claim the connection cannot control a task while permissions load
+    Given the mobile client is connecting to an environment the user is allowed to control
+    When the session permissions lookup is still in flight or fails transiently on a network blip
+    Then the composer does not show the "cannot control this task" read-only banner

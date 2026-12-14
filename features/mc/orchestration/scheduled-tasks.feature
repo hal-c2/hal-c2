@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/32115
 #   https://github.com/pingdotgg/t3code/pull/27716
 #   https://github.com/pingdotgg/t3code/pull/36821
+#   https://github.com/pingdotgg/t3code/pull/28831
 #   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
@@ -530,3 +531,11 @@ Feature: Scheduled tasks
     Given a thread-bound scheduled task has no explicit model override and queues a delivery while the thread is busy
     When the user switches the thread's model before the queued delivery starts
     Then the scheduled delivery runs on the thread's current provider and model
+
+  # Upstream #28831: truncating a long scheduled-task prompt at 80 UTF-16 code units could split
+  # a surrogate pair and store a broken trailing character.
+  @backlog @mc @priority-low
+  Scenario: Truncating a long scheduled-task prompt for its default title does not split an emoji
+    When a scheduled task is created without an explicit title from a long prompt whose 80th UTF-16 unit falls inside an emoji
+    Then the derived default title drops the trailing lone surrogate instead of storing a broken character
+    And a prompt whose first line contains only a lone surrogate falls back to "Scheduled task"

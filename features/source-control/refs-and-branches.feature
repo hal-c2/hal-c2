@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34446
 #   https://github.com/pingdotgg/t3code/pull/36347
 #   https://github.com/pingdotgg/t3code/pull/30107
+#   https://github.com/pingdotgg/t3code/pull/28575
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -605,3 +606,11 @@ Feature: Picking, switching and creating branches
     Given a thread was on branch "main" and the agent ran "git switch feature" inside the workspace
     When the user picks "main" in the branch picker
     Then the workspace switches back to "main" instead of treating cached branch metadata as already checked out
+
+  # Upstream #28575: switching branches in the composer or thread details briefly reverted the
+  # branch label back to the old branch while the server finished refreshing status.
+  @backlog @desktop @mc @priority-low
+  Scenario: Switching branches does not flip the branch label back to the old branch
+    Given the thread is on branch "main"
+    When the user switches to branch "feature/login" in the composer or thread details
+    Then the server publishes the new branch before replying and the branch label stays on "feature/login" without flashing back to "main"

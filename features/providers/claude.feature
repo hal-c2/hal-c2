@@ -22,6 +22,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36872
 #   https://github.com/pingdotgg/t3code/pull/34775
 #   https://github.com/pingdotgg/t3code/pull/30646
+#   https://github.com/pingdotgg/t3code/pull/29855
+#   https://github.com/pingdotgg/t3code/pull/36805
+#   https://github.com/pingdotgg/t3code/pull/29801
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -3376,3 +3379,28 @@ Feature: Claude
     Given a Claude thread has an active goal and a delegated task that will wake the thread when it finishes
     When the Claude turn reaches its Stop hook while that delegated task is still pending
     Then the Stop hook defers goal re-prompting until the delegated task completes
+
+  # Upstream #29855: Claude instances authenticated via ANTHROPIC_API_KEY, apiKeyHelper or a
+  # Console /login managed key showed a bare "Authenticated" label instead of "Claude API Key".
+  @backlog @mc @plugin-claude @priority-low
+  Scenario: Claude API-key logins report "Claude API Key" in provider status
+    Given a Claude instance authenticates via ANTHROPIC_API_KEY, apiKeyHelper or a Console managed key
+    When provider status is probed
+    Then it shows the "Claude API Key" auth label while Bedrock and custom-endpoint labels still take precedence
+
+  # Upstream #36805: Claude Fable 5.2 requires Claude Code 2.1.321 or newer for its 1M context
+  # window and must be gated behind an update notice on older Claude Code binaries.
+  @backlog @mc @plugin-claude
+  Scenario: Claude Fable 5.2 is offered only from Claude Code 2.1.321 onward
+    Given the installed Claude Code CLI is version 2.1.318
+    When the user opens the model picker for a Claude thread
+    Then "Claude Fable 5.2" is listed under the notice to update Claude Code to v2.1.321 or newer rather than as a selectable model
+
+  # Upstream #29801: interrupting a Claude turn while a tool was running recorded the tool as
+  # failed because Claude returned is_error with non_execution_kind "user-rejected".
+  @backlog @mc @plugin-claude
+  Scenario: Claude tools interrupted by Stop are recorded as stopped rather than failed
+    Given a Claude turn or workflow member is running a foreground tool
+    When the user presses Stop and Claude returns an error tool result marked "user-rejected"
+    Then the work log records that tool as interrupted rather than failed
+    And a genuine unmarked tool error arriving after Stop still records as failed

@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35897
 #   https://github.com/pingdotgg/t3code/pull/35574
 #   https://github.com/pingdotgg/t3code/pull/36357
+#   https://github.com/pingdotgg/t3code/pull/28388
 #   https://github.com/pingdotgg/t3code/pull/23617
 #   https://github.com/pingdotgg/t3code/pull/23626
 #   https://github.com/pingdotgg/t3code/pull/24331
@@ -465,3 +466,18 @@ Feature: Answering the agent's questions from the composer
     Given an agent asks a pending question whose prompt contains literal single line breaks
     When the question card is shown on desktop or mobile
     Then the single line breaks are preserved instead of collapsing onto one line
+
+  # Upstream #28388: pressing a digit inside an open dialog, menu, combobox or select while an
+  # agent question was pending answered the question behind it.
+  @backlog @desktop
+  Scenario Outline: Number keys in an open overlay do not answer a pending question
+    Given the agent is asking a question with numbered choices
+    And focus is inside <overlay>
+    When the user presses "1"
+    Then the pending question is not answered
+
+    Examples:
+      | overlay                |
+      | a modal dialog         |
+      | an open menu or popup  |
+      | a select or combobox   |

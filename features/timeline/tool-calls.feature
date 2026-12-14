@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36321
 #   https://github.com/pingdotgg/t3code/pull/34332
 #   https://github.com/pingdotgg/t3code/pull/30806
+#   https://github.com/pingdotgg/t3code/pull/36793
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1705,3 +1706,12 @@ Feature: Tool calls and file changes
     Given a tool returns JSON text containing a 64-bit integer such as 9007199254740993 or 1234567890123456789
     When the work log formats that tool output for display
     Then the exact integer digits are preserved without floating-point rounding
+
+  # Upstream #36793: commands that printed a JSON object shaped like a legacy Claude Bash result
+  # lost their braces, keys, extra fields and trailing newline when expanded.
+  @backlog @mc @shared
+  Scenario: Command output that happens to be a JSON object stays literal when expanded
+    Given a shell command prints a JSON object containing keys like "stdout" and "requestId" with a trailing newline
+    When the user expands that command's output in the work log
+    Then the literal JSON object including its braces, "requestId" field and trailing newline is preserved verbatim
+    And legacy Claude envelope unpacking applies only to rows recorded by Claude before October 8, 2026

@@ -8,6 +8,8 @@
 #   https://github.com/pingdotgg/t3code/pull/32845
 #   https://github.com/pingdotgg/t3code/pull/36944
 #   https://github.com/pingdotgg/t3code/commit/ed101ef641fe75e1a86c7ff7ef34a09955765307
+#   https://github.com/pingdotgg/t3code/pull/28518
+#   https://github.com/pingdotgg/t3code/pull/33550
 #   https://github.com/pingdotgg/t3code/pull/28255
 #   https://github.com/pingdotgg/t3code/pull/34580
 #   https://github.com/pingdotgg/t3code/pull/26055
@@ -1208,6 +1210,19 @@ Feature: Agents drive the preview browser
       When an agent calls "preview_snapshot"
       Then the timeout error reports the actual 10-second deadline and names the capture stage that was still pending
 
+    # Upstream #33550: preview hover and drag passed the full timeoutMs to each Playwright step,
+    # allowing an obstructed target to run up to 3x past the requested timeout.
+    @backlog @mc @priority-low
+    Scenario Outline: Preview hover and drag share one total deadline across their steps
+      Given an agent runs preview "<action>" with a 3-second timeout on a target that appears late and stays obstructed
+      When the action waits for the target
+      Then it fails within its 3-second total timeout rather than giving each internal step a fresh 3 seconds
+
+      Examples:
+        | action |
+        | hover  |
+        | drag   |
+
   Rule: The desktop hosts the agent's browser
 
     # A wait used to look at the page every 100 ms for as long as it ran. It looks once, then
@@ -1651,3 +1666,12 @@ Feature: Agents drive the preview browser
       Given a desktop window hosts a live preview tab
       When that preview tab is closed
       Then the MC runs page unload while the desktop surface is still mounted and removes the tab afterward
+
+    # Upstream #28518: desktop preview recording eagerly acknowledged every screencast frame and
+    # broadcast frames to all CDP sessions, exhausting the main process on slow encoders.
+    @backlog @desktop @priority-high
+    Scenario: Desktop screencast delivery bounds in-flight frames for slow recording consumers
+      Given a desktop preview tab is being recorded while another non-recording session is attached
+      When the page animates faster than the recorder can encode frames
+      Then screencast frames are delivered only to the recording consumer with bounded backpressure
+      And the desktop host remains responsive instead of exhausting memory or timing out

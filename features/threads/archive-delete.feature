@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36909
 #   https://github.com/pingdotgg/t3code/pull/36800
 #   https://github.com/pingdotgg/t3code/pull/30428
+#   https://github.com/pingdotgg/t3code/pull/29564
 #   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
@@ -406,3 +407,12 @@ Feature: Archiving and deleting threads
     Given a project has both ordinary user threads and a thread delegated from a linked environment
     When the user opens the project from the command palette or deletes the currently open thread
     Then the client selects the latest ordinary thread in that project and skips the delegated task thread
+
+  # Upstream #29564: deleting a thread on mobile left its persisted unsent composer draft and
+  # file-backed attachments behind in local storage.
+  @backlog @mobile
+  Scenario: Deleting a thread on mobile clears its unsent composer draft
+    Given the user typed an unsent draft with an attachment in a thread on mobile
+    When the user deletes that thread and the server accepts the deletion
+    Then the thread's unsent draft is cleared and unused attachment files are cleaned up
+    And if deletion fails or is denied, the unsent draft is kept

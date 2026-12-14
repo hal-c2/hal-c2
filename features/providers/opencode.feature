@@ -9,6 +9,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33640
 #   https://github.com/pingdotgg/t3code/pull/30492
 #   https://github.com/pingdotgg/t3code/pull/21461
+#   https://github.com/pingdotgg/t3code/pull/28348
+#   https://github.com/pingdotgg/t3code/pull/28375
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1707,3 +1709,20 @@ Feature: OpenCode
     Given a root OpenCode turn completes while native child continuation work is still queued in the adapter
     When the MC processes the root turn completion
     Then ingestion stays open until the owned pending child continuations drain cleanly
+
+  # Upstream #28348: managed OpenCode startup parsed the unfinished last stdout line, reading a
+  # truncated port when "server listening on <url>" was split across pipe chunks.
+  @backlog @mc @plugin-opencode
+  Scenario: Managed OpenCode startup waits for a complete listening line before reading its URL
+    Given a managed OpenCode server prints its "server listening on http://127.0.0.1:40961" line split across stdout chunks
+    When the MC reads stdout during startup
+    Then it waits for the trailing newline before parsing the server URL and connects to port 40961
+
+  # Upstream #28375: while OpenCode 2 retried an HTTP 429 rate or usage limit, the running retry
+  # row was classified as a generic provider error instead of a usage-limit warning.
+  @backlog @mc @shared @plugin-opencode @priority-low
+  Scenario: OpenCode 2 retry rows for HTTP 429 limits show as usage-limit warnings while retrying
+    Given an OpenCode 2 turn hits an HTTP 429 rate limit or usage window and schedules a retry
+    When the client displays the running retry row
+    Then the retry row is classified as a usage-limit warning matching the terminal failure rule
+    And an HTTP 402 quota error is not classified as a usage limit

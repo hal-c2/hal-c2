@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36174
+#   https://github.com/pingdotgg/t3code/pull/36777
 #   https://github.com/pingdotgg/t3code/pull/34552
 #   https://github.com/pingdotgg/t3code/pull/27948
 #   https://github.com/pingdotgg/t3code/pull/23527
@@ -466,6 +467,14 @@ Feature: Links and rendering inside terminals
       Given a program starts a synchronized update and never ends it
       When half a second passes
       Then the terminal shows what the program has drawn so far
+
+    # Upstream #36777: the integrated terminal ignored OSC 10/11 color queries, causing CLIs to
+    # fall back to dark-theme colors on a light terminal background.
+    @backlog @shared
+    Scenario: The integrated terminal answers OSC 10 and 11 color queries from its active theme
+      Given the integrated terminal is shown in light mode
+      When a CLI in the terminal sends an OSC 11 background color query
+      Then the terminal replies with the active light background color so the CLI picks readable light-mode colors
 
   Rule: File locations in compiler output are links
 

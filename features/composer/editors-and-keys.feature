@@ -6,6 +6,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36325
 #   https://github.com/pingdotgg/t3code/pull/36285
 #   https://github.com/pingdotgg/t3code/pull/31314
+#   https://github.com/pingdotgg/t3code/pull/28780
 #   https://github.com/pingdotgg/t3code/pull/28047
 #   https://github.com/pingdotgg/t3code/pull/14870
 #   https://github.com/pingdotgg/t3code/pull/34307
@@ -1344,3 +1345,21 @@ Feature: Editing the draft
     When the user presses Up arrow in an empty composer to recall that prompt
     Then the recalled prompt restores both the thread mention and the machine mention as live references
     And stepping to a recalled prompt without mentions clears those attached references
+
+  # Upstream #28780: stashing a prompt that mentioned a machine dropped the environment context
+  # on restore and left an empty draft behind; restoring a stash with a machine while answering
+  # an agent question is refused so the entry is kept.
+  @backlog @desktop
+  Scenario: A stashed prompt keeps its machine mentions
+    Given the draft mentions the environment "build-box"
+    When the user stashes the prompt
+    Then the source draft is cleared
+    When the user restores the stashed prompt in another thread
+    Then the "build-box" environment mention is restored and sent with the message
+
+  @backlog @desktop @priority-low
+  Scenario: Restoring a stashed prompt with a machine mention is refused while answering a question
+    Given the user stashed a prompt that mentions the environment "build-box"
+    And the agent is waiting for an answer to a question
+    When the user tries to restore the stashed prompt
+    Then restoring is refused with an explanation and the stashed entry is kept

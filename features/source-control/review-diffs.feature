@@ -6,6 +6,8 @@
 #   https://github.com/pingdotgg/t3code/pull/30394
 #   https://github.com/pingdotgg/t3code/pull/23167
 #   https://github.com/pingdotgg/t3code/pull/36995
+#   https://github.com/pingdotgg/t3code/pull/28632
+#   https://github.com/pingdotgg/t3code/pull/36774
 #   https://github.com/pingdotgg/t3code/pull/29575
 #   https://github.com/pingdotgg/t3code/pull/27960
 #   https://github.com/pingdotgg/t3code/pull/29579
@@ -847,3 +849,19 @@ Feature: Reviewing working tree and branch changes
     Given the user has scrolled to a file partway through a multi-file diff
     When the user clicks Collapse all or Expand all
     Then the diff viewer stays on the file in view without tearing down and resetting scroll position
+
+  # Upstream #28632: an untracked nested git repository with no commits (e.g. "git init scaffold")
+  # caused review diff generation and Changes totals to fail with exit 128.
+  @backlog @mc
+  Scenario: An untracked nested repository with no commits does not break the review diff
+    Given the project contains ordinary tracked edits alongside an untracked nested repository with no commits yet
+    When the user opens the review diff or checks the Changes totals
+    Then the review diff and totals load cleanly for the project's tracked changes
+
+  # Upstream #36774: expanding unchanged diff lines beside a Git ident keyword ($Id$) failed
+  # because the working tree contained the smudged "$Id: <hash> $" while Git's diff used "$Id$".
+  @backlog @mc @priority-low
+  Scenario: Expanding unchanged diff lines succeeds beside Git ident keywords
+    Given a tracked file has the Git "ident" attribute and an expanded "$Id: ... $" keyword in the working tree
+    When the user expands unchanged lines beside that keyword in the review diff
+    Then ident keywords are normalized at the working-tree boundary and the unchanged lines expand cleanly

@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/34207
 #   https://github.com/pingdotgg/t3code/pull/35682
+#   https://github.com/pingdotgg/t3code/pull/29629
 #   https://github.com/pingdotgg/t3code/pull/24276
 #   https://github.com/pingdotgg/t3code/pull/24682
 #   https://github.com/pingdotgg/t3code/pull/24602
@@ -894,3 +895,11 @@ Feature: Reviewing changes on a phone
   Scenario: Android users can reach every linked pull request
     When the user scrolls a long Git overview on Android
     Then even the last linked pull request is reachable
+
+  # Upstream #29629: review comment cards on mobile called trim() on the diff excerpt, stripping
+  # trailing blank context lines and trailing whitespace on the last selected line.
+  @backlog @mobile @priority-low
+  Scenario: Mobile review comment cards preserve a trailing blank line in their diff excerpt
+    Given a sent message carries an inline review comment whose selected diff ends on a blank line or trailing whitespace
+    When mobile renders the review comment card or its plain-text fallback
+    Then the trailing blank line and trailing whitespace are kept instead of stripped

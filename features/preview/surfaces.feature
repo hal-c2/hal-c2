@@ -12,6 +12,9 @@
 #   https://github.com/pingdotgg/t3code/pull/29710
 #   https://github.com/pingdotgg/t3code/pull/34314
 #   https://github.com/pingdotgg/t3code/pull/35299
+#   https://github.com/pingdotgg/t3code/pull/36747
+#   https://github.com/pingdotgg/t3code/pull/29312
+#   https://github.com/pingdotgg/t3code/pull/36764
 #   https://github.com/pingdotgg/t3code/pull/23537
 #   https://github.com/pingdotgg/t3code/pull/34315
 #   https://github.com/pingdotgg/t3code/pull/24829
@@ -454,6 +457,14 @@ Feature: In-app preview browser
       When the preview tab is closed
       Then the page's beforeunload handler runs, any unsaved-changes dialog is accepted, and outgoing beacons can flush
 
+
+    # Upstream #36764: server-runtime browser tabs kept their load-time label when a page updated
+    # document.title without navigating.
+    @backlog @mc
+    Scenario: Browser tab titles follow in-page document title changes
+      Given a thread has an open server-runtime browser tab showing "Original title"
+      When the page updates document.title to "Updated title" without navigating
+      Then the browser tab title updates to "Updated title" while keeping its URL unchanged
 
   Rule: The MC suggests local web servers to preview
 
@@ -2790,6 +2801,22 @@ Feature: In-app preview browser
       Given a thread is showing a streamed server browser tab whose preview panel is sized differently from 1024 by 768
       When the user toggles the responsive device toolbar on
       Then the initial freeform viewport matches the preview panel's rendered size instead of falling back to 1024 by 768
+
+    # Upstream #36747: triggering Settings from the shortcut or native menu while the separate
+    # preview window had focus sent the event to the preview renderer instead of the main window.
+    @backlog @desktop
+    Scenario: Opening Settings works while a separate preview window has focus
+      Given the user has a separate preview window open and focused
+      When the user opens Settings via the shortcut or the native application menu
+      Then Settings opens in the main desktop window
+
+    # Upstream #29312: every key or pointer press in a desktop preview rebroadcast full tab state
+    # and started a fresh 750 ms idle timer, letting an older timer clear human ownership mid-typing.
+    @backlog @desktop @priority-low
+    Scenario: Continuous typing in a desktop preview extends one ownership timer without rebroadcasting every key
+      Given the user types a burst of keys in a desktop preview tab
+      Then human input ownership stays active until 750 milliseconds after the last key
+      And tab-state ownership updates are published only when ownership changes, not on every keystroke
 
   Rule: Only the desktop draws pages
 

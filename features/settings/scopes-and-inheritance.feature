@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36856
 #   https://github.com/pingdotgg/t3code/pull/36846
+#   https://github.com/pingdotgg/t3code/pull/28945
 #   https://github.com/pingdotgg/t3code/pull/24472
 #   https://github.com/pingdotgg/t3code/pull/23672
 #   https://github.com/pingdotgg/t3code/pull/16581
@@ -540,6 +541,15 @@ Feature: Settings scopes and inheritance
       When the user tries to change a client-only browser setting such as the default profile, viewport, zoom or appearance
       Then the write is refused with the scope hint and the global default stays unchanged
       But creating, renaming or removing a browser profile still saves its profile list together with its profile data
+
+    # Upstream #28945: changing a setting scoped across multiple environments briefly flashed the
+    # row as "Mixed" while slower remote environments were still confirming the write.
+    @backlog @desktop @priority-low
+    Scenario: Changing a setting across multiple environments updates optimistically without flashing Mixed
+      Given the Settings scope targets both the local environment and a slower remote environment
+      When the user changes a shared setting across the scope
+      Then the row immediately displays the chosen value without flashing "Mixed" while writes are in flight
+      And if one environment's save fails, subsequent writes still plan from each environment's confirmed settings
 
   Rule: The user can see and clear where a value comes from
 

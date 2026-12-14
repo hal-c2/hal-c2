@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/32738
 #   https://github.com/pingdotgg/t3code/pull/21838
+#   https://github.com/pingdotgg/t3code/pull/29857
 #   https://github.com/pingdotgg/t3code/pull/32713
 #   https://github.com/pingdotgg/t3code/pull/25947
 #   https://github.com/pingdotgg/t3code/pull/34509
@@ -1836,3 +1837,12 @@ Feature: Acting on a pull request
     Given an MC runs in an environment such as WSL where the Azure CLI cannot inspect the checkout directory directly
     When the MC runs an Azure DevOps pull request command that needs repository scope
     Then it derives the organization and project explicitly from Git remotes instead of relying on CLI auto-detection
+
+  # Upstream #29857: mobile PR merging ignored the environment/project default merge method and
+  # fell back to the last method used on that phone or squash.
+  @backlog @mobile
+  Scenario: Mobile pull request merging honours the project's default merge method
+    Given the project overrides its default pull request merge method to "Create a merge commit"
+    And the user previously squash-merged a different PR on mobile
+    When the user merges a PR in that project on mobile without explicitly picking another method
+    Then it uses the project's default merge method when allowed by the repository, falling back to last-used, squash and first-allowed

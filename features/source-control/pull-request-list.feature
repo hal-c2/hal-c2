@@ -4,6 +4,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36910
 #   https://github.com/pingdotgg/t3code/pull/33692
 #   https://github.com/pingdotgg/t3code/pull/34088
+#   https://github.com/pingdotgg/t3code/pull/28391
+#   https://github.com/pingdotgg/t3code/pull/29850
+#   https://github.com/pingdotgg/t3code/pull/29871
 #   https://github.com/pingdotgg/t3code/pull/27941
 #   https://github.com/pingdotgg/t3code/pull/32932
 #   https://github.com/pingdotgg/t3code/pull/27100
@@ -2647,3 +2650,27 @@ Feature: Browsing pull requests
     Given two environments both have a project for the same Git repository and the one that would sort first is offline or unreachable
     When the user opens the Pull Requests page
     Then the repository is assigned to the reachable environment so its pull requests remain visible
+
+  # Upstream #28391: mobile PR list sort relied on non-numeric locale comparison of ISO timestamps
+  # with varying fractional-second or offset formats instead of parsed epoch timestamps.
+  @backlog @mobile @priority-low
+  Scenario: Mobile pull request list orders items by parsed UTC timestamp regardless of offset format
+    Given pull requests return updated timestamps with mixed timezone offsets and fractional seconds
+    When mobile sorts the pull request list by most recently updated
+    Then the pull requests appear in true chronological order
+
+  # Upstream #29850: iOS native header search had no maxLength, so pasting more than 200
+  # characters failed PullRequestListInput schema validation.
+  @backlog @mobile @priority-low
+  Scenario: Long pull request search queries on mobile are truncated to 200 characters after parsing qualifiers
+    Given the user enters a pull request search on iOS with qualifiers and more than 200 characters of free text
+    When mobile sends the pull request list request
+    Then the qualifiers are preserved and the leftover search text is truncated to 200 characters without failing validation
+
+  # Upstream #29871: the Pull Requests project filter ignored pinned project status and sorted
+  # pinned projects only by recent activity instead of listing them first.
+  @backlog @shared @priority-low
+  Scenario: The pull request project filter lists pinned projects first and archived projects last
+    Given a pinned project with old activity, an active unpinned project and an archived project
+    When the user opens the project filter on the Pull Requests page on desktop or mobile
+    Then the pinned project appears first and the archived project appears at the end

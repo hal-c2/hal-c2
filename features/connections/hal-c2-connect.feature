@@ -7,6 +7,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33822
 #   https://github.com/pingdotgg/t3code/pull/30718
 #   https://github.com/pingdotgg/t3code/pull/30940
+#   https://github.com/pingdotgg/t3code/pull/29760
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1459,3 +1460,12 @@ Feature: HAL-C2 Connect
   Scenario: Built-in relay connection spans omit the machine's label
     When a client records a built-in relay connection-attempt telemetry span
     Then the span retains the environment ID and target metadata but omits "environment.label"
+
+  # Upstream #29760: documents attached by a guest on a shared thread had their text extracted
+  # into sidecar files for the agent, and cleaned up on rollback. Dropped with guest links.
+  @dropped @mc
+  Scenario: Documents attached by a guest have their text extracted for the agent
+    Given a guest attaches a document to a shared thread
+    When the owner sends that message to an agent
+    Then the document's extracted text sidecar is created for the agent
+    And if sending fails and rolls back, the sidecar is removed with the attachment

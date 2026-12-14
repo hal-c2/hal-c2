@@ -4,6 +4,8 @@
 #   https://github.com/pingdotgg/t3code/pull/30539
 #   https://github.com/pingdotgg/t3code/pull/31203
 #   https://github.com/pingdotgg/t3code/pull/36918
+#   https://github.com/pingdotgg/t3code/pull/36752
+#   https://github.com/pingdotgg/t3code/pull/29785
 #   https://github.com/pingdotgg/t3code/pull/32448
 #   https://github.com/pingdotgg/t3code/pull/34553
 #   https://github.com/pingdotgg/t3code/pull/28018
@@ -1002,3 +1004,19 @@ Feature: Cursor
     When the user resumes the stopped turn
     Then Cursor continues natively via its resume action from the latest checkpoint without sending a duplicate user message
     And if the turn was stopped before the first checkpoint, resuming replays the original user message
+
+  # Upstream #36752: Cursor model discovery decoded catalog aliases and then dropped them, so
+  # prompt links naming an advertised alias fell back to the default model with a warning.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor model discovery preserves catalog aliases for prompt links
+    Given Cursor's model catalog advertises a model alias such as "composer-2"
+    When a prompt link selects that Cursor model by its alias
+    Then the advertised model is selected without falling back to the default model
+
+  # Upstream #29785: Cursor reports failed shell commands with status "success" and a non-zero
+  # exitCode, so stored tool items showed as completed when read via hal_c2_thread_read.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor shell commands that exit non-zero are recorded as failed
+    Given a Cursor turn runs a shell command that returns status "success" with a non-zero exit code
+    When the turn item is stored and inspected through the timeline or hal_c2_thread_read
+    Then the command execution is recorded as failed rather than completed

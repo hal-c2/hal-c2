@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36238
+#   https://github.com/pingdotgg/t3code/pull/28360
 #   https://github.com/pingdotgg/t3code/pull/23029
 #   https://github.com/pingdotgg/t3code/pull/27951
 #   https://github.com/pingdotgg/t3code/pull/27662
@@ -468,3 +469,12 @@ Feature: Threads stopped by a usage limit
     Given a usage limit with no reset time holds a queued follow-up
     When the user snoozes the thread for an hour
     Then the thread is snoozed with the follow-up still queued
+
+  # Upstream #28360: settling a usage-limited thread left an already-armed auto-resume pending,
+  # and requesting recovery on a settled thread returned the generic "limit changed" error.
+  @backlog @mc
+  Scenario: Settling a usage-limited thread disarms pending auto-resume and names the refusal clearly
+    Given a usage-limited thread has auto-resume armed
+    When the user settles the thread
+    Then the pending auto-resume is disarmed so un-settling later does not unexpectedly start a run
+    And any recovery request against the settled thread fails with a clear message saying a settled thread cannot configure recovery

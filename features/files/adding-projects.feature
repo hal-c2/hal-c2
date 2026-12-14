@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36366
 #   https://github.com/pingdotgg/t3code/pull/30311
+#   https://github.com/pingdotgg/t3code/pull/29617
 #   https://github.com/pingdotgg/t3code/pull/28219
 #   https://github.com/pingdotgg/t3code/pull/29947
 #   https://github.com/pingdotgg/t3code/pull/34487
@@ -340,6 +341,16 @@ Feature: Adding projects
       Given Git is not installed on the MC's machine
       When the user creates a new project "shop"
       Then the user is told "Git isn't installed on this machine. Install Git to create a project."
+
+    # Upstream #29617: on macOS, Finder stores accented, Korean and Japanese folder names in NFD
+    # while typed text is NFC, so the folder picker hid matching folders and offered Create instead
+    # of Add or Create & Clone.
+    @backlog @shared
+    Scenario: The folder picker matches decomposed Unicode folder names on macOS
+      Given the folder "Développement" exists on disk in decomposed Unicode (NFD)
+      When the user types "Dév" or "Développement" in the Add project or clone folder picker
+      Then "Développement" matches and is offered to add or clone into using its on-disk path
+      And if an exact literal match also exists, the literal match wins first
 
   Rule: Adding a project on the phone
 

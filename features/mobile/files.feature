@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35902
 #   https://github.com/pingdotgg/t3code/pull/32343
 #   https://github.com/pingdotgg/t3code/pull/36862
+#   https://github.com/pingdotgg/t3code/pull/29822
 #   https://github.com/pingdotgg/t3code/pull/21276
 #   https://github.com/pingdotgg/t3code/pull/27850
 #   https://github.com/pingdotgg/t3code/pull/18388
@@ -921,3 +922,17 @@ Feature: Browsing a thread's files on a phone
     Then a loading indicator appears over the thumbnail until the file is ready on disk
     And once opened, the image viewer pages cleanly across sibling images and dismisses reliably
     And tapping a thumbnail immediately after closing the viewer opens it again without losing the tap
+
+  # Upstream #29822: mobile's workspace file viewer only offered Markdown preview for .md and .mdx,
+  # missing .markdown, .mdown and .mkd.
+  @backlog @mobile @priority-low
+  Scenario Outline: Mobile offers Markdown preview for alternate Markdown file extensions
+    Given the workspace contains "<file>"
+    When the user opens "<file>" in the mobile file viewer
+    Then Markdown Preview mode is offered while Source remains the default mode
+
+    Examples:
+      | file            |
+      | notes.markdown  |
+      | guide.mdown     |
+      | readme.mkd      |

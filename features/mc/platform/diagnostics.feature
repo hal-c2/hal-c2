@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/33782
+#   https://github.com/pingdotgg/t3code/pull/29641
 #   https://github.com/pingdotgg/t3code/pull/34488
 #   https://github.com/pingdotgg/t3code/pull/28192
 #   https://github.com/pingdotgg/t3code/pull/23274
@@ -343,6 +344,8 @@ Feature: MC diagnostics
     And the summary keeps the routing ids, method, status and error fields
     And the provider still receives and handles the full response
 
+  # Upstream #29641: Cursor turns wrote every streamed assistant and thinking delta to
+  # provider logs; Cursor now skips streaming deltas like the other providers.
   @mc
   Scenario: Streaming deltas are left out of provider event logs
     Given provider event logging is on

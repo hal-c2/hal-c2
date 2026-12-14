@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35890
+#   https://github.com/pingdotgg/t3code/pull/33250
 #   https://github.com/pingdotgg/t3code/pull/25131
 #   https://github.com/pingdotgg/t3code/pull/18406
 #   https://github.com/pingdotgg/t3code/pull/19312
@@ -116,6 +117,14 @@ Feature: Saving settings from the desktop
       Given the user has project settings open for "shop"
       When the user changes two project settings in quick succession before the first save finishes
       Then the saves are serialised so both changes persist and the second save does not revert the first
+
+    # Upstream #33250: atomic file writes used the target's full basename as the temp-directory
+    # prefix, failing with ENAMETOOLONG on Linux for valid filenames near the 255-byte limit.
+    @backlog @mc @priority-low
+    Scenario: Atomic saves succeed for filesystem-valid filenames near the 255-byte limit
+      Given a settings file or symlink target has a valid Linux filename close to 255 bytes
+      When HAL-C2 atomically saves updates to that file
+      Then it uses a short temporary directory prefix beside the target and completes without ENAMETOOLONG
 
   Rule: This device's preferences stay on this device
 

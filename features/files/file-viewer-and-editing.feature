@@ -11,6 +11,11 @@
 #   https://github.com/pingdotgg/t3code/pull/33125
 #   https://github.com/pingdotgg/t3code/pull/34329
 #   https://github.com/pingdotgg/t3code/pull/35122
+#   https://github.com/pingdotgg/t3code/pull/36738
+#   https://github.com/pingdotgg/t3code/pull/36767
+#   https://github.com/pingdotgg/t3code/pull/29802
+#   https://github.com/pingdotgg/t3code/pull/33294
+#   https://github.com/pingdotgg/t3code/pull/33461
 #   https://github.com/pingdotgg/t3code/pull/27353
 #   https://github.com/pingdotgg/t3code/pull/34360
 #   https://github.com/pingdotgg/t3code/pull/34578
@@ -1405,6 +1410,47 @@ Feature: Viewing and editing files
       Given an HTML report outside the workspace is open in the file preview
       When an agent atomically replaces that file on disk and the workspace updates
       Then the preview renews its file URL and displays the updated HTML instead of "Not Found"
+
+    # Upstream #36738: semicolon-separated CSV files were always split on commas, scrambling rows
+    # with decimal commas such as "1;2,5".
+    @backlog @shared @priority-low
+    Scenario: Semicolon-separated CSV files preview as tables with decimal commas intact
+      Given a CSV file whose first record has more unquoted semicolons than commas, such as "a;b" and "1;2,5"
+      When the user previews the CSV file
+      Then the table splits columns on semicolons and keeps "2,5" in a single cell
+      And a CSV whose first record ties or has more commas still splits on commas
+
+    # Upstream #36767: RTF previews dropped named spaces, hyphens and joiners, merging adjacent words.
+    @backlog @desktop @priority-low
+    Scenario: RTF previews preserve named spaces, hyphens and joiners
+      Given an RTF file containing named space, hyphen and joiner control words
+      When the user previews the RTF file
+      Then the rendered preview preserves those characters without merging words
+
+    # Upstream #29802: PDF find did not match curly apostrophes or quotation marks when the user
+    # typed straight quotes.
+    @backlog @desktop @priority-low
+    Scenario: PDF find matches curly quotes when the user searches with straight quotes
+      Given a PDF page contains typeset text with curly apostrophes or double quotes such as "don’t"
+      When the user searches the PDF for "don't"
+      Then the page is matched and the text is highlighted at the right position
+
+    # Upstream #33294: OpenDocument presentation (.odp) previews printed each slide's speaker notes
+    # inline as slide text.
+    @backlog @desktop @priority-low
+    Scenario: OpenDocument presentation previews omit speaker notes
+      Given an ".odp" presentation whose slides include speaker notes
+      When the user previews the presentation
+      Then slide content is shown without printing the speaker notes
+
+    # Upstream #33461: on macOS without Zed.app (as well as Linux), editor discovery still fell
+    # back to OpenZFS's "zed" daemon on PATH.
+    @backlog @mc @desktop @priority-low
+    Scenario: OpenZFS "zed" is skipped on macOS as well as Linux when Zed is not installed
+      Given the environment's host is macOS without Zed.app installed
+      And only the OpenZFS "zed" binary sits in an sbin directory or beside "zpool" on PATH
+      When the user opens the "Open in" menu for a project
+      Then "Zed" is not offered as an editor
 
   Rule: Editing
 

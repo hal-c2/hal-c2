@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/31880
 #   https://github.com/pingdotgg/t3code/pull/30947
+#   https://github.com/pingdotgg/t3code/pull/36732
 #   https://github.com/pingdotgg/t3code/pull/22777
 #   docs/user/composer.md (message limits, sending, background prompts, multiple models)
 #   packages/qml/HalC2/Bricks/Composer.qml (text sync, submit, draft target, the folding toolbar, Send's accent)
@@ -372,3 +373,13 @@ Feature: Drafting and sending a message
     And while the upload is still in flight the user switches to thread "t2" and types a draft
     When the send in "t1" finishes
     Then the draft in thread "t2" remains intact in the composer
+
+  # Upstream #36732: discarding a draft while a pasted image was still compressing let the late
+  # compression result recreate an image-only draft and broke Undo on a discarded new-thread draft.
+  @backlog @desktop
+  Scenario: Discarding a draft cancels in-flight image compression so it stays discarded
+    Given the user pasted an image into a thread draft and compression is still running
+    When the user discards the draft before compression finishes
+    And the image compression finishes afterward
+    Then the draft stays discarded and does not reappear as an image-only draft
+    And choosing Undo restores the saved prompt text without the cancelled image

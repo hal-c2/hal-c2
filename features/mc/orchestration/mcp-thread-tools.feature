@@ -7,6 +7,7 @@
 #   https://github.com/pingdotgg/t3code/pull/31908
 #   https://github.com/pingdotgg/t3code/pull/36961
 #   https://github.com/pingdotgg/t3code/pull/30226
+#   https://github.com/pingdotgg/t3code/pull/36682
 #   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
@@ -1068,3 +1069,12 @@ Feature: Agents working with threads through MCP tools
     Given the server setting to start new worktrees from origin is enabled and "origin/main" is ahead of local "main"
     When an agent calls "hal_c2_thread_launch" with a worktree strategy targeting "main"
     Then the new worktree starts from the fetched "origin/main" rather than the stale local "main"
+
+  # Upstream #36682: launching a thread with an initial message via hal_c2_thread_launch or
+  # create_threads committed the thread and its first run as two separate commands, flashing the
+  # thread in Inbox before Working and leaving an empty thread if the first message was refused.
+  @backlog @mc
+  Scenario: MCP-launched threads commit their initial run atomically without flashing in Inbox
+    When an agent launches a new thread with an initial message via hal_c2_thread_launch or create_threads
+    Then the thread and its initial run are committed together so clients see it in Working immediately
+    And if the initial message is refused, no empty thread is left behind

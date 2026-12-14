@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/34081
+#   https://github.com/pingdotgg/t3code/pull/29612
 #   https://github.com/pingdotgg/t3code/pull/15825
 #   https://github.com/pingdotgg/t3code/pull/21062
 #   docs/user/keybindings.md (keybindings.json, rule shape, when keys, precedence)
@@ -296,3 +297,20 @@ Feature: Customising keybindings
       Given a custom shortcut binds a key to toggle the right panel when "!rightPanelOpen" and to open a new right-panel tab when "rightPanelOpen && !terminalFocus"
       When the user presses that key with the right panel closed and then again once the right panel is open
       Then the first press opens the right panel and the second press opens a new tab in it
+
+    # Upstream #29612: the sidebar.toggle shortcut handler omitted terminalFocus, previewFocus,
+    # terminalOpen and previewOpen, so a custom binding like when "!terminalFocus" still intercepted
+    # Ctrl+B inside a terminal.
+    @backlog @desktop @priority-low
+    Scenario Outline: The sidebar shortcut honours terminal and preview focus conditions
+      Given "sidebar.toggle" is bound to ctrl+b when "<condition>"
+      And <state>
+      When the user presses ctrl+b
+      Then "sidebar.toggle" <outcome>
+
+      Examples:
+        | condition       | state                     | outcome      |
+        | !terminalFocus  | a terminal has focus      | does not run |
+        | !terminalFocus  | the composer has focus    | runs         |
+        | previewFocus    | the preview has focus     | runs         |
+        | previewOpen     | the preview is closed     | does not run |

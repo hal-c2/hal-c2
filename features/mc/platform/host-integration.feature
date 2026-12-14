@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/31816
 #   https://github.com/pingdotgg/t3code/pull/34308
 #   https://github.com/pingdotgg/t3code/pull/31246
+#   https://github.com/pingdotgg/t3code/pull/29376
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -975,3 +976,12 @@ Feature: The MC working with its host machine
     And an agent message links a home-relative file such as "~/notes.md"
     When the user clicks Open in preferred editor or Reveal in file manager on that link
     Then the MC expands "~/" to the user's home directory before launching the editor or file manager
+
+  # Upstream #29376: Windows executable discovery read only exact-case env.PATHEXT, ignoring
+  # mixed-case PathExt or lowercase pathext keys.
+  @backlog @mc @priority-low
+  Scenario: Windows command discovery honours PATHEXT regardless of environment key casing
+    Given the MC resolves a bare command on Windows with a mixed-case "PathExt" or lowercase "pathext" restricted to ".CMD"
+    And both ".exe" and ".cmd" shims exist for that command
+    When executable discovery resolves the command and caches the result
+    Then it selects the ".cmd" shim and does not reuse a cached entry from a different PATHEXT casing

@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35614
 #   https://github.com/pingdotgg/t3code/pull/33435
 #   https://github.com/pingdotgg/t3code/pull/31009
+#   https://github.com/pingdotgg/t3code/pull/29846
 #   https://github.com/pingdotgg/t3code/pull/26195
 #   https://github.com/pingdotgg/t3code/pull/27327
 #   https://github.com/pingdotgg/t3code/pull/26112
@@ -1388,3 +1389,11 @@ Feature: The thread list
     When the user starts renaming that thread in place
     Then the details hover card stays closed while the title is being edited
     And the row stays in place without shifting neighbouring rows
+
+  # Upstream #29846: the new-thread project picker ignored a saved manual project order and fell
+  # back to project load order instead of matching the sidebar and command palette.
+  @backlog @desktop @priority-low
+  Scenario: The new-thread project picker follows the saved manual project order
+    Given projects have a saved manual project order with "beta" ahead of "alpha"
+    When the user opens the new-thread project picker
+    Then the current project leads and remaining projects follow the saved manual order with pinned groups prioritised

@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/33248
+#   https://github.com/pingdotgg/t3code/pull/29628
 #   https://github.com/pingdotgg/t3code/pull/28016
 #   https://github.com/pingdotgg/t3code/pull/26724
 #   https://github.com/pingdotgg/t3code/pull/25901
@@ -459,3 +460,11 @@ Feature: Pinning and arranging threads
     Given the user placed "Alpha" between "Beta" and "Gamma" in Active
     When the user settles "Alpha" and undoes the settle
     Then "Alpha" is back between "Beta" and "Gamma"
+
+  # Upstream #29628: on mobile, archiving or deleting a thread cleared its earlier Settled,
+  # Snoozed or Unpinned Undo before the server accepted the request, losing Undo if it failed.
+  @backlog @mobile
+  Scenario: A failed archive or delete on mobile keeps an earlier Settled, Snoozed or Unpinned Undo
+    Given the user recently settled, snoozed or unpinned a thread on mobile and its Undo toast is active
+    When the user archives or deletes that thread and the server rejects the request
+    Then the earlier Undo remains available until an archive or delete actually succeeds

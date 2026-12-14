@@ -6,6 +6,7 @@
 #   https://github.com/pingdotgg/t3code/pull/14424
 #   https://github.com/pingdotgg/t3code/pull/34639
 #   https://github.com/pingdotgg/t3code/pull/32349
+#   https://github.com/pingdotgg/t3code/pull/29208
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -1004,3 +1005,11 @@ Feature: Runs and turns
     Given a provider emits an event that fails schema validation
     When the MC handles that invalid provider event
     Then it reports the event type and original validation error without raising a secondary schema failure
+
+  # Upstream #29208: turns stuck retrying a failing provider could stay running forever, blocking
+  # unattended threads, scheduled tasks and delegated children.
+  @backlog @mc @priority-high
+  Scenario: A turn stuck in provider retries for 10 minutes fails instead of running forever
+    Given a running turn enters a provider retry loop that never recovers
+    When the turn stays stuck in provider retries for 10 minutes
+    Then the MC fails the turn so unattended threads, scheduled tasks and delegated children do not hang indefinitely

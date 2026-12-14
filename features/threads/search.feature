@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/31593
 #   https://github.com/pingdotgg/t3code/pull/37022
 #   https://github.com/pingdotgg/t3code/pull/34402
+#   https://github.com/pingdotgg/t3code/pull/36768
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -331,3 +332,12 @@ Feature: Searching threads
     Given one message contains 200000 occurrences of "ab"
     When the user finds "ab" in the thread
     Then all 200000 matches can be visited in order
+
+  # Upstream #36768: pressing Escape while renaming a thread title in the header also closed the
+  # open in-thread find bar underneath.
+  @backlog @desktop @priority-low
+  Scenario: Pressing Escape cancels thread renaming without closing the in-thread find bar
+    Given the in-thread find bar is open in the active thread
+    And the user is renaming the thread title in the header
+    When the user presses Escape
+    Then renaming is cancelled and the in-thread find bar remains open

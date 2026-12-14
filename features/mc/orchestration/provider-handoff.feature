@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35258
 #   https://github.com/pingdotgg/t3code/pull/36839
+#   https://github.com/pingdotgg/t3code/pull/28581
 #   https://github.com/pingdotgg/t3code/pull/23198
 #   https://github.com/pingdotgg/t3code/pull/29905
 #   https://github.com/pingdotgg/t3code/pull/15477
@@ -671,3 +672,11 @@ Feature: Changing model and provider mid-thread
     Given a thread is detached with prior conversation history, no live session and no native provider thread reference
     When the user switches the thread to a different provider and sends a message
     Then the provider switch is allowed and hands off the thread using portable conversation history
+
+  # Upstream #28581: switching a thread to another provider kept showing the retired provider's
+  # last turn token usage in the context meter under the new model's name.
+  @backlog @desktop @mc
+  Scenario: Switching providers scopes the context meter to the active provider thread
+    Given a thread previously ran turns on one provider that reported turn token usage
+    When the thread switches to a different provider whose conversation has not reported usage yet
+    Then the context meter reflects only the active provider thread's usage instead of the retired provider's count
