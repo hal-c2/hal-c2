@@ -541,13 +541,16 @@ defmodule HalC2.Orchestration do
           true -> interrupt_any(thread_id, command["runId"])
         end
 
-      HalC2.Orchestration.Delegation.child_stopped(thread_id)
+      child = HalC2.Orchestration.Delegation.child_stopped(thread_id)
 
       # A run that ended interrupted under this stop is stopped, though its runtime
       # had no turn left to stop: one ended before its prompt went out
-      # (`TurnWriter.started/1`, #1737).
+      # (`TurnWriter.started/1`, #1737). So is a subagent whose task already ended,
+      # which a client that missed the end still showed working (hal-c2#2432).
       interrupted =
-        if interrupted != :ok and stopped?(thread_id, target), do: :ok, else: interrupted
+        if interrupted != :ok and (child == :ended or stopped?(thread_id, target)),
+          do: :ok,
+          else: interrupted
 
       with :ok <- interrupted, do: {:ok, %{"sequence" => sequence(thread_id)}}
     end
