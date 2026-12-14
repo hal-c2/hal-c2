@@ -139,6 +139,7 @@
 #   https://github.com/pingdotgg/t3code/pull/32283
 #   https://github.com/pingdotgg/t3code/pull/35111
 #   https://github.com/pingdotgg/t3code/pull/35114
+#   https://github.com/pingdotgg/t3code/pull/32302
 
 @plugin-github @plugin-forgejo
 Feature: Reviewing a pull request
@@ -3684,6 +3685,16 @@ Feature: Reviewing a pull request
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.
+
+  # Upstream #32302: clicking a PR review guide or maximizing the PR panel left focus in the composer so J and K typed letters instead of stepping through stops.
+  @backlog @desktop
+  Scenario: J and K step through review guide stops after focusing the guide
+    Given a thread's pull request panel is open to a review guide with several stops
+    When the user clicks inside the review guide or maximizes the pull request panel
+    And the user presses "J" and then "K"
+    Then focus moves out of the composer and the review guide steps forward and back between stops
+    And no letters are typed into the composer
+
   Rule: How much of a pull request is code
 
     @backlog @desktop

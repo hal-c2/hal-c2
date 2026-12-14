@@ -43,6 +43,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24138
 #   https://github.com/pingdotgg/t3code/pull/20809
 #   https://github.com/pingdotgg/t3code/pull/24785
+#   https://github.com/pingdotgg/t3code/pull/33405
 
 Feature: Follow-ups while the agent is working
   A message sent while a turn is running either waits in the queue or steers
@@ -744,6 +745,14 @@ Feature: Follow-ups while the agent is working
   # (providers/claude.feature) has to land first. The Codex rows also need dispatch to
   # route a goal command around the queue and stop the running turn for it.
   @blocked
+
+  # Upstream #33405: queued message previews stripped inline image labels to blank spaces when image thumbnails were also shown.
+  @backlog @desktop @priority-low
+  Scenario: Queued message previews keep inline image labels alongside thumbnails
+    Given the user queues a message containing text with inline image references and attached image thumbnails
+    When the queued message preview is shown
+    Then each inline image label remains visible in the preview text rather than collapsing to blank spaces
+
   Rule: A goal command takes over the running turn on Codex and Claude
 
     # Upstream #25426: a new goal, or /goal resume, sent into a running turn stops it and runs first.

@@ -23,6 +23,8 @@
 #   apps/mobile/src/components/ProjectFavicon.tsx, apps/mobile/src/lib/projectFaviconRequests.ts, projectFaviconDatabaseCache.ts (project icon placeholder and cache)
 #   apps/mobile/src/state/use-thread-selection.ts, use-thread-pr.ts, thread-pr-presentation.ts
 #   https://github.com/pingdotgg/t3code/pull/32467
+#   https://github.com/pingdotgg/t3code/pull/28324
+#   https://github.com/pingdotgg/t3code/pull/28663
 # Thread lifecycle (settle, snooze, pin) is specified in features/threads/. This file covers
 # the phone home screen, which lists threads across every paired environment.
 #   https://github.com/pingdotgg/t3code/pull/34596
@@ -705,3 +707,18 @@ Feature: Home screen and thread list on a phone
         | Settings |
         | PRs      |
         | Usage    |
+
+    # Upstream #28324: on iPhone, opening a thread or search result from Home kept the search query active on return.
+    @backlog @mobile
+    Scenario: Opening a search result on mobile Home clears the search filter
+      Given the user searches Home on iPhone and taps a matching thread or pending task
+      When the user returns to Home
+      Then the search query is cleared and Home shows the unfiltered list
+
+    # Upstream #28663: mobile Home flashed "No threads yet" and "Add environment" while a saved environment was still reconnecting or loading its first snapshot.
+    @backlog @mobile
+    Scenario: Mobile Home shows a loading state until saved environments finish their first load
+      Given a saved environment is reconnecting or loading its first snapshot on mobile
+      When the user opens Home
+      Then Home shows the loading state rather than "No threads yet" or "Add environment"
+      And any cached thread rows remain visible while the snapshot loads

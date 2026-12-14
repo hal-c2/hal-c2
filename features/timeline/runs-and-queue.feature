@@ -57,6 +57,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27383
 #   https://github.com/pingdotgg/t3code/pull/30369
 #   https://github.com/pingdotgg/t3code/pull/24336
+#   https://github.com/pingdotgg/t3code/pull/28810
 
 Feature: Runs, interruptions and the queue
   A turn runs until it finishes, fails or the user stops it. Messages sent meanwhile
@@ -978,6 +979,13 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #25401: thread state stacked as cards over the composer, showing one and hiding the
   # rest. The end of the timeline now reads past, now, next; the composer keeps what affects sending.
+
+  # Upstream #28810: Resume thread was still offered when a run ended with an unresolved approval or runtime request, and clicking it always failed.
+  @backlog @shared
+  Scenario: Resume thread is hidden while a runtime request is still pending
+    Given a thread's latest run ended while an approval or user-input request is still pending
+    Then the "Resume thread" action is hidden until the pending request is resolved
+
   Rule: The end of the timeline says what is happening now and what comes next
 
     @backlog @desktop

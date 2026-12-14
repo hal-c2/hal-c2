@@ -27,6 +27,7 @@
 #   apps/tui/src/host/sections/backgroundActivity.ts (custom intervals)
 #   https://github.com/pingdotgg/t3code/pull/29923
 #   https://github.com/pingdotgg/t3code/pull/34886
+#   https://github.com/pingdotgg/t3code/pull/25237
 
 Feature: Background activity and the background service
   The MC does periodic work such as fetching git and checking providers only
@@ -484,6 +485,15 @@ Feature: Background activity and the background service
       When the user installs the background service
       Then the service is installed and starts the MC
   # Upstream #34524: Windows hosts can install and run the background service via Task Scheduler so remote Update reaches them.
+
+    # Upstream #25237: after another server claimed the home directory, the background service launcher stayed idle forever even after the other server exited.
+    @backlog @mc
+    Scenario: The background service restarts once another server releases the home directory
+      Given the background service yielded because another server owned the HAL-C2 home
+      When that other server exits and releases ownership
+      Then the background service launcher detects ownership has cleared and restarts the active MC runtime
+      And any pending update keeps its database backup while yielding and resumes once ownership clears
+
   Rule: Running the background service on Windows
 
     @backlog @mc

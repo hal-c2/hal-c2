@@ -24,6 +24,8 @@
 #   https://github.com/pingdotgg/t3code/pull/29604
 #   https://github.com/pingdotgg/t3code/pull/29649
 #   https://github.com/pingdotgg/t3code/pull/29696
+#   https://github.com/pingdotgg/t3code/pull/35537
+#   https://github.com/pingdotgg/t3code/pull/33942
 
 Feature: Reattaching to terminals
   A terminal outlives the client that opened it. Any client, on any device, can attach later
@@ -159,6 +161,14 @@ Feature: Reattaching to terminals
       When the shell prints "first" and "second" and exits at once
       Then attached clients receive "first", then "second", then the exit
       And a client attaching afterwards receives a snapshot that already includes the exit
+
+    # Upstream #33942: attaching to a terminal with a large server history sent megabytes that clients immediately discarded.
+    @backlog @mc @shared
+    Scenario: Attaching to a terminal replays only up to the client's history limit
+      Given a terminal has several megabytes of retained output on the MC
+      When a client attaches with a 512 KiB history limit
+      Then the MC sends only the trailing history within that byte limit
+      And live output continues from where the trimmed snapshot ended
 
   Rule: The MC keeps a bounded, replayable history
 
@@ -319,6 +329,14 @@ Feature: Reattaching to terminals
     Scenario: Invalid bytes in the output become replacement characters
       Given the shell prints bytes that are not valid UTF-8
       Then attached clients see a replacement character in their place
+
+    # Upstream #35537: tertiary Device Attributes (CSI = c / CSI = 0 c) queries were left in replay history and caused terminal emulators to emit replies on attach.
+    @backlog @mc @shared
+    Scenario: Tertiary device-attribute queries are stripped before terminal history is replayed
+      Given a terminal's recorded history contains a tertiary device-attribute query
+      When a client attaches to that terminal
+      Then the replayed history omits the tertiary device-attribute query
+      And the client does not emit an unsolicited device-attribute reply into the shell
 
   Rule: Clients discover terminals and follow them across reconnects
 

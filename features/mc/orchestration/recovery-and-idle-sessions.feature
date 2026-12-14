@@ -49,6 +49,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29647
 #   https://github.com/pingdotgg/t3code/pull/30560
 #   https://github.com/pingdotgg/t3code/pull/27192
+#   https://github.com/pingdotgg/t3code/pull/29036
 Feature: Recovering from restarts and releasing idle sessions
   Provider processes that cannot go on through a restart (reattach-after-restart.feature)
   are killed at the next boot, before any thread goes on. At boot the engine ends
@@ -878,3 +879,11 @@ Feature: Recovering from restarts and releasing idle sessions
       | stopping           | notice           |
       | restarts           | Server restarted |
       | shuts down cleanly | Server shut down |
+
+  # Upstream #29036: a tool call cut off when a session was released left the thread stuck showing "Waiting on background task" across later turns.
+  @backlog @mc
+  Scenario: A tool call cut off by releasing a session does not leave the thread stuck waiting
+    Given a thread has an in-flight tool call when its provider session is released, such as during a worktree handoff
+    When the thread continues with a subsequent turn
+    Then the cut-off tool call is closed out cleanly
+    And the thread does not stay stuck showing "Waiting on background task"

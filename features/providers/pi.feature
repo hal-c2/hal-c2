@@ -58,6 +58,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34528
 #   https://github.com/pingdotgg/t3code/pull/34726
 #   https://github.com/pingdotgg/t3code/commit/f03db4fbef59c42113e37c32897bf4d25d31cb2b
+#   https://github.com/pingdotgg/t3code/pull/28798
+#   https://github.com/pingdotgg/t3code/pull/24110
 
 @plugin-pi @mc @priority-low
 # Pi has no built-in subagents, so the subagents setting (features/settings/subagents.feature) has nothing to turn off here.
@@ -1311,3 +1313,18 @@ Feature: Pi
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #28798: when a Pi input handler consumed a regular prompt with disposition "handled" without starting a run, the run stayed Running forever.
+  @backlog @mc
+  Scenario: A Pi prompt consumed by an input handler settles cleanly
+    Given a Pi extension registers an input handler that consumes a prompt without starting an agent turn
+    When the user sends a prompt that the handler consumes
+    Then the run settles cleanly instead of remaining in the Running state
+
+  # Upstream #24110: Pi text generation runs with --no-extensions --no-tools, so models registered only by Pi extensions failed with Model not found when chosen for text generation.
+  @backlog @mc @desktop
+  Scenario: Extension-only Pi models are excluded from text-generation pickers and dispatch
+    Given Pi has a model registered only by an extension or provider package
+    When the user opens a text-generation model picker
+    Then that extension-only Pi model is omitted while remaining available in the new-thread model picker
+    And if a saved text-generation selection points to a Pi provider that cannot run without extensions, the MC falls back to a ready provider

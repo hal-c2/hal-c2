@@ -47,6 +47,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34889
 #   https://github.com/pingdotgg/t3code/pull/35121
 #   https://github.com/pingdotgg/t3code/pull/34774
+#   https://github.com/pingdotgg/t3code/pull/33687
+#   https://github.com/pingdotgg/t3code/pull/29461
 
 Feature: Worktrees and setup scripts
   A thread can start in its own worktree. The MC creates it from a base ref, runs the
@@ -351,6 +353,7 @@ Feature: Worktrees and setup scripts
     And a case the cache cannot reproduce gets a plain worktree
 
 
+  # Upstream #33687: new worktrees stopped registering the Init submodules stage and left checkout stuck at 100% while submodules downloaded.
   @mc
   Scenario: Submodule initialization is its own setup stage
     Given "shop" has submodules
@@ -955,3 +958,11 @@ Feature: Worktrees and setup scripts
     When that worktree is removed on Windows or another platform
     Then the HEAD watch checks whether its git directory still exists and closes once it is gone
     And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #29461: worktree setup and settle scripts hung when the setup terminal's shell was Nushell because of POSIX $? wrapping and line-editor timing.
+  @backlog @mc
+  Scenario: Worktree setup and settle scripts complete cleanly in Nushell
+    Given the user's setup terminal shell is Nushell ("nu")
+    When a worktree setup or settle script runs
+    Then the MC runs the script with Nushell-compatible exit-code reporting
+    And the setup stage completes and reports the script's real exit code instead of hanging

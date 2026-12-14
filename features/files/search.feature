@@ -21,6 +21,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35059
 #   https://github.com/pingdotgg/t3code/pull/35239
 #   https://github.com/pingdotgg/t3code/pull/35460
+#   https://github.com/pingdotgg/t3code/pull/35673
+#   https://github.com/pingdotgg/t3code/pull/35672
 
 Feature: Searching project files
   The user finds files by name and finds text across a project's files.
@@ -153,6 +155,20 @@ Feature: Searching project files
       Given "shop" contains "src/foo{bar}.ts"
       When a client searches files in "shop" for "foo{bar}.ts"
       Then the matches include "src/foo{bar}.ts"
+
+    # Upstream #35673: workspace search only honored .gitignore, exposing untracked files ignored via .git/info/exclude or global excludes and letting them crowd out visible pages.
+    @backlog @mc
+    Scenario: Workspace file listing and search honor local and global git ignore rules
+      Given a repository ignores untracked files through ".git/info/exclude", "core.excludesFile", or the global git ignore file
+      When a client lists files, searches filenames, or searches file contents
+      Then those ignored untracked files are excluded and do not crowd out visible results when paging
+
+    # Upstream #35672: on POSIX hosts, workspace search rewrote literal backslashes in filenames to forward slashes, making such files unopenable.
+    @backlog @mc
+    Scenario: Workspace file listing and search preserve literal backslashes in POSIX filenames
+      Given a repository on Linux or macOS contains a file or directory whose name includes a literal backslash
+      When a client lists files, searches filenames, or searches file contents
+      Then the returned path keeps the literal backslash instead of rewriting it to a forward slash
 
   Rule: Finding text across files
 

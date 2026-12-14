@@ -67,6 +67,9 @@
 #   packages/qml/HalC2/Bricks/TurnRequests.qml (the queue the shared Composer stacks)
 #   https://github.com/pingdotgg/t3code/pull/21687
 #   https://github.com/pingdotgg/t3code/pull/33611
+#   https://github.com/pingdotgg/t3code/pull/35576
+#   https://github.com/pingdotgg/t3code/pull/33929
+#   https://github.com/pingdotgg/t3code/pull/29959
 # Drafting, sending, queueing and steering are specified in features/composer/. This file
 # covers the phone twist: the on-screen keyboard, touch attachments and small-screen sheets.
 #   https://github.com/pingdotgg/t3code/pull/35062
@@ -1732,3 +1735,24 @@ Feature: Writing to an agent from a phone
     Given the user has a multi-line draft in the Android composer with the caret near the top
     When the user drags to scroll through the draft
     Then the text scrolls without moving the caret into the scrolled viewport
+
+  # Upstream #35576: tapping Resume queue on mobile inserted a premature continuation turn on a usage-limited provider instead of resuming the queue directly.
+  @backlog @mobile
+  Scenario: Resuming a paused queue on mobile does not insert an extra continuation turn
+    Given a thread on a usage-limited provider has a paused message queue
+    When the user taps "Resume queue" in the mobile queue sheet
+    Then the queue resumes directly without inserting an extra continuation turn
+
+  # Upstream #33929: on Android three-button navigation, a tall pending-question card placed Submit answers behind the system navigation bar.
+  @backlog @mobile
+  Scenario: A tall pending-question card on Android stays clear of the navigation bar
+    Given a thread on Android has a pending question with many options
+    When the user scrolls to the bottom of the question card
+    Then "Submit answers" sits above the system navigation bar and remains tappable
+
+  # Upstream #29959: a collapsed one-line mobile composer showed a disabled send arrow instead of Stop while a turn was running.
+  @backlog @shared
+  Scenario: The collapsed narrow composer shows Stop while a turn is running
+    Given a thread has an active turn running on a narrow viewport with the composer unfocused and collapsed
+    Then the collapsed composer's primary button shows Stop instead of a disabled send button
+    And activating Stop interrupts the running turn

@@ -118,6 +118,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35267
 #   https://github.com/pingdotgg/t3code/pull/35552
 #   https://github.com/pingdotgg/t3code/pull/35535
+#   https://github.com/pingdotgg/t3code/pull/29511
 
 Feature: Formatted messages
   Messages are written in Markdown. The timeline shows headings, lists, quotes, code and
@@ -2015,3 +2016,11 @@ Feature: Formatted messages
     Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
     When the table is rendered on the phone
     Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #29511: assistant math equations containing a bare unescaped % fell back to raw TeX even with math rendering enabled.
+  @backlog @desktop
+  Scenario: Math rendering typesets equations that fail only because of an unescaped percent sign
+    Given math rendering is enabled in appearance settings
+    And an assistant message contains a math equation with a bare "%" character
+    When the message is rendered in the timeline
+    Then the equation typesets by escaping the bare percent sign instead of falling back to raw TeX

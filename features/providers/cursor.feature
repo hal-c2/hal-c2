@@ -57,6 +57,9 @@
 #   https://github.com/pingdotgg/t3code/pull/34794
 #   https://github.com/pingdotgg/t3code/pull/34843
 #   https://github.com/pingdotgg/t3code/pull/34999
+#   https://github.com/pingdotgg/t3code/pull/25338
+#   https://github.com/pingdotgg/t3code/pull/24872
+#   https://github.com/pingdotgg/t3code/pull/24505
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -921,3 +924,27 @@ Feature: Cursor
     Given a discovered Cursor skill "release" is marked for user invocation only
     When the user sends a prompt invoking "$release" or "/release"
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
+
+  # Upstream #25338: Cursor turns hung or failed ALPN negotiation behind HTTP/1.1-only proxies because network.useHttp1ForAgent from cli-config.json was ignored.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor honors HTTP/1.1 transport configured in its CLI config
+    Given Cursor's "cli-config.json" sets "network.useHttp1ForAgent" to true
+    When the MC initializes the Cursor runtime for chat turns or text generation
+    Then the Cursor runtime is configured to use HTTP/1.1 transport
+    And a missing or false setting leaves the default transport unchanged
+
+  # Upstream #24872: a Cursor thread whose stored model disappeared from the catalog silently reset to Auto and dropped its saved traits on send.
+  @backlog @desktop @plugin-cursor
+  Scenario: A Cursor thread keeps an unavailable stored model and its options instead of resetting to Auto
+    Given an existing Cursor thread has a stored model and reasoning options that are no longer in the current Cursor catalog
+    When the user opens the thread and sends another message
+    Then the picker shows the stored model as unavailable instead of silently switching to Auto
+    And the turn sends with the stored model and options intact
+
+  # Upstream #24505: Cursor project MCP servers defined with ${workspaceFolder} in .cursor/mcp.json failed to start because editor variables were left literal.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor threads resolve editor variables in project MCP server definitions
+    Given a project's ".cursor/mcp.json" defines a stdio MCP server whose command or arguments use "${workspaceFolder}"
+    When a Cursor thread starts in that workspace
+    Then "${workspaceFolder}" is resolved to the thread's workspace directory and unset "${env:NAME}" references resolve to empty strings
+    And the MCP server starts and answers tool calls

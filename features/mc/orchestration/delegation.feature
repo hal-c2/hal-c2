@@ -75,6 +75,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34877
 #   https://github.com/pingdotgg/t3code/pull/34915
 #   https://github.com/pingdotgg/t3code/pull/35032
+#   https://github.com/pingdotgg/t3code/pull/29773
 Feature: Delegating tasks to subagents
   A running agent can hand a task to a subagent. The engine starts a child thread
   marked as a subagent of the caller, records the task in the caller's timeline,
@@ -1621,3 +1622,9 @@ Feature: Delegating tasks to subagents
     When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
     Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
     And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
+
+  # Upstream #29773: hal_c2_background_wait returned a normal success with zero matches when none of the requested IDs existed, causing agents to stop and wait forever.
+  @backlog @mc
+  Scenario: Background wait fails when none of the requested task IDs exist on the thread
+    Given an agent calls "hal_c2_background_wait" with task IDs that do not match any background task on the thread
+    Then the tool returns an error instead of succeeding with zero matched tasks

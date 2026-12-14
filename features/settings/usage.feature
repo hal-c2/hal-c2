@@ -48,6 +48,9 @@
 #   packages/shared/src/usageMerge.ts, packages/shared/src/usageLimits.ts
 #   https://github.com/pingdotgg/t3code/pull/15108
 #   https://github.com/pingdotgg/t3code/pull/22558
+#   https://github.com/pingdotgg/t3code/pull/33993
+#   https://github.com/pingdotgg/t3code/pull/29366
+#   https://github.com/pingdotgg/t3code/pull/35634
 
 Feature: Usage and limits
   Usage adds up token use and estimated cost from each provider's local
@@ -151,6 +154,15 @@ Feature: Usage and limits
       And a folder both instances share is counted once
 
   @priority-low
+
+    # Upstream #29366: Codex rollout entries whose cumulative counters rewound to an earlier snapshot were dropped as negative deltas and left a permanent missing-usage warning.
+    @backlog @mc
+    Scenario: Codex usage bills a request whose cumulative counters rewind to an earlier snapshot
+      Given a Codex rollout records a request whose cumulative token total is lower than the previous snapshot and differs from its last-turn total
+      When the MC summarises usage from session history
+      Then the request's token usage is billed instead of being rejected
+      And the Usage page does not keep a permanent missing-usage warning for that request
+
   Rule: Prices
 
     @mc
@@ -559,12 +571,27 @@ Feature: Usage and limits
         | 19,900,000,000 | 19.9B  |
         | 1,000,000      | 1M     |
 
+      # Upstream #35634: token counts just below a unit boundary move up to the next unit instead of formatting as 1000K.
+      Examples:
+        | tokens      | shown |
+        | 999,999     | 1M    |
+        | 999,999,999 | 1B    |
+        | -999,999    | -1M   |
+
     @desktop @backlog-desktop
     Scenario: The user chooses several environments to add up
       Given "laptop", "server" and this environment have usage
       When the user chooses "laptop" and "server" only
       Then usage adds up "laptop" and "server"
       And the usage of this environment is not counted
+
+    # Upstream #33993: opening the Usage page or switching periods blocked on a full transcript scan before showing any totals.
+    @backlog @mc @shared
+    Scenario: The Usage page shows cached figures immediately while refreshing exact totals
+      Given the MC has a completed usage scan saved from earlier
+      When the user opens the Usage page or switches the time period
+      Then the saved cost and token totals appear immediately while sources are marked refreshing
+      And the figures update to exact totals once the background scan finishes
 
   Rule: Limits
 

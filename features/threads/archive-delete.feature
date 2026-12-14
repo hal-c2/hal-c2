@@ -22,6 +22,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29164
 #   https://github.com/pingdotgg/t3code/pull/29832
 #   https://github.com/pingdotgg/t3code/pull/30370
+#   https://github.com/pingdotgg/t3code/pull/33953
 
 Feature: Archiving and deleting threads
   Archiving hides a thread and can be undone. Deleting clears its history for good, and
@@ -357,3 +358,11 @@ Feature: Archiving and deleting threads
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
     Then the session of "t1" is let go and its MCP credentials no longer work
+
+  # Upstream #33953: if the user switched to another thread while a delete was in flight, finishing the delete jumped away to a fallback thread or Home.
+  @backlog @desktop
+  Scenario: Opening another thread while a deletion is in flight keeps the newly opened thread open
+    Given the user deletes the currently open thread and the deletion request is still in flight
+    When the user opens a different thread before the deletion completes
+    And the deletion finishes
+    Then the newly opened thread stays open instead of jumping to another fallback thread or Home

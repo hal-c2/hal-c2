@@ -70,6 +70,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29892
 #   https://github.com/pingdotgg/t3code/pull/29763
 #   https://github.com/pingdotgg/t3code/pull/29170
+#   https://github.com/pingdotgg/t3code/pull/24674
 
 @plugin-github @plugin-forgejo
 Feature: Threads that work on or link pull requests
@@ -1241,3 +1242,11 @@ Feature: Threads that work on or link pull requests
     And a closed pull request offers reopen
     And a draft offers ready for review
     And a pull request from another repository acts through that repository's project
+
+  # Upstream #24674: opening a PR in a new worktree force-reset an existing local branch even when it had unpushed local commits.
+  @backlog @mc
+  Scenario: Opening a pull request in a new worktree keeps unpushed commits on an existing local branch
+    Given a pull request's local branch already exists with unpushed commits and is not checked out in any worktree
+    When the user opens that pull request in a new worktree
+    Then the MC keeps the branch's local commits instead of force-resetting it to the pull request head
+    And the thread warns that the checkout is not confirmed on the latest pull request commit

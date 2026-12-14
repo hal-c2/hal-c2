@@ -26,6 +26,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34659
 #   https://github.com/pingdotgg/t3code/pull/34721
 #
+#   https://github.com/pingdotgg/t3code/pull/28876
 # Dropped, every scenario: two MCs connect only by clustering (Erlang distribution over
 # mutual TLS, cluster.feature). A websocket is how a client talks to its MC, never how one
 # MC talks to another, so an MC no longer pairs with an environment outside its cluster and
@@ -460,3 +461,11 @@ Feature: Linking an MC to environments outside its cluster
     Given a settled parent thread older than the newest 25 has a task delegated to a linked environment
     When a client requests a trimmed shell snapshot
     Then the parent thread stays in the snapshot so the remote task remains nested under it
+
+  # Upstream #28876: linked-environment MCP calls had no handshake deadline and hung for five minutes while Settings still showed the peer as reachable.
+  @backlog @mc
+  Scenario: Peer MCP calls fail fast when a peer stalls the MCP handshake
+    Given a peer MC accepts a connection for a forwarded MCP call but stalls before answering the handshake
+    When an agent invokes a tool targeting that peer
+    Then the call fails promptly once the handshake deadline expires instead of hanging for minutes
+    And the peer's reachability status reflects the failure

@@ -19,6 +19,7 @@
 #   apps/desktop-qt/tests/native/features/AlertSteps.cpp
 #   packages/contracts/src/settings.ts (notificationMode, inAppNotificationsEnabled)
 #
+#   https://github.com/pingdotgg/t3code/pull/33585
 # The desktop raises its alerts itself (AlertController); the page's coordinator stays off in
 # the shell. The TUI shows in-app alerts only (apps/tui/src/host/notificationsState.ts). Mobile
 # push lives in docs/user/mobile-notifications.md and is out of scope. The desktop and the TUI
@@ -249,3 +250,10 @@ Feature: Alerts when a thread needs the user
     When the user opens "t1" from the sidebar or by keyboard shortcut
     Then the toast for "t1" is dismissed
     And the toast for "t2" stays visible
+
+  # Upstream #33585: when a delegated background agent requested a user-only secret or link card, the parent thread did not raise an Input needed notification or waiting_for_input status.
+  @backlog @mc @shared
+  Scenario: A delegated subagent requesting a user-only secret or link notifies the parent thread
+    Given a thread has a delegated background agent that requests a user-only secret or link card
+    Then the parent thread surfaces an "Input needed" notification and publishes a waiting-for-input status
+    And ordinary delegated questions that route to the parent agent do not trigger a user notification

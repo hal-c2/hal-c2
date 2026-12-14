@@ -88,6 +88,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35084
 #   https://github.com/pingdotgg/t3code/pull/35384
 #   https://github.com/pingdotgg/t3code/pull/35432
+#   https://github.com/pingdotgg/t3code/pull/25596
 
 @plugin-opencode @mc
 Feature: OpenCode
@@ -1563,3 +1564,11 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #25596: a slow but live managed OpenCode server exhausted five recovery attempts and failed active turns, and recovery held the event lock during history reads.
+  @backlog @mc @plugin-opencode
+  Scenario: Managed OpenCode recovery keeps retrying without failing active turns or blocking Stop
+    Given a HAL-C2-owned OpenCode server is still alive but slow to respond during recovery
+    When recovery retries more than five times while a turn is active
+    Then recovery keeps retrying with capped backoff instead of failing the active turn
+    And stopping the turn is not blocked while recovery reads history

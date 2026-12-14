@@ -116,6 +116,11 @@
 #   https://github.com/pingdotgg/t3code/pull/35144
 #   https://github.com/pingdotgg/t3code/pull/35448
 #   https://github.com/pingdotgg/t3code/pull/35539
+#   https://github.com/pingdotgg/t3code/pull/35548
+#   https://github.com/pingdotgg/t3code/pull/33903
+#   https://github.com/pingdotgg/t3code/pull/33956
+#   https://github.com/pingdotgg/t3code/pull/29314
+#   https://github.com/pingdotgg/t3code/pull/35666
 
 Feature: Viewing and editing files
   The user can read any text file in a project, preview media, and make small edits that
@@ -1259,6 +1264,36 @@ Feature: Viewing and editing files
       Then the unreachable tailnet hostname is omitted and only reachable targets such as ".local" remain
       And once Tailscale returns to running the tailnet target is advertised again on the next refresh
 
+    # Upstream #35548: read-only spreadsheet previews had fixed column widths and row heights with no drag resize.
+    @backlog @desktop
+    Scenario: Columns and rows in a spreadsheet preview can be resized by dragging
+      Given the user opens a read-only ".xlsx" spreadsheet in the file viewer
+      When the user drags a column header border or row header border
+      Then a resize guide follows the drag and updates the column width or row height on release
+      And pressing Escape during a drag cancels it and restores the previous size
+
+    # Upstream #33903: Select All and Copy in a virtualized read-only file preview only copied the lines currently rendered in the viewport.
+    @backlog @desktop
+    Scenario: Selecting all and copying in a long read-only file copies the whole file
+      Given the user opens a long read-only file in the file viewer and scrolls to the middle
+      When the user selects all and copies
+      Then the clipboard receives the entire file's contents rather than only the visible lines
+
+    # Upstream #33956: Find in a long PDF waited until every page was scanned before jumping to the first match.
+    @backlog @desktop
+    Scenario: Find in a long PDF jumps to the first match before scanning the rest
+      Given the user opens a long multi-page PDF in the file viewer
+      When the user searches for text that appears on an early page
+      Then the viewer jumps to the first match as soon as it is found
+      And the search status continues to show "Searching..." until the full scan finishes with the final count
+
+    # Upstream #35666: PDF preview only mounted one viewport of pages below the visible bottom instead of two.
+    @backlog @desktop @priority-low
+    Scenario: PDF preview prerenders pages two viewports below the visible area
+      Given the user is reading a multi-page PDF in the file viewer
+      When the viewer renders the visible pages
+      Then pages up to two full viewports below the visible bottom are prerendered ahead of scrolling
+
   Rule: Editing
 
     @mc
@@ -1601,6 +1636,13 @@ Feature: Viewing and editing files
       When the user changes the code font size or family in Appearance and returns to the file
       And clicks a character column or drags a selection in the editor
       Then the caret and selection align with the rendered characters at the new font metrics
+
+    # Upstream #29314: reading and writing workspace files trimmed leading and trailing spaces from filenames.
+    @backlog @mc
+    Scenario: Reading and saving a file whose name has leading or trailing spaces keeps the exact name
+      Given a project contains a file named " draft.txt "
+      When a client reads and saves " draft.txt "
+      Then the MC reads and writes " draft.txt " without trimming its name onto "draft.txt"
 
   Rule: Paths stay inside the project
 

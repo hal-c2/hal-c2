@@ -117,6 +117,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35004
 #   https://github.com/pingdotgg/t3code/pull/35089
 #   https://github.com/pingdotgg/t3code/pull/21249
+#   https://github.com/pingdotgg/t3code/pull/27928
 
 @plugin-codex @mc
 Feature: Codex
@@ -1971,6 +1972,15 @@ Feature: Codex
     Then "Update Codex" is offered beside "Change account"
     And updating verifies the package checksum and keeps the previous install if the checksum does not match
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
+
+  # Upstream #27928: Codex turns omitted cyberAccessProgram so users could not keep ordinary chats on Standard or choose an advertised Daybreak program.
+  @backlog @mc @desktop @plugin-codex
+  Scenario: Daybreak-eligible Codex models expose a Cyber Access choice and send it on every turn
+    Given a catalog Codex model advertises Daybreak cyber access programs
+    When the user selects that model for a thread
+    Then the model controls offer a Cyber Access choice that defaults to Standard unless Daybreak is configured or required
+    And each started turn sends the selected cyber access program to Codex
+    And custom models or API-key logins with cyber access disabled do not show the selector
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

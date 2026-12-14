@@ -23,6 +23,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23610
 #   https://github.com/pingdotgg/t3code/pull/34777
 #   https://github.com/pingdotgg/t3code/pull/34978
+#   https://github.com/pingdotgg/t3code/pull/35638
 
 Feature: Source Control settings
   The Source Control panel shows which version control and hosting tools the server
@@ -462,3 +463,10 @@ Feature: Source Control settings
     Given "fj" is logged in to an HTTP-only Forgejo host and probing it fails with a TLS or transport error
     When the MC scans Forgejo status
     Then the Forgejo tool status is reported as unknown rather than unauthenticated
+
+  # Upstream #35638: when git or jj --version exited non-zero or timed out, the VCS probe still showed plain install advice.
+  @backlog @mc
+  Scenario: A failing or timed-out Git or Jujutsu version probe does not advise installing the tool
+    Given Git or Jujutsu is on PATH but its version probe exits non-zero or times out
+    When the MC discovers available source-control tools
+    Then the status reports the probe failure without advising the user to install Git or Jujutsu

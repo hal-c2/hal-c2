@@ -41,6 +41,7 @@
 #   AGENTS.md (npx hal-c2 pair, HAL_C2_DEV_AUTH_TOKEN)
 #   https://github.com/pingdotgg/t3code/pull/23782
 #   https://github.com/pingdotgg/t3code/pull/30337
+#   https://github.com/pingdotgg/t3code/pull/35640
 
 Feature: MC authentication and scopes
   An MC issues its own sessions. Pairing hands out a session with a set of scopes, a
@@ -807,3 +808,10 @@ Feature: MC authentication and scopes
     When the page opens a file picker
     Then only the controlling viewer can answer it
     And when control passes to the other viewer, the picker is offered to them
+
+  # Upstream #35640: subscribing to the authorized clients access list loaded the snapshot before subscribing to change events, dropping concurrent grant or session updates.
+  @backlog @mc
+  Scenario: Access list subscriptions keep grant and session changes made while the snapshot loads
+    Given a client subscribes to the authorized clients access list
+    When a pairing grant or session changes while the initial snapshot is still loading
+    Then the client receives that change rather than losing it between the snapshot and live updates

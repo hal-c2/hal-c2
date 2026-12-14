@@ -36,6 +36,8 @@
 #   https://github.com/pingdotgg/t3code/pull/23422
 #   https://github.com/pingdotgg/t3code/pull/23539
 #   https://github.com/pingdotgg/t3code/pull/35400
+#   https://github.com/pingdotgg/t3code/pull/33877
+#   https://github.com/pingdotgg/t3code/pull/23627
 
 Feature: Picking, switching and creating branches
   The user moves a thread's checkout between refs, or makes a new one, from the thread
@@ -538,3 +540,17 @@ Feature: Picking, switching and creating branches
     Then the switch fails and no untracked local "feature" branch is left behind
     When the lock clears and the user selects "origin/feature" again
     Then local branch "feature" is checked out tracking "origin/feature"
+
+  # Upstream #33877: picking a branch right after opening the branch picker waited behind the picker's background status refresh.
+  @backlog @desktop
+  Scenario: Picking a branch immediately does not wait behind a background status refresh
+    Given the user opens the branch picker while a background git status refresh starts
+    When the user immediately picks a different branch
+    Then switching to the chosen branch starts right away without waiting for the background refresh to finish
+
+  # Upstream #23627: middle-truncating a new-worktree branch label dropped the space after "From", rendering "Fromnew-design".
+  @backlog @desktop @priority-low
+  Scenario: A middle-truncated new-worktree branch label keeps the space after From
+    Given a new worktree starts from a branch whose label begins with "From "
+    When the branch label is shown in the composer or thread details panel
+    Then the space between "From" and the branch name is preserved even when the name is middle-truncated

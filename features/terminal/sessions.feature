@@ -30,6 +30,7 @@
 #   Cross-domain: files/ owns project scripts that run in a terminal; navigation/appearance.feature
 #   owns terminal fonts.
 #   https://github.com/pingdotgg/t3code/pull/9954
+#   https://github.com/pingdotgg/t3code/pull/24156
 
 Feature: Terminal sessions
   Every thread can run shells on the environment that owns it. The MC owns each shell, so
@@ -348,6 +349,13 @@ Feature: Terminal sessions
       When a terminal opens
       Then the shell sees TERM_PROGRAM "hal-c2" and TERM_PROGRAM_VERSION the MC's version
       But a value the user set for either is kept
+
+    # Upstream #24156: opening a thread's terminal after storage cleanup removed its managed worktree failed with a missing cwd.
+    @backlog @mc
+    Scenario: Opening a terminal recreates a managed worktree removed by storage cleanup
+      Given storage cleanup has removed an idle thread's managed worktree
+      When a client opens, attaches to, or restarts that thread's terminal
+      Then the MC recreates the thread's managed worktree before starting the shell
 
   Rule: Clients open and hide the terminal without stopping it
 

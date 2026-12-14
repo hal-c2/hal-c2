@@ -129,6 +129,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35066
 #   https://github.com/pingdotgg/t3code/pull/35431
 #   https://github.com/pingdotgg/t3code/pull/35424
+#   https://github.com/pingdotgg/t3code/pull/24573
+#   https://github.com/pingdotgg/t3code/pull/35645
+#   https://github.com/pingdotgg/t3code/pull/35664
 
 Feature: In-app preview browser
   A thread can keep browser tabs beside it for the app it is building. The MC remembers each
@@ -2653,6 +2656,27 @@ Feature: In-app preview browser
       Given the desktop backend started without a desktop browser channel
       When the user opens the Browser pane and enters "example.com" or clicks a detected local server
       Then the server marks the tab headless and streams the loaded page to the Browser pane
+
+    # Upstream #24573: very long freehand annotation strokes copied all points on every move and threw RangeError when spreading coordinates into Math.min/Math.max.
+    @backlog @desktop @priority-low
+    Scenario: Very long freehand annotation strokes complete without failing
+      Given the user is drawing with the freehand annotation tool on a desktop preview
+      When the user draws a single continuous stroke with tens of thousands of pointer samples
+      Then the stroke renders smoothly without throwing an error or dropping the path
+
+    # Upstream #35645: pressing Escape during IME composition in a preview annotation comment tore down the entire annotation session.
+    @backlog @desktop
+    Scenario: Escape during IME composition does not cancel a preview annotation
+      Given the user is typing a preview annotation comment with an active IME composition
+      When the user presses Escape to dismiss the IME candidate list
+      Then the annotation overlay, selection and comment draft remain open
+
+    # Upstream #35664: toggling the device toolbar on a streamed server tab fell back to 1024x768 instead of measuring the preview panel's actual size.
+    @backlog @desktop
+    Scenario: Toggling the device toolbar on a streamed preview tab starts at the panel size
+      Given a thread is showing a streamed server browser tab whose preview panel is sized differently from 1024 by 768
+      When the user toggles the responsive device toolbar on
+      Then the initial freeform viewport matches the preview panel's rendered size instead of falling back to 1024 by 768
 
   Rule: Only the desktop draws pages
 
