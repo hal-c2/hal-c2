@@ -68,7 +68,7 @@
 //! health checks let time pass.
 //!
 //! The shell runs the QML build.rs compiled into it (its pack), with the
-//! user's `<config>/qml` and `<config>/shell.qml` laid over it: Main.qml is a
+//! user's `<config>/qml` and `<config>/shell.qml` laid over it: Main.ljos is a
 //! ShellLoader of `shell.qml`, the built-in DefaultShell when there is none,
 //! and each save is applied as the app runs (src/runtime.rs). A build with
 //! the `dev-qml` feature compiles the QML at start-up instead, from
@@ -105,7 +105,7 @@ use ljos::{App, ColorSpace, ShellConfig};
 
 mod loaded;
 
-/// The entry: Main.qml, the ShellLoader (src/runtime.rs).
+/// The entry: Main.ljos, the ShellLoader (src/runtime.rs).
 const ROOT: &str = hal_c2_shell::runtime::MAIN;
 /// The desktop entry the release installs (hal-c2-ljos.desktop,
 /// mise-tasks/release/install/desktop): its own, beside desktop-qt's
@@ -487,19 +487,30 @@ fn with_qml(app: App, options: &Options) -> Result<App, String> {
     // A picture is of the shell as built: only a run follows the user's
     // files, and a picture taken here would pass as the user's shell.
     let picture = options.screenshot.is_some() || options.render.is_some() || options.audit.on;
-    if let Some(config) = options.launch.config_dir.as_deref()
-        && picture
-        && config.join(hal_c2_shell::runtime::USER_SHELL).is_file()
+    if let Some(shell) = options
+        .launch
+        .config_dir
+        .as_deref()
+        .filter(|_| picture)
+        .and_then(hal_c2_shell::runtime::user_shell)
     {
         if options.audit.on {
+            // The pinned Ljós compiles no `.ljos` (#2400), so a dev-qml
+            // build would not audit one either.
+            if shell.extension().is_some_and(|e| e == "ljos") {
+                return Err(format!(
+                    "auditing {} needs a Ljós that compiles .ljos files, which this build's does not (#2400)",
+                    shell.display()
+                ));
+            }
             return Err(format!(
                 "auditing {} needs the QML compiled from files: build with --features dev-qml",
-                config.join(hal_c2_shell::runtime::USER_SHELL).display()
+                shell.display()
             ));
         }
         eprintln!(
             "hal-c2-ljos: the picture is of the built-in shell, not {}",
-            config.join(hal_c2_shell::runtime::USER_SHELL).display()
+            shell.display()
         );
     }
     Ok(app.source(hal_c2_shell::pack()).root(ROOT))
@@ -867,7 +878,7 @@ fn render_loaded(app: App, options: Options) -> Result<bool, String> {
 /// the picture of a start that failed (`capture.failure`, or the MC refusing
 /// the connection here), which ScriptedRun's `captureFailure` takes for
 /// exit code 2; for an audit, when it found an error `--allow` does not name.
-/// With it, the loader Main.qml made: the root a shell run shows.
+/// With it, the loader Main.ljos made: the root a shell run shows.
 fn settle_and_output(
     engine: Engine,
     options: &Options,
@@ -876,7 +887,7 @@ fn settle_and_output(
 ) -> Result<(bool, ljos::ObjectId), String> {
     // The bundled font: the same picture on every machine.
     ljos::render::set_fonts(Fonts::Bundled);
-    // As the window's shell does: the `Window` Main.qml's loader shows gets a
+    // As the window's shell does: the `Window` Main.ljos's loader shows gets a
     // window of its own, where its popups find their overlay. Before it is
     // made: a `Window` made unhosted stays an item of the loader for good.
     ljos_controls::WindowSystem::of(&engine).set_host(|| {});
@@ -1045,7 +1056,7 @@ fn settle_and_output(
     Ok((capture.failure.is_some(), loader))
 }
 
-/// The loader Main.qml made and the window a picture is of: what its
+/// The loader Main.ljos made and the window a picture is of: what its
 /// ShellLoader shows.
 fn shown(engine: &Engine) -> Result<(ljos::ObjectId, ljos::ObjectId), String> {
     let loader = hal_c2_shell::runtime::open(engine)?;
@@ -1374,7 +1385,7 @@ fn run(app: App, options: Options) -> Result<(), String> {
             }
         });
         hal_c2_shell::runtime::set_hot_reload_enabled(&engine, cfg!(not(feature = "dev-qml")));
-        // Main.qml's ShellLoader: the user's shell or the built-in one.
+        // Main.ljos's ShellLoader: the user's shell or the built-in one.
         let root = hal_c2_shell::runtime::open(&engine);
         // The others saved open reopen once the first shows
         // (NativeShell::restoreWindows after windows.start()).

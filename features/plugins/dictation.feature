@@ -3,7 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34101
 #   plugins/dictation/plugin.json (the settings, the composer.actions slot)
 #   plugins/dictation/mc/dictation.ex (the speech backend: the transcription program, the recording's life)
-#   plugins/dictation/ui/DictationButton.qml (the composer's microphone and its LocalTranscriber helper)
+#   plugins/dictation/ui/DictationButton.ljos (the composer's microphone and its LocalTranscriber helper)
 #   apps/server-ex/priv/bundled-plugins.txt (dictation ships with every MC)
 #   docs/user/dictation.md
 #   features/mobile/voice-input.feature (dictating into the draft, on the phone itself)

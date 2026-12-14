@@ -47,6 +47,9 @@ mcp = ["hal_c2_shell/mcp"]
 # development only; a release runs the pack, with the user's `<config>`
 # files over it (user-qml).
 dev-qml = ["hal_c2_shell/dev-qml", "ljos/dev-qml"]
+# Ljós from its shared runtime, as the desktop shell's `dylib` (the dev
+# tasks turn it on on Linux, mise-tasks/_lib/ljos-dylib.sh).
+dylib = ["hal_c2_shell/dylib"]
 
 [dependencies]
 # The desktop shell as it is: its controllers, its MC client and the
@@ -133,10 +136,19 @@ libc = "0.2"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
+# Line tables only, as the desktop's (apps/desktop/Cargo.toml).
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
 strip = true
+
+# `mise run mobile`'s build on Linux, as the desktop's (apps/desktop/Cargo.toml).
+[profile.dylib]
+inherits = "release"
+lto = false
 
 # The Terminal's VT parser is the hot path even in a debug build (see
 # apps/desktop/Cargo.toml).

@@ -55,6 +55,7 @@ use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::drafts;
 use crate::controllers::keybindings::Keymap;
 use crate::controllers::menus::Menus;
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::settings::{Map, Settings};
 use crate::controllers::settings_scope::SettingsScope;
 use crate::controllers::toasts::Toasts;
@@ -356,13 +357,14 @@ impl Controller for ProjectActions {
             });
         });
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let route = route.clone();
-            me.run(engine, move |c, engine| {
-                c.route = route;
-                c.follow(engine);
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let route = route.clone();
+                me.run(engine, move |c, engine| {
+                    c.route = route;
+                    c.follow(engine);
+                });
             });
-        });
         let me = self.me.clone();
         SettingsScope::of(engine).on_changed(move |engine| {
             me.run(engine, |c, engine| {
@@ -392,7 +394,10 @@ impl Controller for ProjectActions {
             me.run(engine, |c, engine| c.edit(engine, ""));
         });
         commands.set_terms(ADD, &["script", "command", "run"]);
-        self.route = self.bridge.published(engine, "route").unwrap_or(Json::Null);
+        self.route = self
+            .bridge
+            .published(engine, SETTINGS_ROUTE)
+            .unwrap_or(Json::Null);
         self.follow(engine);
     }
 

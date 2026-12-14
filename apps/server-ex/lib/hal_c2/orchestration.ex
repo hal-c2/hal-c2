@@ -286,6 +286,10 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "message.dispatch", "dispatchMode" => %{"type" => "defer_start"}}),
     do: {:error, "Only a thread launch can defer a message's start."}
 
+  # Imported history's messages have `import:` ids, so a new one never overwrites them.
+  def dispatch(%{"type" => "message.dispatch", "messageId" => "import:" <> _ = id}),
+    do: {:error, "Message id '#{id}' uses the reserved imported-session namespace."}
+
   def dispatch(%{"type" => "message.dispatch", "threadId" => thread_id} = command) do
     # The message's id from here on, so what follows its send finds the message.
     command =
@@ -485,14 +489,6 @@ defmodule HalC2.Orchestration do
     with :ok <- result, do: {:ok, %{"sequence" => sequence(thread_id)}}
   end
 
-  # The user's stop shows in the transcript as a request, paired with the run's
-  # "Run interrupted" result once the provider stops (`TurnWriter.finish/3`). It holds
-  # the queue, as a restart does, until the user resumes it or sends a message;
-  # the MC stopping a turn to clean up after itself passes `"holdQueue" => false`.
-  # `stopDelegated` marks the user's Stop, which the clients' Stop button sends: it also
-  # stops the subagents still working on what the thread delegated, from any turn, even
-  # when nothing on the thread itself is left to stop. Any other interrupt (an agent's
-  # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   # The Allow of a host the agent sandbox refused (`HalC2.AgentSandbox.Refusals`): the
   # project's allowed hosts gain it, from the thread's next turn.
   def dispatch(
@@ -502,17 +498,30 @@ defmodule HalC2.Orchestration do
          do: {:ok, %{"sequence" => sequence(thread_id)}}
   end
 
+  # The user's stop shows in the transcript as a request, paired with the run's
+  # "Run interrupted" result once the provider stops (`TurnWriter.finish/3`). It holds
+  # the queue, as a restart does, until the user resumes it or sends a message;
+  # the MC stopping a turn to clean up after itself passes `"holdQueue" => false`.
+  # `stopDelegated` marks the user's Stop, which the clients' Stop button sends: it also
+  # stops the subagents still working on what the thread delegated, from any turn, even
+  # when nothing on the thread itself is left to stop. Any other interrupt (an agent's
+  # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
-      {limited?, target} =
+      {limited?, before_start, target} =
         HalC2.Streams.transact(thread_id, :thread, fn state ->
           {resume, limited?} = cancel_scheduled_resume(state, command["runId"])
+          {ended, before_start} = interrupt_preparing(state, command)
           target = stop_target(state, command["runId"])
-          {stop_request(state, command) ++ resume, {limited?, target && target["id"]}}
+
+          {stop_request(state, command) ++ resume ++ ended,
+           {limited?, before_start, target && target["id"]}}
         end)
 
       # Stopping a turn also stops its delegated tasks from waking it later.
-      HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"])
+      HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"],
+        stop: command["stopDelegated"] == true
+      )
 
       if command["stopDelegated"] == true,
         do: HalC2.Orchestration.Delegation.stop_delegated(thread_id)
@@ -523,11 +532,14 @@ defmodule HalC2.Orchestration do
         |> StreamState.list("run")
         |> Enum.any?(&(&1["status"] in @active_statuses))
 
-      # A limited thread has no turn to stop; stopping it only gives up its resume.
+      # A limited thread has no turn to stop; stopping it only gives up its resume. A
+      # run still waiting for its workspace ended above, its provider never asked.
       interrupted =
-        if limited? and not active?,
-          do: :ok,
-          else: interrupt_any(thread_id, command["runId"])
+        cond do
+          before_start != nil -> interrupted_before_start(thread_id, before_start)
+          limited? and not active? -> :ok
+          true -> interrupt_any(thread_id, command["runId"])
+        end
 
       HalC2.Orchestration.Delegation.child_stopped(thread_id)
 
@@ -3036,6 +3048,86 @@ defmodule HalC2.Orchestration do
 
   defp not_preparing(run_id), do: "Run #{run_id} is not awaiting workspace preparation."
 
+  # A stop for a run still waiting for its workspace (the one named, else the thread's
+  # active one) ends it here: no provider has a turn to stop. The preparation item and
+  # the stop's result say it ended before its agent started. Returns the changes and
+  # the run's id, or nil when the stop is for a run past that.
+  defp interrupt_preparing(state, command) do
+    run =
+      if command["runId"],
+        do: stop_target(state, command["runId"]),
+        else: Enum.find(StreamState.list(state, "run"), &(&1["status"] in @active_statuses))
+
+    case run do
+      %{"status" => "preparing", "id" => run_id} ->
+        at = Entities.now()
+
+        ended =
+          upsert(
+            state,
+            "run",
+            run_id,
+            &Map.merge(&1, %{"status" => "interrupted", "completedAt" => at})
+          )
+
+        item =
+          preparation(state, run_id, %{
+            "status" => "interrupted",
+            "title" => "Workspace preparation interrupted",
+            "output" => command["reason"] || "Interrupted before provider start"
+          })
+
+        ids = %{
+          thread: run["threadId"],
+          run: run_id,
+          root_node: run["rootNodeId"],
+          provider_thread: run["providerThreadId"]
+        }
+
+        id = "turn-item:run:#{run_id}:signal:interrupt-result"
+
+        # After the stop's request, which `stop_request/2` adds in the same commit.
+        result =
+          create(
+            "turn-item",
+            id,
+            Entities.turn_item(
+              ids,
+              id,
+              "run_interrupt_result",
+              next_ordinal(state) + 1,
+              "interrupted",
+              at,
+              %{
+                "title" => "Interrupted",
+                "parentItemId" => "turn-item:run:#{run_id}:signal:interrupt-request",
+                "message" => "Run interrupted before provider start"
+              }
+            )
+          )
+
+        {Enum.reject([ended, item, result], &is_nil/1), run_id}
+
+      _ ->
+        {[], nil}
+    end
+  end
+
+  # What follows a run stopped before its agent started, as for one whose workspace
+  # failed (`fail_prepared/5`): its setup stops as a cancel stops it, the queue moves on
+  # unless the stop held it, and a task or page waiting on the run hears it ended.
+  defp interrupted_before_start(thread_id, run_id) do
+    HalC2.WorktreeSetup.interrupted(thread_id, run_id)
+    start_next(thread_id)
+
+    HalC2.Streams.Tasks.start(fn ->
+      HalC2.Orchestration.Delegation.report(thread_id, run_id, "interrupted")
+    end)
+
+    HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+    :ok
+  end
+
   # Updates a prepared run's "Preparing workspace" item, when it has one.
   defp preparation(state, run_id, fields) do
     id = preparation_item_id(run_id)
@@ -3043,7 +3135,7 @@ defmodule HalC2.Orchestration do
 
     if StreamState.get(state, "turn-item")[id] do
       ended =
-        if fields["status"] in ~w(completed failed cancelled),
+        if fields["status"] in ~w(completed failed cancelled interrupted),
           do: %{"completedAt" => at},
           else: %{}
 

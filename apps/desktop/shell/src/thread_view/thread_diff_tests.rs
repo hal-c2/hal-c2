@@ -1119,6 +1119,11 @@ impl Model {
         if let Some(error) = answer.error {
             self.loaded = None;
             if !self.files.is_empty() && req.key == self.shown_key {
+                // The kept diff takes a file focused while it was asked for.
+                if self.focus != self.presented {
+                    let files = self.files.clone();
+                    self.present(files);
+                }
                 return self.set_status("ready", &error);
             }
             self.drop_review();
@@ -1848,4 +1853,60 @@ proptest! {
             }
         }
     }
+}
+
+/// Runs `actions` on the model and the tab as the property does, checking
+/// after each.
+fn replay(actions: &[Action]) {
+    let mut model = Model::default();
+    let mut sut = Sut::new();
+    for action in actions {
+        let before = model.facts();
+        let tab_before = sut.tab.facts();
+        if act(&mut model, &mut sut, action) {
+            check(&before, &tab_before, &model, &mut sut).unwrap();
+        }
+    }
+}
+
+/// A file viewed in the latest turn collapses again when the hidden tab
+/// goes back to that turn (its thread reopened without a checkout) while
+/// the working tree's diff, where it was expanded, stays shown. Proptest's
+/// seed `cc 4063401c…`.
+#[test]
+fn a_viewed_file_collapses_when_its_selection_returns_under_a_kept_diff() {
+    use Action::*;
+    let actions = [
+        SetActive(true),
+        SetThread(1, true, 1),
+        SetActive(false),
+        AnswerOne(0, true),
+        NewTurn(1, true),
+        SetViewed(12_114_348_682_995_569_908, true),
+        Select(-2),
+        SetViewed(9_215_985_197_812_581_010, false),
+        SetThread(1, false, 0),
+    ];
+    replay(&actions);
+}
+
+/// A file focused while a shown diff is asked for again is shown alone
+/// when the asking fails and the diff stays. Proptest's seed `cc 6a14ed90…`.
+#[test]
+fn a_file_focused_during_a_failed_reload_is_shown_alone() {
+    use Action::*;
+    let actions = [
+        NewTurn(1, true),
+        SetThread(1, true, 0),
+        SetActive(true),
+        Reload,
+        AnswerOne(713_448_514_020_107_173, true),
+        Reload,
+        Reload,
+        NewTurn(0, false),
+        Focus(1),
+        AnswerOne(24_601_863_253_739_733, false),
+        AnswerOne(10_635_461_636_085_130_279, false),
+    ];
+    replay(&actions);
 }

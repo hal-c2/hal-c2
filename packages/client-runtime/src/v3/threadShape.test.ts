@@ -4,7 +4,7 @@ import {
   type OrchestrationV2ThreadProjection,
 } from "@hal-c2/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 import { applyOrchestrationV2ProjectionEvent } from "../state/orchestrationV2Projection.ts";
 import { v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";

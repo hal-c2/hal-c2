@@ -69,7 +69,7 @@ defmodule HalC2.Steps.Plugins.Packages do
           %{
             "kind" => "review",
             "label" => "Review",
-            "rowMark" => "ui/ReviewRowMark.qml",
+            "rowMark" => "ui/ReviewRowMark.ljos",
             "header" => "ui/ReviewHeader.qml"
           }
         ],
@@ -93,25 +93,28 @@ defmodule HalC2.Steps.Plugins.Packages do
   def install(context, id, opts \\ []) do
     dir = dir(context, opts[:dir] || id)
     File.rm_rf!(dir)
-    manifest = Map.merge(manifest(id), opts[:manifest] || %{})
 
-    files =
-      %{
-        "plugin.json" => opts[:json] || JSON.encode!(manifest),
-        "assets/icon.svg" => ~s(<svg xmlns="http://www.w3.org/2000/svg"/>),
-        "assets/reviews.png" => @png,
-        "assets/thread.png" => @png
-      }
-      |> Map.merge(Map.new(qml_paths(manifest), &{&1, "import QtQuick\nItem {}\n"}))
-      |> Map.merge(if opts[:mc] == false, do: %{}, else: %{"mc/#{id}.ex" => source(id, opts)})
-      |> Map.merge(if opts[:broken], do: %{"mc/zz_broken.ex" => @broken}, else: %{})
-
-    for {path, content} <- files do
+    for {path, content} <- files(id, opts) do
       File.mkdir_p!(Path.dirname(Path.join(dir, path)))
       File.write!(Path.join(dir, path), content)
     end
 
     Fixtures.rescan(Fixtures.ensure(context))
+  end
+
+  @doc "The files of package `id` (`%{path => content}`), with `install/3`'s `opts`."
+  def files(id, opts \\ []) do
+    manifest = Map.merge(manifest(id), opts[:manifest] || %{})
+
+    %{
+      "plugin.json" => opts[:json] || JSON.encode!(manifest),
+      "assets/icon.svg" => ~s(<svg xmlns="http://www.w3.org/2000/svg"/>),
+      "assets/reviews.png" => @png,
+      "assets/thread.png" => @png
+    }
+    |> Map.merge(Map.new(qml_paths(manifest), &{&1, "import QtQuick\nItem {}\n"}))
+    |> Map.merge(if opts[:mc] == false, do: %{}, else: %{"mc/#{id}.ex" => source(id, opts)})
+    |> Map.merge(if opts[:broken], do: %{"mc/zz_broken.ex" => @broken}, else: %{})
   end
 
   def dir(context, id), do: Path.join([context.mc.home, "plugins", id])

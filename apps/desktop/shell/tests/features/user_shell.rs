@@ -2,7 +2,7 @@
 //! steps/user_shell.rs: as a release starts it (src/main.rs), the shell's
 //! pack with the user's files over it (`hal_c2_shell::user_qml`, whose
 //! session runs here at each frame), and a host that shows in the test
-//! window the window Main.qml's ShellLoader stands for, as Ljós's desktop
+//! window the window Main.ljos's ShellLoader stands for, as Ljós's desktop
 //! host does: a visible `Window` other than the one shown would be a
 //! platform window of its own.
 
@@ -347,7 +347,7 @@ pub fn built_in(world: &World) -> bool {
     let Some(shell) = runtime::window(engine) else {
         return false;
     };
-    // The fallback Main.qml names, made from its file.
+    // The fallback Main.ljos names, made from its file.
     let default = engine
         .document_url(shell)
         .is_some_and(|url| url.as_str().ends_with("/HalC2/Bricks/DefaultShell.qml"));

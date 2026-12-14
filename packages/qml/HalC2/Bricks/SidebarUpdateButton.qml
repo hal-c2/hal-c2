@@ -43,67 +43,83 @@ ShellButton {
 
         background: ShellPopoverSurface {}
 
-        contentItem: ColumnLayout {
-            spacing: 8
+        contentItem: Item {
+            implicitWidth: notesCol.implicitWidth
+            implicitHeight: notesCol.implicitHeight
 
-            Label {
-                Layout.fillWidth: true
-                text: button.update?.label ?? ""
-                color: button.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-                wrapMode: Text.Wrap
-            }
+            ColumnLayout {
+                id: notesCol
 
-            Repeater {
-                model: button.notes?.groups ?? []
+                width: parent.width
+                spacing: 8
 
-                ColumnLayout {
-                    id: group
-
-                    required property var modelData
-
+                Label {
                     Layout.fillWidth: true
-                    spacing: 4
+                    text: button.update?.label ?? ""
+                    color: button.foreground
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                }
 
-                    Label {
-                        text: group.modelData.title
-                        color: button.muted
-                        font.pixelSize: Theme.type.meta.size
-                        font.weight: Font.DemiBold
-                    }
+                Repeater {
+                    model: button.notes?.groups ?? []
 
-                    Repeater {
-                        model: group.modelData.items
+                    Item {
+                        id: group
 
-                        Label {
-                            required property string modelData
+                        required property var modelData
 
-                            Layout.fillWidth: true
-                            text: "• " + modelData
-                            color: button.foreground
-                            font.pixelSize: Theme.type.meta.size
-                            wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                        implicitWidth: groupCol.implicitWidth
+                        implicitHeight: groupCol.implicitHeight
+
+                        ColumnLayout {
+                            id: groupCol
+
+                            width: parent.width
+                            spacing: 4
+
+                            Label {
+                                text: group.modelData.title
+                                color: button.muted
+                                font.pixelSize: Theme.type.meta.size
+                                font.weight: Font.DemiBold
+                            }
+
+                            Repeater {
+                                model: group.modelData.items
+
+                                Label {
+                                    required property string modelData
+
+                                    Layout.fillWidth: true
+                                    text: "• " + modelData
+                                    color: button.foreground
+                                    font.pixelSize: Theme.type.meta.size
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            ShellButton {
+                                subtle: true
+                                text: group.modelData.link
+                                onClicked: Shell.dispatch("desktopUpdate.openReleaseNotes", {
+                                    url: group.modelData.url
+                                })
+                            }
                         }
                     }
-
-                    ShellButton {
-                        subtle: true
-                        text: group.modelData.link
-                        onClicked: Shell.dispatch("desktopUpdate.openReleaseNotes", {
-                            url: group.modelData.url
-                        })
-                    }
                 }
-            }
 
-            ShellButton {
-                visible: (button.notes?.footer ?? "").length > 0
-                subtle: true
-                text: button.notes?.footer ?? ""
-                onClicked: Shell.dispatch("desktopUpdate.openReleaseNotes", {
-                    url: button.notes.footerUrl
-                })
+                ShellButton {
+                    visible: (button.notes?.footer ?? "").length > 0
+                    subtle: true
+                    text: button.notes?.footer ?? ""
+                    onClicked: Shell.dispatch("desktopUpdate.openReleaseNotes", {
+                        url: button.notes.footerUrl
+                    })
+                }
             }
         }
     }

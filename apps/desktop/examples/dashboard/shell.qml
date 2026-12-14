@@ -617,7 +617,6 @@ ShellWindow {
                     anchors.fill: parent
                     visible: !root.settingsActive
                     showScope: false
-                    showFooter: false
                     // The brand pill above says which build this is.
                     showStage: false
                     color: "transparent"

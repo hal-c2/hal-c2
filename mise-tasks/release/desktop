@@ -50,13 +50,13 @@ reported="$("$target/hal-c2-ljos" --version)"
 [[ -n ${CEF_PATH:-} ]] || { echo "release:desktop: CEF_PATH is not set" >&2; exit 1; }
 cef_version="$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' apps/desktop/Cargo.lock)"
 [[ -n $cef_version ]] || { echo "release:desktop: no cef version in apps/desktop/Cargo.lock" >&2; exit 1; }
-cef_digest_version="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.version' apps/desktop/scripts/runtime-digests.json)"
+cef_digest_version="$(jq -r '.cef.version' apps/desktop/scripts/runtime-digests.json)"
 [[ $cef_digest_version == "$cef_version" ]] || {
   echo "release:desktop: runtime-digests.json records CEF $cef_digest_version, Cargo.lock pins $cef_version; record the new archive's digest (docs/operations/release.md)" >&2
   exit 1
 }
-cef_archive="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.platforms[process.argv[2]]?.archive ?? ""' apps/desktop/scripts/runtime-digests.json "$platform")"
-cef_sha256="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.platforms[process.argv[2]]?.sha256 ?? ""' apps/desktop/scripts/runtime-digests.json "$platform")"
+cef_archive="$(jq -r --arg p "$platform" '.cef.platforms[$p].archive // ""' apps/desktop/scripts/runtime-digests.json)"
+cef_sha256="$(jq -r --arg p "$platform" '.cef.platforms[$p].sha256 // ""' apps/desktop/scripts/runtime-digests.json)"
 [[ -n $cef_archive && -n $cef_sha256 ]] || { echo "release:desktop: runtime-digests.json has no CEF digest for $platform" >&2; exit 1; }
 cef_file="$CEF_PATH/$cef_version/$cef_archive"
 [[ -f $cef_file ]] || { echo "release:desktop: no CEF archive at $cef_file" >&2; exit 1; }

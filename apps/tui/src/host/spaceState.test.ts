@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import type { SpacePresenceViewer } from "@hal-c2/contracts";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
@@ -1689,6 +1689,244 @@ describe("Space search and links", () => {
     const t = await roadmapLinks([]);
     t.send("space:s1", events([11, "page", "p1", { d: true }]));
     expect(t.view().view).toBe("pages");
+    t.controller.dispose();
+  });
+});
+
+describe("Space search hit scroll and highlight", () => {
+  const manyBlocks = (pageId: string, count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      block(
+        `b${i + 1}`,
+        pageId,
+        `Paragraph ${String(i + 1).padStart(2, "0")}`,
+        `a${String(i + 1).padStart(3, "0")}`,
+      ),
+    );
+
+  test("opening a search hit scrolls to its block, marks it, and keeps the mark until the selection moves", async () => {
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", {
+      results: [
+        {
+          pageId: "p1",
+          title: "Runbook",
+          snippet: "Paragraph 28",
+          matchedIn: "body",
+          blockId: "b28",
+        },
+      ],
+    });
+    await t.controller.settled();
+
+    t.select("searchHit:p1");
+    // Fake timers from here, so a clock that clears the mark would fire below.
+    jest.useFakeTimers();
+    try {
+      t.controller.dispatch("space.activate", {});
+    } finally {
+      // Advance well past any lifetime a timer could give the mark.
+      jest.advanceTimersByTime(60_000);
+      jest.useRealTimers();
+    }
+
+    expect(t.view().view).toBe("page");
+    const visibleKeys = t.view().rows.map((row) => row.key);
+    expect(visibleKeys).toContain("block:b28");
+    expect(visibleKeys).not.toContain("block:b1");
+    const target = t.view().rows.find((row) => row.key === "block:b28");
+    expect(target?.selected).toBe(true);
+    expect(target?.highlighted).toBe(true);
+
+    // With no input the mark stays; the first selection move clears it.
+    expect(t.view().rows.find((row) => row.key === "block:b28")?.highlighted).toBe(true);
+    t.controller.dispatch("space.previous", {});
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    t.controller.dispose();
+  });
+
+  test("opening a search hit whose block was deleted opens at the top without a highlight", async () => {
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", {
+      results: [
+        {
+          pageId: "p1",
+          title: "Runbook",
+          snippet: "Paragraph 28",
+          matchedIn: "body",
+          blockId: "b-gone",
+        },
+      ],
+    });
+    await t.controller.settled();
+
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    expect(t.view().view).toBe("page");
+    expect(t.view().rows[0]?.key).toBe("block:b1");
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    t.controller.dispose();
+  });
+
+  test("opening a title-only search hit (blockId null) opens at the top without a highlight", async () => {
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Runbook");
+    t.reply("space.search", {
+      results: [
+        {
+          pageId: "p1",
+          title: "Runbook",
+          snippet: "",
+          matchedIn: "title",
+          blockId: null,
+        },
+      ],
+    });
+    await t.controller.settled();
+
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    expect(t.view().view).toBe("page");
+    expect(t.view().rows[0]?.key).toBe("block:b1");
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    t.controller.dispose();
+  });
+
+  test("waits on the page's blocks loading rather than a timer before scrolling to the hit", async () => {
+    const t = setup(undefined, { height: () => 12 });
+    t.controller.dispatch("space.open", {});
+    t.send("spaces", snapshot(1, [space("s1", "Research")]));
+    t.select("space:s1");
+    t.controller.dispatch("space.activate", {});
+    // Send part 0 of the Space snapshot with the page, NOT done yet (blocks arrive in part 1).
+    t.send("space:s1", {
+      type: "snapshot",
+      part: 0,
+      done: false,
+      offset: 1,
+      rows: [page("p1", "Runbook")],
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", {
+      results: [
+        {
+          pageId: "p1",
+          title: "Runbook",
+          snippet: "Paragraph 28",
+          matchedIn: "body",
+          blockId: "b28",
+        },
+      ],
+    });
+    await t.controller.settled();
+
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().view).toBe("page");
+    expect(t.view().status).toBe("loading");
+
+    // Reveal waits on the load, not on a timer.
+    await Bun.sleep(90);
+    t.send("space:s1", {
+      type: "snapshot",
+      part: 1,
+      done: true,
+      offset: 1,
+      rows: manyBlocks("p1", 30),
+    });
+
+    expect(t.view().status).toBe("ready");
+    const target = t.view().rows.find((row) => row.key === "block:b28");
+    expect(target?.selected).toBe(true);
+    expect(target?.highlighted).toBe(true);
+    t.controller.dispose();
+  });
+
+  const hit = (blockId: string | null, matchedIn = blockId ? "body" : "title") => ({
+    results: [{ pageId: "p1", title: "Runbook", snippet: "", matchedIn, blockId }],
+  });
+
+  test("a title-only hit on the page already open goes to its top and drops the old mark", async () => {
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", hit("b28"));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().rows.find((row) => row.key === "block:b28")?.highlighted).toBe(true);
+
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Runbook");
+    t.reply("space.search", hit(null));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    expect(t.view().rows[0]?.key).toBe("block:b1");
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    expect(t.view().rows.find((row) => row.selected)?.key).toBe("block:b1");
+    t.controller.dispose();
+  });
+
+  test("selecting another key drops the mark; selecting the marked key again keeps it", async () => {
+    const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
+      height: () => 12,
+    });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", hit("b28"));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    t.select("block:b28");
+    expect(t.view().rows.find((row) => row.key === "block:b28")?.highlighted).toBe(true);
+    t.select("block:b27");
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
+    t.controller.dispose();
+  });
+
+  test("a deferred hit that settles on a trashed page says so and marks nothing", async () => {
+    const t = setup(undefined, { height: () => 12 });
+    t.controller.dispatch("space.open", {});
+    t.send("spaces", snapshot(1, [space("s1", "Research")]));
+    t.select("space:s1");
+    t.controller.dispatch("space.activate", {});
+    t.send("space:s1", { type: "snapshot", part: 0, done: false, offset: 0, rows: [] });
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("Paragraph 28");
+    t.reply("space.search", hit("b28"));
+    await t.controller.settled();
+    t.select("searchHit:p1");
+    t.controller.dispatch("space.activate", {});
+
+    t.send("space:s1", {
+      type: "snapshot",
+      part: 1,
+      done: true,
+      offset: 0,
+      rows: [page("p1", "Runbook", { trashedAt: at }), ...manyBlocks("p1", 30)],
+    });
+
+    expect(t.statuses.some((text) => text.includes("is in the trash"))).toBe(true);
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
     t.controller.dispose();
   });
 });

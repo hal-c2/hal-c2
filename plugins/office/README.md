@@ -8,7 +8,8 @@ and, while it waits, sitting at the desk, with now and then a coffee, a nap on
 the couch or a chat in the break room. They walk around the furniture and
 through each other. When one agent hands work to another or messages it, the two
 walk up to each other and talk; one whose agent asks the user something raises a
-question mark. Hover a person for who it is; click it to open its thread. How to
+question mark, and one whose turn failed tries to fix its dead computer, after
+putting out the fire it now and then starts. Hover a person for who it is; click it to open its thread. How to
 use it is in [docs/user/office.md](../../docs/user/office.md); what it does, scenario by
 scenario, is in [features/plugins/office.feature](../../features/plugins/office.feature).
 

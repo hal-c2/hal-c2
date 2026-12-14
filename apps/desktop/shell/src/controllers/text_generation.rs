@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::bridge::Bridge;
 use crate::controller::{self, Controller, Init, Me};
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::settings::Map;
 use crate::controllers::settings_scope::SettingsScope;
 use crate::controllers::toasts::Toasts;
@@ -98,15 +99,19 @@ impl Controller for TextGeneration {
         }
         self.active = true;
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = settings_page::general_open(route);
-            me.run(engine, |c, engine| c.set_open(engine, open));
-        });
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = settings_page::general_open(route);
+                me.run(engine, |c, engine| c.set_open(engine, open));
+            });
         let me = self.me.clone();
         SettingsScope::of(engine).on_changed(move |engine| {
             me.run(engine, |c, engine| c.publish(engine));
         });
-        let route = self.bridge.published(engine, "route").unwrap_or(Json::Null);
+        let route = self
+            .bridge
+            .published(engine, SETTINGS_ROUTE)
+            .unwrap_or(Json::Null);
         self.set_open(engine, settings_page::general_open(&route));
     }
 

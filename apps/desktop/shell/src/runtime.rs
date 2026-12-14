@@ -1,15 +1,15 @@
 //! `Runtime` in `HalC2.Shell`, desktop-qt's ShellRuntime: which shell a
-//! window shows, the user's `<config>/shell.qml` or the built-in one, and
-//! why the user's is not shown.
+//! window shows, the user's `<config>/shell.ljos` or `<config>/shell.qml`
+//! or the built-in one, and why the user's is not shown.
 //!
-//! Each window's root is `Main` (qml/Main.qml), a `ShellLoader` of Ljós
-//! whose source is the user's `shell.qml` and whose fallback is the
-//! built-in shell. The loader shows the shell's `Window` as the window,
-//! and the application's user QML (`App::user_qml`, src/main.rs) applies a
-//! save of the user's files to it with its state kept. This module follows
-//! each window's loader: the `Window` it shows is the window the
-//! controllers know (`controller::attach_root`), and `usingUserShell` and
-//! `lastError` say what it shows and why.
+//! Each window's root is `Main` (qml/Main.ljos), a `ShellLoader` of Ljós
+//! whose source is the user's shell, as this module names it, and whose
+//! fallback is the built-in shell. The loader shows the shell's `Window` as
+//! the window, and the application's user QML (`App::user_qml`,
+//! src/main.rs) applies a save of the user's files to it with its state
+//! kept. This module follows each window's loader: the `Window` it shows
+//! is the window the controllers know (`controller::attach_root`), and
+//! `usingUserShell` and `lastError` say what it shows and why.
 //!
 //! A loader is made once per window, in that window's scope
 //! ([`Bridge::in_scope`]), and every shell it makes after that is made in
@@ -27,11 +27,32 @@ use ljos::prelude::{
 use crate::bridge::Bridge;
 use crate::controller;
 
-/// The key of each window's root, qml/Main.qml: the `ShellLoader`.
+/// The key of each window's root, qml/Main.ljos: the `ShellLoader`.
 pub const MAIN: &str = "Main";
 
-/// The loader's source, as Main.qml names it: `<config>/shell.qml`.
-pub const USER_SHELL: &str = "shell.qml";
+/// The names the user's shell may have in the config dir, the one shown
+/// first: a file of Ljós's API before one of Qt's QML. A URL names one
+/// file, so the loader is given the one there is.
+pub const USER_SHELLS: [&str; 2] = ["shell.ljos", "shell.qml"];
+
+/// The user's shell in `config_dir`, if there is one: the first of
+/// [`USER_SHELLS`] there.
+pub fn user_shell(config_dir: &Path) -> Option<PathBuf> {
+    USER_SHELLS
+        .iter()
+        .map(|name| config_dir.join(name))
+        .find(|path| path.is_file())
+}
+
+/// The name of the user's shell in `config_dir`: the one there is, else
+/// `shell.qml`, where one goes.
+pub fn user_shell_name(config_dir: &Path) -> &'static str {
+    USER_SHELLS
+        .iter()
+        .copied()
+        .find(|name| config_dir.join(name).is_file())
+        .unwrap_or(USER_SHELLS[1])
+}
 
 /// `ShellLoader.status`: the source's shell is shown.
 const READY: i32 = 1;
@@ -42,7 +63,8 @@ const READY: i32 = 1;
 pub struct ShellRuntime {
     #[qml(constant, readonly)]
     config_dir: Atom,
-    #[qml(constant, readonly)]
+    /// The user's shell as it is named now (`user_shell_name`).
+    #[qml(notify, readonly)]
     user_shell_path: Atom,
     #[qml(notify, readonly)]
     using_user_shell: bool,
@@ -95,8 +117,8 @@ struct Shown {
 
 #[derive(Default)]
 struct RuntimeState {
-    /// `<config>/shell.qml`, when there is a config dir.
-    user_shell: RefCell<Option<PathBuf>>,
+    /// The config dir, the user's shell's, when there is one.
+    config_dir: RefCell<Option<PathBuf>>,
     /// Each open window's loader, by window id, oldest window first.
     shown: RefCell<Vec<Shown>>,
     /// The loader the host shows while the app runs ([`open`]).
@@ -121,16 +143,35 @@ pub fn install(engine: &Engine, config_dir: Option<&Path>) {
         return;
     };
     let cx = Cx::new(engine, runtime(engine));
-    let user_shell = dir.join(USER_SHELL);
     let _ = cx.set(
         ShellRuntime::CONFIG_DIR,
         Atom::from(dir.to_string_lossy().as_ref()),
     );
+    *RuntimeState::of(engine).config_dir.borrow_mut() = Some(dir.to_path_buf());
+    name_user_shell(engine);
+}
+
+/// The name the loaders give the user's shell now: `shell.qml`, as
+/// Main.ljos has it, when there is no config dir.
+fn user_shell_source(engine: &Engine) -> &'static str {
+    RuntimeState::of(engine)
+        .config_dir
+        .borrow()
+        .as_deref()
+        .map_or(USER_SHELLS[1], user_shell_name)
+}
+
+/// `userShellPath`: the user's shell as it is named now.
+fn name_user_shell(engine: &Engine) {
+    let Some(dir) = RuntimeState::of(engine).config_dir.borrow().clone() else {
+        return;
+    };
+    let path = dir.join(user_shell_name(&dir));
+    let cx = Cx::new(engine, runtime(engine));
     let _ = cx.set(
         ShellRuntime::USER_SHELL_PATH,
-        Atom::from(user_shell.to_string_lossy().as_ref()),
+        Atom::from(path.to_string_lossy().as_ref()),
     );
-    *RuntimeState::of(engine).user_shell.borrow_mut() = Some(user_shell);
 }
 
 /// Says whether a save of the user's files is applied while the app runs:
@@ -268,16 +309,18 @@ pub fn reload(engine: &Engine) {
         // empty source would make the built-in shell first. So the source
         // goes between two spellings of the same file, the name and its
         // address, and the user's shell is made once (the built-in one only
-        // when it fails).
-        let address = engine.resolve_url(loader, USER_SHELL);
+        // when it fails). A shell named otherwise since (a `shell.ljos`
+        // written beside a `shell.qml`) is a new source either way.
+        let name = user_shell_source(engine);
+        let address = engine.resolve_url(loader, name);
         let now = match engine.read_by_name(loader, "source") {
             Value::Url(url) => url.as_str().to_owned(),
             other => engine.to_js_string(&other).to_string(),
         };
-        let next = if now == USER_SHELL {
+        let next = if now == name {
             address
         } else {
-            USER_SHELL.to_owned()
+            name.to_owned()
         };
         let _ = engine.write_by_name(loader, "source", Value::Url(Atom::from(next.as_str())));
     }
@@ -309,7 +352,7 @@ pub fn reloaded(engine: &Engine) {
     sync(engine);
 }
 
-/// Why the config dir's `shell.qml` did not load, when the built-in shell
+/// Why the config dir's shell did not load, when the built-in shell
 /// stands in for it.
 pub fn user_shell_failed(engine: &Engine) -> Option<String> {
     sync(engine);
@@ -321,10 +364,14 @@ pub fn user_shell_failed(engine: &Engine) -> Option<String> {
 }
 
 /// The loader for the window of `bridge`, made in its scope so that it,
-/// and every shell it makes, reads the window's own singletons.
+/// and every shell it makes, reads the window's own singletons. Its source
+/// is the user's shell as it is named now, not Main.ljos's `shell.qml`.
 fn make_loader(engine: &Engine, bridge: Bridge) -> Result<ObjectId, String> {
+    let source = Value::Url(Atom::from(user_shell_source(engine)));
     bridge
-        .in_scope(engine, || engine.create_from_url(MAIN, None, Vec::new()))
+        .in_scope(engine, || {
+            engine.create_from_url(MAIN, None, vec![("source".to_owned(), source)])
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -405,7 +452,7 @@ fn shown(engine: &Engine, loader: ObjectId) {
 
 /// `usingUserShell` and `lastError` from the first window's loader and
 /// the last reload: a save that did not apply says why, then a user's
-/// shell that does not load does. A user with no `shell.qml` is no error.
+/// shell that does not load does. A user with no shell is no error.
 fn sync(engine: &Engine) {
     let Some(loader) = RuntimeState::of(engine)
         .shown
@@ -424,6 +471,7 @@ fn sync(engine: &Engine) {
         None if user_shell_exists(engine) => loader_error(engine, loader),
         None => String::new(),
     };
+    name_user_shell(engine);
     let cx = Cx::new(engine, runtime(engine));
     let _ = cx.set(ShellRuntime::USING_USER_SHELL, using);
     let _ = cx.set(ShellRuntime::LAST_ERROR, Atom::from(error.as_str()));
@@ -431,10 +479,11 @@ fn sync(engine: &Engine) {
 
 fn user_shell_exists(engine: &Engine) -> bool {
     RuntimeState::of(engine)
-        .user_shell
+        .config_dir
         .borrow()
         .as_deref()
-        .is_some_and(Path::is_file)
+        .and_then(user_shell)
+        .is_some()
 }
 
 fn loader_error(engine: &Engine, loader: ObjectId) -> String {

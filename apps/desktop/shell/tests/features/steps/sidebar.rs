@@ -1,13 +1,16 @@
 //! The native sidebar: row actions, its scope and snooze menu, and the
 //! sections it shows (features/threads/thread-list.feature,
-//! desktop/native-sidebar.feature): desktop-qt's SidebarSteps.cpp.
+//! desktop/native-sidebar.feature): desktop-qt's SidebarSteps.cpp. And
+//! Sidebar.qml's More menu (navigation/layout.feature), shown as a brick.
 
 use ljos::prelude::Value as Lv;
 use serde_json::{Value, json};
 
 use super::add_project::{self, id_at, invoke, is_open, role_text};
+use super::desktop_update;
 use super::thread_menu::key_of;
 use super::turn::pick_answer;
+use crate::brick::{self, Brick, Shown};
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::world::World;
 use crate::{expect, fail};
@@ -33,6 +36,63 @@ fn choose(world: &mut World, id: Value) -> Outcome {
         "menu.select",
         json!({"requestId": menu["requestId"], "id": id}),
     )
+}
+
+/// The More menu's entries for the app's pages and settings, by object
+/// name, with the label each shows.
+const MORE_MENU: [(&str, &str); 6] = [
+    ("spaceMenuItem", "Space"),
+    ("flowsMenuItem", "Flows"),
+    ("pullRequestsMenuItem", "Pull requests"),
+    ("usageMenuItem", "Usage"),
+    ("addProjectMenuItem", "Add project…"),
+    ("settingsMenuItem", "Settings…"),
+];
+
+/// Shows the sidebar and opens its More menu from its button.
+fn open_more_menu(world: &mut World) -> Outcome<Brick> {
+    let brick = Brick::new(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nSidebar { height: 600 }\n",
+        256.0,
+        600.0,
+    )?;
+    world.part::<Shown>().0 = Some(brick);
+    brick.click(world, "sidebarMenuButton")?;
+    let menu = brick.item(world, "sidebarMenu")?;
+    world.wait_for_with(
+        |w| brick.flag(w, menu, "opened"),
+        |_| "the More menu to open".to_owned(),
+    )?;
+    Ok(brick)
+}
+
+/// Whether the open More menu shows its desktop update entry, once the
+/// app's updater has said whether it shows one.
+fn more_menu_offers_update(world: &mut World, shown: bool) -> Outcome {
+    world.wait_for_with(
+        |w| w.state("desktopUpdate")["shown"] == shown,
+        |w| format!("the desktop update is {}", show(&w.state("desktopUpdate"))),
+    )?;
+    world.sync()?;
+    let brick = brick::shown(world)?;
+    let item = brick.item(world, "checkUpdatesMenuItem")?;
+    let visible = brick.flag(world, item, "visible");
+    expect!(
+        visible == shown,
+        "the update entry is {}visible while the update is {}shown",
+        if visible { "" } else { "not " },
+        if shown { "" } else { "not " }
+    );
+    if shown {
+        let label = text(&world.state("desktopUpdate")["label"]);
+        let shows = brick.text_of(world, item, "text");
+        expect!(
+            shows == label,
+            "the update entry says \"{shows}\", not \"{label}\""
+        );
+    }
+    Ok(())
 }
 
 pub fn register(steps: &mut Steps) {
@@ -161,6 +221,51 @@ pub fn register(steps: &mut Steps) {
     steps.step("the menu closes", |world, _, _| {
         let menu = world.state("menu");
         expect!(menu.is_null(), "the menu is {}", show(&menu));
+        Ok(())
+    });
+
+    // Sidebar.qml's More menu, which took over the footer's buttons (#2467).
+    steps.step("the user opens the sidebar's More menu", |world, _, _| {
+        open_more_menu(world).map(|_| ())
+    });
+    steps.step(
+        "it offers Space, Flows, Pull requests, Usage, Add project and Settings",
+        |world, _, _| {
+            let brick = brick::shown(world)?;
+            for (name, label) in MORE_MENU {
+                let item = brick.item(world, name)?;
+                let visible = brick.flag(world, item, "visible");
+                let shows = brick.text_of(world, item, "text");
+                expect!(
+                    visible && shows == label,
+                    "{name} shows \"{shows}\" (visible {visible}), not \"{label}\""
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the More menu offers the desktop update while one is shown",
+        |world, _, _| {
+            // A packaged Linux app shows the desktop update; one on Windows
+            // does not.
+            more_menu_offers_update(world, true)?;
+            desktop_update::restart_on(world, "windows")?;
+            open_more_menu(world)?;
+            more_menu_offers_update(world, false)
+        },
+    );
+    steps.step("the sidebar has no footer of buttons", |world, _, _| {
+        let brick = brick::shown(world)?;
+        for name in ["spaceButton", "flowsButton"] {
+            expect!(brick.find(world, name)?.is_none(), "the sidebar has {name}");
+        }
+        // The footer row holds only a pending update and plugins' items.
+        let footer = brick.item(world, "sidebarFooterRow")?;
+        expect!(
+            !brick.flag(world, footer, "visible"),
+            "the sidebar's footer is shown with no update or plugin in it"
+        );
         Ok(())
     });
 }

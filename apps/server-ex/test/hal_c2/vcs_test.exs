@@ -477,6 +477,7 @@ defmodule HalC2.VcsTest do
       %{"host" => "github.com", "repository" => "acme/app", "number" => 12, "state" => "open"}
     ]
 
+    publish!(repo, "feature/x")
     assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
     assert_receive {:sync_cast, {:seen, ^seen}}
 
@@ -517,6 +518,9 @@ defmodule HalC2.VcsTest do
          {:ok, %{pulls: [open.(12, "feature/y"), open.(13, "feature/z")], complete: true}}
        end}
     )
+
+    # Pushed: a branch never pushed has no pull request to ask for.
+    for branch <- ~w(feature/x feature/y), do: publish!(repo, branch)
 
     # The first poll reads the open list but heads none of its pull requests; it still
     # tells of both.
@@ -602,6 +606,7 @@ defmodule HalC2.VcsTest do
 
     for {n, branch} <- [{1, "feat/one"}, {2, "feat/two"}, {3, "feat/three"}] do
       git!(repo, ["checkout", "-q", "-b", branch, "main"])
+      publish!(repo, branch)
       status = Vcs.remote_status(repo, pr: true)
       assert status["pr"]["number"] == n
       assert status["pr"]["state"] == "open"
@@ -612,6 +617,7 @@ defmodule HalC2.VcsTest do
 
     # A branch with no open pull request still gets its one per-branch look-up.
     git!(repo, ["checkout", "-q", "-b", "feat/merged", "main"])
+    publish!(repo, "feat/merged")
     status = Vcs.remote_status(repo, pr: true)
     assert status["pr"]["number"] == 4
     assert status["pr"]["state"] == "merged"
@@ -641,6 +647,10 @@ defmodule HalC2.VcsTest do
 
     sync_dummy(test)
   end
+
+  # As if `branch` were pushed to origin.
+  defp publish!(repo, branch),
+    do: git!(repo, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
 
   defp commit!(repo, message),
     do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])

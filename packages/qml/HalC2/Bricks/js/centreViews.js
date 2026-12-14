@@ -1,7 +1,8 @@
 .pragma library
 
 // The route kinds and the brick that draws each one's centre (<brick>.qml in
-// this module).
+// this module; must also be listed in RouteView.qml, checked by
+// shell_tree::route_view_matches_centre_views_js).
 var views = [
     { kind: "thread", brick: "ThreadView" },
     { kind: "draft", brick: "ThreadView" },

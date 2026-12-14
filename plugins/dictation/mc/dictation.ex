@@ -2,7 +2,7 @@ defmodule HalC2Plugins.Dictation do
   @moduledoc """
   Dictation as a bundled plugin: this machine as a speech backend
   (`HalC2.Plugins.SpeechBackend`) and the composer's microphone on each
-  device (the `composer.actions` slot, `ui/DictationButton.qml`).
+  device (the `composer.actions` slot, `ui/DictationButton.ljos`).
 
   As a backend, it runs the transcription program the settings name with a
   recording's file as its last argument and takes what it prints as the

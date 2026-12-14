@@ -33,6 +33,7 @@ use serde_json::json;
 use crate::bridge::Bridge;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::menus::Menus;
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::settings::{Map, Settings};
 use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
 use crate::controllers::workspace;
@@ -309,23 +310,27 @@ impl Controller for Diagnostics {
         }
         self.active = true;
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = settings_page::shows(route, &[SECTION]);
-            me.run(engine, |c, engine| {
-                if open == c.open {
-                    return;
-                }
-                c.open = open;
-                if open {
-                    c.refresh(engine);
-                }
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = settings_page::shows(route, &[SECTION]);
+                me.run(engine, |c, engine| {
+                    if open == c.open {
+                        return;
+                    }
+                    c.open = open;
+                    if open {
+                        c.refresh(engine);
+                    }
+                });
             });
-        });
         let me = self.me.clone();
         Settings::of(engine).on_config_changed(move |engine| {
             me.run(engine, |c, engine| c.publish(engine));
         });
-        let route = self.bridge.published(engine, "route").unwrap_or(Json::Null);
+        let route = self
+            .bridge
+            .published(engine, SETTINGS_ROUTE)
+            .unwrap_or(Json::Null);
         self.open = settings_page::shows(&route, &[SECTION]);
         if self.open {
             self.refresh(engine);
