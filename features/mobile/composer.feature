@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29143
+#   https://github.com/pingdotgg/t3code/pull/33774
+#   https://github.com/pingdotgg/t3code/pull/30853
+#   https://github.com/pingdotgg/t3code/pull/36999
+#   https://github.com/pingdotgg/t3code/pull/36778
+#   https://github.com/pingdotgg/t3code/pull/28708
+#   https://github.com/pingdotgg/t3code/pull/24482
+#   https://github.com/pingdotgg/t3code/pull/25532
+#   https://github.com/pingdotgg/t3code/pull/33126
+#   https://github.com/pingdotgg/t3code/pull/29761
 #   https://github.com/pingdotgg/t3code/pull/29717
 #   https://github.com/pingdotgg/t3code/pull/26739
 #   https://github.com/pingdotgg/t3code/pull/25573
@@ -61,8 +71,16 @@
 #   apps/mobile/src/features/files/ (attachment screen, remove from draft)
 #   packages/qml/HalC2/Mobile/ThreadScreen.qml (the shared Composer brick on a phone: stop, model and effort, drafts)
 #   packages/qml/HalC2/Bricks/TurnRequests.qml (the queue the shared Composer stacks)
+#   https://github.com/pingdotgg/t3code/pull/21687
+#   https://github.com/pingdotgg/t3code/pull/33611
+#   https://github.com/pingdotgg/t3code/pull/35576
+#   https://github.com/pingdotgg/t3code/pull/33929
+#   https://github.com/pingdotgg/t3code/pull/29959
 # Drafting, sending, queueing and steering are specified in features/composer/. This file
 # covers the phone twist: the on-screen keyboard, touch attachments and small-screen sheets.
+#   https://github.com/pingdotgg/t3code/pull/35062
+#   https://github.com/pingdotgg/t3code/pull/35092
+#   https://github.com/pingdotgg/t3code/pull/35845
 
 Feature: Writing to an agent from a phone
   The composer must stay usable with an on-screen keyboard, accept attachments from the
@@ -537,6 +555,27 @@ Feature: Writing to an agent from a phone
   Scenario: Long pasted text becomes an attachment
     When the user pastes a long log into the composer
     Then the log is attached as a text file instead of filling the composer
+
+  # Upstream #24482: a paste from the Android keyboard's clipboard skipped the folding the paste menu does.
+  @backlog @mobile @priority-low
+  Scenario: A long paste from the keyboard's clipboard becomes an attachment too
+    When the user pastes a long log from the keyboard's clipboard suggestion
+    Then the log is attached as a text file instead of filling the composer
+
+  # Upstream #25532: an image dragged from Photos onto the iOS message input was not attached.
+  @backlog @mobile @priority-low
+  Scenario: An image dropped on the composer is attached
+    When the user drags a photo from another app onto the composer
+    Then the photo is attached to the draft
+    And the draft's text is kept
+
+  # Upstream #33126: on Android a tap on a chip's right half moved the cursor instead of opening it.
+  @backlog @mobile @priority-low
+  Scenario: A tap anywhere on a composer chip opens it
+    Given the draft holds a file chip
+    When the user taps the right half of the chip
+    Then the chip opens
+    And a tap in the blank space below a chip that ends the draft does not open it
 
   @backlog @mobile
   Scenario: Pasted text too large for a message is refused
@@ -1650,3 +1689,144 @@ Feature: Writing to an agent from a phone
     When the user answers it
     Then the composer shows "also check refunds"
     And the user can go on typing after it
+
+  # Upstream #21687: Android's hardware keyboards have Ctrl where Apple's have Cmd, and the
+  # on-screen keyboard's Return sent the message.
+  @backlog @mobile @priority-low
+  Scenario Outline: On Android, Ctrl-Return plays Cmd-Return's part and only a hardware Return sends
+    Given the app runs on Android
+    And the user set the Return key to "<setting>"
+    When the user presses <keys> in the composer
+    Then <outcome>
+
+    Examples:
+      | setting         | keys                            | outcome                |
+      | Insert new line | Ctrl-Return                     | the message is sent    |
+      | Send message    | Ctrl-Return                     | a new line is inserted |
+      | Send message    | the hardware keyboard's Return  | the message is sent    |
+      | Send message    | the on-screen keyboard's Return | a new line is inserted |
+
+  # Upstream #33611: on Android the thread ended up short of its last reply after the keyboard
+  # opened or the sidebar was toggled.
+  @backlog @mobile @priority-low
+  Scenario Outline: The thread stays at its end when <change> on Android
+    Given the user is at the end of a long thread on Android
+    When <change>
+    Then the last reply and its footer are shown above the composer
+
+    Examples:
+      | change                        |
+      | the on-screen keyboard opens  |
+      | the on-screen keyboard closes |
+      | the user toggles the sidebar  |
+  # Upstream #29761: an existing Cursor thread without an explicit fastMode option could not turn Fast on from mobile.
+  @backlog @mobile
+  Scenario: Fast can be turned on from mobile for an existing Cursor thread
+    Given an existing Cursor thread whose saved model selection does not specify Fast mode
+    When the user opens its model options on mobile and turns Fast on
+    Then Fast mode turns on and is sent with the next message
+  # Upstream #35062: long thread titles in the mobile @ mention picker pushed the trailing "Thread"
+  # badge off screen, and empty search results showed no empty-state text.
+  @backlog @mobile @priority-low
+  Scenario: Mobile @ mention picker keeps the Thread marker visible and reports no matches
+    Given a thread has a very long title
+    When the user opens the @ mention picker on mobile
+    Then the title truncates so the trailing "Thread" marker stays visible
+    When the user types a filter that matches no mentions
+    Then the picker shows "No matching mentions."
+
+  # Upstream #35092: drag-scrolling a long draft in the Android composer jumped the caret into the
+  # scrolled viewport instead of keeping the caret where the user left it.
+  @backlog @mobile @priority-low
+  Scenario: Scrolling the Android composer keeps the caret at its original position
+    Given the user has a multi-line draft in the Android composer with the caret near the top
+    When the user drags to scroll through the draft
+    Then the text scrolls without moving the caret into the scrolled viewport
+
+  # Upstream #29143: drop duplicate attachments, as on web.
+  @backlog @mobile @priority-high
+  Scenario: Selecting the same attachment twice counts it once
+    When the user adds photos or files with matching names, types and sizes in one selection or across selections
+    Then only one copy is attached and counts towards the limit
+
+  # Upstream #29143: drop duplicate attachments, as on web.
+  @backlog @mobile @priority-high
+  Scenario: A failed send restores every original attachment
+    Given a phone draft already includes duplicate attachments
+    When sending fails
+    Then the restored draft keeps all attachments including duplicates
+
+  # Upstream #29143: drop duplicate attachments, as on web.
+  @backlog @mobile @priority-high
+  Scenario: Duplicate review and question attachments count once
+    When the user attaches the same file twice to a review comment or a question answer
+    Then only one copy counts towards the attachment limit
+
+  # Upstream #33774: typing before a chip no longer leaves the iOS caret behind.
+  @backlog @mobile @priority-high
+  Scenario: Autocorrect before an attachment keeps typing in order
+    Given the user is typing just before an attached image on iOS
+    When the keyboard corrects "im" to "I’m" and the user types " ok"
+    Then the text before the image reads "I’m ok"
+
+  # Upstream #35845: pasting an image larger than the 10 MB attachment limit on mobile failed
+  # or dropped the attachment silently instead of re-encoding it as JPEG.
+  @backlog @mobile
+  Scenario: Pasting an oversized image re-encodes and attaches it instead of dropping it
+    Given the user copies an image larger than 10 MB on the phone
+    When the user pastes the image into the mobile composer
+    Then the app re-encodes the image as JPEG under the size limit
+    And the image attaches with a visible preview
+
+  # Upstream #35576: tapping Resume queue on mobile inserted a premature continuation turn on a usage-limited provider instead of resuming the queue directly.
+  @backlog @mobile
+  Scenario: Resuming a paused queue on mobile does not insert an extra continuation turn
+    Given a thread on a usage-limited provider has a paused message queue
+    When the user taps "Resume queue" in the mobile queue sheet
+    Then the queue resumes directly without inserting an extra continuation turn
+
+  # Upstream #33929: on Android three-button navigation, a tall pending-question card placed Submit answers behind the system navigation bar.
+  @backlog @mobile
+  Scenario: A tall pending-question card on Android stays clear of the navigation bar
+    Given a thread on Android has a pending question with many options
+    When the user scrolls to the bottom of the question card
+    Then "Submit answers" sits above the system navigation bar and remains tappable
+
+  # Upstream #29959: a collapsed one-line mobile composer showed a disabled send arrow instead of Stop while a turn was running.
+  @backlog @shared
+  Scenario: The collapsed narrow composer shows Stop while a turn is running
+    Given a thread has an active turn running on a narrow viewport with the composer unfocused and collapsed
+    Then the collapsed composer's primary button shows Stop instead of a disabled send button
+    And activating Stop interrupts the running turn
+
+  # Upstream #30853: on Android, an anchored menu opened while the on-screen keyboard was up
+  # stayed floating mid-screen after the keyboard closed.
+  @backlog @mobile @priority-low
+  Scenario: Android menus opened over the keyboard close when the keyboard hides
+    Given the user opens an anchored composer menu on Android while the on-screen keyboard is visible
+    When the user dismisses the on-screen keyboard
+    Then the anchored menu closes instead of staying stranded mid-screen
+
+  # Upstream #36999: opening the model picker or tapping a provider on a touch screen focused the
+  # search input and raised the on-screen keyboard every time.
+  @backlog @mobile @priority-low
+  Scenario: Choosing a provider in the model picker does not raise the phone keyboard
+    Given the user opens the model picker on a touch device
+    When the user taps a provider in the model picker
+    Then the search box is not auto-focused and the on-screen keyboard does not pop up
+
+  # Upstream #36778: switching a mobile draft's branch/worktree while the @path menu was open left
+  # suggestions from the previous worktree clickable until the new query settled.
+  @backlog @mobile
+  Scenario: Switching worktrees clears stale @path suggestions immediately on mobile
+    Given the user typed "@src" in a mobile draft and suggestions from the original worktree are shown
+    When the user switches the draft to a different worktree in the branch picker
+    Then the previous worktree's file suggestions disappear immediately instead of remaining selectable
+
+  # Upstream #28708: the mobile composer showed "This connection cannot control this task" while
+  # session permissions were still loading or after a transient network error on reconnect.
+  @backlog @mobile
+  Scenario: The mobile composer does not claim the connection cannot control a task while permissions load
+    Given the mobile client is connecting to an environment the user is allowed to control
+    When the session permissions lookup is still in flight or fails transiently on a network blip
+    Then the composer does not show the "cannot control this task" read-only banner

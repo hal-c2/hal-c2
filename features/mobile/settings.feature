@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33169
 #   https://github.com/pingdotgg/t3code/pull/24766
 #   https://github.com/pingdotgg/t3code/pull/18381
 #   https://github.com/pingdotgg/t3code/pull/9356
@@ -29,6 +30,7 @@
 # defaults, provider accounts, licenses) are specified in features/settings/ and
 # features/providers/, tagged @mobile there. The Return key is in mobile/composer.feature.
 # No phone client exists on HAL-C2, so everything here is @backlog.
+#   https://github.com/pingdotgg/t3code/pull/34893
 
 Feature: Settings that belong to the phone
   Some settings only make sense on a phone: how the app looks on this device and editing
@@ -49,6 +51,14 @@ Feature: Settings that belong to the phone
         | query    | outcome                                                        |
         | dark     | "Appearance" is listed and sections with no match are not      |
         | zzz      | the user is told no settings match                             |
+
+    # Upstream #34893: on iPhone, switching away from the Settings tab and returning showed the
+    # filtered results while the native search bar looked blank.
+    @backlog @mobile @priority-low
+    Scenario: iPhone Settings search keeps its query in the search bar after switching tabs
+      Given the user searched Settings on iPhone for "dark"
+      When the user switches to another tab and returns to Settings
+      Then the native search bar still shows "dark" matching the filtered results
 
   # The HAL-C2 account was the HAL-C2 Connect (Clerk) sign-in, removed with Connect.
   Rule: HAL-C2 account
@@ -623,3 +633,13 @@ Feature: Settings that belong to the phone
       Given the user typed "ana/" as the worktree branch prefix
       When the user presses Back without leaving the field first
       Then the branch prefix "ana/" is saved
+
+    # Upstream #33169: mobile Settings lets the user pick the UI language or follow the device language.
+    @backlog @mobile
+    Scenario: Switching the interface language on mobile and returning to System default
+      When the user opens Language in Settings
+      Then System default, English, Español, 中文（简体）, Português (Brasil), Français, Deutsch, 日本語, 한국어 and Русский are offered
+      When the user chooses "Español"
+      Then the mobile interface switches to Spanish
+      When the user chooses "System default"
+      Then the mobile interface follows the device's language again instead of sticking to Spanish

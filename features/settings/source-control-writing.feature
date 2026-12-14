@@ -7,6 +7,7 @@
 #   apps/server-ex/lib/hal_c2/settings.ex (sourceControlWritingStyle, sourceControlWriterModelSelection, project overrides)
 #   apps/server-ex/lib/hal_c2/text_generation.ex (model_selection)
 #   apps/server-ex/lib/hal_c2/text_generation/style.ex
+#   https://github.com/pingdotgg/t3code/pull/33113
 
 Feature: Source control writing settings
   The Text generation part of Source Control settings chooses how commit messages, pull
@@ -211,3 +212,12 @@ Feature: Source control writing settings
     Given the settings scope covers two environments and the first already has the default style
     When the user resets the writing style
     Then both environments are at Repository conventions with no instructions
+
+  # Upstream #33113: users took the writing style for commit messages only, not knowing it also
+  # writes pull request titles and descriptions; the scenarios above keep today's wording.
+  @backlog @desktop @mobile @priority-low
+  Scenario: The writing settings say they cover commits and pull requests
+    Then the section is titled "Commits & pull requests"
+    And its setting is "Commit and pull request writing"
+    And each style's explanation names commit messages and pull request titles and descriptions
+    And the custom instructions show a pull request example

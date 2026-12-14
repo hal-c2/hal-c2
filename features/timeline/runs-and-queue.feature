@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34501
+#   https://github.com/pingdotgg/t3code/pull/34649
 #   https://github.com/pingdotgg/t3code/pull/24861
 #   https://github.com/pingdotgg/t3code/pull/27305
 #   https://github.com/pingdotgg/t3code/pull/27377
@@ -54,6 +56,9 @@
 #   https://github.com/pingdotgg/t3code/pull/25002
 #   https://github.com/pingdotgg/t3code/pull/27383
 #   https://github.com/pingdotgg/t3code/pull/30369
+#   https://github.com/pingdotgg/t3code/pull/24336
+#   https://github.com/pingdotgg/t3code/pull/28810
+#   https://github.com/pingdotgg/t3code/pull/23590
 
 Feature: Runs, interruptions and the queue
   A turn runs until it finishes, fails or the user stops it. Messages sent meanwhile
@@ -428,6 +433,15 @@ Feature: Runs, interruptions and the queue
     Given a turn is running and has started background tasks
     Then the thread shows no notice about background work
     And stopping the turn is the way to stop them
+
+  # Upstream #24336: earlier turns' background tasks stay visible during a follow-up turn, while
+  # the bar's Stop button stays disabled because the running turn owns interruption.
+  @backlog @desktop @priority-high
+  Scenario: Background work from an earlier turn stays visible while a follow-up turn runs
+    Given a background command started in turn 1 is still running
+    And turn 2 is now running in the thread
+    Then the thread still shows the notice for turn 1's background work
+    And the background-work bar's Stop button is disabled while turn 2 is running
 
   # Upstream #23814: a command the MC had finished still showed as running from the client's
   # saved copy of the thread, and Stop did not clear it.
@@ -947,8 +961,32 @@ Feature: Runs, interruptions and the queue
     When the user opens it
     Then the prompt is shown without that prefix
 
+  # Upstream #34501: steering while the agent wrote its final reply folded that reply away with
+  # the run's other superseded work.
+  @backlog @shared
+  Scenario: A final reply cut short by a steer stays visible
+    Given the agent is writing its final reply
+    When the user steers the run
+    Then the reply written so far stays shown
+    But the agent's earlier commentary folds into the run's work
+
+  # Upstream #34649: an interrupted run with a long reason split the reason into a separate indented column.
+  @backlog @desktop @priority-low
+  Scenario: An interrupted run's footer wraps as one sentence
+    Given a run was interrupted with a long reason
+    When the user views the timeline at a narrow width
+    Then the interruption footer wraps smoothly as a single sentence rather than breaking into separate columns
+
+
   # Upstream #25401: thread state stacked as cards over the composer, showing one and hiding the
   # rest. The end of the timeline now reads past, now, next; the composer keeps what affects sending.
+
+  # Upstream #28810: Resume thread was still offered when a run ended with an unresolved approval or runtime request, and clicking it always failed.
+  @backlog @shared
+  Scenario: Resume thread is hidden while a runtime request is still pending
+    Given a thread's latest run ended while an approval or user-input request is still pending
+    Then the "Resume thread" action is hidden until the pending request is resolved
+
   Rule: The end of the timeline says what is happening now and what comes next
 
     @backlog @desktop
@@ -994,3 +1032,11 @@ Feature: Runs, interruptions and the queue
       Given the end of the timeline is out of view
       And the thread needs the user's input and has 2 queued messages
       Then "Scroll to end" reads "Needs input · 2 queued"
+
+    # Upstream #23590: reloading or opening a thread while its provider session was still starting
+    # hid the timeline's Working indicator until the first streaming event arrived.
+    @backlog @desktop
+    Scenario: Opening a thread while its provider session is starting shows the Working state
+      Given a thread's provider session is currently in the "starting" phase
+      When the user opens or reloads that thread
+      Then the timeline immediately displays the Working indicator until the session finishes starting or completes

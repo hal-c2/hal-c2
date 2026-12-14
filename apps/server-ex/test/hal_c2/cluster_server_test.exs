@@ -11,6 +11,7 @@ defmodule HalC2.ClusterServerTest do
     # Members "connected" are a list in the app env; sends go to the test process.
     def start(_dir, _id), do: :ok
     def connected, do: Application.get_env(:hal_c2, :fake_connected, [])
+    def allow(ids), do: Kernel.send(Application.get_env(:hal_c2, :fake_owner), {:allowed, ids})
     def disconnect(mc), do: Application.put_env(:hal_c2, :fake_connected, connected() -- [mc])
 
     def send(mc, message),
@@ -153,13 +154,13 @@ defmodule HalC2.ClusterServerTest do
     assert Cluster.peers() == []
     assert Cluster.status()["members"] == []
     assert Transport.connected() == []
-    refute :ets.member(Cluster, {:pin, fp})
+    refute :ets.member(Cluster, {:pin, fp, "m1"})
     flush_sent()
 
     # A fresh admission still brings it back: it carries the removal it answers.
     assert {:ok, %{"members" => readmitted}} = Cluster.admit(entry)
     assert [%{"id" => "m1"}] = Cluster.status()["members"]
-    assert :ets.member(Cluster, {:pin, fp})
+    assert :ets.member(Cluster, {:pin, fp, "m1"})
     Application.put_env(:hal_c2, :fake_connected, [member])
     flush_sent()
 
@@ -184,14 +185,62 @@ defmodule HalC2.ClusterServerTest do
     assert Cluster.peers() == []
     assert Cluster.status()["members"] == []
     assert Transport.connected() == []
-    refute :ets.member(Cluster, {:pin, fp})
+    refute :ets.member(Cluster, {:pin, fp, "m1"})
     refute_received {:sent, ^member, _}
 
     # And admitting it once more, after that removal, still works.
     assert {:ok, _} = Cluster.admit(entry)
     assert [%{"id" => "m1"}] = Cluster.status()["members"]
-    assert :ets.member(Cluster, {:pin, fp})
+    assert :ets.member(Cluster, {:pin, fp, "m1"})
   end
+
+  # `ssl` hands the certificate a machine presents to `verify_peer/3`; a key pinned for
+  # one member must not get anyone in as another.
+  test "a member's certificate is accepted for that member and no other" do
+    a = certificate("m1")
+    admit("m1", Cluster.fingerprint(a))
+    admit("m2", Cluster.fingerprint(certificate("m2")))
+    # Each may connect under its own name.
+    assert {:allowed, ids} = Enum.at(flush_allowed(), -1)
+    assert Enum.sort(ids) -- [HalC2.Environment.id()] == ["m1", "m2"]
+
+    # Its own certificate passes, whichever end of the connection presents it.
+    assert {:valid, :s} = Cluster.verify_peer(a, :valid_peer, :s)
+    assert {:valid, :s} = Cluster.verify_peer(a, {:bad_cert, :selfsigned_peer}, :s)
+
+    # Dialling m2 and answered with m1's certificate: `ssl` reports the name mismatch.
+    assert ExUnit.CaptureLog.capture_log(fn ->
+             assert {:fail, _} = Cluster.verify_peer(a, {:bad_cert, :hostname_check_failed}, :s)
+           end) =~ ~s(pinned for ["m1"])
+
+    # m3 is pinned to the key issued to m1, which has left: it gets no one in.
+    :ok = Cluster.remove("m1")
+    admit("m3", Cluster.fingerprint(a))
+
+    assert ExUnit.CaptureLog.capture_log(fn ->
+             assert {:fail, :not_its_member} = Cluster.verify_peer(a, :valid_peer, :s)
+           end) =~ ~s(pinned for ["m3"])
+  end
+
+  defp flush_allowed do
+    receive do
+      {:allowed, _} = allowed -> [allowed | flush_allowed()]
+    after
+      0 -> []
+    end
+  end
+
+  defp certificate(id) do
+    key = X509.PrivateKey.new_ec(:secp256r1)
+    host = Cluster.host(id)
+    san = X509.Certificate.Extension.subject_alt_name([host])
+    X509.Certificate.self_signed(key, "/CN=#{host}", extensions: [subject_alt_name: san])
+  end
+
+  defp admit(id, fp),
+    do:
+      {:ok, _} =
+        Cluster.admit(%{"id" => id, "fingerprint" => fp, "version" => HalC2.Upgrade.version()})
 
   test "switching on a machine that is unknown or removed answers that it is no member" do
     assert {:error, :not_a_member} = Cluster.switch("stranger", true)

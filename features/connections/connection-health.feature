@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28628
+#   https://github.com/pingdotgg/t3code/pull/24309
+#   https://github.com/pingdotgg/t3code/pull/24761
+#   https://github.com/pingdotgg/t3code/pull/25919
 #   https://github.com/pingdotgg/t3code/pull/29347
 #   https://github.com/pingdotgg/t3code/pull/24691
 #   https://github.com/pingdotgg/t3code/pull/22159
@@ -50,6 +54,11 @@
 #   https://github.com/pingdotgg/t3code/pull/25703
 #   https://github.com/pingdotgg/t3code/pull/31071
 #   https://github.com/pingdotgg/t3code/pull/28487
+#   https://github.com/pingdotgg/t3code/pull/23194
+#   https://github.com/pingdotgg/t3code/pull/34623
+#   https://github.com/pingdotgg/t3code/pull/24400
+#   https://github.com/pingdotgg/t3code/pull/33244
+#   https://github.com/pingdotgg/t3code/pull/24932
 
 Feature: Connection health
   Each environment has one connection owner in a client. It retries transport failures with
@@ -875,15 +884,15 @@ Feature: Connection health
     Then its retries double up to 30 seconds
     And the first value after a retry resets the delay
 
-  # Upstream #31071: a frame that failed to decode ended a thread's subscription for good, so the
-  # main thread stopped showing new messages until the app was killed.
+  # Upstream #31071: a frame that failed to decode ended a thread's subscription for good.
+  # Upstream #25919: a thread whose live subscription breaks now resubscribes with backoff instead of staying blank.
   @backlog @shared @priority-high
-  Scenario: A thread whose subscription broke catches up after the next reconnect
+  Scenario: A thread whose subscription breaks resubscribes instead of staying blank
     Given the user is reading thread "t1"
     When the subscription to "t1" breaks on something it cannot read
-    Then it is not retried on a timer
-    When the connection is replaced or the app returns to the foreground
-    Then "t1" is subscribed again and shows the messages it missed
+    Then "t1" resubscribes with a growing delay up to 30 seconds until a snapshot succeeds
+    And once a batch is applied, the retry delay resets
+    And leaving "t1" stops those retries
 
   @backlog @shared
   Scenario: A relay disconnect is a connection blip, not a thread error
@@ -903,3 +912,77 @@ Feature: Connection health
     When the connection is dropped
     Then the trace says the MC stopped responding, not that it disconnected
     And the interface still treats it as a transient drop
+
+  # Upstream #23194: while an environment reconnected, the chat's banner had no way to retry
+  # before the next automatic attempt.
+  @backlog @shared
+  Scenario: The user can retry an environment that is reconnecting
+    Given the environment of the open thread lost its connection and is reconnecting
+    Then the chat offers "Retry now"
+    When the user chooses "Retry now"
+    Then the environment tries to connect at once
+    But "Retry now" is not offered while the environment connects for the first time
+  # Upstream #24309: a single slow foreground health probe dropped a healthy session on a busy MC.
+  @backlog @shared @priority-high
+  Scenario: A slow foreground health probe does not drop a live session
+    Given the client is connected to a busy MC
+    When the user returns to the app and one foreground health probe takes longer than expected
+    Then the live session stays connected without tearing down or reconnecting
+
+  # Upstream #24761: a message sent as the socket closed lost its optimistic row and risked duplicating on retry.
+  @backlog @shared @priority-high
+  Scenario: A message sent as the socket drops is retried with the same command identity
+    Given the user sends a message in "t1" just as the socket closes
+    When the client reconnects and retries the send
+    Then it reuses the same command identity so the MC accepts the message at most once
+    And the thread does not lose the message or send a duplicate
+  # Upstream #34623: a route that timed out its reachability check still waited out a full
+  # descriptor timeout after another route failed with a retryable error; Clerk token timeout
+  # in the same PR applies only to Connect relay which HAL-C2 does not have.
+  @backlog @shared
+  Scenario: Reconnecting skips a silent unreachable route after a retryable route failure
+    Given an environment has a direct route and a second route that stayed silent for its reachability check
+    When the direct route fails with a retryable error during reconnect
+    Then the client skips the silent route instead of waiting out its full descriptor timeout
+    But the silent route is still tried when no other route was attempted or the only other failure is blocked
+
+  # Upstream #24400: a live subscription that failed with an error while the connection stayed
+  # open stayed permanently dead until the user manually refreshed or reconnected.
+  @backlog @desktop @mobile
+  Scenario: Subscriptions that stop on an open connection recover automatically
+    Given a client has an active connection with live event subscriptions
+    When a subscription fails with a transient error while the connection stays open
+    Then the client re-subscribes with bounded backoff
+    And live updates resume once the subscription succeeds again
+
+  # Upstream #33244: a defect in the environment thread-list stream could leave the sidebar
+  # thread list permanently stale instead of recovering from its saved cursor.
+  @backlog @desktop @mobile
+  Scenario: Thread list updates recover after a stream defect
+    Given a client is subscribed to an environment's thread-list stream
+    When the stream suffers an unexpected defect and terminates
+    Then the client recovers by resubscribing from its last saved cursor and resumes live thread updates
+
+  # Upstream #24932: clicking Reconnect did nothing when the platform falsely reported the device
+  # as offline (for example on loopback or VPN interfaces).
+  @backlog @desktop @mobile
+  Scenario: Reconnect still attempts to connect when the platform reports offline
+    Given a client's environment connection is disconnected while the platform reports the network as offline
+    When the user explicitly triggers Reconnect
+    Then the client still attempts to reconnect to the environment instead of refusing because of the offline flag
+
+  # Upstream #28628: on mobile, tapping Reconnect or Retry now on a switched-off environment's
+  # thread pill, terminal, review sheet or file preview did nothing until the user flipped the
+  # switch in Settings.
+  @backlog @mobile
+  Scenario Outline: Mobile reconnect and Retry now switch a turned-off environment back on
+    Given the environment "build-box" is switched off in Settings on mobile
+    When the user taps "<control>" for "build-box"
+    Then "build-box" is switched back on and reconnects
+
+    Examples:
+      | control                                |
+      | Reconnect on the thread banner         |
+      | Retry now on the terminal notice       |
+      | Retry now on the review sheet notice   |
+      | Retry now on the file preview notice   |
