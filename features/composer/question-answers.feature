@@ -28,6 +28,7 @@
 #   apps/mobile/src/lib/threadActivity.ts (typed answer or picked option, answers built per question)
 #   https://github.com/pingdotgg/t3code/pull/34806
 #   https://github.com/pingdotgg/t3code/pull/34855
+#   https://github.com/pingdotgg/t3code/pull/33353
 
 Feature: Answering the agent's questions from the composer
   When the agent asks the user questions, the composer becomes the place to
@@ -457,3 +458,10 @@ Feature: Answering the agent's questions from the composer
     Given the user attaches a preview annotation with a long comment to a free-text answer
     When the user submits the answer
     Then the agent receives the selected element and the complete comment alongside the answer
+
+  # Upstream #33353: pending question text collapsed literal single newlines on both desktop and mobile.
+  @backlog @shared
+  Scenario: Pending question text preserves literal line breaks
+    Given an agent asks a pending question whose prompt contains literal single line breaks
+    When the question card is shown on desktop or mobile
+    Then the single line breaks are preserved instead of collapsing onto one line

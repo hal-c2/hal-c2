@@ -91,6 +91,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36215
 #   https://github.com/pingdotgg/t3code/pull/30600
 #   https://github.com/pingdotgg/t3code/pull/36241
+#   https://github.com/pingdotgg/t3code/pull/23484
+#   https://github.com/pingdotgg/t3code/pull/35649
+#   https://github.com/pingdotgg/t3code/pull/29205
 
 Feature: Agents drive the preview browser
   An agent can open, read and operate the thread's browser tabs through its preview tools. The
@@ -646,6 +649,7 @@ Feature: Agents drive the preview browser
       Then the saved file is 1920×1200
       And the image the agent is given is still no wider than 1280 pixels
 
+    # Upstream #35649: saved preview snapshot failures did not forward the destination path message to MCP callers.
     @mc
     Scenario: A screenshot that cannot be saved fails the snapshot
       Given the MC cannot write its browser artifacts folder
@@ -1168,6 +1172,21 @@ Feature: Agents drive the preview browser
       Given two threads have open tabs on the shared headless server browser
       When a preview command on the first thread's tab times out
       Then only that command fails and the shared server browser stays alive for the other thread's tab
+
+    # Upstream #23484: named browser profiles reported by clients lived only in server memory and disappeared after a restart until a desktop client reconnected.
+    @backlog @mc
+    Scenario: Named browser profiles remain available to agents after an MC restart
+      Given a desktop client previously reported a named browser profile "Work" whose storage exists on disk
+      And the MC restarts before any desktop client reconnects
+      When an agent opens a preview tab with profile "Work"
+      Then the MC recognizes "Work" and opens the tab with its persisted profile storage
+
+    # Upstream #29205: an agent trying to close an unclaimed server browser tab was told another agent owned it instead of being told to ask the user.
+    @backlog @mc
+    Scenario: Closing an unclaimed browser tab explains that no agent owns it
+      Given a server browser tab has no agent owner
+      When an agent calls "hal_c2_preview_close" on that tab
+      Then the call is refused with an unclaimed-tab reason saying no agent owns the tab and to ask the user to close it in the browser panel
 
   Rule: The desktop hosts the agent's browser
 

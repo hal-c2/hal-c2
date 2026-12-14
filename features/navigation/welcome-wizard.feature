@@ -24,6 +24,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27500
 #   https://github.com/pingdotgg/t3code/pull/30743
 #   https://github.com/pingdotgg/t3code/pull/33209
+#   https://github.com/pingdotgg/t3code/pull/33923
 
 Feature: Welcome wizard
   A new installation, or a first visit to the hosted app, walks the user through connecting
@@ -747,6 +748,14 @@ Feature: Welcome wizard
       And "api" was imported with no conversations to bring in
       When the import finishes
       Then the app opens in "api"
+
+    # Upstream #33923: projects only worked on inside linked git worktrees were filtered out of Welcome page suggestions.
+    @backlog @mc @shared
+    Scenario: Repositories worked on in linked git worktrees are offered on the Welcome page
+      Given the user's recent agent history only has sessions inside an external linked git worktree of a repository
+      When the Welcome page builds its list of projects to import
+      Then the repository's main checkout is offered as a project to import
+      And HAL-C2's own managed worktrees remain excluded
 
   Rule: Moving through the wizard
 

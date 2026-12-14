@@ -43,6 +43,7 @@
 #   AGENTS.md (npx hal-c2 pair, HAL_C2_DEV_AUTH_TOKEN)
 #   https://github.com/pingdotgg/t3code/pull/23782
 #   https://github.com/pingdotgg/t3code/pull/30337
+#   https://github.com/pingdotgg/t3code/pull/35640
 
 Feature: MC authentication and scopes
   An MC issues its own sessions. Pairing hands out a session with a set of scopes, a
@@ -824,3 +825,10 @@ Feature: MC authentication and scopes
     Given a browser connects over HTTPS
     When the user signs in
     Then the session cookie is restricted to secure connections
+
+  # Upstream #35640: subscribing to the authorized clients access list loaded the snapshot before subscribing to change events, dropping concurrent grant or session updates.
+  @backlog @mc
+  Scenario: Access list subscriptions keep grant and session changes made while the snapshot loads
+    Given a client subscribes to the authorized clients access list
+    When a pairing grant or session changes while the initial snapshot is still loading
+    Then the client receives that change rather than losing it between the snapshot and live updates

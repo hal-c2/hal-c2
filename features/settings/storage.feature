@@ -40,6 +40,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26594
 #   https://github.com/pingdotgg/t3code/pull/26593
 #   https://github.com/pingdotgg/t3code/pull/35397
+#   https://github.com/pingdotgg/t3code/pull/24963
 
 Feature: Storage cleanup
   The MC can remove worktrees and old files it created so disk use does not
@@ -835,3 +836,11 @@ Feature: Storage cleanup
       When the user steps the age up to 14 and leaves the rule
       Then 14 days is saved, and no shorter age was saved on the way
       But switching the rule back off before leaving it saves nothing
+
+    # Upstream #24963: doctor --fix did not hold the server ownership lock while compacting and did not name the live process holding the home.
+    @backlog @mc
+    Scenario: Database repair holds the home ownership lock and names any existing holder
+      Given the user runs database repair against a HAL-C2 home
+      When another server tries to start during compaction
+      Then the repair holds the home ownership lock so the starting server exits cleanly instead of hitting a locked database
+      And if a live process already owns the home when repair starts, the refusal names that process

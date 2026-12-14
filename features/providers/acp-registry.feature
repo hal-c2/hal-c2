@@ -121,6 +121,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35463
 #   https://github.com/pingdotgg/t3code/pull/36122
 #   https://github.com/pingdotgg/t3code/pull/23217
+#   https://github.com/pingdotgg/t3code/pull/25879
+#   https://github.com/pingdotgg/t3code/pull/28822
+#   https://github.com/pingdotgg/t3code/pull/24012
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -3029,3 +3032,25 @@ Feature: ACP registry agents
     Given an ACP agent emits unread notifications whose combined byte size exceeds the retention budget
     When the MC buffers those notifications
     Then oldest unread notifications are evicted so total retained bytes stay within the budget
+
+  # Upstream #25879: OpenCode ACP elicitation forms pairing qN (oneOf choices) with qN_custom split into two optionless questions.
+  @backlog @mc @plugin-acp-registry
+  Scenario: OpenCode ACP elicitation forms fold choices and custom-answer fields into one question
+    Given an OpenCode ACP agent sends an elicitation form with a "q0" "oneOf" choice property and a matching "q0_custom" free-form property
+    When the MC converts the elicitation form into a pending user-input request
+    Then the request contains a single question with the advertised choices and a custom-answer option
+
+  # Upstream #28822: typing /compact on an ACP agent that advertised /compact failed as unsupported instead of forwarding to the agent.
+  @backlog @mc @plugin-acp-registry
+  Scenario: An ACP agent that advertises /compact handles context compaction
+    Given a thread uses an ACP agent whose advertised commands include "/compact"
+    When the user runs "/compact" in the thread
+    Then the MC forwards "/compact" to the ACP agent instead of rejecting it as unsupported
+
+  # Upstream #24012: OMP ACP single-choice elicitation forms pairing qN (oneOf choices) with qN__other split into two questions and lost choice descriptions.
+  @backlog @mc @plugin-acp-registry
+  Scenario: OMP ACP elicitation forms fold qN and qN__other into one question
+    Given an OMP ACP agent sends a single-choice elicitation form pairing "q0" with "q0__other"
+    When the MC converts the elicitation form into a pending user-input request
+    Then the request presents one question keeping the original header, question text and choice labels and descriptions
+    And a custom answer routes back through "q0__other" while preserving cancellation and attachment references

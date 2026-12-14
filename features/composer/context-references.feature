@@ -83,6 +83,8 @@
 #   https://github.com/pingdotgg/t3code/pull/28352
 #   https://github.com/pingdotgg/t3code/pull/35137
 #   https://github.com/pingdotgg/t3code/pull/36104
+#   https://github.com/pingdotgg/t3code/pull/27851
+#   https://github.com/pingdotgg/t3code/pull/27414
 
 Feature: Referencing files, skills, commands and context
   The user pulls things into a message by typing a trigger character or by
@@ -1321,3 +1323,17 @@ Feature: Referencing files, skills, commands and context
     Given two repositories on different Git hosts share the same owner, repository name, and pull request number
     When the user types "@" to search review suggestions in the composer
     Then both pull requests are offered as separate suggestions
+
+  # Upstream #27851: typing a Windows-style path like /foo\bar opened the slash-command menu.
+  @backlog @desktop
+  Scenario: A slash path containing a backslash does not open the slash-command menu
+    Given the user is typing in the composer
+    When the user types "/foo\bar"
+    Then the slash-command menu does not open
+
+  # Upstream #27414: long descriptions in the / command and $ skill menus stayed truncated even when highlighted.
+  @backlog @desktop @priority-low
+  Scenario: Highlighting a truncated command or skill suggestion reveals its full description
+    Given the user opens the "/" command menu or "$" skill picker and an item has a long description
+    When the user hovers or arrow-keys onto that suggestion
+    Then a tooltip displays the complete description without shifting menu rows or stealing editor focus

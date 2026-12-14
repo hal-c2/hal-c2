@@ -47,6 +47,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28464
 #   https://github.com/pingdotgg/t3code/pull/29635
 #   https://github.com/pingdotgg/t3code/pull/36057
+#   https://github.com/pingdotgg/t3code/pull/29306
 
 Feature: The desktop app runs its own MC
   Started on its own, the Qt desktop app starts an MC on this machine and connects to
@@ -719,6 +720,7 @@ Feature: The desktop app runs its own MC
       Then the web client reloads and opens the page
 
     # Legacy: apps/web/src/lib/chunkReloadGuard.ts. The native app ships whole; nothing loads lazily from a server.
+    # Upstream #29306: stopped a lazy web chunk that fails after boot from reloading the page in a loop.
     @dropped @desktop
     Scenario: A page that went stale after an update reloads once by itself
       Given a web page was loaded before the app was updated

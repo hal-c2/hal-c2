@@ -75,6 +75,10 @@
 #   https://github.com/pingdotgg/t3code/pull/35366
 #   https://github.com/pingdotgg/t3code/pull/35470
 #   https://github.com/pingdotgg/t3code/pull/35327
+#   https://github.com/pingdotgg/t3code/pull/33896
+#   https://github.com/pingdotgg/t3code/pull/29462
+#   https://github.com/pingdotgg/t3code/pull/28481
+#   https://github.com/pingdotgg/t3code/pull/35599
 
 Feature: Updating the server, the desktop app and providers
   The app and the MC can live on different machines and update separately.
@@ -403,6 +407,21 @@ Feature: Updating the server, the desktop app and providers
       When the user chooses Retry on the update failure
       Then "server" settles as up to date without sending another update command to it
 
+    # Upstream #33896: a transient HTTP 504 while downloading server checksums or the runtime archive aborted the update immediately.
+    @backlog @mc
+    Scenario: Server self-updates retry transient download failures
+      Given the release host returns a transient gateway timeout once while fetching checksums or the runtime archive
+      When a server self-update runs
+      Then the updater retries the transient download failure and completes the update
+
+    # Upstream #29462: a server started by hand through the install script's launcher reported no installation kind and fell back to a relaunch command that left the installed launcher outdated.
+    @backlog @mc @desktop
+    Scenario: A server started through the installed launcher offers an update command that upgrades that launcher
+      Given a server was started by hand through the install script's symlinked launcher
+      When a newer release is available
+      Then the server reports its launcher installation kind
+      And the update action offers a command that updates the installed launcher rather than a temporary relaunch command
+
   Rule: Updating the desktop app
 
     # Upstream #33605: A retry after losing the progress connection can install the prepared update.
@@ -648,6 +667,14 @@ Feature: Updating the server, the desktop app and providers
       When the app starts
       Then it checks for an update about fifteen seconds after launch
       And again every four minutes while it runs
+
+    # Upstream #28481: background update polling ran every four minutes by mistake instead of every four hours.
+    @backlog @desktop
+    Scenario: The desktop app polls for updates every four hours while running
+      Given this build can update itself
+      When the app starts
+      Then it checks for an update about fifteen seconds after launch
+      And again every four hours while it runs
 
     # Legacy: apps/desktop/src/updates/DesktopUpdates.ts (disabled reasons)
     @desktop
@@ -1183,6 +1210,15 @@ Feature: Updating the server, the desktop app and providers
       Given the user ran "Update everything" across the desktop app and a paired remote MC
       When the desktop relaunches while the remote MC is still finishing its restart
       Then the desktop reconnects as soon as the remote MC is ready instead of waiting out long backoff delays
+
+    # Upstream #35599: nightly desktop update checks depended on GitHub's tag order in releases.atom; they now check a fixed nightly pointer alongside the feed.
+    @backlog @desktop
+    Scenario: Nightly desktop update checks consult a fixed nightly pointer regardless of tag order
+      Given the desktop app is on the Nightly update channel
+      And the fixed nightly pointer names a build newer than both the installed version and the release feed
+      When the user checks for updates
+      Then the updater takes the newer nightly from the fixed pointer without needing to scan the release API
+      And when neither the feed nor the pointer offers a newer build it still falls back to scanning the release list
 
   Rule: Updating providers
 

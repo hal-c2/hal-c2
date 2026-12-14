@@ -23,6 +23,7 @@
 #   packages/contracts/src/rpc.ts (assets.createUrl)
 #   https://github.com/pingdotgg/t3code/pull/23569
 #   https://github.com/pingdotgg/t3code/pull/34905
+#   https://github.com/pingdotgg/t3code/pull/28584
 
 Feature: Project and environment identity
   Projects and environments are easy to tell apart at a glance. A project shows its own
@@ -384,6 +385,14 @@ Feature: Project and environment identity
       Then the project choice and draft both show the monogram "WT"
 
   @priority-low
+
+    # Upstream #28584: re-selecting a project icon file that was missing when first cached kept showing the monogram instead of reading the restored file.
+    @backlog @mc @desktop
+    Scenario: Re-selecting a restored project icon file displays the icon instead of the monogram
+      Given a project's configured icon file was missing when its icon was first loaded, so the monogram is shown
+      When the icon file is put in place on disk and the user re-selects it
+      Then the MC re-reads the file from disk and the project displays the icon
+
   Rule: Environment icons
 
     @desktop

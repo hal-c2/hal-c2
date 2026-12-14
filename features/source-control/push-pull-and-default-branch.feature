@@ -22,6 +22,8 @@
 #   https://github.com/pingdotgg/t3code/pull/22098
 #   https://github.com/pingdotgg/t3code/pull/35014
 #   https://github.com/pingdotgg/t3code/pull/35386
+#   https://github.com/pingdotgg/t3code/pull/26568
+#   https://github.com/pingdotgg/t3code/pull/28815
 
 Feature: Pushing, pulling and guarding the default branch
   Pushing publishes the branch to its upstream, pulling only fast-forwards, and anything
@@ -347,3 +349,18 @@ Feature: Pushing, pulling and guarding the default branch
     Given Git runs with a non-English locale and "feature/tax" is behind its remote branch
     When the user pushes "feature/tax" and the remote rejects the non-fast-forward update
     Then the MC recognizes the rejection and shows the pull-and-rebase explanation
+
+  # Upstream #26568: background status fetches overwrote .git/FETCH_HEAD and caused concurrent git pull commands to fail with "Cannot fast-forward to multiple branches".
+  @backlog @mc
+  Scenario: Background status fetches do not overwrite FETCH_HEAD
+    Given a thread is open in a repository where the user runs "git pull"
+    When the MC performs a background fetch to refresh upstream branch counts
+    Then the fetch does not overwrite ".git/FETCH_HEAD"
+    And a concurrent "git pull" in the checkout is not disrupted
+
+  # Upstream #28815: default branch detection fell back to guessing main/master whenever the sole remote was not named origin.
+  @backlog @mc
+  Scenario: Default branch detection uses the sole remote even when it is not named origin
+    Given a repository has a single remote named "github" whose default branch is "trunk"
+    When the MC reads git status for the repository
+    Then the default branch is detected as "trunk" from "github" rather than guessing "main" or "master"

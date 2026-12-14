@@ -60,6 +60,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34978
 #   https://github.com/pingdotgg/t3code/pull/35202
 #   https://github.com/pingdotgg/t3code/pull/36228
+#   https://github.com/pingdotgg/t3code/pull/35322
 
 Feature: Adding projects
   A project is a folder on an environment. The user adds one by picking a folder on that
@@ -1241,6 +1242,15 @@ Feature: Adding projects
       When the user opens "Add to another machine" and searches ignored files for "zz-config"
       Then "zz-config/.env.local" is returned and can be selected alongside previously selected files
       And pressing Enter in the ignored-files search field does not submit the clone
+
+
+    # Upstream #35322: switching clone protocols in Add to another machine mangled percent-encoded paths like spaces and broke SCP-form SSH URLs.
+    @backlog @desktop
+    Scenario: Switching clone protocols preserves percent-encoded repository paths
+      Given the user is adding a project whose remote repository path contains spaces
+      When the user switches the clone protocol between HTTPS and SSH
+      Then SSH uses an "ssh://" URL that keeps the percent-encoded path intact
+      And switching back to HTTPS restores the original repository URL without double-encoding it
 
   Rule: Turning a No project thread into a project
 

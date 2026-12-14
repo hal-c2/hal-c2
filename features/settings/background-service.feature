@@ -36,6 +36,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29923
 #   https://github.com/pingdotgg/t3code/pull/34886
 #   https://github.com/pingdotgg/t3code/pull/35976
+#   https://github.com/pingdotgg/t3code/pull/25237
 
 Feature: Background activity and the background service
   The MC does periodic work such as fetching git and checking providers only
@@ -576,6 +577,15 @@ Feature: Background activity and the background service
       Given service.env contains a quoted multiline variable alongside another setting
       When the MC updates another key in service.env
       Then the quoted multiline value is preserved intact without corrupting its newlines or quotes
+
+
+    # Upstream #25237: after another server claimed the home directory, the background service launcher stayed idle forever even after the other server exited.
+    @backlog @mc
+    Scenario: The background service restarts once another server releases the home directory
+      Given the background service yielded because another server owned the HAL-C2 home
+      When that other server exits and releases ownership
+      Then the background service launcher detects ownership has cleared and restarts the active MC runtime
+      And any pending update keeps its database backup while yielding and resumes once ownership clears
 
   Rule: Running the background service on Windows
 

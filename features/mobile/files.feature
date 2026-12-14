@@ -31,6 +31,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33223
 #   https://github.com/pingdotgg/t3code/pull/32994
 #   https://github.com/pingdotgg/t3code/pull/27671
+#   https://github.com/pingdotgg/t3code/pull/33218
 # Workspace files are specified in features/source-control/ and the files domain. This file
 # covers browsing and previewing them on a phone.
 
@@ -902,3 +903,10 @@ Feature: Browsing a thread's files on a phone
     Given a local HTML page requests inline video playback
     When the user plays it in the iPhone file preview
     Then the page's own playback controls remain available
+
+  # Upstream #33218: iOS Source view for files without a Preview mode did not allow selecting a span of text across lines.
+  @backlog @mobile
+  Scenario: A user can select a span of text in a file's Source view on iOS
+    Given the user opens a source code, JSON or YAML file in Source view on iOS
+    When the user long-presses and drags across lines of text
+    Then the user can select and copy part of the file's text across lines

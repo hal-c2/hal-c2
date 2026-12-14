@@ -42,6 +42,8 @@
 #   apps/server-ex/test/hal_c2/features_backlog_test.exs (HAL-C2 Connect link)
 #   https://github.com/pingdotgg/t3code/pull/35565
 #   https://github.com/pingdotgg/t3code/pull/27692
+#   https://github.com/pingdotgg/t3code/pull/31723
+#   https://github.com/pingdotgg/t3code/pull/35543
 
 Feature: Connections settings
   The Connections page shows this machine's server, the devices allowed to reach it, and the
@@ -585,6 +587,14 @@ Feature: Connections settings
       And this machine is not linked
       When the user turns on publishing agent activity
       Then agent activity reaches mobile notifications and Live Activities without HAL-C2 Connect
+
+    # Upstream #35543: a loopback-bound server exposed through Tailscale Serve still reported itself as local-only in Connections settings.
+    @backlog @desktop
+    Scenario: A loopback server published through Tailscale Serve is reported as network-reachable
+      Given a non-desktop MC listens only on loopback
+      And it advertises a direct Tailscale Serve endpoint verified to belong to this environment
+      When the user views Connections settings
+      Then the server is reported as reachable from other devices rather than local-only
 
   Rule: Authorized clients
 
@@ -1584,3 +1594,12 @@ Feature: Connections settings
       Given "ANTHROPIC_API_KEY" points at a reference in a secret provider
       When the user opens a terminal in the project
       Then the terminal keeps the "ANTHROPIC_API_KEY" it inherits instead of an empty one
+
+    # Upstream #31723: a secret reference entered in Settings was only checked later when a provider started.
+    @backlog @mc @desktop
+    Scenario: Checking a secret reference validates it on the server and refreshes affected providers
+      Given the user has saved a secret reference for a provider in Settings
+      When the user checks that secret reference
+      Then the MC reads the secret fresh from its secret provider and reports whether it resolved or why it failed
+      And the secret's raw value is never returned to the client
+      And when resolution succeeds, only the provider instances using that secret are refreshed without restarting the MC

@@ -64,6 +64,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33991
 #   https://github.com/pingdotgg/t3code/pull/35171
 #   https://github.com/pingdotgg/t3code/pull/21249
+#   https://github.com/pingdotgg/t3code/pull/35409
 
 @plugin-antigravity @mc @priority-low
 Feature: Antigravity
@@ -1261,3 +1262,19 @@ Feature: Antigravity
     Given the skill descriptions fit the scan budget but their bodies exceed it
     When Antigravity discovers skills
     Then all their names and descriptions are available
+
+  # Upstream #35409: managed Antigravity was pinned to an older ACP release without native /goal support and did not use Google's native CLI release channel.
+  @backlog @mc @plugin-antigravity
+  Scenario: Managed Antigravity installs and updates from the native CLI release channel
+    Given Antigravity uses a managed installation with an existing login and conversation history
+    When the MC installs or updates the managed Antigravity runtime
+    Then it downloads a checksum-verified release from the native CLI channel and launches "agy acp"
+    And the existing profile directory, login and conversation history are preserved
+
+  # Upstream #35409: Antigravity native /goal capability negotiation and unsupported goal-control guidance.
+  @backlog @mc @plugin-antigravity
+  Scenario: Antigravity advertises native goals and explains how to stop an active goal
+    Given an Antigravity runtime advertises native "/goal" support during startup
+    When a session finishes capability negotiation
+    Then native goal support is recorded for the thread
+    And an unsupported goal-stop control fails with guidance to interrupt the running turn before asking Antigravity to stop the goal

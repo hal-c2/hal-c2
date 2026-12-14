@@ -15,6 +15,7 @@
 #   Cross-domain: composer/context-references.feature owns how chips sit inside the prompt and
 #   reach the provider; this file owns getting terminal output into the draft.
 #   https://github.com/pingdotgg/t3code/pull/36117
+#   https://github.com/pingdotgg/t3code/pull/24112
 
 Feature: Adding terminal output to a message
   The user can hand the agent a piece of terminal output. The excerpt travels with the draft
@@ -153,3 +154,11 @@ Feature: Adding terminal output to a message
     Given the user is editing a queued message in the thread composer
     When the user selects output in the terminal and chooses "Add to chat"
     Then the terminal excerpt is inserted into the queued message being edited
+
+  # Upstream #24112: finishing a left-button text selection in the terminal automatically popped open a menu and stole focus.
+  @backlog @desktop
+  Scenario: Finishing a terminal text selection does not automatically open a menu
+    Given the user is selecting text in the terminal with the primary mouse button
+    When the user releases the mouse button to finish the selection
+    Then no selection menu opens automatically and terminal focus is not stolen
+    And explicit right-click menu actions remain available for the selection

@@ -29,6 +29,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34659
 #   https://github.com/pingdotgg/t3code/pull/34721
 #
+#   https://github.com/pingdotgg/t3code/pull/28876
 # Dropped, every scenario: two MCs connect only by clustering (Erlang distribution over
 # mutual TLS, cluster.feature). A websocket is how a client talks to its MC, never how one
 # MC talks to another, so an MC no longer pairs with an environment outside its cluster and
@@ -506,3 +507,11 @@ Feature: Linking an MC to environments outside its cluster
     Given linked environments are disabled in Labs
     When a user asks an agent to delegate work to another machine
     Then the agent points the user to Settings > Labs to enable linked environments
+
+  # Upstream #28876: linked-environment MCP calls had no handshake deadline and hung for five minutes while Settings still showed the peer as reachable.
+  @backlog @mc
+  Scenario: Peer MCP calls fail fast when a peer stalls the MCP handshake
+    Given a peer MC accepts a connection for a forwarded MCP call but stalls before answering the handshake
+    When an agent invokes a tool targeting that peer
+    Then the call fails promptly once the handshake deadline expires instead of hanging for minutes
+    And the peer's reachability status reflects the failure

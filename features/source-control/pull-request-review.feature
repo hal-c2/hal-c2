@@ -146,6 +146,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36056
 #   https://github.com/pingdotgg/t3code/pull/35396
 #   https://github.com/pingdotgg/t3code/pull/36211
+#   https://github.com/pingdotgg/t3code/pull/32302
 
 @plugin-github @plugin-forgejo
 Feature: Reviewing a pull request
@@ -3733,6 +3734,16 @@ Feature: Reviewing a pull request
     Given the pull request Code tab is open in a narrow side panel
     When the user views a review conversation card with status, outdated badge, Fix, Add to chat, and Resolve actions
     Then the header controls wrap inside the card without overflowing or causing horizontal scroll
+
+
+  # Upstream #32302: clicking a PR review guide or maximizing the PR panel left focus in the composer so J and K typed letters instead of stepping through stops.
+  @backlog @desktop
+  Scenario: J and K step through review guide stops after focusing the guide
+    Given a thread's pull request panel is open to a review guide with several stops
+    When the user clicks inside the review guide or maximizes the pull request panel
+    And the user presses "J" and then "K"
+    Then focus moves out of the composer and the review guide steps forward and back between stops
+    And no letters are typed into the composer
 
   Rule: How much of a pull request is code
 

@@ -36,6 +36,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28566
 #   https://github.com/pingdotgg/t3code/pull/23913
 #   https://github.com/pingdotgg/t3code/pull/29432
+#   https://github.com/pingdotgg/t3code/pull/33558
 
 Feature: The MC working with its host machine
   An MC opens editors on its own machine, lists folders for adding projects, finds
@@ -903,3 +904,10 @@ Feature: The MC working with its host machine
     Given the saved editor preference is unreadable
     When the user asks to open the project in an editor
     Then an available editor opens the project
+
+  # Upstream #33558: JetBrains IDEs launched a positioned file link without its project root, opening the file inside whichever window was last active.
+  @backlog @mc @desktop
+  Scenario: Opening a positioned file link in a JetBrains IDE targets the thread's project
+    Given a thread is working in project checkout B while checkout A is open in a JetBrains IDE
+    When the user opens a positioned file link from the thread in that JetBrains IDE
+    Then the IDE is launched with the thread's project root alongside the file, line and column so it opens in checkout B's project window

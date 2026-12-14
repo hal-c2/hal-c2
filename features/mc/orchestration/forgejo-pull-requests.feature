@@ -6,6 +6,7 @@
 #   apps/server-ex/lib/hal_c2/pull_requests/wakes.ex (describe/2: tea commands for a Forgejo link)
 #   https://forgejo.org/docs/latest/user/api-usage/
 #   https://github.com/pingdotgg/t3code/pull/32244
+#   https://github.com/pingdotgg/t3code/pull/32629
 Feature: A thread hears about a pull request it owns on Forgejo
 
   A pull request linked on a Forgejo (or Gitea) host is read over the server's REST API,
@@ -66,3 +67,11 @@ Feature: A thread hears about a pull request it owns on Forgejo
     Given a Forgejo host rejects a "tea api" request with an HTTP error message
     When the MC performs that pull request operation against the Forgejo host
     Then the failure keeps the server error reason instead of a bare exit code
+
+  # Upstream #32629: Forgejo repository renames returned 301 with a relative /api/v1/ Location that PR sync failed to follow.
+  @backlog @mc
+  Scenario: A renamed Forgejo repository still syncs its linked pull request
+    Given a thread is linked to a pull request on a Forgejo repository that was later renamed
+    And Forgejo answers requests for the old repository path with a 301 redirect to a relative "/api/v1/" path
+    When the MC syncs the pull request
+    Then the MC follows the redirect on the same Forgejo host and updates the pull request status

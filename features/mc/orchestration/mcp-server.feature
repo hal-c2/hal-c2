@@ -63,6 +63,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33632
 #   https://github.com/pingdotgg/t3code/pull/33645
 #   https://github.com/pingdotgg/t3code/pull/34532
+#   https://github.com/pingdotgg/t3code/pull/28683
 Feature: The HAL-C2 MCP server agents receive
   Every agent running in a thread gets an MCP server named "hal-c2" so it can
   work with HAL-C2 itself. Each call acts as the thread whose agent made it, and an
@@ -1025,3 +1026,11 @@ Feature: The HAL-C2 MCP server agents receive
     Given an MCP client sends a string instead of a list of redirect addresses
     When the MC processes registration
     Then it returns HTTP 400 with "invalid_client_metadata" and a description of the mistake
+
+  # Upstream #28683: clients speaking only MCP 2026-07-28 opened with server/discover and received HTTP 400.
+  @backlog @mc
+  Scenario: The MCP endpoint negotiates protocol 2026-07-28 alongside 2025-06-18
+    Given an authenticated MCP client speaks only protocol version "2026-07-28"
+    When the client sends a "server/discover" request to "/mcp"
+    Then the MC responds with valid discovery metadata instead of HTTP 400
+    And clients speaking "2025-06-18" keep their existing behaviour

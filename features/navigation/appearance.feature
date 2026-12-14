@@ -29,6 +29,8 @@
 #   apps/web/index.html (the inline boot script: stored theme and appearance before the app mounts)
 #   https://github.com/pingdotgg/t3code/pull/35442
 #   https://github.com/pingdotgg/t3code/pull/35922
+#   https://github.com/pingdotgg/t3code/pull/26888
+#   https://github.com/pingdotgg/t3code/pull/28947
 
 Feature: Appearance
   The user picks a theme, follows the system appearance or pins light or dark, and tunes
@@ -234,6 +236,13 @@ Feature: Appearance
       Then the first light variant becomes the light theme
       And the first dark variant becomes the dark theme
 
+    # Upstream #26888: sent user messages overrode the active theme's messageForeground color with the global foreground color.
+    @backlog @desktop @priority-low
+    Scenario: Sent user messages use the active theme's message foreground color
+      Given the active theme sets a distinct "messageForeground" color
+      When the user views a sent user message in the timeline
+      Then the message text renders in the theme's "messageForeground" color rather than the global foreground color
+
   Rule: Interface
 
     @desktop
@@ -435,6 +444,13 @@ Feature: Appearance
         | panel animations           |
         | font smoothing             |
         | word wrapping              |
+
+    # Upstream #28947: raising the appearance contrast setting did not strengthen diff row, gutter and word-emphasis contrast.
+    @backlog @desktop @priority-low
+    Scenario: Raising interface contrast strengthens diff colors without hurting readability
+      Given the user opens diffs in the thread Changes view or pull request Code tab
+      When the user raises the appearance contrast setting
+      Then added and removed diff rows, gutters and dark-mode word highlights gain stronger contrast while syntax text stays readable
 
   Rule: Motion
 

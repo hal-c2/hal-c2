@@ -57,6 +57,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35377
 #   https://github.com/pingdotgg/t3code/pull/33455
 #   https://github.com/pingdotgg/t3code/pull/35858
+#   https://github.com/pingdotgg/t3code/pull/33858
+#   https://github.com/pingdotgg/t3code/pull/29268
+#   https://github.com/pingdotgg/t3code/pull/35644
 Feature: Agents working with threads through MCP tools
   An agent reads, messages, creates and organizes threads as the thread it runs in.
   It lists its own project unless it asks for all projects, and can read and
@@ -1007,3 +1010,25 @@ Feature: Agents working with threads through MCP tools
     And its pullRequests preview contains at most 5 open pull requests
     When the agent calls list_thread_pull_requests filtered by state "open" with limit 3 and offset 3
     Then the response returns the next 3 open pull request chains and total of 7
+
+  # Upstream #33858: MCP thread list and read omitted whether a thread was waiting on a thread wait or background task.
+  @backlog @mc
+  Scenario: Listing and reading threads via MCP reports when a thread is waiting
+    Given a thread is waiting on a thread wait or pending background task
+    When an agent calls "hal_c2_thread_list" or "hal_c2_thread_read"
+    Then the response reports that the thread is waiting, matching the sidebar's Waiting status
+
+  # Upstream #29268: hal_c2_thread_list and hal_c2_thread_read returned large unbounded pages by default, flooding agent context windows.
+  @backlog @mc
+  Scenario: MCP thread list and read return compact pages by default
+    Given a project has more than ten threads and a thread has long messages
+    When an agent calls "hal_c2_thread_list" or "hal_c2_thread_read" without an explicit limit
+    Then each page contains at most ten items and read items are truncated to a compact length
+    And explicit limits and pagination cursors still retrieve additional items
+
+  # Upstream #35644: pending request reads stripped each question option's preview field during schema encoding.
+  @backlog @mc
+  Scenario: Reading a pending request via MCP preserves question option previews
+    Given a thread has a pending user-input question whose options include preview text
+    When an agent reads the pending request with "hal_c2_pending_request_read"
+    Then each returned option retains its preview text

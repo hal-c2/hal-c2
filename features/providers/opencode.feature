@@ -99,6 +99,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34959
 #   https://github.com/pingdotgg/t3code/pull/34961
 #   https://github.com/pingdotgg/t3code/pull/30263
+#   https://github.com/pingdotgg/t3code/pull/25596
 
 @plugin-opencode @mc
 Feature: OpenCode
@@ -1653,3 +1654,11 @@ Feature: OpenCode
     Given OpenCode 2 starts and initially returns no models while plugins are activating
     When the MC loads models for OpenCode
     Then the MC retries briefly until plugin activation finishes and populates the available models
+
+  # Upstream #25596: a slow but live managed OpenCode server exhausted five recovery attempts and failed active turns, and recovery held the event lock during history reads.
+  @backlog @mc @plugin-opencode
+  Scenario: Managed OpenCode recovery keeps retrying without failing active turns or blocking Stop
+    Given a HAL-C2-owned OpenCode server is still alive but slow to respond during recovery
+    When recovery retries more than five times while a turn is active
+    Then recovery keeps retrying with capped backoff instead of failing the active turn
+    And stopping the turn is not blocked while recovery reads history

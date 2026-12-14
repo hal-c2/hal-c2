@@ -33,6 +33,7 @@
 #   apps/server/src/pullRequest/pullRequestSyncKey.ts (checkout-scoped reference to host-level key)
 #   https://github.com/pingdotgg/t3code/pull/34218
 #   https://github.com/pingdotgg/t3code/pull/17800
+#   https://github.com/pingdotgg/t3code/pull/24099
 Feature: Pull requests linked to a thread
   A thread can carry several pull requests: ones the user or an agent linked,
   the one discovered for its branch, and the layers of a native stack. The
@@ -673,3 +674,11 @@ Feature: Pull requests linked to a thread
     Given the host reported a linked pull request as unavailable
     When another routine sync runs within 15 minutes
     Then the MC skips that pull request
+
+  # Upstream #24099: warm periodic PR sync re-read git state every minute for threads whose linked PR was already merged or closed with automatic settlement off.
+  @backlog @mc
+  Scenario: Periodic PR sync does not re-read git state for already merged or closed pull requests
+    Given a thread has a saved linked pull request that is already merged or closed
+    And automatic merge settlement is disabled
+    When periodic background pull request sync runs
+    Then the MC reuses the cached terminal pull request state without repeatedly inspecting git state

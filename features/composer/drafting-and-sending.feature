@@ -19,6 +19,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25869
 #   https://github.com/pingdotgg/t3code/pull/27522
 #   https://github.com/pingdotgg/t3code/pull/34810
+#   https://github.com/pingdotgg/t3code/pull/27079
 
 Feature: Drafting and sending a message
   The user writes a turn and sends it to the agent. Drafts survive switching
@@ -353,3 +354,11 @@ Feature: Drafting and sending a message
     Given the insertion point is at the end of a long draft
     When the draft reopens while the terminal has focus
     Then the end of the draft is visible
+
+  # Upstream #27079: pressing Enter in an empty composer when the primary button was Resume thread did nothing.
+  @backlog @desktop
+  Scenario: Pressing Enter in an empty prompt resumes an interrupted thread
+    Given a thread's latest run was interrupted so the composer's primary action is "Resume thread"
+    And the prompt is empty
+    When the user presses Enter in the composer
+    Then the interrupted thread resumes

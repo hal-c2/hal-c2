@@ -54,6 +54,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35086
 #   https://github.com/pingdotgg/t3code/pull/32340
 #   https://github.com/pingdotgg/t3code/pull/36229
+#   https://github.com/pingdotgg/t3code/pull/24338
+#   https://github.com/pingdotgg/t3code/pull/33275
 
 @mc
 Feature: Provider setup, updates and sign-in
@@ -749,3 +751,19 @@ Feature: Provider setup, updates and sign-in
     When the MC checks how to update that provider
     Then it does not run npm or the CLI's built-in updater
     And it reports the install as managed by MacPorts with "sudo port upgrade"
+
+  # Upstream #24338: after a provider update finished as failed or unchanged, the stale message stayed on the provider row even after refreshing showed the provider was up to date.
+  @backlog @mc
+  Scenario: Refreshing providers clears a stale update failure once the provider is current
+    Given a provider's previous update ended as failed or unchanged
+    And the provider is then updated outside HAL-C2 to the latest version
+    When the user refreshes providers
+    Then the stale update error or unchanged notice clears from the provider row
+
+  # Upstream #33275: provider readiness probes had hardcoded timeouts that could not be overridden per provider on slow machines.
+  @backlog @mc
+  Scenario: Provider readiness probes honor valid per-provider timeout overrides
+    Given a valid per-provider readiness timeout override is configured
+    When the MC runs that provider's readiness probe and nested discovery checks
+    Then the probe uses the configured override instead of the default deadline
+    And unset, non-positive, fractional or overflowing override values fall back to the default timeout

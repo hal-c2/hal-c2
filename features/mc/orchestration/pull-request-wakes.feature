@@ -39,6 +39,8 @@
 #   https://github.com/pingdotgg/t3code/pull/27953
 #   https://github.com/pingdotgg/t3code/pull/34884
 #   https://github.com/pingdotgg/t3code/pull/35109
+#   https://github.com/pingdotgg/t3code/pull/23522
+#   https://github.com/pingdotgg/t3code/pull/24141
 Feature: A thread hears when a pull request it owns needs attention
   A thread owns the pull requests it links, while it is neither settled nor
   archived. When one of them changes in a way worth acting on, the MC tells the
@@ -646,3 +648,17 @@ Feature: A thread hears when a pull request it owns needs attention
     Given the agent watches a pull request for check changes
     When a check finishes and the MC can read the checks but cannot read comments
     Then the agent wakes with the new check result
+
+  # Upstream #23522: starting a pull request watch treated the first observed head SHA as a change and woke the thread for checks and conflicts that already existed.
+  @backlog @mc
+  Scenario: Starting a pull request watch baselines existing checks and conflicts
+    Given a pull request already has completed check results or merge conflicts on its current head commit
+    When a thread starts watching that pull request
+    Then the first read establishes a baseline without waking the thread for results that already existed
+
+  # Upstream #24141: watching a pull request never woke the thread when GitHub's merge queue dropped it because the PR head's own checks stayed green.
+  @backlog @mc
+  Scenario: Watching a pull request wakes the thread when GitHub's merge queue drops it
+    Given a thread is watching a pull request queued in GitHub's merge queue whose head checks remain green
+    When GitHub removes the pull request from the merge queue
+    Then the watch wakes the thread once with the merge queue removal reason

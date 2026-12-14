@@ -78,6 +78,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35499
 #   https://github.com/pingdotgg/t3code/pull/33042
 #   https://github.com/pingdotgg/t3code/pull/25063
+#   https://github.com/pingdotgg/t3code/pull/28703
+#   https://github.com/pingdotgg/t3code/pull/23517
+#   https://github.com/pingdotgg/t3code/pull/35659
 
 Feature: The thread list
   The thread list shows every thread the user can act on, grouped by how much attention
@@ -1343,3 +1346,26 @@ Feature: The thread list
     Given a thread row in the sidebar displays a checkout label for its worktree or branch
     When that branch or worktree is deleted and live Git status confirms it is gone
     Then the stale checkout label is cleared from the sidebar row
+
+  # Upstream #28703: opening Settings or Usage as a modal over a thread deactivated the thread row in the sidebar and showed an unsent-draft indicator on it.
+  @backlog @desktop
+  Scenario: Opening Settings or Usage over a thread keeps that thread active in the sidebar
+    Given the user is viewing a thread with an unsent draft in the composer
+    When the user opens Settings or Usage as a modal over the thread
+    Then the sidebar keeps that thread highlighted as active
+    And it does not show an unsent-draft indicator on the active thread
+
+  # Upstream #23517: when a sidebar thread row settled or left on its own, a click already on its way landed on the row that slid up under the pointer.
+  @backlog @desktop
+  Scenario: A sidebar row that slides under the pointer after an automatic settle does not take the click
+    Given the pointer is over a thread row's action in the sidebar
+    When a thread above it settles automatically and shifts rows upward just before the user clicks
+    Then the click does not trigger the row that just slid under the pointer
+
+  # Upstream #35659: kept legacy web localStorage expandedProjectCwds folders collapsed after saving persisted state.
+  # HAL-C2 has no web client and does not migrate the legacy web localStorage expandedProjectCwds blob.
+  @dropped @desktop
+  Scenario: Legacy web localStorage collapsed project folders survive a state save
+    Given a browser tab holds a legacy web localStorage state with "expandedProjectCwds"
+    When the web client persists its updated sidebar state
+    Then folders absent from the legacy expanded list stay collapsed on the next reload

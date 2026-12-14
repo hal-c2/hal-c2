@@ -41,6 +41,9 @@
 #   https://github.com/pingdotgg/t3code/pull/22962
 #   https://github.com/pingdotgg/t3code/pull/34745
 #   https://github.com/pingdotgg/t3code/pull/35971
+#   https://github.com/pingdotgg/t3code/pull/35589
+#   https://github.com/pingdotgg/t3code/pull/23934
+#   https://github.com/pingdotgg/t3code/pull/35607
 
 Feature: Managing environments on a client
   A client keeps a list of the environments it has paired with. Each shows its machine, label
@@ -545,3 +548,25 @@ Feature: Managing environments on a client
       | debian.  | offered  |
       | .        | rejected |
       | ..       | rejected |
+
+  # Upstream #35589: a timed-out SSH command discarded the stdout and stderr printed before the timeout.
+  @backlog @mc
+  Scenario: A timed-out SSH command preserves the output printed before the deadline
+    Given the MC runs a command on a remote host over SSH that prints diagnostics and then hangs
+    When the SSH command times out
+    Then the reported error retains the stdout and stderr captured before the deadline
+
+  # Upstream #23934: SSH startup ran sh -l even when the remote account used Bash or Zsh, breaking Bash/Zsh-specific login profiles.
+  @backlog @mc
+  Scenario: SSH startup loads remote profiles with the account's login shell
+    Given a remote host account uses Bash or Zsh with a shell-specific login profile
+    When HAL-C2 bootstraps an SSH connection to that host
+    Then remote login profiles are loaded with the account's login shell before running the POSIX bootstrap
+
+  # Upstream #35607: fixed the Node.js SSH launcher's incompatible-Node vs missing-Node diagnostic.
+  # HAL-C2's MC is an Elixir/OTP release and does not launch a Node.js server over SSH.
+  @dropped @mc
+  Scenario: SSH startup checks remote Node.js engine version ranges
+    Given a remote host has an incompatible Node.js version
+    When HAL-C2 launches an MC over SSH
+    Then the launcher reports the Node.js version range mismatch without saying Node.js is missing

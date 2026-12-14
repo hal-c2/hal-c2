@@ -15,6 +15,7 @@
 #   apps/server/src/background/BackgroundPolicy.ts (foreground rule, thermal, suspended, stale power)
 #   apps/server/src/background/HostPowerMonitor.ts (older reports ignored)
 #   https://github.com/pingdotgg/t3code/pull/24362
+#   https://github.com/pingdotgg/t3code/pull/25241
 
 Feature: Background work and storage cleanup on the MC
   The MC only does periodic work that a client in front is looking at, and within the
@@ -239,3 +240,10 @@ Feature: Background work and storage cleanup on the MC
     Given a project overrides automatic worktree cleanup and its worktrees are retained on deletion
     When the user deletes the project and the MC restarts
     Then cleanup still follows the project's override for those worktrees
+
+  # Upstream #25241: worktree storage cleanup could delete clean outer worktrees containing nested independent git repositories or unreadable subdirectories.
+  @backlog @mc
+  Scenario: Worktree cleanup retains worktrees containing nested git repositories or unreadable directories
+    Given an idle managed worktree looks clean at its root but contains a nested git repository, a bare repository layout, or an unreadable subdirectory
+    When storage cleanup scans managed worktrees
+    Then that worktree is retained rather than removed

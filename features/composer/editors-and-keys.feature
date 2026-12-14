@@ -70,6 +70,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34493
 #   https://github.com/pingdotgg/t3code/pull/34802
 #   https://github.com/pingdotgg/t3code/pull/35454
+#   https://github.com/pingdotgg/t3code/pull/35603
 
 Feature: Editing the draft
   The user edits the draft with the keys they are used to, in an outside
@@ -1327,3 +1328,9 @@ Feature: Editing the draft
     Given the composer has focus and Linux has selected text
     When the user middle-clicks empty space in the conversation
     Then the draft receives no pasted text
+
+  # Upstream #35603: gitignore fenced code blocks in the rich-text composer were not highlighted as ini the way chat messages highlight them.
+  @backlog @desktop @priority-low
+  Scenario: A gitignore code fence in the rich-text composer highlights as ini
+    Given the user writes a fenced code block tagged "gitignore" in the rich-text composer
+    Then the composer highlights it using the "ini" grammar, matching chat messages
