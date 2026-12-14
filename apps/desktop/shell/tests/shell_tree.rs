@@ -119,8 +119,8 @@ fn same_value(warning: &str) -> bool {
 /// runtime), with no extra cases or orphan components left behind.
 #[test]
 fn settings_host_matches_settings_pages_js() {
-    use std::collections::{BTreeMap, BTreeSet};
     use ljos::prelude::Value;
+    use std::collections::{BTreeMap, BTreeSet};
 
     let bricks_dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/qml/HalC2/Bricks");
@@ -151,9 +151,7 @@ fn settings_host_matches_settings_pages_js() {
         let Some(after) = trimmed.strip_prefix("case \"") else {
             continue;
         };
-        let (brick, rest) = after
-            .split_once("\":")
-            .expect("case label ends with `\":`");
+        let (brick, rest) = after.split_once("\":").expect("case label ends with `\":`");
         let ret_line = if rest.trim().is_empty() {
             lines
                 .get(i + 1)
@@ -166,9 +164,13 @@ fn settings_host_matches_settings_pages_js() {
             .strip_prefix("return ")
             .and_then(|s| s.strip_suffix(';').or(Some(s)))
             .map(str::trim)
-            .unwrap_or_else(|| panic!("case \"{brick}\" does not return a component id: {ret_line:?}"));
+            .unwrap_or_else(|| {
+                panic!("case \"{brick}\" does not return a component id: {ret_line:?}")
+            });
         assert!(
-            case_to_id.insert(brick.to_owned(), comp_id.to_owned()).is_none(),
+            case_to_id
+                .insert(brick.to_owned(), comp_id.to_owned())
+                .is_none(),
             "duplicate case \"{brick}\" in SettingsHost.qml"
         );
     }
@@ -180,7 +182,11 @@ fn settings_host_matches_settings_pages_js() {
         let Some(after_comp) = trimmed.strip_prefix("Component") else {
             continue;
         };
-        let Some(body) = after_comp.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        let Some(body) = after_comp
+            .trim()
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+        else {
             panic!("expected single-line Component declaration in SettingsHost.qml: {trimmed:?}");
         };
         let Some((id_part, inst_part)) = body.split_once(';') else {
@@ -197,7 +203,9 @@ fn settings_host_matches_settings_pages_js() {
             .map(str::trim)
             .unwrap_or_else(|| panic!("expected `<Brick> {{}}` in Component: {trimmed:?}"));
         assert!(
-            id_to_brick.insert(comp_id.to_owned(), brick.to_owned()).is_none(),
+            id_to_brick
+                .insert(comp_id.to_owned(), brick.to_owned())
+                .is_none(),
             "duplicate Component id `{comp_id}` in SettingsHost.qml"
         );
     }
@@ -212,9 +220,9 @@ fn settings_host_matches_settings_pages_js() {
 
     let mut used_ids: BTreeSet<String> = BTreeSet::new();
     for (brick, comp_id) in &case_to_id {
-        let actual_brick = id_to_brick.get(comp_id).unwrap_or_else(|| {
-            panic!("case \"{brick}\" returns unknown Component id `{comp_id}`")
-        });
+        let actual_brick = id_to_brick
+            .get(comp_id)
+            .unwrap_or_else(|| panic!("case \"{brick}\" returns unknown Component id `{comp_id}`"));
         assert_eq!(
             actual_brick, brick,
             "case \"{brick}\" returns Component `{comp_id}` which wraps `{actual_brick}`, not `{brick}`"
