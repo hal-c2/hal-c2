@@ -39,11 +39,14 @@ ShellWindow {
     // user can press it. The toolbar, until an overlay asked for puts it
     // under the scrim; then the overlay's own band, all through its slide in
     // (the chip comes into view with it). The sheet keeps its chip, at the
-    // window's edge, while it slides out over the toolbar's place, and the
-    // chip there shrinks to its icon where a long tab leaves no room for
-    // its word; the list, which never covers the toolbar's chip, hands it
-    // back as it goes.
-    readonly property string noticeAt: root.inspectorSheet && notice.fits && (root.inspectorShown || inspector.x <= body.width - 8 - notice.implicitWidth + 0.5) ? "sheet" : root.sidebarOverlay && root.sidebarVisible ? "sidebar" : "toolbar"
+    // window's edge and narrowing with what is left of the sheet, while it
+    // slides out over the toolbar's place, until the toolbar's chip would
+    // show whole; the chip there shrinks to its icon where a long tab leaves
+    // no room for its word. The list, which never covers the toolbar's chip,
+    // hands it back as it goes.
+    readonly property string noticeAt: root.inspectorSheet && notice.fits && (root.inspectorShown || inspector.x < root.toolbarNoticeEnd - 0.5) ? "sheet" : root.sidebarOverlay && root.sidebarVisible ? "sidebar" : "toolbar"
+    // Where the toolbar's chip ends: its gap before the toolbar's buttons.
+    readonly property real toolbarNoticeEnd: body.width - 16 - toolbarButtons.width
     readonly property bool overlayActive: !root.settingsActive && ((root.sidebarOverlay && root.sidebarVisible) || (root.inspectorOverlay && root.inspectorShown))
     // The sidebar slides unless the system or the "Reduce motion" setting
     // asks for less motion; the inspector moves as the app's right panel
@@ -236,20 +239,26 @@ ShellWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                         }
-                        ToolbarButton {
-                            glyph: "panel-right"
-                            objectName: "glassInspectorToggle"
-                            text: rightPanel.open ? qsTr("Hide Inspector") : qsTr("Show Inspector")
-                            visible: rightPanel.available && !root.settingsActive && !root.pluginTab
+                        RowLayout {
+                            id: toolbarButtons
 
-                            onClicked: Shell.dispatch("rightPanel.toggle")
-                        }
-                        ToolbarButton {
-                            enabled: !root.settingsActive
-                            glyph: "settings"
-                            text: qsTr("Settings…")
+                            spacing: 2
 
-                            onClicked: Shell.dispatch("settings.open")
+                            ToolbarButton {
+                                glyph: "panel-right"
+                                objectName: "glassInspectorToggle"
+                                text: rightPanel.open ? qsTr("Hide Inspector") : qsTr("Show Inspector")
+                                visible: rightPanel.available && !root.settingsActive && !root.pluginTab
+
+                                onClicked: Shell.dispatch("rightPanel.toggle")
+                            }
+                            ToolbarButton {
+                                enabled: !root.settingsActive
+                                glyph: "settings"
+                                text: qsTr("Settings…")
+
+                                onClicked: Shell.dispatch("settings.open")
+                            }
                         }
                     }
                 }
@@ -534,8 +543,13 @@ ShellWindow {
                     compact: true
                     // What the tab row leaves: its margin, the shown tab
                     // whole, the scroll, "Open in centre" and add buttons,
-                    // and the gaps either side of the chip.
-                    maximumWidth: rightPanel.width - Theme.space.sm - rightPanel.activeTabWidth - 2 * Theme.control.md - 2 * rightPanel.stripHeight - 16
+                    // and the gaps either side of the chip. Never less than
+                    // the icon: in a sheet too narrow for a long tab (a
+                    // zoomed window) the tab gives up the icon's width, as
+                    // the toolbar is out of reach under the scrim. Sliding
+                    // out, no more than what is left of the sheet in the
+                    // window.
+                    maximumWidth: Math.min(Math.max(notice.minimumWidth, rightPanel.width - Theme.space.sm - rightPanel.activeTabWidth - 2 * Theme.control.md - 2 * rightPanel.stripHeight - 16), root.inspectorShown ? Infinity : body.width - inspector.x - 16)
                 }
             }
             Rectangle {

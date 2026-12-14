@@ -285,12 +285,15 @@ Item {
                         onDoubleTapped: layout.window.visibility === Window.Maximized ? layout.window.showNormal() : layout.window.showMaximized()
                     }
 
-                    // The window's connection, where the header would show it.
+                    // The window's connection, where the header would show
+                    // it: in what the band leaves beside the window's
+                    // buttons and traffic lights, else at its next place.
                     ConnectionNotice {
                         rank: 1
                         anchors.right: parent.right
                         anchors.rightMargin: (layout.corner === "centre" ? layout.windowButtonsInset : 0) + Theme.space.md
                         anchors.verticalCenter: parent.verticalCenter
+                        maximumWidth: chromeBand.width - anchors.rightMargin - (layout.leading === "centre" ? layout.lightsInset : 0) - Theme.space.md
                     }
                 }
 

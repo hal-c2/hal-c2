@@ -1096,6 +1096,52 @@ fn the_glass_sheet_chip_stays_reachable_beside_a_long_tab() {
     sheet_chip_leaves_the_tab_row_its_room(&example, "notes");
 }
 
+/// The glass example 640 wide at 207% (eight steps of zoom in), the list
+/// put away and the inspector a sheet on a long tab, while the MC is slow:
+/// the sheet leaves no room for the chip beside the whole tab, and the
+/// toolbar is under its scrim, so the chip shows as its icon at the tab
+/// row's end, where the user can press it.
+#[test]
+fn the_glass_sheet_chip_stays_reachable_in_a_zoomed_window() {
+    let width = 640.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    Bridge::of(&engine).publish(
+        &engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": true,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": true,
+            "contentMinimumWidth": 480,
+            "zoom": 1.2_f64.powi(4),
+        }),
+    );
+    let titled = [
+        ("diff", "diff"),
+        (
+            "notes",
+            "Notes on why the reconnect flow keeps the old socket open",
+        ),
+    ];
+    publish_titled_inspector(&engine, &titled, "notes", 0, true);
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    let shown = notices(&example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    assert!(
+        lineage(&engine, notice).any(|at| text(&engine, at, "objectName") == "glassSheetNotice"),
+        "the chip is at the end of the sheet's tab row, not in the toolbar under the scrim"
+    );
+    let button =
+        find_where(&engine, notice, &|obj| presses(&engine, obj)).expect("the chip is a button");
+    assert!(reachable(&example, button), "the user can press the chip");
+}
+
 /// The glass example's chip in its toolbar, `frame` frames into a slide:
 /// the user can press it, so no overlay's scrim lies over the toolbar.
 fn toolbar_chip_in_reach(example: &Example, notice: ObjectId, frame: usize) {
@@ -1166,9 +1212,9 @@ fn the_glass_chip_stays_reachable_while_the_sheet_slides() {
             if !in_sheet && example.visible(sheet) {
                 let edge = example.at(sheet).0;
                 assert!(
-                    x < edge,
-                    "the toolbar's chip at {x} is not under the sheet at {edge}, {frame} \
-                     frames into the slide"
+                    end <= edge + 0.5,
+                    "the toolbar's chip at {x}..{end} is not under the sheet at {edge}, \
+                     {frame} frames into the slide"
                 );
             }
             if places.last() != Some(&in_sheet) {
@@ -1537,6 +1583,44 @@ fn the_connection_chip_has_a_place_without_a_thread() {
             );
         }
     }
+}
+
+/// DefaultShell on home, the thread list put away, in a window 640 wide at
+/// 299% (six steps of zoom in), while the MC is slow: the title band has no
+/// room for the chip beside the window's buttons, so the chip shows under
+/// home's message, in the window, not past the window's left edge.
+#[test]
+fn the_title_band_chip_stays_in_a_zoomed_window() {
+    let width = 640.0;
+    let mut example = Example::install(DEFAULT, width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "route", serde_json::json!({"kind": "home"}));
+    Bridge::of(&engine).publish(
+        &engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": true,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": false,
+            "contentMinimumWidth": 480,
+            "zoom": 1.2_f64.powi(6),
+        }),
+    );
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    let band = example.item("chromeBand");
+    assert!(example.shown(band), "home is under the title band");
+    let shown = notices(&example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    let ((x, _), (end, _)) = corners(&engine, notice);
+    assert!(
+        x >= -0.5 && end <= width + 0.5,
+        "the chip at {x}..{end} (rank {}) is in the window",
+        number(&engine, notice, "rank")
+    );
 }
 
 #[test]
