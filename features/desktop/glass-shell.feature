@@ -91,6 +91,17 @@ Feature: The Liquid Glass shell
     When the user drops a file anywhere on the conversation
     Then the file is attached to the draft
 
+  Scenario Outline: Files dropped on a thread's stage are not attached
+    Given the glass shell showing a thread with its stage <placement>
+    When the user drops a file on the stage
+    Then nothing is attached to the draft
+    And a file dropped on the composer is still attached
+
+    Examples:
+      | placement                  |
+      | beside the conversation    |
+      | over the put-away timeline |
+
   Scenario: A folder dropped outside the conversation opens as a project
     Given the glass shell
     When the user drops a folder on the window outside the conversation
@@ -101,6 +112,41 @@ Feature: The Liquid Glass shell
     When calls to the MC are slow
     And the user opens the status chip
     Then all of its panel is shown, none of it cut off
+
+  Scenario: The folder explorer opens beside the thread
+    Given the glass shell showing a thread
+    When the user runs "Manage folders" from the command palette
+    Then the folder explorer is shown beside the conversation, under the toolbar
+    When the user runs "Manage folders" again
+    Then the folder explorer is gone and the conversation takes its place
+
+  Scenario: A floated device stays over the content while the inspector is closed
+    Given the glass shell with a device floated out of the inspector
+    Then the device floats in the content's corner
+    When the user opens the inspector
+    Then the floating device is gone
+
+  Scenario: A plugin's status sits in the toolbar band
+    Given the glass shell
+    When an MC plugin contributes to the status bar
+    Then its status sits in the toolbar band, before the trailing group
+    And the header's buttons end before it
+    When the plugin's contribution goes away
+    Then the band shows no plugin status
+
+  Scenario: A thread's stage shows beside the conversation
+    Given the glass shell showing a thread
+    When the thread opens a tab on its stage
+    Then the stage is shown beside the conversation, the composer staying with the conversation
+    When the user starts a new draft
+    Then the stage is gone
+
+  Scenario: A user shell's toolbar and navigation panel show in the glass shell
+    Given a shell.qml built on the glass shell with its own toolbar and navigation panel
+    Then the toolbar sits under the toolbar band, across the content
+    And the navigation panel sits beside the thread list in a wide window
+    When the window is narrowed
+    Then the navigation panel sits under the thread list
 
   Scenario: The glass shell is still while idle
     Given the glass shell has settled

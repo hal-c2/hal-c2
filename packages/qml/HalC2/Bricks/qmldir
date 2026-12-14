@@ -22,6 +22,7 @@ Notifications 1.0 Notifications.qml
 RightPanel 1.0 RightPanel.qml
 Stage 1.0 Stage.qml
 ThreadArea 1.0 ThreadArea.qml
+FloatingDevice 1.0 FloatingDevice.qml
 PanelTabDrag 1.0 PanelTabDrag.qml
 PanelBodySlot 1.0 PanelBodySlot.qml
 PanelBodies 1.0 PanelBodies.qml

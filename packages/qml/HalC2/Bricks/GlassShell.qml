@@ -61,10 +61,17 @@ ShellWindow {
     readonly property real leadingInset: Math.max(10, body.SafeArea.margins.left, (root.windowControlsWidth + 10) / root.zoom)
     // The thread details (threadPanel.toggle) lie over the thread rather
     // than beside it when the thread would keep less than 480 beside them.
-    readonly property bool detailsSheet: content.width - detailsView.implicitWidth < 480
+    readonly property bool detailsSheet: content.width - (folderExplorer.visible ? folderExplorer.width : 0) - detailsView.implicitWidth < 480
     // A turn is running in the thread: the band's primary action stops it.
     readonly property bool turnRunning: !!Shell.state.composer && Shell.state.composer.isRunning === true
     property Item previousFocus: null
+
+    // What a user's shell or a plugin fills in, as DefaultShell has them: a
+    // panel beside the thread list, a toolbar under the band, and the
+    // thread's stage.
+    property alias navigationPanel: sidebarExtension.sourceComponent
+    property alias toolbar: toolbarLoader.sourceComponent
+    property alias stage: threadArea.stage
 
     function dismissOverlays() {
         if (root.compact && root.sidebarVisible)
@@ -267,7 +274,7 @@ ShellWindow {
                         // Clear of the leading group whenever it is over
                         // this column rather than the sidebar's.
                         anchors.leftMargin: Math.max(0, leading.x + leading.width + 8 - content.x)
-                        anchors.rightMargin: trailing.width + 8 + (bandNotice.visible ? bandNotice.chipWidth + 12 : 0)
+                        anchors.rightMargin: trailing.width + 8 + (bandNotice.visible ? bandNotice.chipWidth + 12 : 0) + (statusSlot.visible ? statusSlot.width + 12 : 0)
                         color: "transparent"
                         detailsToggle: Shell.state.panel ? Shell.state.panel.detailsOpen === true : null
                         objectName: "glassWorkspace"
@@ -285,6 +292,23 @@ ShellWindow {
                         // Opened, it keeps to the room before the trailing group.
                         maximumWidth: Math.max(0, trailing.x - 12 - 8)
                         y: Math.round((root.chromeHeight - chipHeight) / 2)
+                    }
+                    // The status bar's slot: what plugins show there sits in
+                    // the band before the connection's status, rather than in
+                    // a strip of its own. Empty, and so absent, until a plugin
+                    // fills it; it never takes more than a third of the band.
+                    PluginSlot {
+                        id: statusSlot
+
+                        objectName: "statusbarSlot"
+                        anchors.right: bandNotice.visible ? bandNotice.left : trailing.left
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        clip: true
+                        height: Math.min(implicitHeight, root.chromeHeight)
+                        name: "statusbar"
+                        visible: shown.length > 0
+                        width: Math.min(implicitWidth, Math.floor(parent.width / 3))
                     }
                     // The trailing group: the inspector and the primary
                     // action, one glass.
@@ -330,6 +354,17 @@ ShellWindow {
                         }
                     }
                 }
+                // A toolbar a user's shell or a plugin adds (`toolbar`),
+                // under the band as DefaultLayout has it under the header.
+                Loader {
+                    id: toolbarLoader
+
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: status === Loader.Ready ? (item as Item)?.implicitHeight ?? 0 : 0
+                    active: sourceComponent !== null
+                    objectName: "extensionToolbar"
+                    visible: active
+                }
                 // Threads, then a tab per page an MC plugin adds; hidden while
                 // there are none.
                 ShellTabs {
@@ -350,8 +385,11 @@ ShellWindow {
                     visible: root.settingsActive
                 }
 
-                // The conversation, with the thread's details beside it, or
-                // over it where the thread would be left too narrow.
+                // The folder explorer (folders.toggle) before the
+                // conversation, and the conversation with the thread's stage
+                // beside or over it (ThreadArea), then the thread's details
+                // beside it, or over it where the thread would be left too
+                // narrow.
                 RowLayout {
                     id: conversationRow
 
@@ -360,26 +398,35 @@ ShellWindow {
                     spacing: 0
                     visible: !root.settingsActive && !root.pluginTab
 
-                    ColumnLayout {
-                        id: conversation
+                    Loader {
+                        id: folderExplorer
+
+                        Layout.fillHeight: true
+                        Layout.preferredWidth: active ? 340 : 0
+                        active: (Shell.state.folders?.open ?? false) && !root.settingsActive && !root.pluginTab
+                        objectName: "folderExplorerHost"
+                        visible: active
+
+                        sourceComponent: FolderExplorer {}
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            color: root.hairline
+                            width: 1
+                            z: 1
+                        }
+                    }
+                    ThreadArea {
+                        id: threadArea
 
                         Layout.fillHeight: true
                         Layout.fillWidth: true
-                        spacing: 0
-
-                        // The route's centre: a thread, draft, home, pull requests or usage.
-                        CentreHost {
-                            Layout.fillHeight: true
-                            Layout.fillWidth: true
-                            kind: root.route?.kind ?? ""
-                        }
-                        Composer {
-                            id: composerView
-
-                            Layout.fillWidth: true
-                            color: root.canvas
-                            visible: ready
-                        }
+                        bodies: root.panelBodies
+                        objectName: "threadArea"
+                        routeKind: root.route?.kind ?? ""
+                        threadMinimumWidth: Shell.state.layout?.contentMinimumWidth ?? 480
                     }
                     ThreadDetailsPanel {
                         id: detailsView
@@ -475,8 +522,13 @@ ShellWindow {
         Rectangle {
             id: navigation
 
-            // The layout's width, within the Mac's 200 to 360.
-            readonly property int openWidth: Math.max(200, Math.min(360, root.sidebarWidth))
+            // The list's width, within the Mac's 200 to 360.
+            readonly property int listWidth: Math.max(200, Math.min(360, root.sidebarWidth))
+            // A user's panel (`navigationPanel`) goes beside the list in a
+            // wide window and under it otherwise, as in DefaultLayout.
+            readonly property bool extensionShown: sidebarExtension.active && !root.settingsActive
+            readonly property bool extensionBeside: extensionShown && root.width / root.zoom >= 1100
+            readonly property int openWidth: extensionBeside ? listWidth + sidebarExtension.implicitWidth : extensionShown ? Math.max(300, listWidth) : listWidth
 
             anchors.bottom: parent.bottom
             anchors.top: parent.top
@@ -525,18 +577,38 @@ ShellWindow {
                         visible: !!stage && (!!stage.artwork || !!stage.pill)
                     }
                 }
-                Sidebar {
+                GridLayout {
                     Layout.fillHeight: true
                     Layout.fillWidth: true
-                    color: "transparent"
-                    showStage: false
-                    visible: !root.settingsActive
-                }
-                SettingsNav {
-                    Layout.fillHeight: true
-                    Layout.fillWidth: true
-                    color: "transparent"
-                    visible: root.settingsActive
+                    columnSpacing: 0
+                    columns: navigation.extensionBeside ? 2 : 1
+                    rowSpacing: 0
+
+                    Sidebar {
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: navigation.listWidth
+                        color: "transparent"
+                        objectName: "glassSidebar"
+                        showStage: false
+                        visible: !root.settingsActive
+                    }
+                    SettingsNav {
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                        color: "transparent"
+                        visible: root.settingsActive
+                    }
+                    Loader {
+                        id: sidebarExtension
+
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: status === Loader.Ready ? (item as Item)?.implicitWidth ?? 0 : 0
+                        active: sourceComponent !== null
+                        objectName: "glassNavigationPanel"
+                        visible: navigation.extensionShown
+                    }
                 }
             }
             Rectangle {
@@ -564,22 +636,23 @@ ShellWindow {
                 Accessible.role: Accessible.Splitter
                 activeFocusOnTab: true
                 anchors.bottom: parent.bottom
-                anchors.right: parent.right
                 anchors.top: parent.top
                 cursorShape: Qt.SplitHCursor
                 objectName: "glassSidebarEdge"
                 preventStealing: true
                 visible: !root.sidebarOverlay && !root.settingsActive
                 width: 6
+                // At the list's edge, which a panel beside it is past.
+                x: (navigation.extensionBeside ? navigation.listWidth : navigation.width) - width
 
                 Keys.onEnterPressed: Shell.dispatch("sidebar.resize", {})
-                Keys.onLeftPressed: resize(navigation.openWidth - 16)
+                Keys.onLeftPressed: resize(navigation.listWidth - 16)
                 Keys.onReturnPressed: Shell.dispatch("sidebar.resize", {})
-                Keys.onRightPressed: resize(navigation.openWidth + 16)
+                Keys.onRightPressed: resize(navigation.listWidth + 16)
                 onDoubleClicked: Shell.dispatch("sidebar.resize", {})
                 onPressed: mouse => {
                     pressX = mapToItem(body, mouse.x, 0).x;
-                    pressWidth = navigation.openWidth;
+                    pressWidth = navigation.listWidth;
                 }
                 onReleased: mouse => {
                     const width = Math.round(pressWidth + mapToItem(body, mouse.x, 0).x - pressX);
@@ -711,17 +784,23 @@ ShellWindow {
             objectName: "glassFolderDrop"
         }
         // Over the conversation (the route's centre and the composer, not the
-        // terminal, the details or the inspector) files go to the draft, and
-        // a single folder there is referenced. Away while a panel lies over
-        // the content: drops there are the panel's.
+        // stage, the terminal, the details or the inspector) files go to the
+        // draft, and a single folder there is referenced. Away while a panel
+        // lies over the content: drops there are the panel's.
         ConversationDrop {
-            composer: composerView
-            height: conversation.height
+            composer: threadArea.composer
+            height: threadArea.height - threadArea.conversationTop
             objectName: "glassConversationDrop"
-            visible: conversationRow.visible && composerView.visible && !root.overlayActive
-            width: detailsView.visible && root.detailsSheet ? Math.min(conversation.width, detailsView.x) : conversation.width
-            x: content.x + contentColumn.x + conversationRow.x + conversation.x
-            y: content.y + contentColumn.y + conversationRow.y + conversation.y
+            visible: conversationRow.visible && threadArea.composer?.visible === true && !root.overlayActive
+            width: detailsView.visible && root.detailsSheet ? Math.min(threadArea.conversationWidth, Math.max(0, detailsView.x - threadArea.x)) : threadArea.conversationWidth
+            x: content.x + contentColumn.x + conversationRow.x + threadArea.x
+            y: content.y + contentColumn.y + conversationRow.y + threadArea.y + threadArea.conversationTop
+        }
+        // A device floated over the chat, in the content's corner.
+        FloatingDevice {
+            anchors.bottom: content.bottom
+            anchors.right: content.right
+            panelOpen: rightPanel.open
         }
     }
     Notifications {

@@ -46,6 +46,12 @@ conversation, composer, code, terminal and docked inspector are opaque,
 following Apple's
 [Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/liquid-glass).
 
+`GlassShell` takes the same `toolbar` and `navigationPanel` as
+`DefaultShell`, so a shell such as `folders` can fill in either one: the
+toolbar sits under the band, and the panel sits beside the thread list, or
+under it in a narrow window. A plugin's status bar contribution sits in the
+band, before the trailing group.
+
 With Reduce Transparency on, the window loses its backdrop and the sidebar
 fills with its own colour; Increase Contrast draws the separators and
 buttons with borders; Reduce Motion stops the slides. Before macOS 26, and

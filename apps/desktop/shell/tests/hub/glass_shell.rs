@@ -1,7 +1,10 @@
 //! The Liquid Glass shell (packages/qml/HalC2/Bricks/GlassShell.qml) as the
 //! system's settings change: the sidebar solid under Reduce Transparency,
 //! the separators strong under Increase Contrast, no slides under Reduce
-//! Motion, and nothing drawn again while it is left alone
+//! Motion, and nothing drawn again while it is left alone; and what
+//! DefaultLayout has that the glass shell keeps: the folder explorer, the
+//! floating device, the status bar's slot, the thread's stage, and the
+//! toolbar and navigation panel a user's shell fills in
 //! (features/desktop/glass-shell.feature).
 
 use std::sync::Arc;
@@ -34,6 +37,11 @@ fn glass_shell() -> (Hub, TempDir, ObjectId, Window) {
 
 /// A hub with `theme` as its theme.json, and the glass shell in it.
 fn glass_shell_with(theme: &str) -> (Hub, TempDir, ObjectId, Window) {
+    glass_shell_from(theme, PROBE)
+}
+
+/// A hub with `theme` as its theme.json, and `probe` (a GlassShell) in it.
+fn glass_shell_from(theme: &str, probe_source: &str) -> (Hub, TempDir, ObjectId, Window) {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     std::fs::write(dir.path().join("theme.json"), theme).unwrap();
     // A user past onboarding, so the shell's body shows, not the wizard.
@@ -47,7 +55,7 @@ fn glass_shell_with(theme: &str) -> (Hub, TempDir, ObjectId, Window) {
         ..Launch::default()
     });
     let probe = tempfile::tempdir().expect("a directory for the probe");
-    std::fs::write(probe.path().join("GlassProbe.qml"), PROBE).expect("the probe");
+    std::fs::write(probe.path().join("GlassProbe.qml"), probe_source).expect("the probe");
     let mut dirs = Roots::checkout().dirs().expect("the roots are there");
     dirs.push(probe.path().to_path_buf());
     let snapshot = ljos::engine();
@@ -365,4 +373,226 @@ fn the_opened_connection_notice_fits_before_the_trailing_group() {
     );
     let right = x + number(&hub, notice, "width");
     assert!(right <= scene(&hub, named(&hub, root, "glassTrailing")).0);
+}
+
+/// `obj`'s right edge in the window.
+fn right(hub: &Hub, obj: ObjectId) -> f64 {
+    scene(hub, obj).0 + number(hub, obj, "width")
+}
+
+// The folder explorer (folders.toggle) opens from the command palette and
+// the action alike, beside the thread under the band, and closes again.
+#[test]
+fn the_folder_explorer_opens_beside_the_thread() {
+    let (hub, _dir, root, _window) = glass_shell();
+    let host = named(&hub, root, "folderExplorerHost");
+    let thread = named(&hub, root, "threadArea");
+    let content = named(&hub, root, "glassContent");
+    assert_eq!(text(&hub, host, "visible"), "false");
+    let thread_x = scene(&hub, thread).0;
+
+    assert!(Commands::of(&hub.engine).run(&hub.engine, "folders.toggle"));
+    hub.advance(0);
+    assert_eq!(text(&hub, host, "visible"), "true");
+    named(&hub, host, "folderExplorer");
+    let (x, y) = scene(&hub, host);
+    assert_eq!(x, scene(&hub, content).0, "at the content's leading edge");
+    assert!(y >= number(&hub, root, "chromeHeight"), "under the band");
+    assert_eq!(
+        scene(&hub, thread).0,
+        right(&hub, host),
+        "the thread after it"
+    );
+
+    hub.dispatch("folders.toggle", json!({}));
+    hub.advance(0);
+    assert_eq!(text(&hub, host, "visible"), "false");
+    assert_eq!(
+        scene(&hub, thread).0,
+        thread_x,
+        "the thread has its room back"
+    );
+}
+
+// A device floated over the chat shows in the content's corner while the
+// inspector is closed, and goes home when it opens.
+#[test]
+fn a_floating_device_shows_over_the_content() {
+    let (hub, _dir, root, _window) = glass_shell();
+    let device = named(&hub, root, "floatingDevice");
+    assert_eq!(text(&hub, device, "visible"), "false");
+    let panel = |open: bool| {
+        json!({"isOpen": open, "activeId": "", "tabs": [], "canAdd": [], "width": 540,
+               "transitionMs": 0, "floatingDevice": "device:local:A"})
+    };
+    Bridge::main(&hub.engine).publish(&hub.engine, "panel", panel(false));
+    hub.advance(0);
+    assert_eq!(text(&hub, device, "visible"), "true");
+    let content = named(&hub, root, "glassContent");
+    assert_eq!(right(&hub, device) + 16.0, right(&hub, content));
+    assert!(scene(&hub, device).0 >= scene(&hub, content).0);
+
+    Bridge::main(&hub.engine).publish(&hub.engine, "panel", panel(true));
+    hub.advance(0);
+    assert_eq!(text(&hub, device, "visible"), "false");
+}
+
+// What plugins add to the status bar sits in the toolbar band, before the
+// trailing group, with the header ending before it: no strip of its own.
+#[test]
+fn the_status_bar_slot_sits_in_the_band() {
+    let (hub, _dir, root, _window) = glass_shell();
+    let slot = named(&hub, root, "statusbarSlot");
+    assert_eq!(text(&hub, slot, "name"), "statusbar");
+    assert_eq!(text(&hub, slot, "visible"), "false", "absent while empty");
+
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "mcPlugins",
+        json!({"slots": [{"slot": "statusbar", "url": "file:///clock/Clock.qml",
+                          "pluginId": "clock", "environment": "here", "order": 1}]}),
+    );
+    hub.advance(0);
+    assert_eq!(text(&hub, slot, "visible"), "true");
+    let (x, y) = scene(&hub, slot);
+    let band = number(&hub, root, "chromeHeight");
+    assert!(
+        y >= 0.0 && y + number(&hub, slot, "height") <= band,
+        "in the band"
+    );
+    assert!(
+        right(&hub, slot) <= scene(&hub, named(&hub, root, "glassTrailing")).0,
+        "before the trailing group"
+    );
+    let header = named(&hub, root, "glassWorkspace");
+    assert!(
+        right(&hub, header) <= x,
+        "the header's buttons end before it"
+    );
+
+    Bridge::main(&hub.engine).publish(&hub.engine, "mcPlugins", json!({"slots": []}));
+    hub.advance(0);
+    assert_eq!(text(&hub, slot, "visible"), "false", "gone with the plugin");
+}
+
+/// A thread with a Files tab on its stage: beside the conversation, or
+/// over it with the timeline put away (`focus`).
+fn show_stage(hub: &Hub, focus: bool) {
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "route",
+        json!({"kind": "thread", "threadKey": "here:t1"}),
+    );
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "panel",
+        json!({"isOpen": false, "activeId": "", "tabs": [], "canAdd": [], "width": 540,
+               "transitionMs": 0,
+               "stage": {"chatWidth": 0, "focus": focus, "focused": 0, "layout": "single",
+                         "panes": ["files"], "tabs": [{"id": "files", "kind": "files", "title": "Files"}]}}),
+    );
+    hub.advance(0);
+}
+
+// Files dropped on a thread's stage are not the composer's: beside the
+// conversation the drop stops at the stage's leading edge, and over the
+// timeline it starts under the stage, keeping the composer.
+#[test]
+fn drops_on_the_stage_skip_the_composer() {
+    let (hub, _dir, root, _window) = glass_shell();
+    let drop = named(&hub, root, "glassConversationDrop");
+    let stage = named(&hub, root, "stage");
+
+    show_stage(&hub, false);
+    assert_eq!(text(&hub, stage, "visible"), "true");
+    assert!(
+        number(&hub, drop, "width") > 0.0,
+        "the conversation still takes drops"
+    );
+    assert!(
+        right(&hub, drop) <= scene(&hub, stage).0,
+        "beside: stops short of the stage"
+    );
+    assert_eq!(scene(&hub, drop).1, number(&hub, root, "chromeHeight"));
+
+    show_stage(&hub, true);
+    assert_eq!(text(&hub, stage, "visible"), "true");
+    let stage_bottom = scene(&hub, stage).1 + number(&hub, stage, "height");
+    assert!(
+        scene(&hub, drop).1 >= stage_bottom,
+        "over: starts under the stage"
+    );
+    assert!(
+        number(&hub, drop, "height") > 0.0,
+        "the composer still takes drops"
+    );
+}
+
+// A thread's stage shows beside the conversation, and files dropped on
+// the conversation stop short of it.
+#[test]
+fn the_stage_shows_beside_the_conversation() {
+    let (hub, _dir, root, _window) = glass_shell();
+    show_stage(&hub, false);
+    let Value::Object(stage) = hub.engine.read_by_name(root, "stage") else {
+        panic!("the shell's stage alias");
+    };
+    assert_eq!(stage, named(&hub, root, "stage"), "the thread's stage");
+    assert_eq!(text(&hub, stage, "visible"), "true");
+    let thread = named(&hub, root, "threadArea");
+    assert_eq!(
+        right(&hub, stage),
+        right(&hub, thread),
+        "at the thread's trailing edge"
+    );
+    let drop = named(&hub, root, "glassConversationDrop");
+    assert!(
+        right(&hub, drop) <= scene(&hub, stage).0,
+        "drops stop short of it"
+    );
+
+    Bridge::main(&hub.engine).publish(&hub.engine, "route", json!({"kind": "draft"}));
+    hub.advance(0);
+    assert_eq!(text(&hub, stage, "visible"), "false", "a thread's only");
+}
+
+/// The glass shell with a toolbar and a navigation panel filled in, as a
+/// user's shell fills DefaultShell's.
+const FILLED: &str = r#"
+import QtQuick
+import HalC2.Bricks
+
+GlassShell {
+    toolbar: Rectangle { objectName: "userToolbar"; implicitHeight: 32 }
+    navigationPanel: Rectangle { objectName: "userPanel"; implicitWidth: 280 }
+}
+"#;
+
+// A user's shell fills the toolbar and the navigation panel: the toolbar
+// under the band, the panel beside the thread list in a wide window and
+// under it in a narrower one.
+#[test]
+fn a_user_toolbar_and_navigation_panel_show() {
+    let (hub, _dir, root, window) = glass_shell_from(GLASS_THEME, FILLED);
+    let toolbar = named(&hub, root, "userToolbar");
+    let band = number(&hub, root, "chromeHeight");
+    assert_eq!(scene(&hub, toolbar).1, band, "under the band");
+    assert_eq!(number(&hub, toolbar, "height"), 32.0);
+    let content = named(&hub, root, "glassContent");
+    assert_eq!(scene(&hub, toolbar).0, scene(&hub, content).0);
+
+    let panel = named(&hub, root, "userPanel");
+    let list = named(&hub, root, "glassSidebar");
+    assert_eq!(text(&hub, panel, "visible"), "true");
+    assert_eq!(scene(&hub, panel).0, right(&hub, list), "beside the list");
+    assert_eq!(
+        right(&hub, panel),
+        scene(&hub, content).0,
+        "before the content"
+    );
+
+    window.resize(1000.0, 860.0);
+    hub.advance(0);
+    assert_eq!(scene(&hub, panel).0, scene(&hub, list).0, "under the list");
+    assert!(scene(&hub, panel).1 > scene(&hub, list).1);
 }
