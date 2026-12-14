@@ -266,7 +266,11 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   prompt: TrimmedNonEmptyString,
   enabled: Schema.Boolean,
-  schedule: ScheduledTaskUpsertSchedule,
+  /**
+   * Omitted on an edit: keep the stored trigger, as a client with no form for it (a
+   * webhook's) saves. A new task names one.
+   */
+  schedule: Schema.optional(ScheduledTaskUpsertSchedule),
   projectId: ProjectId,
   /**
    * With `threadMode` or `unbindThread`: omitted or null keeps the stored thread, which a
