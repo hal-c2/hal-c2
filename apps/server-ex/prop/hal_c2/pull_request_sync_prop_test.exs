@@ -4,8 +4,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   `HalC2.PullRequests.Sync` reading a fake `gh`: links, the host's answer changing
   (open, merged, closed a moment ago, closed days ago), threads settled and unsettled,
   `request/1`, the 15 minutes between reads passing, and the Sync process restarting.
-  The model keeps what each pull request last showed and when it was last read, and
-  checks what the sweep promises:
+  The model keeps what each thread's link to a pull request last showed and when the
+  pull request was last read, and checks what the sweep promises:
 
   - a sweep asks the host for exactly the due pull requests, once each however many
     threads link them: open on a thread that is not settled, or closed within a day
@@ -14,7 +14,11 @@ defmodule HalC2.PullRequestSyncPropTest do
     left alone, and a pull request nobody links is never asked about;
   - a newly linked pull request and `request/1` read at once, whatever the thread or
     the pull request shows, and a read starts the 15 minutes over;
-  - settling a thread and unsettling it brings its links back to the sweep.
+  - settling a thread and unsettling it brings its links back to the sweep;
+  - a read elsewhere that saw a linked pull request in another state than its link
+    shows (`seen/1`) reads it at once, and one that saw what the link shows does not;
+  - a link showing a merged pull request stays merged, whatever a later read answers;
+    a link made later shows what the host answers then.
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -67,8 +71,9 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # linked: %{number => threads linking it}; shown: what each linked pull request showed
-  # when last read (:open, :merged, :closed or :old_closed); read: %{number => :fresh |
+  # linked: %{number => threads linking it}; shown: %{{thread, number} => what that
+  # thread's link showed when last read} (:open, :merged, :closed or :old_closed), a
+  # link keeping merged once it shows it; read: %{number => :fresh |
   # :stale} for those read since the Sync process started, :stale once 15 minutes passed;
   # host: what the host answers now; settled: the threads settled.
   def initial_state,
@@ -88,6 +93,7 @@ defmodule HalC2.PullRequestSyncPropTest do
        {:call, __MODULE__, :host_says,
         [oneof(@numbers), oneof([:open, :open, :merged, :closed, :old_closed])]}},
       {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
+      {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
       {3, {:call, __MODULE__, :minutes_pass, []}},
       {2, {:call, __MODULE__, :restart, []}},
       {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
@@ -117,6 +123,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :request, [n]}),
     do: if(Map.has_key?(state.linked, n), do: read(state, n), else: state)
 
+  def next_state(state, _result, {:call, _, :seen, [n, seen]}),
+    do: if(seen_differs?(state, n, seen), do: read(state, n), else: state)
+
   def next_state(state, _result, {:call, _, :minutes_pass, []}),
     do: %{state | read: Map.new(state.read, fn {n, _} -> {n, :stale} end)}
 
@@ -135,22 +144,46 @@ defmodule HalC2.PullRequestSyncPropTest do
   def postcondition(state, {:call, _, :request, [n]}, asked),
     do: asked == if(Map.has_key?(state.linked, n), do: [n], else: [])
 
+  def postcondition(state, {:call, _, :seen, [n, seen]}, asked),
+    do: asked == if(seen_differs?(state, n, seen), do: [n], else: [])
+
   def postcondition(_state, _call, asked), do: asked == []
 
+  # Whether a link to a linked pull request, on any thread, shows another state than a
+  # read saw.
+  defp seen_differs?(state, n, seen) do
+    Enum.any?(Map.get(state.linked, n, []), fn thread ->
+      shown =
+        case state.shown[{thread, n}] do
+          :old_closed -> "closed"
+          nil -> nil
+          shown -> Atom.to_string(shown)
+        end
+
+      shown != nil and shown != seen
+    end)
+  end
+
+  # A read writes the host's answer to every link of `n`, except one that shows merged.
   defp read(state, n),
     do: %{
       state
-      | shown: Map.put(state.shown, n, state.host[n]),
+      | shown:
+          Enum.reduce(state.linked[n], state.shown, fn thread, shown ->
+            if shown[{thread, n}] == :merged,
+              do: shown,
+              else: Map.put(shown, {thread, n}, state.host[n])
+          end),
         read: Map.put(state.read, n, :fresh)
     }
 
-  # The pull requests a sweep must ask the host about.
+  # The pull requests a sweep must ask the host about: one an unsettled thread's link
+  # shows open, or closed lately and not read for 15 minutes.
   defp due(state) do
     for {n, threads} <- Enum.sort(state.linked),
-        live = Enum.reject(threads, &(&1 in state.settled)),
-        live != [],
-        state.shown[n] == :open or
-          (state.shown[n] == :closed and state.read[n] in [nil, :stale]),
+        live = for(t <- threads, t not in state.settled, do: state.shown[{t, n}]),
+        :open in live or
+          (:closed in live and state.read[n] in [nil, :stale]),
         do: n
   end
 
@@ -192,6 +225,18 @@ defmodule HalC2.PullRequestSyncPropTest do
         "repository" => "acme/app",
         "number" => n
       })
+
+      flush_sync()
+    end)
+  end
+
+  def seen(n, seen) do
+    settle()
+
+    asked(fn ->
+      HalC2.PullRequests.Sync.seen([
+        %{"host" => "github.com", "repository" => "acme/app", "number" => n, "state" => seen}
+      ])
 
       flush_sync()
     end)

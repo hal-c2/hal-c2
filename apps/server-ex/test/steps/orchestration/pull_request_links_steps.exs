@@ -592,6 +592,77 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     if context[:cli], do: context, else: World.fake_cli(context)
   end
 
+  # A remote with no host at all: a bare repository beside the project, by its path.
+  # The thread links a pull request, and discovery and the sync service run with their
+  # timers, as at boot.
+  step "the project's \"origin\" is a local folder path with no hosting provider", context do
+    context = if context[:cli], do: context, else: World.fake_cli(context)
+    root = World.project(context, "demo").root
+    bare = HalC2.Test.Mc.tmp_dir(context.mc, "plain-remote.git")
+    World.git!(bare, ["init", "-q", "--bare", "-b", "main", bare])
+    World.git!(root, ["remote", "add", "origin", bare])
+    World.git!(root, ["push", "-q", "-u", "origin", World.git!(root, ~w(branch --show-current))])
+    context = context |> link("t1", "acme/app#12", "manual") |> ok!()
+    HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Discovery, interval: 60_000})
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Sync, interval: 60_000})
+    context
+  end
+
+  step "the MC starts and the project's threads load with their pull request rows", context do
+    assert "acme/app#12" in visible(context, "t1")
+    root = World.project(context, "demo").root
+    assert HalC2.Vcs.branch_pull_request(root, "feature/x") == nil
+    :ok = HalC2.PullRequests.Discovery.sweep()
+    :ok = HalC2.PullRequests.Sync.sweep()
+    assert "acme/app#12" in visible(context, "t1")
+    context
+  end
+
+  # Discovery has already looked at the project once, remote-less, before the turn.
+  step "the thread's project had no remote when the turn started", context do
+    context = if context[:cli], do: context, else: World.fake_cli(context)
+    HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Discovery, interval: nil})
+    flush(context)
+    :ok = HalC2.PullRequests.Discovery.sweep()
+    assert World.thread(context, "t1")["branchPullRequest"] == nil
+    context
+  end
+
+  # The turn ends as its run completes, which asks discovery for the thread fresh.
+  step "the turn adds the remote {string} and opens a pull request for its branch",
+       %{args: ["origin"]} = context do
+    context =
+      context
+      |> github_checkout()
+      |> branch_answer("feature/x", pr_entry("acme/app#12", "OPEN"))
+
+    at = World.iso_from_now(0)
+
+    World.put_entity(context, "t1", "run", "run-remote", %{
+      "s" => %{
+        "id" => "run-remote",
+        "threadId" => World.thread_id(context, "t1"),
+        "ordinal" => 1,
+        "status" => "completed",
+        "requestedAt" => at,
+        "startedAt" => at,
+        "completedAt" => at,
+        "updatedAt" => at
+      }
+    })
+  end
+
+  step "the pull request is linked to the thread when the turn ends", context do
+    World.await_row(
+      World.thread_id(context, "t1"),
+      &(get_in(&1, ["branchPullRequest", "number"]) == 12)
+    )
+
+    context
+  end
+
   step "the host is not asked about {string}", %{args: [thing]} = context do
     assert asked_about(context, thing) == (context[:asked_before] || 0),
            "the host was asked about #{thing}"
@@ -613,6 +684,45 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context
   end
 
+  # The branch shows no pull request, so it is asked about alone, where its checkout is.
+  step "thread {string} is in a worktree folder that still exists but no longer has a .git",
+       %{args: [thread]} = context do
+    worktree = HalC2.Test.Mc.tmp_dir(context.mc, "gitless-worktree")
+    File.mkdir_p!(worktree)
+
+    context
+    |> github_checkout()
+    |> Map.update(:open_pulls, %{}, &Map.delete(&1, "feature/x"))
+    |> branch_answer("feature/x", [])
+    |> command(thread, "thread.metadata.update", %{"worktreePath" => worktree})
+    |> ok!()
+    |> Map.put(:gitless_worktree, worktree)
+  end
+
+  step "the auto-settle sweep reads the pull request of {string} from the folder of {string} too",
+       %{args: [_thread, project]} = context do
+    root = World.project(context, project).root
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "sidebarAutoSettleOnMerge", true), version)
+    HalC2.Test.Mc.ensure({HalC2.Orchestration.Settlement, interval: nil})
+    # Forgotten, so the sweep asks the branch again rather than reusing discovery's answer.
+    HalC2.PullRequests.Branches.forget(root)
+    HalC2.PullRequests.Branches.forget(context.gitless_worktree)
+    before = length(World.cli_calls(context))
+    flush(context)
+    :ok = HalC2.Orchestration.Settlement.sweep()
+
+    calls =
+      for call <- Enum.drop(World.cli_calls(context), before),
+          "feature/x" in call["args"],
+          do: call["cwd"]
+
+    assert [_ | _] = calls
+    assert Enum.all?(calls, &same_folder?(&1, root)), "looked up from #{inspect(calls)}"
+    context
+  end
+
   step "the pull request of {string} is looked up from the folder of {string}",
        %{args: [branch, project]} = context do
     calls =
@@ -621,7 +731,11 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
           do: call
 
     assert [_ | _] = calls
-    assert Enum.all?(calls, &(&1["cwd"] == World.project(context, project).root))
+    root = World.project(context, project).root
+
+    assert Enum.all?(calls, &same_folder?(&1["cwd"], root)),
+           "looked up from #{inspect(Enum.map(calls, &{&1["cwd"], &1["args"]}))}"
+
     context
   end
 
@@ -631,6 +745,42 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     |> github_checkout()
     |> discover(thread, pr)
     |> ok!()
+  end
+
+  step "thread {string} has no worktree of its own and records the merged {string} of {string} as its branch pull request",
+       %{args: [thread, pr, branch]} = context do
+    context = context |> github_checkout() |> serve_state(pr, "MERGED")
+    node = Map.put(context.pr_nodes[pr], "headRefName", branch)
+
+    context
+    |> Map.update!(:pr_nodes, &Map.put(&1, pr, node))
+    |> serve(%{})
+    |> discover(thread, pr)
+    |> ok!()
+  end
+
+  step "the user linked {string} to {string}", %{args: [pr, thread]} = context do
+    context |> serve_state(pr, "OPEN") |> link(thread, pr, "manual") |> ok!()
+  end
+
+  step "the folder of {string} moves to {string} and the MC finds no branch pull request for {string}",
+       %{args: [thread, branch, branch]} = context do
+    context =
+      context
+      |> branch_answer(branch, [])
+      |> command(thread, "thread.metadata.update", %{"branch" => branch})
+      |> ok!()
+
+    HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Discovery, interval: nil})
+    flush(context)
+    :ok = HalC2.PullRequests.Discovery.sweep()
+    flush(context)
+  end
+
+  step "{string} is still linked to {string}", %{args: [pr, thread]} = context do
+    assert pr in visible(context, thread)
+    context
   end
 
   step("{string} is merged", %{args: [pr]} = context, do: serve_state(context, pr, "MERGED"))
@@ -986,6 +1136,106 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     {_, number} = parse(pr)
     link = Enum.find(links(context, thread), &(&1["number"] == number))
     assert link["snapshot"]["state"] == "open"
+    context
+  end
+
+  # The host merged `pr` just now, after anything the user said in the thread.
+  defp merged_now(context, pr) do
+    context = serve_state(context, pr, "MERGED")
+    node = Map.put(context.pr_nodes[pr], "mergedAt", World.iso_from_now(0))
+    context |> Map.update!(:pr_nodes, &Map.put(&1, pr, node)) |> serve(%{})
+  end
+
+  step "a client opening the pull request's details sees {string} merged",
+       %{args: [pr]} = context do
+    {repository, number} = parse(pr)
+    merged_at = World.iso_from_now(0)
+
+    context =
+      context
+      |> merged_now(pr)
+      |> Map.merge(%{
+        pr_number: number,
+        pr_repository: repository,
+        permission: "WRITE",
+        pr_fields: %{"state" => "MERGED", "mergedAt" => merged_at}
+      })
+      |> HalC2.Steps.SourceControl.Shared.answer_pr()
+
+    project = World.project(context, "demo")
+
+    {reply, _} =
+      World.call(context, "pullRequests.detail", %{
+        "projectId" => project.id,
+        "repository" => repository,
+        "number" => number
+      })
+
+    assert {:ok, %{"state" => "merged"}} = reply
+    context
+  end
+
+  step "a branch status look-up sees {string} merged", %{args: [pr]} = context do
+    {_repository, number} = parse(pr)
+    context = context |> merged_now(pr) |> branch_answer("feature/x", pr_entry(pr, "MERGED"))
+    HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
+    root = World.project(context, "demo").root
+    HalC2.PullRequests.Branches.forget(root)
+
+    assert %{"number" => ^number, "state" => "merged"} =
+             HalC2.Vcs.branch_pull_request(root, "feature/x")
+
+    context
+  end
+
+  # The sync service runs without its timer (`read_link/5`), so only a read that asks
+  # for this link syncs it.
+  step "{string} shows {string} as merged without waiting for the sweep",
+       %{args: [thread, pr]} = context do
+    {_, number} = parse(pr)
+    id = World.thread_id(context, thread)
+
+    World.await_row(id, fn row ->
+      Enum.any?(
+        PullRequests.visible(row["pullRequests"] || []),
+        &(&1["number"] == number and (&1["snapshot"] || %{})["state"] == "merged")
+      )
+    end)
+
+    context
+  end
+
+  step "{string} settles if merge settling is on", %{args: [thread]} = context do
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "sidebarAutoSettleOnMerge", true), version)
+    HalC2.Test.Mc.ensure({HalC2.Orchestration.Settlement, interval: nil})
+    flush(context)
+    :ok = HalC2.Orchestration.Settlement.sweep()
+    World.await_row(World.thread_id(context, thread), &(&1["settledAt"] != nil))
+    context
+  end
+
+  step "{string} shows {string} as merged", %{args: [thread, pr]} = context do
+    read_link(context, pr, thread, "merged", nil)
+  end
+
+  step "a read that started before the merge answers that {string} is open",
+       %{args: [pr]} = context do
+    context = serve_state(context, pr, "OPEN")
+    before = summary_calls(context, pr)
+    HalC2.PullRequests.Sync.request(key(pr))
+    await_cli(context, &(summary_calls(&1, pr) > before))
+    # The read is logged as it starts; the sync service is done with it once it
+    # answers anything after.
+    _ = :sys.get_state(HalC2.PullRequests.Sync)
+    flush(context)
+  end
+
+  step "{string} still shows {string} as merged", %{args: [thread, pr]} = context do
+    {_, number} = parse(pr)
+    link = Enum.find(links(context, thread), &(&1["number"] == number))
+    assert link["snapshot"]["state"] == "merged"
     context
   end
 
@@ -1805,6 +2055,15 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     for {_title, id} <- context[:threads] || %{}, do: :ok = HalC2.Streams.flush_shell(id)
     :ok = GenServer.call(HalC2.Shell, :sync)
     context
+  end
+
+  # The fake `gh` logs the folder it ran in with symlinks resolved (a scratch dir may be
+  # reached through one), so folders compare as the same directory, not as strings.
+  defp same_folder?(a, b) do
+    case {File.stat(a), File.stat(b)} do
+      {{:ok, x}, {:ok, y}} -> {x.major_device, x.inode} == {y.major_device, y.inode}
+      _ -> false
+    end
   end
 
   # The fake `gh` writes its log from another OS process; there is no

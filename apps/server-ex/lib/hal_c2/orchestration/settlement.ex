@@ -232,14 +232,14 @@ defmodule HalC2.Orchestration.Settlement do
   end
 
   # The pull request of the thread's branch, read where discovery reads it: its worktree,
-  # or the project folder once the worktree is gone. Nil when there is none, the project
-  # is not a GitHub checkout, or it cannot be read.
+  # or the project folder once the worktree is gone or no longer a checkout. Nil when there
+  # is none, the project is not a GitHub checkout, or it cannot be read.
   defp branch_pull_request(row, checkout, opts) do
     with branch when is_binary(branch) <- row["branch"],
          {project, %{kind: "github"} = remote} <- checkout,
          worktree = row["worktreePath"],
          root = project["workspaceRoot"],
-         cwd = if(worktree && File.dir?(worktree), do: worktree, else: root),
+         cwd = if(worktree && File.exists?(Path.join(worktree, ".git")), do: worktree, else: root),
          {:ok, %{} = pull_request} <-
            HalC2.PullRequests.Discovery.branch_pull_request(project, remote, cwd, branch, opts) do
       pull_request
