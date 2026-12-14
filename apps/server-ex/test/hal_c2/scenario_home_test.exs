@@ -21,6 +21,16 @@ defmodule HalC2.Test.ScenarioHomeTest do
     assert exec_path(node, cwd) == outside
   end
 
+  # hal-c2/hal-c2#2508: a scenario read the machine's real `~/.codex`.
+  test "a scenario's Codex and gh homes are its own", %{tmp_dir: dir} do
+    context = %{mc: %{home: Path.join(dir, "mc")}}
+    Host.provider_homes(context)
+    home = Host.path(context, "/home/sam")
+
+    assert System.get_env("CODEX_HOME") == Path.join(home, ".codex")
+    assert HalC2.GitHub.config_dir() == Path.join(home, ".config/gh")
+  end
+
   # Bounded: a shim that fetched a Node.js would otherwise hold the test for minutes.
   # On a timeout the `node` this spawned, by the pid it was spawned with, is killed too.
   defp exec_path(node, cwd) do

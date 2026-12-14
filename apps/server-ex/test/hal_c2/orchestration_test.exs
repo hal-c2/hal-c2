@@ -376,7 +376,7 @@ defmodule HalC2.OrchestrationTest do
 
     patches =
       HalC2.Store.reduce_stream(HalC2.Store.path(), thread_id, 0, [], fn e, acc ->
-        if e.entity == "turn-item:codex:msg-1", do: [e.patch | acc], else: acc
+        if String.starts_with?(e.entity, "turn-item:codex:msg-1-"), do: [e.patch | acc], else: acc
       end)
 
     assert Enum.any?(patches, &Map.has_key?(&1, "a"))
@@ -5496,6 +5496,18 @@ defmodule HalC2.OrchestrationTest do
       state = await_statuses(fork_id, ["completed", "completed"])
 
       assert ["source answer", "fork answer"] = Enum.filter(replies(state), &(&1 =~ "answer"))
+    end
+
+    test "a fork's canned reply does not replace the same reply it inherited" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "msg-fork-hello", "hello")
+      state = await_statuses(fork_id, ["completed", "completed"])
+
+      assert ["Hello from codex", "Hello from codex"] =
+               Enum.filter(replies(state), &(&1 == "Hello from codex"))
     end
 
     # An MCP app's document is an attachment of its thread, removed with it.
