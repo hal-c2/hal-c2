@@ -9,9 +9,12 @@ Thing {
     // Which way a stool faces.
     property int facing: 0
     property int seed: world ? world.hash(kind + x + "," + y) : 0
+    // What usually stands there has been taken away, as the extinguisher is
+    // while someone is using it.
+    property bool empty: false
 
     Art {
-        key: furniture.seed
+        key: furniture.seed + (furniture.empty ? 0.5 : 0)
         draw: (ctx, w, h) => furniture.drawn(ctx, w, h)
     }
 
@@ -181,7 +184,7 @@ Thing {
                 R("#c9a37a", 12, 25, 2, 4);
                 R("#c9a37a", 18, 25, 2, 4);
                 R("#c9a37a", 44, 25, 2, 4);
-                // The coffee machine, a mug and a kettle, the sink.
+                // The coffee machine, a mug and the toaster, the sink.
                 R(O, 2, 1, 12, 15);
                 R("#2f2b31", 3, 2, 10, 13);
                 R("#47414a", 3, 2, 10, 2);
@@ -192,9 +195,17 @@ Thing {
                 R("#6b4226", 6, 10, 4, 1);
                 R(O, 18, 9, 5, 6);
                 R("#e8894a", 19, 10, 3, 4);
-                R(O, 24, 6, 7, 9);
-                R("#d0d6dd", 25, 7, 5, 7);
-                R("#2f2b31", 26, 6, 3, 1);
+                R(O, 25, 6, 3, 3);
+                R(O, 28, 6, 3, 3);
+                R("#d9a55a", 26, 7, 1, 2);
+                R("#d9a55a", 29, 7, 1, 2);
+                R(O, 24, 8, 8, 7);
+                R("#c8ccd4", 25, 9, 6, 5);
+                R("#eef0f4", 25, 9, 6, 1);
+                R("#3a3542", 26, 9, 1, 1);
+                R("#3a3542", 29, 9, 1, 1);
+                R("#9aa0aa", 25, 13, 6, 1);
+                R("#2f2b31", 31, 10, 1, 2);
                 R("#9aa5b0", 34, 16, 12, 2);
                 R("#7c8794", 35, 16, 10, 1);
                 R(O, 39, 8, 3, 8);
@@ -350,6 +361,29 @@ Thing {
                 R(light, 2, 5, 9, 1);
                 break;
             }
+        case "extinguisher":
+            // A fire sign over a bracket, and the extinguisher on it.
+            R(O, 3, 0, 10, 8);
+            R("#d8343a", 4, 1, 8, 6);
+            R("#ffffff", 7, 2, 2, 1);
+            R("#ffffff", 6, 3, 4, 3);
+            R("#d8343a", 7, 5, 2, 1);
+            R("#7c858f", 3, 14, 10, 2);
+            R("#5f6770", 3, 15, 10, 1);
+            if (empty)
+                break;
+            R("rgba(0,0,0,0.25)", 4, 28, 9, 2);
+            R(O, 6, 8, 4, 3);
+            R(O, 9, 8, 4, 1);
+            R(O, 4, 10, 8, 19);
+            R("#d8343a", 5, 11, 6, 17);
+            R("#f0656a", 5, 11, 1, 16);
+            R("#a8242a", 10, 11, 1, 17);
+            R("#f2efe8", 5, 18, 6, 3);
+            R("#3a3542", 7, 9, 2, 1);
+            R(O, 12, 11, 1, 10);
+            R(O, 13, 20, 1, 3);
+            break;
         case "petBed":
             {
                 R("rgba(0,0,0,0.2)", 1, 11, 14, 2);

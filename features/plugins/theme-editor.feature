@@ -3,8 +3,8 @@
 #   plugins/theme-editor/ui/ThemeEditorOverlay.qml (the editor in the window.overlays slot)
 #   packages/qml/HalC2/Bricks/ShellWindow.qml (the window.overlays slot)
 #   packages/qml/HalC2/Bricks/AppearanceSettings.qml (picking in core, editing behind the plugin)
-#   apps/desktop-ljos/shell/src/controllers/theme/mod.rs (themeEditor.toggle follows the plugin's window part; the phone shares it)
-#   apps/desktop-ljos/shell/src/controllers/mc_plugin.rs (slot_ready, filesError, a restart fetches again)
+#   apps/desktop/shell/src/controllers/theme/mod.rs (themeEditor.toggle follows the plugin's window part; the phone shares it)
+#   apps/desktop/shell/src/controllers/mc_plugin.rs (slot_ready, filesError, a restart fetches again)
 #   packages/qml/HalC2/Bricks/PluginSettings.qml (a part that did not load, and Restart)
 #   apps/server-ex/priv/bundled-plugins.txt (theme-editor ships with every MC)
 #   docs/user/theme-editor.md

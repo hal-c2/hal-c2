@@ -5,7 +5,7 @@ import * as NodeProcess from "node:process";
 
 import { PluginManifest, pluginManifestJsonSchema } from "@hal-c2/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 const repo = NodePath.resolve(import.meta.dirname, "../../..");
 const decodeManifest = Schema.decodeUnknownSync(PluginManifest);

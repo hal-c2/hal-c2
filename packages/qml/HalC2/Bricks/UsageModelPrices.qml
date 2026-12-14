@@ -59,26 +59,34 @@ Rectangle {
         Repeater {
             model: dialog.model ? dialog.model.targets : []
 
-            delegate: RowLayout {
+            delegate: Item {
                 id: target
 
                 required property var modelData
 
                 Layout.fillWidth: true
-                spacing: 8
+                implicitWidth: rowInner.implicitWidth
+                implicitHeight: rowInner.implicitHeight
 
-                Label {
-                    Layout.fillWidth: true
-                    text: target.modelData.label
-                    wrapMode: Text.Wrap
-                    color: dialog.foreground
-                    font.pixelSize: Theme.type.body.size
-                }
+                RowLayout {
+                    id: rowInner
 
-                Label {
-                    text: target.modelData.status
-                    color: target.modelData.error.length > 0 ? Theme.palette.color("errorForeground", "#f87171") : Theme.palette.color("success", "#22c55e")
-                    font.pixelSize: Theme.type.meta.size
+                    width: parent.width
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: target.modelData.label
+                        wrapMode: Text.Wrap
+                        color: dialog.foreground
+                        font.pixelSize: Theme.type.body.size
+                    }
+
+                    Label {
+                        text: target.modelData.status
+                        color: target.modelData.error.length > 0 ? Theme.palette.color("errorForeground", "#f87171") : Theme.palette.color("success", "#22c55e")
+                        font.pixelSize: Theme.type.meta.size
+                    }
                 }
             }
         }
@@ -94,50 +102,102 @@ Rectangle {
                 Repeater {
                     model: dialog.model ? dialog.model.rows : []
 
-                    delegate: RowLayout {
+                    delegate: Item {
                         id: row
 
                         required property var modelData
 
                         Layout.fillWidth: true
-                        spacing: Theme.space.sm
+                        implicitWidth: priceRowInner.implicitWidth
+                        implicitHeight: priceRowInner.implicitHeight
 
-                        Label {
-                            Layout.preferredWidth: 180
-                            text: row.modelData.model
-                            color: row.modelData.removed ? dialog.muted : dialog.foreground
-                            font.pixelSize: Theme.type.body.size
-                            font.strikeout: row.modelData.removed
-                            elide: Text.ElideMiddle
-                        }
+                        RowLayout {
+                            id: priceRowInner
 
-                        Repeater {
-                            model: dialog.fields
+                            width: parent.width
+                            spacing: Theme.space.sm
 
-                            delegate: ShellTextField {
-                                required property var modelData
-                                readonly property var cell: row.modelData.cells[modelData.key]
+                            Label {
+                                Layout.preferredWidth: 180
+                                text: row.modelData.model
+                                color: row.modelData.removed ? dialog.muted : dialog.foreground
+                                font.pixelSize: Theme.type.body.size
+                                font.strikeout: row.modelData.removed
+                                elide: Text.ElideMiddle
+                            }
+
+                            ShellTextField {
+                                readonly property var field: dialog.fields[0]
+                                readonly property var cell: row.modelData.cells[field.key]
 
                                 Layout.fillWidth: true
                                 enabled: !row.modelData.removed
                                 text: cell.value
                                 placeholderText: cell.placeholder
-                                Accessible.name: qsTr("%1 price of %2").arg(modelData.label).arg(row.modelData.model)
+                                Accessible.name: qsTr("%1 price of %2").arg(field.label).arg(row.modelData.model)
                                 onTextEdited: Shell.dispatch("usagePrices.edit", {
                                     model: row.modelData.model,
-                                    field: modelData.key,
+                                    field: field.key,
                                     value: text
                                 })
                             }
-                        }
 
-                        ShellButton {
-                            objectName: "priceReset-" + row.modelData.model
-                            subtle: true
-                            text: row.modelData.removed ? qsTr("Undo") : qsTr("Reset to automatic")
-                            onClicked: Shell.dispatch(row.modelData.removed ? "usagePrices.restore" : "usagePrices.remove", {
-                                model: row.modelData.model
-                            })
+                            ShellTextField {
+                                readonly property var field: dialog.fields[1]
+                                readonly property var cell: row.modelData.cells[field.key]
+
+                                Layout.fillWidth: true
+                                enabled: !row.modelData.removed
+                                text: cell.value
+                                placeholderText: cell.placeholder
+                                Accessible.name: qsTr("%1 price of %2").arg(field.label).arg(row.modelData.model)
+                                onTextEdited: Shell.dispatch("usagePrices.edit", {
+                                    model: row.modelData.model,
+                                    field: field.key,
+                                    value: text
+                                })
+                            }
+
+                            ShellTextField {
+                                readonly property var field: dialog.fields[2]
+                                readonly property var cell: row.modelData.cells[field.key]
+
+                                Layout.fillWidth: true
+                                enabled: !row.modelData.removed
+                                text: cell.value
+                                placeholderText: cell.placeholder
+                                Accessible.name: qsTr("%1 price of %2").arg(field.label).arg(row.modelData.model)
+                                onTextEdited: Shell.dispatch("usagePrices.edit", {
+                                    model: row.modelData.model,
+                                    field: field.key,
+                                    value: text
+                                })
+                            }
+
+                            ShellTextField {
+                                readonly property var field: dialog.fields[3]
+                                readonly property var cell: row.modelData.cells[field.key]
+
+                                Layout.fillWidth: true
+                                enabled: !row.modelData.removed
+                                text: cell.value
+                                placeholderText: cell.placeholder
+                                Accessible.name: qsTr("%1 price of %2").arg(field.label).arg(row.modelData.model)
+                                onTextEdited: Shell.dispatch("usagePrices.edit", {
+                                    model: row.modelData.model,
+                                    field: field.key,
+                                    value: text
+                                })
+                            }
+
+                            ShellButton {
+                                objectName: "priceReset-" + row.modelData.model
+                                subtle: true
+                                text: row.modelData.removed ? qsTr("Undo") : qsTr("Reset to automatic")
+                                onClicked: Shell.dispatch(row.modelData.removed ? "usagePrices.restore" : "usagePrices.remove", {
+                                    model: row.modelData.model
+                                })
+                            }
                         }
                     }
                 }

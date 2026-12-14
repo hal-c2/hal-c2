@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35258
+#   https://github.com/pingdotgg/t3code/pull/36839
+#   https://github.com/pingdotgg/t3code/pull/28581
 #   https://github.com/pingdotgg/t3code/pull/23198
 #   https://github.com/pingdotgg/t3code/pull/29905
 #   https://github.com/pingdotgg/t3code/pull/15477
@@ -6,6 +9,7 @@
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/25610
 #   https://github.com/pingdotgg/t3code/pull/30401
+#   https://github.com/pingdotgg/t3code/pull/34016
 #   https://github.com/hal-c2/hal-c2/issues/1342
 #   packages/contracts/src/orchestrationV2.ts (thread.model-selection.set, thread.model-selection-updated,
 #     provider.switch, thread.provider-switched, context-handoff.updated, provider-thread.updated,
@@ -22,6 +26,11 @@
 #     ProviderTurnStartService.ts (which changes reuse, restart or replace a session)
 #   apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts (queued provider
 #     switches, unsupported handoff, queued capability)
+#   https://github.com/pingdotgg/t3code/pull/28195
+#   https://github.com/pingdotgg/t3code/pull/34847
+#   https://github.com/pingdotgg/t3code/pull/34926
+#   https://github.com/pingdotgg/t3code/pull/35029
+#   https://github.com/pingdotgg/t3code/pull/24641
 Feature: Changing model and provider mid-thread
   A thread can change model or move to another provider between turns. The next
   run starts the new provider's thread with the conversation handed over as a
@@ -607,3 +616,80 @@ Feature: Changing model and provider mid-thread
       | capability           | degradation                                                     |
       | nest checkpoints     | captures subagent work in the parent's root scope               |
       | rewind natively      | refuses the rewind and explains the provider cannot roll back   |
+
+  # Upstream #34016: a run the provider ended as cancelled after it started was not handed off.
+  @backlog @mc
+  Scenario: A started run that the provider cancelled is handed to the next provider
+    Given a Claude run started and the provider reported it cancelled
+    When the user's next message switches the thread to Codex
+    Then Codex is given that run's prompt and response
+    But a queued message cancelled before it started is not handed off
+  # Upstream #28195: when the provider's conversation could not be resumed, a fresh one was
+  # started from a summary and the thread did not say so.
+  @backlog @mc @shared
+  Scenario: A provider conversation that cannot be resumed shows a context handoff
+    Given the provider's conversation of the thread can no longer be resumed
+    When the user sends the next message
+    Then the thread marks "Context handoff" above it
+    And the agent continues from a summary of the thread
+  # Upstream #34847: a trimmed context handoff told the next provider to read from the start of the
+  # thread instead of naming the specific omitted items.
+  @backlog @mc @priority-low
+  Scenario: A trimmed context handoff names the omitted item ids and count of older omitted items
+    Given a long thread has more than 20 items trimmed from its context handoff
+    When the thread hands off to another provider
+    Then the handoff lists up to 20 omitted item ids and states how many older items were omitted
+  # Upstream #34926: when a provider reported no token usage, the handoff budget compared stored
+  # history bytes directly against the token limit instead of estimating tokens (bytes / 4),
+  # dropping the provider's native session on round-trip switches.
+  @backlog @mc
+  Scenario: Handoff history budget estimates tokens from bytes when a provider reports no token usage
+    Given a thread's provider reported no token usage and its stored history fits within the token budget when estimated at 4 bytes per token
+    When the user switches away to another provider and switches back
+    Then the original provider's native session is kept instead of being replaced by a summary handoff
+
+  # Upstream #35029: changing runtime mode, workspace or model/provider on a thread could detach a
+  # Claude session while its background commands, monitors or subagents were still running; the
+  # thread update path now refuses those mutations just like message sends.
+  @backlog @mc @plugin-claude @priority-high
+  Scenario: Thread setting changes that would detach a Claude session are refused while background work runs
+    Given a Claude thread has active background commands, monitors or subagents
+    When a client tries to change the thread's runtime mode, workspace or switch its provider or model in a way that would detach the session
+    Then the MC refuses the change while background work is still running
+    And the active Claude session and its background work continue undisturbed
+
+  # Upstream #36839: provider switches on portable forks keep inherited conversation.
+  @backlog @mc @priority-high
+  Scenario Outline: A full provider handoff includes a portable fork's inherited conversation
+    Given a portable fork has completed its first turn
+    When a <switch> switch sends full context to a new provider
+    Then the provider receives the inherited conversation before the fork's own messages
+
+    Examples:
+      | switch |
+      | direct |
+      | queued |
+
+  # Upstream #35258: a setting change no longer detaches a busy session kept from an earlier hand-off.
+  @backlog @mc @priority-high
+  Scenario: A settings change preserves background work from an earlier handoff
+    Given a queued provider switch left the previous session running background work
+    And the new provider finished its turn
+    When the user selects a third provider
+    Then the original session stays attached until its work ends
+
+  # Upstream #24641: a detached thread with no live session and no native provider thread reference
+  # blocked switching providers even though portable history handoff does not need a native handle.
+  @backlog @desktop @mobile
+  Scenario: A detached thread can switch providers using portable history handoff
+    Given a thread is detached with prior conversation history, no live session and no native provider thread reference
+    When the user switches the thread to a different provider and sends a message
+    Then the provider switch is allowed and hands off the thread using portable conversation history
+
+  # Upstream #28581: switching a thread to another provider kept showing the retired provider's
+  # last turn token usage in the context meter under the new model's name.
+  @backlog @desktop @mc
+  Scenario: Switching providers scopes the context meter to the active provider thread
+    Given a thread previously ran turns on one provider that reported turn token usage
+    When the thread switches to a different provider whose conversation has not reported usage yet
+    Then the context meter reflects only the active provider thread's usage instead of the retired provider's count

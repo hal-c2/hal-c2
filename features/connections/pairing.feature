@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35690
+#   https://github.com/pingdotgg/t3code/pull/35069
 #   https://github.com/pingdotgg/t3code/pull/27817
 #   https://github.com/pingdotgg/t3code/pull/22089
 #   https://github.com/pingdotgg/t3code/pull/23343
@@ -37,6 +39,10 @@
 #   https://github.com/pingdotgg/t3code/pull/26318
 #   https://github.com/pingdotgg/t3code/pull/28529
 #   https://github.com/pingdotgg/t3code/pull/29684
+#   https://github.com/pingdotgg/t3code/pull/34741
+#   https://github.com/pingdotgg/t3code/pull/34743
+#   https://github.com/pingdotgg/t3code/pull/34744
+#   https://github.com/pingdotgg/t3code/pull/35042
 
 Feature: Pairing a client with an environment
   Pairing turns a one-time link into a lasting session for one device. Links are minted on
@@ -457,3 +463,51 @@ Feature: Pairing a client with an environment
       | from    | to      |
       | latest  | nightly |
       | nightly | latest  |
+
+  # Upstream #34741: Tailscale Serve always forwarded to 127.0.0.1 even when the MC bound to a
+  # specific non-loopback --host address.
+  @backlog @mc
+  Scenario: Tailscale Serve forwards to the host address the MC is bound to
+    Given the MC is bound to a specific non-loopback host address such as "100.64.0.10"
+    When the operator pairs over Tailscale Serve
+    Then Tailscale Serve forwards to "100.64.0.10" rather than "127.0.0.1"
+
+  # Upstream #34743: Tailscale Serve setup hung until timeout when the tailscale command printed a
+  # large success summary to stdout without stdout being drained.
+  @backlog @mc
+  Scenario: Tailscale Serve setup completes even when tailscale prints a long success summary
+    Given the tailscale serve command writes a large summary to standard output before exiting
+    When the operator pairs over Tailscale Serve
+    Then setup drains standard output and completes without timing out
+
+  # Upstream #34744: pairing advertised a Tailscale HTTPS address even when probing it did not
+  # return a valid MC descriptor.
+  @backlog @mc
+  Scenario: A Tailscale HTTPS pairing address is advertised only when it answers with a valid MC descriptor
+    Given Tailscale Serve is configured for the MC's port
+    When probing the Tailscale HTTPS address fails or returns something other than this MC's descriptor
+    Then pairing does not advertise that Tailscale HTTPS address
+  # Upstream #35042: starting a second MC with Tailscale Serve took the route from a live MC, and
+  # a route left pointing at a dead loopback port after an unclean exit was never repaired.
+  @backlog @mc @priority-high
+  Scenario: Tailscale Serve leaves a live server's route alone and repairs one left on a dead port
+    Given another live server already answers on the Tailscale Serve port
+    When a second MC starts with Tailscale Serve enabled
+    Then the second MC leaves the existing route alone and warns that the port already serves another server or app
+    When the first server dies uncleanly leaving the route pointing at a dead loopback port
+    Then the surviving MC detects the dead route on its periodic check and repairs Tailscale Serve to point at itself
+    But if the user removes the route entirely with "tailscale serve off", the MC respects that and does not re-add it
+
+  # Upstream #35690: t3 pair's protocol mismatch hint keeps --base-dir.
+  @backlog @mc
+  Scenario: Pairing advice preserves a custom home
+    Given the pairing command and MC speak different protocols
+    When the operator requests a link for a custom home containing spaces
+    Then the suggested command selects the same home as one quoted argument
+
+  # Upstream #35069: pairing codes typed in hyphen- or space-separated groups are accepted.
+  @backlog @mc @shared @priority-high
+  Scenario: A pairing code accepts spaces and hyphens between groups
+    Given the MC issued the code "K7QX2MRP9TWD"
+    When the user enters "k7qx-2mrp 9twd"
+    Then the device pairs using the issued code

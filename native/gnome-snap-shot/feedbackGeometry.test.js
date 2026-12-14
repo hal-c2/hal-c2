@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it } from "bun:test";
 import { captureDestinationFrame, findCaptureDestination } from "./feedbackGeometry.js";
 
 const window = (pid, title) => ({ get_pid: () => pid, get_title: () => title });

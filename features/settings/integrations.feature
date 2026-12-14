@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25874
 #   https://github.com/pingdotgg/t3code/pull/22002
 #   https://github.com/pingdotgg/t3code/pull/17569
 #   https://github.com/pingdotgg/t3code/pull/17688
@@ -33,6 +34,7 @@ Feature: Integrations settings
     # The Qt desktop draws pages in its own browser (preview/surfaces.feature), but its
     # Integrations page does not hold these defaults yet, so they wait for it there.
 
+    # Upstream #25874: New tabs inherit saved zoom and appearance.
     @backlog @desktop
     Scenario Outline: A browser default applies to new browser tabs
       When the user sets the default <setting> to <value>

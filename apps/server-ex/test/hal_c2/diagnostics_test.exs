@@ -162,4 +162,34 @@ defmodule HalC2.DiagnosticsTest do
     assert HalC2.Diagnostics.history_bounds(600_000.9, 1_500.7) == {600_000, 1_500}
     assert HalC2.Diagnostics.history_bounds("x", nil) == {1_000, 1_000}
   end
+
+  # A payload missing a field, or with one of the wrong type, is a bad request: refused
+  # with a message the client can show, never a crash in the MC's log.
+  test "a process signal without its pid, start time or signal is refused" do
+    for input <- [
+          %{},
+          %{"pid" => 123, "signal" => "SIGINT"},
+          %{"pid" => "123", "startTimeMs" => 0, "signal" => "SIGINT"},
+          %{"pid" => 123, "startTimeMs" => "0", "signal" => "SIGINT"},
+          %{"pid" => 0, "startTimeMs" => 0, "signal" => "SIGINT"},
+          []
+        ] do
+      assert {:error, "server.signalProcess needs a pid, startTimeMs and signal"} =
+               HalC2.Rpc.handle("server.signalProcess", input)
+    end
+  end
+
+  test "a process's resource history without its window is refused" do
+    for input <- [%{}, %{"windowMs" => 60_000}, %{"bucketMs" => 1_000}, []] do
+      assert {:error, "server.getProcessResourceHistory needs a windowMs and a bucketMs"} =
+               HalC2.Rpc.handle("server.getProcessResourceHistory", input)
+    end
+  end
+
+  test "the MC's resource telemetry history without its window is refused" do
+    for input <- [%{}, %{"windowMs" => 60_000}, %{"bucketMs" => 1_000}, []] do
+      assert {:error, "server.getResourceTelemetryHistory needs a windowMs and a bucketMs"} =
+               HalC2.Rpc.handle("server.getResourceTelemetryHistory", input)
+    end
+  end
 end

@@ -1089,6 +1089,56 @@ QtObject {
         icon(48, z, "#9cc8ff");
     }
 
+    // A fire's frames, 16×24 each on an 18-wide grid as a sprite sheet's are:
+    // three of flames, two of foam smothering them, three of smoke thinning
+    // out. The bottom row is where it burns.
+    function paintFire(ctx) {
+        ctx.clearRect(0, 0, 144, 24);
+        const red = "#e04a2a", orange = "#f59a23", yellow = "#ffd84a", core = "#fff1b8", soot = "rgba(58,54,64,0.8)";
+        const flames = [
+            [[[2, 16, 12, 8, red], [3, 12, 4, 4, red], [8, 10, 4, 6, red], [6, 8, 2, 4, red], [11, 13, 2, 3, red]],
+             [[4, 17, 8, 7, orange], [4, 14, 3, 3, orange], [9, 12, 2, 5, orange], [5, 19, 6, 5, yellow], [6, 16, 2, 3, yellow], [9, 15, 1, 3, yellow], [6, 21, 4, 3, core], [7, 3, 3, 3, soot], [5, 0, 3, 3, soot]]],
+            [[[2, 16, 12, 8, red], [2, 13, 4, 3, red], [6, 9, 4, 7, red], [10, 11, 3, 5, red], [8, 6, 2, 3, red]],
+             [[4, 17, 8, 7, orange], [3, 15, 3, 2, orange], [7, 12, 3, 5, orange], [10, 14, 2, 3, orange], [5, 19, 6, 5, yellow], [7, 15, 2, 4, yellow], [10, 17, 1, 2, yellow], [6, 21, 4, 3, core], [9, 2, 3, 3, soot], [6, 0, 2, 2, soot]]],
+            [[[2, 16, 12, 8, red], [4, 11, 3, 5, red], [9, 9, 3, 7, red], [12, 13, 2, 3, red], [3, 14, 2, 2, red], [10, 7, 2, 2, red]],
+             [[4, 17, 8, 7, orange], [5, 13, 2, 4, orange], [9, 12, 2, 5, orange], [5, 19, 6, 5, yellow], [5, 16, 2, 3, yellow], [9, 16, 2, 3, yellow], [6, 21, 4, 3, core], [6, 3, 3, 3, soot], [8, 0, 3, 2, soot]]]
+        ];
+        for (const [i, [main, over]] of flames.entries())
+            paintCell(ctx, [[], main, over], i * 18, 0, false);
+        // Foam heaped on what is left of the flames.
+        const foam = "#f4f6fa", foamShade = "#c9d3de";
+        for (let i = 0; i < 2; i++) {
+            const k = i ? 1 : 0;
+            paintCell(ctx, [[], [[3 + k, 14, 4, 4, foam], [7, 12 + k, 5, 5, foam], [2, 17, 12, 7, foam], [11 - k, 15, 3, 3, foam]],
+                            [[4, 20, 3, 2, foamShade], [9, 21 - k, 3, 2, foamShade], [6 + k, 9, 1, 2, orange], [12, 18 + k, 1, 1, foamShade], [1 + k, 12 - k, 2, 2, foam], [12 - k, 10 + k, 2, 2, foam]]], (3 + i) * 18, 0, false);
+        }
+        // Smoke drifting up from the charred thing, a little less each frame.
+        const smoke = ["rgba(96,92,104,0.85)", "rgba(120,116,128,0.7)", "rgba(150,146,156,0.5)"];
+        for (let i = 0; i < 3; i++) {
+            const s = smoke[i];
+            const r = (x, y, w, h) => rect(ctx, s, (5 + i) * 18 + x, y, w, h);
+            r(5, 17 - i * 2, 6, 5);
+            r(3 + i, 11 - i * 2, 5, 5);
+            r(8 - i, 5 - i, 4, 4);
+            if (i < 2)
+                r(5 + i, 0, 3, 3);
+            rect(ctx, "#2a2630", (5 + i) * 18 + 4, 22, 8, 2);
+        }
+    }
+
+    // A fire extinguisher held at the hip, 6×9, its hose to the `left` or right.
+    function paintHeld(ctx, left) {
+        ctx.clearRect(0, 0, 6, 9);
+        const O = "#211d2a", bx = left ? 1 : 0, hose = left ? 0 : 5;
+        rect(ctx, O, bx + 1, 0, 3, 2);
+        rect(ctx, O, bx, 1, 5, 8);
+        rect(ctx, "#d8343a", bx + 1, 2, 3, 6);
+        rect(ctx, "#f0656a", bx + 1, 2, 1, 5);
+        rect(ctx, "#f2efe8", bx + 1, 5, 3, 1);
+        rect(ctx, "#3a3542", bx + 2, 0, 1, 1);
+        rect(ctx, O, hose, 2, 1, 4);
+    }
+
     // ── Painting the room ───────────────────────────────────────────────────
 
     function rect(ctx, c, x, y, w, h) {

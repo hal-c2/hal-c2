@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36422
+#   https://github.com/pingdotgg/t3code/pull/32109
+#   https://github.com/pingdotgg/t3code/pull/32560
 #   https://github.com/pingdotgg/t3code/pull/24605
 #   https://github.com/pingdotgg/t3code/pull/32408
 #   https://github.com/pingdotgg/t3code/pull/24609
@@ -29,6 +32,9 @@
 #   https://github.com/pingdotgg/t3code/pull/22709
 #   https://github.com/pingdotgg/t3code/pull/24246
 #   https://github.com/pingdotgg/t3code/pull/28400
+#   https://github.com/pingdotgg/t3code/pull/19573
+#   https://github.com/pingdotgg/t3code/pull/35434
+#   https://github.com/pingdotgg/t3code/pull/35502
 
 @plugin-grok @mc @priority-low
 Feature: Grok
@@ -490,7 +496,8 @@ Feature: Grok
     Then the Grok process and every process it started are ended
     And the next message starts a fresh Grok process on the same conversation
 
-  @backlog
+  # Upstream #36422: Grok queues follow-ups without interrupting the current command.
+  @backlog @shared
   Scenario Outline: A message sent while a Grok turn is open does not end Grok's background work
     Given a Grok turn that <state>
     When the user steers the thread with a new message
@@ -499,7 +506,8 @@ Feature: Grok
 
     Examples:
       | state                                     | outcome                                           |
-      | is still answering                        | Grok is asked to cancel only what it is answering |
+      | is still answering                        | the message queues until the answer is finished   |
+      | is running a foreground command           | the message queues and the command keeps running  |
       | has answered and waits on background work | Grok is not asked to cancel anything              |
 
   Scenario: A Grok failure that is not a usage limit shows Grok's own message and code
@@ -848,3 +856,41 @@ Feature: Grok
     And Grok then sends an update for the command without a result
     When the turn ends
     Then the command reads as failed, not running and not succeeded
+
+  # Upstream #19573: Grok ran every turn at its default reasoning effort whatever the user chose.
+  @backlog
+  Scenario: Grok runs a turn at the reasoning effort the user chose
+    Given the user chose the reasoning effort "high" for a Grok model
+    When the user sends a message
+    Then Grok runs the turn at effort "high"
+  # Upstream #32560: a GROK_HOME starting with "~" was passed as written, and Grok used a folder
+  # named "~" in the thread's workspace.
+  @backlog @mc @plugin-grok @priority-low
+  Scenario: A Grok home starting with "~" is the user's home
+    Given the Grok instance's environment sets GROK_HOME to "~/.grok-work"
+    When Grok starts for a thread or in a terminal
+    Then it uses ".grok-work" in the user's home folder
+  # Upstream #35434: Grok wraps MCP tool results in output.OkayOutput, so html_render tool
+  # outputs were not recognized and published HTML pages did not render above Grok's reply.
+  @backlog @shared
+  Scenario: Published html_render pages render inline for Grok threads
+    Given a Grok thread calls "html_render" and Grok wraps the MCP result inside "output.OkayOutput"
+    When the turn completes
+    Then the published HTML page renders inline above Grok's reply
+
+  # Upstream #35502: Grok's ACP adapter now normalizes Grok's use_tool wrapper and OkayOutput/Error
+  # results into standard MCP tool calls and results for every MCP server, replacing #35434's
+  # shared OkayOutput parser branch.
+  @backlog @shared
+  Scenario: Grok MCP tool calls are stored with their real server, tool, arguments and result
+    Given a Grok thread calls an MCP tool on any connected MCP server through Grok's "use_tool" wrapper
+    When the tool call succeeds or returns an error
+    Then the Grok adapter normalizes the call into the real MCP server, tool name, arguments and standard CallToolResult
+    And failed Grok MCP calls are marked as errors while successful ones such as "html_render" work like any MCP tool
+
+  # Upstream #32109: Grok runs complete when a background dev server keeps running.
+  @backlog @shared
+  Scenario: An unattended development server lets Grok finish
+    Given a delegated Grok task launched a background server it is not waiting for
+    When Grok gives its final answer
+    Then the run completes and the parent wakes while the server keeps running
