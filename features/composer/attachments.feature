@@ -41,6 +41,10 @@
 #   https://github.com/pingdotgg/t3code/pull/30848
 #   https://github.com/pingdotgg/t3code/pull/29796
 #   https://github.com/pingdotgg/t3code/pull/29827
+#   https://github.com/pingdotgg/t3code/pull/33092
+#   https://github.com/pingdotgg/t3code/pull/33949
+#   https://github.com/pingdotgg/t3code/pull/34087
+#   https://github.com/pingdotgg/t3code/pull/35265
 
 Feature: Attaching images and files to a message
   The user adds images and files to a turn by choosing, dropping, pasting or
@@ -752,3 +756,41 @@ Feature: Attaching images and files to a message
     When the user sends a message with a "budget.xlsx" whose sheets are larger than the agent is given
     Then the agent's text for "budget.xlsx" ends where the limit was reached
     And it says once that the rest was left out
+
+  # Upstream #33092: sending waited for every attachment to finish uploading.
+  @backlog @shared
+  Scenario: A message can be sent while its attachments upload
+    Given "design.pdf" is still uploading in the draft
+    When the user sends "review this"
+    Then "review this" shows in the thread at once and the composer clears
+    And the turn starts once "design.pdf" has uploaded
+
+  # Upstream #33092: a failed upload puts the message back like any failed send.
+  @backlog @shared
+  Scenario: A message whose attachment fails to upload goes back to the composer
+    Given the user sent "review this" while "design.pdf" was uploading
+    When the upload of "design.pdf" fails
+    Then the composer holds "review this" and "design.pdf" with a way to retry it
+    And no turn starts
+  # Upstream #33949: an image whose thumbnail failed lost its preview while it was prepared.
+  @backlog @shared @priority-low
+  Scenario: An attached image keeps its preview while it is prepared
+    Given the user attaches a HEIC photo
+    When its thumbnail cannot be made
+    Then the attachment still shows the photo
+    And it says it is preparing until it is ready
+
+  # Upstream #34087: attaching a larger image on the phone crashed on its upload progress.
+  @backlog @mobile @priority-high
+  Scenario: Attaching a large image on the phone shows its upload progress
+    When the user attaches a large image on a slow connection
+    Then the upload's progress advances until it is sent
+  # Upstream #35265: pasting an image already in the draft briefly flashed an extra "Preparing"
+  # tile while compressing before deduplication dropped it.
+  @backlog @desktop
+  Scenario: Pasting an image already in the draft does not flash a preparing tile
+    Given the composer draft already has a pasted screenshot attached
+    When the user pastes the same image again
+    Then no extra preparing tile flashes in the attachment strip
+    And only one copy of the image remains in the draft
+    But a different image with the same filename, type and byte size is still attached once compressed

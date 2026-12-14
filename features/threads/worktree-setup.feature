@@ -11,6 +11,8 @@
 #   apps/mobile/src/features/threads/worktree-setup-state.ts
 #   packages/client-runtime/src/worktreeSetup.ts (which setup the conversation shows)
 #   https://github.com/pingdotgg/t3code/pull/13673 (setup shell closes after a successful script)
+#   https://github.com/pingdotgg/t3code/pull/34781
+#   https://github.com/pingdotgg/t3code/pull/34813
 
 Feature: Preparing a new thread's worktree
   A thread started in a new worktree waits while the worktree is made and the project's
@@ -286,3 +288,19 @@ Feature: Preparing a new thread's worktree
     And the setup fails before the worktree exists
     When the user retries the setup
     Then the follow-up goes after the first turn, in the new worktree
+
+  # Upstream #34781: a new worktree thread started the agent before the generated branch rename
+  # finished, so the agent ran on the temporary branch name.
+  @backlog @mc
+  Scenario: A new worktree thread's agent starts on its renamed branch
+    Given the user starts a new worktree thread whose generated branch name is "fix/cart-rounding"
+    When workspace preparation runs
+    Then the branch rename completes before the agent's first turn starts on "fix/cart-rounding"
+
+  # Upstream #34813: when renaming a new worktree's temporary branch failed, the thread kept the
+  # temporary branch silently.
+  @backlog @mc @shared @priority-low
+  Scenario: A worktree thread whose branch rename fails posts a durable notice
+    Given renaming a new worktree's temporary branch fails during workspace preparation
+    When the thread proceeds on the temporary branch
+    Then a durable "Branch not renamed" notice is posted in the thread

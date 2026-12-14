@@ -52,6 +52,11 @@
 #   https://github.com/pingdotgg/t3code/pull/30567
 #   https://github.com/pingdotgg/t3code/pull/29615
 #   https://github.com/pingdotgg/t3code/pull/29880
+#   https://github.com/pingdotgg/t3code/pull/33627
+#   https://github.com/pingdotgg/t3code/pull/33629
+#   https://github.com/pingdotgg/t3code/pull/22347
+#   https://github.com/pingdotgg/t3code/pull/28056
+#   https://github.com/pingdotgg/t3code/pull/35090
 
 Feature: Reviewing working tree and branch changes
   Beside a thread the user reviews what changed in the checkout, either uncommitted work
@@ -321,6 +326,7 @@ Feature: Reviewing working tree and branch changes
     Then every file is shown open again
 
   # Upstream #14623: find in the diff panel and a pull request's code, not only rows on screen.
+  # Upstream #33627: moved find onto the diff library's own find, still searching folded files and hidden lines.
   @backlog @desktop
   Scenario: Find in a diff searches every file, including what is not shown
     Given the diff has "retry" on a removed line, in a collapsed file and in unchanged lines between changes
@@ -750,3 +756,35 @@ Feature: Reviewing working tree and branch changes
     And "README.md" was edited in another editor
     When the user opens the diff panel again
     Then it shows the edit to "README.md"
+
+  # Upstream #33629: after the diff refreshed, expanding unmodified lines fetched them but showed nothing.
+  @backlog @desktop
+  Scenario: Expanding hidden lines works after the diff refreshes
+    Given a file in the diff has "12 unmodified lines" folded between changes
+    And the diff was fetched again without changes when the window regained focus
+    And the user unfolded the file
+    When the user expands the 12 unmodified lines
+    Then they are shown
+  # Upstream #22347: going to Settings or another thread and back reset the diff panel to
+  # Changes, although the choice is kept per thread.
+  @backlog @shared
+  Scenario: A thread's diff comparison is kept when the user comes back to it
+    Given the user chose Uncommitted in the diff panel of "Build search"
+    When the user opens Settings and another thread, then goes back to "Build search"
+    Then the diff panel of "Build search" still compares Uncommitted
+  # Upstream #28056: expanding unchanged lines while an agent kept editing the files threw, and
+  # took the whole app to its error screen.
+  @backlog @desktop @priority-high
+  Scenario: Expanding unchanged lines of a file that changed since the diff was read does not fail
+    Given the working tree diff shows "src/cart.ts"
+    And an agent changes "src/cart.ts" again
+    When the user expands the unchanged lines of "src/cart.ts"
+    Then the diff shows the file as it is now
+    And the rest of the app keeps working
+  # Upstream #35090: returning to a long diff tab from a thread in another repository dropped the
+  # saved scroll position when the scrolled file lay beyond the initially rendered batch.
+  @backlog @desktop @priority-low
+  Scenario: Returning to a diff tab from another repository restores a scroll position deep in the diff
+    Given the user scrolled far down the diff tab of a thread with many changed files
+    When the user switches to a thread in another repository and returns
+    Then the diff tab keeps loading files until the saved scroll position is reachable and restores it

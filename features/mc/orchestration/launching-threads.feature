@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34279
+#   https://github.com/pingdotgg/t3code/pull/29328
+#   https://github.com/pingdotgg/t3code/pull/30802
 #   https://github.com/pingdotgg/t3code/pull/29563
 #   https://github.com/pingdotgg/t3code/pull/30721
 #   https://github.com/pingdotgg/t3code/pull/23802
@@ -12,6 +15,9 @@
 #   apps/server/src/orchestration-v2/ThreadLaunchService.ts (reusing a thread, cancelled setup)
 #   apps/server/src/orchestration-v2/Orchestrator.ts (workspace preparation item, interrupt before start)
 #   https://github.com/pingdotgg/t3code/pull/15326
+#   https://github.com/pingdotgg/t3code/pull/34529
+#   https://github.com/pingdotgg/t3code/pull/34696
+#   https://github.com/pingdotgg/t3code/pull/34812
 Feature: Launching a thread with its first message
   Launching creates a thread in the project root, an existing worktree, or a new
   worktree, and sends its first message. A new worktree is prepared before the
@@ -255,3 +261,61 @@ Feature: Launching a thread with its first message
     When the operator starts a thread from the command line in "~/My Project"
     Then the thread starts in "My Project", not "shop"
     And listing threads from the command line for "~/My Project" lists that project's threads
+
+  # Upstream #34279: a launch asking for a worktree in a project that is not a git repository was
+  # accepted and then failed while the worktree was made.
+  @backlog @mc
+  Scenario: A worktree launch in a project that is not a git repository is refused
+    Given the project "notes" is a folder that is not a git repository
+    When an agent launches a thread in "notes" in a new worktree
+    Then the launch is refused saying "notes" is not a git repository
+    And no thread is created
+
+  # Upstream #29328: git cannot hold "werkstatt/baseline" beside a branch "werkstatt", so such a
+  # launch was accepted and failed while the worktree was made.
+  @backlog @mc
+  Scenario Outline: A worktree launch refuses a branch an existing branch blocks
+    Given the project "shop" has the local branch "<existing>"
+    When an agent launches a thread in "shop" in a new worktree on the branch "<asked>"
+    Then the launch is refused naming "<existing>" as the branch in the way
+    And no thread is created
+
+    Examples:
+      | existing     | asked              |
+      | werkstatt    | werkstatt/baseline |
+      | foo/bar      | foo                |
+  # Upstream #30802: running hal-c2 thread start or list from inside a git worktree failed to find the parent project.
+  @backlog @mc
+  Scenario Outline: Command-line thread start and list resolve the project from inside its git worktrees
+    Given <setup>
+    When the operator runs "hal-c2 thread start" or "hal-c2 thread list" from inside a git worktree of "shop"
+    Then <outcome>
+
+    Examples:
+      | setup                                                                              | outcome                                                                 |
+      | "shop" is registered as a project and its worktree is not separately registered    | the command resolves to "shop"                                          |
+      | both "shop" and one of its worktrees are separately registered as projects         | the command reports the matching projects and asks the user to pick one |
+  # Upstream #34529: CLI thread commands treated a stale server-runtime.json from a dead server as
+  # live and failed with a connection error instead of reporting no server is running.
+  @backlog @mc
+  Scenario: Thread CLI commands ignore a stale runtime file whose server process is gone
+    Given the runtime state file names a process that is no longer running
+    When the operator runs "hal-c2 thread list"
+    Then the command skips the dead server and reports that no server is running
+
+  # Upstream #34696: "thread --wait" returned an interim reply in the gap after an awaited
+  # background task ended and before the resulting wake run started.
+  @backlog @mc @priority-high
+  Scenario: Thread --wait returns only after awaited background work and its wake turn finish
+    Given an operator launches a thread with "--wait"
+    And the agent starts a background command, awaits it, and ends its first turn
+    When the background command finishes and triggers the wake turn
+    Then "--wait" stays blocked through the gap and returns the wake turn's final reply
+
+  # Upstream #34812: threads launched in a project's main folder without an explicit branch left
+  # their recorded branch empty instead of recording the folder's current git branch.
+  @backlog @mc @priority-low
+  Scenario: A thread launched in the project folder records its current git branch
+    Given the project "demo" is checked out on branch "feature/payments"
+    When a thread is launched in the project folder without specifying a branch
+    Then the thread records "feature/payments" as its branch

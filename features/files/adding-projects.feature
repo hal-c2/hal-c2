@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28219
+#   https://github.com/pingdotgg/t3code/pull/29947
+#   https://github.com/pingdotgg/t3code/pull/34487
 #   https://github.com/pingdotgg/t3code/pull/24915
 #   https://github.com/pingdotgg/t3code/pull/30798
 #   https://github.com/pingdotgg/t3code/pull/26068
@@ -51,6 +54,10 @@
 #   https://github.com/pingdotgg/t3code/pull/24904
 #   https://github.com/pingdotgg/t3code/pull/31642
 #   https://github.com/pingdotgg/t3code/pull/29843
+#   https://github.com/pingdotgg/t3code/pull/22226
+#   https://github.com/pingdotgg/t3code/pull/23289
+#   https://github.com/pingdotgg/t3code/pull/34978
+#   https://github.com/pingdotgg/t3code/pull/35202
 
 Feature: Adding projects
   A project is a folder on an environment. The user adds one by picking a folder on that
@@ -205,6 +212,7 @@ Feature: Adding projects
       Then an empty list is returned without an error
 
     # Upstream #28064: a reopened folder browser showed the listing it had cached minutes before.
+    # Upstream #23289: the same fix for the add-project folder picker on desktop and phone.
     @backlog @shared
     Scenario: Reopening the folder browser shows folders added or removed since
       Given the user browsed "/home/sam/code" and closed the folder browser
@@ -314,12 +322,21 @@ Feature: Adding projects
       Then the MC answers that the method is not served
       And projects are listed from the shell stream and changed through project mutations
 
+    # Upstream #28219: creating a project on a machine without Git said only that the folder
+    # could not be created.
+    @backlog @mc
+    Scenario: Creating a project on a machine without Git says Git is missing
+      Given Git is not installed on the MC's machine
+      When the user creates a new project "shop"
+      Then the user is told "Git isn't installed on this machine. Install Git to create a project."
+
   Rule: Adding a project on the phone
 
     # The phone walks through source, repository and destination one screen at a time.
     @backlog @mobile
     Scenario: The phone offers a local folder and every way to clone
       Given "laptop" has a GitHub CLI and a GitLab CLI that are signed in
+      And GitLab is turned on in Settings > Source control
       When the user starts adding a project on the phone
       Then the user is offered a local folder
       And the user is offered a Git URL, a GitHub repository and a GitLab repository
@@ -532,6 +549,32 @@ Feature: Adding projects
       And dropping "/home/sam/shop" failed
       When the user drops "/home/sam/shop" again
       Then the project "shop" is listed for "laptop"
+
+    # Upstream #35202: dropping one or more folders on the desktop sidebar adds or unarchives
+    # each project, opens a thread in the last one, accepts folder drops over thread rows, and
+    # explains when a plain file is dropped outside a thread row. Kept beside the existing
+    # passing window-drop scenarios above.
+    @backlog @desktop
+    Scenario: Dropping one or more folders on the sidebar adds them as projects
+      Given the desktop app is connected to its own local environment
+      When the user drags local folders over the sidebar
+      Then the sidebar shows a drop target
+      When the user drops two local folders on the sidebar, one archived and one new
+      Then the archived project is unarchived and the new project is added
+      And a new thread opens in the last dropped project
+
+    # Upstream #35202: a folder dropped on a thread row adds a project while a plain file
+    # dropped outside a thread row explains that only folders can be added as projects.
+    @backlog @desktop
+    Scenario Outline: Sidebar drops tell folders and plain files apart
+      Given the desktop app is connected to its own local environment
+      When the user drops <item> <where>
+      Then <outcome>
+
+      Examples:
+        | item         | where                   | outcome                                                             |
+        | a folder     | on a thread row         | the folder is added as a project and opened                         |
+        | a plain file | on empty sidebar space  | the user is told "Only folders can be added as projects"            |
 
   Rule: Cloning a repository into a new project
 
@@ -1026,12 +1069,31 @@ Feature: Adding projects
     @backlog @desktop @tui
     Scenario: Clone sources that are ready are listed first, each unready one with its reason
       Given GitLab is signed in, GitHub is installed but signed out, and Bitbucket is not installed
+      And GitLab and Bitbucket are turned on in Settings > Source control
       When the user chooses to clone a repository
       Then the Git URL source is always ready
       And GitLab is listed before GitHub and Bitbucket
       And GitHub says it is not authenticated and points to source control settings
       And Bitbucket gives its install hint
       And a provider the environment has not reported says to open source control settings and rescan
+
+    # Upstream #22226: a clone destination chosen in the system's folder dialog was added as a
+    # project and never cloned.
+    @backlog @desktop
+    Scenario: A clone destination chosen in the system's folder dialog starts the clone
+      Given the user is choosing where to clone "acme/shop"
+      When the user picks the folder "/home/sam/code" in the system's folder dialog
+      Then "acme/shop" is cloned into "/home/sam/code/shop"
+      And a picked folder that already has the repository's name is cloned into, not below
+    # Upstream #34978: Add project and publish pickers list only GitHub by default until other
+    # hosts are switched on per environment in Settings > Source control; Git URL stays available.
+    @backlog @desktop @mobile
+    Scenario: Add project lists only GitHub until other hosts are switched on
+      Given the environment uses default source control host settings
+      When the user opens Add project or Publish Repository on desktop or mobile
+      Then GitHub and Git URL are offered while other hosting providers are hidden
+      When the user switches another host on in Settings > Source control
+      Then that host appears in Add project and Publish Repository for that environment
 
   # Upstream #22180: "Run on" can add the project to a connected machine that lacks it, cloning
   # it there and copying the gitignored files the user picks, ".env" files checked by default.
@@ -1042,6 +1104,15 @@ Feature: Adding projects
       Given "shop" is on "laptop" and the connected machine "server" does not have it
       When the user opens "Run on" for a new thread in "shop"
       Then "Add to another machine" offers "server"
+
+    # Upstream #29947: a project that gained its first Git remote during a turn kept "Add to another machine" hidden for up to a minute.
+    @backlog @mc
+    Scenario: Adding a project's first Git remote during a turn shows "Add to another machine" right away
+      Given "shop" on "laptop" has no Git remote yet and "server" is connected
+      When an agent turn adds a Git remote to "shop" and finishes
+      Then the MC refreshes "shop"'s repository identity in the background and publishes it to connected clients
+      And "Run on" offers "Add to another machine" right away without waiting for caches to expire
+
 
     @backlog @mc
     Scenario: A checkout lists its gitignored files, leaving out folders ignored whole
@@ -1196,3 +1267,10 @@ Feature: Adding projects
         | was started with No project and has a folder | offers       |
         | was started with No project and has no folder yet | does not offer |
         | belongs to the project "shop"              | does not offer |
+
+    # Upstream #34487: a symlinked scratch folder caused No project threads to be treated as a real project.
+    @backlog @mc
+    Scenario: A No project thread behind a symlinked scratch folder stays under No project
+      Given the HAL-C2 scratch directory is a symlink to another path on disk
+      When the user starts a thread with No project
+      Then the thread stays under No project rather than appearing as a separate project

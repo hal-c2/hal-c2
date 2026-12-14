@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25883
+#   https://github.com/pingdotgg/t3code/pull/32941
+#   https://github.com/pingdotgg/t3code/pull/31069
 #   https://github.com/pingdotgg/t3code/pull/26038
 #   https://github.com/pingdotgg/t3code/pull/24097
 #   https://github.com/pingdotgg/t3code/pull/24689
@@ -27,6 +30,10 @@
 #   https://github.com/pingdotgg/t3code/pull/21545
 #   https://github.com/pingdotgg/t3code/pull/27175
 #   https://github.com/pingdotgg/t3code/pull/30026
+#   https://github.com/pingdotgg/t3code/pull/22208
+#   https://github.com/pingdotgg/t3code/pull/26594
+#   https://github.com/pingdotgg/t3code/pull/26593
+#   https://github.com/pingdotgg/t3code/pull/35397
 
 Feature: Storage cleanup
   The MC can remove worktrees and old files it created so disk use does not
@@ -366,6 +373,20 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the worktree is kept with "notes.txt"
 
+    # Upstream #31069: storage cleanup deleted worktrees whose only edits were hidden from git status
+    # via assume-unchanged or skip-worktree.
+    @backlog @mc
+    Scenario Outline: A worktree with uncommitted edits hidden from git status is kept
+      Given a thread's worktree has an edit to tracked file "config.local.json" marked <flag>
+      When the MC sweeps storage
+      Then the worktree is kept and reports "Has uncommitted changes hidden from git status (config.local.json)"
+
+      Examples:
+        | flag             |
+        | assume-unchanged |
+        | skip-worktree    |
+
+
     @mc
     Scenario Outline: An idle thread's worktree is removed however its last turn ended
       Given the user turned on deleting worktrees idle for 8 days
@@ -511,6 +532,15 @@ Feature: Storage cleanup
         | was changed within the last hour                  |
         | cannot be read                                    |
 
+    # Upstream #25883: a project worktree added below a plain folder was missed, and its folder reported instead.
+    @backlog @mc
+    Scenario: A project worktree nested below a plain folder in the managed worktrees is reported
+      Given a project worktree was added at "replay/1376" inside the MC's worktrees directory for that project
+      And no thread uses it
+      When the MC sweeps storage
+      Then the report lists "replay/1376" as an unused git worktree
+      And the folder "replay" is not reported as a plain folder
+
     @backlog @mc
     Scenario: Unused worktree folders are listed ahead of the threads' results
       Given 300 threads' worktrees were kept and 2 unused folders were found
@@ -540,6 +570,34 @@ Feature: Storage cleanup
       And an idle thread's worktree has a submodule with a commit not pushed anywhere
       When the MC sweeps storage
       Then the worktree is kept
+
+    # Upstream #26594: a thread whose stored worktree path sat under what is now a regular file
+    # was reported as failed on every sweep.
+    @backlog @mc
+    Scenario: A worktree path under a file is treated as gone
+      Given the user turned on deleting worktrees idle for 8 days
+      And an idle thread's stored worktree path is below a regular file
+      When the MC sweeps storage
+      Then the thread's worktree counts as already gone
+      And the sweep reports no failure for it
+
+    # Upstream #26593: a worktree whose list of local files was over the inspection limit was
+    # reported as failed instead of kept.
+    @backlog @mc
+    Scenario: A worktree with too many local files to inspect is kept
+      Given the user turned on deleting worktrees idle for 8 days
+      And an idle thread's worktree holds 3,000 untracked files
+      When the MC sweeps storage
+      Then the worktree is kept because its local changes exceed the inspection limit
+    # Upstream #35397: storage cleanup held an unarmed usage-limited thread's worktree forever
+    # even when its reset was more than 24 hours overdue and auto-resume would never arm it.
+    @backlog @mc
+    Scenario: Storage cleanup releases an unarmed usage-limited worktree too overdue to auto-resume
+      Given auto-resume for usage-limited threads is turned on
+      And deleting worktrees inactive for 1 day is turned on
+      And an idle thread failed on a usage limit six days ago with its reset five days overdue and recovery unarmed
+      When the MC sweeps storage
+      Then the stale worktree is removed instead of being held as pending work
 
   Rule: Storage settings
 
@@ -581,6 +639,14 @@ Feature: Storage cleanup
       Then a notice offers to reclaim 2.7 GiB
       And the user can copy the doctor command that targets that machine's data
       And the user can dismiss the notice
+
+    # Upstream #32941: reclaiming space needed quitting and running the doctor command by hand.
+    @mc @shared @backlog @priority-low
+    Scenario: Reclaiming a store's space from settings restarts its MC
+      Given the machine's MC runs as a service and its store could reclaim 2.7 GiB
+      When the user chooses to reclaim the space and confirms
+      Then the MC checks there is enough free disk, stops, repairs its store and starts again
+      And a repair that fails says why in storage settings
 
     # Upstream #22575: with several machines connected the notice is one section, explained
     # once, with a row per machine.
@@ -693,3 +759,14 @@ Feature: Storage cleanup
     When the user opens the storage settings
     Then the worktree location is at the top of the worktrees section, empty for the default
     And it is hidden at project scope
+
+    # Upstream #22208: switching a retention rule on saved 8 days at once, and any age saved on the
+    # way could start a sweep before the user had picked the one they wanted.
+    @backlog @desktop
+    Scenario: A retention age is saved only once the user settles on it
+      Given the rule deleting worktrees of settled threads is off
+      When the user switches it on
+      Then it shows 8 days and nothing is saved yet
+      When the user steps the age up to 14 and leaves the rule
+      Then 14 days is saved, and no shorter age was saved on the way
+      But switching the rule back off before leaving it saves nothing

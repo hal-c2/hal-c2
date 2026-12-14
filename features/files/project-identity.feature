@@ -18,6 +18,7 @@
 #   packages/contracts/src/project.ts (ProjectIconOverride, icon colours)
 #   packages/contracts/src/rpc.ts (assets.createUrl)
 #   https://github.com/pingdotgg/t3code/pull/23569
+#   https://github.com/pingdotgg/t3code/pull/34905
 
 Feature: Project and environment identity
   Projects and environments are easy to tell apart at a glance. A project shows its own
@@ -340,6 +341,16 @@ Feature: Project and environment identity
     Scenario: An emoji icon has no colour to choose
       When the user picks an emoji as the icon of "shop"
       Then no colour choice is offered
+
+    # Upstream #34905: a project whose folder did not exist re-ran favicon file probes on every
+    # enrichment pass; missing folders are now negatively cached for 1 minute while still reporting
+    # that the project root is missing.
+    @backlog @mc @priority-low
+    Scenario: Favicon lookup caches a missing project folder briefly instead of re-probing repeatedly
+      Given a project's workspace folder does not exist on disk
+      When project enrichment runs repeatedly within one minute
+      Then the missing-folder favicon result is negatively cached for one minute without repeated filesystem probes
+      And the project still reports its workspace root as missing
 
   @priority-low
   Rule: Environment icons

@@ -11,6 +11,7 @@
 #   packages/shared/src/terminalLabels.ts (terminal ids and tab labels)
 #   terminal/sessions.feature and terminal/tabs.feature own what a thread's terminals do;
 #   connections/cluster.feature owns how the MC reaches another machine.
+#   https://github.com/pingdotgg/t3code/pull/8766
 
 Feature: The desktop's terminal drawer
   The desktop draws a thread's terminals with qml-ghostty and talks to the MC for them: it
@@ -179,6 +180,14 @@ Feature: The desktop's terminal drawer
         | data |
         | l    |
         | s\r  |
+
+    # Upstream #8766: the terminal kept about 700 lines of a 12,000-line output, because its
+    # scrollback limit counted bytes, not lines.
+    @backlog @desktop @priority-low
+    Scenario: A long output keeps about ten thousand lines to scroll back through
+      Given the drawer shows "term-1" of "t1"
+      When a command in "term-1" prints 12,000 lines
+      Then the user can scroll back through about the last 10,000 of them
 
   Rule: Project scripts run in the drawer
 

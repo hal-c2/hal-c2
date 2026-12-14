@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
 #   https://github.com/pingdotgg/t3code/pull/31819
@@ -38,6 +39,16 @@
 #     thread.unpin, thread.settle, thread.unsettle, thread.snooze, thread.unsnooze,
 #     thread.archive, thread.unarchive, thread.mark-unread
 #   apps/server/src/mcp/toolkits/thread, orchestrator, environment, attachment, project
+#   https://github.com/pingdotgg/t3code/pull/33255
+#   https://github.com/pingdotgg/t3code/pull/26525
+#   https://github.com/pingdotgg/t3code/pull/26625
+#   https://github.com/pingdotgg/t3code/pull/26721
+#   https://github.com/pingdotgg/t3code/pull/26765
+#   https://github.com/pingdotgg/t3code/pull/29109
+#   https://github.com/pingdotgg/t3code/pull/29187
+#   https://github.com/pingdotgg/t3code/pull/34674
+#   https://github.com/pingdotgg/t3code/pull/34895
+#   https://github.com/pingdotgg/t3code/pull/35377
 Feature: Agents working with threads through MCP tools
   An agent reads, messages, creates and organizes threads as the thread it runs in.
   It lists its own project unless it asks for all projects, and can read and
@@ -805,3 +816,109 @@ Feature: Agents working with threads through MCP tools
     And the MC restarts before the turn ends
     When the turn then completes
     Then "Ship checkout" is settled
+
+  # Upstream #33255: links in thread tool results dropped the title the MC knew, so a client
+  # without that environment showed a generic label.
+  @backlog @mc
+  Scenario Outline: A thread link from a thread tool carries the thread's title
+    Given thread "t2" is titled "Fix (checkout)"
+    When the agent of "caller" <calls>
+    Then the link to "t2" in the result is labelled "Fix (checkout)"
+    And the link still holds the exact id of "t2"
+
+    Examples:
+      | calls                                  |
+      | lists threads                          |
+      | reads "t2"                             |
+      | sends "go on" to "t2"                  |
+  # Upstream #26525: an agent outside any thread saw tools that only work for a thread and
+  # failed on them unexplained, and listing threads without a project gave no way forward.
+  @backlog @mc
+  Scenario: An agent outside any thread is told which tools need a thread and how to list threads
+    Given an agent outside HAL-C2 is signed in to the MC
+    When it lists threads without naming a project
+    Then it is told to name a project or ask for every project
+    When it asks for threads of every project
+    Then it receives the threads of every project
+    And the tools that act as the calling thread say they need one
+
+  # Upstream #26625: a launch on a model the provider does not offer made a thread that failed
+  # a moment later.
+  @backlog @mc
+  Scenario: Launching a thread on a model the provider does not offer is refused
+    When the agent of "caller" launches a thread in "demo" on a model its provider does not offer
+    Then it fails with code "model_unavailable"
+    And no thread is created
+
+  # Upstream #26721: tools dropped arguments they do not take, so a launch lost its prompt and a
+  # thread list its filter, and both said they succeeded.
+  @backlog @mc @priority-high
+  Scenario Outline: A tool given an argument it does not take refuses it
+    When the agent of "caller" calls <tool> with "<argument>"
+    Then it fails as invalid arguments naming "<argument>"
+
+    Examples:
+      | tool                   | argument    |
+      | the thread launch tool | prompt      |
+      | the thread list tool   | titleFilter |
+
+  # Upstream #26765: agents read "settle this thread" as "finish up" and ended the turn without
+  # settling, since only the tool's description said what settling is.
+  @backlog @mc
+  Scenario: Agents are told that settling a thread is done with the organize tool
+    When an agent reads the orchestration instructions
+    Then they say a request to settle a thread is carried out with the thread organize tool
+  # Upstream #34489: only Claude set providerTurn.model, so Codex and Pi runs never reported the model they executed.
+  @backlog @mc
+  Scenario Outline: Codex and Pi runs report the model the provider executed
+    Given a parent agent delegates a task to <provider>
+    When the delegated turn completes and the parent inspects it with "task_status"
+    Then the reported executed model matches the model <provider> ran
+
+    Examples:
+      | provider |
+      | Codex    |
+      | Pi       |
+  # Upstream #29109: launching a thread with an unknown projectId failed as a generic internal error
+  # instead of an invalid request naming the missing project.
+  @backlog @mc
+  Scenario: Launching a thread with an unknown project id fails as an invalid request
+    When an agent calls hal_c2_thread_launch with a projectId that does not exist
+    Then the call fails with invalid_request saying the project was not found
+
+  # Upstream #29187: listing threads with an unknown explicit projectId returned an empty list
+  # instead of failing with invalid_request.
+  @backlog @mc
+  Scenario: Listing threads with an unknown project id fails as an invalid request
+    When an agent calls hal_c2_thread_list with an explicit projectId that does not exist
+    Then the call fails with invalid_request saying the project was not found
+
+  # Upstream #34674: threads whose foreground turn ended while waiting on background work were
+  # reported as idle instead of waiting in thread lists.
+  @backlog @mc
+  Scenario: Listing threads counts a thread waiting on background work as waiting
+    Given thread "t2" ended its foreground turn while waiting on a background command
+    When an agent calls hal_c2_thread_list
+    Then "t2" is listed with status "waiting" and included when filtering for live threads
+  # Upstream #34895: reading a thread sent every merged and closed linked PR on every page.
+  # The first page now lists only open/unknown-state PRs with watching and watchStartedAt plus
+  # pullRequestCount; later pages and text continuations return only pullRequestCount;
+  # list_thread_pull_requests still returns every linked PR.
+  # Replaces the read half of "Listing or reading a thread shows every pull request linked to it" above.
+  @backlog @mc
+  Scenario: Reading a thread lists only open linked pull requests with watch state on the first page
+    Given "t2" is linked to an open watched pull request and a merged pull request
+    When the agent of "caller" reads the first page of "t2"
+    Then the response includes pullRequestCount of 2
+    And its pullRequests list contains only the open pull request with its watching flag and watchStartedAt time
+    When the agent reads a subsequent page or text continuation of "t2"
+    Then the response includes pullRequestCount of 2 and omits pullRequests
+    And list_thread_pull_requests still returns both the open and merged pull requests
+  # Upstream #35377: thread search returned the calling thread as an ordinary hit without saying
+  # which thread belonged to the caller, causing agents to read their own thread by mistake.
+  @backlog @mc
+  Scenario: Thread search identifies the calling thread
+    Given an agent in thread "t1" calls the thread search MCP tool
+    When the search returns matching threads
+    Then the result includes "currentThreadId" set to "t1" beside the matches
+    And when called outside a thread context "currentThreadId" is null

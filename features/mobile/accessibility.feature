@@ -21,6 +21,8 @@
 #   apps/mobile/src/features/settings/appearance/
 #   apps/mobile/src/components/VideoAttachmentTile.tsx, MediaActionsMenu.tsx (Play, media actions)
 #   apps/mobile/modules/hal-c2-composer-editor/ios/HalC2ComposerEditorView.swift (references as accessibility buttons)
+#   https://github.com/pingdotgg/t3code/pull/27335
+#   https://github.com/pingdotgg/t3code/pull/34431
 # Desktop and TUI accessibility are specified with their domains. This file covers screen
 # readers, text size and motion on phones and tablets.
 
@@ -263,3 +265,18 @@ Feature: Accessibility on phones and tablets
     Then a screen reader reads it as on
     When the user turns it off
     Then a screen reader reads it as off
+
+  # Upstream #27335: the labels under the swipe actions were cut off or ran together at larger
+  # Android text sizes.
+  @backlog @mobile @priority-low
+  Scenario: Swipe action labels stay whole at larger text sizes
+    Given the phone's text size is set above the default
+    When the user swipes a thread
+    Then each action's label is shown whole without running into the next
+  # Upstream #34431: VoiceOver and TalkBack did not announce when the open thread changed state.
+  @backlog @mobile
+  Scenario: Screen readers announce state changes of the open thread and stay quiet for background work
+    Given the user has a thread open on the phone with a screen reader active
+    When the thread starts working, asks for approval or input, finishes, fails, or stops
+    Then the screen reader announces each state change
+    And background task or subagent updates do not interrupt with extra announcements

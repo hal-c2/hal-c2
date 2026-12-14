@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23356
+#   https://github.com/pingdotgg/t3code/pull/33068
 #   https://github.com/pingdotgg/t3code/pull/27465
 #   https://github.com/pingdotgg/t3code/pull/21913
 #   https://github.com/pingdotgg/t3code/pull/27239
@@ -43,6 +45,11 @@
 #   https://github.com/pingdotgg/t3code/pull/22559
 #   https://github.com/pingdotgg/t3code/pull/7295
 #   https://github.com/pingdotgg/t3code/pull/27938
+#   https://github.com/pingdotgg/t3code/pull/32646
+#   https://github.com/pingdotgg/t3code/pull/34932
+#   https://github.com/pingdotgg/t3code/pull/35057
+#   https://github.com/pingdotgg/t3code/pull/35033
+#   https://github.com/pingdotgg/t3code/pull/35486
 
 Feature: Starting the MC
   An MC is one Elixir release that keeps its files in the user's XDG directories, or under
@@ -656,3 +663,60 @@ Feature: Starting the MC
     Given the home records an MC that is still alive
     When another MC is launched on that home
     Then it is refused before it creates directories or opens state
+
+  # Upstream #32646: a common .bashrc DEBUG trap that echoes each command into the terminal title
+  # printed the probe's markers too, so PATH and other variables read back corrupt.
+  @backlog @mc
+  Scenario: A login shell that echoes each command it runs does not corrupt the search path
+    Given the user's login shell runs a trap before each command that prints the command
+    When the MC starts with a short PATH
+    Then the MC reads the login shell's PATH and data folder unchanged
+  # Upstream #23356: a login shell slow to print its PATH timed out, and the server started
+  # without the user's folders.
+  @backlog @mc
+  Scenario: A slow login shell is asked for its PATH once more
+    Given the user's login shell takes longer than the first wait to print its PATH
+    When the MC starts
+    Then it asks the login shell again, waiting up to 20 seconds
+    And the folders it prints are on the MC's PATH
+
+  # Upstream #33068: a hostname lookup that never answered held up startup on Linux.
+  @backlog @mc @priority-low
+  Scenario: A hostname lookup that hangs does not hold up the MC
+    Given the MC runs on Linux and asking the system for its display hostname never answers
+    When the MC starts
+    Then it stops waiting after 5 seconds and uses the machine's hostname
+  # Upstream #34932: after installing a desktop update, the relaunched app could start before the
+  # previous MC finished exiting and releasing the home lock, failing with "home unavailable".
+  @backlog @desktop @priority-high
+  Scenario: Relaunching the desktop waits briefly for the previous MC's home lock to clear
+    Given the previous MC is still finishing shutdown and holding the home ownership lock
+    When the desktop app launches its managed MC
+    Then it polls for up to 10 seconds for the home lock to clear and starts normally once released
+    And only if the lock is still held by a live process after 10 seconds does it report the home unavailable
+
+  # Upstream #35057: a damaged or non-SQLite state database crashed startup with an untyped
+  # "file is not a database" error and no recovery guidance.
+  @backlog @mc @priority-high
+  Scenario: A damaged state database fails startup naming its path and how to recover
+    Given the MC's state database file is damaged or not a valid SQLite database
+    When the MC starts
+    Then startup fails cleanly with an error naming the database file path
+    And the error tells the user to quit HAL-C2 and move the database and its -wal/-shm files aside or restore a backup
+
+  # Upstream #35033: login shells slower than 5 seconds timed out the desktop's launch PATH probe
+  # permanently, hiding tools installed on the user's PATH.
+  @backlog @desktop
+  Scenario: A slow login shell PATH probe retries with a longer timeout on desktop launch
+    Given the user's login shell takes longer than 5 seconds to answer on desktop launch
+    When the initial 5-second PATH probe times out
+    Then the desktop retries the PATH probe once with a 20-second timeout so tools on the user's PATH are still found
+  # Upstream #35486: long startup database migrations ran in one blocking transaction on the main
+  # thread, leaving the listening port hanging with zero log output and restarting from scratch
+  # on interruption.
+  @backlog @mc
+  Scenario: Long startup migrations answer 503 promptly, log progress, and resume after a restart
+    Given an existing database has several slow pending schema migrations at startup
+    When the MC starts and clients probe its environment endpoint before migrations finish
+    Then the MC responds promptly with HTTP 503 and a Retry-After header instead of hanging
+    And each migration logs its "N of M" progress and commits on its own so a restart resumes at the next migration

@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23486
+#   https://github.com/pingdotgg/t3code/pull/32830
+#   https://github.com/pingdotgg/t3code/pull/30709
+#   https://github.com/pingdotgg/t3code/pull/24417
 #   https://github.com/pingdotgg/t3code/pull/29245
 #   https://github.com/pingdotgg/t3code/pull/19201
 #   https://github.com/pingdotgg/t3code/pull/16191
@@ -56,6 +60,14 @@
 #   https://github.com/pingdotgg/t3code/pull/27131
 #   https://github.com/pingdotgg/t3code/pull/30367
 #   https://github.com/pingdotgg/t3code/pull/26806
+#   https://github.com/pingdotgg/t3code/pull/33262
+#   https://github.com/pingdotgg/t3code/pull/33038
+#   https://github.com/pingdotgg/t3code/pull/34003
+#   https://github.com/pingdotgg/t3code/pull/30768
+#   https://github.com/pingdotgg/t3code/pull/34657
+#   https://github.com/pingdotgg/t3code/pull/34899
+#   https://github.com/pingdotgg/t3code/pull/35074
+#   https://github.com/pingdotgg/t3code/pull/35405
 
 Feature: Moving through a thread and following links
   A long thread stays easy to read while the agent writes. The view follows new output
@@ -448,6 +460,18 @@ Feature: Moving through a thread and following links
     Then "https://example.com/docs" opens in the system browser
     And no dialog offers to save the page
 
+  # Upstream #23486: a reply's cursor:// or vscode:// file link did nothing when clicked.
+  @desktop @backlog @priority-low
+  Scenario Outline: An editor link in a reply opens in that editor
+    Given the agent's reply links to "<link>"
+    When the user Ctrl-clicks the link (Cmd on macOS)
+    Then the system opens "<link>" in the editor that handles it
+
+    Examples:
+      | link                                          |
+      | cursor://file/Users/me/repo/file.md:186       |
+      | vscode://file/Users/me/repo/file.md:186       |
+
   @desktop
   Scenario Outline: A link's menu in a reply opens or copies it
     Given "src/cart.ts" has 40 lines
@@ -623,6 +647,8 @@ Feature: Moving through a thread and following links
 
   # Upstream #26239: a link names its environment, so it opens exactly that thread, and one the
   # client cannot reach says so instead of going nowhere. Links of the old form still resolve.
+  # Upstream #34657: a link to a thread on an environment the client does not know renders as
+  # "Thread on another machine" instead of opening a blank pane.
   @backlog @shared
   Scenario Outline: A thread link that names its environment opens only that thread
     Given a reply links to thread "t9" on "<environment>"
@@ -643,6 +669,23 @@ Feature: Moving through a thread and following links
     And "t2" lives on "laptop"
     When the user follows the link
     Then thread "t2" on "laptop" opens
+
+  # Upstream #32830: a thread the client had not loaded read "Thread no longer available" until searched for.
+  @backlog @mc @shared @mobile
+  Scenario: A thread link to a thread the client has not loaded shows its title and project
+    Given a reply links to thread "t2", titled "Fix checkout" in the project "shop"
+    And the client has not loaded "t2"
+    When the user looks at the reply
+    Then the link reads "Fix checkout" with the icon of "shop"
+    And it opens "t2" even while its title is still being read or the client is offline
+    And an archived "t2" is shown the same way, but a deleted one reads "Thread no longer available"
+
+  # Upstream #30709: a thread link written with its address in angle brackets was read as a nested link.
+  @backlog @shared @mobile @priority-low
+  Scenario: A thread link with its address in angle brackets is one link
+    Given a reply links to thread "t2" as "[Essay](<hal-c2://threads/laptop/t2>)"
+    When the user looks at the reply
+    Then one link to "t2" is shown, reading its title
 
   @desktop @backlog @priority-low
   Scenario: A selection too long to cite says so
@@ -900,3 +943,63 @@ Feature: Moving through a thread and following links
     Given the user has scrolled up in a thread
     When the user opens a tool group
     Then the tool group stays where it was on screen
+
+  # Upstream #33262: right-clicking an email address in a message offered no way to copy it.
+  @backlog @desktop @priority-low
+  Scenario: An email link's menu copies the address
+    Given a message links "mailto:alice@example.com?subject=Hi"
+    When the user opens the link's menu and chooses Copy Email Address
+    Then "alice@example.com" is copied
+
+  # Upstream #33038: at the bottom of a thread, "Next turn" was offered and did nothing.
+  @desktop @backlog @priority-low
+  Scenario: Moving to the next turn is not offered at the bottom of the thread
+    Given the thread has ten turns and the last five are on screen
+    When the user scrolls to the bottom
+    Then moving to the next turn is not offered
+
+  # Upstream #34003: opening an accordion in a tall HTML preview made the timeline jump.
+  @backlog @shared @priority-low
+  Scenario: An HTML preview growing in the timeline stays where it is
+    Given a tall HTML preview is on screen near the bottom of the thread
+    When the user opens an accordion inside it
+    Then the preview stays where it was on screen
+  # Upstream #30768: a provider's scratch file named as a plain path could not be followed, and a
+  # shortened one such as "/tmp/claude-1000/..." became a broken file chip.
+  @backlog @shared @priority-low
+  Scenario: A scratch file the agent names by its plain path can be followed
+    Given the agent's reply names its scratch file "/tmp/claude-1000/notes/plan.md" as a plain path
+    When the user follows it
+    Then the scratch file opens
+    And a shortened path that names no file stays plain text
+  # Upstream #24417: clicking Load earlier turns on an older agent-started run that spanned several activity-only pages loaded only one page.
+  @backlog @shared
+  Scenario: Loading earlier turns continues past activity-only pages of an agent-started run in one click
+    Given an older completed agent-started run spans several activity-only history pages before its turn start
+    When the user clicks "Load earlier turns" once
+    Then HAL-C2 continues loading through the activity-only pages until the turn start appears
+  # Upstream #34899: clicking empty margin beside messages stopped auto-follow during streaming;
+  # only clicking or dragging the scrollbar lane should pause auto-follow.
+  @backlog @desktop @priority-low
+  Scenario: Clicking empty padding beside streaming messages keeps following the stream
+    Given a reply is streaming and the timeline is following the bottom
+    When the user clicks empty padding beside the messages
+    Then the timeline keeps following the streaming reply
+    When the user clicks or drags the scrollbar lane
+    Then auto-follow pauses
+
+  # Upstream #35074: dragging a text selection across messages broke when the virtualized list
+  # recycled off-screen rows during scrolling.
+  @backlog @desktop @priority-low
+  Scenario: Dragging a text selection across messages stays continuous while scrolling
+    Given a thread has enough messages that rows are virtualized off-screen
+    When the user drags a text selection across messages while scrolling the timeline
+    Then the selection stays continuous from the starting message through the scrolled destination without resetting
+  # Upstream #35405: on a long agent-started thread whose initial snapshot did not fold work,
+  # clicking "Load earlier turns" looked up the cursor in the folded page, missed it, and dropped
+  # the entire middle of the thread.
+  @backlog @mc @shared
+  Scenario: Loading earlier turns on a long agent-started thread does not drop the middle
+    Given a long thread was started by an agent with no user turn and has earlier messages and work rows
+    When the user clicks "Load earlier turns" from the initial snapshot
+    Then the MC resolves the cursor against the unfolded rows and returns the adjacent earlier page without dropping middle messages

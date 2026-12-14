@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26324
 #   docs/user/appearance.md (Environment themes, Publish a theme)
 #   https://github.com/pingdotgg/t3code/pull/32405
 #   apps/server-ex/lib/hal_c2/environment_themes.ex
@@ -9,6 +10,7 @@
 #   docs/internals/desktop-qt.md (theme.json ricing contract)
 #   apps/desktop-qt/src/ThemeStore.cpp
 #   apps/desktop-qt/src/native/ThemeController.cpp (follows the themes its own MC publishes)
+#   https://github.com/pingdotgg/t3code/pull/34700
 
 Feature: Environment themes and the desktop shell theme
   A machine can publish themes for the clients it serves, and set a default that connected
@@ -82,6 +84,8 @@ Feature: Environment themes and the desktop shell theme
 
   Rule: Following published themes
 
+    # Upstream #26324: with no environment of its own, the desktop ignored themes from this machine's
+    # service. HAL-C2's desktop always pairs with an MC, and follows the themes that MC publishes.
     @desktop
     Scenario: Selecting a published theme follows its updates
       Given the user selected the published theme "nightfall"
@@ -244,6 +248,15 @@ Feature: Environment themes and the desktop shell theme
         | state                           | result                                           |
         | no default theme is set         | the environment theme is not set                 |
         | no theme is published           | none is published and where to put one           |
+
+    # Upstream #34700: running the theme CLI with no --base-dir or home override always wrote to
+    # userdata even when only a default-home dev server was running.
+    @backlog @mc @priority-low
+    Scenario: The theme command updates a running dev server in the default home
+      Given no explicit base directory is given and no userdata server is running
+      And a dev server is running with a live process in dev/server-runtime.json
+      When the server operator runs "hal-c2 theme set nightfall"
+      Then the theme is applied to the running dev server
 
   Rule: The desktop shell theme file
 

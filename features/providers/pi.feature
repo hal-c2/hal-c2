@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27397
+#   https://github.com/pingdotgg/t3code/pull/33177
 #   https://github.com/pingdotgg/t3code/pull/30187
 #   https://github.com/pingdotgg/t3code/pull/32231
 #   https://github.com/pingdotgg/t3code/pull/32389
@@ -42,6 +44,8 @@
 #   https://github.com/pingdotgg/t3code/pull/29768
 #   https://github.com/pingdotgg/t3code/pull/30025
 #   https://github.com/pingdotgg/t3code/pull/23901
+#   https://github.com/pingdotgg/t3code/pull/32585
+#   https://github.com/pingdotgg/t3code/pull/33982
 #   docs/user/pi.md
 #   docs/internals/providers.md (Pi RPC mode, forks through the CLI in the destination directory)
 #   apps/server-ex/lib/hal_c2/pi.ex, apps/server-ex/lib/hal_c2/pi/thread_runtime.ex (Pi RPC mode)
@@ -50,6 +54,10 @@
 #   apps/server/src/orchestration-v2/Adapters/piHalC2McpInjection.ts, apps/server/src/provider/PiCommands.ts
 #   apps/server/src/orchestration-v2/Adapters/piHalC2McpExtensionSource.ts (approval hook, HAL-C2 tools bridge, OpenRouter output cap)
 #   apps/server/src/provider/Layers/piThinkingCapabilities.ts, apps/server/src/textGeneration/PiTextGeneration.ts
+#   https://github.com/pingdotgg/t3code/pull/26322
+#   https://github.com/pingdotgg/t3code/pull/34528
+#   https://github.com/pingdotgg/t3code/pull/34726
+#   https://github.com/pingdotgg/t3code/commit/f03db4fbef59c42113e37c32897bf4d25d31cb2b
 
 @plugin-pi @mc @priority-low
 # Pi has no built-in subagents, so the subagents setting (features/settings/subagents.feature) has nothing to turn off here.
@@ -1243,3 +1251,63 @@ Feature: Pi
     When the MC starts Pi only to check its status, write a title or fork a session
     Then that Pi process starts without refreshing its catalog or logins
     And the user's next Pi turn still signs in
+
+  # Upstream #27397: the thinking picker was blank for a Pi model with levels but no default level.
+  @backlog @shared @mobile
+  Scenario: Pi's thinking control is named before a level is chosen
+    Given a Pi model offers low, high and max thinking without a default level
+    When the user picks that model
+    Then the composer's thinking control reads "Thinking" and no level is marked chosen
+    And once the user picks "High" the control reads "High"
+
+  # Upstream #33177: Pi models that advertise service tiers get the speed picker, and the tier reaches the model.
+  @backlog @shared @mobile
+  Scenario: A Pi model's service tiers are offered as its speed
+    Given a Pi model advertises "Fast" and "Ultrafast" service tiers
+    When the user picks "Ultrafast" for the thread and sends a message
+    Then Pi's request to the model asks for the "Ultrafast" tier
+    And "Standard" asks for no tier
+    And switching to a model without that tier stops asking for it
+  # Upstream #32585: Pi models whose provider id has a slash could not be picked.
+  @backlog
+  Scenario: A Pi model whose provider id has a slash can be picked
+    Given Pi offers a model from the provider "openrouter/anthropic"
+    When the user picks it
+    Then the thread runs on it
+
+  # Upstream #33982: a steer Pi had queued but not read yet showed as steered.
+  @backlog
+  Scenario: A steer Pi has not read yet shows as waiting
+    Given Pi is running a long command
+    When the user steers it
+    Then the steer shows as waiting until Pi reads it
+    And it shows as steered once Pi reads it
+  # Upstream #26322: reverting failed once Pi's session had been released by a restart, an idle
+  # release or a crash.
+  @backlog
+  Scenario: Reverting a Pi turn works after Pi's session was released
+    Given a Pi thread with three turns whose Pi session was released
+    When the user reverts to the end of the first turn
+    Then Pi continues from the first turn
+  # Upstream #34528: Pi tool-call approval keys truncated inputs at 4,000 characters without hashing
+  # the full input, so two long commands sharing a 4,000-character prefix shared a session grant.
+  @backlog @priority-high
+  Scenario: Long Pi tool calls that differ only after 4,000 characters do not share an approval grant
+    Given the user approved a Pi tool call longer than 4,000 characters with "Always allow this session"
+    When Pi requests another tool call with the same first 4,000 characters and a different ending
+    Then the user is asked to approve the second call separately
+
+  # Upstream #34726: Pi usage and session import expanded "~" against the host process HOME instead
+  # of the Pi instance's configured HOME or USERPROFILE.
+  @backlog
+  Scenario: Pi usage and session import read the instance's configured home directory
+    Given a Pi instance has a custom HOME directory in its environment settings
+    When the MC reads Pi's usage limits or imports Pi sessions for that instance
+    Then it resolves "~" paths against the instance's configured HOME rather than the MC's own HOME
+  # Upstream f03db4fbef59c42113e37c32897bf4d25d31cb2b: a Pi extension input dialog with a blank
+  # or whitespace-only title emitted an invalid empty question header/text and failed the turn.
+  @backlog
+  Scenario: A Pi extension dialog with a blank title falls back to a default heading
+    Given a Pi extension sends an input dialog whose title is blank or whitespace
+    When the MC turns that dialog into a user input request
+    Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn

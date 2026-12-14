@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27353
+#   https://github.com/pingdotgg/t3code/pull/34360
+#   https://github.com/pingdotgg/t3code/pull/34578
+#   https://github.com/pingdotgg/t3code/pull/34480
 #   https://github.com/pingdotgg/t3code/pull/22339
 #   https://github.com/pingdotgg/t3code/pull/27497
 #   https://github.com/pingdotgg/t3code/pull/22412
@@ -96,6 +100,22 @@
 #   https://github.com/pingdotgg/t3code/pull/30601
 #   https://github.com/pingdotgg/t3code/pull/30706
 #   https://github.com/pingdotgg/t3code/pull/29360
+#   https://github.com/pingdotgg/t3code/pull/30812
+#   https://github.com/pingdotgg/t3code/pull/33479
+#   https://github.com/pingdotgg/t3code/pull/21661 (covered: a file opens in the user's editor when the thread runs on this computer)
+#   https://github.com/pingdotgg/t3code/pull/31868
+#   https://github.com/pingdotgg/t3code/pull/29051
+#   https://github.com/pingdotgg/t3code/pull/34331
+#   https://github.com/pingdotgg/t3code/pull/32040
+#   https://github.com/pingdotgg/t3code/pull/34530
+#   https://github.com/pingdotgg/t3code/pull/30738
+#   https://github.com/pingdotgg/t3code/pull/27557
+#   https://github.com/pingdotgg/t3code/pull/34724
+#   https://github.com/pingdotgg/t3code/pull/34722
+#   https://github.com/pingdotgg/t3code/pull/34992
+#   https://github.com/pingdotgg/t3code/pull/35144
+#   https://github.com/pingdotgg/t3code/pull/35448
+#   https://github.com/pingdotgg/t3code/pull/35539
 
 Feature: Viewing and editing files
   The user can read any text file in a project, preview media, and make small edits that
@@ -985,6 +1005,8 @@ Feature: Viewing and editing files
       Then the host's file manager shows "docs/notes.md" selected in its folder
       And no app opens "docs/notes.md" itself
 
+    # Upstream #21661: Open in treated a background service on the same machine as remote and fell
+    # back to SSH links. A client opens locally whenever the thread's MC is on this computer.
     @desktop @tui
     Scenario: A file opens in the user's editor when the thread runs on this computer
       Given the thread runs on this computer, which has the editor "VS Code"
@@ -1110,6 +1132,132 @@ Feature: Viewing and editing files
       When the user opens each in the file viewer
       Then the first opens as an image and the second as a browser document
       And a file whose name merely contains a URL-looking query or fragment is not treated as one
+
+    # Upstream #30812: TextEdit ends paragraphs with a backslash, and the preview ran them into one line.
+    @backlog @shared @priority-low
+    Scenario: A rich text preview keeps paragraphs that end with a backslash
+      Given "docs/letter.rtf" was saved by TextEdit with three paragraphs
+      When the user opens "docs/letter.rtf"
+      Then the preview shows three paragraphs
+    # Upstream #33479: on Linux the only "zed" on the path was the OpenZFS event daemon, and Zed was
+    # still offered as the default editor and ran the daemon.
+    @backlog @mc @desktop @priority-low
+    Scenario: The OpenZFS "zed" daemon is not offered as the Zed editor
+      Given the environment's host is Linux with only the OpenZFS "zed" on its path
+      When the user looks at the editors to open "src/app.ts" in
+      Then "Zed" is not offered
+    # Upstream #31868: an office file of one page, sheet, slide or row was counted in the plural.
+    @backlog @desktop @priority-low
+    Scenario Outline: An office file of one <unit> says "1 <unit>"
+      When the user opens "<path>" rendered
+      Then its count reads "1 <unit>"
+
+      Examples:
+        | path             | unit  |
+        | docs/memo.docx   | page  |
+        | data/one.xlsx    | sheet |
+        | docs/single.pptx | slide |
+
+    # Upstream #29051: Japanese, Chinese and Korean text in Word and PowerPoint files rendered
+    # as empty boxes.
+    @backlog @desktop @priority-low
+    Scenario: Japanese text in an office file is shown
+      Given "docs/plan.docx" holds a table of Japanese text in Yu Gothic
+      When the user opens "docs/plan.docx" rendered
+      Then the Japanese text is shown
+
+    # Upstream #34331: selecting cells across thousands of merged cells crashed the spreadsheet.
+    @backlog @desktop @priority-low
+    Scenario: A selection across many merged cells is shown and copied
+      Given "data/budget.xlsx" has 15,000 merged cell ranges
+      When the user selects cells that run into them
+      Then the selection grows over the merged ranges it touches
+      And it can be copied
+
+    # Upstream #32040: a Word file with a long table showed only its first page, and long
+    # documents lost their styles and lists.
+    @backlog @desktop @priority-low
+    Scenario: A Word file with a long table is shown whole
+      Given "docs/report.docx" has a 300-row table followed by more pages
+      When the user opens "docs/report.docx" rendered
+      Then every page is shown with its table, styles and lists
+    # Upstream #34360: opening a file left focus on the breadcrumb or the tree row, so the user
+    # could not type in it and find did nothing.
+    @backlog @desktop
+    Scenario: Opening a file puts the keyboard in it
+      When the user opens "src/cart.ts" from quick open, a tab, a link or the file tree
+      Then the keyboard is in the file
+      And pressing Ctrl+F searches "src/cart.ts"
+
+    # Upstream #34578: VS Code split the SSH destination at a "+" in the user name.
+    @backlog @desktop @priority-low
+    Scenario: A remote workspace opens in VS Code for an SSH user whose name has a plus
+      Given the thread's environment is reachable over SSH as "vm+demo" at "devbox"
+      When the user opens the thread's workspace in "VS Code"
+      Then VS Code connects to "devbox" as "vm+demo"
+    # Upstream #34480: opening another project in VS Code replaced the project already open in VS Code.
+    @backlog @mc
+    Scenario: Opening a project workspace in VS Code opens a new VS Code window
+      Given Project A is already open in a VS Code window
+      When the user opens Project B's workspace in VS Code
+      Then VS Code opens Project B in a new window instead of replacing Project A's window
+
+    # Upstream #30738: pressing Mod+A in a rendered Markdown file preview selected the whole app
+    # instead of only the rendered file.
+    @backlog @desktop @priority-low
+    Scenario: Select All inside a rendered Markdown preview selects only the preview
+      Given "README.md" is open in rendered Markdown preview
+      When the user focuses the preview and presses Mod+A
+      Then only the rendered Markdown preview's content is selected and nothing outside it
+
+    # Upstream #27557: browsers on iPad, iPhone and Android could not open vscode:// SSH links.
+    # HAL-C2 has no web client; phones and tablets run the native mobile client, which never offers
+    # desktop editors.
+    @dropped @mobile
+    Scenario: Remote SSH workspaces do not offer VS Code on mobile web browsers
+      Given a user opens the web client on an iPad, iPhone or Android browser
+      And the connected environment advertises an SSH route
+      Then "Open in VS Code" is not offered
+
+    # Upstream #34724: file breadcrumbs split POSIX paths on backslashes, breaking folder names
+    # that contain a literal backslash.
+    @backlog @shared @priority-low
+    Scenario: File breadcrumbs keep backslashes inside POSIX folder names
+      Given a POSIX project contains a folder named "foo\bar" with file "notes.txt"
+      When the user opens "foo\bar/notes.txt" in the file viewer
+      Then the breadcrumbs show "foo\bar" as one folder segment rather than splitting on the backslash
+      And Windows absolute paths still split on backslashes as usual
+
+    # Upstream #34722: Word (.docx) previews missed embedded metafile/SVG images, fell back poorly on
+    # missing glyphs, ignored document list fonts, and dropped picture bullets.
+    @backlog @desktop @priority-low
+    Scenario: Word previews render embedded images, fallback glyphs, list fonts and picture bullets
+      Given "docs/spec.docx" contains embedded images, characters needing fallback fonts, styled lists and picture bullets
+      When the user previews "docs/spec.docx"
+      Then its embedded images, fallback glyphs, list labels and picture bullets render in the preview
+    # Upstream #34992: CSV/TSV and large-text previews displayed "1 rows", "1 columns" and "1 lines".
+    @backlog @desktop @priority-low
+    Scenario: File previews use singular units for 1 row, 1 column and 1 line
+      Given a CSV file with 1 row and 1 column and a large text preview with 1 line
+      When the user opens them in the file viewer
+      Then the summary reads "1 row", "1 column" and "1 line" instead of plural units
+    # Upstream #35448: on mobile, file-type checks stripped from "?" or "#" before reading the
+    # extension, breaking audio playback and Markdown Preview for filenames containing "#" or "?".
+    @backlog @mobile
+    Scenario: Mobile file previews recognise audio and Markdown files with "#" or "?" in their path
+      Given a project has "notes/clip#1.wav", "notes/clip?1.wav" and "docs/draft#1.md"
+      When the user opens them in the mobile file viewer
+      Then the WAV files open in the audio player instead of failing as text files
+      And "docs/draft#1.md" offers Markdown Preview and Source actions
+
+    # Upstream #35539: after `tailscale down`, `tailscale status --json` still kept Self.DNSName,
+    # so remote "Open in" targets kept advertising the unreachable tailnet host ahead of mDNS.
+    @backlog @mc
+    Scenario: Remote "Open in" targets stop advertising the tailnet name after Tailscale stops
+      Given an environment's host has SSH listening and Tailscale stopped with a stale MagicDNS name
+      When the MC resolves remote open targets for the environment
+      Then the unreachable tailnet hostname is omitted and only reachable targets such as ".local" remain
+      And once Tailscale returns to running the tailnet target is advertised again on the next refresh
 
   Rule: Editing
 
@@ -1283,6 +1431,18 @@ Feature: Viewing and editing files
       When the user unticks "Ship cart"
       Then "TODO.md" records "Ship cart" as open
 
+    # Upstream #27353: a task stayed ticked in the rendered view after its source was unticked or a row above it removed.
+    @backlog @desktop @priority-low
+    Scenario Outline: The rendered view's ticks follow the file when <change>
+      Given "TODO.md" has the ticked task "Done item" above the open task "Pending item" in the rendered view
+      When <change> outside the rendered view
+      Then every task shown is ticked only if the file has it ticked
+
+      Examples:
+        | change                        |
+        | "Done item" is removed        |
+        | "Done item" is unticked       |
+
     # Upstream #22339: ticking a task in a preview that showed only the first megabyte saved that part as the whole file.
     @backlog @desktop @mobile @priority-high
     Scenario: A Markdown preview of only part of a file cannot tick its tasks
@@ -1433,6 +1593,15 @@ Feature: Viewing and editing files
       When the user ticks "Ship cart" and adds a task above it before the read is answered
       Then "TODO.md" holds the user's edit and no task was ticked
 
+    # Upstream #35144: changing code font size or family while a file editor stayed open left
+    # carets and selections drawn at the old glyph width.
+    @backlog @desktop
+    Scenario: Carets and selections stay aligned after changing the code font
+      Given "package.json" is open for editing
+      When the user changes the code font size or family in Appearance and returns to the file
+      And clicks a character column or drags a selection in the editor
+      Then the caret and selection align with the rendered characters at the new font metrics
+
   Rule: Paths stay inside the project
 
     @mc
@@ -1529,6 +1698,14 @@ Feature: Viewing and editing files
       Given "docs" in "shop" is a link to its folder "notes"
       When a client writes "docs/todo.txt" in "shop"
       Then "notes/todo.txt" exists with the written contents
+
+    # Upstream #34530: file metadata lookups could probe the server's own state database or
+    # secrets directory when they sat inside a project tree.
+    @backlog @mc @priority-high
+    Scenario: File metadata lookups refuse to disclose the MC's own state files
+      Given the MC's secrets directory or state database sits under a path requested for metadata
+      When a client asks for metadata on that path
+      Then the MC returns nothing for it
 
   Rule: Viewing attachments
 

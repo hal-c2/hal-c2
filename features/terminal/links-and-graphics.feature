@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34552
+#   https://github.com/pingdotgg/t3code/pull/27948
 #   https://github.com/pingdotgg/t3code/pull/23527
 #   https://github.com/pingdotgg/t3code/pull/24013
 #   https://github.com/pingdotgg/t3code/pull/15020
@@ -26,6 +28,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28189
 #   https://github.com/pingdotgg/t3code/pull/30603
 #   https://github.com/pingdotgg/t3code/pull/30526
+#   https://github.com/pingdotgg/t3code/pull/35404
 
 Feature: Links and rendering inside terminals
   A terminal shows the program's colours faithfully and turns web addresses and file paths in
@@ -55,6 +58,21 @@ Feature: Links and rendering inside terminals
     Scenario: Bold, italic, underlined and reversed text keep their style
       Given a program prints bold, italic, underlined and reversed text
       Then the terminal client shows each style
+
+    # Upstream #34552: rounded prompt caps were drawn from the font and fell short of the cell.
+    @backlog @desktop @priority-low
+    Scenario: Rounded prompt caps fill their cell
+      Given the shell prints a prompt whose segments end in rounded caps
+      Then each cap fills the height of its cell and meets its segment without a gap
+
+    # Upstream #27948: wide characters drifted off the grid when the font's wide characters are not
+    # exactly two cells wide.
+    @backlog @desktop
+    Scenario: Wide characters stay on the cell grid
+      Given the terminal font's wide characters are not exactly two cells wide
+      When the shell prints Japanese text followed by more text
+      Then each wide character sits in its two cells
+      And the text after it stays on its columns
 
   Rule: Web addresses in terminal output are links
 
@@ -449,3 +467,12 @@ Feature: Links and rendering inside terminals
       Given the shell prints "./src/café/menü.ts:3:1: error"
       When the user Ctrl-clicks the file location
       Then "./src/café/menü.ts" opens in the editor at line 3, column 1
+
+    # Upstream #35404: the path after the colon in an SCP-style Git remote such as
+    # "git@github.com:acme/widgets.git" was linked as a local file when that relative path existed.
+    @backlog @desktop
+    Scenario: SCP-style Git remotes are not turned into terminal file links
+      Given the project contains a file at "acme/widgets.git"
+      And the shell prints "git clone git@github.com:acme/widgets.git"
+      Then "acme/widgets.git" in that remote is not clickable as a local file link
+      But a real file path containing "@" such as "src/routes/+page@.svelte:12:3" stays a file link

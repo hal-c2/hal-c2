@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27729
 #   https://github.com/pingdotgg/t3code/pull/29572
 #   https://github.com/pingdotgg/t3code/pull/24014
 #   https://github.com/pingdotgg/t3code/pull/16623
@@ -13,6 +14,9 @@
 #   https://github.com/pingdotgg/t3code/pull/23554
 #   https://github.com/pingdotgg/t3code/pull/26901
 #   https://github.com/pingdotgg/t3code/pull/29902
+#   https://github.com/pingdotgg/t3code/pull/22836
+#   https://github.com/pingdotgg/t3code/pull/34823
+#   https://github.com/pingdotgg/t3code/pull/34879
 Feature: Forking a thread and merging work back
   A fork is a new thread that starts with a copy of its source's history through
   a finished run. Its first run picks the conversation up natively when the
@@ -325,3 +329,38 @@ Feature: Forking a thread and merging work back
     Given "f1" was merged back into "t1" once already
     When the user merges "f1" back again after more work
     Then the handoff carries only the fork's work since the last merge the parent consumed
+
+  # Upstream #22836: forking a Claude thread after its project's folder changed made a fork whose
+  # first turn failed, because the session was looked for under the new folder.
+  @backlog @mc @plugin-claude
+  Scenario: A Claude thread forks after its project moved to another folder
+    Given a Claude thread ran in the project's old folder
+    And the project's folder was changed since
+    When the user forks the thread at one of its replies
+    Then the fork's first turn runs in the project's current folder
+    And it continues from the conversation up to that reply
+  # Upstream #27729: a native fork whose source provider session was deleted failed every send forever.
+  @backlog @mc
+  Scenario: A native fork whose source provider session is gone falls back to a fresh session
+    Given a thread was forked natively from a source thread whose native provider session no longer exists
+    When the user sends a message in the fork
+    Then after transient retries are exhausted, the turn starts in a fresh native session seeded with the fork context instead of failing every send
+    And a fork whose source session is healthy still forks natively
+  # Upstream #34823: forks created after an Edit from here rewind copied rolled-back turns from
+  # the source thread into the fork's timeline, transcript and context handoff.
+  @backlog @mc
+  Scenario: A fork created after rolling back turns skips the rolled-back turns
+    Given a thread ran two turns, rolled back the second turn with Edit from here, and ran a replacement turn
+    When the user forks the thread after the rewind
+    Then the fork contains only the kept turns and omits the rolled-back turn
+    But a fork created before the rewind still keeps the turns that existed when it was forked
+
+  # Upstream #34879: deleting a source thread deleted attachment, inline HTML, MCP App, recording
+  # and answer files that live run forks still referenced.
+  @backlog @mc @priority-high
+  Scenario: Deleting a source thread keeps attachments and artifacts still shown by a live fork
+    Given a thread has attachments, inline HTML pages, MCP App outputs, recordings or answer files
+    And a live run fork of that thread references those artifacts
+    When the user deletes the source thread
+    Then the referenced files remain intact so the live fork can still render them
+    And once the last live fork referencing them is also deleted, the files are cleaned up

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27733
 #   https://github.com/pingdotgg/t3code/pull/27511
 #   https://github.com/pingdotgg/t3code/pull/26770
 #   https://github.com/pingdotgg/t3code/pull/16316
@@ -32,7 +33,10 @@
 #   https://github.com/pingdotgg/t3code/pull/29688
 #   https://github.com/pingdotgg/t3code/pull/30142
 #   https://github.com/pingdotgg/t3code/pull/29457
+#   https://github.com/pingdotgg/t3code/pull/32681
+#   https://github.com/pingdotgg/t3code/pull/33439
 #   https://github.com/hal-c2/hal-c2/issues/1851
+#   https://github.com/pingdotgg/t3code/pull/34857
 
 Feature: Finding hosting tools, cloning and publishing repositories
   The MC finds which version control and hosting tools it can use and whether they are
@@ -67,6 +71,14 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Given the GitHub CLI is installed but not signed in
     When the user asks which source control tools are available
     Then GitHub is reported not authenticated and the user is told to run gh auth login
+
+  # Upstream #27733: GitHub reads sent the GitHub CLI's placeholder token straight to GitHub, past its configured Unix socket.
+  @backlog @mc @plugin-github @priority-low
+  Scenario: GitHub requests go through the Unix socket the GitHub CLI is set to use
+    Given the GitHub CLI is set to reach GitHub through a credential proxy's Unix socket
+    When the user opens the pull requests of a GitHub project
+    Then the MC's GitHub requests go through that socket
+    And the pull requests are listed
 
   # Upstream #27511: an expired glab login failed as "GitLab CLI command failed.", and the pull
   # request list only said it could not load.
@@ -757,3 +769,42 @@ Feature: Finding hosting tools, cloning and publishing repositories
     When the user looks at the project picker
     Then "shop-fork" is grouped and labelled by the fork
     And pull request features still target the repository in "upstream"
+
+  # Upstream #32681: a repository page copied from the browser, such as a branch or file page, was
+  # handed to git as is, and the suggested folder was named after the branch.
+  @backlog @mc
+  Scenario Outline: A repository page address clones the repository into its own folder
+    When the user adds a project by cloning "<page>"
+    Then "<repository>" is cloned
+    And the suggested folder is named "<folder>"
+
+    Examples:
+      | page                                             | repository                      | folder |
+      | https://github.com/acme/shop/tree/main           | https://github.com/acme/shop    | shop   |
+      | https://github.com/acme/shop/blob/main/README.md | https://github.com/acme/shop    | shop   |
+      | https://gitlab.com/group/shop/-/tree/main        | https://gitlab.com/group/shop   | shop   |
+      | https://codeberg.org/acme/shop/src/branch/main   | https://codeberg.org/acme/shop  | shop   |
+      | https://bitbucket.org/acme/shop/src/main         | https://bitbucket.org/acme/shop | shop   |
+
+  # Upstream #33439: a failed or cancelled clone left its project and an empty folder; after a
+  # restart that project had no Retry, and every new clone into the folder failed.
+  @backlog @mc
+  Scenario: Cloning into the empty folder of a failed clone's project reuses that project
+    Given the clone of "acme/shop" into "~/code/shop" failed and left the folder empty
+    And the MC restarted since
+    When the user clones "acme/shop" into "~/code/shop" again
+    Then the clone runs for the project the failed clone left
+    And no second project is added for that folder
+  # Upstream #34857: a query string or fragment after ".git" broke repository identity
+  # normalisation, and a repo named "*.git" had both ".git" suffixes stripped.
+  @backlog @mc @priority-low
+  Scenario Outline: Normalising a remote URL keeps repository identity across query strings and ".git" suffixes
+    Given a checkout has the remote URL "<url>"
+    When the MC identifies its repository
+    Then the repository identity is "<identity>"
+
+    Examples:
+      | url                                          | identity          |
+      | https://github.com/acme/shop.git?ref=main    | acme/shop         |
+      | https://github.com/acme/shop.git#readme      | acme/shop         |
+      | https://github.com/acme/my.git.git           | acme/my.git       |

@@ -44,6 +44,7 @@
 #   packages/contracts/src/keybindings.ts (sidebar.toggle, rightPanel.toggle, rightPanel.close,
 #   rightPanel.toggleMaximized, threadPanel.toggle, terminal.toggle)
 #   docs/internals/desktop-qt.md (ricing contract, bricks)
+#   https://github.com/pingdotgg/t3code/pull/30882
 
 Feature: Layout: sidebar, header, right panel and drawer
   The window is a thread list beside the thread, with a header above it, a terminal drawer
@@ -875,6 +876,14 @@ Feature: Layout: sidebar, header, right panel and drawer
         | pull request 42 of "acme/shop" on "github.example.com"       | a second tab for it         |
         | pull request 42 of "acme/shop" read from another environment | a second tab for it         |
         | pull request 42 of "acme/shop" on "GITHUB.COM"               | the one tab, now active     |
+
+    # Upstream #30882: pressing the mouse Back or Forward buttons while the pointer was over the
+    # right panel navigated the main chat instead of leaving it alone.
+    @backlog @desktop @priority-low
+    Scenario: Mouse Back and Forward buttons over the right panel do not navigate the main chat
+      Given the user visited thread A and then thread B, and the right panel is open
+      When the user presses the mouse Back button while the pointer is over the right panel
+      Then the main chat stays on thread B
 
   Rule: Terminal drawer
 

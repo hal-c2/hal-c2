@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
 #   https://github.com/pingdotgg/t3code/pull/23192
@@ -12,6 +13,7 @@
 #   https://github.com/pingdotgg/t3code/pull/20278
 #   https://github.com/pingdotgg/t3code/pull/30174
 #   https://github.com/pingdotgg/t3code/pull/30652
+#   https://github.com/pingdotgg/t3code/pull/32880
 #   apps/server-ex/lib/hal_c2/agent_sessions.ex (agentSessions.scan, agentSessions.import)
 #   apps/server/src/project/AgentSessionScanner.ts and its import service
 #   apps/server/src/project/AgentSessionImporter.ts (modified or moved threads), AgentSessionJson.ts (streaming selection and limits)
@@ -21,6 +23,7 @@
 #     AgentSessionImportProjectChangedError)
 #   Entities written: thread (historyOrigin v1_import, settled), provider-thread with the
 #     native session reference, messages
+#   https://github.com/pingdotgg/t3code/pull/34809
 Feature: Importing history from agents already used on this machine
   Claude Code and Codex keep a transcript per session. The MC finds the folders
   those sessions ran in, offers them as projects, and imports a project's recent
@@ -584,3 +587,29 @@ Feature: Importing history from agents already used on this machine
     And Windows gives the two files ids that differ only past 2^53
     When the MC scans for sessions
     Then the replacement is imported
+
+  # Upstream #32880: a Codex chat started with no project lives in Codex's scratch folder, and
+  # moving it into a project in Codex still left it out of the import.
+  @backlog @mc @plugin-codex
+  Scenario: A Codex chat moved into a project from its scratch folder is imported into that project
+    Given a Codex chat was started with no project in Codex's scratch folder
+    And the user later moved it into the project rooted at "~/code/shop" in Codex
+    When the MC scans for sessions
+    Then the chat is offered for import into the project at "~/code/shop"
+  # Upstream #27215: each scan read every transcript again, so once enough were imported, older
+  # transcripts fell behind the scan's budget and were never offered.
+  @backlog @mc
+  Scenario: Transcripts already imported do not use up the scan's budget
+    Given enough transcripts were imported that reading them all again exceeds the scan's budget
+    And an older transcript was never imported
+    When the MC scans for sessions again
+    Then the transcripts already imported are not read again
+    And the older transcript is offered
+  # Upstream #34809: re-importing a continued native transcript marked the new revision as imported
+  # without appending its new messages to the thread.
+  @backlog @mc @priority-high
+  Scenario: Re-import does not mark a continued transcript as imported without bringing in its new messages
+    Given a native session was previously imported into a HAL-C2 thread
+    And the user later added more turns to that native transcript outside HAL-C2
+    When the MC scans for sessions to re-import
+    Then it skips marking the continued transcript as imported rather than recording the new revision without its messages

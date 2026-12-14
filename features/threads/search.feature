@@ -14,6 +14,7 @@
 #   packages/qml/HalC2/Bricks/Sidebar.qml (Search opens the palette)
 #   packages/contracts/src/rpc.ts (searchThreads)
 #   apps/server-ex/lib/hal_c2/search.ex
+#   https://github.com/pingdotgg/t3code/pull/34991
 
 Feature: Searching threads
   The user finds a thread by its title or by something said in it, across every connected
@@ -283,3 +284,11 @@ Feature: Searching threads
     Given a theme sets the find match and selected find match colours
     When the user finds text in a thread
     Then the matches use the theme's colours
+
+  # Upstream #34991: in-thread find indexed "(empty response)" for an empty assistant message even
+  # when that run rendered an inline HTML page or MCP app.
+  @backlog @mc @priority-low
+  Scenario: In-thread search skips the empty-response placeholder when a run rendered an HTML page or MCP app
+    Given a turn has an empty assistant text reply alongside an inline HTML render or MCP app
+    When the user searches the thread for "empty response"
+    Then that turn is not matched as "(empty response)"

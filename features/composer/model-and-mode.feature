@@ -52,6 +52,10 @@
 #   https://github.com/pingdotgg/t3code/pull/23493
 #   https://github.com/pingdotgg/t3code/pull/30275
 #   https://github.com/pingdotgg/t3code/pull/29789
+#   https://github.com/pingdotgg/t3code/pull/31739
+#   https://github.com/pingdotgg/t3code/pull/28459
+#   https://github.com/pingdotgg/t3code/pull/16546
+#   https://github.com/pingdotgg/t3code/pull/23479
 
 Feature: Choosing the model, effort, permissions and workspace for a turn
   Before sending, the user decides which model runs the turn, how hard it
@@ -1126,3 +1130,40 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user picks "gpt-5-codex" on "Codex Proxy" at high effort and sends a message
     Then the turn runs on the custom model "gpt-5-codex", not on a built-in model it is an alias of
     And picking "gpt-5-codex" again offers high effort
+
+  # Upstream #31739: a model picked in the composer stayed in the draft until a composer send, so
+  # an answered question or a message from another agent ran on the old model.
+  @backlog @shared @mc @priority-high
+  Scenario Outline: A model picked in the composer runs the next turn however it starts
+    Given the thread runs on "gpt-5.4"
+    When the user picks "gpt-5.5" in the composer without sending
+    And <start>
+    Then that turn runs on "gpt-5.5"
+
+    Examples:
+      | start                                             |
+      | the user answers the agent's question             |
+      | another agent sends a message to the thread       |
+  # Upstream #28459: a started worktree thread's workspace label read only "Worktree", which did not
+  # say which of several worktrees of one repository it was in.
+  @backlog @desktop @priority-low
+  Scenario: A worktree thread's workspace label names its worktree folder
+    Given the thread works in the worktree "~/.worktrees/shop/hal-c886cfad"
+    Then the workspace label reads "hal-c886cfad"
+    And pointing at it shows the worktree's full path
+
+  # Upstream #16546: a thread saved without model options took the project's or Settings'
+  # options when reopened, and sent them on an untouched follow-up.
+  @backlog @shared
+  Scenario: A thread saved without model options keeps the model's defaults
+    Given "t1" uses "gpt-6" with no options of its own, and Settings default to high effort
+    When the user reopens "t1" and sends a follow-up without touching the picker
+    Then the follow-up is sent with the model's own defaults
+  # Upstream #23479: favouriting a model of a provider that was later disabled left an empty
+  # favourites list, and stars on models gone from the catalog could not be removed.
+  @backlog @desktop @priority-low
+  Scenario: Favourites of a disabled provider leave the model choices usable
+    Given the user favourited an OpenCode model and then disabled OpenCode
+    When the user opens the model choices for Codex
+    Then the favourites list does not open empty
+    And a favourite whose model is gone can still be unfavourited in settings

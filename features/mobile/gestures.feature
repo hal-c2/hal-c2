@@ -15,6 +15,7 @@
 #   apps/mobile/src/lib/copyTextWithHaptic.ts, apps/mobile/src/components/CopyTextButton.tsx (copy feedback)
 #   apps/mobile/src/components/ControlPillMenu.android.tsx (long press opens a menu with feedback, tap keeps working)
 #   https://github.com/pingdotgg/t3code/pull/23499
+#   https://github.com/pingdotgg/t3code/pull/26578
 # The thread actions themselves are specified in features/threads/ (settle.feature,
 # snooze.feature, pinning-and-order.feature). This file covers how a phone user reaches them.
 
@@ -417,3 +418,10 @@ Feature: Touch gestures on a phone
     Then the phone gives a medium tap of feedback and the menu opens
     When the user taps the same control
     Then the control does what a tap does and no menu opens
+
+  # Upstream #26578: an un-settle while the settle still waited on the MC did nothing at all.
+  @backlog @mobile
+  Scenario: Un-settling a thread whose settle is still pending is not ignored
+    Given the user settled a thread and the MC has not answered yet
+    When the user un-settles the thread
+    Then the thread is active once the MC answers

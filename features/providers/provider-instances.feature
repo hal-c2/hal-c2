@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31337
 #   https://github.com/pingdotgg/t3code/pull/25204
 #   https://github.com/pingdotgg/t3code/pull/24898
 #   https://github.com/pingdotgg/t3code/pull/24833
@@ -13,6 +14,7 @@
 #   https://github.com/pingdotgg/t3code/pull/16772
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/29413
+#   https://github.com/pingdotgg/t3code/pull/22755
 #   docs/internals/providers.md (route by instance, unknown drivers keep their configuration)
 #   apps/server-ex/lib/hal_c2/settings.ex (providerInstances, provider_enabled?, instance_command/2 binaryPath of Codex and Claude)
 #   apps/server-ex/lib/hal_c2/provider_secrets.ex (sensitive variables in the secret store)
@@ -32,6 +34,9 @@
 #   packages/contracts/src/rpc.ts (server.refreshProviders)
 #   apps/desktop-qt/src/native/ProviderSettingsInstances.cpp (rename, accent), ComposerModel.cpp (the picker's name and colour)
 #   packages/client-runtime/src/state/providerInstanceDisplay.ts (name from id, initials, accent, account badge)
+#   https://github.com/pingdotgg/t3code/pull/34678
+#   https://github.com/pingdotgg/t3code/pull/35379
+#   https://github.com/pingdotgg/t3code/pull/35492
 
 @mc
 Feature: Provider instances
@@ -320,6 +325,14 @@ Feature: Provider instances
     Then clients see "OPENAI_KEY" with no value set
     And the secret of "API_KEY" is forgotten
 
+  # Upstream #31337: a second row with the same name as a stored secret deleted the secret.
+  @backlog @mc
+  Scenario: A duplicate row for a stored secret variable keeps the secret
+    Given the Codex instance keeps "FOO" as a stored secret
+    When the user adds a second "FOO" row with no value and saves
+    Then the secret of "FOO" is still stored
+    And removing every "FOO" row forgets it
+
   Scenario: A variable with an invalid name is not saved
     When the user adds the variable "1BAD" to an instance
     Then the variables are not saved until the name is fixed
@@ -587,3 +600,43 @@ Feature: Provider instances
     Given the user updates the Codex CLI
     When reading the updated CLI's models fails
     Then the user is told the update finished but could not be verified
+
+  # Upstream #22755: switching a thread to another provider instance during a running turn
+  # closed its live session and failed the turn.
+  @backlog @priority-high
+  Scenario: A thread cannot switch provider instance while a turn is running
+    Given thread "t1" uses the Claude instance "work" and a turn is running
+    When the user switches "t1" to the Claude instance "personal"
+    Then the switch is refused, telling the user to wait for the turn and try again
+    And the running turn carries on
+    But switching while "t1" is idle is allowed
+  # Upstream #34678: boot hydration skipped persisting completed boot checks when no prior status
+  # cache existed, losing the first valid cache.
+  @backlog @priority-low
+  Scenario: Providers keep their saved status until the first check finishes and save completed boot checks
+    Given a provider has no cached status yet on a fresh boot
+    When its first boot status check completes
+    Then that completed status is saved to the status cache
+    And on the next boot, the saved status is shown until the new first check finishes
+  # Upstream #35379: a timed-out provider status probe sent SIGTERM and waited indefinitely when
+  # the provider CLI ignored SIGTERM, holding status checks past their timeout budget.
+  @backlog
+  Scenario: A timed-out provider status probe force-kills a CLI that ignores SIGTERM
+    Given a provider status probe command ignores SIGTERM and hangs
+    When the MC runs that provider's status probe and its timeout expires
+    Then the MC escalates to SIGKILL after a short grace period
+    And the status check completes with an unknown-login warning rather than hanging
+
+  # Upstream #35492: adding a provider instance with ID "constructor", "toString", or "valueOf"
+  # failed because the duplicate-ID check read inherited Object.prototype properties.
+  @backlog @mc
+  Scenario Outline: A provider instance named after an Object.prototype key can be added
+    When the user adds a new provider instance with the ID "<id>"
+    Then the instance is created as its own entry rather than rejected as already taken
+    And adding a second instance with the same ID "<id>" is still refused
+
+    Examples:
+      | id          |
+      | constructor |
+      | toString    |
+      | valueOf     |

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33581
 #   https://github.com/pingdotgg/t3code/pull/22107
 #   https://github.com/pingdotgg/t3code/pull/18716
 #   https://github.com/pingdotgg/t3code/pull/17376
@@ -17,6 +18,7 @@
 #   apps/server/src/vcs/GitVcsDriverCore.ts (resolvePushRemoteName)
 #   apps/server/src/vcs/GitVcsDriverCore.ts (pushCurrentBranch: base-branch upstream, aliases, chosen remote)
 #   https://github.com/pingdotgg/t3code/pull/22098
+#   https://github.com/pingdotgg/t3code/pull/35014
 
 Feature: Pushing, pulling and guarding the default branch
   Pushing publishes the branch to its upstream, pulling only fast-forwards, and anything
@@ -296,3 +298,19 @@ Feature: Pushing, pulling and guarding the default branch
     When the MC starts
     Then the failure is written to the MC's log
     And the MC finishes starting
+
+  # Upstream #33581: push failed for a branch tracking another local branch, and a local parent
+  # with a slash in its name was lost as the branch's base.
+  @backlog @mc
+  Scenario: Pushing a branch that tracks a local branch publishes it
+    Given the branch "child" tracks the local branch "feature/base"
+    When the user pushes "child"
+    Then "child" is published to the remote
+    And "feature/base" stays the base that "child" is compared with and opens pull requests against
+  # Upstream #35014: automatic pulls and pull request branch refreshes hit a hard 30-second
+  # timeout in repositories with slow checkout filters such as Git LFS smudge filters.
+  @backlog @mc
+  Scenario: Automatic pulls and pull request branch refreshes do not abort after 30 seconds
+    Given a repository uses slow checkout filters such as Git LFS that take longer than 30 seconds
+    When the MC runs an automatic pull or refreshes a pull request branch
+    Then the Git command is allowed to finish instead of being aborted at 30 seconds

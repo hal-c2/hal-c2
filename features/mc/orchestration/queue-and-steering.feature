@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34581
 #   https://github.com/pingdotgg/t3code/pull/27141
 #   https://github.com/pingdotgg/t3code/pull/27221
 #   https://github.com/pingdotgg/t3code/pull/16926
@@ -12,6 +13,11 @@
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/25837
 #   https://github.com/pingdotgg/t3code/pull/17885
+#   https://github.com/pingdotgg/t3code/pull/33591
+#   https://github.com/pingdotgg/t3code/pull/32899
+#   https://github.com/pingdotgg/t3code/pull/32902
+#   https://github.com/pingdotgg/t3code/pull/34163
+#   https://github.com/pingdotgg/t3code/pull/22425
 #   apps/server-ex/priv/mcp_tools.json (hal_c2_thread_interrupt, holdQueue)
 #   packages/contracts/src/orchestrationV2.ts (message.dispatch dispatchMode and deliveryIntent,
 #     queued-run.cancel, queued-run.edit, queued-run.reorder, queued-message.promote-to-steer,
@@ -682,3 +688,56 @@ Feature: Queueing, steering and restarting
       | action                           |
       | promote "Next" to a steer        |
       | resume the queue of "t1"         |
+
+  # Upstream #33591: a queued message sent without a model ran on the thread's old model even
+  # after the user picked another for a message ahead of it.
+  @backlog @mc
+  Scenario: A queued message without a model uses the model picked ahead of it
+    Given the thread runs on "gpt-6"
+    And the user queued a message on "claude-opus" and then one without a model
+    When the second message runs
+    Then it runs on "claude-opus"
+
+  # Upstream #32899: a restarted message whose turn had already ended was lost.
+  @backlog @mc
+  Scenario: A restart that misses its turn starts a new turn
+    Given the user asked to restart the running turn with a new message
+    When the turn ends before the restart reaches it
+    Then the message starts a new turn
+  # Upstream #32902: a restart send to a running Claude thread failed, because Claude cannot
+  # redirect a running turn; it now queues the message first and stops the turn.
+  @backlog @mc @plugin-claude
+  Scenario: A restart on a provider that cannot redirect a running turn stops it and runs the message next
+    Given "t1" runs a Claude turn and has a held queued message "Old"
+    When an agent sends "Instead" to "t1" to restart the active turn
+    Then "Instead" is first in the queue and not held
+    And the running turn is stopped
+    And a run for "Instead" starts when the stopped turn ends
+    And "Old" stays held
+    And the send reports that the turn was restarted
+
+  # Upstream #34163: an agent's automatic send to a thread whose run was being stopped was taken
+  # as a steer and refused; it now queues like the user's own send.
+  @backlog @mc
+  Scenario: An agent's automatic send while a turn is being stopped queues
+    Given "t1" has a running turn and a queued message "Next"
+    And the user stopped the running turn of "t1" and the provider is still stopping it
+    When an agent sends "Also" to "t1" with automatic delivery
+    Then "Also" is queued after "Next" without steering the stopping turn
+    And the queue stays held as the user's Stop left it
+
+  # Upstream #22425: a turn that succeeded on another provider released a queue that was held
+  # by a usage limit, so each queued message ran into the limit and was used up.
+  @backlog @mc
+  Scenario: A queue held by one provider's limit stays held after another provider's turn
+    Given "t1" has messages for Codex queued, held because Codex reached its usage limit
+    When the user finishes a turn on "t1" with Claude
+    Then the Codex messages stay queued and held
+  # Upstream #34581: a steer sent while the thread's worktree was still being set up waited for
+  # the turn to end, as a queued message.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer sent while the worktree is set up joins the turn when it starts
+    Given thread "t1" is still setting up its worktree for its first turn
+    When the user steers "t1" with "use pnpm"
+    Then "use pnpm" is delivered to the turn as soon as it starts
+    And it does not wait for the turn to end

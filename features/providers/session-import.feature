@@ -7,6 +7,7 @@
 #   apps/server-ex/lib/hal_c2/orchestration/handoff.ex (a follow-up resumes the native session)
 #   apps/server/src/agentSessions.ts, apps/web/src/components/settings/AcpSessionManagementSection.tsx
 #   packages/contracts/src/agentSessions.ts
+#   https://github.com/pingdotgg/t3code/pull/29183
 # The wizard's import step is specified in features/navigation/welcome-wizard.feature and the
 # ACP session panel in features/settings/providers-panel.feature; this file is the provider side.
 # Carrying a native session to another machine is specified in providers/portable-sessions.feature.
@@ -174,3 +175,11 @@ Feature: Importing native agent sessions
     Given a provider plugin that declares a history location and a resume method
     When the MC scans for agent history
     Then that plugin's sessions are offered alongside Claude and Codex
+
+  # Upstream #29183: a long Claude session went past the import's memory budget and was skipped,
+  # though only its first and latest messages are shown.
+  @backlog @plugin-claude
+  Scenario: A Claude session too long to hold in memory is still imported
+    Given a Claude session of "shop" whose transcript is larger than the import's memory budget
+    When the user imports "shop"
+    Then the session becomes a thread with its first message and its latest messages

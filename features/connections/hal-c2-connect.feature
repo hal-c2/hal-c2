@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25198
+#   https://github.com/pingdotgg/t3code/pull/32937
+#   https://github.com/pingdotgg/t3code/pull/25218
+#   https://github.com/pingdotgg/t3code/pull/34167
+#   https://github.com/pingdotgg/t3code/pull/27426
 #   https://github.com/pingdotgg/t3code/pull/27660 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/30324 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/27442 (dropped)
@@ -86,6 +91,8 @@
 #   https://github.com/pingdotgg/t3code/pull/29794
 #   https://github.com/pingdotgg/t3code/pull/24485
 #   https://github.com/pingdotgg/t3code/pull/24946
+#   https://github.com/pingdotgg/t3code/pull/33628
+#   https://github.com/pingdotgg/t3code/pull/34866
 
 # HAL-C2 Connect was removed: the MC is reached over the LAN or a tailnet, and
 # machines share one sidebar through the cluster (connections/cluster.feature).
@@ -1073,6 +1080,7 @@ Feature: HAL-C2 Connect
     And it offers the relay's trace id to copy
 
   # Upstream #17743: unlinking warns when the relay still holds the environment's record.
+  # Upstream #25198: the warning became an error toast naming why the relay delete failed. Dropped to follow upstream.
   # Dropped with HAL-C2 Connect.
   @dropped @mc
   Scenario: Unlinking warns when the relay keeps the environment's record
@@ -1126,6 +1134,7 @@ Feature: HAL-C2 Connect
 
   # Upstream #28105: the HTTP/2 fallback is remembered across restarts for 24 hours.
   # Dropped with HAL-C2 Connect.
+  # Upstream #34167: Connect remembers the HTTP/2 fallback. Dropped with HAL-C2 Connect.
   @dropped @mc
   Scenario: The relay tunnel remembers its HTTP/2 fallback for a day across restarts
     Given the MC's relay tunnel fell back to HTTP/2 an hour ago
@@ -1284,3 +1293,38 @@ Feature: HAL-C2 Connect
     Given the environment's tunnel client reports ready connections
     And the relay has answered that the environment is unreachable for two minutes
     Then the tunnel client is replaced
+
+  # Upstream #32937: Copy MCP URL prefers the environment's Connect address. Dropped with HAL-C2 Connect.
+  @dropped @shared
+  Scenario: Copying an environment's MCP address gives its Connect address
+    Given the relay knows a Connect address for the environment
+    When the user copies the environment's MCP address
+    Then the Connect address is copied, not the LAN address the client is using
+  # Upstream #33628: quitting restarted the managed relay client instead of stopping it.
+  # Dropped: HAL-C2 Connect is not supported yet.
+  @dropped @mc
+  Scenario: Quitting stops the relay client for good
+    Given the relay client is running
+    When the app quits
+    Then the relay client is stopped and not started again
+  # Upstream #25218: link proofs are dated by the relay's clock, so a device with a wrong clock
+  # can still link. Dropped with HAL-C2 Connect.
+  @dropped @mc
+  Scenario: An environment link proof is dated by the relay's clock
+    Given the MC's clock is ten minutes off
+    When the MC links its environment through the relay
+    Then the link proof is accepted
+  # Upstream #27426: antivirus scanning on Windows slowed the first launch of a newly downloaded relay
+  # binary. Dropped: HAL-C2 Connect is not supported yet.
+  @dropped @mc
+  Scenario: Installing the relay client survives a slow first launch under Windows antivirus
+    Given HAL-C2 runs on Windows where antivirus scans a freshly downloaded relay binary on first run
+    When the MC downloads and checks the relay client
+    Then the first-launch verification waits long enough for the scan to finish instead of failing the install
+  # Upstream #34866: T3 Connect checked public DNS (DoH) when an address failed local DNS
+  # resolution to tell the user whether the host exists publicly. Dropped because HAL-C2 Connect
+  # was removed.
+  @dropped @mc
+  Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
+    Given connecting to the HAL-C2 Connect address fails local DNS resolution
+    Then the error checks public DNS and reports whether the host exists there

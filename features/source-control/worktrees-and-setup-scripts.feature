@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32927
+#   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
 #   https://github.com/pingdotgg/t3code/pull/28373
 #   https://github.com/pingdotgg/t3code/pull/25212
@@ -41,6 +43,10 @@
 #   https://github.com/pingdotgg/t3code/pull/23576
 #   https://github.com/pingdotgg/t3code/pull/29645
 #   https://github.com/pingdotgg/t3code/pull/23241
+#   https://github.com/pingdotgg/t3code/pull/26601
+#   https://github.com/pingdotgg/t3code/pull/34889
+#   https://github.com/pingdotgg/t3code/pull/35121
+#   https://github.com/pingdotgg/t3code/pull/34774
 
 Feature: Worktrees and setup scripts
   A thread can start in its own worktree. The MC creates it from a base ref, runs the
@@ -320,6 +326,29 @@ Feature: Worktrees and setup scripts
   Scenario: A long branch name is never cut through a character
     When a worktree is created with no path given for a long branch whose 40th character is an emoji
     Then its folder name holds whole characters only
+
+  # Upstream #32934: "feat/a" and "feat-a", or two repositories with the same folder name, got the same worktree folder.
+  @backlog @mc
+  Scenario Outline: Worktrees whose folder names would match get folders of their own
+    Given <first> and <second>
+    When a worktree is created for each with no path given
+    Then the two worktrees are made in different folders
+
+    Examples:
+      | first                                       | second                                              |
+      | the branch "feat/a" of "shop"               | the branch "feat-a" of "shop"                       |
+      | the branch "fix" of "~/work/app"            | the branch "fix" of "~/play/app"                    |
+      | the branch "Fix" of "shop" on macOS         | the branch "fix" of "shop" on macOS                 |
+
+  # Upstream #32927: new worktrees on a Mac took seconds to write every file, and their first status re-read them all.
+  @backlog @mc @priority-low
+  Scenario: On macOS a new worktree can be cloned from a cached checkout
+    Given the MC runs on macOS and the user turned on cached checkouts for new worktrees
+    And the MC keeps a recent checkout of "shop"
+    When a worktree is created for "shop"
+    Then it is cloned from the cached checkout without copying its files
+    And it holds exactly what a plain worktree would
+    And a case the cache cannot reproduce gets a plain worktree
 
 
   @mc
@@ -891,3 +920,38 @@ Feature: Worktrees and setup scripts
     Then the first queued message fails, saying the worktree could not be made and to resume the queue
     And the other one waits in the queue instead of starting
     And it starts once the worktree can be made and the user resumes the queue
+
+  # Upstream #26601: git commands that timed out but ignored the stop signal held their slots,
+  # and a worktree launch waited hours for an error git gives at once.
+  @backlog @mc
+  Scenario: Git commands stuck past their time limit do not hold up other git work
+    Given eight git commands on "shop" ignore being stopped after their time limit
+    When the user sends the first message of a thread in a new worktree
+    Then the worktree is set up without waiting for the stuck commands
+  # Upstream #34889: worktree creation failed with a buffer-limit error when a git hook or
+  # checkout filter wrote more than 1 MiB to stdout or stderr; output is now truncated in place
+  # while still streaming progress lines.
+  @backlog @mc
+  Scenario: Creating a worktree succeeds even when git hooks or filters write more than 1 MiB
+    Given a repository has a git hook or checkout filter that emits more than 1 MiB of output
+    When the MC creates a new worktree
+    Then the command streams progress lines and truncates buffered output instead of failing with a buffer-limit error
+    And the worktree is created cleanly
+
+  # Upstream #35121: creating a new worktree failed when an auto-generated folder name collided
+  # with an existing folder from an earlier worktree; auto-generated paths now append -2, -3, ...
+  # while explicit paths still fail if occupied.
+  @backlog @mc
+  Scenario: Auto-generated worktree paths pick a numbered suffix when a folder already exists
+    Given an auto-generated worktree folder name already exists on disk from an earlier worktree
+    When the MC creates a new worktree with an auto-generated path
+    Then it creates the worktree at a suffixed folder such as "-2" and leaves the existing folder untouched
+    But creating a worktree at an explicit path that already exists still fails
+  # Upstream #34774: on Windows, removing a watched worktree left fs.watch firing endless rename
+  # events on the deleted git worktree directory, spinning the server until it hung.
+  @backlog @mc
+  Scenario: Removing a watched worktree ends its HEAD watch cleanly instead of spinning
+    Given a client is viewing a thread in a worktree whose git HEAD directory is being watched
+    When that worktree is removed on Windows or another platform
+    Then the HEAD watch checks whether its git directory still exists and closes once it is gone
+    And recreating a worktree at the same path starts a fresh watch on the next subscription

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31754
 #   https://github.com/pingdotgg/t3code/pull/27115
 #   https://github.com/pingdotgg/t3code/pull/23340
 #   https://github.com/pingdotgg/t3code/pull/26441
@@ -39,6 +40,7 @@
 #   apps/web/src/components/settings/RedactedSensitiveText.tsx
 #   apps/desktop-qt/parity/features.backlog.test.ts (SSH environments, network access)
 #   apps/server-ex/test/hal_c2/features_backlog_test.exs (HAL-C2 Connect link)
+#   https://github.com/pingdotgg/t3code/pull/35565
 
 Feature: Connections settings
   The Connections page shows this machine's server, the devices allowed to reach it, and the
@@ -1007,6 +1009,15 @@ Feature: Connections settings
       Then the user is told administrative access is required
       And no pairing links or clients are listed
 
+    # Upstream #35565: opening Grok Bot from "Use in another app" now pre-fills the setup prompt
+    # via grokbot://app/v1/prompt?text=... while the desktop allowlist rejects other shapes.
+    @backlog @desktop @priority-low
+    Scenario: Opening Grok Bot from external app setup pre-fills the setup message safely
+      When the user clicks the Grok Bot button in external app setup
+      Then the setup message is copied and the desktop opens "grokbot://app/v1/prompt?text=<setup message>"
+      And the desktop external-link allowlist permits only "grokbot://app/v1/prompt" with a single "text" parameter and no bot id, credentials, or fragment
+      And if Grok Bot is not installed the fallback prompt reads "Get Grok Bot"
+
   Rule: Other environments
 
     # MCs join only by clustering, so the page pairs no environment itself: it leads to
@@ -1544,6 +1555,13 @@ Feature: Connections settings
       Then the confirmation lists "ANTHROPIC_API_KEY" and the GitHub token as fields that will be unset
       And once removed, the GitHub token is empty and "ANTHROPIC_API_KEY" is no longer set
       And "OPENAI_API_KEY" still reads from "Personal"
+
+    # Upstream #31754: a Simlock pool's agent token reading from the provider was left off the list.
+    @backlog @shared @priority-low
+    Scenario: Removing a secret provider lists the Simlock pools whose token reads from it
+      Given the Simlock pool "Sims" takes its agent token from the secret provider "Work"
+      When the user removes "Work"
+      Then the confirmation lists "Sims · Agent Token" as a field that will be unset
 
     # Upstream #31651
     @shared

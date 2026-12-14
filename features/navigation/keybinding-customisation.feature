@@ -10,6 +10,8 @@
 #   apps/desktop-qt/tests/native/features/KeybindingSteps.cpp (runs the @desktop scenarios against a fake MC)
 #   apps/web/src/routes/__root.tsx (the "Keybindings updated" toast, KEYBINDINGS_SUCCESS_TOAST_COOLDOWN_MS)
 #   apps/web/src/routes/__root.tsx (the "Invalid keybindings configuration" warning and its "Open keybindings.json")
+#   https://github.com/pingdotgg/t3code/pull/29678
+#   https://github.com/pingdotgg/t3code/pull/34799
 
 Feature: Customising keybindings
   Custom rules live in keybindings.json in the HAL-C2 home. Each rule names a key, a command and
@@ -224,6 +226,14 @@ Feature: Customising keybindings
         | script id       | longer than 24 characters               |
         | script id       | starting with a dash                    |
 
+    # Upstream #34799: a custom keybinding using Space was trimmed to empty over the wire,
+    # causing clients to fall back to defaults.
+    @backlog @mc @desktop
+    Scenario: A custom keybinding using Space reaches clients without reverting to defaults
+      Given the user binds a command to "Mod+Space" in keybindings.json
+      When the MC sends the resolved keybindings to a client
+      Then the client keeps the "Mod+Space" binding and does not revert to the default keybindings
+
   Rule: Conditions
 
     @desktop
@@ -254,3 +264,17 @@ Feature: Customising keybindings
         | previewFocus                      | the preview has focus                         | runs     |
         | isWeb                             | the user is in a browser                      | runs     |
         | terminalFocus \|\| previewFocus   | the preview has focus                         | runs     |
+
+    # Upstream #29678: the thread navigation shortcuts read previewFocus and previewOpen as always false.
+    @backlog @desktop @priority-low
+    Scenario Outline: A thread navigation shortcut honours the preview conditions
+      Given "<command>" is bound to mod+shift+] when "<condition>"
+      And <state>
+      When the user presses mod+shift+]
+      Then "<command>" <outcome>
+
+      Examples:
+        | command       | condition     | state                 | outcome      |
+        | thread.next   | !previewFocus | the preview has focus | does not run |
+        | thread.next   | previewOpen   | the preview is open   | runs         |
+        | thread.jump.1 | !previewOpen  | the preview is open   | does not run |

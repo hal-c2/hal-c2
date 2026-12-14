@@ -29,6 +29,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23669
 #   https://github.com/pingdotgg/t3code/pull/23450
 #   https://github.com/pingdotgg/t3code/pull/23678
+#   https://github.com/pingdotgg/t3code/pull/35143
 
 Feature: Settings scopes and inheritance
   Settings apply to all environments, one environment, one project, or one checkout of a
@@ -512,6 +513,16 @@ Feature: Settings scopes and inheritance
       Given the project "hal-c2" turned "Codex" off
       When the user picks a model for a thread in "hal-c2"
       Then no "Codex" model can be chosen
+
+    # Upstream #35143: changing client-only Browser settings while viewing project or checkout
+    # scope overwrote the global default; client-only rows now refuse project/checkout-scope writes
+    # while profile create, rename and remove still update the global list together with profile data.
+    @backlog @desktop
+    Scenario: Client-only browser settings cannot overwrite the global default from project scope
+      Given the user is viewing Settings in project or checkout scope
+      When the user tries to change a client-only browser setting such as the default profile, viewport, zoom or appearance
+      Then the write is refused with the scope hint and the global default stays unchanged
+      But creating, renaming or removing a browser profile still saves its profile list together with its profile data
 
   Rule: The user can see and clear where a value comes from
 

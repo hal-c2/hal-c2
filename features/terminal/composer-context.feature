@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24773
 #   https://github.com/pingdotgg/t3code/pull/24251
 #   https://github.com/pingdotgg/t3code/pull/29804
 #   https://github.com/pingdotgg/t3code/pull/27843
@@ -135,3 +136,11 @@ Feature: Adding terminal output to a message
     Given the phone shows a thread's terminal
     When the user selects output and adds it to the message
     Then the draft gains an excerpt naming the terminal and lines
+
+  # Upstream #24773: choosing Add to chat while a question card was open silently edited the hidden draft.
+  @backlog @desktop
+  Scenario: Adding terminal output to chat is refused while a question is open
+    Given a pending question is open in the thread
+    When the user selects terminal output and chooses "Add to chat"
+    Then the hidden draft is not modified
+    And an informational notice explains that the open question must be answered or dismissed first

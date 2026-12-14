@@ -17,6 +17,7 @@
 #   https://github.com/pingdotgg/t3code/pull/15050
 #   https://github.com/pingdotgg/t3code/pull/25869
 #   https://github.com/pingdotgg/t3code/pull/27522
+#   https://github.com/pingdotgg/t3code/pull/34810
 
 Feature: Drafting and sending a message
   The user writes a turn and sends it to the agent. Drafts survive switching
@@ -327,3 +328,13 @@ Feature: Drafting and sending a message
     When the user uses Send and Start New Thread
     Then the message is sent as usual, queued or steered while a turn runs
     And a fresh composer opens for new work
+
+  # Upstream #34810: when the send shortcut requires Mod+Enter, Mod+Enter on a new thread sent in
+  # the background instead of the foreground.
+  @backlog @desktop @priority-high
+  Scenario: Mod+Enter sends a new thread in the foreground when Enter inserts a newline
+    Given the send shortcut setting is "Mod+Enter"
+    And the user has drafted a new thread
+    When the user presses Mod+Enter
+    Then the new thread starts in the foreground
+    And pressing Mod+Shift+Enter instead starts a new thread in the background

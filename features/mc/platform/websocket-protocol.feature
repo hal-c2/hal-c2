@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32288
 #   https://github.com/pingdotgg/t3code/pull/14859
 #   https://github.com/pingdotgg/t3code/pull/15515 (a failing handler fails only its own request)
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -410,3 +411,10 @@ Feature: The protocol 3 WebSocket
     Then that request fails with an error
     And the client's other subscriptions and requests carry on
     And the crash is logged by the MC
+
+  # Upstream #32288: the iPhone's socket never agreed on compression, so every frame arrived uncompressed.
+  @backlog @mc @mobile
+  Scenario: The phone's connection to the MC is compressed
+    When the phone connects to the MC
+    Then the two agree to compress what they send
+    And a thread list of 1 MB crosses the connection in a fraction of that

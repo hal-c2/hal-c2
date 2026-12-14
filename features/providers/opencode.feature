@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34169
+#   https://github.com/pingdotgg/t3code/pull/27839
+#   https://github.com/pingdotgg/t3code/pull/31074
+#   https://github.com/pingdotgg/t3code/pull/24552
 #   https://github.com/pingdotgg/t3code/pull/27779
 #   https://github.com/pingdotgg/t3code/pull/21460
 #   https://github.com/pingdotgg/t3code/pull/29535
@@ -68,6 +72,22 @@
 #   https://github.com/pingdotgg/t3code/pull/29326
 #   https://github.com/pingdotgg/t3code/pull/29765
 #   https://github.com/pingdotgg/t3code/pull/29824
+#   https://github.com/pingdotgg/t3code/pull/27677
+#   https://github.com/pingdotgg/t3code/pull/32434
+#   https://github.com/pingdotgg/t3code/pull/33758
+#   https://github.com/pingdotgg/t3code/commit/71a1c49b75a209284ea24617e6a4b0cc339390e7
+#   https://github.com/pingdotgg/t3code/pull/34089
+#   https://github.com/pingdotgg/t3code/commit/ed52af3a478652c55aeaaf5a64bbf6584dd6a0b4
+#   https://github.com/pingdotgg/t3code/pull/22839
+#   https://github.com/pingdotgg/t3code/pull/26743
+#   https://github.com/pingdotgg/t3code/pull/19000
+#   https://github.com/pingdotgg/t3code/pull/24585
+#   https://github.com/pingdotgg/t3code/pull/34840
+#   https://github.com/pingdotgg/t3code/pull/34606
+#   https://github.com/pingdotgg/t3code/pull/35049
+#   https://github.com/pingdotgg/t3code/pull/35084
+#   https://github.com/pingdotgg/t3code/pull/35384
+#   https://github.com/pingdotgg/t3code/pull/35432
 
 @plugin-opencode @mc
 Feature: OpenCode
@@ -1378,3 +1398,168 @@ Feature: OpenCode
     When the user sends a message in a new OpenCode thread
     Then the session opens through OpenCode 2
     And an OpenCode already seen as 2 is not checked again
+
+  # Upstream #27677: an OpenCode command running longer than the request timeout failed the turn.
+  @backlog
+  Scenario: A long OpenCode command does not fail its turn
+    Given OpenCode is running a command that takes longer than one request may wait
+    When the request's wait runs out
+    Then the turn keeps running until OpenCode reports the command finished
+
+  # Upstream #32434: a question OpenCode asked during a turn it started itself was never shown.
+  @backlog
+  Scenario: A question OpenCode asks while it woke itself is shown
+    Given OpenCode started a turn on its own, without a message from the user
+    When it asks the user a question in that turn
+    Then the question is shown and can be answered
+
+  # Upstream #33758: OpenCode's own goals were not mirrored in the thread.
+  @backlog
+  Scenario: OpenCode's goal shows in the thread
+    When OpenCode sets a goal for the session
+    Then the thread shows the goal and its state
+    And the goal follows OpenCode when it changes or ends
+
+  # Upstream 71a1c49b75a209284ea24617e6a4b0cc339390e7: OpenCode's native todowrite results became
+  # checklists, through reconnects and clears, leaving failed results as tool calls.
+  @backlog
+  Scenario: OpenCode's to-do list survives a reconnect and can be cleared
+    Given OpenCode's to-do list is shown in the thread
+    When the MC reconnects to OpenCode
+    Then the list shows OpenCode's latest to-dos
+    And when OpenCode clears its to-dos the list is cleared
+    And a failed to-do update is shown as a failed tool call
+  # Upstream #34089: OpenCode's image tool returns once it starts a job, so the call looked
+  # finished before the image existed, and the outcome was lost on a reconnect.
+  @backlog
+  Scenario: An OpenCode image job stays running until its image is ready
+    Given an OpenCode turn starts generating an image
+    When the image tool call returns having only started the job
+    Then the call shows as running until OpenCode reports the job done, failed or cancelled
+    And the finished call shows the image
+    And a client that reconnects later sees the same outcome and image
+
+  # Upstream ed52af3a478652c55aeaaf5a64bbf6584dd6a0b4: an OpenCode shell tool can return once a
+  # background command launches; the command is now followed until it exits or is stopped.
+  @backlog
+  Scenario: A background command an OpenCode turn starts is followed until it exits
+    Given an OpenCode turn starts a shell command in the background
+    When the turn ends while the command still runs
+    Then the command shows as running background work with its output so far
+    And it shows its exit code once it ends, even after the MC restarts
+    And stopping it stops only that session's command
+
+  # Upstream #22839: with a server URL on this machine, an OpenCode update was reported as not
+  # done because the running server still reported the old version.
+  @backlog @priority-low
+  Scenario: Updating OpenCode is verified by the CLI while its own server still runs
+    Given the OpenCode instance uses a server on this machine started with the old CLI
+    When the user updates OpenCode and the new CLI is installed
+    Then the update is reported as done
+    And the user is told the server keeps the old version until it restarts
+
+  # Upstream #26743: OpenCode reports a context overflow, compacts and keeps working, but the turn
+  # was failed at the first error while the session went on editing unwatched.
+  @backlog
+  Scenario: A context overflow that OpenCode compacts does not fail the turn
+    Given an OpenCode turn's request runs past the model's context window
+    When OpenCode compacts the session and keeps working
+    Then the turn is still running
+    And it ends when OpenCode goes idle
+  # Upstream #19000: catalog models that advertise no reasoning variants offered an invented
+  # menu, and a saved "medium" was sent and refused.
+  @backlog
+  Scenario: An OpenCode model without reasoning variants offers none
+    Given OpenCode's catalog model "glm" advertises no reasoning variants
+    And the thread had "medium" saved from another model
+    When the user picks "glm" and sends a message
+    Then no reasoning choice is offered for "glm"
+    And the turn is sent without a variant
+  # Upstream #34169: OpenCode's upgrade could not tell how it was installed and refused.
+  @backlog @mc @plugin-opencode
+  Scenario: Updating OpenCode's own install names how it was installed
+    Given the opencode command on the MC is OpenCode's own install under the user's home
+    When the user updates OpenCode from HAL-C2
+    Then OpenCode's upgrade is run saying it was installed by its curl installer
+  # Upstream #27839: prompts sent into a shared OpenCode 2 session from another OpenCode client did not show in HAL-C2.
+  @backlog @mc @plugin-opencode
+  Scenario: Prompts sent from another OpenCode 2 client appear in the HAL-C2 thread
+    Given an OpenCode 2 thread is open in HAL-C2
+    When another OpenCode client sends a prompt into that same OpenCode session
+    Then the prompt and its reply appear in the HAL-C2 thread
+
+  # Upstream #31074: opening the $ picker in a cold OpenCode directory cached an empty skill list.
+  @backlog @mc @plugin-opencode
+  Scenario: OpenCode waits for a cold directory scan before caching its skills
+    Given the OpenCode server has not yet served project "shop"
+    When the user opens the "$" skill picker in "shop"
+    Then HAL-C2 waits for OpenCode's directory scan to finish instead of caching an empty skill list
+
+  # Upstream #24552: stopping an OpenCode turn whose end event was lost broke forking from an earlier response.
+  @backlog @mc @plugin-opencode
+  Scenario: A stopped OpenCode session can be forked even after a lost end event
+    Given the user stopped an OpenCode turn whose completion event was lost
+    When the user forks from an earlier assistant response and sends a message
+    Then the fork starts cleanly and sends the message
+  # Upstream #24585: models declared in a project's opencode.json or opencode.jsonc did not appear
+  # in that project's model picker.
+  @backlog @shared
+  Scenario: OpenCode models defined in a project's configuration appear for that project
+    Given the project "api" defines a custom OpenCode model in "opencode.jsonc"
+    When the user opens the model picker for a thread in "api"
+    Then the project's custom OpenCode model is listed for "api"
+    And threads in another project without that configuration do not list it
+
+  # Upstream #34840: when OpenCode 2 never answers a Stop within the deadline, the stop fails so
+  # the client offers Force stop, and a late finish still marks the turn interrupted.
+  @backlog @shared @priority-high
+  Scenario: An unanswered Stop on OpenCode 2 offers Force stop and honours a late finish
+    Given an OpenCode 2 turn is running
+    When the user chooses Stop and OpenCode 2 does not answer within the stop timeout
+    Then the stop fails and the client offers Force stop
+    And if OpenCode 2 later finishes that turn on its own, the turn is still marked interrupted
+  # Upstream #34606: updating OpenCode 2 left the registered local background service on the old
+  # binary; HAL-C2 now stops it with terminal handoff and starts the new binary when the updated
+  # instance's Server URL matches this machine's registered service.
+  @backlog @mc @plugin-opencode
+  Scenario: Updating OpenCode 2 restarts the registered local background service on the new version
+    Given an OpenCode 2 instance points at this machine's registered OpenCode background service
+    When the user updates that OpenCode instance
+    Then HAL-C2 replaces the registered background service with terminal handoff so it runs the new binary and keeps persistent terminals
+    And a separate external or non-matching OpenCode server is left untouched with the restart hint
+    And if replacement fails, the normal version check still reports what is running
+
+  # Upstream #35049: a model list slower than 5 seconds on OpenCode 2 startup failed status with an
+  # empty model list instead of keeping the previously loaded catalog.
+  @backlog @mc @plugin-opencode
+  Scenario: A slow OpenCode 2 model list keeps the previously loaded models
+    Given an OpenCode 2 instance previously loaded a model catalog
+    When its server starts slowly and listing models takes longer than 5 seconds
+    Then the status check falls back to the previously loaded model catalog instead of failing with an empty list
+
+  # Upstream #35084: OpenCode 2 reloads its MCP tool registry after a 100 ms debounce, so a prompt
+  # sent right after attaching the per-thread MCP server missed HAL-C2's MCP tools on the first turn.
+  @backlog @mc @plugin-opencode @priority-high
+  Scenario: An OpenCode 2 thread sees HAL-C2's MCP tools on its first turn
+    Given a new OpenCode 2 thread attaches its per-thread HAL-C2 MCP server
+    When the first prompt is sent immediately afterward
+    Then HAL-C2 waits for OpenCode's MCP tool list to include the newly attached tools before sending the prompt
+    And the agent can call HAL-C2's MCP tools on that first turn
+  # Upstream #35384: OpenCode 2 reported a location as loaded while its skill scan was still
+  # running, caching only built-in skills and hiding project skills even after reload.
+  @backlog
+  Scenario: A project opened while OpenCode is still scanning lists all of its skills
+    Given a project contains project-local skills and OpenCode is still finishing its initial scan for that location
+    When the user opens a draft thread on OpenCode and lists slash skills
+    Then the MC waits for OpenCode's location scan to settle before caching the skills
+    And the project's skills are listed and remain available after reload
+
+  # Upstream #35432: OpenCode Go models with variants such as low/high/max lacked a default
+  # variant and failed with VariantUnavailableError when a saved selection forwarded "medium".
+  @backlog
+  Scenario: OpenCode Go threads infer a valid default and drop unsupported saved variants
+    Given an OpenCode Go model offers reasoning variants "low", "high" and "max"
+    And the user's saved model selection carries variant "medium"
+    When the MC reads OpenCode's catalog and starts a thread on that model
+    Then the catalog marks "high" as the model's default variant
+    And the unsupported saved "medium" variant is dropped instead of failing the turn

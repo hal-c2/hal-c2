@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29956
+#   https://github.com/pingdotgg/t3code/pull/23496
 #   https://github.com/pingdotgg/t3code/pull/24571
 #   https://github.com/pingdotgg/t3code/pull/21122
 #   https://github.com/pingdotgg/t3code/pull/20948
@@ -25,6 +27,7 @@
 #   docs/internals/overview.md (event sourcing)
 #   https://github.com/pingdotgg/t3code/pull/27629
 #   https://github.com/pingdotgg/t3code/pull/29806
+#   https://github.com/pingdotgg/t3code/pull/26763
 
 Feature: The MC's event store and projections
   Every change to a project or thread is an entity patch appended to one SQLite log.
@@ -375,3 +378,27 @@ Feature: The MC's event store and projections
     Given a database from an older server
     When the server starts
     Then it applies each pending migration in order
+
+  # Upstream #26763: a CLI command run beside a running server applied its own build's pending
+  # migrations to that server's database, and the server later refused to start.
+  @backlog @mc @priority-high
+  Scenario: A command of another MC release leaves a running MC's store alone
+    Given an MC is running on the home "work"
+    And a newer MC release changes the store's format
+    When the user runs a command of the newer release against "work"
+    Then the command refuses, saying to use the running MC's own command or to stop it first
+    And the store of "work" is unchanged
+  # Upstream #29956: the doctor's reclaim gave no warning of how long it takes and printed nothing
+  # while it ran.
+  @backlog @mc @priority-low
+  Scenario: The doctor warns how long reclaiming takes and reports each step
+    Given a store of several gigabytes that cannot shrink online
+    When the user runs the doctor command's reclaim
+    Then it first warns that the reclaim needs time and free space in proportion to the store
+    And it prints each step as it runs, with the time it took
+  # Upstream #23496: an external read transaction pinning the SQLite WAL blocked MC writes indefinitely once the WAL crossed its checkpoint threshold.
+  @backlog @mc
+  Scenario: An external reader pinning the SQLite WAL does not indefinitely stall MC writes
+    Given an outside process holds an open read transaction on the MC SQLite database while the WAL exceeds its checkpoint threshold
+    When the checkpoint worker cannot truncate the WAL because of that reader
+    Then it releases writer admission so MC writes keep moving and retries checkpointing once the reader finishes

@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28047
+#   https://github.com/pingdotgg/t3code/pull/14870
+#   https://github.com/pingdotgg/t3code/pull/34307
+#   https://github.com/pingdotgg/t3code/pull/26172
+#   https://github.com/pingdotgg/t3code/pull/27909
 #   https://github.com/pingdotgg/t3code/pull/27384
 #   https://github.com/pingdotgg/t3code/pull/25659
 #   https://github.com/pingdotgg/t3code/pull/23940
@@ -53,6 +58,12 @@
 #   https://github.com/pingdotgg/t3code/pull/23446
 #   https://github.com/pingdotgg/t3code/pull/27457
 #   https://github.com/pingdotgg/t3code/pull/30421
+#   https://github.com/pingdotgg/t3code/pull/22997
+#   https://github.com/pingdotgg/t3code/pull/29445
+#   https://github.com/pingdotgg/t3code/pull/27280
+#   https://github.com/pingdotgg/t3code/pull/34493
+#   https://github.com/pingdotgg/t3code/pull/34802
+#   https://github.com/pingdotgg/t3code/pull/35454
 
 Feature: Editing the draft
   The user edits the draft with the keys they are used to, in an outside
@@ -271,8 +282,8 @@ Feature: Editing the draft
     Then "word" is bold
     And the sidebar stays as it was
 
-  # Upstream #24063: the composer ignores the bold chord on an empty selection, even when the
-  # sidebar toggle is moved to another key.
+  # Upstream #24063, #29445: with the default binding, Mod+B at a caret toggles the sidebar;
+  # once the sidebar toggle is moved off Mod+B, Mod+B at a caret toggles bold for the next text.
   @backlog @desktop
   Scenario: The bold shortcut with only a caret toggles the sidebar instead of bolding
     Given rich text editing is on
@@ -280,6 +291,15 @@ Feature: Editing the draft
     When the user presses the bold shortcut
     Then the sidebar toggles
     And nothing in the draft turns bold
+
+  # Upstream #29445: remapping sidebar toggle off Mod+B lets Mod+B toggle bold at a caret.
+  @backlog @desktop
+  Scenario: The bold shortcut with only a caret toggles bold once the sidebar toggle is moved
+    Given rich text editing is on
+    And the sidebar toggle shortcut is moved off Mod+B
+    And the composer has focus with nothing selected
+    When the user presses Mod+B and types "urgent"
+    Then the draft contains "**urgent**"
 
   # Upstream #13409: the layout's letter decides the shortcut, so a Cyrillic or Greek layout bolds too.
   @backlog @desktop @priority-low
@@ -1156,3 +1176,99 @@ Feature: Editing the draft
     Given the draft's last line is "2."
     When the user starts a new line
     Then the line "2." is kept and a new line starts below it
+
+  # Upstream #28047: a Labs option, off by default, shows the next prompt Claude or Codex predicts.
+  @backlog @mc @desktop @plugin-claude @plugin-codex @priority-low
+  Scenario: The empty composer suggests the next prompt after a Claude or Codex turn
+    Given "Suggest next prompt" is on in Labs
+    When a Claude or Codex turn the user started completes
+    Then the empty composer shows the predicted next message as a hint, with Tab to take it
+    And Tab puts it in the draft to edit or send, and Escape dismisses it
+    And no suggestion shows while a question or approval waits, or for an agent's delegated thread
+  # Upstream #22997: completing a list marker inside existing text kept a paragraph on screen
+  # while the draft saved a list.
+  @backlog @desktop
+  Scenario: Completing a list marker in existing text turns the line into a list
+    Given rich text editing is on
+    And the draft's line reads "-item"
+    When the user types a space after "-"
+    Then the line is shown as a bulleted list item "item"
+  # Upstream #14870: typing a backtick over a selection put in literal markers.
+  @backlog @desktop
+  Scenario Outline: Typing a marker over selected text formats it
+    Given rich text editing is on
+    And the user selected "total" in the draft
+    When the user types "<marker>"
+    Then "total" is shown as <style>
+
+    Examples:
+      | marker | style   |
+      | `      | code    |
+      | *      | italics |
+      | _      | italics |
+  # Upstream #34307: indenting a code block whose first line was blank dropped the leading blank line from selection.
+  @backlog @desktop @priority-low
+  Scenario: Indenting a selected code block keeps a leading blank line selected
+    Given a composer code block starts with a blank first line followed by code
+    When the user selects the whole code block and presses Tab twice
+    Then the leading blank line stays included in the selection across both indents
+
+  # Upstream #26172: Linux middle-click paste ignored gtk-enable-primary-paste across composer, terminal and preview.
+  @backlog @desktop
+  Scenario: Middle-click paste on Linux follows gtk-enable-primary-paste
+    Given the user runs HAL-C2 on Linux with "gtk-enable-primary-paste" turned off
+    When the user middle-clicks in the composer, terminal or a preview page after selecting text
+    Then the primary selection is not pasted
+
+  # Upstream #27909: the composer suppressed arrow ligatures that sent messages displayed.
+  @backlog @desktop @priority-low
+  Scenario: The composer renders arrow ligatures consistently with sent messages
+    Given the interface font supports arrow ligatures such as "->" and "=>"
+    When the user types "->" or "=>" in the composer
+    Then the composer renders them with the same ligatures used in sent messages
+  # Upstream #27280: pasting text with Windows CRLF or bare CR line endings collapsed blank lines
+  # and landed the caret before the pasted text.
+  @backlog @shared @priority-high
+  Scenario Outline: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end
+    Given the composer is empty
+    When the user pastes text containing "<ending>" line endings and a blank line between two paragraphs
+    Then the draft keeps the blank line between the two paragraphs
+    And typing next appends after the pasted text
+
+    Examples:
+      | ending |
+      | CRLF   |
+      | CR     |
+
+  # Upstream #34493: composer formatting ran before app keybindings on Mod+B, Mod+I and Mod+E;
+  # an app keybinding wins when it handles the chord, and lets formatting run when it declines.
+  @backlog @desktop
+  Scenario: An app keybinding on a formatting chord runs instead of formatting the selection
+    Given a user keybinding binds Mod+I to an app action
+    And the user has selected "hello" in the composer
+    When the user presses Mod+I
+    Then the app action runs and "hello" is not italicised
+    But if the app keybinding declines the chord, "hello" is italicised as usual
+
+  # Upstream #34802: pressing Backspace right after a list shortcut deleted the list marker instead
+  # of undoing the list back to what the user typed.
+  @backlog @shared @priority-low
+  Scenario Outline: Backspace right after a list shortcut keeps the typed marker
+    Given the user types "<typed>" on a new line in the composer so it becomes a list
+    When the user presses Backspace immediately
+    Then the line is plain text reading "<typed>"
+
+    Examples:
+      | typed |
+      | -     |
+      | *     |
+      | +     |
+      | 1.    |
+  # Upstream #35454: when vertical space above the composer was short (e.g. with a bottom
+  # terminal open), Prompt Stash kept its full height and overlapped the composer editor.
+  @backlog @desktop
+  Scenario: Prompt Stash shrinks and scrolls above the composer when vertical space is short
+    Given the user has 20 stashed prompts and little vertical space above the composer
+    When the user opens Prompt Stash
+    Then the stash panel fits inside the space above the composer without covering the editor
+    And the user can scroll through every stashed entry and restore the last one

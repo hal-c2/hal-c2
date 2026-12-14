@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31379
 #   https://github.com/pingdotgg/t3code/pull/29476
 #   https://github.com/pingdotgg/t3code/pull/24149
 #   https://github.com/pingdotgg/t3code/pull/23414
@@ -44,6 +45,8 @@
 #   https://github.com/pingdotgg/t3code/pull/31764
 #   https://github.com/pingdotgg/t3code/pull/30326
 #   https://github.com/pingdotgg/t3code/pull/28585
+#   https://github.com/pingdotgg/t3code/pull/29851
+#   https://github.com/pingdotgg/t3code/pull/23111
 
 Feature: Scheduled tasks
   A scheduled task sends a saved prompt to a project on a timer, either at
@@ -169,6 +172,15 @@ Feature: Scheduled tasks
     Scenario: The task editor says deleting a one-thread task's thread deletes the task
       When the user picks the destination "One thread" for the task "Check Sentry"
       Then the editor says deleting its thread deletes the task too
+
+    # Upstream #31379: a task's destination was read-only, so moving it meant deleting and recreating it.
+    @backlog @mc @shared @mobile
+    Scenario: A task is moved to another thread in its project
+      Given the task "Check Sentry" runs into the thread "Sentry triage" and has run three times
+      When the user picks the thread "Ops log" in the same project as its destination
+      Then its next run goes into "Ops log"
+      And it keeps its schedule, prompt and three past runs
+      And the destination can be searched among the project's threads or set back to "New thread each run"
 
     @mc
     Scenario: A task saved before tasks were flows becomes a flow when the MC starts
@@ -642,6 +654,21 @@ Feature: Scheduled tasks
       When the user starts a new task and types its prompt
       And the list finishes loading
       Then the new task's editor stays open with the prompt the user typed
+
+    # Upstream #29851: a task an agent saved at "9:05" opened with an empty time, and saving fell back to 09:00.
+    @backlog @shared @priority-low
+    Scenario: Editing a task saved with a one-digit hour shows its time
+      Given an agent scheduled a daily task at "9:05"
+      When the user edits the task
+      Then its time reads "09:05"
+      And saving it without changes keeps its next run
+    # Upstream #23111: fixed-time tasks run in the server's time zone, but their labels gave a
+    # bare time that a remote client could read as its own.
+    @backlog @shared
+    Scenario: A fixed time task says which time zone its time is in
+      Given the MC's time zone is "America/Los_Angeles" and a task runs daily at 16:31
+      When the user looks at the task from a client in another time zone
+      Then the task reads "Daily at 16:31 PDT"
 
   Rule: A thread shows the tasks that send to it
 

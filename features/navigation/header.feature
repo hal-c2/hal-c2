@@ -14,6 +14,7 @@
 #   navigation/layout.feature owns the header's place in the window; threads/titles.feature,
 #   source-control/refs-and-branches.feature and files/project-scripts-and-actions.feature own
 #   what its controls do.
+#   https://github.com/pingdotgg/t3code/pull/35045
 
 Feature: The thread's header on the desktop
   The header over a thread and the strip under its composer come from the MC: the thread and
@@ -122,3 +123,20 @@ Feature: The thread's header on the desktop
   Scenario: The machine and workspace pickers name their shortcuts on hover
     When the user points at the composer's machine picker or its workspace picker
     Then its tooltip names the keyboard shortcut that opens it, as the model picker's does
+
+  # Upstream #35045: icon-only controls in the thread header and Thread details card showed no
+  # tooltip on hover; Git quick action, Git action options, Open in editor, Choose editor and
+  # Script actions now name themselves on hover.
+  @backlog @desktop @priority-low
+  Scenario Outline: Icon-only controls in the header and Thread details card show their name on hover
+    Given a thread is open in a project with an editor and project scripts configured
+    When the user hovers over the "<control>" icon button
+    Then a tooltip shows "<control>"
+
+    Examples:
+      | control            |
+      | Git quick action   |
+      | Git action options |
+      | Open in editor     |
+      | Choose editor      |
+      | Script actions     |

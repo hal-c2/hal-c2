@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24309
+#   https://github.com/pingdotgg/t3code/pull/24761
+#   https://github.com/pingdotgg/t3code/pull/25919
 #   https://github.com/pingdotgg/t3code/pull/29347
 #   https://github.com/pingdotgg/t3code/pull/24691
 #   https://github.com/pingdotgg/t3code/pull/22159
@@ -50,6 +53,8 @@
 #   https://github.com/pingdotgg/t3code/pull/25703
 #   https://github.com/pingdotgg/t3code/pull/31071
 #   https://github.com/pingdotgg/t3code/pull/28487
+#   https://github.com/pingdotgg/t3code/pull/23194
+#   https://github.com/pingdotgg/t3code/pull/34623
 
 Feature: Connection health
   Each environment has one connection owner in a client. It retries transport failures with
@@ -850,15 +855,15 @@ Feature: Connection health
     Then its retries double up to 30 seconds
     And the first value after a retry resets the delay
 
-  # Upstream #31071: a frame that failed to decode ended a thread's subscription for good, so the
-  # main thread stopped showing new messages until the app was killed.
+  # Upstream #31071: a frame that failed to decode ended a thread's subscription for good.
+  # Upstream #25919: a thread whose live subscription breaks now resubscribes with backoff instead of staying blank.
   @backlog @shared @priority-high
-  Scenario: A thread whose subscription broke catches up after the next reconnect
+  Scenario: A thread whose subscription breaks resubscribes instead of staying blank
     Given the user is reading thread "t1"
     When the subscription to "t1" breaks on something it cannot read
-    Then it is not retried on a timer
-    When the connection is replaced or the app returns to the foreground
-    Then "t1" is subscribed again and shows the messages it missed
+    Then "t1" resubscribes with a growing delay up to 30 seconds until a snapshot succeeds
+    And once a batch is applied, the retry delay resets
+    And leaving "t1" stops those retries
 
   @backlog @shared
   Scenario: A relay disconnect is a connection blip, not a thread error
@@ -878,3 +883,36 @@ Feature: Connection health
     When the connection is dropped
     Then the trace says the MC stopped responding, not that it disconnected
     And the interface still treats it as a transient drop
+
+  # Upstream #23194: while an environment reconnected, the chat's banner had no way to retry
+  # before the next automatic attempt.
+  @backlog @shared
+  Scenario: The user can retry an environment that is reconnecting
+    Given the environment of the open thread lost its connection and is reconnecting
+    Then the chat offers "Retry now"
+    When the user chooses "Retry now"
+    Then the environment tries to connect at once
+    But "Retry now" is not offered while the environment connects for the first time
+  # Upstream #24309: a single slow foreground health probe dropped a healthy session on a busy MC.
+  @backlog @shared @priority-high
+  Scenario: A slow foreground health probe does not drop a live session
+    Given the client is connected to a busy MC
+    When the user returns to the app and one foreground health probe takes longer than expected
+    Then the live session stays connected without tearing down or reconnecting
+
+  # Upstream #24761: a message sent as the socket closed lost its optimistic row and risked duplicating on retry.
+  @backlog @shared @priority-high
+  Scenario: A message sent as the socket drops is retried with the same command identity
+    Given the user sends a message in "t1" just as the socket closes
+    When the client reconnects and retries the send
+    Then it reuses the same command identity so the MC accepts the message at most once
+    And the thread does not lose the message or send a duplicate
+  # Upstream #34623: a route that timed out its reachability check still waited out a full
+  # descriptor timeout after another route failed with a retryable error; Clerk token timeout
+  # in the same PR applies only to Connect relay which HAL-C2 does not have.
+  @backlog @shared
+  Scenario: Reconnecting skips a silent unreachable route after a retryable route failure
+    Given an environment has a direct route and a second route that stayed silent for its reachability check
+    When the direct route fails with a retryable error during reconnect
+    Then the client skips the silent route instead of waiting out its full descriptor timeout
+    But the silent route is still tried when no other route was attempted or the only other failure is blocked

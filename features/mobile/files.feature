@@ -24,6 +24,11 @@
 #   https://github.com/pingdotgg/t3code/pull/21894
 #   https://github.com/pingdotgg/t3code/pull/30929
 #   https://github.com/pingdotgg/t3code/pull/29044
+#   https://github.com/pingdotgg/t3code/pull/31286
+#   https://github.com/pingdotgg/t3code/pull/33570
+#   https://github.com/pingdotgg/t3code/pull/33223
+#   https://github.com/pingdotgg/t3code/pull/32994
+#   https://github.com/pingdotgg/t3code/pull/27671
 # Workspace files are specified in features/source-control/ and the files domain. This file
 # covers browsing and previewing them on a phone.
 
@@ -842,3 +847,43 @@ Feature: Browsing a thread's files on a phone
     Given the user opened a file preview from a thread
     When the user moves to another screen
     Then the preview closes
+
+  # Upstream #31286: selecting text in a file preview only worked within one line.
+  @backlog @mobile
+  Scenario: A long press on a preview line selects text across the whole file
+    Given the user is previewing "src/cart.ts" at line 40
+    When the user long-presses line 40
+    Then the whole file opens as one selectable text scrolled to line 40
+    And the user can select text across several lines and copy it
+    When the user goes back
+    Then the preview shows line 40 again
+
+  # Upstream #33570: Android's PDF preview had no double-tap zoom and a slight drag missed a link.
+  @backlog @mobile @priority-low
+  Scenario: A PDF preview on Android zooms on double-tap and forgives a shaky link tap
+    Given the user is previewing "manual.pdf" on Android
+    When the user double-taps the page
+    Then the page zooms in where the user tapped
+    When the user double-taps it again
+    Then the page zooms back out
+    When the user taps a link and their finger moves a little
+    Then the link still opens
+  # Upstream #33223: on Android the Files sheet moved instead of scrolling the tree.
+  @backlog @mobile @priority-low
+  Scenario: The files sheet scrolls its tree on Android
+    Given the files sheet shows a tree longer than the screen
+    When the user drags up inside the tree
+    Then the tree scrolls and the sheet stays where it is
+
+  # Upstream #32994: a file preview that could not be found did not say which path was checked.
+  @backlog @mobile @priority-low
+  Scenario: A missing file's preview names the path it checked
+    When the user opens a link to "src/missing.ts", which does not exist
+    Then the preview says the file was not found at the path it checked
+  # Upstream #27671: flicking an HTML file preview on iOS stopped abruptly when the finger lifted
+  # instead of coasting with normal deceleration momentum.
+  @backlog @mobile @priority-low
+  Scenario: HTML file previews on iOS keep normal flick scroll momentum
+    Given the user opens a long HTML file preview on iOS
+    When the user flicks to scroll down
+    Then the preview coasts smoothly with normal iOS scroll deceleration instead of stopping dead

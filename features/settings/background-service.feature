@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34524
 #   https://github.com/pingdotgg/t3code/pull/29244
 #   https://github.com/pingdotgg/t3code/pull/23541 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/19486
@@ -24,6 +25,8 @@
 #   apps/tui/src/host/clientActivity.ts (what the terminal client reports)
 #   apps/web/src/lib/backgroundActivityReporter.ts (renewal cadence, scopes, interaction)
 #   apps/tui/src/host/sections/backgroundActivity.ts (custom intervals)
+#   https://github.com/pingdotgg/t3code/pull/29923
+#   https://github.com/pingdotgg/t3code/pull/34886
 
 Feature: Background activity and the background service
   The MC does periodic work such as fetching git and checking providers only
@@ -472,3 +475,28 @@ Feature: Background activity and the background service
       Given the machine cannot run a background service
       When the user sets up the service
       Then setup prints the command that runs the MC in a terminal with the chosen routes
+
+    # Upstream #29923: on a Linux host with no login session, such as a container or a remote
+    # workspace, installing the service stopped at once.
+    @backlog @mc
+    Scenario: The service installs on a Linux host without a login session
+      Given a Linux host whose user has no login session but a running user service manager
+      When the user installs the background service
+      Then the service is installed and starts the MC
+  # Upstream #34524: Windows hosts can install and run the background service via Task Scheduler so remote Update reaches them.
+  Rule: Running the background service on Windows
+
+    @backlog @mc
+    Scenario: A Windows host runs the background service and supports remote updates
+      Given HAL-C2 runs on Windows
+      When the user installs the background service
+      Then a per-account logon scheduled task runs the headless MC launcher without duplicate instances
+      And the running MC reports that it is managed as a background service so remote Update and Update all can update and restart it
+    # Upstream #34886: systemd and launchd appended indefinitely to boot-service.log; the launcher
+    # now discovers the log path from the installed service definition and truncates it in place once
+    # it exceeds 10 MiB.
+    @backlog @mc @priority-low
+    Scenario: The boot service log is emptied in place once it passes 10 MiB
+      Given the installed background service writes its output to a log file over 10 MiB
+      When the service launcher starts or checks the log size
+      Then the log file is truncated in place so it does not grow without bound

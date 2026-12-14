@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32448
+#   https://github.com/pingdotgg/t3code/pull/34553
+#   https://github.com/pingdotgg/t3code/pull/28018
+#   https://github.com/pingdotgg/t3code/pull/25938
 #   https://github.com/pingdotgg/t3code/pull/27703
 #   https://github.com/pingdotgg/t3code/pull/23326
 #   https://github.com/pingdotgg/t3code/pull/24639
@@ -32,6 +36,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29398
 #   https://github.com/pingdotgg/t3code/pull/29419
 #   https://github.com/pingdotgg/t3code/pull/29748
+#   https://github.com/pingdotgg/t3code/pull/32583
 #   docs/user/cursor.md (including Replay And Live Testing, dropped)
 #   apps/server-ex/lib/hal_c2/acp.ex (cursor agent: MC + cursor-acp, HAL_C2_CURSOR_CREDENTIALS, --mode)
 #   apps/server-ex/lib/hal_c2/acp/auth.ex, apps/server-ex/lib/hal_c2/acp/url_auth.ex (server.acceptAcpRegistryUrlAuth)
@@ -45,6 +50,13 @@
 #   apps/server/src/provider/Drivers/CursorDriver.ts, apps/server/src/provider/Drivers/CursorSkills.ts (skill folders and limits)
 #   apps/server/src/provider/acp/CursorTransportFailure.ts (a reply that is only a connection error)
 #   apps/server/src/provider/Layers/cursorUsageLimits.ts
+#   https://github.com/pingdotgg/t3code/pull/26908
+#   https://github.com/pingdotgg/t3code/pull/34421
+#   https://github.com/pingdotgg/t3code/pull/28980
+#   https://github.com/pingdotgg/t3code/pull/24540
+#   https://github.com/pingdotgg/t3code/pull/34794
+#   https://github.com/pingdotgg/t3code/pull/34843
+#   https://github.com/pingdotgg/t3code/pull/34999
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -309,7 +321,8 @@ Feature: Cursor
 
   # Upstream #10409: the keychain is read for Cursor usage only after the user opts in. Replaces
   # the scenario above once the MC carries it.
-  @backlog @priority-low
+  # Upstream #32448: Cursor usage no longer falls back to a Cursor CLI login or the keychain. Dropped to follow upstream.
+  @dropped @priority-low
   Scenario: Cursor usage through a keychain login waits until the user enables it
     Given Cursor is signed in through the system keychain
     When the user opens the limits view
@@ -318,7 +331,8 @@ Feature: Cursor
 
   # Upstream #13714: the keychain read is offered only where the Cursor provider is ready, so a
   # machine without a working Cursor sees no prompt.
-  @backlog @shared @plugin-cursor @priority-low
+  # Upstream #32448: Cursor usage no longer falls back to a Cursor CLI login or the keychain. Dropped to follow upstream.
+  @dropped @shared @plugin-cursor @priority-low
   Scenario: The Cursor keychain prompt is offered only where Cursor is ready
     Given Cursor is not set up in this environment
     When the user opens the limits view
@@ -333,7 +347,8 @@ Feature: Cursor
 
   # Upstream #27143: a Keychain token left behind by an old Cursor install was read and its 401
   # shown as "Sign in to Cursor again" to users who no longer have Cursor.
-  @backlog @priority-low
+  # Upstream #32448: Cursor usage no longer falls back to a Cursor CLI login or the keychain. Dropped to follow upstream.
+  @dropped @priority-low
   Scenario: A keychain login left by a removed Cursor install is ignored
     Given the user turned on Cursor account usage
     And the system keychain still holds a login from a Cursor install that was removed
@@ -343,7 +358,8 @@ Feature: Cursor
 
   # Upstream #13870: once one environment reports Cursor account usage, another environment's
   # keychain is not read to report the same account again.
-  @backlog @priority-low
+  # Upstream #32448: Cursor usage no longer falls back to a Cursor CLI login or the keychain. Dropped to follow upstream.
+  @dropped @priority-low
   Scenario: The Cursor keychain is not read again for an environment that already reports the account
     Given one selected environment already reports Cursor account usage
     And another selected environment has Cursor signed in through the system keychain
@@ -351,12 +367,22 @@ Feature: Cursor
     Then the keychain of the other environment is not read
 
   # Upstream #13870: a keychain request nobody answers times out and says how to allow it.
-  @backlog @priority-low
+  # Upstream #32448: Cursor usage no longer falls back to a Cursor CLI login or the keychain. Dropped to follow upstream.
+  @dropped @priority-low
   Scenario: An unanswered Cursor keychain request times out with guidance
     Given Cursor is signed in through the system keychain
     And the keychain request is not answered
     When the request times out
     Then the user is told to allow keychain access and refresh
+
+  # Upstream #32448: Cursor usage comes only from the Cursor sign-in, a CURSOR_API_KEY or a CURSOR_AUTH_TOKEN.
+  # The passing scenarios above that read a Cursor CLI login stay until the MC follows.
+  @backlog
+  Scenario: Cursor usage never reads a Cursor CLI login
+    Given the user has a Cursor CLI login and no Cursor sign-in, CURSOR_API_KEY or CURSOR_AUTH_TOKEN
+    When the user opens the limits view
+    Then Cursor shows no usage limits
+    And the Cursor CLI login and the keychain are not read
 
   Scenario: Cursor skills can be mentioned in the composer
     Given the project has the Cursor skill "deploy"
@@ -818,3 +844,80 @@ Feature: Cursor
     When the Cursor SDK ends the run's request while a write is still in flight
     Then the MC keeps running
     And other threads are unaffected
+
+  # Upstream #32583: steering Cursor lost the prompt it was working on.
+  @backlog
+  Scenario: Steering Cursor keeps the prompt it was interrupted on
+    Given Cursor is working on the user's prompt
+    When the user steers it
+    Then the interrupted prompt stays in the thread and Cursor gets the steer
+  # Upstream #26908: Cursor added its co-author trailer to commits even when its own settings
+  # turned attribution off.
+  @backlog
+  Scenario: Cursor follows its own setting to leave commits unattributed
+    Given Cursor's own settings on the MC turn commit and pull request attribution off
+    When Cursor commits through HAL-C2
+    Then the commit carries no Cursor co-author trailer
+  # Upstream #34553: one slow read of Cursor's models flipped the provider to unavailable.
+  @backlog @mc @plugin-cursor
+  Scenario: A read of Cursor's models that times out once is tried again
+    Given Cursor's model list does not answer within 15 seconds once
+    When the MC checks the Cursor provider
+    Then it reads the model list again
+    And Cursor is reported unavailable only if the second read times out too
+  # Upstream #28018: refreshing the Cursor catalog only merged models so removed models stayed forever.
+  @backlog @mc @plugin-cursor
+  Scenario: A completed Cursor catalog refresh drops models Cursor no longer lists
+    Given a previous Cursor refresh listed "old-model"
+    When a fresh Cursor model catalog completes without "old-model"
+    Then "old-model" is removed from the Cursor model list
+
+  # Upstream #25938: a failed Cursor browser sign-in always showed a generic message instead of the failure reason.
+  @backlog @mc @plugin-cursor
+  Scenario: A failed Cursor sign-in shows why it failed
+    Given Cursor browser sign-in fails with a specific error
+    When the settings panel shows the sign-in failure
+    Then it reports the actual failure reason rather than only a generic retry message
+  # Upstream #34421: Cursor usage limits showed both Overall and Cursor Models with identical
+  # pooled numbers.
+  @backlog @shared @priority-low
+  Scenario: Cursor hides a duplicate Overall limit when it matches the pooled Cursor Models limit
+    Given Cursor reports an Overall usage window identical to its pooled Cursor Models window
+    When the user opens the usage limits
+    Then only the Cursor Models limit is shown and the duplicate Overall row is omitted
+
+  # Upstream #28980: steering a live Cursor turn restarted the run instead of steering in place.
+  @backlog
+  Scenario: Steering a live Cursor turn steers in place and falls back to queueing if declined
+    Given a Cursor turn is running
+    When the user steers the turn with "Check edge cases too"
+    Then the follow-up is sent into the live run without reconnecting
+    And if the Cursor runtime declines steering, the message is queued as a normal follow-up
+
+  # Upstream #24540: Cursor recovery listed only the first 50 runs, losing threads with longer history.
+  @backlog @priority-high
+  Scenario: Cursor recovers a restarted thread with more than 50 older runs
+    Given a Cursor thread has more than 50 previous runs
+    When the MC restarts and reconnects to that thread
+    Then recovery follows run-list pagination until it finds the current run
+
+  # Upstream #34794: a Cursor thread moved into a worktree could not resume because Cursor looked
+  # up sessions by the new worktree path instead of the original session store directory.
+  @backlog @priority-high
+  Scenario: Cursor resumes a thread moved to a worktree from its original session directory
+    Given a Cursor thread started in the project folder and was later moved into a worktree
+    When the user sends a follow-up in that thread
+    Then Cursor resumes the session from its original session directory
+
+  # Upstream #34843: Cursor shell commands buffered stdout and stderr until the command exited.
+  @backlog @shared
+  Scenario: Cursor shell commands stream output while running
+    Given Cursor runs a shell command that prints progress lines before exiting
+    Then the thread shows the command's stdout and stderr lines as they arrive
+  # Upstream #34999: Cursor hides disable-model-invocation skills from the model catalog, so
+  # rewriting $name to /name alone never loaded them; the adapter now appends the skill body.
+  @backlog @mc @plugin-cursor
+  Scenario: User-invoked skills hidden from the model reach the Cursor prompt
+    Given a discovered Cursor skill "release" is marked for user invocation only
+    When the user sends a prompt invoking "$release" or "/release"
+    Then the Cursor prompt includes the skill's instructions with its frontmatter removed

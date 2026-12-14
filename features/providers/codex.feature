@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31149
+#   https://github.com/pingdotgg/t3code/pull/25911
+#   https://github.com/pingdotgg/t3code/pull/34461
+#   https://github.com/pingdotgg/t3code/pull/29224
+#   https://github.com/pingdotgg/t3code/pull/32597
+#   https://github.com/pingdotgg/t3code/pull/32915
+#   https://github.com/pingdotgg/t3code/pull/33290
+#   https://github.com/pingdotgg/t3code/pull/34320
+#   https://github.com/pingdotgg/t3code/pull/33767
 #   https://github.com/pingdotgg/t3code/pull/28040
 #   https://github.com/pingdotgg/t3code/pull/30322
 #   https://github.com/pingdotgg/t3code/pull/29280
@@ -93,6 +102,21 @@
 #   https://github.com/pingdotgg/t3code/pull/30004
 #   https://github.com/pingdotgg/t3code/pull/21045
 #   https://github.com/pingdotgg/t3code/pull/29618
+#   https://github.com/pingdotgg/t3code/pull/33260
+#   https://github.com/pingdotgg/t3code/pull/33268
+#   https://github.com/pingdotgg/t3code/commit/5be6bc99c234b0db92ffb0b3ebd8746fd579112b
+#   https://github.com/pingdotgg/t3code/pull/24537
+#   https://github.com/pingdotgg/t3code/pull/33130
+#   https://github.com/pingdotgg/t3code/pull/34533
+#   https://github.com/pingdotgg/t3code/pull/34771
+#   https://github.com/pingdotgg/t3code/pull/34862
+#   https://github.com/pingdotgg/t3code/pull/34829
+#   https://github.com/pingdotgg/t3code/pull/34898
+#   https://github.com/pingdotgg/t3code/pull/34871
+#   https://github.com/pingdotgg/t3code/pull/34910
+#   https://github.com/pingdotgg/t3code/pull/35004
+#   https://github.com/pingdotgg/t3code/pull/35089
+#   https://github.com/pingdotgg/t3code/pull/21249
 
 @plugin-codex @mc
 Feature: Codex
@@ -1106,6 +1130,14 @@ Feature: Codex
     Then Codex is asked for detailed reasoning summaries
     And the summaries and any raw reasoning Codex sends are shown as the turn's thinking
 
+  # Upstream #31149: each Codex tool call waited for its reasoning summary to finish.
+  @backlog
+  Scenario: Codex tool calls do not wait for reasoning summaries
+    Given a Codex thread on Codex's built-in OpenAI provider
+    When a turn reasons and then calls a tool
+    Then the tool call does not wait for the reasoning summary to finish
+    And the summary is shown a finished section at a time
+
   # codexModelOptions.ts: an explicit service tier wins; the older fast mode switch means "fast".
   @mc
   Scenario Outline: A Codex thread runs on the service tier chosen for it
@@ -1745,6 +1777,200 @@ Feature: Codex
     Then the turn fails saying the objective has 4,100 characters and must be at most 4,000
     And the message stays in the thread
     And the thread is still working toward "ship the fix"
+
+  # Upstream #33260: the first goal turn read as a request to create the goal, so Codex tried to
+  # create it again and was refused.
+  @backlog
+  Scenario: The first turn of a Codex goal says the goal is already set
+    When the user sends "/goal ship the fix" in a Codex thread
+    Then Codex is told the goal "ship the fix" is already set and is not to create it
+    And Codex does not try to create a second goal
+
+  # Upstream #33268: a background command's result waited for the goal's run to end, once for 49 hours.
+  @backlog @priority-high
+  Scenario: A background command's result reaches a Codex goal while it runs
+    Given a Codex thread is working toward a goal
+    When a background command the agent started finishes
+    Then its result is steered into the running turn
+    And outside a goal the same result waits for the run to end
+  # Upstream 5be6bc99c234b0db92ffb0b3ebd8746fd579112b: Codex image generation became a tool row
+  # with its prompt, result, failure or cancellation.
+  @backlog
+  Scenario: Codex generating an image shows as a tool call
+    When Codex generates an image
+    Then the thread shows a tool call with the image's prompt
+    And it ends showing the image, the failure or the cancellation
+    And an image-only reply does not replace the tool call
+  # Upstream #24537: a fork asked Codex for the whole turn history, which a long thread pushed
+  # past the transport's limit.
+  @backlog
+  Scenario: Forking a Codex thread with a long history works
+    Given a Codex thread whose history is larger than Codex's transport limit
+    When the user forks from its last turn
+    Then a new thread continues from a fork of Codex's thread
+
+  # Upstream #33130: after its last reconnect Codex could send one more retry notice and then
+  # nothing, so the turn and any task waiting on it ran forever.
+  @backlog @priority-high
+  Scenario: A Codex turn that goes silent after a retry notice fails
+    Given Codex said it is reconnecting after "429 Too Many Requests"
+    When nothing more comes from Codex for ten minutes
+    Then the turn fails as out of usage
+    And a task waiting on the thread is told it failed
+  # Upstream #25911: after Codex compacted a turn on its own, the thread's context was injected
+  # again into the running turn, which compacted again and kept looping.
+  @backlog @mc @plugin-codex @priority-high
+  Scenario: A Codex turn that compacts itself finishes
+    Given a Codex turn reaches its context limit and Codex compacts the conversation
+    When the turn carries on after compacting
+    Then the turn finishes once
+    And the thread's context is restored after the turn ends, not inside it
+
+  # Upstream #34461: a Codex app-server that ignored the stop signal kept running.
+  @backlog @mc @plugin-codex
+  Scenario: A Codex app-server that ignores being asked to stop is killed
+    Given a Codex session whose app-server ignores being asked to stop
+    When the MC stops the session
+    Then the app-server is killed two seconds later
+
+  # Upstream #29224: retries while Codex waited for the network kept the earlier limit, so the row
+  # read "Retrying provider (272/5)".
+  @backlog @mc @plugin-codex
+  Scenario: Codex waiting for the network shows a retry count with no limit
+    Given Codex reported "Reconnecting... 5/5"
+    When Codex keeps reporting "Reconnecting... waiting for network"
+    Then the thread's retry count keeps climbing with no limit shown
+
+  # Upstream #32597: generating titles and messages through Codex dropped the launch arguments
+  # that pick a local model provider or a profile.
+  @backlog @mc @plugin-codex @priority-low
+  Scenario: Text generated through Codex keeps the user's launch arguments
+    Given Codex is set to launch with "--oss --local-provider ollama --profile local"
+    When the MC asks Codex for a thread title or a commit message
+    Then Codex runs with those arguments
+
+  # Upstream #32915: changing only the effort restarted the Codex session.
+  @backlog @mc @plugin-codex
+  Scenario: Changing only the effort keeps the Codex session
+    Given a Codex thread with a session running at high effort
+    When the user switches the effort to low and sends a message
+    Then the message goes to the same Codex session at low effort
+
+  # Upstream #33290: a launcher that wraps Codex printed the real failure and then a generic one,
+  # and only the generic one was shown.
+  @backlog @mc @plugin-codex @priority-low
+  Scenario: A Codex launch failure shows the launcher's own error
+    Given the launcher Codex runs through prints a DNS error and then "Error: plugin exited with status 1"
+    When Codex fails to start
+    Then the thread's error shows the DNS error ahead of the generic one
+  # Upstream #34320: changing Codex's auth.json on disk did not trigger a re-probe of Codex sign-in status.
+  @backlog @mc @plugin-codex
+  Scenario: Codex is re-probed when its auth.json changes
+    Given Codex was previously probed as not signed in
+    When Codex's "auth.json" changes on disk
+    Then the MC re-probes Codex and updates its sign-in status
+
+  # Upstream #33767: settling a Codex thread left its stdio MCP servers running.
+  @backlog @mc @plugin-codex
+  Scenario: Settling a Codex thread stops its MCP servers right away
+    Given a Codex thread has started stdio MCP servers
+    When the thread is settled
+    Then those stdio MCP servers are stopped right away
+
+  # Upstream #34533: stray or mismatched requests to the local ChatGPT OAuth callback listener
+  # aborted the sign-in instead of keeping the listener open for the real redirect.
+  @backlog @priority-high
+  Scenario: Stray requests to the ChatGPT sign-in callback do not abort sign-in
+    Given the user started signing in to Codex with ChatGPT
+    When the local callback listener receives a request with the wrong state or an unknown path
+    Then the listener rejects that request without aborting sign-in
+    And the real OAuth callback still completes sign-in
+
+  # Upstream #34771: Codex MCP servers that failed to start were silent unless the user checked logs.
+  @backlog @shared
+  Scenario: A Codex MCP server that fails to start shows a notice in the thread
+    Given a Codex thread starts a turn with a configured MCP server that fails to start
+    Then the thread shows a notice naming the failed MCP server and its error
+
+  # Upstream #34862: Codex native subagent rows showed no live progress while the child ran tools.
+  @backlog @shared @priority-low
+  Scenario: A Codex subagent row shows the child's current command while running
+    Given Codex spawned a native subagent that is running "cargo test"
+    Then the subagent row shows the child's current command progress
+    And when the child finishes or the thread reopens idle, the live command progress is cleared
+  # Upstream #34829: finished delegated Codex children were only unloaded on idle and stayed in
+  # ChatGPT/Codex Recents forever; idle unload now archives completed app-owned children whose
+  # completion has been delivered or acknowledged.
+  @backlog @mc @plugin-codex
+  Scenario: A finished delegated Codex child is archived when unloaded on idle
+    Given a delegated Codex child task completed and its result was delivered to its parent
+    When the child's provider session goes idle and is unloaded
+    Then Codex is asked to archive the child conversation so it does not pile up in Recents
+    And a delegated child whose completion has not been delivered yet is unloaded without archiving
+
+  # Upstream #34898: a Codex goal kept re-prompting while waiting for a delegated task wake, and
+  # inspecting the goal with /goal cleared the wake-resume marker.
+  @backlog @mc @plugin-codex
+  Scenario: A Codex goal pauses while waiting for a delegated task and resumes on its wake
+    Given a Codex thread is working toward a goal and has a pending delegated task wake
+    When the current turn finishes
+    Then the goal pauses and any immediate continuation turn is stopped instead of re-prompting
+    When the user checks "/goal" while waiting
+    And the delegated task wake later arrives
+    Then the goal resumes on the wake turn
+
+  # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
+  # "retry" error instead of naming the rejected setting and advising a different access mode.
+  @backlog @mc @shared @plugin-codex @priority-high
+  Scenario: A Codex turn refused by a managed access policy explains why instead of saying retry
+    Given a managed Codex policy forbids the thread's approval policy or sandbox mode
+    When Codex refuses to start a turn with a constraint error for that setting
+    Then the turn fails naming the managed policy, the rejected setting and value, and advising another access mode
+    And the error hides the requirement file path and the allowed-values list
+
+  # Upstream #34910: standalone Codex installs had no native latest-version lookup and fell back
+  # to npm, leaving an updated install reading behind_latest when npm was ahead.
+  @backlog @mc @plugin-codex
+  Scenario: Standalone Codex checks the native release channel for updates
+    Given Codex is installed from the standalone native release channel
+    When the MC checks whether a newer Codex release is available
+    Then it reads the latest version from the native release channel rather than npm
+    And if the native channel cannot be reached, the latest version is reported as unknown rather than falling back to npm
+
+  # Upstream #35004: a signed-out Codex instance with its own CODEX_HOME gave the bare login hint,
+  # which signed in the default home instead.
+  @backlog @mc @plugin-codex
+  Scenario: A signed-out Codex instance with its own home names CODEX_HOME in its hint
+    Given a Codex instance configured with its own home directory is not signed in
+    When the user checks its status
+    Then the sign-in hint tells the user to run "codex login" with CODEX_HOME set to that expanded directory
+    And an instance using the default home still gives the bare login command
+
+  # Upstream #35089: Codex turns hard-coded detailed reasoning summaries instead of reading the
+  # workspace's configured model_reasoning_summary or falling back to auto.
+  # Replaces the passing "Codex is asked for detailed summaries of its reasoning" above once implemented.
+  @backlog @mc @plugin-codex
+  Scenario Outline: Codex turns use the workspace's configured reasoning summary
+    Given the workspace's Codex configuration has <config>
+    When a Codex turn starts
+    Then Codex is asked for "<summary>" reasoning summaries
+
+    Examples:
+      | config                              | summary |
+      | model_reasoning_summary set to none | none    |
+      | no model_reasoning_summary set      | auto    |
+      | a configuration that fails to read  | auto    |
+  # Upstream #21249: managed ChatGPT Codex installs stayed stuck on the pinned release; they
+  # now offer "Update Codex" to a newer manifest-supported, checksum-verified release and do
+  # not downgrade on reinstall.
+  @backlog @desktop
+  Scenario: A managed Codex install can update past its pinned version
+    Given a managed Codex install signed in to ChatGPT is running the pinned version
+    And a newer manifest-supported Codex release with a valid checksum is available
+    When the user opens Codex settings
+    Then "Update Codex" is offered beside "Change account"
+    And updating verifies the package checksum and keeps the previous install if the checksum does not match
+    And Reinstall after updating keeps the active newer version instead of downgrading to the pin
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

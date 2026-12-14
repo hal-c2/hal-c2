@@ -25,6 +25,7 @@
 #   apps/web/src/branding.ts, apps/web/src/branding.logic.ts (stage label, display name, Nightly server version pattern)
 #   apps/web/src/components/SidebarStageBackdrop.tsx (environment stage pill label)
 #   apps/web/index.html (the inline boot script: stored theme and appearance before the app mounts)
+#   https://github.com/pingdotgg/t3code/pull/35442
 
 Feature: Appearance
   The user picks a theme, follows the system appearance or pins light or dark, and tunes
@@ -475,6 +476,16 @@ Feature: Appearance
       Given the operating system asks for reduced motion
       When a thread is working and the connection is reconnecting
       Then the thread's and the connection's status dots show without pulsing
+
+    # Upstream #35442: in a narrow window, the mobile-style sidebar sheet animated over 200 ms
+    # even when panel animation duration was 0 ms or reduced motion was requested.
+    @backlog @desktop @priority-low
+    Scenario: The narrow-window sidebar sheet obeys disabled panel animations
+      Given the window is narrow enough to show the sidebar as an overlay sheet
+      And panel animation duration is 0 ms or the system asks for reduced motion
+      When the user opens or closes the sidebar sheet
+      Then the sheet appears and disappears immediately without fading or sliding
+      But when panel animations are enabled, navigating from a sheet item still animates it closed
 
   Rule: Fonts and text
 

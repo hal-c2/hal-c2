@@ -41,6 +41,7 @@
 #   apps/mobile/src/state/use-composer-drafts.ts, apps/mobile/src/features/cloud/cloud-drafts.ts (unsent work across sign-out)
 # MC reconnection and replay are specified in features/connections/. This file covers
 # what a phone does as the system suspends and resumes it, and what it keeps offline.
+#   https://github.com/pingdotgg/t3code/pull/35072
 
 Feature: Staying useful through backgrounding and bad connections
   Phones suspend apps and lose the network often. The app keeps what it last saw, says
@@ -852,3 +853,18 @@ Feature: Staying useful through backgrounding and bad connections
     Given Android replaced the app's window while the app was running
     When the user does something that asks for confirmation
     Then the confirmation appears and can be answered
+
+  # Upstream #35072: at launch, mobile downloaded full provider skill and slash-command catalogs
+  # and redundant provider lists from every saved environment (~475 KB each); mobile now requests
+  # catalog digests and status deltas, loads skills and slash commands on demand when the composer
+  # opens them, and delays usage refresh with omitProviders until the thread list is live.
+  @backlog @mc @mobile
+  Scenario: Mobile launch defers full provider catalogs until needed while staying compatible with older MCs
+    Given the mobile app connects to its saved environments at launch
+    When each environment sends its initial configuration and usage refresh
+    Then the initial configuration sends provider catalog digests without full skill and slash-command lists
+    And provider status updates send deltas rather than the full provider list
+    And the launch usage refresh waits until the thread list is live and omits provider lists
+    When the user opens the composer slash menu or a catalog digest changes
+    Then the phone loads the current skills and slash commands on demand
+    And an older MC that ignores the mobile flags still works with full payloads

@@ -36,6 +36,7 @@
 # scenarios prove the page against the device's own settings. Keeping them in
 # the plugin's settings is "Capture follows the plugin's settings" in
 # plugins/snapshot.feature, @backlog until the runner lists the plugin.
+#   https://github.com/pingdotgg/t3code/pull/35048
 
 @desktop @plugin-snapshot @priority-low
 Feature: Snap Shot settings
@@ -1236,3 +1237,12 @@ Feature: Snap Shot settings
     And setup does not let the user continue
     When the next check succeeds
     Then the message goes away
+
+  # Upstream #35048: when xdg-desktop-portal stopped or crashed, the shortcut registration stayed
+  # stuck in "Reconnecting..." instead of reconnecting immediately.
+  @backlog @desktop @plugin-snapshot
+  Scenario: SnapShot shortcut reconnects and rebinds when the desktop portal restarts
+    Given the SnapShot global shortcut is bound through the desktop portal
+    When the desktop portal stops or restarts
+    Then the desktop drops the stale portal session and immediately reconnects to rebind the shortcut
+    And the retry control does not stay stuck in "Reconnecting..." if the portal is still down

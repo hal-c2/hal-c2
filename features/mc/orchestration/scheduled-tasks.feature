@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
 #   https://github.com/pingdotgg/t3code/pull/17458
@@ -24,6 +25,11 @@
 #   https://github.com/pingdotgg/t3code/pull/28474
 #   https://github.com/pingdotgg/t3code/pull/29889
 #   https://github.com/pingdotgg/t3code/pull/29620
+#   https://github.com/pingdotgg/t3code/pull/32494
+#   https://github.com/pingdotgg/t3code/pull/34801
+#   https://github.com/pingdotgg/t3code/pull/34811
+#   https://github.com/pingdotgg/t3code/pull/34815
+#   https://github.com/pingdotgg/t3code/pull/34950
 Feature: Scheduled tasks
   A scheduled task sends a prompt on a schedule, either into a thread it is bound
   to or as the first message of a new thread each time. It is a flow — a schedule
@@ -408,3 +414,62 @@ Feature: Scheduled tasks
     Given a stored task from an older version runs every 30 seconds
     When the MC loads it
     Then it runs every minute rather than being refused
+
+  # Upstream #32494: an agent update that passed "not bound" to an unbound task reset the
+  # task's saved workspace to a new worktree.
+  @backlog @mc
+  Scenario: Updating an unbound task keeps the workspace it was saved with
+    Given task "a" is not bound to a thread and the user set it to use the project checkout
+    When an agent updates task "a" and says it is not bound to its thread
+    Then task "a" still uses the project checkout
+  # Upstream #23609: a recurring task bound to a slow or busy thread piled up multiple queued copies in the thread queue.
+  @backlog @mc
+  Scenario: A recurring task bound to a busy thread keeps at most one queued occurrence
+    Given a recurring scheduled task is bound to an existing thread whose active run stays busy across three due intervals
+    When those due intervals elapse
+    Then at most one occurrence of that task sits queued in the thread while its next scheduled run time keeps advancing
+    And manual "Run now" triggers, webhooks and fresh-thread scheduled tasks are unaffected
+  # Upstream #34801: updating a scheduled task ignored changes to freshSession.
+  @backlog @mc
+  Scenario: Updating a scheduled task applies changes to freshSession
+    Given a scheduled task exists with freshSession turned off
+    When the scheduled task is updated with freshSession turned on
+    Then the stored task has freshSession turned on and its next run starts a fresh session
+
+  # Upstream #34811: a fresh-session schedule refused to fire while an older session of the thread
+  # still had background work running.
+  @backlog @mc
+  Scenario: A fresh-session scheduled task still runs while an older session has background work
+    Given a thread has a scheduled task with freshSession turned on
+    And an older session of that thread still has a background command running
+    When the scheduled task comes due
+    Then the scheduled task starts its fresh session without waiting on the older session's background work
+  # Upstream #34815: missed fixed-time slots and scheduled runs ending in any terminal status
+  # other than completed (failed, stopped, cancelled, rolled back) left the task showing succeeded.
+  # Complements "A missed fixed-time run is skipped when the server wakes up" above.
+  @backlog @mc
+  Scenario Outline: A scheduled task records a failure when a slot is missed or its run does not complete
+    Given a scheduled task is due to run
+    When <event>
+    Then the scheduled task records its last run status as failed with "<reason>"
+    And a newer run's status is never overwritten by a stale outcome
+
+    Examples:
+      | event                                                  | reason                       |
+      | a fixed-time slot is missed while the MC is stopped    | missed fixed-time slot       |
+      | the scheduled run fails without a provider message     | The run failed.              |
+      | the user stops the scheduled run                       | The run was stopped.         |
+      | the queued scheduled run is cancelled before starting  | The run was cancelled.       |
+      | the scheduled run is rolled back                       | The run was rolled back.     |
+
+  @backlog @mc
+  Scenario: Promoting a queued scheduled message to steer does not mark the scheduled task failed
+    Given a scheduled task queued a message on a busy thread
+    When the queued message is promoted to steer the active run
+    Then the cancelled queue wrapper does not mark the scheduled task as failed
+  # Upstream #34950: the schedule_task tool schema told agents bindToCurrentThread always
+  # defaults to true, even when scheduling into another project where omitted starts a new thread.
+  @backlog @mc
+  Scenario: The schedule_task tool description states the conditional bindToCurrentThread default
+    When an agent inspects the schema of "schedule_task"
+    Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run

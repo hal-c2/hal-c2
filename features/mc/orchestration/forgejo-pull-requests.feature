@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33675
 #   apps/server-ex/lib/hal_c2/pull_requests/forgejo.ex (summaries over Forgejo's REST API)
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (summaries/1 routes Forgejo links to it)
 #   apps/server-ex/lib/hal_c2/pull_requests/wakes.ex (describe/2: tea commands for a Forgejo link)
@@ -41,3 +42,10 @@ Feature: A thread hears about a pull request it owns on Forgejo
   @mc
   Scenario: A Forgejo pull request has no stack
     Then thread "fix" shows "acme/shop#7" as open with no stack
+
+  # Upstream #33675: a merged Forgejo pull request whose branch was deleted was not found.
+  @backlog @mc @plugin-forgejo
+  Scenario: A merged Forgejo pull request is found after its branch was deleted
+    Given the thread "fix" is on the branch of "acme/shop#7"
+    And "acme/shop#7" was merged and its branch deleted
+    Then thread "fix" shows "acme/shop#7" as merged

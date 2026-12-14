@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24421
+#   https://github.com/pingdotgg/t3code/pull/29672
+#   https://github.com/pingdotgg/t3code/pull/34512
 #   https://github.com/pingdotgg/t3code/pull/26099
 #   https://github.com/pingdotgg/t3code/pull/23873 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/22572
@@ -201,6 +204,15 @@ Feature: The desktop app runs its own MC
       Then the start fails saying an MC already runs on those files
       And the desktop app starts no MC of its own
 
+    # Upstream #34512: launching the desktop app when another MC already owns the HAL-C2 home
+    # probed too late and risked spawning a second MC or losing a stale lock.
+    @backlog @desktop
+    Scenario: Starting the desktop app checks home ownership before spawning a local MC
+      Given another MC process already owns the HAL-C2 home on a non-default port
+      When the desktop app starts
+      Then it detects the active home lock before spawning a new MC and attaches to the existing owner
+
+
   Rule: Starting again reuses the environment
 
     # The address was the served web app's, whose saved state lived per origin.
@@ -316,6 +328,14 @@ Feature: The desktop app runs its own MC
       When the desktop app is killed
       Then the MC shuts down cleanly even though nothing reads its output
       And the next MC started for that home starts without finding it still held
+
+    # Upstream #24421: signalling the local MC's process group on Linux AppImage also killed the AppImage mounter.
+    @backlog @desktop
+    Scenario: Shutting down the local MC keeps a Linux AppImage mounted until the MC exits
+      Given the desktop app runs from a Linux AppImage with a local MC
+      When the desktop app shuts down the local MC
+      Then the AppImage mount stays alive while the MC finishes shutting down
+
 
   Rule: Start-up failures say what went wrong
 
@@ -637,6 +657,14 @@ Feature: The desktop app runs its own MC
       Given the password store setting is "kwallet"
       When the user starts the app on Linux with the password store "gnome-libsecret" on the command line
       Then secrets are kept in the GNOME keyring
+
+    # Upstream #29672: updating a Linux AppImage left the previous AppImage runtime and FUSE mount running.
+    @backlog @desktop
+    Scenario: A Linux AppImage update stops the previous runtime and releases its mount
+      Given the desktop app runs from a Linux AppImage
+      When an in-app update installs a newer AppImage and relaunches
+      Then the previous AppImage runtime exits and its FUSE mount is released
+
 
   Rule: A scripted screenshot shows what the user would see
 

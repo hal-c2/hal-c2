@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33418
+#   https://github.com/pingdotgg/t3code/pull/27287
 #   https://github.com/pingdotgg/t3code/pull/23171
 #   https://github.com/pingdotgg/t3code/pull/19822
 #   https://github.com/pingdotgg/t3code/pull/26835
@@ -16,6 +18,9 @@
 #   apps/desktop-qt/src/native/WorkspaceController.cpp (the header's rename)
 #   apps/mobile/src/lib/projectThreadStartTurn.ts (the title a task has before one is generated)
 #   apps/web/src/components/ChatView.tsx (the title a new thread has before one is generated)
+#   https://github.com/pingdotgg/t3code/pull/34723
+#   https://github.com/pingdotgg/t3code/pull/35174
+#   https://github.com/pingdotgg/t3code/pull/31418
 
 Feature: Thread titles
   Threads get a title from their first message. The user or the agent can rename a
@@ -249,3 +254,47 @@ Feature: Thread titles
     Given the user cited "Keep the cache shared.\nRetry!" from an earlier reply
     When the user starts a task on the phone with that citation and a comment
     Then the thread is first listed with the cited words and the start of the comment, cut short and ending in "..."
+
+  # Upstream #33418: generated titles repeated the project's name, which the sidebar already shows.
+  @backlog @mc
+  Scenario: A generated thread title leaves out the project's name
+    Given the project "FireForge" has a thread about source mode and patches
+    When the thread's title is generated
+    Then the title does not contain "FireForge"
+  # Upstream #27287: double-clicking an inactive thread in the sidebar opened it and stole focus to its composer.
+  @backlog @desktop
+  Scenario: Double-clicking another thread in the sidebar renames it instead of focusing its composer
+    Given "Fix login" is not the currently open thread
+    When the user double-clicks "Fix login" in the sidebar
+    Then the inline rename field stays focused instead of focus moving to the composer
+  # Upstream #34723: when a first message referenced another thread, title generation copied the
+  # referenced thread's title instead of titling what the user asked to do.
+  @backlog @mc @priority-low
+  Scenario: Title generation titles the user's request rather than copying a referenced thread's title
+    Given a user starts a new thread referencing an earlier thread titled "Refactor auth" and asking "Write release notes for this"
+    When the MC generates a title for the new thread
+    Then the generated title describes writing release notes rather than repeating "Refactor auth"
+  # Upstream #35174: an untouched inline rename in the sidebar overwrote a newer title that
+  # arrived while the rename field was open.
+  @backlog @desktop
+  Scenario Outline: Leaving an untouched thread-list rename keeps a title that changed meanwhile
+    Given the user started renaming "Fix the login redirect" in the thread list
+    And the thread was renamed to "Fix login redirect" while the field was open
+    When the user <leaves> without typing
+    Then the thread keeps the title "Fix login redirect"
+
+    Examples:
+      | leaves        |
+      | presses Enter |
+      | tabs away     |
+
+  # Upstream #31418: manually regenerating a thread title gave no feedback when the title stayed
+  # unchanged or failed; clients now report renamed, kept, and failed outcomes.
+  @backlog @shared
+  Scenario: Regenerating thread titles reports kept titles, failures, and bulk summaries
+    When the user manually regenerates a thread title on desktop and the model keeps the same title
+    Then a "Title kept" toast is shown
+    When title regeneration fails for one thread
+    Then an error toast or mobile alert reports the failure reason
+    When bulk title regeneration fails for 2 of 2 selected threads on desktop
+    Then a single summary toast reports "Failed to regenerate 2 of 2 thread titles"

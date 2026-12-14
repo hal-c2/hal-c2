@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34175
+#   https://github.com/pingdotgg/t3code/pull/34313
 #   https://github.com/pingdotgg/t3code/pull/25836
 #   https://github.com/pingdotgg/t3code/pull/22358
 #   https://github.com/pingdotgg/t3code/pull/25205
@@ -727,3 +729,24 @@ Feature: Device hub on an MC
     And the device list warns that virtual devices could not be listed
     When a later listing succeeds
     Then the warning is gone
+
+  # Upstream #34175: archiving or deleting a thread or its project left its device sessions claimed.
+  @backlog @mc
+  Scenario Outline: Ending a thread or its project releases its claimed devices
+    Given thread "t1" has claimed devices on two hosts and one of those hosts is unreachable
+    When <action>
+    Then the reachable host's device session is released even though the other host is unreachable
+    And terminal cleanup and device cleanup each run even if the other fails
+
+    Examples:
+      | action                     |
+      | the user archives "t1"     |
+      | the user deletes "t1"      |
+      | the user deletes its project |
+
+  # Upstream #34313: capturing a screenshot of a Simlock-hosted device returned 404 by hitting the wrong host.
+  @backlog @mc
+  Scenario: A device screenshot is captured through the device's selected host
+    Given an iOS or Android device is hosted on a remote device host
+    When the user requests a screenshot from the device panel
+    Then the MC captures the screenshot through that device's selected host

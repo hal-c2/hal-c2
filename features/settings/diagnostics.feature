@@ -13,6 +13,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23438
 #   https://github.com/pingdotgg/t3code/pull/28300
 #   https://github.com/pingdotgg/t3code/pull/30528
+#   https://github.com/pingdotgg/t3code/pull/35116
 
 @priority-low
 Feature: Diagnostics
@@ -219,6 +220,7 @@ Feature: Diagnostics
 
   # Upstream #30528: the history was read once, so on a fresh monitor it stayed empty while the live
   # counters moved, until the user refreshed it.
+  # Upstream #35116: processResourceHistory lacked a refresh interval and now polls every 5 s while mounted.
   @backlog @desktop
   Scenario: Resource history keeps filling in while diagnostics is open
     Given the MC has just started collecting resource samples
