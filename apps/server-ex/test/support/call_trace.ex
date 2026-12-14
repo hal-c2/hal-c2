@@ -13,18 +13,32 @@ defmodule HalC2.Test.CallTrace do
   @doc """
   From now on, each call to `{module, function, arity}` whose arguments match one of
   `args_patterns` (argument lists, `:_` for any) sends the test
-  `{:trace, pid, :call, {module, function, args}}`.
+  `{:trace, pid, :call, {module, function, args}}`. `tracee` is the one process to
+  trace (`:all` by default, which also tells of calls in other tests' processes: match
+  the pid you want). `delivered/1` waits for the messages of calls already made.
   """
-  def calls({module, _, _} = mfa, args_patterns) do
+  def calls({module, _, _} = mfa, args_patterns, tracee \\ :all) do
     # A pattern applies only to loaded code: set on a module not loaded yet, it matches
     # nothing and the call is never traced (hal-c2#2585).
     Code.ensure_loaded!(module)
     session = :trace.session_create(__MODULE__, self(), [])
+    Process.put({__MODULE__, :session}, session)
     on_exit(fn -> :trace.session_destroy(session) end)
 
     specs = for args <- args_patterns, do: {args, [], []}
     assert :trace.function(session, mfa, specs, [:global]) == 1, "#{inspect(mfa)} is not traced"
-    :trace.process(session, :all, true, [:call])
+    :trace.process(session, tracee, true, [:call])
+    :ok
+  end
+
+  @doc """
+  Blocks until every trace message for calls `tracee` has made so far is in the
+  test's mailbox (trace messages are asynchronous to the calls).
+  """
+  def delivered(tracee \\ :all) do
+    session = Process.get({__MODULE__, :session}) || raise "no CallTrace.calls in this test"
+    ref = :trace.delivered(session, tracee)
+    ExUnit.Assertions.assert_receive({:trace_delivered, _, ^ref}, 5_000)
     :ok
   end
 end

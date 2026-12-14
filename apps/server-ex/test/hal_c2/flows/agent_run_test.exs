@@ -2,6 +2,7 @@ defmodule HalC2.Flows.AgentRunTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Flows.Nodes.AgentRun
+  alias HalC2.Test.CallTrace
   alias HalC2.{StreamState, Streams}
 
   @moduletag :tmp_dir
@@ -79,17 +80,14 @@ defmodule HalC2.Flows.AgentRunTest do
   # began, and held back release upgrades (`{:old_processes, M}`).
   test "a wait on an agent's turn calls in by name as it wakes and as the thread changes" do
     # A global trace pattern sees only calls made by module name, which are what move a
-    # process to new code. It needs the module loaded to take.
-    Code.ensure_loaded!(AgentRun)
-    :erlang.trace_pattern({AgentRun, :await, 4}, true, [:global])
-    on_exit(fn -> :erlang.trace_pattern({AgentRun, :await, 4}, false, [:global]) end)
+    # process to new code.
+    CallTrace.calls({AgentRun, :await, 4}, [[:_, :_, :_, :_]])
 
     # One wakes every few ms; the other only as the thread's stream changes.
     waking = waiter("t", "m", 10)
     watching = waiter("t", "m", :timer.minutes(10))
 
     for pid <- [waking, watching] do
-      :erlang.trace(pid, true, [:call])
       send(pid, :go)
     end
 
