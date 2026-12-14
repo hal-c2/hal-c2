@@ -25,7 +25,7 @@
 #   packages/client-runtime/src/v3/clusterSocket.ts (one socket per cluster)
 #   packages/client-runtime/src/v3/clusterMembers.ts (registering members that join later)
 #   packages/client-runtime/src/connection/compatibility.ts (descriptorServesEnvironment)
-#   apps/desktop-ljos/shell/src/store.rs (a member listed by the shell's own MC and a saved environment's link)
+#   apps/desktop/shell/src/store.rs (a member listed by the shell's own MC and a saved environment's link)
 
 Feature: Clustering one person's machines
   MCs on one person's machines form a cluster. A machine joins with an invite from

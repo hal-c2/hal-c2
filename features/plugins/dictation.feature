@@ -59,7 +59,7 @@ Feature: Dictation
 
   # The microphone is shared QML over the desktop's and phone's
   # LocalTranscriber; neither runner runs this file yet. The helper it
-  # drives is proven by apps/desktop-ljos/shell/tests/local_transcriber.rs.
+  # drives is proven by apps/desktop/shell/tests/local_transcriber.rs.
   @backlog @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The composer offers a microphone only with the plugin on and a helper named
     Given dictation is on with a recording helper for devices

@@ -2,7 +2,7 @@
 
 > For maintainers. Using HAL-C2? See [docs/user](../user/).
 
-HAL-C2 ships the MC, the Qt desktop, the desktop on Ljós (`apps/desktop-ljos`) and the TUI.
+HAL-C2 ships the MC, the Qt desktop, the desktop on Ljós (`apps/desktop`) and the TUI.
 
 ## Building one locally
 
@@ -10,7 +10,7 @@ HAL-C2 ships the MC, the Qt desktop, the desktop on Ljós (`apps/desktop-ljos`) 
 mise run release:mc            # release/hal-c2-mc-<version>-<platform>: the single-file MC, and its .tar.gz upgrade bundle
 mise run release:linux         # the same, plus release/hal-c2-ljos-<version>-linux-<arch>/, laid out as it is installed
 mise run release:macos         # the same, plus release/hal-c2-ljos-<version>-darwin-<arch>/, holding HAL-C2 Ljós.app
-mise run release:desktop-ljos  # the same task the two above run, for either platform
+mise run release:desktop  # the same task the two above run, for either platform
 mise run release:package       # the desktop as published: an AppImage (Linux) or a zip of the .app (macOS)
 mise run release:smoke         # the built MC and packaged desktop, run and checked (what CI runs)
 ```
@@ -24,10 +24,10 @@ gives its window the app id `hal-c2-ljos`, so it does not take desktop-qt's `hal
 makes the MC's sidecars run on the bundled Node from `share/hal-c2` beside its `bin/`
 (`Resources/hal-c2` in the macOS bundle). Which MC it starts — its desktop host is in process — is
 not the build flag's doing: the launcher (`resolve_launch` in
-`apps/desktop-ljos/shell/src/mc_launcher.rs`) picks, in every build, `HAL_C2_MC_RELEASE` when set,
+`apps/desktop/shell/src/mc_launcher.rs`) picks, in every build, `HAL_C2_MC_RELEASE` when set,
 else the bundled MC under that same `share/hal-c2`, else the checkout's `apps/server-ex` run from
 source, so diagnose a missing bundle or an unexpected source launch against that order. On Linux CEF's runtime sits beside the binary, stripped of its debug info. The macOS
-bundle carries CEF's framework from where the build downloaded it (`CEF_PATH`, which mise.toml sets), and is signed whole after staging ([README](../../apps/desktop-ljos/README.md#browser-pages)). The build ends with `hal-c2-ljos --check`,
+bundle carries CEF's framework from where the build downloaded it (`CEF_PATH`, which mise.toml sets), and is signed whole after staging ([README](../../apps/desktop/README.md#browser-pages)). The build ends with `hal-c2-ljos --check`,
 which fails when a QML file of the checkout is missing from the binary.
 
 A local build is versioned `<package version>-local.<commit time>.g<commit>` unless
@@ -41,7 +41,7 @@ installed before. Machines cluster whatever versions they run.
 ```sh
 mise run release:install               # all of the below this machine builds, the MC release built once
 mise run release:install:mc            # the MC, as the background service
-mise run release:install:desktop-ljos  # ~/.local/bin/hal-c2-ljos with hal-c2-ljos.desktop (Linux), ~/Applications/HAL-C2 Ljós.app (macOS)
+mise run release:install:desktop  # ~/.local/bin/hal-c2-ljos with hal-c2-ljos.desktop (Linux), ~/Applications/HAL-C2 Ljós.app (macOS)
 ```
 
 Each builds only what it installs. The MC becomes the systemd user unit `hal-c2.service`, or on
@@ -108,7 +108,7 @@ To cut one:
    matching `## <version>` section in `CHANGELOG.md` — it becomes the release notes.
 2. Make sure the exact commit to tag passed `ci.yml`'s main check, the desktop's jobs included. A
    push to main runs only `MC check`; the rest waits for the main check, which runs every three
-   hours on main's head and calls `desktop-ljos.yml` when the desktop changed since `verified`, so
+   hours on main's head and calls `desktop.yml` when the desktop changed since `verified`, so
    preflight requires a scheduled or dispatched `ci.yml` run on that SHA, every one of them green,
    and every `Desktop / …` job. With the commit still main's head, start one with
    `gh workflow run ci.yml --ref main` rather than wait: a dispatch runs everything. If a required check
@@ -122,7 +122,7 @@ To cut one:
    On a Mac, open the draft's `hal-c2-ljos-<version>-macos-arm64.zip` app and check what the
    signing job cannot: a browser tab loads a page that runs JavaScript (CEF's helpers under the
    hardened runtime), and the bundled MC starts (`beam.smp` and Node, signed with
-   `apps/desktop-ljos/shell/macos/entitlements.plist`). The job checks the seal, Gatekeeper and
+   `apps/desktop/shell/macos/entitlements.plist`). The job checks the seal, Gatekeeper and
    `hal-c2-ljos --check` on the signed app; a JIT entitlement missing shows only at run time.
 
 ### One-time maintainer setup
@@ -167,7 +167,7 @@ and a `"desktop"` packaging kind for its row.
 
 A release build stages only the Node `mise.toml` pins and the CEF archive `Cargo.lock`'s `cef`
 crate downloads, byte for byte against the reviewed digests in
-`apps/desktop-ljos/scripts/runtime-digests.json`; anything else fails the build. When bumping
+`apps/desktop/scripts/runtime-digests.json`; anything else fails the build. When bumping
 Node in `mise.toml` or the `cef` crate, download the new official archives (Node from
 nodejs.org, CEF from the CEF builds index), verify them against Node's `SHASUMS256.txt` or the
 index's sha1, and record the new sha256 values in that file — for Node, `binNodeSha256` is the
