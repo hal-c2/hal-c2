@@ -56,9 +56,10 @@ ColumnLayout {
 
     // The list can change size after the jump (the prompt below it appears once its model is ready,
     // the keyboard comes up, rows settle): while the mark is up the block stays in the middle.
-    // The reader moving the list ends the mark, and with it this.
+    // The reader moving the list ends the mark, and with it this; editing a block leaves the list to
+    // keepEditingInView.
     function keepRevealed() {
-        if (highlightedBlockId === "")
+        if (highlightedBlockId === "" || editing !== null)
             return;
         const row = Spaces.blocks.indexOf(highlightedBlockId);
         if (row >= 0)
