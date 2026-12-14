@@ -147,13 +147,14 @@ fn resolve_unemphasized_selected_background(
     base: &Palette,
     light: bool,
 ) -> Option<Color> {
-    let shell_overrides =
-        named(shell, "sidebar").is_some() || named(shell, "canvas").is_some() || named(shell, "ink").is_some();
+    let shell_overrides = named(shell, "sidebar").is_some()
+        || named(shell, "canvas").is_some()
+        || named(shell, "ink").is_some();
     if !shell_overrides && let Some(own) = named(base, "unemphasizedSelectedContentBackground") {
         return Some(own);
     }
-    let surface = resolve(shell, base, light, "sidebar")
-        .or_else(|| resolve(shell, base, light, "canvas"))?;
+    let surface =
+        resolve(shell, base, light, "sidebar").or_else(|| resolve(shell, base, light, "canvas"))?;
     let ink = resolve(shell, base, light, "ink")?;
     let amount = if light { 0.10 } else { 0.12 };
     Some(mix(surface, ink, amount))
@@ -320,11 +321,19 @@ mod tests {
             "contrast was {}",
             contrast_ratio(selected, selected_text)
         );
-        let unemphasized =
-            resolve(&glass_light, &none, true, "unemphasizedSelectedContentBackground").unwrap();
+        let unemphasized = resolve(
+            &glass_light,
+            &none,
+            true,
+            "unemphasizedSelectedContentBackground",
+        )
+        .unwrap();
         assert_ne!(selected.to_rgba8(), unemphasized.to_rgba8());
         assert!(
-            contrast_ratio(unemphasized, resolve(&glass_light, &none, true, "ink").unwrap()) >= 4.5
+            contrast_ratio(
+                unemphasized,
+                resolve(&glass_light, &none, true, "ink").unwrap()
+            ) >= 4.5
         );
 
         // An accent that already clears 4.5:1 keeps its exact value.
@@ -335,7 +344,12 @@ mod tests {
             ("accentForeground", "#ffffff"),
         ]);
         assert_eq!(
-            hex(resolve(&standard_light, &none, true, "selectedContentBackground")),
+            hex(resolve(
+                &standard_light,
+                &none,
+                true,
+                "selectedContentBackground"
+            )),
             Some([0x1d, 0x4e, 0xd8, 255])
         );
 
@@ -345,7 +359,12 @@ mod tests {
             ("unemphasizedSelectedContentBackground", "#445566"),
         ]);
         assert_eq!(
-            hex(resolve(&explicit, &standard_light, false, "selectedContentBackground")),
+            hex(resolve(
+                &explicit,
+                &standard_light,
+                false,
+                "selectedContentBackground"
+            )),
             Some([0x11, 0x22, 0x33, 255])
         );
         assert_eq!(

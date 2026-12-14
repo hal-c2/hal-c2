@@ -345,7 +345,6 @@ fn a_row_whose_entry_turns_into_a_divider_goes_quietly() {
     );
 }
 
-
 const SELECTION_PROBE: &str = r##"
 import QtQuick
 import HalC2.Shell
@@ -476,7 +475,9 @@ fn a_selected_sidebar_row_follows_window_active_and_finder_geometry() {
     let hub = Hub::new();
     let source = compile_with_bricks("SelectionProbe", SELECTION_PROBE);
     let root = hal_c2_shell::bridge::Bridge::main(&hub.engine)
-        .in_scope(&hub.engine, || ljos::create_root(&hub.engine, source, "SelectionProbe"))
+        .in_scope(&hub.engine, || {
+            ljos::create_root(&hub.engine, source, "SelectionProbe")
+        })
         .expect("the probe root");
     let mut scene = ljos_quick::QuickScene::new(ljos::item::kurbo::Size::new(300.0, 160.0));
     scene.set_root(&hub.engine, root).expect("set_root");
@@ -484,7 +485,10 @@ fn a_selected_sidebar_row_follows_window_active_and_finder_geometry() {
     let bg = named(&hub, row, "rowBackground").expect("rowBackground");
     let title = named(&hub, row, "cardTitle").expect("cardTitle");
 
-    assert_eq!(hub.engine.read_by_name(row, "implicitHeight").to_number(), 28.0);
+    assert_eq!(
+        hub.engine.read_by_name(row, "implicitHeight").to_number(),
+        28.0
+    );
     assert_eq!(hub.engine.read_by_name(bg, "radius").to_number(), 6.0);
 
     let selected_fill = color_rgba8(&hub, root, "selectedFill");
@@ -528,7 +532,10 @@ fn sidebar_icons_use_accent_unless_project_sets_its_own_tint() {
         Value::Object(o) => o,
         other => panic!("customHeader: {other:?}"),
     };
-    assert_eq!(hub.engine.read_by_name(plain, "implicitHeight").to_number(), 28.0);
+    assert_eq!(
+        hub.engine.read_by_name(plain, "implicitHeight").to_number(),
+        28.0
+    );
 
     let plain_symbol = named(&hub, plain, "projectIconSymbol").expect("plain symbol");
     let custom_symbol = named(&hub, custom, "projectIconSymbol").expect("custom symbol");
