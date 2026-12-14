@@ -55,10 +55,10 @@ defmodule HalC2.ScheduledTasksRunsTest do
     Enum.find(tasks, &(&1["id"] == id))
   end
 
-  defp await_idle do
-    if task()["lastRunStatus"] == "running" do
+  defp await_idle(id \\ "t1") do
+    if task(id)["lastRunStatus"] == "running" do
       assert_receive {:hal_c2_scheduled_tasks, _, _}, @wait
-      await_idle()
+      await_idle(id)
     end
   end
 
@@ -329,5 +329,40 @@ defmodule HalC2.ScheduledTasksRunsTest do
     _ = :sys.get_state(ScheduledTasks)
 
     assert %{"lastRunStatus" => "succeeded", "runCount" => 1} = task()
+  end
+
+  test "a webhook task deleted and made again under its id starts with no requests counted" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+
+    hook = fn ->
+      {:ok, _} =
+        ScheduledTasks.upsert(%{
+          "id" => "hook",
+          "title" => "hook",
+          "prompt" => "go",
+          "enabled" => true,
+          "schedule" => %{"type" => "webhook", "dedupe" => %{"replayKey" => "{{headers.x-id}}"}},
+          "projectId" => "p1"
+        })
+
+      {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+      {:ok, hook} = ScheduledTasks.webhook("hook", path |> String.split("/") |> List.last())
+      hook
+    end
+
+    request = HalC2.ScheduledTasks.Webhook.request([{"x-id", "1"}], "", "{}")
+
+    # One run and 59 duplicates fill the task's minute.
+    first = hook.()
+    assert {:accepted, _} = ScheduledTasks.deliver(first, request)
+    await_idle("hook")
+
+    for _ <- 2..60,
+        do: assert({:ignored, "duplicate", _} = ScheduledTasks.deliver(first, request))
+
+    assert {:refused, 429, _} = ScheduledTasks.deliver(first, request)
+
+    {:ok, _} = ScheduledTasks.delete(%{"id" => "hook"})
+    assert {:accepted, _} = ScheduledTasks.deliver(hook.(), request)
   end
 end

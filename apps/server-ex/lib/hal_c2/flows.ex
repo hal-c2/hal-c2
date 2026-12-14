@@ -931,16 +931,26 @@ defmodule HalC2.Flows do
   it again rather than count a failed run. A `Live` that stops after taking the run
   still fails it, so no run goes twice.
   """
-  def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
+  def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}} = task, fire_key) do
+    # A webhook delivery's prompt, filled in from its request, rides in the event.
+    {payload, summary} =
+      case task["webhookPrompt"] do
+        prompt when is_binary(prompt) ->
+          {%{"firedAt" => Entities.now(), "prompt" => prompt}, "On a webhook request"}
+
+        _ ->
+          {%{"firedAt" => Entities.now()}, "On schedule"}
+      end
+
     with :ok <- started(),
          {:ok, flow} <- fetch(flow_id),
          :ok <- not_held(flow),
          {:ok, %{"status" => "completed"}, _answer} <-
            Live.take(flow_id, %{
              node_id: node_id,
-             payload: %{"firedAt" => Entities.now()},
+             payload: payload,
              key: "schedule:" <> fire_key,
-             summary: "On schedule",
+             summary: summary,
              coalesce: true,
              by_hand: String.ends_with?(fire_key, ":manual")
            }) do
@@ -1228,7 +1238,8 @@ defmodule HalC2.Flows do
       "weekdays" => List.wrap(schedule["weekdays"]),
       "everyMinutes" => nil,
       "everyMs" => nil,
-      "runAt" => nil
+      "runAt" => nil,
+      "webhook" => nil
     }
   end
 
@@ -1238,7 +1249,8 @@ defmodule HalC2.Flows do
       "everyMinutes" => ms / 60_000,
       "timeOfDay" => nil,
       "weekdays" => nil,
-      "runAt" => nil
+      "runAt" => nil,
+      "webhook" => nil
     }
   end
 
@@ -1248,11 +1260,30 @@ defmodule HalC2.Flows do
       "timeOfDay" => nil,
       "weekdays" => nil,
       "everyMinutes" => nil,
-      "everyMs" => nil
+      "everyMs" => nil,
+      "webhook" => nil
     }
   end
 
-  def schedule_config(_schedule), do: %{"everyMinutes" => 60}
+  # A webhook's settings; the signature's secret is the task's, never the node's.
+  def schedule_config(%{"type" => "webhook"} = schedule) do
+    signature = schedule["signature"]
+
+    %{
+      "webhook" => %{
+        "signature" => signature && Map.take(signature, ~w(header encoding prefix)),
+        "filters" => schedule["filters"] || [],
+        "dedupe" => schedule["dedupe"] || %{}
+      },
+      "timeOfDay" => nil,
+      "weekdays" => nil,
+      "everyMinutes" => nil,
+      "everyMs" => nil,
+      "runAt" => nil
+    }
+  end
+
+  def schedule_config(_schedule), do: %{"everyMinutes" => 60, "webhook" => nil}
 
   # A task-backed schedule holds its interval as both `everyMs` and
   # `everyMinutes` (`schedule_config/1` writes the pair, and the read prefers

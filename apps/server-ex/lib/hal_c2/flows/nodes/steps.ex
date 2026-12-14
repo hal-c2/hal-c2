@@ -448,7 +448,8 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   `runtimeMode`, `interactionMode`, `createdBy`, `creationSource`), which the
   scheduled tasks form edits and the node inspector leaves alone, and a
   `scheduledTask` marker, which is what makes the flow a scheduled task. The
-  prompt is its `prompt` input when that is fed, else its config's.
+  prompt is its `prompt` input when that is fed, else the one its event carries (a
+  webhook delivery's, filled in from the request), else its config's.
 
   A scheduled task's `threadMode` says where its runs go (`thread_mode/1`):
   `new_thread` starts a thread each run; `continue` and `fresh_session` keep one
@@ -512,8 +513,10 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   @impl true
   def run(inputs, config, ctx) do
     prompt =
-      case inputs["prompt"] do
-        text when is_binary(text) and text != "" -> text
+      case {inputs["prompt"], inputs["event"]} do
+        {text, _} when is_binary(text) and text != "" -> text
+        # A scheduled task's webhook delivery: its prompt filled in from the request.
+        {_, %{"prompt" => text}} when is_binary(text) and text != "" -> text
         _ -> text(config, "prompt")
       end
 

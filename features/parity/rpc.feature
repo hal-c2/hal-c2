@@ -10,7 +10,7 @@
 #   apps/server-ex/lib/hal_c2/machine_files.ex (files.localPath)
 #   apps/server-ex/lib/hal_c2/cluster.ex (cluster.*; the TypeScript server answers them as unsupported)
 #   packages/contracts/src/environmentHttp.ts, apps/server-ex/lib/hal_c2/web/router.ex (/api/auth/*, twinned by hal-c2.* access methods)
-#   Counts: 183 contract methods; 180 aligned, 3 dropped. cloud.getRelayClientStatus and
+#   Counts: 186 contract methods; 183 aligned, 3 dropped. cloud.getRelayClientStatus and
 #   cloud.installRelayClient left the contract with HAL-C2 Connect (connections/hal-c2-connect.feature).
 #   WS_METHODS also names projects.add, projects.list and projects.remove with no Rpc.make
 #   behind them; neither server routes them, so they are recorded as dropped names.
@@ -31,7 +31,7 @@ Feature: RPC parity with the TypeScript server
     When the client calls <method> through its <via>
     Then the MC answers with the contract's response shape for <method>
 
-    Examples: 180 aligned methods
+    Examples: 183 aligned methods
       | method                                   | domain            | via                                                                       |
       | server.upsertKeybinding                  | server            | rpc as hal-c2.upsertKeybinding                                                |
       | server.removeKeybinding                  | server            | rpc as hal-c2.removeKeybinding                                                |
@@ -207,6 +207,9 @@ Feature: RPC parity with the TypeScript server
       | scheduledTasks.setEnabled                | scheduledTasks    | rpc                                                                       |
       | scheduledTasks.delete                    | scheduledTasks    | rpc                                                                       |
       | scheduledTasks.runNow                    | scheduledTasks    | rpc                                                                       |
+      | scheduledTasks.listWebhookDeliveries     | scheduledTasks    | rpc                                                                       |
+      | scheduledTasks.webhookUrl                | scheduledTasks    | rpc                                                                       |
+      | scheduledTasks.rotateWebhookToken        | scheduledTasks    | rpc                                                                       |
       | subscribeAuthAccess                      | auth              | shape authAccess                                                          |
       | subscribeBackgroundPolicy                | server            | client adapter: reads server.getBackgroundPolicy once, then holds         |
       | subscribeResourceTelemetry               | server            | shape resourceTelemetry                                                   |

@@ -88,6 +88,63 @@ const ScheduledTaskOnceSchedule = Schema.Struct({
   description: "Run once at a date and time, then stay without a next run.",
 });
 
+const WEBHOOK_PATH = /^(body|headers|query)(\.[^.\s]+)*$/;
+
+// Checked by filter, not pattern, to keep the MCP tool schema small.
+const WebhookPath = TrimmedNonEmptyString.check(
+  Schema.makeFilter(
+    (value) => WEBHOOK_PATH.test(value) || "Expected a path under body, headers or query.",
+  ),
+).annotate({ description: "Where a value comes from, such as body.action or headers.x-github-event." });
+
+export const ScheduledTaskWebhookFilter = Schema.Struct({
+  path: WebhookPath,
+  op: Schema.Literals(["equals", "notEquals", "startsWith", "in", "exists"]),
+  /** A string, a list of strings for `in`, and absent for `exists`. */
+  value: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+});
+export type ScheduledTaskWebhookFilter = typeof ScheduledTaskWebhookFilter.Type;
+
+const ScheduledTaskWebhookSignature = Schema.Struct({
+  header: TrimmedNonEmptyString,
+  encoding: Schema.Literals(["hex", "base64"]),
+  prefix: Schema.optional(Schema.String),
+});
+
+/**
+ * Runs when the task's URL receives a POST. The signature's secret is write-only: it is
+ * set through `ScheduledTaskUpsertSchedule` and never read back.
+ */
+const ScheduledTaskWebhookSchedule = Schema.Struct({
+  type: Schema.Literal("webhook").annotate({
+    description: "Run when the task's webhook URL receives a request.",
+  }),
+  signature: Schema.optional(Schema.NullOr(ScheduledTaskWebhookSignature)),
+  filters: Schema.optional(Schema.Array(ScheduledTaskWebhookFilter)),
+  dedupe: Schema.optional(
+    Schema.Struct({
+      /** A template over the request; a delivery whose key was seen in 7 days is dropped. */
+      replayKey: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+}).annotate({
+  description: "Run when the task's webhook URL receives a request.",
+});
+
+/** A save's webhook schedule: omitted fields keep their stored values. */
+const ScheduledTaskWebhookUpsertSchedule = Schema.Struct({
+  ...ScheduledTaskWebhookSchedule.fields,
+  signature: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        ...ScheduledTaskWebhookSignature.fields,
+        /** Omitted keeps the stored secret. */
+        secret: Schema.optional(TrimmedNonEmptyString),
+      }),
+    ),
+  ),
+});
+
 /**
  * Read model for persisted schedules. Keep accepting legacy sub-minute rows so
  * users can list, disable, edit, or delete them after the write minimum changes.
@@ -96,6 +153,7 @@ export const ScheduledTaskSchedule = Schema.Union([
   ScheduledTaskIntervalSchedule,
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskOnceSchedule,
+  ScheduledTaskWebhookSchedule,
 ]).annotate({
   description: "Structured schedule. Pass an object with type 'interval', 'fixed_time' or 'once'.",
 });
@@ -117,6 +175,7 @@ export const ScheduledTaskUpsertSchedule = Schema.Union([
   }),
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskOnceSchedule,
+  ScheduledTaskWebhookUpsertSchedule,
 ]).annotate({
   description: "Writable schedule. Pass an object with type 'interval', 'fixed_time' or 'once'.",
 });
@@ -164,6 +223,8 @@ export const ScheduledTask = Schema.Struct({
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Why a task that is on could not arm; cleared once it does. */
   triggerError: Schema.optional(Schema.String),
+  /** A webhook task's: whether its signature has a secret. Its URL is `scheduledTasks.webhookUrl`'s. */
+  webhook: Schema.optional(Schema.Struct({ hasSecret: Schema.Boolean })),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
 
@@ -245,3 +306,41 @@ export class ScheduledTaskError extends Schema.TaggedError<ScheduledTaskError>()
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
+
+export const ScheduledTaskWebhookInput = Schema.Struct({
+  id: ScheduledTaskId,
+});
+export type ScheduledTaskWebhookInput = typeof ScheduledTaskWebhookInput.Type;
+
+/** The path of a webhook task's URL on its MC; its token authorizes runs. */
+export const ScheduledTaskWebhookUrlResult = Schema.Struct({
+  path: TrimmedNonEmptyString,
+});
+export type ScheduledTaskWebhookUrlResult = typeof ScheduledTaskWebhookUrlResult.Type;
+
+/**
+ * One request to a webhook task's URL. `accepted` started a run, whose `status` follows it;
+ * the rest were turned away, `detail` saying why.
+ */
+export const ScheduledTaskWebhookDelivery = Schema.Struct({
+  id: Schema.String,
+  receivedAt: IsoDateTime,
+  outcome: Schema.Literals([
+    "accepted",
+    "filtered",
+    "duplicate",
+    "paused",
+    "rejected",
+    "rateLimited",
+    "busy",
+  ]),
+  detail: Schema.NullOr(Schema.String),
+  status: Schema.NullOr(Schema.Literals(["running", "succeeded", "failed"])),
+  error: Schema.NullOr(Schema.String),
+});
+export type ScheduledTaskWebhookDelivery = typeof ScheduledTaskWebhookDelivery.Type;
+
+export const ScheduledTaskWebhookDeliveriesResult = Schema.Struct({
+  deliveries: Schema.Array(ScheduledTaskWebhookDelivery),
+});
+export type ScheduledTaskWebhookDeliveriesResult = typeof ScheduledTaskWebhookDeliveriesResult.Type;
