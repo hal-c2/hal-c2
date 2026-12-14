@@ -1080,3 +1080,315 @@ proptest! {
         world.answer_held();
     }
 }
+
+// --- the app menu bar ---
+//
+// The menu bar's commands (`Keymap::menu`) are rebuilt once a controller
+// returns, not once per change. After any steps, alone or several in one
+// run, what it shows is what building it from scratch shows: every command
+// in the registry, its title, whether it is enabled, and in each focus the
+// key that runs it there.
+
+/// Commands bound by default, by a menu accelerator, and by neither.
+const MENU_COMMANDS: [&str; 8] = [
+    "diff.toggle",
+    "terminal.split",
+    "chat.new",
+    "settings.open",
+    "view.zoomIn",
+    "thread.next",
+    "test.menu.one",
+    "test.menu.two",
+];
+/// Keys the defaults and the menu's accelerators use, and one they do not.
+const MENU_RULE_KEYS: [&str; 5] = ["mod+d", "mod+,", "mod+=", "mod+n", "mod+shift+y"];
+const MENU_RULE_WHENS: [&str; 7] = [
+    "",
+    "terminalFocus",
+    "!terminalFocus",
+    "draftThreadRoute",
+    "turnRunning",
+    "composerDraft",
+    "terminalOpen && !editableFocus",
+];
+
+#[derive(Clone, Debug)]
+enum MenuOp {
+    Add(usize, bool),
+    Remove(usize),
+    Enable(usize, bool),
+    Retitle(usize, bool),
+    Route(bool),
+    Turn(bool),
+    Composer(bool),
+    Push(Vec<Json>),
+    Palette(bool),
+    Terminal(bool),
+    Preview(bool),
+    /// Steps one controller run takes.
+    Run(Vec<MenuOp>),
+}
+
+fn menu_step() -> impl Strategy<Value = MenuOp> {
+    let command = 0..MENU_COMMANDS.len();
+    let rule = (0..6usize, 0..MENU_RULE_KEYS.len(), 0..MENU_RULE_WHENS.len()).prop_map(
+        |(command, key, when)| {
+            let mut rule = json!({"key": MENU_RULE_KEYS[key], "command": MENU_COMMANDS[command]});
+            if !MENU_RULE_WHENS[when].is_empty() {
+                rule["when"] = json!(MENU_RULE_WHENS[when]);
+            }
+            rule
+        },
+    );
+    prop_oneof![
+        3 => (command.clone(), any::<bool>()).prop_map(|(c, t)| MenuOp::Add(c, t)),
+        1 => command.clone().prop_map(MenuOp::Remove),
+        2 => (command.clone(), any::<bool>()).prop_map(|(c, on)| MenuOp::Enable(c, on)),
+        1 => (command, any::<bool>()).prop_map(|(c, t)| MenuOp::Retitle(c, t)),
+        1 => any::<bool>().prop_map(MenuOp::Route),
+        1 => any::<bool>().prop_map(MenuOp::Turn),
+        1 => any::<bool>().prop_map(MenuOp::Composer),
+        2 => proptest::collection::vec(rule, 0..4).prop_map(MenuOp::Push),
+        1 => any::<bool>().prop_map(MenuOp::Palette),
+        1 => any::<bool>().prop_map(MenuOp::Terminal),
+        1 => any::<bool>().prop_map(MenuOp::Preview),
+    ]
+}
+
+fn menu_op() -> impl Strategy<Value = MenuOp> {
+    prop_oneof![
+        2 => menu_step(),
+        1 => proptest::collection::vec(menu_step(), 1..8).prop_map(MenuOp::Run),
+    ]
+}
+
+/// What the keymap's conditions read.
+#[derive(Clone, Default)]
+struct MenuModel {
+    rules: Vec<Json>,
+    draft_route: bool,
+    running: bool,
+    draft: bool,
+    palette: bool,
+    terminal: bool,
+    preview: bool,
+}
+
+impl MenuModel {
+    fn context(&self, focus: Focus) -> kb::Context {
+        [
+            ("previewOpen", self.preview),
+            ("previewFocus", focus.preview),
+            ("modelPickerOpen", false),
+            ("composerDraft", self.draft),
+            ("terminalFocus", focus.terminal),
+            ("composerFocus", focus.composer),
+            ("editableFocus", focus.editable),
+            ("terminalOpen", self.terminal),
+            ("draftThreadRoute", self.draft_route),
+            ("turnRunning", self.running),
+            ("isDesktop", true),
+            ("isWeb", false),
+        ]
+        .into_iter()
+        .map(|(name, on)| (name.to_owned(), on))
+        .collect()
+    }
+
+    /// The key that runs `command` in `focus`, built from scratch: the
+    /// newest binding for it whose key no newer binding took, else its menu
+    /// accelerator on a key no binding took, shown only when pressing it
+    /// there runs `command`.
+    fn key(&self, bound: &[Bound], command: &str, focus: Focus) -> String {
+        let now = self.context(focus);
+        let held: Vec<(String, &str)> = bound
+            .iter()
+            .rev()
+            .filter(|entry| evaluate(entry.binding.when.as_ref(), &now))
+            .map(|entry| {
+                (
+                    sequence(&entry.binding.shortcut, false),
+                    entry.binding.command.as_str(),
+                )
+            })
+            .collect();
+        let menu: Vec<(String, &str)> = MENU_KEYS
+            .iter()
+            .map(|(key, command)| (sequence(&parse_shortcut(key).unwrap(), false), *command))
+            .collect();
+        let runs = |text: &str| {
+            held.iter()
+                .chain(&menu)
+                .find(|(sequence, _)| sequence == text)
+                .map_or("", |(_, command)| *command)
+        };
+        let mut claimed: Vec<&str> = Vec::new();
+        let mut own = None;
+        for (sequence, bound_to) in &held {
+            if claimed.contains(&sequence.as_str()) {
+                continue;
+            }
+            claimed.push(sequence.as_str());
+            if *bound_to == command {
+                own = Some(sequence.clone());
+                break;
+            }
+        }
+        let own = own
+            .or_else(|| {
+                menu.iter()
+                    .find(|(sequence, c)| *c == command && !held.iter().any(|(h, _)| h == sequence))
+                    .map(|(sequence, _)| sequence.clone())
+            })
+            .unwrap_or_default();
+        if own.is_empty()
+            || runs(&own) != command
+            || (self.palette && !OVER_PALETTE.contains(&command))
+        {
+            return String::new();
+        }
+        own
+    }
+}
+
+struct MenuWorld {
+    hub: Hub,
+    keymap: Keymap,
+    object: ljos::prelude::ObjectId,
+}
+
+impl MenuWorld {
+    fn new(model: &MenuModel) -> MenuWorld {
+        let hub = Hub::new();
+        let keymap = Keymap::of(&hub.engine);
+        keymap.set_mac(&hub.engine, false);
+        let object = Bridge::main(&hub.engine)
+            .singleton::<KeybindingsObject>(&hub.engine)
+            .unwrap();
+        let world = MenuWorld {
+            hub,
+            keymap,
+            object,
+        };
+        for step in [
+            MenuOp::Route(model.draft_route),
+            MenuOp::Turn(model.running),
+            MenuOp::Composer(model.draft),
+            MenuOp::Palette(model.palette),
+            MenuOp::Terminal(model.terminal),
+            MenuOp::Preview(model.preview),
+        ] {
+            world.step(&mut model.clone(), step);
+        }
+        world
+    }
+
+    fn step(&self, model: &mut MenuModel, op: MenuOp) {
+        let engine = &self.hub.engine;
+        let commands = Commands::of(engine);
+        let title = |second: bool| if second { "Second" } else { "First" };
+        match op {
+            MenuOp::Add(c, t) => commands.add(engine, MENU_COMMANDS[c], title(t), |_| {}),
+            MenuOp::Remove(c) => commands.remove(engine, MENU_COMMANDS[c]),
+            MenuOp::Enable(c, on) => commands.set_enabled(engine, MENU_COMMANDS[c], on),
+            MenuOp::Retitle(c, t) => commands.set_title(engine, MENU_COMMANDS[c], title(t)),
+            MenuOp::Route(draft) => {
+                model.draft_route = draft;
+                let kind = if draft { "draft" } else { "thread" };
+                Bridge::of(engine).publish(engine, "route", json!({"kind": kind}));
+            }
+            MenuOp::Turn(running) => {
+                model.running = running;
+                Bridge::of(engine).publish(engine, "turn", json!({"running": running}));
+            }
+            MenuOp::Composer(draft) => {
+                model.draft = draft;
+                let text = if draft { " hi " } else { "  " };
+                Bridge::of(engine).publish(engine, "composer", json!({"text": text}));
+            }
+            MenuOp::Push(rules) => {
+                model.rules = rules.clone();
+                self.hub.mc.frame(
+                    engine,
+                    "config",
+                    "env-1",
+                    json!({"t": "config.keybindings", "rules": rules}),
+                );
+            }
+            MenuOp::Palette(open) => {
+                model.palette = open;
+                self.keymap.set_palette_open(engine, open);
+            }
+            MenuOp::Terminal(open) => {
+                model.terminal = open;
+                self.keymap.set_terminal_open(engine, open);
+            }
+            MenuOp::Preview(open) => {
+                model.preview = open;
+                self.keymap.set_preview_open(engine, open);
+            }
+            MenuOp::Run(steps) => Bridge::main(engine).hold(engine, || {
+                for step in steps {
+                    self.step(model, step);
+                }
+            }),
+        }
+    }
+
+    fn check(&self, model: &MenuModel) {
+        let engine = &self.hub.engine;
+        // The route, the turn and the draft are the shell's too: its own
+        // controllers republish them (a turn the thread does not run is
+        // not running), so the model reads what is published.
+        let published = |key: &str| self.hub.published(key);
+        let model = &MenuModel {
+            draft_route: published("route")["kind"] == "draft",
+            running: published("turn")["running"] == true,
+            draft: !published("composer")["text"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .is_empty(),
+            ..model.clone()
+        };
+        let bound = effective(&model.rules, false);
+        let mut expected = serde_json::Map::new();
+        for row in Commands::of(engine).rows() {
+            let [chrome, composer, editable, terminal, preview] =
+                FOCUSES.map(|focus| model.key(&bound, &row.command, focus));
+            expected.insert(
+                row.command.clone(),
+                json!({
+                    "title": row.title,
+                    "enabled": row.enabled,
+                    "chrome": chrome,
+                    "composer": composer,
+                    "editable": editable,
+                    "terminal": terminal,
+                    "preview": preview,
+                }),
+            );
+        }
+        let menu = self.keymap.menu();
+        assert_eq!(menu, Json::Object(expected), "the menu bar's commands");
+        let shown = json::from_value(engine, &engine.read_by_name(self.object, "menu"));
+        assert_eq!(shown, menu, "what the bricks read");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_menu_bar_settles_on_what_building_it_from_scratch_shows(
+        ops in proptest::collection::vec(menu_op(), 1..20),
+    ) {
+        let mut model = MenuModel::default();
+        let world = MenuWorld::new(&model);
+        world.check(&model);
+        for op in ops {
+            world.step(&mut model, op);
+            world.check(&model);
+        }
+    }
+}
