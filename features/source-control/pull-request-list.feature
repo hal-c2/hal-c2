@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28095
+#   https://github.com/pingdotgg/t3code/pull/36576
+#   https://github.com/pingdotgg/t3code/pull/36910
+#   https://github.com/pingdotgg/t3code/pull/33692
+#   https://github.com/pingdotgg/t3code/pull/34088
+#   https://github.com/pingdotgg/t3code/pull/28391
+#   https://github.com/pingdotgg/t3code/pull/29850
+#   https://github.com/pingdotgg/t3code/pull/29871
+#   https://github.com/pingdotgg/t3code/pull/27941
+#   https://github.com/pingdotgg/t3code/pull/32932
 #   https://github.com/pingdotgg/t3code/pull/27100
 #   https://github.com/pingdotgg/t3code/pull/32395
 #   https://github.com/pingdotgg/t3code/pull/23635
@@ -73,6 +83,16 @@
 #   https://github.com/pingdotgg/t3code/pull/30433
 #   https://github.com/pingdotgg/t3code/pull/30686
 #   https://github.com/pingdotgg/t3code/pull/23588
+#   https://github.com/pingdotgg/t3code/pull/30150
+#   https://github.com/pingdotgg/t3code/pull/28732
+#   https://github.com/pingdotgg/t3code/pull/21530
+#   https://github.com/pingdotgg/t3code/pull/26992
+#   https://github.com/pingdotgg/t3code/pull/35070
+#   https://github.com/pingdotgg/t3code/pull/35376
+#   https://github.com/pingdotgg/t3code/pull/35865
+#   https://github.com/pingdotgg/t3code/pull/25801
+#   https://github.com/pingdotgg/t3code/pull/27882
+#   https://github.com/pingdotgg/t3code/pull/24215
 
 @plugin-github @plugin-forgejo
 Feature: Browsing pull requests
@@ -770,6 +790,22 @@ Feature: Browsing pull requests
     When the user opens #7 from the pull requests page
     Then the user is offered to start a thread on #7
 
+  # Upstream #27941: a lone settled thread opened by itself, and settled threads were mixed in with live ones.
+  @backlog @mc @shared @mobile
+  Scenario: Continuing a pull request keeps settled threads apart
+    Given "Fix tax" and "Tax rounding" work on #12 and "Tax rounding" is settled
+    When the user continues #12 from the pull requests page
+    Then "Fix tax" can be opened directly
+    And "Tax rounding" is offered under the pull request's settled threads
+    And starting a new thread on #12 is still offered
+
+  # Upstream #27941
+  @backlog @shared @mobile
+  Scenario: A pull request whose only thread is settled asks before opening it
+    Given only the settled thread "Tax rounding" works on #12
+    When the user continues #12 from the pull requests page
+    Then the user chooses between opening "Tax rounding" and starting a new thread
+
   @desktop
   Scenario: A pull request opens on its host
     Given the user is on the pull requests page
@@ -899,6 +935,7 @@ Feature: Browsing pull requests
     Then pull requests labelled "bug" are listed
     And only the word "tax" is searched for
 
+  # Upstream #28095: Unrecognised review and checks values remain search text.
   @backlog @desktop
   Scenario Outline: A qualifier the search cannot apply stays as words
     Given the user is on the pull requests page
@@ -910,6 +947,8 @@ Feature: Browsing pull requests
       | typed          |
       | draft:maybe    |
       | review:unknown |
+      | review:constructor |
+      | checks:__proto__ |
       | status:        |
       | -author:octo   |
       | -draft:true    |
@@ -2046,6 +2085,7 @@ Feature: Browsing pull requests
     And more can still be loaded
 
   # Upstream #18813: on Bitbucket a full page sharing one update time made Load more return the same page; the pull requests already delivered are left out of the next request.
+  # Upstream #36910: Load more no longer stalls on a full page of equal update times.
   @mc
   Scenario: Pull requests with the same update time are not lost between pages
     Given several pull requests were updated at the same instant across a page boundary
@@ -2491,3 +2531,146 @@ Feature: Browsing pull requests
     Given a pull request refresh signal arrives
     When no view shows a query that is only kept by its idle time
     Then it is marked stale and refreshes the next time a view reads it
+
+  # Upstream #30150: a query copied from github.com read is:, state: and repo: as labels, so
+  # nothing matched; the list's own controls already set scope, state and order.
+  @backlog @desktop @mobile
+  Scenario: A search copied from GitHub lists pull requests
+    Given the user is on the pull requests page
+    When the user pastes "is:pr state:open -draft:true repo:acme/shop author:alice author:bob" into the search
+    Then pull requests by "alice" or "bob" that are not drafts are listed
+    And "is:", "state:" and "repo:" are neither labels nor words to search for
+
+  # Upstream #28732: label chips showed only a label's name and colour, though hosts let a label
+  # carry a description that explains a shorthand name.
+  @backlog @desktop @priority-low
+  Scenario: A label's description shows when the user points at it
+    Given pull request 42 has the label "size:S" described as "Fewer than 50 lines changed"
+    When the user points at the label on pull request 42
+    Then "Fewer than 50 lines changed" is shown
+
+  # Upstream #21530: with one repository on two servers, "All servers" hid its pull requests
+  # when the preferred server could not read the repository's host.
+  @backlog @desktop @mobile
+  Scenario: All servers lists a shared repository's pull requests from a server that can read them
+    Given "shop" is a project on the servers "laptop" and "build", and only "build" can reach its host
+    When the user chooses "All servers"
+    Then the pull requests of "shop" are listed, read through "build"
+    And when neither can read the host the list says why
+  # Upstream #26992: a partial word matched pull requests until the host's search answered with
+  # none, because the host matches whole words only.
+  @backlog @mc @shared
+  Scenario: Searching pull requests by part of a word keeps what it matches
+    Given pull request 42 is titled "Completed toast"
+    When the user searches pull requests for "toa"
+    Then pull request 42 is listed
+    And it is still listed once the host's own search has answered
+  # Upstream #32932: a GitHub remote spelled as an SSH alias looked for credentials under the
+  # alias and listed no pull requests.
+  @backlog @mc @plugin-github
+  Scenario: Pull requests are listed for a GitHub remote spelled as an SSH alias
+    Given the project "shop" has the remote "git@github-work:acme/shop.git" and "github-work" is an SSH alias of github.com
+    And gh lists open pull requests for "acme/shop"
+    When the user opens the pull requests of "shop"
+    Then they are listed
+  # Upstream #35070: every finished agent turn invalidated cached pull request listings across
+  # every project, hammering GitHub API rate limits; turns now refresh only their own project
+  # while a git push still refreshes cached listings so newly created pull requests appear.
+  @backlog @mc
+  Scenario: A finished turn refreshes only its own project's pull request listings
+    Given projects "alpha" and "beta" both have cached pull request listings
+    When an agent turn finishes in "alpha"
+    Then only "alpha"'s pull request listings are invalidated and "beta"'s cache stays warm
+    When a branch is pushed
+    Then cached pull request listings refresh so newly opened pull requests appear
+  # Upstream #35376: numeric author or labels URL query parameters (such as ?author=4089 or
+  # ?labels=4089) reached the Pull Requests page as numbers and crashed it.
+  @backlog @desktop @priority-low
+  Scenario Outline: A numeric author or labels query parameter does not crash Pull Requests
+    When the user opens the Pull Requests page with "<query>" in the address
+    Then the non-text filter parameter is ignored instead of crashing the page
+    And the pull request list still renders
+
+    Examples:
+      | query       |
+      | author=4089 |
+      | labels=4089 |
+
+  # Upstream #36576: preserve .git in Azure DevOps repository names.
+  @backlog @mc @shared
+  Scenario: Azure DevOps keeps a literal .git in a repository name
+    Given an Azure DevOps project contains both "Tool.git" and "Tool"
+    When the user lists pull requests for "Tool.git"
+    Then only pull requests for "Tool.git" appear
+
+  # Upstream #33692: a pull request whose title holds a numeric search ranks above description-only matches.
+  @backlog @shared
+  Scenario: A numeric title match outranks a description match
+    Given pull requests 24, 45 and 50 mention "24" in their number, title and description respectively
+    When the user searches for "24"
+    Then the results start with 24 followed by 45 and then 50
+    And only 50 is described as matching in the description
+
+  # Upstream #35865: pull request linked-thread counts polled every 10 seconds instead of updating
+  # reactively when thread pull request links changed.
+  @backlog @mc
+  Scenario: Pull request linked-thread counts update when links change without periodic polling
+    Given the user is viewing the Pull Requests list
+    When a thread is linked to or unlinked from a pull request
+    Then the pull request's linked-thread count updates immediately from the link change event without polling
+
+  # Upstream #25801: on Windows, Azure DevOps CLI commands inherited a non-UTF-8 code page and
+  # corrupted non-ASCII characters and emoji in PR titles, descriptions and comments.
+  @backlog @mc
+  Scenario: Azure DevOps CLI runs in UTF-8 on Windows so non-ASCII pull request text is preserved
+    Given HAL-C2 runs on Windows against an Azure DevOps repository
+    When the MC reads or writes a pull request title, description or comment containing non-ASCII text and emoji
+    Then the Azure CLI runs in UTF-8 mode and preserves those characters without mojibake
+
+  # Upstream #27882: when one environment failed while loading the Pull Requests page across
+  # multiple environments, the warning and error banners omitted which environment failed.
+  @backlog @desktop
+  Scenario: Pull request list errors name the environment that failed
+    Given the Pull Requests page loads from two environments "Local" and "Build Box"
+    And "Build Box" is unreachable when pull requests are loaded
+    Then the warning banner and empty error state prefix the failure message with "Build Box:"
+
+  # Upstream #24215: GitLab merge requests with long descriptions exceeded the CLI buffer limit
+  # and caused the merge request list to fail as Unavailable.
+  @backlog @mc
+  Scenario: GitLab merge requests with very long descriptions still load in the list
+    Given a GitLab project has merge requests whose descriptions total several megabytes
+    When the user opens the pull request list for that project
+    Then the merge requests load normally up to 16 MiB of output instead of failing as Unavailable
+
+  # Upstream #34088: when two linked environments cloned the same repository and the lower-ID
+  # environment went offline, the Pull Requests page kept assigning the repo to the offline machine.
+  @backlog @desktop
+  Scenario: An unreachable environment does not hide pull requests for repositories shared with a reachable environment
+    Given two environments both have a project for the same Git repository and the one that would sort first is offline or unreachable
+    When the user opens the Pull Requests page
+    Then the repository is assigned to the reachable environment so its pull requests remain visible
+
+  # Upstream #28391: mobile PR list sort relied on non-numeric locale comparison of ISO timestamps
+  # with varying fractional-second or offset formats instead of parsed epoch timestamps.
+  @backlog @mobile @priority-low
+  Scenario: Mobile pull request list orders items by parsed UTC timestamp regardless of offset format
+    Given pull requests return updated timestamps with mixed timezone offsets and fractional seconds
+    When mobile sorts the pull request list by most recently updated
+    Then the pull requests appear in true chronological order
+
+  # Upstream #29850: iOS native header search had no maxLength, so pasting more than 200
+  # characters failed PullRequestListInput schema validation.
+  @backlog @mobile @priority-low
+  Scenario: Long pull request search queries on mobile are truncated to 200 characters after parsing qualifiers
+    Given the user enters a pull request search on iOS with qualifiers and more than 200 characters of free text
+    When mobile sends the pull request list request
+    Then the qualifiers are preserved and the leftover search text is truncated to 200 characters without failing validation
+
+  # Upstream #29871: the Pull Requests project filter ignored pinned project status and sorted
+  # pinned projects only by recent activity instead of listing them first.
+  @backlog @shared @priority-low
+  Scenario: The pull request project filter lists pinned projects first and archived projects last
+    Given a pinned project with old activity, an active unpinned project and an archived project
+    When the user opens the project filter on the Pull Requests page on desktop or mobile
+    Then the pinned project appears first and the archived project appears at the end

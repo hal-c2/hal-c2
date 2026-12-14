@@ -1,4 +1,17 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35874
+#   https://github.com/pingdotgg/t3code/pull/35771
+#   https://github.com/pingdotgg/t3code/pull/35779
+#   https://github.com/pingdotgg/t3code/pull/35775
+#   https://github.com/pingdotgg/t3code/pull/26191
+#   https://github.com/pingdotgg/t3code/pull/28297
+#   https://github.com/pingdotgg/t3code/pull/36672
+#   https://github.com/pingdotgg/t3code/pull/36351
+#   https://github.com/pingdotgg/t3code/pull/32157
+#   https://github.com/pingdotgg/t3code/pull/32140
+#   https://github.com/pingdotgg/t3code/pull/35479
+#   https://github.com/pingdotgg/t3code/pull/33273
+#   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
 #   https://github.com/pingdotgg/t3code/pull/30910
 #   https://github.com/pingdotgg/t3code/pull/23437
@@ -44,6 +57,21 @@
 #   settings/connections.feature holds the desktop network access, Tailscale HTTPS and add-over-SSH controls.
 #   https://github.com/pingdotgg/t3code/pull/22123
 #   https://github.com/pingdotgg/t3code/pull/23025
+#   https://github.com/pingdotgg/t3code/pull/34192
+#   https://github.com/pingdotgg/t3code/pull/26963
+#   https://github.com/pingdotgg/t3code/pull/23785
+#   https://github.com/pingdotgg/t3code/pull/34928
+#   https://github.com/pingdotgg/t3code/pull/35018
+#   https://github.com/pingdotgg/t3code/pull/35063
+#   https://github.com/pingdotgg/t3code/pull/35389
+#   https://github.com/pingdotgg/t3code/pull/35418
+#   https://github.com/pingdotgg/t3code/pull/35538
+#   https://github.com/pingdotgg/t3code/pull/35547
+#   https://github.com/pingdotgg/t3code/pull/35545
+#   https://github.com/pingdotgg/t3code/pull/35544
+#   https://github.com/pingdotgg/t3code/pull/35556
+#   https://github.com/pingdotgg/t3code/pull/35717
+#   https://github.com/pingdotgg/t3code/pull/24570
 
 Feature: How clients reach an environment
   An MC listens on loopback unless told otherwise. Clients reach it directly on a LAN or
@@ -780,3 +808,223 @@ Feature: How clients reach an environment
       | 100.101.102.103     | the MC reported that address as a tailnet address       | Tailscale |
       | devbox.tail1.ts.net | the host is a Tailscale name                            | Tailscale |
       | 100.96.0.1          | the MC reported that address as a local network address | VPN       |
+
+  # Upstream #34192: the window was never told when a password request ended, so after sleep or
+  # an unanswered background reconnect expired prompts stacked and only a restart cleared them.
+  @backlog @desktop
+  Scenario: A password prompt whose request ended leaves instead of stacking
+    Given the desktop app asked for the password of "build" during a background reconnect
+    When the request times out or is cancelled before the user answers
+    Then its prompt closes
+    And no expired prompt is left behind it for the user to dismiss
+  # Upstream #26963: after a host restart the saved process id could name another process, so
+  # every reconnect waited a minute and failed as "still running but not ready".
+  @backlog @desktop
+  Scenario: An SSH reconnect ignores a saved process that is no longer the server
+    Given the host "build" restarted and its saved server process id now names another process
+    When the user reconnects to the SSH environment "build"
+    Then a new server is started on "build"
+    And disconnecting leaves the other process running
+
+  # Upstream #23785: an untrusted host key failed with only "Host key verification failed".
+  @backlog @desktop
+  Scenario: An SSH host whose key is not trusted says how to recover
+    Given the SSH host "build" offers a key this machine does not trust
+    When the user adds it as an SSH environment
+    Then adding fails saying the host key could not be verified
+    And the message says how to check and trust the host's key
+  # Upstream #33273: an Include file name with a non-breaking space was split in two, and one
+  # with a line separator dropped the whole line.
+  @backlog @desktop @priority-low
+  Scenario: An SSH config include whose file name has Unicode spaces is read
+    Given the SSH config includes "team one.conf" written with a non-breaking space
+    And that file names the host "build"
+    When the user looks for an SSH host to add
+    Then "build" is suggested
+  # Upstream #29264: a slow or failing SSH runtime download was masked as a generic startup timeout.
+  @backlog @shared
+  Scenario: A slow SSH runtime download reports its download error instead of a startup timeout
+    Given reconnecting to an SSH environment needs to download a newer MC runtime on the remote host
+    When that download fails or stalls
+    Then the user sees the runtime download error rather than a generic startup timeout
+  # Upstream #34928: when downloading the remote runtime archive over SSH failed, curl/wget
+  # stderr was discarded; the error now keeps the downloader output and names the version, URL
+  # and manual install command.
+  @backlog @desktop
+  Scenario: A failed remote runtime download over SSH reports the cause and manual install command
+    Given provisioning an SSH environment fails while downloading the remote runtime archive
+    When the download command exits with an error
+    Then the error keeps the downloader's stderr output and names the target version, download URL and manual install command
+
+  # Upstream #35018: installing a desktop update relaunched without closing active SSH tunnel
+  # child processes, leaving orphaned ssh port-forward processes behind.
+  @backlog @desktop
+  Scenario: Installing a desktop update closes active SSH tunnels before relaunching
+    Given the desktop app has active SSH port forwards open to remote environments
+    When the user installs a desktop update and the app quits to relaunch
+    Then all active SSH tunnel processes are closed before relaunch so no orphaned ssh processes remain
+
+  # Upstream #35063: saving an SSH environment from an ~/.ssh/config alias stored the resolved
+  # port as explicit, so later Port edits in ~/.ssh/config were ignored on reconnect.
+  @backlog @desktop
+  Scenario: An SSH environment from an SSH config alias follows later Port edits unless pinned
+    Given the user saves an SSH environment from an SSH config alias without entering an explicit port
+    When the user later changes the Port for that alias in their SSH config and reconnects
+    Then the desktop connects using the updated port from the SSH config
+    But if the user entered an explicit port, reconnect keeps using that explicit port
+  # Upstream #35389: SSH setup on a remote host with GNU tar and no gzip failed with a raw tar
+  # child error instead of telling the user to install gzip, while BusyBox tar hosts still work.
+  @backlog @desktop
+  Scenario: SSH setup on a host without gzip explains that gzip is missing
+    Given an SSH host has GNU tar but no gzip executable
+    When the user adds that host as an SSH environment and unpacking the release archive fails
+    Then the error tells the user the remote host needs gzip to unpack the archive and to install gzip and try again
+    And a host whose tar unpacks gzip internally without a separate gzip binary still succeeds
+
+  # Upstream #35418: SSH tunnel readiness probes timed out at 1 second per probe, so links with
+  # around a second of round-trip latency could never connect inside the 20-second budget.
+  @backlog @desktop
+  Scenario: An SSH environment connects over a high-latency link
+    Given an SSH host is reachable over a link with roughly one second of round-trip time
+    When the user connects to that SSH environment
+    Then each tunnel readiness probe allows up to five seconds inside the overall connection budget
+    And the SSH environment connects instead of timing out every probe at one second
+
+  # Upstream #35538: Tailscale Serve setup trusted `tailscale serve --bg`'s exit code even when
+  # the tailnet lacked the HTTPS capability, falsely logging success with nothing served.
+  @backlog @mc
+  Scenario: Tailscale Serve setup fails explicitly when the tailnet has not enabled HTTPS
+    Given the tailnet reports HTTPS certificates are disabled in Tailscale status
+    When the MC attempts to configure Tailscale Serve
+    Then setup fails with an error explaining that HTTPS certificates must be enabled on the tailnet
+    And it does not invoke "tailscale serve --bg" or report Serve as configured
+
+  # Upstream #35547: `pair --tailscale` only checked the Serve port by fetching MagicDNS, so a
+  # DNS or connection error let it overwrite another live app's Tailscale Serve route.
+  @backlog @mc
+  Scenario: Tailscale pairing refuses to replace another live app's Serve route
+    Given another live local app already holds the Tailscale Serve root on the target HTTPS port
+    And the host's MagicDNS name cannot be reached or resolved from the machine
+    When an operator asks for a Tailscale pairing link on that port
+    Then pairing reads Tailscale Serve status and refuses without overwriting the existing route
+    And the error suggests picking another Serve port
+
+  # Upstream #35545: when Tailscale Serve refused a non-loopback bind address (such as on macOS
+  # where Serve rejects non-default-route destinations), callers showed only a generic error.
+  @backlog @mc
+  Scenario: A bind address refused by Tailscale Serve tells the user to bind 127.0.0.1 or 0.0.0.0
+    Given the MC is bound to a specific non-loopback address that Tailscale Serve refuses to proxy
+    When Tailscale Serve is configured at startup or through Tailscale pairing
+    Then the warning or error names the refused bind address and advises binding "127.0.0.1" or "0.0.0.0"
+
+  # Upstream #35544: probing the Tailscale HTTPS endpoint accepted any valid environment
+  # descriptor, so a Serve route pointing at a different MC made this desktop advertise HTTPS
+  # as available and create pairing links to the wrong server.
+  @backlog @desktop @mc
+  Scenario: Tailscale HTTPS counts as available only when Serve reaches this MC
+    Given Tailscale Serve on port 8443 proxies to a different MC's environment
+    When this desktop or MC checks whether its Tailscale HTTPS endpoint is available
+    Then it compares the served descriptor's environment ID against its own environment ID
+    And reports Tailscale HTTPS unavailable and omits the foreign URL from pairing links
+
+  # Upstream #35556: SSH host suggestions collapsed known_hosts entries that differed only by
+  # port (and dropped explicit ports in favor of port 22), and IPv6 host:port keys could collide.
+  @backlog @desktop
+  Scenario: SSH host suggestions from known_hosts preserve distinct ports including IPv6
+    Given known_hosts contains "[100.64.0.1]:2222", "[100.64.0.1]:2223" and "[fd7a:115c:a1e0::1]:2222"
+    When the user opens SSH host suggestions in Add environment
+    Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
+    And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
+
+  # Upstream #26191: an SSH reconnect during a desktop update no longer locks the updated app out of its T3 home.
+  @backlog @mc @desktop @priority-high
+  Scenario: SSH reconnect waits out a desktop update
+    Given a remote desktop has stopped its MC to install an update
+    When the SSH client reconnects during the restart
+    Then it joins the updated MC without claiming its home for a second server
+
+  # Upstream #35775: timed-out SSH commands no longer leave a proxy helper running.
+  @backlog @mc @desktop @priority-low
+  Scenario: A timed-out SSH command leaves no proxy running
+    Given a proxy helper ignores the request to terminate
+    When the SSH command times out
+    Then the helper is forcibly stopped after one second
+
+  # Upstream #35779: an alias no longer hides known_hosts entries on other ports.
+  @backlog @desktop @priority-low
+  Scenario: SSH aliases hide only matching ports
+    Given an alias names a host on port 22 and known_hosts lists it on port 2222 too
+    When the user looks for SSH hosts
+    Then the alias and the address on port 2222 are both available
+
+  # Upstream #35771: host discovery follows Include globs in directory components.
+  @backlog @desktop @priority-low
+  Scenario: SSH discovery follows wildcard directories
+    Given the SSH configuration includes "teams/*/hosts.conf"
+    When the user looks for SSH hosts
+    Then aliases from each matching file are suggested
+
+  # Upstream #35874: a slow reconnect no longer replaces a healthy port forward.
+  @backlog @desktop
+  Scenario: A slow healthy SSH forward survives reconnect
+    Given an existing SSH forward takes three seconds to answer
+    When the desktop reconnects
+    Then it keeps the existing forward
+
+  # Upstream #36672: wait for a boot service's server instead of starting a second one.
+  @backlog @mc @desktop @priority-high
+  Scenario: SSH waits for a service that is still starting
+    Given the remote boot service is starting the MC but it cannot accept connections yet
+    When the user connects over SSH
+    Then the desktop waits for that MC without launching another
+
+  # Upstream #28297: SSH port field no longer turns 22.5 into port 22.
+  @backlog @desktop @priority-high
+  Scenario: An SSH port must be a complete decimal number
+    When the user adds an SSH environment with port "22.5"
+    Then the user sees an invalid port error and no connection is attempted
+
+  # Upstream #36351: a renamed SSH connection still manages the server it started.
+  @backlog @desktop
+  Scenario: A renamed SSH connection still manages the server it started
+    Given the desktop launched the remote MC through an SSH alias
+    When the user renames the alias and reconnects to the same host
+    Then the desktop still recognizes the running MC as its own to update or stop
+
+  # Upstream #32140: NixOS container and systemd-nspawn veths are no longer advertised as LAN routes.
+  @backlog @mc @shared
+  Scenario: Container interfaces stay out of automatic LAN routes
+    Given a Linux host has a LAN bridge and systemd container interfaces named "ve-app", "vb-app" and "vz-app"
+    When the MC advertises its LAN addresses
+    Then the bridge address appears and the container addresses are absent
+
+  # Upstream #32157: Add Environment drops the old tab's error when switching mode.
+  @backlog @desktop
+  Scenario: Changing connection methods clears the previous error
+    Given adding an environment over SSH failed validation
+    When the user switches to entering a remote link
+    Then the SSH error disappears
+
+  # Upstream #35479: include hosts from wildcard filenames with line separators.
+  @backlog @mc @shared @priority-low
+  Scenario: SSH wildcard includes match filenames containing line separators
+    Given the SSH config includes "config.d/*"
+    And two files there have a Unicode line separator and a paragraph separator respectively in their names
+    When the user looks for SSH hosts
+    Then the hosts from both files are offered
+
+  # Upstream #35717: a failed managed SSH launch tailed stale lines left in server.log from an
+  # earlier run, reporting misleading errors from a previous launch.
+  @backlog @desktop
+  Scenario: A failed SSH launch reports only output from that launch
+    Given an SSH host has an older server.log left behind from a previous failed launch
+    When a new managed SSH launch starts and fails
+    Then the previous server.log is removed before launching so the failure reports only output from the current attempt
+
+  # Upstream #24570: SSH config aliases with RemoteCommand or RequestTTY intercepted HAL-C2's
+  # remote scripts and broke piped commands.
+  @backlog @desktop
+  Scenario: Managed SSH connections ignore alias RemoteCommand and RequestTTY directives
+    Given the user's SSH config defines RemoteCommand and RequestTTY on an alias "build"
+    When HAL-C2 connects to "build" to install, launch or tunnel the MC
+    Then the managed SSH invocations override RemoteCommand and RequestTTY so HAL-C2's commands and piped scripts succeed

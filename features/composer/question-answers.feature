@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35897
+#   https://github.com/pingdotgg/t3code/pull/35574
+#   https://github.com/pingdotgg/t3code/pull/36357
+#   https://github.com/pingdotgg/t3code/pull/28388
+#   https://github.com/pingdotgg/t3code/pull/23617
 #   https://github.com/pingdotgg/t3code/pull/23626
 #   https://github.com/pingdotgg/t3code/pull/24331
 #   https://github.com/pingdotgg/t3code/pull/19483
@@ -9,6 +14,7 @@
 #   https://github.com/pingdotgg/t3code/pull/18789
 #   https://github.com/pingdotgg/t3code/pull/11337
 #   https://github.com/pingdotgg/t3code/pull/25457
+#   https://github.com/pingdotgg/t3code/pull/22874
 #   docs/user/question-attachments.md
 #   apps/tui/src/userInput.ts
 #   apps/tui/src/components/ChatView.tsx (question panel, defer and reopen)
@@ -21,6 +27,9 @@
 #   apps/mobile/src/features/threads/QuestionAttachments.tsx (capability, too many, resolved elsewhere)
 #   apps/mobile/src/features/threads/QuestionAnswerHistory.tsx (answered question with files)
 #   apps/mobile/src/lib/threadActivity.ts (typed answer or picked option, answers built per question)
+#   https://github.com/pingdotgg/t3code/pull/34806
+#   https://github.com/pingdotgg/t3code/pull/34855
+#   https://github.com/pingdotgg/t3code/pull/33353
 
 Feature: Answering the agent's questions from the composer
   When the agent asks the user questions, the composer becomes the place to
@@ -170,20 +179,29 @@ Feature: Answering the agent's questions from the composer
     Then the chosen file is not attached to anything
     And the user is not left with a question that is no longer pending
 
-  # Upstream #25457: a question's half-written answer is let go when the question ends, wherever it ends.
+  # Upstream #25457: a question's half-written answer is let go when the question is resolved elsewhere.
+  # Upstream #23617: narrowed to resolved questions; stopping or expiring a turn now recovers edited answers.
   @backlog @shared
-  Scenario Outline: A question that ends while its thread is not open lets go of its half-written answer
+  Scenario: A question answered elsewhere while its thread is not open lets go of its half-written answer
     Given the user typed an answer and attached a file to "Which database?" without sending
     And the user opened another thread
-    When <ending>
+    When another client answers the question
     Then the typed answer and the file are gone, after a restart too
     And when the agent asks a new question it starts from its suggested answer
 
+  # Upstream #23617: pressing Stop discarded an edited custom answer to a pending question.
+  @backlog @shared
+  Scenario Outline: Stopping or expiring a question recovers an edited custom answer into the thread draft
+    Given the thread's ordinary draft reads "also check caching"
+    And the user typed "Use Postgres" as a custom answer to "Which database?" without submitting
+    When <ending>
+    Then "Use Postgres" is appended to the thread's ordinary draft without disturbing any queued-message edit
+    And untouched suggested answers are not copied into the draft
+
     Examples:
-      | ending                                    |
-      | another client answers the question       |
-      | the user stops the turn                   |
-      | the turn ends without an answer           |
+      | ending                          |
+      | the user stops the turn         |
+      | the turn ends without an answer |
 
   @backlog @mobile @priority-high
   Scenario: An answered question stays in the conversation with its answers and files
@@ -395,3 +413,71 @@ Feature: Answering the agent's questions from the composer
     When the user picks an option, moving the typed answer back to the composer
     And reloads the app
     Then the composer references "cart.ts" and not "auth.ts"
+
+  # Upstream #22874: Submit on a question could be enabled and do nothing while a normal send was
+  # blocked, such as with no provider chosen or a send in flight.
+  @backlog @shared
+  Scenario: An answer is sent while the composer cannot send a message
+    Given the agent asked "Which branch?" and the composer cannot send a message because no provider is chosen
+    When the user answers "main" and submits
+    Then the answer reaches the agent
+    But an answer still waits while the connection is lost
+  # Upstream #34806: a pending question with no options still showed a placeholder mentioning a
+  # selected option.
+  @backlog @shared @priority-low
+  Scenario: A pending question with no options asks the user to type an answer
+    Given the agent asks a question with no preset options
+    When the user looks at the answer input
+    Then its placeholder reads "Type your answer" and does not mention a selected option
+
+  # Upstream #34855: review comment chips added to a pending question answer dropped their file,
+  # line range, comment text and diff when submitted.
+  @backlog @shared @priority-high
+  Scenario: Review comments attached to a question answer reach the agent with their full text
+    Given the agent is waiting on an answer to a pending question
+    And the user adds a review comment on "src/auth.ts" lines 10 to 14 to the answer
+    When the user submits the answer
+    Then the agent receives the file path, line range, comment text and diff lines of that review comment
+
+  # Upstream #35574: a question answer restored with undo is no longer sent twice.
+  @backlog @shared @priority-high
+  Scenario: Undo restores an answer without leaving a second copy
+    Given the user types an answer and chooses an option instead
+    When the user restores the text with Undo and submits it
+    Then the thread draft no longer contains that answer
+
+  # Upstream #35897: answer history no longer shows provider context from review comments.
+  @backlog @shared @priority-high
+  Scenario: Answer history distinguishes review context from typed text
+    Given the user submits a review comment with an answer containing literal XML
+    When the user reads the answer in history
+    Then the typed XML remains and the provider's context envelope is hidden
+
+  # Upstream #36357: a preview annotation reaches the agent with the answer.
+  @backlog @mc @shared @priority-high
+  Scenario: A preview annotation reaches the agent with the answer
+    Given the user attaches a preview annotation with a long comment to a free-text answer
+    When the user submits the answer
+    Then the agent receives the selected element and the complete comment alongside the answer
+
+  # Upstream #33353: pending question text collapsed literal single newlines on both desktop and mobile.
+  @backlog @shared
+  Scenario: Pending question text preserves literal line breaks
+    Given an agent asks a pending question whose prompt contains literal single line breaks
+    When the question card is shown on desktop or mobile
+    Then the single line breaks are preserved instead of collapsing onto one line
+
+  # Upstream #28388: pressing a digit inside an open dialog, menu, combobox or select while an
+  # agent question was pending answered the question behind it.
+  @backlog @desktop
+  Scenario Outline: Number keys in an open overlay do not answer a pending question
+    Given the agent is asking a question with numbered choices
+    And focus is inside <overlay>
+    When the user presses "1"
+    Then the pending question is not answered
+
+    Examples:
+      | overlay                |
+      | a modal dialog         |
+      | an open menu or popup  |
+      | a select or combobox   |

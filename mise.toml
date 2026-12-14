@@ -11,6 +11,6 @@ zig = "0.17.1" # libghostty-vt; Ghostty 521cf2c (libghostty-rs 575ed6b) has mini
 
 [env]
 # Where the cef crate's build script downloads CEF (about 335 MB, 1.5 GB unpacked) the
-# first time desktop-ljos or mobile-ljos builds, and finds it after: once for every
+# first time apps/desktop or apps/mobile builds, and finds it after: once for every
 # target directory and checkout, not again in each one's OUT_DIR. One set already wins.
 CEF_PATH = "{{ get_env(name=\"CEF_PATH\", default=xdg_cache_home ~ \"/cef\") }}"

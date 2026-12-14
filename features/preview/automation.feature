@@ -1,4 +1,21 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26127
+#   https://github.com/pingdotgg/t3code/pull/32854
+#   https://github.com/pingdotgg/t3code/pull/25862
+#   https://github.com/pingdotgg/t3code/pull/36300
+#   https://github.com/pingdotgg/t3code/pull/34922
+#   https://github.com/pingdotgg/t3code/pull/30299
+#   https://github.com/pingdotgg/t3code/pull/32845
+#   https://github.com/pingdotgg/t3code/pull/36944
+#   https://github.com/pingdotgg/t3code/commit/ed101ef641fe75e1a86c7ff7ef34a09955765307
+#   https://github.com/pingdotgg/t3code/pull/28518
+#   https://github.com/pingdotgg/t3code/pull/33550
+#   https://github.com/pingdotgg/t3code/pull/28255
+#   https://github.com/pingdotgg/t3code/pull/34580
+#   https://github.com/pingdotgg/t3code/pull/26055
+#   https://github.com/pingdotgg/t3code/pull/32846
+#   https://github.com/pingdotgg/t3code/pull/33931
+#   https://github.com/pingdotgg/t3code/pull/34252
 #   https://github.com/pingdotgg/t3code/pull/23489
 #   https://github.com/pingdotgg/t3code/pull/23396
 #   https://github.com/pingdotgg/t3code/pull/22062
@@ -62,11 +79,40 @@
 #   https://github.com/pingdotgg/t3code/pull/28613
 #   https://github.com/pingdotgg/t3code/pull/29600
 #   https://github.com/pingdotgg/t3code/pull/29865
+#   https://github.com/pingdotgg/t3code/pull/23589
+#   https://github.com/pingdotgg/t3code/pull/26570
+#   https://github.com/pingdotgg/t3code/pull/31925
+#   https://github.com/pingdotgg/t3code/pull/33666
+#   https://github.com/pingdotgg/t3code/pull/32861
+#   https://github.com/pingdotgg/t3code/pull/33745
+#   https://github.com/pingdotgg/t3code/pull/22948
+#   https://github.com/pingdotgg/t3code/pull/34205
+#   https://github.com/pingdotgg/t3code/pull/10495
+#   https://github.com/pingdotgg/t3code/pull/34204
+#   https://github.com/pingdotgg/t3code/pull/18588
+#   https://github.com/pingdotgg/t3code/pull/25978
+#   https://github.com/pingdotgg/t3code/pull/36096
+#   https://github.com/pingdotgg/t3code/pull/36215
+#   https://github.com/pingdotgg/t3code/pull/30600
+#   https://github.com/pingdotgg/t3code/pull/36241
+#   https://github.com/pingdotgg/t3code/pull/23484
+#   https://github.com/pingdotgg/t3code/pull/35649
+#   https://github.com/pingdotgg/t3code/pull/29205
+#   https://github.com/pingdotgg/t3code/pull/36365
+#   https://github.com/pingdotgg/t3code/pull/24130
 
 Feature: Agents drive the preview browser
   An agent can open, read and operate the thread's browser tabs through its preview tools. The
   MC routes each action to a desktop that is showing the thread's browser, so the agent works
   in the same browser the user can watch.
+
+  # Upstream #34922: a preview click has one deadline.
+  @backlog @mc @desktop
+  Scenario: A preview click has one deadline
+    Given a click waits behind another action before its target appears disabled
+    When the target only becomes enabled after the requested timeout
+    Then the agent learns why the click timed out within that budget
+    And the page receives no late click
 
   Rule: The MC routes each action to one browser host
 
@@ -225,6 +271,26 @@ Feature: Agents drive the preview browser
         | a failure without any details | Preview automation client desktop-1 returned a malformed response for click. |
 
   Rule: Agents use the preview tools
+
+    # Upstream #26127: preview_navigate returns the committed page when load is slow.
+    @backlog @mc
+    Scenario: A slow resource does not hide a successful navigation
+      Given a document has committed but an image is still loading
+      When the agent's navigation wait expires
+      Then the result names the committed page and reports that it is still loading
+
+    # Upstream #32854: preview resize and status report the real size of desktop tabs.
+    @backlog @mc @desktop
+    Scenario: Agents see the applied desktop viewport
+      When the agent resizes a desktop browser tab
+      Then the resize result and subsequent status both give the size the page actually received
+
+    # Upstream #25862: bound stalled screenshot captures.
+    @backlog @mc @desktop
+    Scenario: A stalled screenshot releases the preview
+      Given a hidden desktop tab stops answering screenshot requests
+      When the agent requests a screenshot
+      Then the capture times out after three seconds and the tab accepts other actions
 
     @mc
     Scenario: An agent opens a preview and it follows the user's preference
@@ -581,6 +647,15 @@ Feature: Agents drive the preview browser
       Then the screenshot is saved under the MC's browser artifacts named for "example-com"
       And the tool result gives the saved file's path
 
+    # Upstream #28255: a saved screenshot was the image the agent sees, shrunk to 1280 pixels wide.
+    @backlog @mc @desktop @priority-low
+    Scenario: A saved screenshot keeps the capture's full resolution
+      Given an agent's current tab is 1280×800 on a display scaled to 150%
+      When the agent takes a snapshot, asks for the image and saves it
+      Then the saved file is 1920×1200
+      And the image the agent is given is still no wider than 1280 pixels
+
+    # Upstream #35649: saved preview snapshot failures did not forward the destination path message to MCP callers.
     @mc
     Scenario: A screenshot that cannot be saved fails the snapshot
       Given the MC cannot write its browser artifacts folder
@@ -950,6 +1025,203 @@ Feature: Agents drive the preview browser
       When the tab navigates to another page before the request is answered
       Then the tab no longer asks for a file
       And an agent that uploads a file there is told no file picker is open
+
+    # Upstream #23589: agents saw a tab the desktop was showing as hidden, and a call without a
+    # tab could act on a hidden tab instead.
+    @backlog @mc
+    Scenario: The tab the desktop shows counts as visible to agents
+      Given the thread has the preview tabs "Shop" and "Docs"
+      And the desktop shows "Shop" beside the thread
+      When the agent reads the preview status
+      Then "Shop" is visible
+      And "Docs" is not
+      When the agent clicks without naming a tab
+      Then the click goes to "Shop"
+
+    # Upstream #26570: agents refused a page's WebMCP write tool even when the user asked for that change.
+    @backlog @mc
+    Scenario: An agent uses a page's write tool when the user asked for the change
+      Given the page in "Notes" offers a WebMCP tool that saves a note
+      When the user asks the agent to save the note "buy milk" on that page
+      Then the agent may call the page's save tool
+      But an agent asked only about the page's data does not call its write tools
+    # Upstream #31925: an agent's script with a top-level await failed to evaluate.
+    @backlog @mc
+    Scenario: An agent's script can await at its top level
+      Given an agent controls the preview
+      When it evaluates "await fetch('/health').then(r => r.status)"
+      Then it gets the status back
+    # Upstream #33745: a page with a large accessibility tree returned its snapshot text as "…",
+    # because the tree took the whole size budget first.
+    @backlog @mc
+    Scenario: A snapshot of a page with a large accessibility tree keeps the page's text
+      Given the preview shows a page with long text and an accessibility tree of 2,000 rows
+      When an agent takes a snapshot
+      Then the snapshot holds both part of the page text and part of the tree
+      And it stays within its size limit
+
+    # Upstream #22948: evaluating script in the preview returned some results by reference, which an
+    # agent cannot read.
+    @backlog @mc
+    Scenario: Evaluating script in the preview always returns the value
+      Given the preview shows a page
+      When an agent evaluates script that returns an object
+      Then the agent receives the object's value
+
+    # Upstream #34205: a valid selector that matched several elements was reported as an invalid
+    # selector.
+    @backlog @mc
+    Scenario: An action on a selector that matches several elements says so
+      Given the preview shows a page with two "Save" buttons
+      When an agent clicks the selector for "Save"
+      Then the click is refused, saying the selector matches 2 elements
+      And the selector is not called invalid
+    # Upstream #10495: a recording made while the preview was resized ended with frames that
+    # could not be played.
+    @backlog @desktop
+    Scenario: A recording stays playable after the preview is resized
+      Given an agent is recording the preview
+      When the preview is resized during the recording
+      And the agent stops the recording
+      Then the whole recording plays, before and after the resize
+
+    # Upstream #18588: a page that failed to load showed the browser's own error address, and the
+    # tools did not say which address failed or why.
+    @backlog @desktop
+    Scenario: The preview tools say which page failed to load and why
+      Given an agent's current tab navigated to "https://self-signed.example.test/" and the certificate was refused
+      When the agent reads the preview's status or a snapshot
+      Then it is told "https://self-signed.example.test/" failed to load because of its certificate
+    # Upstream #34580: an open that failed before the MC reached the tab came back as a success on
+    # the browser's own error page.
+    @backlog @mc
+    Scenario: An open whose page fails to load says what failed
+      When an agent opens a preview of "http://localhost:6381" and the browser cannot reach it
+      Then the open fails naming "http://localhost:6381" and the browser's error
+      And the tab's status names "http://localhost:6381", not the browser's error page
+
+    # Upstream #26055: an open that asked to show the tab answered before the user's view attached,
+    # so the agent told the user the browser was hidden.
+    @backlog @mc
+    Scenario: An open that shows the tab reports it as visible
+      Given the user has the thread open
+      When an agent opens a preview and asks for it to be shown
+      Then the open waits up to a second for the user's view of the tab
+      And it reports the tab as visible
+
+    # Upstream #32846: a wait whose checks stopped answering ran past its timeout, and the tab's
+    # later actions timed out behind it.
+    @backlog @mc
+    Scenario: Waiting for a page that stops answering ends at the timeout
+      Given the page in the agent's tab stops answering
+      When the agent waits up to 5 seconds for the text "Saved"
+      Then the wait fails after 5 seconds
+      And the agent's next action on the tab is run
+
+    # Upstream #33931: a recording stopped just after an action could end before the action's result
+    # was painted.
+    @backlog @mc
+    Scenario: An agent's recording ends on the page as it was when the recording stopped
+      Given an agent is recording its tab
+      When the agent clicks "Save" and stops the recording as the page settles
+      Then the recording's last frame shows the page after the click
+
+    # Upstream #32845: typing after a click by coordinates no longer hangs a preview tab.
+    @backlog @mc @desktop
+    Scenario: Typing after a coordinate click respects the time limit
+      Given an agent clicked by coordinates and the preview cannot identify the focused field
+      When the agent types without a target and the time limit expires
+      Then the action times out and the tab accepts further actions
+
+    # Upstream #30299: desktop preview uploads accept files over 50 MB.
+    @backlog @mc @desktop
+    Scenario: An agent uploads large local files to a desktop preview
+      Given the desktop and MC share a filesystem
+      When an agent uploads a 55 MB local file to the preview
+      Then the page receives the complete file
+
+    # Upstream #36096: preview drag jumped straight from press to release without intermediate
+    # pointer move steps, so HTML5 and pointer drag targets never activated.
+    @backlog @mc @desktop
+    Scenario: An agent preview drag moves the pointer across intermediate steps before releasing
+      Given the preview shows a drag-and-drop board requiring pointer movement over the drop target
+      When an agent drags an item from the source column to the destination column
+      Then the browser receives intermediate pointer move events along the path before releasing
+      And the drop target accepts the dragged item
+
+    # Upstream #36215: a slow video encoder during an agent preview recording let frames queue up
+    # or stalled the page instead of dropping superseded frames.
+    @backlog @mc @priority-low
+    Scenario: Agent preview recordings drop superseded frames when the encoder falls behind
+      Given an agent is recording a preview tab whose encoder falls behind the page frame rate
+      When new frames arrive while earlier frames are still waiting to encode
+      Then superseded frames are dropped instead of stalling the page or growing frame memory without bound
+
+    # Upstream #30600: scrolling a target element into view before preview click, hover, or drag
+    # failed if virtualized rendering or layout replaced the DOM node during scroll.
+    @backlog @mc @desktop
+    Scenario Outline: Preview <action> survives a target replaced while scrolling it into view
+      Given the preview shows a page where scrolling the target selector into view replaces its DOM element
+      When an agent runs preview <action> on that selector
+      Then the action re-resolves the target after scrolling and succeeds
+
+      Examples:
+        | action |
+        | click  |
+        | hover  |
+        | drag   |
+
+    # Upstream #36241: a single timed-out preview command evicted the shared headless server
+    # browser, breaking unrelated open preview tabs in other threads.
+    @backlog @mc
+    Scenario: A timed-out preview call does not evict the shared server browser
+      Given two threads have open tabs on the shared headless server browser
+      When a preview command on the first thread's tab times out
+      Then only that command fails and the shared server browser stays alive for the other thread's tab
+
+    # Upstream #23484: named browser profiles reported by clients lived only in server memory and disappeared after a restart until a desktop client reconnected.
+    @backlog @mc
+    Scenario: Named browser profiles remain available to agents after an MC restart
+      Given a desktop client previously reported a named browser profile "Work" whose storage exists on disk
+      And the MC restarts before any desktop client reconnects
+      When an agent opens a preview tab with profile "Work"
+      Then the MC recognizes "Work" and opens the tab with its persisted profile storage
+
+    # Upstream #29205: an agent trying to close an unclaimed server browser tab was told another agent owned it instead of being told to ask the user.
+    @backlog @mc
+    Scenario: Closing an unclaimed browser tab explains that no agent owns it
+      Given a server browser tab has no agent owner
+      When an agent calls "hal_c2_preview_close" on that tab
+      Then the call is refused with an unclaimed-tab reason saying no agent owns the tab and to ask the user to close it in the browser panel
+
+    # Upstream #36365: navigating or reloading a preview tab whose page ran an infinite
+    # synchronous script hung instead of leaving the stuck page.
+    @backlog @desktop @mc
+    Scenario: Preview navigation and reload leave a page whose script never yields
+      Given a preview tab is running a script that never yields to the event loop
+      When the user or an agent navigates the tab to another address or reloads it
+      Then the stuck page is terminated and the tab loads the requested page
+
+    # Upstream #24130: preview_snapshot timed out at 10 seconds while reporting a misleading 5-second
+    # timeout message and hiding which capture stage stalled.
+    @backlog @mc
+    Scenario: A preview snapshot timeout reports the actual 10-second deadline and stalled stage
+      Given taking a preview snapshot stalls until the capture deadline passes
+      When an agent calls "preview_snapshot"
+      Then the timeout error reports the actual 10-second deadline and names the capture stage that was still pending
+
+    # Upstream #33550: preview hover and drag passed the full timeoutMs to each Playwright step,
+    # allowing an obstructed target to run up to 3x past the requested timeout.
+    @backlog @mc @priority-low
+    Scenario Outline: Preview hover and drag share one total deadline across their steps
+      Given an agent runs preview "<action>" with a 3-second timeout on a target that appears late and stays obstructed
+      When the action waits for the target
+      Then it fails within its 3-second total timeout rather than giving each internal step a fresh 3 seconds
+
+      Examples:
+        | action |
+        | hover  |
+        | drag   |
 
   Rule: The desktop hosts the agent's browser
 
@@ -1329,8 +1601,77 @@ Feature: Agents drive the preview browser
     When the agent's page downloads a file
     Then the file and the folder it is saved in can be read only by the user
 
+  # Upstream #36300: a link the agent opens in a new tab preserves typing focus.
+  @backlog @desktop @priority-high
+  Scenario: A link the agent opens in a new tab preserves typing focus
+    Given the user is composing a message
+    When an agent follows a preview link that opens another tab
+    Then the user's next keystrokes continue the message
+
   @backlog @desktop @priority-high
   Scenario: Agent clicks do not steal composer focus
     Given the user is typing in the composer
     When the agent clicks in the preview
     Then the composer keeps keyboard focus
+
+    # Upstream #33666: reloading the desktop window lost the preview tab a background agent drove.
+    @backlog @desktop @mc
+    Scenario: An agent's preview tab survives a reload of the desktop window
+      Given a background agent is driving a preview tab
+      When the desktop window reloads
+      Then the agent's tab is still there and the agent can keep driving it
+
+    # Upstream #32861: a fresh blank tab on the desktop could not be driven by the agent.
+    @backlog @desktop
+    Scenario: A new blank preview tab can be driven by the agent
+      Given the user opened a new blank preview tab
+      When the agent drives that tab
+      Then its actions reach the tab
+    # Upstream #34204: a copy read that a busy frame delayed took the entry of a later copy key in
+    # another frame, so that copy was lost.
+    @backlog @desktop @priority-low
+    Scenario: An agent's later copy in another frame is kept while a busy frame answers late
+      Given an agent's current tab shows a page with two frames, one of them busy
+      When the agent presses the copy key in the busy frame and then in the other frame
+      Then the other frame's selection is copied
+
+    # Upstream #25978: a screenshot of a hidden preview tab never got a frame, so the app held the
+    # display awake for hours.
+    @backlog @desktop
+    Scenario: A screenshot of a hidden preview tab does not keep the display awake
+      Given an agent's preview tab is hidden
+      When the agent takes a screenshot of the tab
+      Then the screenshot ends, taken or failed
+      And the machine's display can sleep afterwards
+  # Upstream #34252: a tab the desktop let go of while it was being set up never finished setting
+  # up, and every later tab waited behind it.
+  @backlog @mc @desktop
+  Scenario: A tab let go of while it is set up does not hold up later tabs
+    Given the desktop lets go of an agent's tab while the MC is setting it up
+    When the agent opens another tab
+    Then the new tab is set up and ready
+
+    # Upstream #36944: CSS-scaled preview webviews rasterized at their narrowed on-screen size,
+    # causing agent preview snapshots and recordings in narrow or mini previews to lose detail.
+    @backlog @desktop
+    Scenario: Agent preview snapshots and recordings keep full resolution in narrow and mini previews
+      Given a desktop preview tab is rendered at a narrow or mini viewport scale while its logical page size is larger
+      When an agent captures a preview snapshot or recording of that tab
+      Then the captured image keeps full logical-page detail rather than being degraded to the shrunk on-screen scale
+
+    # Upstream ed101ef641fe75e1a86c7ff7ef34a09955765307: closing a desktop-hosted preview tab
+    # unmounted the surface before the server could unload the page.
+    @backlog @mc @desktop
+    Scenario: Closing a desktop-hosted preview tab unloads the page before removing the tab
+      Given a desktop window hosts a live preview tab
+      When that preview tab is closed
+      Then the MC runs page unload while the desktop surface is still mounted and removes the tab afterward
+
+    # Upstream #28518: desktop preview recording eagerly acknowledged every screencast frame and
+    # broadcast frames to all CDP sessions, exhausting the main process on slow encoders.
+    @backlog @desktop @priority-high
+    Scenario: Desktop screencast delivery bounds in-flight frames for slow recording consumers
+      Given a desktop preview tab is being recorded while another non-recording session is attached
+      When the page animates faster than the recorder can encode frames
+      Then screencast frames are delivered only to the recording consumer with bounded backpressure
+      And the desktop host remains responsive instead of exhausting memory or timing out

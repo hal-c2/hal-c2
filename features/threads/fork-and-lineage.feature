@@ -18,6 +18,7 @@
 #   packages/contracts/src/orchestrationV2.ts (thread.fork, thread.merge_back, provider.switch, thread.provider-switched, context-transfer.created, context-transfer.updated, context-handoff.updated)
 #   apps/server-ex/lib/hal_c2/orchestration/fork.ex
 #   apps/server-ex/lib/hal_c2/orchestration/handoff.ex
+#   https://github.com/pingdotgg/t3code/pull/27436
 
 Feature: Forking threads and merging work back
   A fork is a new thread that starts from a finished point in another thread's history.
@@ -378,3 +379,10 @@ Feature: Forking threads and merging work back
     When the user forks "Plan billing" at that turn
     Then the fork shows 60% of its context used and offers Compact
     And a fork handed to another provider does not reuse it
+
+  # Upstream #27436: clicking a deleted remote parent in a child thread's Lineage panel abandoned the child for an empty view with no message.
+  @backlog @desktop
+  Scenario: Clicking a deleted parent in Lineage keeps the child thread open
+    Given a delegated child thread's parent thread on another environment has been deleted
+    When the user clicks the parent row in the child thread's Lineage panel
+    Then the child thread stays open and tells the user the parent thread is no longer available

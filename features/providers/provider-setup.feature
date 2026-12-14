@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36392
+#   https://github.com/pingdotgg/t3code/pull/36917
+#   https://github.com/pingdotgg/t3code/pull/21524
+#   https://github.com/pingdotgg/t3code/pull/33974
+#   https://github.com/pingdotgg/t3code/pull/33975
+#   https://github.com/pingdotgg/t3code/pull/34485
+#   https://github.com/pingdotgg/t3code/pull/31186
+#   https://github.com/pingdotgg/t3code/pull/27706
+#   https://github.com/pingdotgg/t3code/pull/30641
+#   https://github.com/pingdotgg/t3code/pull/34309
 #   https://github.com/pingdotgg/t3code/pull/24763
 #   https://github.com/pingdotgg/t3code/pull/27321
 #   https://github.com/pingdotgg/t3code/pull/22941
@@ -39,6 +49,13 @@
 #   https://github.com/pingdotgg/t3code/pull/28278
 #   https://github.com/pingdotgg/t3code/pull/24655
 #   https://github.com/pingdotgg/t3code/pull/27992
+#   https://github.com/pingdotgg/t3code/pull/33448
+#   https://github.com/pingdotgg/t3code/pull/34885
+#   https://github.com/pingdotgg/t3code/pull/35086
+#   https://github.com/pingdotgg/t3code/pull/32340
+#   https://github.com/pingdotgg/t3code/pull/36229
+#   https://github.com/pingdotgg/t3code/pull/24338
+#   https://github.com/pingdotgg/t3code/pull/33275
 
 @mc
 Feature: Provider setup, updates and sign-in
@@ -164,9 +181,24 @@ Feature: Provider setup, updates and sign-in
   # which declined to update a package-managed install and still reported success.
   @backlog @priority-low
   Scenario: A provider behind a mise command wrapper is not updated by its own updater
-    Given Claude's executable on the path is a mise command wrapper
+    Given Claude's executable on the path is a mise command wrapper for a pinned version
     When the user opens Claude's update details
     Then no update command is offered for Claude
+
+  # Upstream #21524: mise is checked first; a provider mise installs as "latest" updates with mise's upgrade,
+  # however it is reached, and a pinned one stays manual. Narrows the scenario above to pinned wrappers.
+  @backlog
+  Scenario Outline: A provider mise installed is updated through mise when mise tracks its latest version
+    Given Claude was installed by mise <how> and is reached through <path>
+    When the user opens Claude's update details
+    Then <outcome>
+
+    Examples:
+      | how                 | path                      | outcome                                                        |
+      | as "latest"         | a mise shim               | the update runs "mise upgrade claude" to mise's latest version |
+      | as "latest"         | a mise command wrapper    | the update runs "mise upgrade claude" to mise's latest version |
+      | pinned to a version | a mise shim               | no update command is offered for Claude                        |
+      | as "latest"         | a "mise x" wrapper script | no update command is offered for Claude                        |
 
   # Upstream #28278: OpenCode's own upgrade asked "Install anyways?" and waited forever, or failed,
   # for installs it could not identify, so the update spun until it timed out.
@@ -612,3 +644,126 @@ Feature: Provider setup, updates and sign-in
     When the user selects the update offer in either place it shows
     Then the version details open, with copy and update as separate actions
     And a read-only connection can read and copy but not update
+
+  # Upstream #33448: checking a provider's status made mise download tools, and a failed
+  # "--version" still published a version.
+  @backlog
+  Scenario: Checking a provider's status installs nothing and reports no version it could not read
+    Given the provider's CLI is run through mise
+    When the MC checks the provider's status
+    Then mise downloads nothing
+    And when the CLI's version check fails the provider shows no version
+  # Upstream #33974: an update command that read its input waited until it timed out.
+  @backlog @mc
+  Scenario: A provider update that asks for input fails at once
+    Given a provider's update command stops to read an answer
+    When the user updates the provider
+    Then the update fails with the command's own message
+    And it does not wait until it times out
+
+  # Upstream #33975: an update cut off when its client went away stayed running for good.
+  @backlog @mc
+  Scenario: A provider update cut off before it finished ends as failed
+    Given the user started a provider update
+    When the client that asked for it disconnects before it finishes
+    Then the update ends as failed with "Update stopped before it finished."
+  # Upstream #34485: applying provider settings returned a cached failed sign-in snapshot when the provider's own fields were unchanged.
+  @backlog @mc
+  Scenario: Applying settings rechecks a provider whose previous sign-in failed
+    Given a provider's last probe reported a sign-in failure
+    And the user signs in externally without changing the provider's saved settings
+    When settings are applied
+    Then the MC re-probes that provider instead of reusing the failed sign-in snapshot
+
+  # Upstream #31186: provider turns and text generation started while a one-click provider update was still installing.
+  @backlog @mc
+  Scenario: Provider launches and text generation wait for an in-progress provider update
+    Given a one-click update is currently installing for a provider
+    When a thread launch or text generation request targets that provider
+    Then it waits for the update to finish before starting the provider process
+
+  # Upstream #27706: a provider CLI installed in the read-only Nix store offered an update that could never modify it.
+  @backlog @mc
+  Scenario: A provider installed in the Nix store does not offer an in-app update
+    Given a provider CLI binary resides in the read-only Nix store
+    When HAL-C2 checks for updates to that provider
+    Then it does not offer an in-app update action that would fail on the read-only store
+
+  # Upstream #30641: bun-global installs advertised versions newer than bun's minimumReleaseAge that bun would refuse to install.
+  @backlog @mc @priority-low
+  Scenario: A provider installed via bun global only offers versions bun will install
+    Given a provider CLI is installed with bun global and bun has a minimum release age configured
+    When HAL-C2 checks for newer versions
+    Then it ignores versions too new for bun's minimum release age
+
+  # Upstream #34309: the npm latest-version cache returned one registry's version for another lookup environment.
+  @backlog @mc @priority-low
+  Scenario: npm version checks isolate caches by lookup environment and registry
+    Given two provider lookups use different npm registries or lookup environments for the same package
+    When HAL-C2 checks the latest version for each
+    Then one lookup does not reuse the cached version from the other environment
+  # Upstream #34885: a single transient non-auth periodic status failure replaced a Ready snapshot
+  # for a full 5-minute interval; periodic checks now defer one failure and recheck after 30 seconds.
+  @backlog @mc @priority-high
+  Scenario: One transient periodic status check failure does not mark a ready provider unavailable
+    Given an enabled provider is ready
+    When a periodic status check returns a non-authentication error
+    Then the provider stays marked ready and schedules a recheck in 30 seconds
+    And only if the recheck also fails does the provider become unavailable
+    But an unauthenticated result still updates the provider status immediately
+
+  # Upstream #35086: Vite+ system_first shims checked XDG config before VP_HOME, so updates could
+  # follow PATH to a different install than the shim actually ran.
+  @backlog @mc @priority-low
+  Scenario: Vite+ system_first shims honour VP_HOME when resolving which install to update
+    Given a provider CLI is invoked through a Vite+ shim with VP_HOME set
+    When HAL-C2 resolves which installation owns the binary
+    Then it reads the Vite+ configuration under VP_HOME and only falls back to XDG config when VP_HOME is unset
+    And updates target the installation the shim actually runs
+
+  # Upstream #36392: provider sign-in opens only HTTP and HTTPS addresses.
+  @backlog @shared @priority-high
+  Scenario: Provider sign-in opens only HTTP and HTTPS addresses
+    Given an environment supplies a sign-in address with a script scheme
+    When the user tries to open it
+    Then the client refuses the address without executing it
+
+  # Upstream #36917: recognize Windows Volta provider installs.
+  @backlog @shared @priority-low
+  Scenario: Windows provider updates recognize Volta command scripts
+    Given Volta installed a provider on Windows with a generated command script and matching package
+    When a new version is available
+    Then the user can update the provider in the app
+
+  # Upstream #32340: provider CLI update checks for Vite+-installed npm packages ignored npm's
+  # min-release-age and before policies and offered releases too new for the policy.
+  @backlog @mc @priority-low
+  Scenario: Vite+ provider updates respect npm release-age policies
+    Given a provider CLI is managed through Vite+ with an npm min-release-age or before policy configured
+    When the MC checks for provider updates
+    Then releases newer than the configured release-age policy are not offered for update
+
+  # Upstream #36229: agent CLIs installed via MacPorts under /opt/local were treated as
+  # self-updating or npm-updatable instead of manual package-manager installs.
+  @backlog @mc @priority-low
+  Scenario: MacPorts-owned agent CLIs are marked manual-only instead of auto-updating
+    Given an agent CLI binary is owned by MacPorts under "/opt/local"
+    When the MC checks how to update that provider
+    Then it does not run npm or the CLI's built-in updater
+    And it reports the install as managed by MacPorts with "sudo port upgrade"
+
+  # Upstream #24338: after a provider update finished as failed or unchanged, the stale message stayed on the provider row even after refreshing showed the provider was up to date.
+  @backlog @mc
+  Scenario: Refreshing providers clears a stale update failure once the provider is current
+    Given a provider's previous update ended as failed or unchanged
+    And the provider is then updated outside HAL-C2 to the latest version
+    When the user refreshes providers
+    Then the stale update error or unchanged notice clears from the provider row
+
+  # Upstream #33275: provider readiness probes had hardcoded timeouts that could not be overridden per provider on slow machines.
+  @backlog @mc
+  Scenario: Provider readiness probes honor valid per-provider timeout overrides
+    Given a valid per-provider readiness timeout override is configured
+    When the MC runs that provider's readiness probe and nested discovery checks
+    Then the probe uses the configured override instead of the default deadline
+    And unset, non-positive, fractional or overflowing override values fall back to the default timeout
