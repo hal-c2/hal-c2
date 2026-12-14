@@ -35,6 +35,13 @@ ShellWindow {
     readonly property bool inspectorShown: rightPanel.available && rightPanel.open && !root.settingsActive && !root.pluginTab
     // The inspector is a sheet over the content, its toolbar included.
     readonly property bool inspectorSheet: root.inspectorOverlay && inspector.visible
+    // Where the window's connection shows while it is not live: the
+    // toolbar, unless an overlay lies over it. The sheet's tab row once the
+    // sheet has slid in far enough to show its chip, which keeps to the
+    // window's edge while the sheet slides, so one chip is in view all the
+    // way in and out; else the list's band while the list lies over the
+    // content, whose toolbar is out of reach under the scrim.
+    readonly property string noticeAt: root.inspectorSheet && inspector.x <= body.width - 8 - notice.implicitWidth + 0.5 && notice.fits ? "sheet" : root.sidebarOverlay && root.sidebarVisible && navigation.x >= -0.5 ? "sidebar" : "toolbar"
     readonly property bool overlayActive: !root.settingsActive && ((root.sidebarOverlay && root.sidebarVisible) || (root.inspectorOverlay && root.inspectorShown))
     // The sidebar slides unless the system or the "Reduce motion" setting
     // asks for less motion; the inspector moves as the app's right panel
@@ -212,14 +219,14 @@ ShellWindow {
                         spacing: 2
 
                         // The connection while it is not live, where a Mac
-                        // toolbar shows activity; in the sheet's band while
-                        // the inspector's sheet lies over the toolbar.
+                        // toolbar shows activity; elsewhere while an overlay
+                        // lies over the toolbar (`noticeAt`).
                         Item {
                             Layout.alignment: Qt.AlignVCenter
                             Layout.rightMargin: toolbarNotice.visible ? 6 : 0
                             implicitHeight: toolbarNotice.implicitHeight
                             implicitWidth: toolbarNotice.visible ? toolbarNotice.implicitWidth : 0
-                            visible: !root.inspectorSheet
+                            visible: root.noticeAt === "toolbar"
 
                             ConnectionNotice {
                                 id: toolbarNotice
@@ -377,6 +384,8 @@ ShellWindow {
                     Layout.fillWidth: true
 
                     ToolbarButton {
+                        id: hideSidebar
+
                         anchors.verticalCenter: parent.verticalCenter
                         enabled: !root.settingsActive
                         glyph: "panel-left"
@@ -389,10 +398,31 @@ ShellWindow {
                     // The build's stage ("Dev", "Nightly") at the band's
                     // trailing edge, rather than a row of its own.
                     StagePill {
+                        id: stagePill
+
                         anchors.right: parent.right
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !!stage && (!!stage.artwork || !!stage.pill)
+                    }
+                    // The connection while the list lies over the content,
+                    // before the stage.
+                    Item {
+                        anchors.right: stagePill.visible ? stagePill.left : parent.right
+                        anchors.rightMargin: stagePill.visible ? 8 : 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: sidebarNotice.implicitHeight
+                        objectName: "glassSidebarNotice"
+                        visible: root.noticeAt === "sidebar"
+                        width: sidebarNotice.visible ? sidebarNotice.implicitWidth : 0
+
+                        ConnectionNotice {
+                            id: sidebarNotice
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            // What the band leaves between the toggle and the stage.
+                            maximumWidth: navigation.openWidth - hideSidebar.x - hideSidebar.width - 8 - (stagePill.visible ? stagePill.width + 20 : 12)
+                        }
                     }
                 }
                 Sidebar {
@@ -474,31 +504,33 @@ ShellWindow {
                 // As a sheet its width is the sheet's, not the panel's own.
                 resizable: !root.inspectorOverlay
                 // Room for the connection at the tab row's end, as a sheet,
-                // while the chip shows; none while the connection is live.
-                trailingInset: sheetNotice.visible && notice.visible ? sheetNotice.width + 8 : 0
+                // while there is a chip to show, all through the sheet's
+                // slide; none while the connection is live.
+                trailingInset: sheetNotice.width > 0 ? sheetNotice.width + 8 : 0
                 width: inspector.openWidth - 1
             }
             // The connection while the sheet covers the toolbar's, at the
-            // end of the sheet's tab row.
+            // end of the sheet's tab row; at the window's edge while the
+            // sheet is sliding.
             Item {
                 id: sheetNotice
 
                 anchors.right: parent.right
-                anchors.rightMargin: 8
+                anchors.rightMargin: 8 + Math.max(0, inspector.x + inspector.width - body.width)
                 height: rightPanel.headerHeight
                 objectName: "glassSheetNotice"
-                visible: root.inspectorSheet
-                width: notice.visible ? notice.implicitWidth : 0
+                visible: root.noticeAt === "sheet"
+                width: root.inspectorSheet && notice.shown && notice.fits ? notice.implicitWidth : 0
                 y: rightPanel.y
 
                 ConnectionNotice {
                     id: notice
 
                     anchors.verticalCenter: parent.verticalCenter
-                    // What the tab row leaves: its margin, a title's room
-                    // for the tabs, the scroll, "Open in centre" and add
-                    // buttons, and the gaps either side of the chip.
-                    maximumWidth: rightPanel.width - Theme.space.sm - 3.5 * Theme.space.xxl - 2 * Theme.control.md - 2 * rightPanel.stripHeight - 16
+                    // What the tab row leaves: its margin, the shown tab
+                    // whole, the scroll, "Open in centre" and add buttons,
+                    // and the gaps either side of the chip.
+                    maximumWidth: rightPanel.width - Theme.space.sm - rightPanel.activeTabWidth - 2 * Theme.control.md - 2 * rightPanel.stripHeight - 16
                 }
             }
             Rectangle {

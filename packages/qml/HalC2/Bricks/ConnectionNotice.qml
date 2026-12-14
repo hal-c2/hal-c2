@@ -24,8 +24,9 @@ import HalC2.Shell
 // 0 the thread's header; 1 a title band (the layout's, the tabs, a TitleBar,
 // a Space's); 2 a page's own header (home's message, the pull requests',
 // usage's, flows'); 3 the sidebar's footer; 4 Settings' header. The window
-// shows the first-ranked one on screen, and none while a notice the shell
-// placed itself (no `rank`) is on screen; with none on screen, none.
+// shows the first-ranked one on screen with room for the chip (`fits`), and
+// none while a notice the shell placed itself (no `rank`) is; with none on
+// screen, none.
 Item {
     id: notice
 
@@ -50,8 +51,12 @@ Item {
     // The word's font.
     property alias font: status.font
     // The chip's widest, for a place with less room than its word's 240:
-    // the word elides further to fit.
+    // the word elides further to fit. A place with less than `minimumWidth`
+    // (the icon and a letter or two) shows no chip, and the window's
+    // connection goes to the next place on screen.
     property real maximumWidth: Infinity
+    readonly property real minimumWidth: (flat ? 8 : 20) + Theme.icon.md + Theme.space.sm + 2 * Theme.type.meta.size
+    readonly property bool fits: maximumWidth >= minimumWidth
     // A brick's place for the window's connection, by preference (0 first);
     // -1, a shell's own notice, shows wherever it is.
     property int rank: -1
@@ -65,13 +70,13 @@ Item {
     }
     readonly property ShellWindow shellWindow: Window.window as ShellWindow
     // The shell's own notice on screen, which the bricks stand down for.
-    readonly property bool shells: rank < 0 && onScreen
+    readonly property bool shells: rank < 0 && onScreen && fits
     property bool counted: false
     // A brick's place that is the best on screen: the shell shows none of
     // its own, and the window's place is no other or one ranked after it.
     readonly property bool wanted: {
         const place = shellWindow?.connectionPlace ?? null;
-        return rank >= 0 && shellWindow !== null && shellWindow.shellConnectionNotices === 0 && onScreen && (place === null || place === notice || place.rank > rank);
+        return rank >= 0 && shellWindow !== null && shellWindow.shellConnectionNotices === 0 && onScreen && fits && (place === null || place === notice || place.rank > rank);
     }
     readonly property bool placed: rank < 0 || (shellWindow !== null && shellWindow.connectionPlace === notice)
     onShellsChanged: claim()
@@ -210,7 +215,7 @@ Item {
     readonly property string plainTip: sections.map(s => [s.title].concat(s.detail && s.detail.length > 0 ? [s.detail] : [], s.lines.map(l => l.plain)).join("\n")).join("\n\n")
 
     objectName: "connectionNotice"
-    visible: placed && shown
+    visible: placed && shown && fits
     onVisibleChanged: if (!visible)
         open = false
     onOpenChanged: open ? panel.show() : panel.close()

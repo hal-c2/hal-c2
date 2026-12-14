@@ -64,6 +64,9 @@ Rectangle {
     // so the layout draws no band above it (RouteView.titleBar): the line is
     // the window's title bar, as a thread's header is.
     readonly property bool titleBar: true
+    // How much of that line's right end a layout's window buttons cover
+    // (RouteView.trailingInset).
+    property real trailingInset: 0
     // Frameless, or on macOS under the system's title bar (DefaultLayout.titleBand).
     readonly property bool movesWindow: (Theme.frameless || SafeArea.margins.top > 0) && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
 
@@ -89,10 +92,13 @@ Rectangle {
 
         // The window's connection, on the line above the page, clear of the
         // Space picker to its left and the window's buttons to its right.
+        // Where the line between them is too short for it, it shows none and
+        // the connection goes to its next place.
         ConnectionNotice {
             rank: 1
             x: sidebar.width + 1 + Theme.space.md
             anchors.verticalCenter: parent.verticalCenter
+            maximumWidth: parent.width - x - workspace.trailingInset - Theme.space.md
         }
     }
 

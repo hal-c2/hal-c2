@@ -3947,6 +3947,12 @@ fn register_window(steps: &mut Steps) {
             let brick = window(world, DEFAULT_SHELL)?;
             let notice = reconnecting_notice(world, brick)?;
             let (l, t, r, b) = rect(world, brick, notice)?;
+            // The thread is what the user is reading: it is on screen to
+            // check, as the header's controls may not all be.
+            expect!(
+                !shown_named(world, brick, "routeView")?.is_empty(),
+                "the thread is shown beside the notice"
+            );
             // The header's controls and the window's buttons beside it, the
             // thread and the thread list.
             for name in [

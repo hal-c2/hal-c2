@@ -339,6 +339,7 @@ Item {
                     routeKind: layout.window.route?.kind ?? ""
                     bodies: layout.window.panelBodies
                     threadMinimumWidth: layout.threadMinimumWidth
+                    trailingInset: layout.corner === "centre" ? layout.windowButtonsInset : 0
                 }
 
                 // The terminal drawer, in a build that has a terminal: the

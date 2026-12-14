@@ -453,6 +453,7 @@ Feature: Connection health
   @backlog @desktop
   Scenario: The window's status never hides what the user is working with
     Given the client is connected to the MC
+    And the user is reading a thread
     When 20 requests to the MC are not answered for 15 seconds
     Then the window's status shows "20 slow requests"
     And every control the user could reach before is still visible and clickable

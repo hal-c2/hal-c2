@@ -1314,7 +1314,7 @@ Rectangle {
             rank: 3
             Layout.leftMargin: Theme.space.sm
             Layout.topMargin: Theme.space.xs
-            Layout.maximumWidth: sidebar.width - 2 * Theme.space.sm
+            maximumWidth: sidebar.width - 2 * Theme.space.sm
         }
 
         RowLayout {
