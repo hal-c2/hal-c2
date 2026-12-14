@@ -6,6 +6,7 @@
 #   apps/web/src/components/projectScriptEditor.tsx
 #   apps/server-ex/lib/hal_c2/settings.ex (defaultProjectScripts, projectSettingsOverrides)
 #   packages/contracts/src/rpc.ts (hal-c2.readSettings, hal-c2.writeSettings, hal-c2.upsertKeybinding, hal-c2.removeKeybinding)
+#   https://github.com/pingdotgg/t3code/pull/29441
 
 Feature: Project actions settings panel
   The Actions panel lists the actions every project on an environment starts with, and a
@@ -92,3 +93,11 @@ Feature: Project actions settings panel
     Then only "Lint" can be imported from hal-c2.json
     When "shop" has every action of hal-c2.json
     Then there is nothing to import from hal-c2.json
+
+  # Upstream #29441: when one environment held two checkouts of the same project with different actions, Settings > Projects could not narrow to a single checkout.
+  @backlog @desktop
+  Scenario: Project settings let the user pick a specific checkout when one environment holds several
+    Given a project has two checkouts on the same environment with different configured actions
+    When the user opens project settings for that environment
+    Then a checkout selector lets the user pick either checkout individually to view and edit its actions
+    And choosing "All checkouts" returns to the combined project scope

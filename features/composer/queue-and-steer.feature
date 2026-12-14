@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35755
+#   https://github.com/pingdotgg/t3code/pull/23420
+#   https://github.com/pingdotgg/t3code/pull/36578
+#   https://github.com/pingdotgg/t3code/pull/33298
+#   https://github.com/pingdotgg/t3code/pull/29570
+#   https://github.com/pingdotgg/t3code/pull/29699
+#   https://github.com/pingdotgg/t3code/pull/30889
+#   https://github.com/pingdotgg/t3code/pull/34597
 #   https://github.com/pingdotgg/t3code/pull/27310
 #   https://github.com/pingdotgg/t3code/pull/23240
 #   https://github.com/pingdotgg/t3code/pull/24248
@@ -37,6 +45,11 @@
 #   https://github.com/pingdotgg/t3code/pull/26355
 #   https://github.com/pingdotgg/t3code/pull/25877
 #   https://github.com/pingdotgg/t3code/pull/21594
+#   https://github.com/pingdotgg/t3code/pull/29601
+#   https://github.com/pingdotgg/t3code/pull/24138
+#   https://github.com/pingdotgg/t3code/pull/20809
+#   https://github.com/pingdotgg/t3code/pull/24785
+#   https://github.com/pingdotgg/t3code/pull/33405
 
 Feature: Follow-ups while the agent is working
   A message sent while a turn is running either waits in the queue or steers
@@ -45,6 +58,13 @@ Feature: Follow-ups while the agent is working
 
   Background:
     Given a thread whose agent is working on a turn
+
+  # Upstream #33298: queued images open in the image viewer.
+  @backlog @shared
+  Scenario: The user can browse images within one queued message
+    Given two queued messages each have several images and one is still being saved
+    When the user opens an image from the message still being saved
+    Then the viewer offers only images from that message
 
   @mc
   Scenario: A message sent to the queue during a turn waits for the thread to be idle
@@ -283,6 +303,7 @@ Feature: Follow-ups while the agent is working
     Then the user sees an "error" toast "Could not save the edited queued message." saying "run already started"
     And the composer holds "fix all typos"
 
+  # Upstream #36578: Recovery keeps the whole edit when the composer was empty.
   @desktop
   Scenario: An edit whose message starts running is kept when the draft was empty
     Given "fix typo" is queued
@@ -292,6 +313,7 @@ Feature: Follow-ups while the agent is working
     Then the user sees an "info" toast "Queued message is no longer queued" saying "Your unsaved edit was kept in the composer."
     And the composer holds "fix all typos"
 
+  # Upstream #36578: Recovery protects an occupied composer.
   @desktop
   Scenario: An edit whose message starts running is dropped when the draft had text
     Given "fix typo" is queued
@@ -677,6 +699,115 @@ Feature: Follow-ups while the agent is working
     Given the thread runs on OpenCode
     When the user sends "/goal ship the fix"
     Then the running turn keeps working
+
+  # Upstream #24138: a follow-up sent while the provider compacted its context on its own was
+  # queued as a turn of its own the agent never saw; only a /compact the user sent is its own turn.
+  @backlog @shared @priority-high
+  Scenario: A steer during a compaction the provider started on its own steers the turn
+    Given follow-ups steer
+    And the running turn is compacting its context on its own
+    When the user sends "use the new API"
+    Then "use the new API" steers the running turn
+    And it is not queued as a turn of its own
+
+  # Upstream #20809: a repeated Stop landed on Resume, which takes Stop's place when the turn
+  # ends, and resumed the queue; Stop also gave no sign it was on its way.
+  @backlog @desktop @mobile @priority-high
+  Scenario: Stopping a turn shows it is stopping and a repeated stop resumes nothing
+    Given "later" is queued behind the running turn
+    When the user chooses to stop
+    Then stopping shows as pending and cannot be chosen again
+    When the user chooses the same place again as the turn ends
+    Then the queue is not resumed and "later" does not start
+
+  # Upstream #24785: a Claude steer sent while a command ran in the foreground said "Steered the
+  # active turn" before Claude had taken it.
+  @backlog @shared
+  Scenario: A steer the provider has not taken yet says it is waiting
+    Given Claude is running a command in the foreground of the turn
+    When the user steers the turn
+    Then the thread shows the steer waiting for Claude to take it
+    And it shows the turn as steered once Claude takes it
+
+  # Upstream #29601: removing a queued message's attachment did not count as an edit, so the
+  # message ran with the attachment when its run started before the edit was saved.
+  @backlog @shared
+  Scenario: Removing a queued message's attachment counts as an edit when the message runs
+    Given "check the logs" is queued with the attachment "trace.log"
+    And the user is editing it and removed "trace.log"
+    When the queued message starts running before the edit is saved
+    Then the user is told the edit was kept in the composer
+    And the composer holds "check the logs" without "trace.log"
+  # Upstream #30889: editing a queued message dropped thread and machine mention chips and left stale edit drafts.
+  @backlog @desktop
+  Scenario: Editing a queued message preserves its thread and machine mention chips
+    Given a queued follow-up message contains a thread mention chip and a machine mention chip
+    When the user edits that queued message
+    Then the edit composer keeps both mention chips
+    And saving persists only the mentions still present in the edited text
+    And if the queued message leaves the queue mid-edit, the edit draft is cleared when moved to the composer
+
+  # Upstream #34597: steering that cut off a streaming Claude reply did not mark the cut-off reply as interrupted.
+  @backlog @mc @plugin-claude
+  Scenario: Steering that cuts off a streaming Claude reply marks the reply as interrupted
+    Given Claude is streaming a reply to a turn
+    When the user steers the running turn and cuts off that streaming reply
+    Then the cut-off Claude reply is marked as interrupted
+
+
+  # Upstream #23420: requeued steers no longer look delivered.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer returned to the queue no longer looks delivered
+    Given a steer is waiting in the queue again
+    When the user opens the thread or forks its history
+    Then the conversation omits that message until it starts
+
+  # Upstream #35755: Resume replaces Stop without a lingering Stopped button.
+  @backlog @desktop @mobile @priority-high
+  Scenario: Resume replaces Stop immediately and ignores repeat presses
+    When the user stops a turn with a queued follow-up
+    Then Resume becomes available in place of Stop but ignores presses for 500 milliseconds
+    And a press after that interval resumes the queue
+
+  # Upstream #36578: recovered queued edits keep their mentions and context.
+  @backlog @shared @priority-high
+  Scenario: Recovering a queued edit keeps the whole request
+    Given the user is editing a queued message and the thread draft is empty
+    When the queued message starts or is cancelled elsewhere
+    Then the draft recovers the edit with its mentions, context, replies and attachments
+    And the thread keeps its chosen model and mode
+
+  # Upstream #36578: recovered queued edits keep their mentions and context.
+  @backlog @shared @priority-high
+  Scenario: Recovered edits respect upload ownership
+    When a recovered queued edit contains a file uploaded to another environment
+    Then the file must be uploaded again or reattached before sending
+
+  # Upstream #33405: queued message previews stripped inline image labels to blank spaces when image thumbnails were also shown.
+  @backlog @desktop @priority-low
+  Scenario: Queued message previews keep inline image labels alongside thumbnails
+    Given the user queues a message containing text with inline image references and attached image thumbnails
+    When the queued message preview is shown
+    Then each inline image label remains visible in the preview text rather than collapsing to blank spaces
+
+
+  # Upstream #29570: cancelling or discarding an edit of a queued message left staged uploads and
+  # image previews allocated until expiry, including when cancelled mid-save.
+  @backlog @desktop @priority-low
+  Scenario: Cancelling a queued-message edit releases its staged uploads
+    Given the user is editing a queued message and added a staged attachment
+    When the user cancels or discards the edit
+    Then the newly staged attachment and preview are released
+    And if a save was already in flight, resources not owned by any surviving draft are released once it settles
+
+  # Upstream #29699: editing a queued message to remove an attachment left its stored file on disk
+  # indefinitely, while cleanup must still keep files referenced by thread history or a live fork.
+  @backlog @mc
+  Scenario: Removing an attachment while editing a queued message cleans up the dropped file
+    Given a queued message carries a unique attachment and another attachment also shown in thread history or a live fork
+    When the user saves an edit that removes both attachments from the queued message
+    Then the unique attachment file is scheduled for cleanup and removed
+    And the attachment still referenced by thread history or a live fork is kept
 
   # Blocked on Claude's goals: the MC drives Codex's ("/goal drives Codex's own goal",
   # providers/codex.feature), but "Claude's goal shows as a work state"
