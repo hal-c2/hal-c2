@@ -16,7 +16,8 @@ defmodule HalC2.Git do
 
   # A git that talks to a remote starts ssh, `git-remote-https` and credential helpers,
   # which can hang on the network long after the caller is gone: such a run always
-  # stops its children, under a key of its own when the caller names none.
+  # stops its children, under a key of its own when the caller names none. A
+  # `submodule update` fetches and clones its submodules the same way.
   @network ~w(fetch pull push clone ls-remote)
 
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
@@ -38,8 +39,8 @@ defmodule HalC2.Git do
   it git and what it started are killed
   and the run fails saying so) and `:stop_children` (a key: a git that does not
   finish, or whose caller dies, takes the programs it started with it before this
-  returns; see `stop_children/1`. A `fetch`, `pull`, `push`, `clone` or `ls-remote`
-  does so under a key of its own when none is given). Fails only when
+  returns; see `stop_children/1`. A `fetch`, `pull`, `push`, `clone`, `ls-remote`
+  or `submodule update` does so under a key of its own when none is given). Fails only when
   git cannot be started, will not exit, or runs past its timeout or its write
   bound, saying which.
   `Application.get_env(:hal_c2, :git_command)` stands in for `git`.
@@ -165,8 +166,12 @@ defmodule HalC2.Git do
   end
 
   # `run/3`'s `:stop_children` for a network git whose caller named none.
-  defp network_key(args),
-    do: if(command_name(args) in @network, do: {__MODULE__, make_ref()})
+  defp network_key(args), do: if(network?(args), do: {__MODULE__, make_ref()})
+
+  defp network?(["-c", _pair | rest]), do: network?(rest)
+  defp network?(["submodule" | rest]), do: "update" in rest
+  defp network?([command | _rest]), do: command in @network
+  defp network?([]), do: false
 
   # The subcommand of `args` as a failure names it, past the `-c name=value`
   # pairs a caller may put first (a fetch's credential helper, say).

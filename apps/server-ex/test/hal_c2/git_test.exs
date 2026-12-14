@@ -361,6 +361,31 @@ defmodule HalC2.GitTest do
     File.mkdir_p!(repo)
     {_, 0} = System.cmd("git", ["init", "--quiet", repo])
 
+    killed_mid_run_leaves_nothing(dir, repo, ["fetch", "ssh://remote.invalid/repo"])
+  end
+
+  # Worktree setup fills submodules with no key; their clones go over ssh too.
+  test "a caller killed mid-submodule-update that named no key leaves no git or ssh running",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "repo")
+    File.mkdir_p!(repo)
+    {_, 0} = System.cmd("git", ["init", "--quiet", repo])
+
+    File.write!(Path.join(repo, ".gitmodules"), """
+    [submodule "sub"]
+    \tpath = sub
+    \turl = ssh://remote.invalid/sub
+    """)
+
+    sha = String.duplicate("1", 40)
+
+    {_, 0} =
+      System.cmd("git", ["-C", repo, "update-index", "--add", "--cacheinfo", "160000,#{sha},sub"])
+
+    killed_mid_run_leaves_nothing(dir, repo, ["submodule", "update", "--init"])
+  end
+
+  defp killed_mid_run_leaves_nothing(dir, repo, args) do
     ssh = Path.join(dir, "ssh")
     pids = Path.join(dir, "pids")
 
@@ -375,11 +400,12 @@ defmodule HalC2.GitTest do
 
     {caller, ref} =
       spawn_monitor(fn ->
-        HalC2.Git.run(repo, ["fetch", "ssh://remote.invalid/repo"],
+        HalC2.Git.run(repo, args,
           env: [
             {"GIT_SSH_COMMAND", ssh},
             {"GIT_CONFIG_GLOBAL", "/dev/null"},
-            {"GIT_CONFIG_NOSYSTEM", "1"}
+            {"GIT_CONFIG_NOSYSTEM", "1"},
+            {"GIT_ALLOW_PROTOCOL", "ssh:file"}
           ]
         )
       end)
