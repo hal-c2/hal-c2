@@ -1212,7 +1212,7 @@ defmodule HalC2.ScheduledTasks do
         {:reply, error("Schedule task not found.", id), state}
 
       {_, tasks} ->
-        # A task made later under the same id starts with no webhook requests counted.
+        # Its webhook request counts go with it: a task made again gets a new timer id.
         state = %{
           state
           | tasks: tasks,

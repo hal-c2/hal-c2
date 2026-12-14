@@ -1190,7 +1190,7 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   end
 
   step "the task is not saved and the user is told why", context do
-    assert {:error, _, %{"message" => message}} = context.reply
+    assert {:error, message, %{"_tag" => "ScheduledTaskError"}} = context.reply
     assert message =~ ~r/\w+ \w+/
     {{:ok, %{"tasks" => tasks}}, _} = World.call(context, "scheduledTasks.list")
     assert tasks == []
@@ -1307,7 +1307,7 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     |> deliver(%{"action" => "opened"})
   end
 
-  step "both runs", context do
+  step "both run", context do
     assert %{"runCount" => 2, "lastRunStatus" => "succeeded"} = task(context)
     context
   end
@@ -1338,11 +1338,7 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
         5_000 -> flunk("the first delivery never ran")
       end
 
-    assert {503, headers, _} =
-             Mc.request(context.mc, :post, context.hook,
-               headers: [{"x-github-delivery", "abc"}],
-               body: "{}"
-             )
+    assert {503, headers} = post_once(context, [{"x-github-delivery", "abc"}], "{}")
 
     assert {"retry-after", "60"} in headers
     send(running, :release)
@@ -1415,6 +1411,39 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     response = Mc.request(context.mc, :post, context.hook, headers: headers ++ signed, body: raw)
     settle()
     Map.put(context, :response, response)
+  end
+
+  # One POST to the task's URL, answered as `{status, headers}`. `Mc.request/4`'s
+  # `:httpc` quietly waits out a 503's `retry-after` and sends the request again.
+  defp post_once(context, headers, body) do
+    {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", context.mc.port)
+    {:ok, conn, ref} = Mint.HTTP.request(conn, "POST", context.hook, headers, body)
+    {status, headers} = response(conn, ref, nil, [])
+    {status, headers}
+  end
+
+  defp response(conn, ref, status, headers) do
+    receive do
+      message ->
+        {:ok, conn, parts} = Mint.HTTP.stream(conn, message)
+
+        {status, headers, done} =
+          Enum.reduce(parts, {status, headers, false}, fn
+            {:status, ^ref, status}, {_, headers, done} -> {status, headers, done}
+            {:headers, ^ref, more}, {status, headers, done} -> {status, headers ++ more, done}
+            {:done, ^ref}, {status, headers, _} -> {status, headers, true}
+            _, acc -> acc
+          end)
+
+        if done do
+          Mint.HTTP.close(conn)
+          {status, headers}
+        else
+          response(conn, ref, status, headers)
+        end
+    after
+      5_000 -> flunk("the MC did not answer the request")
+    end
   end
 
   # "path op value", as the scenarios write a filter; an `in` filter's values are
