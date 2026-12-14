@@ -793,6 +793,50 @@ fn the_inspector_is_a_sheet_when_the_docked_columns_leave_no_room() {
     );
 }
 
+// Docked, the inspector takes no more than the thread leaves it: at 1,450
+// points with the sidebar and the folder explorer docked, its 540 points
+// would leave the thread 314, so it docks narrower and the thread keeps its
+// minimum.
+#[test]
+fn the_docked_inspector_leaves_the_thread_its_minimum() {
+    let (hub, _dir, root, window) = glass_shell();
+    hub.mc.set_ready(&hub.engine, true);
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell", "mcs": [{"mc": "a", "online": true, "epoch": "e", "rev": 1,
+            "environment": {"environmentId": "env-1", "label": "Here", "capabilities": {}}}],
+            "rows": [["a", "p1", "project", {"id": "p1", "title": "P", "workspaceRoot": "/work/p"}],
+                     ["a", "t1", "thread", {"id": "t1", "projectId": "p1", "title": "T1"}]]}),
+    );
+    hub.dispatch("thread.open", json!({"key": "env-1:t1"}));
+    hub.dispatch("rightPanel.resize", json!({"width": 540}));
+    hub.dispatch("rightPanel.toggle", json!({}));
+    hub.dispatch("folders.toggle", json!({}));
+    window.resize(1450.0, 860.0);
+    hub.advance(1000);
+    assert_eq!(text(&hub, root, "inspectorShown"), "true");
+    assert_eq!(text(&hub, root, "inspectorOverlay"), "false", "docked");
+
+    let minimum = number(&hub, root, "threadMinimumWidth");
+    let inspector = named(&hub, root, "glassInspector");
+    let thread = named(&hub, root, "threadArea");
+    assert!(
+        number(&hub, inspector, "width") < 540.0,
+        "narrower than asked"
+    );
+    assert!(
+        number(&hub, thread, "width") >= minimum,
+        "the thread keeps {minimum}, has {}",
+        number(&hub, thread, "width")
+    );
+    assert!(
+        right(&hub, thread) <= scene(&hub, inspector).0,
+        "the thread ends where the inspector starts"
+    );
+}
+
 // Escape over the sidebar's sheet puts away only what shows: an inspector
 // hidden behind a plugin's page stays open for its thread.
 #[test]

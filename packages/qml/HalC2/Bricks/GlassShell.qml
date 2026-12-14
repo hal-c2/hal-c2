@@ -679,9 +679,11 @@ ShellWindow {
         Rectangle {
             id: inspector
 
-            // Docked, the panel's own width up to 38% of the body: the panel
-            // is given the same cap, so its resize edge moves what shows.
-            readonly property real dockedMaximum: Math.floor(body.width * 0.38)
+            // Docked, the panel's own width up to 38% of the body and the
+            // room the thread leaves beside the docked columns, as
+            // DefaultLayout's besidePanel: the panel is given the same cap,
+            // so its resize edge moves what shows.
+            readonly property real dockedMaximum: Math.floor(Math.min(body.width * 0.38, root.besideList - root.threadMinimumWidth))
             readonly property real openWidth: root.inspectorOverlay ? Math.min(360, body.width - 48) : rightPanel.openWidth
 
             anchors.bottom: parent.bottom
