@@ -312,6 +312,17 @@ Feature: Environment themes and the desktop shell theme
       When a theme manager writes a new canvas color into the shell theme file
       Then the app uses the new canvas color
 
+    # A shell theme names its fonts as a CSS list. The list is tried in order, so a system font
+    # named before an installed family wins: macOS's -apple-system stack drew in Helvetica Neue.
+    @desktop
+    Scenario: A shell theme's font list stops at the system font
+      Given the desktop shell is running
+      And a label that names no font is on screen
+      And the shell theme names a font this computer has as its interface font
+      And the label is written in that font
+      When the shell theme names its interface font as "No Such Face, system-ui" and then that font
+      Then the interface is drawn in the system font
+
     @desktop
     Scenario: A malformed shell theme file keeps the last good theme
       Given the desktop shell is using a shell theme
