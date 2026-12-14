@@ -362,21 +362,22 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The cef crate's build script copies libcef.so and its resources beside
-      # the binaries (target/<profile>, which cargo test also puts on the
-      # library path), and a restored target leaves them out: a build that is
-      # fresh does not run the script again. Put them back from CEF_PATH, or
-      # rerun the script when CEF itself was not restored.
+      # the binaries (target/<profile>, or target/<triple>/<profile> for the
+      # dylib builds, which cargo test also puts on the library path), and a
+      # restored target leaves them out: a build that is fresh does not run the
+      # script again. Put them back from CEF_PATH, or rerun the script when CEF
+      # itself was not restored.
       - &cef-beside
         name: CEF beside the binaries
         run: |
           dist=$(dirname "$(ls "$CEF_PATH"/*/*/archive.json 2>/dev/null | head -1)")
-          for profile in debug release; do
-            dir=target/$profile
+          for dir in target/debug target/release target/x86_64-unknown-linux-gnu/debug; do
             [[ -d $dir/deps && ! -f $dir/libcef.so ]] || continue
             if [[ -f $dist/libcef.so ]]; then
               find "$dist" -maxdepth 1 -type f -exec cp -t "$dir" {} +
               cp -r "$dist/locales" "$dir/"
             else
+              profile=${dir##*/}
               cargo clean --profile "${profile/debug/dev}" -p cef-dll-sys
             fi
           done
@@ -409,6 +410,13 @@ jobs:
     name: Unit and hub tests
     needs: [fmt]
     runs-on: ubuntu-24.04
+    # Ljós from its shared runtime, as the dev tasks (mise-tasks/_lib/ljos-dylib.sh):
+    # one libljos_dylib*.so instead of a static copy in each of the shell's
+    # test programs. The named target keeps -C prefer-dynamic off build scripts
+    # and proc-macros. Used here and by mobile-ljos.yml, which share the `test` cache.
+    env: &dylib
+      RUSTFLAGS: -C prefer-dynamic
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
     permissions:
       contents: read
       actions: write # the fail-fast step cancels the run
@@ -440,7 +448,7 @@ jobs:
 
       # The features suite is opt-in in Cargo.toml (`test = false`), so this
       # runs everything else. All of it, so one run shows every failure.
-      - run: cargo test --no-fail-fast
+      - run: cargo test --no-fail-fast --features hal_c2_shell/dylib
 
       - *cef-strip
       - *cef-save
@@ -467,6 +475,7 @@ jobs:
     needs: [check]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    env: *dylib
     permissions:
       contents: read
     timeout-minutes: 60
@@ -515,7 +524,7 @@ jobs:
       - name: Run scenarios
         env:
           HAL_C2_FEATURES: ${{ matrix.shard.globs }}
-        run: cargo test -p hal_c2_shell --test features
+        run: cargo test -p hal_c2_shell --features dylib --test features
 
       - *cef-strip
       - *cef-save

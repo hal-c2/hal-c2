@@ -19,11 +19,21 @@ done
 # the shell's pack, so a change to them needs this task run again.
 features=()
 profile=release
+ljos_dylib=()
 # LJOS_MCP (desktop-ljos:inspect) serves Ljós's inspector; its token file goes to
 # target/ljos below this directory (or LJOS_MCP_DIR), where desktop-ljos:observe
 # and desktop-ljos:attach look. It builds with symbols (Cargo.toml's inspect
 # profile) so a stack taken from a stuck UI thread (eu-stack -p PID) reads.
-[[ -z ${LJOS_MCP:-} ]] || { features=(--features mcp); profile=inspect; }
+if [[ -n ${LJOS_MCP:-} ]]; then
+  features=(--features mcp)
+  profile=inspect
+else
+  # On Linux, Ljós from its shared runtime (_lib/ljos-dylib.sh), in the dylib
+  # profile: release without LTO, which cannot cross the runtime.
+  # shellcheck source=SCRIPTDIR/../_lib/ljos-dylib.sh
+  source "$(dirname "$0")/../_lib/ljos-dylib.sh"
+  ((${#ljos_dylib[@]} == 0)) || profile=dylib
+fi
 # macOS names an app in the Dock and the app switcher by its bundle: the build
 # runs from one made beside it (shell/macos/Info.plist), with desktop-qt's icon.
 if [[ $(uname -s) == Darwin ]]; then
@@ -47,4 +57,4 @@ if [[ $(uname -s) == Darwin ]]; then
   ln -f "$out/hal-c2-ljos" "$app/MacOS/hal-c2-ljos"
   exec "$app/MacOS/hal-c2-ljos" "${args[@]}"
 fi
-exec mise exec -- cargo run --profile "$profile" -q -p hal_c2_shell "${features[@]+"${features[@]}"}" -- "${args[@]}"
+exec mise exec -- cargo run --profile "$profile" -q -p hal_c2_shell "${features[@]+"${features[@]}"}" "${ljos_dylib[@]+"${ljos_dylib[@]}"}" -- "${args[@]}"

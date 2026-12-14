@@ -2470,6 +2470,7 @@ dependencies = [
  "ljos_audit",
  "ljos_controls",
  "ljos_dev",
+ "ljos_dylib",
  "ljos_lottie",
  "ljos_quick",
  "ljos_quick3d",
@@ -3790,6 +3791,24 @@ dependencies = [
  "ljos_render",
  "ljos_runtime",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ljos_dylib"
+version = "0.0.0"
+source = "git+https://github.com/hal-c2/ljos-ui?rev=bef41022a43937a300518e68a25101ed692df624#bef41022a43937a300518e68a25101ed692df624"
+dependencies = [
+ "blake3",
+ "constant_time_eq",
+ "futures-sink",
+ "getrandom 0.4.3",
+ "icu_normalizer",
+ "indexmap",
+ "ljos",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

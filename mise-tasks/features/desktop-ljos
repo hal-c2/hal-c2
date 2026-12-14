@@ -6,4 +6,7 @@
 # @backlog-desktop scenarios instead; --raise adds the scenarios that newly
 # pass to shell/tests/features/RATCHET; --list names the scenarios and runs none.
 set -euo pipefail
-exec mise exec -- cargo test -q -p hal_c2_shell --test features -- "$@"
+# On Linux, Ljós from its shared runtime (_lib/ljos-dylib.sh).
+# shellcheck source=SCRIPTDIR/../_lib/ljos-dylib.sh
+source "$(dirname "$0")/../_lib/ljos-dylib.sh"
+exec mise exec -- cargo test -q -p hal_c2_shell "${ljos_dylib[@]+"${ljos_dylib[@]}"}" --test features -- "$@"

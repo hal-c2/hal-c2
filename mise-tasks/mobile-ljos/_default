@@ -35,4 +35,10 @@ if [[ -n $home && $invitation == false && " $* " != *" --url"* && ! -f "$home/da
   fi
   args=(--url "$link" "${args[@]}")
 fi
-exec mise exec -- cargo run --release -q -p hal_c2_mobile -- "${args[@]}"
+# On Linux, Ljós from its shared runtime (_lib/ljos-dylib.sh), in the dylib
+# profile: release without LTO, which cannot cross the runtime.
+# shellcheck source=SCRIPTDIR/../_lib/ljos-dylib.sh
+source "$(dirname "$0")/../_lib/ljos-dylib.sh"
+profile=release
+((${#ljos_dylib[@]} == 0)) || profile=dylib
+exec mise exec -- cargo run --profile "$profile" -q -p hal_c2_mobile "${ljos_dylib[@]+"${ljos_dylib[@]}"}" -- "${args[@]}"

@@ -36,6 +36,12 @@ mcp = ["ljos/mcp"]
 # checkout's QML. For development only; a release runs the pack, with the
 # user's `<config>` files over it (user-qml).
 dev-qml = ["ljos/dev-qml"]
+# Ljós from its shared runtime, libljos_dylib*.so, instead of a static copy in
+# each program: the dev tasks turn it on on Linux (mise-tasks/_lib/ljos-dylib.sh),
+# releases leave it off. It needs `-C prefer-dynamic` and a named --target.
+# No part features are forwarded: cargo builds the one `ljos` the program
+# links with every feature it asks for, and the runtime wraps that.
+dylib = ["dep:ljos_dylib"]
 
 [dependencies]
 # user-qml: the app runs the QML build.rs compiled (its pack), with the
@@ -61,6 +67,7 @@ ljos_lottie.workspace = true
 # browser: see the target table below.
 ljos_webengine.workspace = true
 hal_c2_mc.workspace = true
+ljos_dylib = { workspace = true, optional = true }
 # `--audit`: the design audit of what `--render` would draw.
 ljos_audit.workspace = true
 # streams::Pump: a side stream's inbox and clock, and the Observer's counts.
