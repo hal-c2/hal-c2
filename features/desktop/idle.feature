@@ -1,10 +1,10 @@
 # Sources:
-#   apps/desktop-ljos/shell/src/schedule.rs (native work at a time, each fire counted by its name)
-#   apps/desktop-ljos/shell/src/clock.rs (the wall clock jumping, the machine waking)
-#   apps/desktop-ljos/shell/src/controllers/client_activity.rs (the client lease)
-#   apps/desktop-ljos/shell/src/controllers/scheduled_tasks.rs
-#   apps/desktop-ljos/shell/src/sidebar_model.rs (when a thread's age next reads otherwise)
-#   apps/desktop-ljos/shell/src/controllers/toasts.rs (a toast's expiry)
+#   apps/desktop/shell/src/schedule.rs (native work at a time, each fire counted by its name)
+#   apps/desktop/shell/src/clock.rs (the wall clock jumping, the machine waking)
+#   apps/desktop/shell/src/controllers/client_activity.rs (the client lease)
+#   apps/desktop/shell/src/controllers/scheduled_tasks.rs
+#   apps/desktop/shell/src/sidebar_model.rs (when a thread's age next reads otherwise)
+#   apps/desktop/shell/src/controllers/toasts.rs (a toast's expiry)
 
 Feature: An idle desktop does no work
   The desktop works when something asks it to: input, a message from the MC, or a moment at which

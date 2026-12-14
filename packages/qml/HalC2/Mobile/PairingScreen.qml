@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import HalC2.Shell
 import HalC2.Bricks
 
-// Where a device gets its environment (`pairing`, apps/mobile-ljos pairing):
+// Where a device gets its environment (`pairing`, apps/mobile pairing):
 // where a pairing link comes from, the camera for its QR code, a field for
 // the link itself, and how the attempt went. A device with no environment
 // shows it, and a paired one that asked to pair with another (`adding`),

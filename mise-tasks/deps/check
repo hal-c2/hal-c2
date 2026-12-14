@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Report the tools the runners need and their versions (never fails)"
 # The desktop and the phone are Ljós Rust shells: cargo and Zig come from
-# apps/desktop-ljos's and apps/mobile-ljos's mise.toml, and no Qt or cmake is
+# apps/desktop's and apps/mobile's mise.toml, and no Qt or cmake is
 # needed. Only the phone's Android build needs the tools in the last group.
 set -euo pipefail
 

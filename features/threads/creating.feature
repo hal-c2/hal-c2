@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36704
+#   https://github.com/pingdotgg/t3code/pull/30597
 #   https://github.com/pingdotgg/t3code/pull/26495
 #   https://github.com/pingdotgg/t3code/pull/27722
 #   https://github.com/pingdotgg/t3code/pull/23967
@@ -36,6 +38,7 @@
 #   https://github.com/pingdotgg/t3code/pull/15356
 #   https://github.com/pingdotgg/t3code/pull/15391
 #   https://github.com/pingdotgg/t3code/pull/26301
+#   https://github.com/pingdotgg/t3code/commit/6f8c7433d018351caea8e3858105ff2096a37fad
 
 Feature: Creating threads
   A thread is the durable conversation for a project. Starting one keeps the user's
@@ -627,3 +630,40 @@ Feature: Creating threads
     When the user opens the draft's project picker
     Then "No project" is not among its rows
     And "or start without a project" under the headline moves the draft out of the project
+
+  # Upstream 6f8c7433d018351caea8e3858105ff2096a37fad: a new thread started with no thread or
+  # draft open used the first project in the sidebar, not the one the user had worked in.
+  @backlog @shared
+  Scenario: A new thread started from Settings uses the last used project and environment
+    Given the environments "laptop" and "desk" both have the project "shop" and other projects
+    And the user last worked in "shop" on "desk"
+    When the user starts a new thread from Settings
+    Then the draft is in "shop" on "desk"
+
+  # Upstream 6f8c7433d018351caea8e3858105ff2096a37fad: a project that is gone falls back to the sidebar.
+  @backlog @shared @priority-low
+  Scenario Outline: A new thread falls back to the sidebar's first project when the last used one is <state>
+    Given the user last worked in "shop"
+    And "shop" is <state>
+    When the user starts a new thread from Settings
+    Then the draft is in the first project of the sidebar
+
+    Examples:
+      | state    |
+      | removed  |
+      | archived |
+
+  # Upstream #36704: a timed-out Git check no longer turns off threads without a project until restart.
+  @backlog @mc @shared @priority-high
+  Scenario: A temporary Git timeout does not disable projectless threads
+    Given checking whether the MC home belongs to a repository timed out
+    When Git recovers and confirms the home is outside a repository
+    Then the user can start a thread without a project without restarting the MC
+
+  # Upstream #30597: a disconnected environment's scratch workspace was not recognized as scratch
+  # and showed up as a second "No project" entry in thread-creation selectors.
+  @backlog @shared
+  Scenario: A disconnected machine's scratch folder does not appear as a second "No project" entry
+    Given two environments are configured and one of them is disconnected with a scratch workspace
+    When the user opens the "New thread in..." selector or draft project picker
+    Then the disconnected machine's scratch folder is not listed as a duplicate "No project" entry

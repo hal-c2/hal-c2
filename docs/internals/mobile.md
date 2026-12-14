@@ -1,12 +1,12 @@
 # Mobile client
 
-`apps/mobile-ljos` is the client for phones, tablets and laptops on Android. How to build and run it
-is in its [README](../../apps/mobile-ljos/README.md). This page records why it is shaped the way it
+`apps/mobile` is the client for phones, tablets and laptops on Android. How to build and run it
+is in its [README](../../apps/mobile/README.md). This page records why it is shaped the way it
 is.
 
 ## The desktop's shell with a phone root
 
-It is not a second client. The phone runs desktop-ljos's Rust shell, its controllers and its MC
+It is not a second client. The phone runs the desktop's Rust shell, its controllers and its MC
 client as they are, over the same bricks, and adds one QML module,
 [`HalC2.Mobile`](../../packages/qml/HalC2/Mobile), with a root of its own and the few controllers
 only a phone has (pairing, the scanner, push). That is what `@shared` in `features/` means: a
@@ -60,7 +60,7 @@ the connection is down: an environment that never comes back can still be forgot
 ## No host, so the phone pairs itself
 
 The desktop launches its own MC. A phone runs neither an MC nor a launcher, so
-[`pairing`](../../apps/mobile-ljos/src/pairing.rs) does the attach: it spends a pairing link's
+[`pairing`](../../apps/mobile/src/pairing.rs) does the attach: it spends a pairing link's
 token on a session, keeps that session in the app's private storage (`pairing.json`), and opens
 the shell's connection with it. The exchange itself is the desktop's `connection.pair`.
 
@@ -85,9 +85,9 @@ A pairing link reaches the pairing screen in three ways, and all three end in th
 `pairing.pair`:
 
 - **Typed or pasted.** The user wrote it, so it is read leniently (`read_link` in
-  [`mc/src/pairing.rs`](../../apps/desktop-ljos/mc/src/pairing.rs)): an address without a scheme
+  [`mc/src/pairing.rs`](../../apps/desktop/mc/src/pairing.rs)): an address without a scheme
   is tried over HTTPS and then HTTP.
-- **Scanned in the app** ([`scanner`](../../apps/mobile-ljos/src/scanner.rs)). The user opened the
+- **Scanned in the app** ([`scanner`](../../apps/mobile/src/scanner.rs)). The user opened the
   camera on the pairing screen and pointed it at a code, so a pairing code is paired with at once.
 - **A link that opens the app.** A phone's own camera app opens the QR code's `https` address in a
   browser, where the MC's `/pair` page offers `hal-c2://pair?pairingUrl=<the link>`, the one address
@@ -110,7 +110,7 @@ accepts a link from outside the user's hands goes through it.
 
 The activity must be `singleTask`: with `singleTop`, an app that starts the link without asking for
 a new task gets a second activity inside its own task. The link filter waits for Ljós to take an
-app's own manifest entries (hal-c2/ljos-ui#967); `apps/mobile-ljos/android/AndroidManifest.qt.xml`
+app's own manifest entries (hal-c2/ljos-ui#967); `apps/mobile/android/AndroidManifest.qt.xml`
 is the Qt package's manifest, kept as the list of entries to carry over.
 
 ## A development build must be told its home
@@ -118,7 +118,7 @@ is the Qt package's manifest, kept as the list of entries to carry over.
 On a phone the app's files are its private storage. The same binary built for a desktop, to work
 on the layout, would resolve the HAL-C2 home the installed desktop app uses and write its window
 state, drafts and session there. It refuses to start without `--home-dir` instead; `mise run
-mobile` passes the checkout's `.hal-c2/mobile-ljos`.
+mobile` passes the checkout's `.hal-c2/mobile`.
 
 ## The terminal under a finger
 
@@ -126,7 +126,7 @@ The phone layout shows a thread's terminals one at a time on a screen of their o
 (`TerminalScreen.qml`), not the desktop's drawer. A finger is the screen's to read: the engine's
 item takes a drag for a selection, so the screen turns a drag into wheel events and a long press
 into the mouse events of a word selection (`TerminalEvents`). Typed keys pass through
-[`mobileTerminal`](../../apps/mobile-ljos/src/mobile_terminal.rs), which applies the key row's held
+[`mobileTerminal`](../../apps/mobile/src/mobile_terminal.rs), which applies the key row's held
 modifier. A foldable that really crosses into the desktop layout rebuilds the terminal, in the
 drawer.
 

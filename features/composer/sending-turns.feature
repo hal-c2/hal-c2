@@ -6,6 +6,8 @@
 #   packages/client-runtime/src/commands.ts (message.dispatch, run.interrupt)
 #   Shared domain: drafting-and-sending.feature owns sending from the composer in general;
 #   desktop/native-composer.feature owns how the Qt shell's sends meet the page's composer.
+#   https://github.com/pingdotgg/t3code/pull/35102
+#   https://github.com/pingdotgg/t3code/pull/35076
 
 Feature: Sending a thread's turns to its MC
   A send carries what the user picked in the composer, goes out in order, and never waits on
@@ -114,6 +116,26 @@ Feature: Sending a thread's turns to its MC
       And the user sends "hello"
       Then the MC receives a "message.dispatch" command for "t2"
       And the MC receives no other commands
+
+    # Upstream #35102: a failed send left its message row in the timeline when the user had
+    # already started typing a new draft, and the "Copy message" toast vanished after 5 seconds.
+    @backlog @desktop @priority-high
+    Scenario: A failed send leaves the timeline and keeps a persistent Copy message toast if a new draft was typed
+      Given the user sent a message and already typed a new draft in the composer before the send fails
+      When the send fails
+      Then the failed message is removed from the timeline and the user's new draft stays intact
+      And a persistent "Copy message" toast stays visible until dismissed so the user can recover the failed text
+      But if the composer is still empty, the failed message is restored into the composer
+
+    # Upstream #35076: a send the host never answered spun forever, and pressing Enter a second
+    # time while a send was in flight was silently ignored.
+    @backlog @shared @desktop @priority-high
+    Scenario: A send the host never answers times out after 60 seconds and refuses duplicate sends visibly
+      Given the host stops answering a message dispatch
+      When the user presses Send again while the first send is still in flight
+      Then the composer leaves the draft intact and shows "Still sending your previous message." instead of silently ignoring it
+      When 60 seconds pass with no reply from the host
+      Then the stalled send fails with a thread error and restores the draft so sending works again
 
   Rule: Each thread keeps its own draft
 

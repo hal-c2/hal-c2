@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32287
 #   https://github.com/pingdotgg/t3code/pull/13767
 #   https://github.com/pingdotgg/t3code/pull/26435
 #   apps/desktop-qt/src/native/LocalCache.cpp (the client's SQLite cache: thread list rows, thread copies and their cursors)
@@ -12,6 +13,7 @@
 #   Shared domain: connection-health.feature holds reconnects within one run;
 #   mobile/offline-and-lifecycle.feature holds what a phone tells the user about cached data;
 #   mc/platform/websocket-protocol.feature holds the MC's side of resuming.
+#   https://github.com/pingdotgg/t3code/pull/25213
 
 Feature: What a client keeps between runs
   A client keeps the thread list and the threads the user opened on its own disk. It shows
@@ -73,6 +75,7 @@ Feature: What a client keeps between runs
     And the thread shows the conversation it kept
     And the client resumes from the new log after a reconnect
 
+  # Upstream #32287: every cold start loaded the whole thread list, and a gap too large to replay came as a full snapshot on the socket.
   @desktop @mobile @backlog-mobile
   Scenario: A restarted client is sent only the thread list rows that changed
     Given the app quit with the threads "Tax line" and "Checkout" in the list
@@ -139,3 +142,11 @@ Feature: What a client keeps between runs
     When the save fails and the disk has room again
     And the thread list changes
     Then the thread list is saved again
+
+  # Upstream #25213: closing or switching away from a running thread discarded its view before
+  # writing its latest committed snapshot to the local cache.
+  @backlog @desktop @mobile
+  Scenario: Closing a running thread caches its latest snapshot for relaunch
+    Given a thread is actively running with committed messages visible in the view
+    When the user switches away from that thread or closes its view and later relaunches the app
+    Then the thread's latest committed snapshot was written to the local cache and displays immediately on reopen
