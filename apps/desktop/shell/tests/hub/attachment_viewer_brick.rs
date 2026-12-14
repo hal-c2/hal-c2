@@ -103,7 +103,10 @@ fn image_area_fills_the_dialogs_height() {
     hub.advance(100);
 
     assert!(flag(&hub, root, "viewerOpened"), "the viewer dialog opens");
-    assert!(flag(&hub, root, "imageVisible"), "the image area is visible");
+    assert!(
+        flag(&hub, root, "imageVisible"),
+        "the image area is visible"
+    );
 
     let dialog_h = number(&hub, root, "viewerHeight");
     let avail_h = number(&hub, root, "viewerAvailableHeight");
