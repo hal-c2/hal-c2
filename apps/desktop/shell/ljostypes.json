@@ -647,6 +647,18 @@
               "notify": "fontSizeTerminalChanged"
             },
             {
+              "name": "windowMenuBar",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "windowMenuBarChanged"
+            },
+            {
               "name": "windowOpacity",
               "type": "real",
               "kind": "value",
@@ -3206,6 +3218,18 @@
               "constant": false,
               "group": false,
               "notify": "savingChanged"
+            },
+            {
+              "name": "menu",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "menuChanged"
             },
             {
               "name": "modelPickerOpen",

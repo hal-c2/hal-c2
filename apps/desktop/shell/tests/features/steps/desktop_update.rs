@@ -14,7 +14,8 @@ use std::rc::Rc;
 
 use hal_c2_shell::controller;
 use hal_c2_shell::controllers::desktop_update::{
-    Backend, Clock, Event, PREPARED_TTL_MS, Platform, set_platform, stage, update_platform,
+    Backend, CHECK_RESULT_WAIT_MS, Clock, Event, PREPARED_TTL_MS, Platform, set_platform, stage,
+    update_platform,
 };
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::desktop_update::{self as logic, Environment, Release, State};
@@ -315,6 +316,13 @@ fn given(world: &mut World, change: impl FnOnce(&mut Environment)) -> Outcome {
         world.connect()?;
     }
     ready(world)
+}
+
+/// The app started again on `platform` (the desktop update is shown on
+/// Linux and macOS only), its updater running.
+pub fn restart_on(world: &mut World, platform: &str) -> Outcome {
+    let platform = platform.to_owned();
+    given(world, move |environment| environment.platform = platform)
 }
 
 fn dispatch(world: &mut World, action: &str, payload: Value) -> Outcome {
@@ -1809,7 +1817,26 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step("the check never reports a result", |world, _, _| {
+        ready(world)?;
+        backend(world).borrow_mut().hold_fetch = true;
+        Ok(())
+    });
     steps.step(&format!("the request fails with {Q}"), |world, c, _| {
+        // A check that never answers: the request waits out its limit, and
+        // not a moment less.
+        if backend(world).borrow().fetching() {
+            let clock = fake(world).borrow().clock.clone();
+            clock.advance(world.engine(), CHECK_RESULT_WAIT_MS - 1);
+            world.sync()?;
+            expect!(
+                outcome(world, "req-1").is_none(),
+                "the request gave up before its limit: {}",
+                show(&Value::Array(reports(world, "req-1")))
+            );
+            clock.advance(world.engine(), 1);
+            world.sync()?;
+        }
         let report = wait_outcome(world, "req-1")?;
         expect!(
             report["outcome"] == "failed" && report["reason"] == c[0].as_str(),

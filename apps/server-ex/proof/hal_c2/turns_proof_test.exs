@@ -36,11 +36,11 @@ defmodule HalC2.TurnsProofTest do
     covers: %{
       "HalC2.Orchestration.dispatch/1" =>
         ~w(dispatch begin-turn retry start-failed delete stop-runtimes interrupt-any
-           interrupt-unknown interrupt-undriven),
+           interrupt-unknown interrupt-undriven archive-release archive-idle archive-keep),
       # dispatch/1 behind a receipt: a repeated command id is answered from it, unchanged.
       "HalC2.Orchestration.dispatch_once/1" =>
         ~w(dispatch begin-turn retry start-failed delete stop-runtimes interrupt-any
-           interrupt-unknown interrupt-undriven),
+           interrupt-unknown interrupt-undriven archive-release archive-idle archive-keep),
       # dispatch/1's message path, split around a caller's own transaction (delegation).
       "HalC2.Orchestration.decide_dispatch/3" => "dispatch",
       "HalC2.Orchestration.dispatched/3" => ~w(begin-turn retry start-failed interrupt-any),
@@ -53,8 +53,9 @@ defmodule HalC2.TurnsProofTest do
         ~w(begin-turn retry start-failed interrupt-any interrupt-undriven dispatch),
       "HalC2.Orchestration.start_next/1" =>
         ~w(start-next decideNext begin-turn retry start-failed),
-      "HalC2.Orchestration.release_session/1" => ~w(release-session release-idle keep-turn),
-      # cancel_queued/1, an interrupt of each active run, then release_session/1 once none is
+      "HalC2.Orchestration.release_session/2" =>
+        ~w(release-session release-idle keep-turn archive-release archive-idle archive-keep),
+      # cancel_queued/1, an interrupt of each active run, then release_session/2 once none is
       # left and the queue is empty.
       "HalC2.Orchestration.stop_plugin_thread/3" =>
         ~w(interrupt-any interrupt-undriven release-session release-idle keep-turn),
@@ -80,7 +81,8 @@ defmodule HalC2.TurnsProofTest do
       # goal's turns: the run ends as a completed turn ends it.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" => "finish",
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
-      "HalC2.Codex.ThreadRuntime handle_call :release" => ~w(release-idle keep-turn),
+      "HalC2.Codex.ThreadRuntime handle_call :release" =>
+        ~w(release-idle keep-turn archive-idle archive-keep),
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:notification, _, _}}" =>
         ~w(finish halt),
       "HalC2.Codex.ThreadRuntime handle_info {:EXIT, _, _}" => ~w(exit unwork),
@@ -277,7 +279,8 @@ defmodule HalC2.TurnsProofTest do
   @fair ~w(dispatch begin-turn start-failed start-next take started finish interrupted
            stale-pin no-turn stop-work interrupt-any interrupt-unknown interrupt-undriven delete
            stop-runtimes abandon
-           end-abandoned release-session release-idle keep-turn retry)
+           end-abandoned release-session release-idle keep-turn retry archive-release
+           archive-idle archive-keep)
 
   # turns(faults, interrupt, delete, idle timer): an interrupt pinned to r1, the run
   # the client read as active, one for whatever runs (`any`), or one for a run the
@@ -289,7 +292,10 @@ defmodule HalC2.TurnsProofTest do
     "turns(2, empty, true, ready)",
     "turns(3, intr(r1), true, ready)",
     "turns(2, intr(unknown), false, ready)",
-    "turns(2, undriven(unknown), false, ready)"
+    "turns(2, undriven(unknown), false, ready)",
+    # An archive releasing the runtime alongside IdleSessions.
+    "turns(2, archiving, false, ready)",
+    "turns(2, archiving intr(r1), false, ready)"
   ]
 
   for init <- @inits do
@@ -326,10 +332,15 @@ defmodule HalC2.TurnsProofTest do
   # IdleSessions releases a runtime between its check for an active run and a message
   # that starts one there: the runtime keeps a turn it took, and a start it stopped
   # under is tried again.
-  test "no run fails unless something faults", %{proof: proof} do
-    refute_reachable(proof, "turns(0, intr(r1), true, ready)", "failed?", [])
-    refute_reachable(proof, "turns(0, intr(any), true, ready)", "failed?", [])
-    refute_reachable(proof, "turns(0, intr(r1), false, ready)", "failed?", [])
+  for init <- [
+        "turns(0, intr(r1), true, ready)",
+        "turns(0, intr(any), true, ready)",
+        "turns(0, intr(r1), false, ready)",
+        "turns(0, archiving, false, ready)"
+      ] do
+    test "no run fails unless something faults, from #{init}", %{proof: proof} do
+      refute_reachable(proof, unquote(init), "failed?", [])
+    end
   end
 
   for init <- [
@@ -338,7 +349,8 @@ defmodule HalC2.TurnsProofTest do
         "turns(2, empty, true, ready)",
         "turns(1, intr(r1), true, ready)",
         "turns(1, intr(any), false, ready)",
-        "turns(1, intr(unknown), false, ready)"
+        "turns(1, intr(unknown), false, ready)",
+        "turns(1, archiving, false, ready)"
       ] do
     test "every run ends, and a queued message starts once none is active, from #{init}",
          %{proof: proof} do

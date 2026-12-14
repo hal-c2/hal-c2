@@ -210,7 +210,7 @@ mod THREAD-MOVE is
     => { mc(S, true, R, Q) C }
     if freeing?(S, mc(S, true, R, Q) C) .
 
-  --- release_session/1 stops the thread's provider processes if it checked, then
+  --- release_session/2 stops the thread's provider processes if it checked, then
   --- forward/3 keeps a forwarding record if the thread is still in this move here. Under
   --- the let-go lock nothing else changes the thread here, so the two are one step.
   --- The commits before it that delete the older runs' entities (drop_cold/3) are not

@@ -28,7 +28,7 @@ fn show_sidebar(world: &mut World) -> Outcome<Brick> {
     world.sync()?;
     Brick::show(
         world,
-        "import QtQuick\nimport HalC2.Bricks\nSidebar { width: 272; height: 450; showFooter: false }\n",
+        "import QtQuick\nimport HalC2.Bricks\nSidebar { width: 272; height: 450 }\n",
         272.0,
         450.0,
     )?;

@@ -180,7 +180,7 @@ defmodule HalC2.PullRequests.Discovery do
              remote = remote(root),
              true <- first["branch"] == nil or (remote != nil and remote.kind == "github") do
           worktree = first["worktreePath"]
-          cwd = if worktree && File.dir?(worktree), do: worktree, else: root
+          cwd = if worktree && checkout?(worktree), do: worktree, else: root
 
           p = %{group: group, project: project, remote: remote, cwd: cwd, fresh?: fresh?}
           {[Map.put(p, :since, since)], state}
@@ -338,6 +338,10 @@ defmodule HalC2.PullRequests.Discovery do
 
   defp head(_p), do: nil
 
+  # Whether `worktree` is still a checkout: a worktree folder left without its `.git`
+  # reads as no repository, or as whatever repository holds it.
+  defp checkout?(worktree), do: File.exists?(Path.join(worktree, ".git"))
+
   # Whether the group's threads work in a worktree of their own that is there.
   defp own_worktree?(p) do
     worktree = hd(p.group)["worktreePath"]
@@ -448,6 +452,13 @@ defmodule HalC2.PullRequests.Discovery do
   defp summary_ref(linked),
     do: linked |> Links.legacy_key() |> Map.take(~w(host repository number))
 
+  # A finished branch pull request a thread in the project folder keeps while its branch
+  # shows none: one of the branch it is on now, not one the folder moved off.
+  defp kept?(summaries, kept, branch),
+    do:
+      terminal?(summaries, kept) and
+        summaries[summary_ref(kept)]["headBranch"] in [nil, branch]
+
   defp terminal?(summaries, linked),
     do: linked != nil and summaries[summary_ref(linked)]["state"] in ["merged", "closed"]
 
@@ -468,7 +479,7 @@ defmodule HalC2.PullRequests.Discovery do
       |> Enum.map(fn row ->
         kept = kept_candidate(row, found)
         replaced = replaced_candidate(row, found)
-        branch_pr = reference || if(terminal?(summaries, kept), do: kept)
+        branch_pr = reference || if(kept?(summaries, kept, row["branch"]), do: kept)
         {row, branch_pr, if(terminal?(summaries, replaced), do: reference)}
       end)
       |> Enum.split_with(fn {row, branch_pr, replacement} ->

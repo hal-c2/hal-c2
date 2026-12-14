@@ -37,6 +37,7 @@ use serde_json::json;
 use crate::bridge::Bridge;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::background_activity::{base_of, preset_fetch};
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::settings::Map;
 use crate::controllers::settings_scope::SettingsScope;
 use crate::controllers::toasts::Toasts;
@@ -273,22 +274,26 @@ impl Controller for SourceControlSettings {
         }
         self.active = true;
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = settings_page::shows(route, &[SECTION]);
-            me.run(engine, |c, engine| {
-                if open == c.open {
-                    return;
-                }
-                c.open = open;
-                c.scanned.clear();
-                c.follow(engine);
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = settings_page::shows(route, &[SECTION]);
+                me.run(engine, |c, engine| {
+                    if open == c.open {
+                        return;
+                    }
+                    c.open = open;
+                    c.scanned.clear();
+                    c.follow(engine);
+                });
             });
-        });
         let me = self.me.clone();
         SettingsScope::of(engine).on_changed(move |engine| {
             me.run(engine, |c, engine| c.follow(engine));
         });
-        let route = self.bridge.published(engine, "route").unwrap_or(Json::Null);
+        let route = self
+            .bridge
+            .published(engine, SETTINGS_ROUTE)
+            .unwrap_or(Json::Null);
         if settings_page::shows(&route, &[SECTION]) {
             self.open = true;
             self.follow(engine);

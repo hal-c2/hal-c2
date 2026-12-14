@@ -225,11 +225,7 @@ defmodule HalC2.PairTest do
       })
     )
 
-    Application.put_env(:hal_c2, :tailscale_command, [
-      "env",
-      "FAKE_TAILSCALE_STATE=#{state}",
-      Path.expand("../support/fake_tailscale.py", __DIR__)
-    ])
+    Application.put_env(:hal_c2, :tailscale_command, HalC2.Test.FakeTailscale.command(state))
 
     {dirs, installed_port}
   end

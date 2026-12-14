@@ -836,8 +836,8 @@ impl SnapShot {
     }
 
     fn panel_open(&self, engine: &Engine) -> bool {
-        match navigation::shown(engine) {
-            Route::Settings(section) => {
+        match navigation::settings_shown(engine) {
+            Some(Route::Settings(section)) => {
                 section == SECTION
                     || (section.starts_with("/settings/plugin/") && section.ends_with("/snapshot"))
             }
@@ -2536,6 +2536,11 @@ impl Controller for SnapShot {
                     c.follow(e);
                 });
             });
+            let me = self.me.clone();
+            self.bridge
+                .watch(engine, navigation::SETTINGS_ROUTE, move |e, _| {
+                    later(e, &me, |c, e| c.follow(e));
+                });
             // The user may have changed capture access or the shortcut while away.
             if let Ok(app) = engine.singleton::<Application>() {
                 let me = self.me.clone();

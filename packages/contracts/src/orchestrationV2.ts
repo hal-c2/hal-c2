@@ -685,6 +685,8 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   lastError: Schema.NullOr(Schema.String),
+  // Why a stopped session stopped, such as "Thread archived.".
+  stopReason: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type OrchestrationV2ProviderSession = typeof OrchestrationV2ProviderSession.Type;
 

@@ -29,7 +29,7 @@ Rectangle {
 
     // A settings search result for a command (route.target "keybinding:<id>")
     // opens at its rows, or with none, at a new keybinding for it.
-    readonly property var route: Shell.state.route ?? null
+    readonly property var route: Shell.state.settingsRoute ?? null
     readonly property int targetSeq: route?.targetSeq ?? 0
 
     function openTarget() {

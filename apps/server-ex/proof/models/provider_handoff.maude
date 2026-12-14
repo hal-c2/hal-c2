@@ -26,6 +26,14 @@ sload model-checker
 ---           unconfirmed handoff goes into it again, and one without room is refused.
 ---   Since - what goes again is everything after the run through which the conversation
 ---           was known to hold the thread when the mark was set.
+---
+--- With `share` in the configuration, a and b are two instances of one provider (two
+--- Claude accounts, or two ACP agents), which share the thread's one runtime: a run on
+--- one stops the other's agent process, background work and all (upstream #23198).
+--- `hold(true)` switches on the rule that keeps that work: a run on one instance while
+--- the other still runs background work is refused when sent (`left-busy`), and holds
+--- the queue when queued (`queued(N)`, `hold`), until the user resumes the queue once
+--- the work has ended (`unhold`).
 
 mod PROVIDER-HANDOFF is
   protecting NAT .
@@ -94,6 +102,12 @@ mod PROVIDER-HANDOFF is
   op faults : Nat -> Item [ctor] .
   --- How many times a turn may start background work.
   op bgs : Nat -> Item [ctor] .
+  --- The two providers are instances sharing one runtime; whether a run waits for the
+  --- other's background work; a run that was queued; one holding the queue on a provider.
+  op share : -> Item [ctor] .
+  op hold : Bool -> Item [ctor] .
+  op queued : Nat -> Item [ctor] .
+  op held : Nat Prov -> Item [ctor] .
 
   op empty : -> Conf [ctor] .
   op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
@@ -200,13 +214,33 @@ mod PROVIDER-HANDOFF is
   eq stop(P, working(N, P, K) C) = stop(P, C) .
   eq stop(P, C) = C [owise] .
 
+  --- Whether the other instance's background work runs in the runtime a run on P would
+  --- take, and whether the run must wait for it.
+  op left : Prov Conf -> Bool .
+  ceq left(P, bg(P', true) share C) = true if P =/= P' .
+  eq left(P, C) = false [owise] .
+  op blocked : Prov Conf -> Bool .
+  eq blocked(P, hold(true) C) = left(P, hold(true) C) .
+  eq blocked(P, C) = false [owise] .
+  op waits : Nat Conf -> Bool .
+  eq waits(N, held(N, P) C) = true .
+  eq waits(N, C) = false [owise] .
+  op queued? : Nat Conf -> Bool .
+  eq queued?(N, queued(N) C) = true .
+  eq queued?(N, C) = false [owise] .
+
+  --- A run that starts in the shared runtime ends the other instance's background work.
+  op leave : Prov Nat Conf -> Conf .
+  ceq leave(P, N, bg(P', true) share C) = bg(P', false) share orphan(N) C if P =/= P' .
+  eq leave(P, N, C) = C [owise] .
+
   --- The run resumes the provider's conversation with what it has not seen. With nothing
   --- to hand over the provider makes room itself (it compacts), so only a handoff needs it.
   crl [resume] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) cfg(MK, RM, FR, KY, QU, BS, SI)
                   win(W) C }
-    => { next(N) active(N, P, S) cfg(MK, RM, FR, KY, QU, BS, SI) win(W) C
+    => { next(N) active(N, P, S) cfg(MK, RM, FR, KY, QU, BS, SI) win(W) leave(P, N, C)
          mc(P, K, N, mark(MK, CV, N), E, Q) pturn(N, P, Z) prompt(N, P, K, false, CV, Z) }
-    if takes(N, P, C) /\ not fresh?(MK, K, M)
+    if takes(N, P, C) /\ not fresh?(MK, K, M) /\ not waits(N, C) /\ not blocked(P, C)
     /\ CV := after(P, Q, C)
     /\ Z := size(CV, C) + S
     /\ (not RM or S + reserve <= W)
@@ -215,11 +249,11 @@ mod PROVIDER-HANDOFF is
   --- The run starts a new conversation with the whole thread, trimmed to the window.
   crl [restart] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) bg(P, BG)
                    cfg(MK, RM, FR, KY, QU, BS, SI) win(W) C }
-    => { next(N) active(N, P, S) bg(P, BG) cfg(MK, RM, FR, KY, QU, BS, SI) win(W) C
-         (if BG then orphan(N) else empty fi)
+    => { next(N) active(N, P, S) bg(P, BG) cfg(MK, RM, FR, KY, QU, BS, SI) win(W)
+         leave(P, N, C) (if BG then orphan(N) else empty fi)
          mc(P, 0, N, mark(MK, R, N), N, 0) pturn(N, P, Z) prompt(N, P, 0, true, R, Z) }
     if takes(N, P, C) /\ (fresh?(MK, K, M) or overfull(RM, P, Q, E, N, S, W, C))
-    /\ not (BS and BG and K =/= 0)
+    /\ not (BS and BG and K =/= 0) /\ not waits(N, C) /\ not blocked(P, C)
     /\ (not RM or S + reserve <= W)
     /\ R := done(C)
     /\ Z := size(if RM then fit(sd(W, S + reserve), N, C) else R fi, C) + S .
@@ -228,21 +262,23 @@ mod PROVIDER-HANDOFF is
   --- again: what came after the run through which it held the thread.
   crl [resend] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) bg(P, true)
                   cfg(true, RM, FR, KY, QU, true, SI) win(W) C }
-    => { next(N) active(N, P, S) bg(P, true) cfg(true, RM, FR, KY, QU, true, SI) win(W) C
+    => { next(N) active(N, P, S) bg(P, true) cfg(true, RM, FR, KY, QU, true, SI) win(W)
+         leave(P, N, C)
          mc(P, K, N, mark(true, CV, N), E, G) pturn(N, P, Z) prompt(N, P, K, false, CV, Z) }
-    if takes(N, P, C) /\ K =/= 0 /\ M =/= 0
+    if takes(N, P, C) /\ K =/= 0 /\ M =/= 0 /\ not waits(N, C) /\ not blocked(P, C)
     /\ CV := after(P, if SI then G else Q fi, C)
     /\ Z := size(CV, C) + S
     /\ (not RM or S + reserve <= W)
     /\ (not RM or CV == noRuns or occ(P, E, N, C) + Z + reserve <= W) .
 
   --- A handoff that does not fit a conversation with background work running is refused;
-  --- nothing changes.
+  --- nothing changes. A queued run fails here too and the queue goes on: only work on the
+  --- instance the thread leaves holds a queue (`hold` below).
   crl [busy] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) bg(P, true)
                 cfg(MK, true, FR, KY, QU, true, SI) win(W) C }
     => { next(s N) idle mc(P, K, Q, M, E, G) bg(P, true) cfg(MK, true, FR, KY, QU, true, SI)
          win(W) C }
-    if takes(N, P, C) /\ K =/= 0 /\ S + reserve <= W
+    if takes(N, P, C) /\ K =/= 0 /\ S + reserve <= W /\ not waits(N, C)
     /\ (if MK and M =/= 0 then overfull(true, P, if SI then G else Q fi, E, N, S, W, C)
         else overfull(true, P, Q, E, N, S, W, C) fi) .
 
@@ -251,7 +287,21 @@ mod PROVIDER-HANDOFF is
   --- model's window is always one it named.
   crl [refuse] : { next(N) idle todo(N, S) cfg(MK, true, FR, KY, QU, BS, SI) win(W) C }
     => { next(s N) idle cfg(MK, true, FR, KY, QU, BS, SI) win(W) C }
-    if S + reserve > W .
+    if S + reserve > W /\ not waits(N, C) .
+
+  --- The other instance's background work still runs: a sent run is refused, and
+  --- nothing changes. A queued one holds the queue, the run still waiting.
+  crl [left-busy] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) C }
+    => { next(s N) idle mc(P, K, Q, M, E, G) C }
+    if takes(N, P, C) /\ blocked(P, C) /\ not queued?(N, C) .
+  crl [hold] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) C }
+    => { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) held(N, P) C }
+    if takes(N, P, C) /\ blocked(P, C) /\ queued?(N, C) /\ not waits(N, C) .
+  crl [hold] : { next(N) idle poke(N, P) C } => { next(N) idle poke(N, P) held(N, P) C }
+    if blocked(P, C) /\ not waits(N, C) .
+
+  --- The user resumes a held queue once the work it waited for has ended.
+  crl [unhold] : { held(N, P) C } => { C } if not blocked(P, C) .
 
   --- A wake sends its conversation nothing. Quiet, it leaves the provider's place and
   --- mark as they were; otherwise it is planned as a run, and takes what it was handed
@@ -261,15 +311,15 @@ mod PROVIDER-HANDOFF is
   --- and leaves the place at 0 (`lastRunOrdinal` 0), so the next run hands everything
   --- over; the model takes that as sending nothing.
   crl [wake] : { next(N) idle poke(N, P) mc(P, K, Q, M, E, G) cfg(MK, RM, FR, KY, QU, BS, SI) C }
-    => { next(N) active(N, P, 0) cfg(MK, RM, FR, KY, QU, BS, SI) C woke(N, P)
+    => { next(N) active(N, P, 0) cfg(MK, RM, FR, KY, QU, BS, SI) leave(P, N, C) woke(N, P)
          pturn(N, P, 0) nudge(N, P, K)
          mc(P, K, if QU then Q else N fi, if QU then M else mark(MK, after(P, Q, C), N) fi, E,
             if QU then G else Q fi) }
-    if K =/= 0 /\ (QU or not fresh?(MK, K, M)) .
+    if K =/= 0 /\ (QU or not fresh?(MK, K, M)) /\ not waits(N, C) /\ not blocked(P, C) .
   crl [wake-none] : { next(N) idle poke(N, P) mc(P, K, Q, M, E, G)
                      cfg(MK, RM, FR, KY, QU, BS, SI) C }
     => { next(s N) idle mc(P, K, Q, M, E, G) cfg(MK, RM, FR, KY, QU, BS, SI) C }
-    if K == 0 or not (QU or not fresh?(MK, K, M)) .
+    if (K == 0 or not (QU or not fresh?(MK, K, M))) /\ not waits(N, C) .
 
   --- The provider takes the prompt into the conversation it names, or opens a new one,
   --- once it has answered the turn before: a runtime answers one turn at a time.
@@ -393,6 +443,7 @@ mod PROVIDER-HANDOFF is
   op waiting : Conf -> Bool .
   eq waiting(todo(N, S) C) = true .
   eq waiting(poke(N, P) C) = true .
+  eq waiting(held(N, P) C) = true .
   eq waiting(C) = false [owise] .
 
   op settled : Sys -> Bool .

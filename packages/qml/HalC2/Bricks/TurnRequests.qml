@@ -781,6 +781,7 @@ Item {
                         Text {
                             objectName: "planHeading"
                             Layout.fillWidth: true
+                            visible: text.length > 0
                             text: requests.plan?.heading ?? ""
                             color: requests.foreground
                             font.family: requests.uiFont
