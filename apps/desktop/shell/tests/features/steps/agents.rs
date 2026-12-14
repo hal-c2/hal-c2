@@ -419,44 +419,29 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    // A row with no summary keeps no line for one: its status and model
-    // sit under its title, 0 to 4 px below it, never over it.
-    steps.step(
-        &format!("{Q}'s row shows its status with no empty line for a summary"),
-        |world, c, _| {
-            let Some(panel) = world.mc.part::<FakeAgents>().panel else {
-                fail!("the Agents tab has not been opened");
-            };
-            let Some(id) = world.mc.part::<FakeAgents>().ids.get(&c[0]).cloned() else {
-                fail!("no subagent {:?} was started", c[0]);
-            };
-            let row = panel.item(world, &format!("agentRow-{id}"))?;
-            let part = |name: &str| -> Outcome<ObjectId> {
-                panel
-                    .find_under(world, row, name)?
-                    .ok_or_else(|| Failure(format!("the row has no {name}")))
-            };
-            let (title, summary, meta) = (
-                part("agentTitle")?,
-                part("agentSummary")?,
-                part("agentMeta")?,
-            );
-            let title_bottom = panel.read(world, title, "y").to_number()
-                + panel.read(world, title, "height").to_number();
-            let meta_top = panel.read(world, meta, "y").to_number();
-            let gap = meta_top - title_bottom;
-            expect!(
-                !panel.flag(world, summary, "visible")
-                    && panel.flag(world, meta, "visible")
-                    && (0.0..=4.0).contains(&gap),
-                "the summary shows: {}, the status starts {}px under the title; {}",
-                panel.flag(world, summary, "visible"),
-                gap,
-                describe_agents(world)
-            );
-            Ok(())
-        },
-    );
+    // The row's status shows under its title, with or without a summary;
+    // the spacing of a row without one is the hub's (tests/hub/agents_panel.rs).
+    steps.step(&format!("{Q}'s row shows its status"), |world, c, _| {
+        let Some(panel) = world.mc.part::<FakeAgents>().panel else {
+            fail!("the Agents tab has not been opened");
+        };
+        let Some(id) = world.mc.part::<FakeAgents>().ids.get(&c[0]).cloned() else {
+            fail!("no subagent {:?} was started", c[0]);
+        };
+        let row = panel.item(world, &format!("agentRow-{id}"))?;
+        let Some(meta) = panel.find_under(world, row, "agentMeta")? else {
+            fail!("the row has no agentMeta");
+        };
+        let shown = panel.text_of(world, meta, "text");
+        expect!(
+            panel.flag(world, meta, "visible") && shown.split(" · ").any(|part| part == "Working"),
+            "the status line shows {:?} (visible: {}); {}",
+            shown,
+            panel.flag(world, meta, "visible"),
+            describe_agents(world)
+        );
+        Ok(())
+    });
     steps.step("the Agents tab lists, in order:", |world, _, table| {
         shown_in_the_panel(world)?;
         let count = core(world, Agents::count)?;

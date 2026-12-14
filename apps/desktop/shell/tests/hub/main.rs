@@ -5,6 +5,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod agents_panel;
 mod alerts;
 mod alerts_parity_prop;
 mod archived_threads;
