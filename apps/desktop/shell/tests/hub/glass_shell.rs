@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::bridge::Bridge;
+use hal_c2_shell::commands::Commands;
 use hal_c2_shell::qml::Roots;
 use ljos::prelude::{ObjectId, Value};
 use ljos::testing::Contrast;
@@ -22,10 +23,19 @@ const PROBE: &str = "import HalC2.Bricks\nGlassShell {}\n";
 /// asks for.
 const GLASS_THEME: &str = r#"{"window": {"transparent": true, "blur": true, "liquidGlass": true}}"#;
 
+/// The glass theme, but with the system's frame.
+const FRAMED_THEME: &str =
+    r#"{"window": {"transparent": true, "blur": true, "liquidGlass": true, "frameless": false}}"#;
+
 /// A hub whose theme.json asks for a glass window, and the shell in it.
 fn glass_shell() -> (Hub, TempDir, ObjectId, Window) {
+    glass_shell_with(GLASS_THEME)
+}
+
+/// A hub with `theme` as its theme.json, and the glass shell in it.
+fn glass_shell_with(theme: &str) -> (Hub, TempDir, ObjectId, Window) {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    std::fs::write(dir.path().join("theme.json"), GLASS_THEME).unwrap();
+    std::fs::write(dir.path().join("theme.json"), theme).unwrap();
     // A user past onboarding, so the shell's body shows, not the wizard.
     std::fs::write(
         dir.path().join("preferences.json"),
@@ -253,4 +263,106 @@ fn the_connection_chip_sits_apart_in_the_toolbar() {
     let header = named(&hub, root, "glassWorkspace");
     let header_right = scene(&hub, header).0 + number(&hub, header, "width");
     assert!(header_right <= chip_x, "the header's buttons end before it");
+}
+
+// Zoomed out, the body is smaller but AppKit's buttons are not: the leading
+// group still starts just past them, in window points.
+#[test]
+fn the_leading_group_clears_the_window_controls_zoomed_out() {
+    let (hub, _dir, root, _window) = glass_shell();
+    hub.engine
+        .write_by_name(root, "windowControlsWidth", Value::Real(78.0))
+        .unwrap();
+    for _ in 0..2 {
+        assert!(Commands::of(&hub.engine).run(&hub.engine, "view.zoomOut"));
+    }
+    hub.advance(0);
+    assert!(number(&hub, root, "zoom") < 0.9, "zoomed out");
+    let x = scene(&hub, named(&hub, root, "glassLeading")).0;
+    assert!(
+        (78.0 + 8.0..=78.0 + 12.0).contains(&x),
+        "clear of the lights, and no further: {x}"
+    );
+}
+
+// A theme that asks for the system's frame keeps the system's title bar:
+// the shell asks for no content under it.
+#[test]
+fn a_framed_theme_keeps_the_system_title_bar() {
+    let (hub, _dir, root, _window) = glass_shell_with(FRAMED_THEME);
+    assert_eq!(number(&hub, root, "flags"), 1.0, "Qt.Window alone");
+    let (hub, _dir, root, _window) = glass_shell();
+    assert_ne!(number(&hub, root, "flags"), 1.0, "under the bar");
+}
+
+// The thread details (threadPanel.toggle) show beside the conversation, and
+// the header carries their toggle.
+#[test]
+fn the_thread_details_show_beside_the_conversation() {
+    let (hub, _dir, root, _window) = glass_shell();
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "panel",
+        json!({"isOpen": false, "activeId": "", "tabs": [], "canAdd": [], "width": 540, "transitionMs": 0,
+               "detailsOpen": true, "details": {"relations": []}}),
+    );
+    hub.advance(0);
+    let details = named(&hub, root, "threadDetailsPanel");
+    assert_eq!(text(&hub, details, "visible"), "true");
+    let content = named(&hub, root, "glassContent");
+    let (x, y) = scene(&hub, details);
+    let content_right = scene(&hub, content).0 + number(&hub, content, "width");
+    assert!(
+        (x + number(&hub, details, "width") - content_right).abs() <= 1.0,
+        "at the content's trailing edge"
+    );
+    assert!(y >= number(&hub, root, "chromeHeight"), "under the band");
+    let header = named(&hub, root, "glassWorkspace");
+    assert_eq!(text(&hub, header, "detailsToggle"), "true");
+}
+
+// Files dropped on the conversation go to its draft, and a folder dropped
+// anywhere else opens as a project: both targets are there, the
+// conversation's over the thread under the band.
+#[test]
+fn the_window_takes_dropped_files_and_folders() {
+    let (hub, _dir, root, _window) = glass_shell();
+    let folder = named(&hub, root, "glassFolderDrop");
+    assert_eq!(number(&hub, folder, "width"), 1360.0, "the whole window");
+    let drop = named(&hub, root, "glassConversationDrop");
+    let content = named(&hub, root, "glassContent");
+    let (x, y) = scene(&hub, drop);
+    assert_eq!(x, scene(&hub, content).0, "from the content's leading edge");
+    assert_eq!(y, number(&hub, root, "chromeHeight"), "under the band");
+    assert!(number(&hub, drop, "height") > 0.0);
+}
+
+// In a narrow window, the connection's opened panel keeps to the room
+// before the trailing group, so none of it is cut off.
+#[test]
+fn the_opened_connection_notice_fits_before_the_trailing_group() {
+    let (hub, _dir, root, window) = glass_shell();
+    window.resize(760.0, 860.0);
+    let requests: Vec<_> = (0..20)
+        .map(|i| json!({"id": i.to_string(), "method": "thread.read", "environment": "here", "started": "now"}))
+        .collect();
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "slowRequests",
+        json!({"title": "Some requests are slow", "description": "", "requests": requests}),
+    );
+    hub.advance(0);
+    let notice = named(&hub, root, "glassConnection");
+    hub.engine
+        .write_by_name(notice, "open", Value::Bool(true))
+        .unwrap();
+    hub.advance(0);
+    let content = named(&hub, root, "glassContent");
+    let (x, _) = scene(&hub, notice);
+    assert!(
+        x >= scene(&hub, content).0,
+        "starts inside the content: {x}"
+    );
+    let right = x + number(&hub, notice, "width");
+    assert!(right <= scene(&hub, named(&hub, root, "glassTrailing")).0);
 }

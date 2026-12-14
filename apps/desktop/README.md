@@ -50,8 +50,9 @@ only name the Node the MC runs its JavaScript sidecars on). `--mc-origin URL --m
 one. `--home-dir DIR` keeps the client cache under `DIR` instead of the XDG directories. A render waits for the MC's first snapshot, or shows
 what the cache kept; `--action` dispatches shell actions first to show a given place (`usage.open` by default).
 
-`qml/Main.qml` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in
-`HalC2/Bricks/DefaultShell.qml` when there is none or it does not load, with the error in its overlay. The app
+`qml/Main.qml` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
+there is none or it does not load, with the error in its overlay: `HalC2/Bricks/GlassShell.qml` on macOS and
+`HalC2/Bricks/DefaultShell.qml` elsewhere. The app
 lays the config dir's files over its pack (`App::user_qml`, `qml/` beside `shell.qml` on the import path) and
 applies each save as it runs, with the window's state kept: a save that does not load leaves the shell shown
 and says why, and removing `shell.qml` gives the window back to the built-in shell. A change to the checkout's

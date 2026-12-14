@@ -55,8 +55,13 @@ ShellWindow {
     readonly property real chromeHeight: root.smallToolbar ? 38 : Math.max(52, body.SafeArea.margins.top)
     // Where the leading group starts: past the traffic lights when they
     // share its band (their width from AppKit, or the safe area's left
-    // inset), else a margin.
-    readonly property real leadingInset: Math.max(10, body.SafeArea.margins.left, root.windowControlsWidth + 10)
+    // inset), else a margin. AppKit's width is in window points and the
+    // body is zoomed, so it is divided by the zoom: the group then starts
+    // 10 points past the lights at every zoom.
+    readonly property real leadingInset: Math.max(10, body.SafeArea.margins.left, (root.windowControlsWidth + 10) / root.zoom)
+    // The thread details (threadPanel.toggle) lie over the thread rather
+    // than beside it when the thread would keep less than 480 beside them.
+    readonly property bool detailsSheet: content.width - detailsView.implicitWidth < 480
     // A turn is running in the thread: the band's primary action stops it.
     readonly property bool turnRunning: !!Shell.state.composer && Shell.state.composer.isRunning === true
     property Item previousFocus: null
@@ -75,8 +80,10 @@ ShellWindow {
     // AppKit keeps the traffic lights, window corners and resizing; the shell
     // draws under its transparent title bar and treats it as the top band.
     // The shell hides AppKit's title there, so the window keeps its name for
-    // the Window menu and Mission Control.
-    flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+    // the Window menu and Mission Control. A theme that asks for the
+    // system's frame (`window.frameless: false`) keeps the system's title
+    // bar, with the band under it.
+    flags: Theme.frameless ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window
     // The connection's chip is in the toolbar, beside the trailing group.
     connectionNotice: false
     unifiedToolbar: true
@@ -245,6 +252,8 @@ ShellWindow {
             objectName: "glassContent"
 
             ColumnLayout {
+                id: contentColumn
+
                 anchors.fill: parent
                 spacing: 0
 
@@ -260,6 +269,7 @@ ShellWindow {
                         anchors.leftMargin: Math.max(0, leading.x + leading.width + 8 - content.x)
                         anchors.rightMargin: trailing.width + 8 + (bandNotice.visible ? bandNotice.chipWidth + 12 : 0)
                         color: "transparent"
+                        detailsToggle: Shell.state.panel ? Shell.state.panel.detailsOpen === true : null
                         objectName: "glassWorkspace"
                         visible: ready && !root.pluginTab
                     }
@@ -272,6 +282,8 @@ ShellWindow {
                         anchors.right: trailing.left
                         anchors.rightMargin: 12
                         atEnd: true
+                        // Opened, it keeps to the room before the trailing group.
+                        maximumWidth: Math.max(0, trailing.x - 12 - 8)
                         y: Math.round((root.chromeHeight - chipHeight) / 2)
                     }
                     // The trailing group: the inspector and the primary
@@ -338,18 +350,48 @@ ShellWindow {
                     visible: root.settingsActive
                 }
 
-                // The route's centre: a thread, draft, home, pull requests or usage.
-                CentreHost {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    kind: root.route?.kind ?? ""
-                    visible: !root.settingsActive && !root.pluginTab
-                }
+                // The conversation, with the thread's details beside it, or
+                // over it where the thread would be left too narrow.
+                RowLayout {
+                    id: conversationRow
 
-                Composer {
+                    Layout.fillHeight: true
                     Layout.fillWidth: true
-                    color: root.canvas
-                    visible: ready && !root.settingsActive && !root.pluginTab
+                    spacing: 0
+                    visible: !root.settingsActive && !root.pluginTab
+
+                    ColumnLayout {
+                        id: conversation
+
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                        spacing: 0
+
+                        // The route's centre: a thread, draft, home, pull requests or usage.
+                        CentreHost {
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            kind: root.route?.kind ?? ""
+                        }
+                        Composer {
+                            id: composerView
+
+                            Layout.fillWidth: true
+                            color: root.canvas
+                            visible: ready
+                        }
+                    }
+                    ThreadDetailsPanel {
+                        id: detailsView
+
+                        Layout.fillHeight: true
+                        // Over the thread, it takes no room from it.
+                        Layout.leftMargin: root.detailsSheet ? -implicitWidth : 0
+                        Layout.preferredWidth: implicitWidth
+                        details: Shell.state.panel?.details ?? null
+                        visible: details !== null
+                        z: root.detailsSheet ? 2 : 0
+                    }
                 }
                 // The drawer folds open under the composer. It keeps its open
                 // height while the slot around it animates, so the document
@@ -660,6 +702,26 @@ ShellWindow {
                     onClicked: Keybindings.commands.run("navigation.forward")
                 }
             }
+        }
+
+        // Over everything but the menus: a single folder dropped on the window
+        // opens as a project, as in the default layout.
+        ProjectFolderDrop {
+            anchors.fill: parent
+            objectName: "glassFolderDrop"
+        }
+        // Over the conversation (the route's centre and the composer, not the
+        // terminal, the details or the inspector) files go to the draft, and
+        // a single folder there is referenced. Away while a panel lies over
+        // the content: drops there are the panel's.
+        ConversationDrop {
+            composer: composerView
+            height: conversation.height
+            objectName: "glassConversationDrop"
+            visible: conversationRow.visible && composerView.visible && !root.overlayActive
+            width: detailsView.visible && root.detailsSheet ? Math.min(conversation.width, detailsView.x) : conversation.width
+            x: content.x + contentColumn.x + conversationRow.x + conversation.x
+            y: content.y + contentColumn.y + conversationRow.y + conversation.y
         }
     }
     Notifications {

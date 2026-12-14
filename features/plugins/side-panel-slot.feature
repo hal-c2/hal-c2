@@ -42,10 +42,11 @@ Feature: The thread side-panel slot
     When the user opens a thread's side panel
     Then both parts are shown, in the order they declared
 
-  # The part's width is proved by apps/desktop/shell/tests/hub/plugin_part.rs;
-  # no desktop step loads an MC plugin into the slot yet.
+  # Proved for now by apps/desktop/shell/tests/hub/plugin_part.rs (the part
+  # takes the panel's width); no desktop step loads an MC plugin into the
+  # slot yet.
   @desktop @mobile @backlog-desktop @backlog-mobile
-  Scenario: A part is as wide as the panel
+  Scenario: A part is shown whole in the panel
     Given "devices" contributes to "thread.sidePanel"
     When the user opens a thread's side panel
-    Then the part spans the panel's width, its title and its Refresh button apart and unclipped
+    Then the user can read the part's content and use its Refresh action, none of it clipped

@@ -1149,10 +1149,10 @@ Feature: Plans and subagents
 
   # A working subagent has no summary yet: its row keeps no empty line for one.
   @desktop
-  Scenario: A subagent without a summary shows its status right under its title
+  Scenario: A subagent without a summary still shows its status
     Given the agent started the subagent "Tax tests" 12 seconds ago
     When the user opens the Agents tab
-    Then "Tax tests"'s row has its status right under its title
+    Then "Tax tests"'s row shows its status with no empty line for a summary
 
   # Upstream #13572: the banner that says agents are working links to the Agents tab.
   @desktop

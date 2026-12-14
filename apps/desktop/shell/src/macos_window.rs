@@ -108,26 +108,32 @@ fn tell_controls_width(engine: &Engine, window: ObjectId) {
 }
 
 /// Calls `refit` once the host has told the platform of the window's new
-/// flags (the theme's `frameless` changed): a call due now comes after the
-/// pass that applies them. Once per window; flags that change again before
-/// it refit once.
+/// flags (the theme's `frameless` changed), or the root asks for a toolbar
+/// or no longer does (`unifiedToolbar`): a call due now comes after the
+/// pass that applies new flags. Once per window; changes that come again
+/// before it refit once.
 fn follow_flags(engine: &Engine, window: ObjectId, refit: impl Fn(&Engine) + 'static) {
     let shown = engine.extension::<Shown>();
     if shown.followed.replace(Some(window)) == Some(window) {
         return;
     }
-    let refit = Rc::new(refit);
-    let _ = engine.connect_by_name(window, "flagsChanged", move |engine, _| {
+    let refit: Rc<dyn Fn(&Engine)> = Rc::new(refit);
+    // A root without `unifiedToolbar` has no signal for it: only its flags
+    // are followed.
+    for signal in ["flagsChanged", "unifiedToolbarChanged"] {
         let refit = refit.clone();
-        let call = crate::schedule::after(
-            engine,
-            "title bar refit",
-            None,
-            Duration::ZERO,
-            move |engine| refit(engine),
-        );
-        engine.extension::<Shown>().refit.hold(engine, call);
-    });
+        let _ = engine.connect_by_name(window, signal, move |engine, _| {
+            let refit = refit.clone();
+            let call = crate::schedule::after(
+                engine,
+                "title bar refit",
+                None,
+                Duration::ZERO,
+                move |engine| refit(engine),
+            );
+            engine.extension::<Shown>().refit.hold(engine, call);
+        });
+    }
 }
 
 fn ns_window(native: &dyn NativeWindow) -> Option<Retained<NSWindow>> {

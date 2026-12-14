@@ -50,9 +50,10 @@ pub fn fit(titled: bool, content_under_bar: bool, toolbar: bool) -> Fit {
 /// How much of the window's leading edge its buttons take, for the shell's
 /// own chrome to start after (`ShellWindow.windowControlsWidth`): the zoom
 /// button's trailing edge in window points, or nothing when the buttons are
-/// hidden or not there.
+/// hidden, not there, or on the system's own bar above the content (a
+/// framed window, whose title then shows).
 pub fn controls_width(fit: Fit, zoom_trailing_edge: Option<f64>) -> f64 {
-    if fit.buttons_hidden {
+    if fit.buttons_hidden || !fit.title_hidden {
         return 0.0;
     }
     zoom_trailing_edge
@@ -138,5 +139,7 @@ mod tests {
         assert_eq!(controls_width(expanded, None), 0.0);
         assert_eq!(controls_width(expanded, Some(f64::NAN)), 0.0);
         assert_eq!(controls_width(fit(false, false, true), Some(78.0)), 0.0);
+        // On the system's own bar, above the content: nothing to clear.
+        assert_eq!(controls_width(fit(true, false, true), Some(78.0)), 0.0);
     }
 }

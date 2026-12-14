@@ -4067,7 +4067,7 @@ timeline/plans-and-subagents.feature: A result waiting to wake the parent names 
 timeline/plans-and-subagents.feature: A subagent row shows its latest word while it works and its answer when it ends
 timeline/plans-and-subagents.feature: A subagent shows the model it runs on
 timeline/plans-and-subagents.feature: A subagent that only ended is not given a note instead of an answer
-timeline/plans-and-subagents.feature: A subagent without a summary shows its status right under its title
+timeline/plans-and-subagents.feature: A subagent without a summary still shows its status
 timeline/plans-and-subagents.feature: A subagent without a thread cannot be opened
 timeline/plans-and-subagents.feature: A subagent's approval request shows up in the parent thread
 timeline/plans-and-subagents.feature: A subagent's elapsed time moves only while the Agents tab shows

@@ -35,6 +35,9 @@ Item {
     // from there: a layout that puts it in a toolbar, beside its buttons.
     // Else it is centred.
     property bool atEnd: false
+    // The widest the opened panel may be: the parent's width less margins,
+    // unless the layout leaves it less room (a toolbar's, before its buttons).
+    property real maximumWidth: parent ? parent.width - 32 : 520
     // The closed chip's size, for a layout that makes room for it.
     readonly property real chipWidth: chip.implicitWidth
     readonly property real chipHeight: chip.implicitHeight
@@ -156,7 +159,7 @@ Item {
         open = false
     anchors.horizontalCenter: atEnd ? undefined : parent.horizontalCenter
     y: 12
-    width: open ? Math.min(parent.width - 32, 520) : chip.implicitWidth
+    width: open ? Math.max(chip.implicitWidth, Math.min(maximumWidth, 520)) : chip.implicitWidth
     height: open ? chip.height + 8 + panel.height : chip.height
 
     // The icon and its word.

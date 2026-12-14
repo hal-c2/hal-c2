@@ -420,9 +420,9 @@ pub fn register(steps: &mut Steps) {
         },
     );
     // A row with no summary keeps no line for one: its status and model
-    // sit right under its title.
+    // sit under its title, 0 to 4 px below it, never over it.
     steps.step(
-        &format!("{Q}'s row has its status right under its title"),
+        &format!("{Q}'s row shows its status with no empty line for a summary"),
         |world, c, _| {
             let Some(panel) = world.mc.part::<FakeAgents>().panel else {
                 fail!("the Agents tab has not been opened");
@@ -444,13 +444,14 @@ pub fn register(steps: &mut Steps) {
             let title_bottom = panel.read(world, title, "y").to_number()
                 + panel.read(world, title, "height").to_number();
             let meta_top = panel.read(world, meta, "y").to_number();
+            let gap = meta_top - title_bottom;
             expect!(
                 !panel.flag(world, summary, "visible")
                     && panel.flag(world, meta, "visible")
-                    && meta_top - title_bottom <= 4.0,
+                    && (0.0..=4.0).contains(&gap),
                 "the summary shows: {}, the status starts {}px under the title; {}",
                 panel.flag(world, summary, "visible"),
-                meta_top - title_bottom,
+                gap,
                 describe_agents(world)
             );
             Ok(())
