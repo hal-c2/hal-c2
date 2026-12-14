@@ -159,7 +159,8 @@ Item {
         open = false
     anchors.horizontalCenter: atEnd ? undefined : parent.horizontalCenter
     y: 12
-    width: open ? Math.max(chip.implicitWidth, Math.min(maximumWidth, 520)) : chip.implicitWidth
+    // Never wider than maximumWidth, closed (the chip's word elides) or open.
+    width: open ? Math.min(maximumWidth, Math.max(chip.implicitWidth, 520)) : chip.implicitWidth
     height: open ? chip.height + 8 + panel.height : chip.height
 
     // The icon and its word.
@@ -169,7 +170,7 @@ Item {
         objectName: "connectionNoticeButton"
         anchors.horizontalCenter: notice.atEnd ? undefined : parent.horizontalCenter
         anchors.right: notice.atEnd ? parent.right : undefined
-        implicitWidth: chipRow.implicitWidth + 20
+        implicitWidth: Math.min(chipRow.implicitWidth + 20, Math.max(0, notice.maximumWidth))
         implicitHeight: chipRow.implicitHeight + 10
         hoverEnabled: true
         Accessible.name: notice.plainTip
@@ -194,6 +195,8 @@ Item {
                 spacing: Theme.space.sm
 
                 StatusIcon {
+                    id: chipIcon
+
                     objectName: "connectionNoticeIcon"
                     name: notice.icon
                     size: Theme.icon.md
@@ -201,8 +204,12 @@ Item {
                     motion: notice.motion
                 }
 
+                // A long word (a computer's long name) elides to the room
+                // the chip has; the tooltip has it whole.
                 Label {
                     objectName: "connectionNoticeStatus"
+                    Layout.maximumWidth: Math.max(0, notice.maximumWidth - 20 - chipIcon.implicitWidth - chipRow.spacing)
+                    elide: Text.ElideRight
                     text: notice.word
                     font.pixelSize: Theme.type.meta.size
                     color: Theme.palette.color("text", "#e4e4e7")
