@@ -914,7 +914,9 @@ defmodule HalC2Plugins.CodeReview do
         state = state |> put(unoffered(review)) |> pump() |> changed()
 
         # A peer started as it was offered, too late to take it: it is offered again.
-        if key in state.reoffer_again, do: {:reply, :ok, reoffer(state)}, else: {:reply, :ok, state}
+        if key in state.reoffer_again,
+          do: {:reply, :ok, reoffer(state)},
+          else: {:reply, :ok, state}
 
       _ ->
         {:reply, :over, state}
@@ -1650,6 +1652,8 @@ defmodule HalC2Plugins.CodeReview do
 
         # The machine it stood down for may have said it let go before this landed.
         send(self(), :peer_claims)
+        # Taken, it is no longer being offered: a later offer of it starts unmarked.
+        state = Map.update!(state, :reoffer_again, &MapSet.delete(&1, key))
         state |> put(review) |> pump() |> changed()
 
       _ ->

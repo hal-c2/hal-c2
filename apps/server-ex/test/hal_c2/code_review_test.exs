@@ -3651,6 +3651,36 @@ defmodule HalC2.CodeReviewTest do
     await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
   end
 
+  # A review a peer took while it was marked to be offered once more keeps no mark: a
+  # later offer of it that finds no taker is not offered again.
+  @tag :laptop
+  test "a review a peer takes is no longer marked to be offered once more", context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], fn failed ->
+        Map.merge(failed, %{
+          "status" => "running",
+          "threadId" => "offer",
+          "unboxed" => nil,
+          "reoffer" => failed
+        })
+      end)
+    end)
+
+    send(@server, :peer_started)
+    assert @key in :sys.get_state(@server).reoffer_again
+
+    assert GenServer.call(
+             @server,
+             {:handed, @key, "offer", %{"handed" => true, "node" => context.laptop.node}}
+           ) == :ok
+
+    refute @key in :sys.get_state(@server).reoffer_again
+  end
+
   # The other half of #2583: a machine that comes to open sandboxes tells its peers at
   # its next look, once; one that could all along says so at its start.
   @tag :laptop
