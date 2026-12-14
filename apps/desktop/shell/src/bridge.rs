@@ -1003,7 +1003,7 @@ impl Bridge {
     /// (`web_link`), never one of the app's own, a file or another app's.
     /// False when it is anything else, or nothing opened it.
     /// When it opens nothing, an error toast says so: the callers (a brick's
-    /// link, a plugin's button) have no place of their own to.
+    /// link, a plugin's button) have no place of their own to say it.
     pub fn open_web_link(self, engine: &Engine, url: &str) -> bool {
         let Some(link) = web_link(url) else {
             eprintln!("hal-c2: not opening a link from untrusted text that is not a web address");
