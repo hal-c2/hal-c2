@@ -50,6 +50,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33448
 #   https://github.com/pingdotgg/t3code/pull/34885
 #   https://github.com/pingdotgg/t3code/pull/35086
+#   https://github.com/pingdotgg/t3code/pull/32340
+#   https://github.com/pingdotgg/t3code/pull/36229
 
 @mc
 Feature: Provider setup, updates and sign-in
@@ -714,3 +716,20 @@ Feature: Provider setup, updates and sign-in
     When HAL-C2 resolves which installation owns the binary
     Then it reads the Vite+ configuration under VP_HOME and only falls back to XDG config when VP_HOME is unset
     And updates target the installation the shim actually runs
+
+  # Upstream #32340: provider CLI update checks for Vite+-installed npm packages ignored npm's
+  # min-release-age and before policies and offered releases too new for the policy.
+  @backlog @mc @priority-low
+  Scenario: Vite+ provider updates respect npm release-age policies
+    Given a provider CLI is managed through Vite+ with an npm min-release-age or before policy configured
+    When the MC checks for provider updates
+    Then releases newer than the configured release-age policy are not offered for update
+
+  # Upstream #36229: agent CLIs installed via MacPorts under /opt/local were treated as
+  # self-updating or npm-updatable instead of manual package-manager installs.
+  @backlog @mc @priority-low
+  Scenario: MacPorts-owned agent CLIs are marked manual-only instead of auto-updating
+    Given an agent CLI binary is owned by MacPorts under "/opt/local"
+    When the MC checks how to update that provider
+    Then it does not run npm or the CLI's built-in updater
+    And it reports the install as managed by MacPorts with "sudo port upgrade"

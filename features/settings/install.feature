@@ -17,6 +17,7 @@
 #   scripts/install.sh, scripts/install.ps1 (checksum, channels, platform checks, shim, progress)
 #   scripts/install.test.ts (download progress and failure behaviour)
 #   packages/shared/src/cliRelease.ts (platform keys, channel of a version, mirror variable)
+#   https://github.com/pingdotgg/t3code/pull/33885
 
 Feature: Installing and uninstalling
   The user installs the server with one command, tries it without installing,
@@ -321,3 +322,13 @@ Feature: Installing and uninstalling
   Scenario: The desktop's Linux packages install no file another local user can change
     When the desktop app is installed from its Linux package
     Then no installed file or folder of the app can be written by other users or its group
+
+  # Dropped with the desktop's bundled command above: HAL-C2's Ljós desktop does not bundle
+  # a Node server CLI AppImage shim or manage a Node compile cache.
+  # Upstream #33885: the Electron AppImage t3 shim exported APPIMAGE and pruned versioned v*
+  # compile-cache folders so repeated AppImage launches stopped growing the CLI compile cache.
+  @dropped @desktop
+  Scenario: The Electron AppImage CLI shim skips and prunes per-mount Node compile caches
+    Given the Electron desktop AppImage installs a bundled CLI shim
+    When the shim launches the bundled Node CLI across AppImage mounts
+    Then it skips writing a new per-mount Node compile cache and prunes stale versioned caches

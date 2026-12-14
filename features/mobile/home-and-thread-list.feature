@@ -27,6 +27,7 @@
 # the phone home screen, which lists threads across every paired environment.
 #   https://github.com/pingdotgg/t3code/pull/34596
 #   https://github.com/pingdotgg/t3code/pull/35325
+#   https://github.com/pingdotgg/t3code/pull/36234
 
 Feature: Home screen and thread list on a phone
   The phone opens on a single list of threads from every paired environment, grouped by
@@ -705,3 +706,11 @@ Feature: Home screen and thread list on a phone
         | Settings |
         | PRs      |
         | Usage    |
+
+    # Upstream #36234: tapping New thread while the mobile thread list was filtered to a single
+    # project opened the composer on the previously active project instead of the filtered one.
+    @backlog @mobile
+    Scenario: Starting a new thread from a project-filtered list pre-selects that project
+      Given the user has filtered the mobile thread list to the project "api"
+      When the user taps New thread from the thread list
+      Then the new thread starts in the project "api"

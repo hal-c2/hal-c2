@@ -139,6 +139,9 @@
 #   https://github.com/pingdotgg/t3code/pull/32283
 #   https://github.com/pingdotgg/t3code/pull/35111
 #   https://github.com/pingdotgg/t3code/pull/35114
+#   https://github.com/pingdotgg/t3code/pull/36056
+#   https://github.com/pingdotgg/t3code/pull/35396
+#   https://github.com/pingdotgg/t3code/pull/36211
 
 @plugin-github @plugin-forgejo
 Feature: Reviewing a pull request
@@ -3684,6 +3687,29 @@ Feature: Reviewing a pull request
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.
+  # Upstream #36056: the pull request Code tab skipped image previews when the Git host omitted
+  # a diff patch for a binary image file.
+  @backlog @desktop @mobile
+  Scenario: The pull request Code tab previews non-deleted images even when the host sends no patch
+    Given a pull request adds or updates a binary image file and the Git host sends no patch hunk for it
+    When the user opens that file in the pull request Code tab
+    Then the Code tab renders the image preview instead of showing an empty diff
+
+  # Upstream #35396: timestamp tooltips on pull request comments ignored the user's Time format setting.
+  @backlog @desktop @priority-low
+  Scenario: Pull request comment timestamp tooltips follow the Time format setting
+    Given the user set the Time format preference to 24-hour time
+    When the user hovers a pull request comment's relative timestamp
+    Then the tooltip formats the full timestamp in 24-hour time
+
+  # Upstream #36211: on a narrow Code tab side panel, a review conversation header did not wrap,
+  # pushing Resolve outside the card and forcing horizontal scrolling.
+  @backlog @desktop @priority-low
+  Scenario: Pull request conversation headers wrap cleanly on narrow widths
+    Given the pull request Code tab is open in a narrow side panel
+    When the user views a review conversation card with status, outdated badge, Fix, Add to chat, and Resolve actions
+    Then the header controls wrap inside the card without overflowing or causing horizontal scroll
+
   Rule: How much of a pull request is code
 
     @backlog @desktop

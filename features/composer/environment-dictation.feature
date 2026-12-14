@@ -17,6 +17,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35467
 #   https://github.com/pingdotgg/t3code/pull/35489
 #   https://github.com/pingdotgg/t3code/pull/32682
+#   https://github.com/pingdotgg/t3code/pull/33624
 
 @priority-low @plugin-dictation
 Feature: Dictating to an environment
@@ -308,3 +309,11 @@ Feature: Dictating to an environment
     And presses Escape inside a separate citation comment box or preview annotation editor
     Then the composer recording is not cancelled
     And when dictation finishes, the transcript is inserted without discarding the draft edits or splitting emoji surrogate pairs
+
+  # Upstream #33624: when the MC stopped or closed the speech worker pipe mid-dictation,
+  # native backends could still invoke audio callbacks against destroyed state and segfault.
+  @backlog @mc @priority-low
+  Scenario: The speech worker exits cleanly when the MC disconnects during dictation
+    Given environment dictation is active on a speech worker
+    When the MC closes its control pipe while audio is still streaming
+    Then the speech worker stops cleanly without crashing or dumping core

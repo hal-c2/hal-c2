@@ -28,6 +28,7 @@
 # QML client answers so far, the link that pairs (hal-c2://pair), is in
 # pairing-and-environments.feature.
 #   https://github.com/pingdotgg/t3code/pull/35415
+#   https://github.com/pingdotgg/t3code/pull/36224
 
 Feature: Navigating the phone app and opening links into it
   Every screen a user can reach has a link, so a notification, widget, shortcut or shared
@@ -442,3 +443,16 @@ Feature: Navigating the phone app and opening links into it
       | apps    | environment | This app cannot be shown.  |
       | apps    | thread      | This app cannot be shown.  |
       | apps    | item        | This app cannot be shown.  |
+
+  # Upstream #36224: pressing Android Back on the Pulls or Usage top-level tabs exited the app
+  # instead of returning to the Threads tab first.
+  @backlog @mobile
+  Scenario Outline: Pressing Android Back from <tab> returns to Threads
+    Given the user is on the <tab> tab on Android
+    When the user presses the system Back button
+    Then the app returns to the Threads tab instead of exiting
+
+    Examples:
+      | tab   |
+      | Pulls |
+      | Usage |

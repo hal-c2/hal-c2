@@ -14,6 +14,7 @@
 #   apps/tui/src/features.backlog.test.ts (terminal-session-actions, composer context chips)
 #   Cross-domain: composer/context-references.feature owns how chips sit inside the prompt and
 #   reach the provider; this file owns getting terminal output into the draft.
+#   https://github.com/pingdotgg/t3code/pull/36117
 
 Feature: Adding terminal output to a message
   The user can hand the agent a piece of terminal output. The excerpt travels with the draft
@@ -144,3 +145,11 @@ Feature: Adding terminal output to a message
     When the user selects terminal output and chooses "Add to chat"
     Then the hidden draft is not modified
     And an informational notice explains that the open question must be answered or dismissed first
+
+  # Upstream #36117: using "Add to chat" from the terminal while editing a queued message
+  # dropped the excerpt into the main composer instead of the queued message being edited.
+  @backlog @shared
+  Scenario: Terminal Add to chat inserts into a queued message currently being edited
+    Given the user is editing a queued message in the thread composer
+    When the user selects output in the terminal and chooses "Add to chat"
+    Then the terminal excerpt is inserted into the queued message being edited

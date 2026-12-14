@@ -15,6 +15,8 @@
 #   https://github.com/pingdotgg/t3code/pull/25828
 # Terminal sessions are specified in features/terminal/. This file covers using a terminal
 # with a touch keyboard on a small screen.
+#   https://github.com/pingdotgg/t3code/pull/36023
+#   https://github.com/pingdotgg/t3code/pull/36115
 
 Feature: Using a terminal on a phone
   The phone can open the thread's terminals, type with an accessory row for the keys a
@@ -631,3 +633,19 @@ Feature: Using a terminal on a phone
     Given the shell has changed its title or rung the bell more than 64 times
     When the shell prints more output and the user closes the terminal
     Then the output is shown and the terminal closes without the app freezing
+
+  # Upstream #36023: changing terminal font size on Android did not send updated cell pixel
+  # dimensions when rows and columns stayed the same, leaving graphics-aware programs out of sync.
+  @backlog @mobile @priority-low
+  Scenario: Changing terminal text size on Android updates pixel dimensions even when grid size stays fixed
+    Given an open terminal on Android
+    When the user changes the terminal text size and the row and column counts stay unchanged
+    Then the terminal reports the updated cell pixel dimensions to the running program
+
+  # Upstream #36115: changing iOS terminal font size, appearance, or theme tore down and replayed
+  # retained output, causing flicker and duplicate prompt lines.
+  @backlog @mobile @priority-low
+  Scenario: Changing iOS terminal font size, appearance, or theme updates in place without replaying output
+    Given an open terminal on iOS with prior scrollback output
+    When the user changes the terminal font size, light or dark appearance, or color theme
+    Then the terminal updates its styling in place without replaying retained output

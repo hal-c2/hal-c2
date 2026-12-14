@@ -117,6 +117,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35004
 #   https://github.com/pingdotgg/t3code/pull/35089
 #   https://github.com/pingdotgg/t3code/pull/21249
+#   https://github.com/pingdotgg/t3code/pull/35883
+#   https://github.com/pingdotgg/t3code/pull/36223
 
 @plugin-codex @mc
 Feature: Codex
@@ -1971,6 +1973,22 @@ Feature: Codex
     Then "Update Codex" is offered beside "Change account"
     And updating verifies the package checksum and keeps the previous install if the checksum does not match
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
+
+  # Upstream #35883: Codex image generation items carrying a fileId without an inline result
+  # were dropped instead of resolving and displaying the generated image.
+  @backlog @mc
+  Scenario: Codex image generation items identified by fileId are preserved and displayed
+    Given Codex emits an image generation item carrying a fileId without an inline data payload
+    When the MC processes the completed item
+    Then the generated image is kept and shown in the thread instead of being dropped
+
+  # Upstream #36223: Codex text generation failed when configured launch arguments included an
+  # MCP server definition.
+  @backlog @mc
+  Scenario: Codex text generation succeeds when launch arguments define an MCP server
+    Given the Codex provider instance has launch arguments that configure an MCP server
+    When the MC runs Codex text generation for a title or commit message
+    Then text generation completes without failing on the MCP server launch arguments
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

@@ -49,6 +49,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34674
 #   https://github.com/pingdotgg/t3code/pull/34895
 #   https://github.com/pingdotgg/t3code/pull/35377
+#   https://github.com/pingdotgg/t3code/pull/33455
+#   https://github.com/pingdotgg/t3code/pull/35858
 Feature: Agents working with threads through MCP tools
   An agent reads, messages, creates and organizes threads as the thread it runs in.
   It lists its own project unless it asks for all projects, and can read and
@@ -922,3 +924,25 @@ Feature: Agents working with threads through MCP tools
     When the search returns matching threads
     Then the result includes "currentThreadId" set to "t1" beside the matches
     And when called outside a thread context "currentThreadId" is null
+
+  # Upstream #33455: hal_c2_thread_read could return payloads exceeding MCP clients' output caps
+  # and still acknowledged a delegated child's final result even when its text was truncated.
+  @backlog @mc
+  Scenario: Reading a thread stays within the MCP byte budget and acknowledges child results only when untruncated
+    Given a delegated child thread finished with a response larger than 30,000 UTF-8 bytes
+    When the parent agent calls hal_c2_thread_read
+    Then the returned payload fits within 30,000 UTF-8 bytes
+    And the child result is not acknowledged until the agent reads its untruncated final turn
+
+  # Upstream #35858: thread reads now preview at most 5 open linked pull requests alongside
+  # openPullRequestCount, and list_thread_pull_requests supports state filtering and offset/limit
+  # pagination returning chains and total.
+  # Refines "Reading a thread lists only open linked pull requests with watch state on the first page" above.
+  @backlog @mc
+  Scenario: Thread reads cap open pull request previews and list_thread_pull_requests filters and pages
+    Given "t2" is linked to 7 open pull requests and 2 merged pull requests
+    When an agent reads the first page of "t2"
+    Then the response reports openPullRequestCount of 7 and pullRequestCount of 9
+    And its pullRequests preview contains at most 5 open pull requests
+    When the agent calls list_thread_pull_requests filtered by state "open" with limit 3 and offset 3
+    Then the response returns the next 3 open pull request chains and total of 7

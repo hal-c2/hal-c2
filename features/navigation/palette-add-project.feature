@@ -14,6 +14,7 @@
 #   apps/desktop-qt/src/native/ProjectController.cpp (Add project, Local folder, where browsing starts)
 #   apps/desktop-qt/src/native/ProjectCloneController.cpp (Git URL and repository sources, repository then destination)
 #   apps/desktop-qt/src/native/CommandPaletteController.cpp (browse, ask)
+#   https://github.com/pingdotgg/t3code/pull/36090
 
 Feature: Adding a project from the command palette
   The palette walks the user from an environment to a folder, a Git URL or a hosted
@@ -352,3 +353,11 @@ Feature: Adding a project from the command palette
     Given the user is adding a project from the palette with a screen reader
     When focus reaches the button that adds the project
     Then the screen reader announces its shortcut
+
+  # Upstream #36090: the "Create private repository" toggle in the New project palette did not
+  # expose its checked state to screen readers.
+  @backlog @desktop @priority-low
+  Scenario: The new project publish option exposes its checked state to assistive technology
+    Given the user opens the New project palette and enables publishing to GitHub
+    When a screen reader inspects the "Create private repository" option
+    Then it exposes a checkbox role with its current checked state as it is toggled

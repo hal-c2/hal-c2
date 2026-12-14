@@ -33,6 +33,7 @@
 #   docs/internals/resource-telemetry.md
 #   docs/user/telemetry.md
 #   https://github.com/pingdotgg/t3code/pull/35378
+#   https://github.com/pingdotgg/t3code/pull/35975
 
 Feature: MC diagnostics
   The MC reports what it and the processes it started are doing, so the user can find a
@@ -588,3 +589,12 @@ Feature: MC diagnostics
       | server-child.log.4e0 |
       | server-child.log.0x4 |
       | server-child.log.+4  |
+
+  # Upstream #35975: Codex protocol records from a shared app-server were written to _global
+  # instead of the thread's own protocol log file.
+  @backlog @mc @priority-low
+  Scenario: Codex protocol records are written to the log of the thread they belong to
+    Given two Codex threads share one Codex app-server process
+    When protocol records arrive carrying a thread identifier
+    Then each record is written to that thread's own protocol log
+    And records without a thread identifier are written to the global protocol log

@@ -55,6 +55,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28487
 #   https://github.com/pingdotgg/t3code/pull/23194
 #   https://github.com/pingdotgg/t3code/pull/34623
+#   https://github.com/pingdotgg/t3code/pull/24400
 
 Feature: Connection health
   Each environment has one connection owner in a client. It retries transport failures with
@@ -916,3 +917,12 @@ Feature: Connection health
     When the direct route fails with a retryable error during reconnect
     Then the client skips the silent route instead of waiting out its full descriptor timeout
     But the silent route is still tried when no other route was attempted or the only other failure is blocked
+
+  # Upstream #24400: a live subscription that failed with an error while the connection stayed
+  # open stayed permanently dead until the user manually refreshed or reconnected.
+  @backlog @desktop @mobile
+  Scenario: Subscriptions that stop on an open connection recover automatically
+    Given a client has an active connection with live event subscriptions
+    When a subscription fails with a transient error while the connection stays open
+    Then the client re-subscribes with bounded backoff
+    And live updates resume once the subscription succeeds again

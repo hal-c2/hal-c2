@@ -46,6 +46,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35179
 #   https://github.com/pingdotgg/t3code/pull/35423
 #   https://github.com/pingdotgg/t3code/pull/35497
+#   https://github.com/pingdotgg/t3code/pull/36237
 
 Feature: Usage
   Usage adds up token use and estimated API-equivalent cost from the provider CLIs' own
@@ -735,3 +736,11 @@ Feature: Usage
     When the MC scans Codex usage
     Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #36237: Cursor account usage history fetched only personal usage events and missed
+  # usage billed under a Cursor team membership.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor account usage history includes team usage alongside personal usage
+    Given Cursor is signed in with Cursor account usage enabled and the user belongs to a Cursor team
+    When the MC syncs Cursor account usage history
+    Then team usage events are discovered and merged with personal usage events without duplicating entries

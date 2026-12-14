@@ -129,6 +129,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35066
 #   https://github.com/pingdotgg/t3code/pull/35431
 #   https://github.com/pingdotgg/t3code/pull/35424
+#   https://github.com/pingdotgg/t3code/pull/29475
 
 Feature: In-app preview browser
   A thread can keep browser tabs beside it for the app it is building. The MC remembers each
@@ -1237,6 +1238,7 @@ Feature: In-app preview browser
         | follows an earlier page                      | available   | unavailable |
         | is the first page, reached by going back     | unavailable | available   |
 
+    # Upstream #29475: clicking Stop in a browser tab now cancels the active page load via tab.stop instead of only clearing the spinner.
     @desktop
     Scenario: Reloading becomes stopping while the page loads
       Given a browser tab whose page is still loading

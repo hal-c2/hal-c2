@@ -11,6 +11,7 @@
 # The wizard's import step is specified in features/navigation/welcome-wizard.feature and the
 # ACP session panel in features/settings/providers-panel.feature; this file is the provider side.
 # Carrying a native session to another machine is specified in providers/portable-sessions.feature.
+#   https://github.com/pingdotgg/t3code/pull/34947
 
 @mc
 Feature: Importing native agent sessions
@@ -183,3 +184,11 @@ Feature: Importing native agent sessions
     Given a Claude session of "shop" whose transcript is larger than the import's memory budget
     When the user imports "shop"
     Then the session becomes a thread with its first message and its latest messages
+
+  # Upstream #34947: session import only scanned uncompressed ".jsonl" Codex rollouts and
+  # missed zstd-compressed ".jsonl.zst" rollouts.
+  @backlog @plugin-codex
+  Scenario: Session import discovers and imports compressed Codex rollouts
+    Given a Codex rollout for "shop" is stored compressed as ".jsonl.zst"
+    When the MC scans for importable sessions and the user imports it
+    Then the compressed rollout is discovered and imported like an uncompressed Codex rollout

@@ -78,6 +78,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33124
 #   https://github.com/pingdotgg/t3code/pull/28352
 #   https://github.com/pingdotgg/t3code/pull/35137
+#   https://github.com/pingdotgg/t3code/pull/36104
 
 Feature: Referencing files, skills, commands and context
   The user pulls things into a message by typing a trigger character or by
@@ -1280,3 +1281,11 @@ Feature: Referencing files, skills, commands and context
     And pull request 11 updated at "2026-04-01T10:00:00Z"
     When the user types "#"
     Then pull request 11 is offered before pull request 10
+
+  # Upstream #36104: composer review suggestions keyed pull requests only by repo path and
+  # number, so a pull request on a second Git host with the same path and number was dropped.
+  @backlog @shared @priority-low
+  Scenario: Review suggestions keep pull requests from different Git hosts distinct
+    Given two repositories on different Git hosts share the same owner, repository name, and pull request number
+    When the user types "@" to search review suggestions in the composer
+    Then both pull requests are offered as separate suggestions

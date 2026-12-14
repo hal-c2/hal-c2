@@ -27,6 +27,7 @@
 #     that is this machine, several hosts side by side; all dropped with SSH hosts, a remote machine is
 #     an MC of the cluster)
 #   https://github.com/pingdotgg/t3code/pull/27564
+#   https://github.com/pingdotgg/t3code/pull/35991
 
 @plugin-devices
 Feature: Device hosts
@@ -177,6 +178,15 @@ Feature: Device hosts
   # environment, which holds the Expo credential and starts the sessions. Sessions bill the
   # Expo account until they stop, so every session is bounded. Not an SSH host and not a
   # machine of the cluster, so this is not dropped with SSH hosts.
+    # Dropped with SSH device hosts above: on HAL-C2 remote machines join as cluster MCs rather
+    # than SSH device hosts, so there is no SSH host Node version preflight.
+    # Upstream #35991: SSH device host testing rejects remote Node versions below agent-device's 22.12 floor.
+    @dropped @mc
+    Scenario: Testing an SSH device host rejects remote Node versions below 22.12
+      Given an SSH device host whose remote machine runs Node 20
+      When the user tests that SSH device host
+      Then the test fails stating that Node 22.12 or newer is required for agent-device
+
   Rule: EAS Simulator hosts
 
     # Upstream #21842: a host holds a label, an optional EAS project and its session bounds.

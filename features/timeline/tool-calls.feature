@@ -94,6 +94,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35022
 #   https://github.com/pingdotgg/t3code/pull/35408
 #   https://github.com/pingdotgg/t3code/pull/35549
+#   https://github.com/pingdotgg/t3code/pull/33347
+#   https://github.com/pingdotgg/t3code/pull/36116
 
 Feature: Tool calls and file changes
   The agent's work shows as tool calls between its messages. Calls group into a short
@@ -1632,3 +1634,19 @@ Feature: Tool calls and file changes
     When the user views the timeline
     Then each work row aligns its timestamp with the right edge of the worked-for timestamp
     And entries without expandable details omit a disclosure chevron
+
+  # Upstream #33347: MCP app tool calls hid their standard tool row and result behind only the
+  # inline app card, losing visibility into tool arguments, status, and text output.
+  @backlog @mc @desktop @mobile
+  Scenario: MCP app tool calls keep their tool row and result beside the inline app card
+    Given an agent tool call returns an MCP app resource
+    When the user views the turn in the timeline
+    Then the timeline shows the tool call row with its bounded tool result alongside the rendered MCP app card
+
+  # Upstream #36116: on mobile, an assistant final answer followed by more work in the same run
+  # was folded into "Worked for" and hidden in Zen mode instead of staying visible.
+  @backlog @mobile
+  Scenario: A final answer followed by more work in the same run stays visible on mobile
+    Given an agent emits a final answer and then runs follow-up work within the same run
+    When the user views the thread on mobile in standard mode or Zen mode
+    Then the final answer stays visible outside any "Worked for" fold

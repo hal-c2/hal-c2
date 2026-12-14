@@ -26,6 +26,7 @@
 #   apps/web/src/components/SidebarStageBackdrop.tsx (environment stage pill label)
 #   apps/web/index.html (the inline boot script: stored theme and appearance before the app mounts)
 #   https://github.com/pingdotgg/t3code/pull/35442
+#   https://github.com/pingdotgg/t3code/pull/35922
 
 Feature: Appearance
   The user picks a theme, follows the system appearance or pins light or dark, and tunes
@@ -679,3 +680,13 @@ Feature: Appearance
     When they pick one
     Then only that family is checked as monospace
     And a proportional pick is refused and the previous font stays
+
+    # Upstream #35922: changing the Word wrap default in Settings did not update already-open
+    # code blocks, diffs, or pull request code views until reopened.
+    @backlog @desktop
+    Scenario: Open code blocks and diffs follow a changed word wrap default while keeping local overrides
+      Given a thread code block and a diff view are open using the default word wrap setting
+      And another open diff view has an explicit local word wrap override
+      When the user changes the Word wrap setting in Appearance
+      Then the open views using the default update immediately to match the new setting
+      And the view with a local override keeps its chosen wrap state

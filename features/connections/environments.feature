@@ -39,6 +39,7 @@
 #   https://github.com/pingdotgg/t3code/pull/15467
 #   https://github.com/pingdotgg/t3code/pull/22962
 #   https://github.com/pingdotgg/t3code/pull/34745
+#   https://github.com/pingdotgg/t3code/pull/35971
 
 Feature: Managing environments on a client
   A client keeps a list of the environments it has paired with. Each shows its machine, label
@@ -513,3 +514,19 @@ Feature: Managing environments on a client
     Given sshd on the MC listens only on the machine's Tailscale IPv4 address
     When the MC advertises its SSH names
     Then it advertises the Tailscale MagicDNS name and omits mDNS names
+
+  # Upstream #35971: WSL distro validation rejected valid names starting or ending with a dot
+  # or hyphen, hiding those distros from the picker.
+  @backlog @desktop @priority-low
+  Scenario Outline: WSL distro names starting or ending with a dot or hyphen are accepted while dot segments stay rejected
+    Given Windows reports the WSL distro "<name>"
+    When the app reads the available WSL distros
+    Then "<name>" is <outcome>
+
+    Examples:
+      | name     | outcome  |
+      | .ubuntu  | offered  |
+      | -alpine  | offered  |
+      | debian.  | offered  |
+      | .        | rejected |
+      | ..       | rejected |

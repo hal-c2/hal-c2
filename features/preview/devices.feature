@@ -48,6 +48,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33587
 #   https://github.com/pingdotgg/t3code/pull/28258
 #   https://github.com/pingdotgg/t3code/pull/35468
+#   https://github.com/pingdotgg/t3code/pull/35994
 
 Feature: Device panel
   A thread's Device tab lists the simulators and emulators of the thread's environment,
@@ -725,6 +726,15 @@ Feature: Device panel
       Given the machine runs Xcode 26
       When the user takes a screenshot of the iOS Simulator "iPhone 17"
       Then the screenshot is saved
+
+    # Upstream #35994: when a Simlock device stream closed because its lease expired or was
+    # terminated, the viewer kept retrying and replaced the end reason with a generic disconnect.
+    @backlog @desktop @mobile
+    Scenario: A Simlock device viewer stops retrying an ended lease and keeps its reason
+      Given the user is watching a Simlock device stream
+      When the stream closes because the Simlock lease expired or was terminated
+      Then the viewer stops attempting to reconnect
+      And it keeps showing the lease end reason rather than a generic disconnect message
 
   Rule: Driving a device
 

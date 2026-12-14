@@ -4,6 +4,7 @@
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (summaries/1 routes Forgejo links to it)
 #   apps/server-ex/lib/hal_c2/pull_requests/wakes.ex (describe/2: tea commands for a Forgejo link)
 #   https://forgejo.org/docs/latest/user/api-usage/
+#   https://github.com/pingdotgg/t3code/pull/32244
 Feature: A thread hears about a pull request it owns on Forgejo
 
   A pull request linked on a Forgejo (or Gitea) host is read over the server's REST API,
@@ -49,3 +50,11 @@ Feature: A thread hears about a pull request it owns on Forgejo
     Given the thread "fix" is on the branch of "acme/shop#7"
     And "acme/shop#7" was merged and its branch deleted
     Then thread "fix" shows "acme/shop#7" as merged
+
+  # Upstream #32244: Forgejo tea API errors that returned empty stdout and stderr were
+  # collapsed to a generic exit-code error without preserving the server response reason.
+  @backlog @mc @priority-low
+  Scenario: Forgejo tea API failures keep the server error reason
+    Given a Forgejo host rejects a "tea api" request with an HTTP error message
+    When the MC performs that pull request operation against the Forgejo host
+    Then the failure keeps the server error reason instead of a bare exit code

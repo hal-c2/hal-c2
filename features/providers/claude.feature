@@ -200,6 +200,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34934
 #   https://github.com/pingdotgg/t3code/pull/35037
 #   https://github.com/pingdotgg/t3code/pull/35054
+#   https://github.com/pingdotgg/t3code/pull/22834
+#   https://github.com/pingdotgg/t3code/pull/34497
 
 @plugin-claude @mc
 Feature: Claude
@@ -3154,3 +3156,19 @@ Feature: Claude
     When the user runs native "/clear" and Claude initializes a new session id
     Then the thread records the new session id
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
+
+  # Upstream #22834: on Linux without a systemd user manager, restarted MCs could leave earlier
+  # Claude processes alive when recovering interrupted runs.
+  @backlog @mc
+  Scenario: Restarted Linux MCs without systemd reap recorded Claude survivors before recovery
+    Given the MC runs on Linux without a systemd user manager and recorded active Claude worker processes
+    When the MC restarts after an abrupt exit
+    Then it reaps any surviving recorded Claude processes before running turn recovery
+
+  # Upstream #34497: switching a thread to Claude with inline handoff history caused Claude to
+  # dispatch $skill mentions that appeared in the quoted handoff transcript.
+  @backlog @mc
+  Scenario: Claude does not dispatch skill mentions appearing inside handoff history
+    Given a thread is handed off to Claude with inline history containing "$deploy"
+    When the user sends a new message that does not invoke "$deploy"
+    Then Claude does not dispatch the "$deploy" skill from the handoff history

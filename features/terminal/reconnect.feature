@@ -24,6 +24,10 @@
 #   https://github.com/pingdotgg/t3code/pull/29604
 #   https://github.com/pingdotgg/t3code/pull/29649
 #   https://github.com/pingdotgg/t3code/pull/29696
+#   https://github.com/pingdotgg/t3code/pull/36020
+#   https://github.com/pingdotgg/t3code/pull/36024
+#   https://github.com/pingdotgg/t3code/pull/36027
+#   https://github.com/pingdotgg/t3code/pull/36022
 
 Feature: Reattaching to terminals
   A terminal outlives the client that opened it. Any client, on any device, can attach later
@@ -319,6 +323,38 @@ Feature: Reattaching to terminals
     Scenario: Invalid bytes in the output become replacement characters
       Given the shell prints bytes that are not valid UTF-8
       Then attached clients see a replacement character in their place
+
+    # Upstream #36020: saved terminal history treated BEL (0x07) inside a DCS sequence as ending
+    # the DCS string early, leaking the trailing payload onto replay.
+    @backlog @mc @priority-low
+    Scenario: A BEL character inside a DCS sequence does not end it early in saved terminal history
+      Given terminal output contains a DCS sequence whose payload includes a BEL byte before ST
+      When a client reconnects and replays saved terminal history
+      Then the entire DCS sequence is stripped or handled intact without leaking its trailing bytes
+
+    # Upstream #36024: saved terminal history kept the obsolete ESC Z (DECID) device identity
+    # query, causing terminals to send stray identity replies on reconnect replay.
+    @backlog @mc @priority-low
+    Scenario: Saved terminal history drops ESC Z identity queries before replay
+      Given terminal output included an ESC Z (DECID) identity query
+      When a client reconnects and replays saved terminal history
+      Then the ESC Z query is omitted so the terminal sends no stray identity reply
+
+    # Upstream #36027: CSI query sequences containing embedded C0 control bytes bypassed query
+    # stripping in saved history while dropping printable C0 effects when mishandled.
+    @backlog @mc @priority-low
+    Scenario: Saved terminal history strips CSI queries with embedded control bytes while keeping C0 effects
+      Given terminal output contains a CSI device query with an embedded C0 control byte such as backspace or newline
+      When a client reconnects and replays saved terminal history
+      Then the CSI query is stripped without triggering a reply while the embedded C0 control effect is preserved
+
+    # Upstream #36022: saved terminal history treated UTF-8 U+009C (C2 9C) as an 8-bit ST string
+    # terminator inside an OSC sequence, terminating the OSC string early.
+    @backlog @mc @priority-low
+    Scenario: A UTF-8 U+009C does not terminate an OSC sequence early in saved terminal history
+      Given terminal output contains an OSC sequence carrying UTF-8 U+009C before its real terminator
+      When a client reconnects and replays saved terminal history
+      Then the OSC sequence stays intact until its actual BEL or ESC backslash terminator
 
   Rule: Clients discover terminals and follow them across reconnects
 

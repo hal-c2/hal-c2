@@ -107,6 +107,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35199
 #   https://github.com/pingdotgg/t3code/pull/35458
 #   https://github.com/pingdotgg/t3code/pull/35463
+#   https://github.com/pingdotgg/t3code/pull/36122
+#   https://github.com/pingdotgg/t3code/pull/23217
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -2892,3 +2894,19 @@ Feature: ACP registry agents
     When the user sends a follow-up message
     Then the MC retries the prompt until the agent accepts it and completes the turn
     And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
+
+  # Upstream #36122: GitHub Copilot ACP sessions kept a turn open until async background shells
+  # exited instead of settling when Copilot finished its reply.
+  @backlog @mc
+  Scenario: Copilot ACP runs end when the assistant reply finishes even if async shells keep running
+    Given Copilot CLI runs over ACP and launches an asynchronous background shell during a turn
+    When Copilot finishes its assistant reply and signals idle while the background shell is still alive
+    Then the turn settles as finished without waiting for the async shell to exit
+
+  # Upstream #23217: unread ACP notifications were bounded only by message count, allowing very
+  # large notifications to consume excessive memory before a listener drained them.
+  @backlog @mc @priority-low
+  Scenario: Unread ACP notifications are bounded by total byte size as well as count
+    Given an ACP agent emits unread notifications whose combined byte size exceeds the retention budget
+    When the MC buffers those notifications
+    Then oldest unread notifications are evicted so total retained bytes stay within the budget

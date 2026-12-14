@@ -45,6 +45,7 @@
 #   rightPanel.toggleMaximized, threadPanel.toggle, terminal.toggle)
 #   docs/internals/desktop-qt.md (ricing contract, bricks)
 #   https://github.com/pingdotgg/t3code/pull/30882
+#   https://github.com/pingdotgg/t3code/pull/36085
 
 Feature: Layout: sidebar, header, right panel and drawer
   The window is a thread list beside the thread, with a header above it, a terminal drawer
@@ -884,6 +885,14 @@ Feature: Layout: sidebar, header, right panel and drawer
       Given the user visited thread A and then thread B, and the right panel is open
       When the user presses the mouse Back button while the pointer is over the right panel
       Then the main chat stays on thread B
+
+    # Upstream #36085: the narrow-window right panel sheet dialog had no accessible name for
+    # screen readers.
+    @backlog @desktop @priority-low
+    Scenario: The narrow-window right panel dialog exposes the accessible name Workspace panel
+      Given the desktop window is narrow so the right panel opens as a sheet dialog
+      When the user opens the right panel
+      Then the dialog exposes the accessible name "Workspace panel"
 
   Rule: Terminal drawer
 

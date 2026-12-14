@@ -41,6 +41,7 @@
 #   apps/desktop-qt/parity/features.backlog.test.ts (SSH environments, network access)
 #   apps/server-ex/test/hal_c2/features_backlog_test.exs (HAL-C2 Connect link)
 #   https://github.com/pingdotgg/t3code/pull/35565
+#   https://github.com/pingdotgg/t3code/pull/27692
 
 Feature: Connections settings
   The Connections page shows this machine's server, the devices allowed to reach it, and the
@@ -1017,6 +1018,14 @@ Feature: Connections settings
       Then the setup message is copied and the desktop opens "grokbot://app/v1/prompt?text=<setup message>"
       And the desktop external-link allowlist permits only "grokbot://app/v1/prompt" with a single "text" parameter and no bot id, credentials, or fragment
       And if Grok Bot is not installed the fallback prompt reads "Get Grok Bot"
+
+    # Upstream #27692: pairing code and revoke hints pointed to "Settings > Connections > Create link"
+    # instead of "Settings > Sharing & access > Authorized clients > Create link".
+    @backlog @desktop @mobile @priority-low
+    Scenario: Pairing code and revoke hints point to Sharing and access
+      When the user views the pairing link instructions or revoke hints on desktop or mobile
+      Then the instructions direct the user to "Settings → Sharing & access → Authorized clients → Create link"
+      And revoke hints point to "Sharing & access" on that machine
 
   Rule: Other environments
 

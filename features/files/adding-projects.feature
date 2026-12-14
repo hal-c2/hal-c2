@@ -58,6 +58,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23289
 #   https://github.com/pingdotgg/t3code/pull/34978
 #   https://github.com/pingdotgg/t3code/pull/35202
+#   https://github.com/pingdotgg/t3code/pull/36228
 
 Feature: Adding projects
   A project is a folder on an environment. The user adds one by picking a folder on that
@@ -1224,6 +1225,15 @@ Feature: Adding projects
 
   # Upstream #26767: a No project thread's folder becomes a project where it is
   @backlog
+    # Upstream #36228: Add to another machine capped ignored files at 200 alphabetically with no
+    # search, making ignored files sorting later unreachable.
+    @backlog @mc @desktop
+    Scenario: Adding a project to another machine can search ignored files past the first 200
+      Given the checkout of "shop" on "laptop" has more than 200 ignored files including "zz-config/.env.local"
+      When the user opens "Add to another machine" and searches ignored files for "zz-config"
+      Then "zz-config/.env.local" is returned and can be selected alongside previously selected files
+      And pressing Enter in the ignored-files search field does not submit the clone
+
   Rule: Turning a No project thread into a project
 
     Background:

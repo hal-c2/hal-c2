@@ -71,6 +71,7 @@
 # covers the phone twist: the on-screen keyboard, touch attachments and small-screen sheets.
 #   https://github.com/pingdotgg/t3code/pull/35062
 #   https://github.com/pingdotgg/t3code/pull/35092
+#   https://github.com/pingdotgg/t3code/pull/35845
 
 Feature: Writing to an agent from a phone
   The composer must stay usable with an on-screen keyboard, accept attachments from the
@@ -1732,3 +1733,12 @@ Feature: Writing to an agent from a phone
     Given the user has a multi-line draft in the Android composer with the caret near the top
     When the user drags to scroll through the draft
     Then the text scrolls without moving the caret into the scrolled viewport
+
+  # Upstream #35845: pasting an image larger than the 10 MB attachment limit on mobile failed
+  # or dropped the attachment silently instead of re-encoding it as JPEG.
+  @backlog @mobile
+  Scenario: Pasting an oversized image re-encodes and attaches it instead of dropping it
+    Given the user copies an image larger than 10 MB on the phone
+    When the user pastes the image into the mobile composer
+    Then the app re-encodes the image as JPEG under the size limit
+    And the image attaches with a visible preview

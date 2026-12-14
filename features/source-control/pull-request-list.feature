@@ -81,6 +81,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26992
 #   https://github.com/pingdotgg/t3code/pull/35070
 #   https://github.com/pingdotgg/t3code/pull/35376
+#   https://github.com/pingdotgg/t3code/pull/35865
 
 @plugin-github @plugin-forgejo
 Feature: Browsing pull requests
@@ -2579,3 +2580,11 @@ Feature: Browsing pull requests
       | query       |
       | author=4089 |
       | labels=4089 |
+
+  # Upstream #35865: pull request linked-thread counts polled every 10 seconds instead of updating
+  # reactively when thread pull request links changed.
+  @backlog @mc
+  Scenario: Pull request linked-thread counts update when links change without periodic polling
+    Given the user is viewing the Pull Requests list
+    When a thread is linked to or unlinked from a pull request
+    Then the pull request's linked-thread count updates immediately from the link change event without polling

@@ -57,6 +57,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34794
 #   https://github.com/pingdotgg/t3code/pull/34843
 #   https://github.com/pingdotgg/t3code/pull/34999
+#   https://github.com/pingdotgg/t3code/pull/28722
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -921,3 +922,11 @@ Feature: Cursor
     Given a discovered Cursor skill "release" is marked for user invocation only
     When the user sends a prompt invoking "$release" or "/release"
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
+
+  # Upstream #28722: Cursor runs and text generation omitted the model catalog's default model
+  # parameters unless the user explicitly changed them.
+  @backlog @mc
+  Scenario: Cursor runs and text generation send the catalog default model parameters
+    Given a Cursor model in the catalog declares default model parameters
+    When a user starts a Cursor turn or text generation without overriding those parameters
+    Then the MC sends the catalog's default parameters to Cursor
