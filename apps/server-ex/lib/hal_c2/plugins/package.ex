@@ -120,7 +120,9 @@ defmodule HalC2.Plugins.Package do
           }}
   # `PackagePath`'s pattern: never absolute, never `..`.
   @path ~r/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+$/
-  @text ~w(.qml .js .mjs .json .md .txt .svg .css)
+  # Served as text: Qt's QML, Ljós's API (`.ljos`) and its TypeScript (`.lts`, `.ts`), and
+  # the rest a page reads.
+  @text ~w(.qml .ljos .lts .ts .js .mjs .json .md .txt .svg .css)
   # `PluginNodeTypeContribution`'s pattern; flows name the type `<pluginId>.<type>`.
   @node_type ~r/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/
   # An Elixir module name, as a pure node type's `module` gives it.

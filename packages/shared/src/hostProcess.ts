@@ -2,7 +2,11 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as NodeDns from "node:dns";
 import * as NodeOS from "node:os";
-import * as NodeSea from "node:sea";
+
+const isNodeSea = (): boolean => {
+  const sea = process.getBuiltinModule?.("node:sea") as { isSea?: () => boolean } | undefined;
+  return sea?.isSea?.() ?? false;
+};
 
 export const HostProcessPlatform = Context.Reference<NodeJS.Platform>(
   "@hal-c2/shared/hostProcess/HostProcessPlatform",
@@ -74,7 +78,7 @@ export const HostProcessInvokedAs = Context.Reference<string>(
 export const HostProcessIsExecutable = Context.Reference<boolean>(
   "@hal-c2/shared/hostProcess/HostProcessIsExecutable",
   {
-    defaultValue: () => NodeSea.isSea(),
+    defaultValue: isNodeSea,
   },
 );
 

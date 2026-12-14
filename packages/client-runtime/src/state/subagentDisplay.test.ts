@@ -1,5 +1,5 @@
 import type { OrchestrationV2TurnItemStatus } from "@hal-c2/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 import { subagentGroupSummary } from "./subagentDisplay.js";
 
 describe("subagentGroupSummary", () => {

@@ -21,7 +21,7 @@ API: copy the folder into an MC's `plugins` folder to install it.
   milestones, boards and pull requests; `slack.ex` talks to the plan's Slack
   channel.
 - `ui/`: one QML file per part, each self-contained. `PlannerPage.qml` is the
-  **Planner** tab with every view, `PlannerHeader.qml` and `PlannerRowMark.qml`
+  **Planner** tab with every view, `PlannerHeader.ljos` and `PlannerRowMark.ljos`
   are how its threads look, and `PlannerSettings.qml` replaces the generated
   settings page.
 - `assets/`: the icon.

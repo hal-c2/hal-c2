@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35346
+#   https://github.com/pingdotgg/t3code/pull/24062
+#   https://github.com/pingdotgg/t3code/pull/36306
+#   https://github.com/pingdotgg/t3code/pull/32169
+#   https://github.com/pingdotgg/t3code/pull/32048
+#   https://github.com/pingdotgg/t3code/pull/31957
+#   https://github.com/pingdotgg/t3code/pull/33605
+#   https://github.com/pingdotgg/t3code/pull/31154
+#   https://github.com/pingdotgg/t3code/pull/31324
+#   https://github.com/pingdotgg/t3code/pull/30804
 #   https://github.com/pingdotgg/t3code/pull/26109
 #   https://github.com/pingdotgg/t3code/pull/26893
 #   https://github.com/pingdotgg/t3code/pull/26288
@@ -54,11 +64,72 @@
 #   https://github.com/pingdotgg/t3code/pull/26210
 #   https://github.com/pingdotgg/t3code/pull/23532
 #   https://github.com/pingdotgg/t3code/pull/23430
+#   https://github.com/pingdotgg/t3code/pull/33538
+#   https://github.com/pingdotgg/t3code/pull/33239
+#   https://github.com/pingdotgg/t3code/pull/32832
+#   https://github.com/pingdotgg/t3code/pull/27275
+#   https://github.com/pingdotgg/t3code/pull/26298
+#   https://github.com/pingdotgg/t3code/pull/27484
+#   https://github.com/pingdotgg/t3code/pull/25870
+#   https://github.com/pingdotgg/t3code/pull/32924
+#   https://github.com/pingdotgg/t3code/pull/26244
+#   https://github.com/pingdotgg/t3code/pull/34917
+#   https://github.com/pingdotgg/t3code/pull/35366
+#   https://github.com/pingdotgg/t3code/pull/35470
+#   https://github.com/pingdotgg/t3code/pull/35327
+#   https://github.com/pingdotgg/t3code/pull/33896
+#   https://github.com/pingdotgg/t3code/pull/29462
+#   https://github.com/pingdotgg/t3code/pull/28481
+#   https://github.com/pingdotgg/t3code/pull/35599
+#   https://github.com/pingdotgg/t3code/pull/36445
+#   https://github.com/pingdotgg/t3code/pull/36472
 
 Feature: Updating the server, the desktop app and providers
   The app and the MC can live on different machines and update separately.
   Updates are offered where the user already is, report progress, and say
   clearly whether they worked.
+
+  # Upstream #24062: npm provider updates only offer versions npm will install.
+  @backlog @mc @shared
+  Scenario: Provider updates respect npm's minimum release age
+    Given npm would install an older version than the latest published release
+    When the user checks a global npm provider for updates
+    Then only the version npm would install is offered if it is newer than the installed one
+
+  # Upstream #24062: npm provider updates only offer versions npm will install.
+  @backlog @mc @shared
+  Scenario: An unsuccessful npm check leaves the available version unknown
+    When npm cannot check an installed provider's eligible releases
+    Then the user sees no advertised update based on the registry tag alone
+
+  # Upstream #35346: Update everything downloads a server's update while providers install.
+  @backlog @mc @desktop
+  Scenario: Updating everything can download an MC update while providers install
+    Given a remote MC supports staging an update on its current release channel
+    When the user updates everything including providers
+    Then the MC can download and check its update while providers install
+    But it waits for provider installs to finish before restarting
+
+  # Upstream #35346: Update everything downloads a server's update while providers install.
+  @backlog @mc @desktop
+  Scenario: A failed advance download still allows a regular MC update
+    Given an MC failed to download its update while providers were installing
+    When the provider installs finish
+    Then the regular MC update tries the download again
+
+  # Upstream #35346: Update everything downloads a server's update while providers install.
+  @backlog @mc @desktop
+  Scenario: An older MC waits for provider updates before any update request
+    Given the remote MC cannot stage an update separately
+    When the user updates everything
+    Then the MC receives no update request until the provider installs finish
+
+  # Upstream #36306: updating an AppImage preserves its chosen name.
+  @backlog @desktop
+  Scenario: Updating an AppImage preserves its chosen name
+    Given the user renamed the Linux AppImage
+    When the user installs an update
+    Then the existing launch path opens the updated version
 
   Rule: Updating a server
 
@@ -317,7 +388,52 @@ Feature: Updating the server, the desktop app and providers
         | access:write     |
         | terminal:operate |
 
+    # Upstream #27275: after a launcher-driven server update, a client waited 32 minutes when
+    # the host came back as a server that launcher had not started for this update.
+    # Dropped: the MC upgrades in place, so no other server comes back in its place.
+    @dropped @mc
+    Scenario: A server update stops waiting when another server comes back on the host
+      Given the user updated the server and the host comes back as a server not started by that update
+      Then the update stops waiting and says the update's outcome is unknown
+
+    # Upstream #25870: on macOS a pruned runtime counted its own launcher on the service's path as
+    # a user, so no release was ever pruned. Dropped: the MC upgrades in place.
+    @dropped @mc
+    Scenario: Pruning old releases ignores the running release's own launcher
+      Given the service's path holds the running release's folder
+      When old releases are pruned
+      Then releases nothing else launches are removed
+    # Upstream #32924: clicking Retry after a multi-server update failure re-sent updates to
+    # servers that had already reached the target version instead of settling them.
+    @backlog @desktop
+    Scenario: Retrying a failed server update settles servers already on the target version
+      Given a server update reported failure for "server" even though "server" is already running the target version
+      When the user chooses Retry on the update failure
+      Then "server" settles as up to date without sending another update command to it
+
+    # Upstream #33896: a transient HTTP 504 while downloading server checksums or the runtime archive aborted the update immediately.
+    @backlog @mc
+    Scenario: Server self-updates retry transient download failures
+      Given the release host returns a transient gateway timeout once while fetching checksums or the runtime archive
+      When a server self-update runs
+      Then the updater retries the transient download failure and completes the update
+
+    # Upstream #29462: a server started by hand through the install script's launcher reported no installation kind and fell back to a relaunch command that left the installed launcher outdated.
+    @backlog @mc @desktop
+    Scenario: A server started through the installed launcher offers an update command that upgrades that launcher
+      Given a server was started by hand through the install script's symlinked launcher
+      When a newer release is available
+      Then the server reports its launcher installation kind
+      And the update action offers a command that updates the installed launcher rather than a temporary relaunch command
+
   Rule: Updating the desktop app
+
+    # Upstream #33605: A retry after losing the progress connection can install the prepared update.
+    @backlog @mc @desktop
+    Scenario: A retry after losing the progress connection can install the prepared update
+      Given a remote desktop update finished preparing after the progress connection closed
+      When the user retries the same version on the same release channel
+      Then the desktop can install the prepared update without downloading it again
 
     @desktop
     Scenario: The desktop app downloads an update and installs it on restart
@@ -556,6 +672,14 @@ Feature: Updating the server, the desktop app and providers
       Then it checks for an update about fifteen seconds after launch
       And again every four minutes while it runs
 
+    # Upstream #28481: background update polling ran every four minutes by mistake instead of every four hours.
+    @backlog @desktop
+    Scenario: The desktop app polls for updates every four hours while running
+      Given this build can update itself
+      When the app starts
+      Then it checks for an update about fifteen seconds after launch
+      And again every four hours while it runs
+
     # Legacy: apps/desktop/src/updates/DesktopUpdates.ts (disabled reasons)
     @desktop
     Scenario Outline: A build that cannot update itself says why
@@ -778,6 +902,7 @@ Feature: Updating the server, the desktop app and providers
         | reports that the update failed because "feed unreachable"  | feed unreachable                                |
         | stops reporting before it has an outcome                   | The desktop app stopped reporting its update.   |
 
+    # Upstream #33605: Retrying a prepared desktop update recovers it after losing progress reports.
     @mc
     Scenario: A desktop update that is ready can be asked for again
       Given a desktop update was prepared and is ready to install
@@ -813,6 +938,18 @@ Feature: Updating the server, the desktop app and providers
     @mc
     Scenario: An MC the desktop app started offers the update through the app
       Then the MC's descriptor says the desktop app updates it
+
+    # Upstream #30804: an MC started by a desktop build without self-update support advertised desktop updates anyway.
+    @backlog @mc
+    Scenario Outline: An MC started by the desktop app advertises desktop updates only when the desktop can install them
+      Given the desktop app started its local MC where <capability>
+      Then the MC's descriptor <advertises> desktop-app-managed updates
+
+      Examples:
+        | capability                                                                       | advertises        |
+        | self-update is unavailable, such as an extracted Linux package                   | does not advertise |
+        | self-update is available, even when the nightly channel is blocked by policy     | advertises        |
+
 
     @mc
     Scenario: An install that fails after the MC stopped is still recorded
@@ -971,6 +1108,146 @@ Feature: Updating the server, the desktop app and providers
       When the user opens the local environment's version in settings
       Then it says "1.5.0" is ready to install
       And it does not say the app is up to date
+
+    # Upstream #33239: a failed update said only that it failed.
+    @backlog @desktop
+    Scenario: A failed desktop update says what failed
+      Given an update of the desktop app is downloading
+      When the download fails
+      Then the user is told which step failed, the HTTP status and the host it came from
+    # Upstream #32832: on the Stable track, when the offered release was not among the newest in the
+    # feed, the update showed the newest nightly's notes under the stable version.
+    @backlog @desktop @priority-low
+    Scenario: A stable update shows only stable release notes
+      Given the user is on the Stable track
+      And nightly and preview releases came out after the offered stable release
+      When the user points at the update button in the sidebar
+      Then the user sees the notes of the offered stable release
+      And no nightly or preview notes are listed
+    # Upstream #27484: a switch to Stable that would move no machine still offered its button,
+    # and choosing it did nothing.
+    @backlog @desktop @priority-low
+    Scenario: A track switch that would move nothing says so instead of offering to switch
+      Given every machine a switch to Stable would move is skipped, and this app has nothing to reinstall
+      When the user picks the Stable track
+      Then the user is told the switch would move nothing
+      And no switch is offered
+    # Upstream #26244: a stalled desktop update download hung indefinitely at 0%, and download
+    # failures showed a generic channel error instead of the underlying network reason.
+    @backlog @desktop @priority-high
+    Scenario: A stalled desktop update download times out and reports why it failed
+      Given the desktop app starts downloading an update behind a proxy that stalls the connection
+      When no download progress arrives within the idle timeout
+      Then the download times out instead of hanging at 0%
+      And the error reports the underlying network failure reason rather than a generic message
+    # Upstream #34917: a failed update-track save left the requested track's version floor active,
+    # causing valid updates on the unchanged current track to be filtered out as up-to-date.
+    @backlog @desktop
+    Scenario: A failed update-track save keeps offering the current track's updates
+      Given the update track is Stable and a newer Stable update is available
+      When switching the update track to Nightly fails to save
+      Then the update track stays Stable
+      And the newer Stable update is still offered instead of reporting up to date
+    # Upstream #35366: HTML entity decoding in desktop release notes looked names up on a plain
+    # object, turning names like "&constructor;" and "&toString;" into native function text.
+    @backlog @desktop @priority-low
+    Scenario: Release-note HTML entities named like prototype keys stay literal
+      Given a desktop update's release notes contain "&constructor;" and "&toString;"
+      When the user reads the release notes
+      Then "&constructor;" and "&toString;" are shown literally rather than as function text
+
+    # Upstream #35470: desktop nightly update checks read only the 10 entries in releases.atom,
+    # failing with no published versions whenever 10 newer preview builds pushed nightly off the feed.
+    @backlog @desktop
+    Scenario: Nightly desktop update checks find the newest nightly past newer preview builds
+      Given the desktop app is on the Nightly update channel
+      And the latest 10 entries in the release feed are all preview builds newer than the latest nightly
+      When the user checks for updates
+      Then the updater pages the release list to find the newest non-draft nightly release and offers it
+
+    # Upstream #31957: manual checks were silent when an update was available, downloading or ready.
+    @backlog @desktop
+    Scenario: A manual update check offers an available release
+      Given automatic downloads are off
+      When the user checks for updates and a newer release is available
+      Then the user sees both versions and can download now or defer
+
+    # Upstream #31957: manual checks were silent when an update was available, downloading or ready.
+    @backlog @desktop
+    Scenario: A manual check reports an update already in progress
+      Given an update is downloading
+      When the user checks for updates
+      Then the check reports the download in progress
+
+    # Upstream #31957: manual checks were silent when an update was available, downloading or ready.
+    @backlog @desktop
+    Scenario: A manual check reports a downloaded release
+      Given a release is ready to install
+      When the user checks for updates
+      Then the user can defer or restart after a warning that running tasks will be interrupted
+
+    # Upstream #32048: track switch no longer blocked when Local environment is off.
+    @backlog @desktop
+    Scenario: Switching tracks works with the local environment disabled
+      Given the desktop runs only against remote MCs
+      When the user switches to the nightly track
+      Then the switch proceeds without requiring a local database check
+
+    # Upstream #32169: compare prerelease versions without locale or precision loss.
+    @backlog @desktop @mc @priority-low
+    Scenario: Prerelease text sorts by code point across locales
+      Given two prereleases differ only in the identifiers "Z" and "a"
+      When the updater compares them
+      Then it ranks "Z" before "a" in every locale
+
+    # Upstream #32169: compare prerelease versions without locale or precision loss.
+    @backlog @desktop @mc @priority-low
+    Scenario: Large numeric prerelease identifiers keep their precision
+      Given two prereleases end in "9007199254740992" and "9007199254740993"
+      When the updater compares them
+      Then it ranks the second release higher
+
+    # Upstream #35327: after "Update everything" relaunched the desktop while a remote MC was
+    # still restarting, the client backed off slowly instead of reconnecting as soon as it came back.
+    @backlog @desktop
+    Scenario: An environment updated alongside the desktop reconnects promptly once ready
+      Given the user ran "Update everything" across the desktop app and a paired remote MC
+      When the desktop relaunches while the remote MC is still finishing its restart
+      Then the desktop reconnects as soon as the remote MC is ready instead of waiting out long backoff delays
+
+    # Upstream #35599: nightly desktop update checks depended on GitHub's tag order in releases.atom; they now check a fixed nightly pointer alongside the feed.
+    @backlog @desktop
+    Scenario: Nightly desktop update checks consult a fixed nightly pointer regardless of tag order
+      Given the desktop app is on the Nightly update channel
+      And the fixed nightly pointer names a build newer than both the installed version and the release feed
+      When the user checks for updates
+      Then the updater takes the newer nightly from the fixed pointer without needing to scan the release API
+      And when neither the feed nor the pointer offers a newer build it still falls back to scanning the release list
+
+    # Upstream #36445: the Update everything machine list had no table semantics and truncated
+    # long machine names without exposing the full name to screen readers.
+    @backlog @desktop @priority-low
+    Scenario: Screen readers read the Update everything machine list as a table
+      Given updates are available across several connected machines including one with a long name
+      When a screen reader user inspects the Update everything machine list
+      Then the list is exposed as a table with column headers, rows and cells
+      And each machine cell exposes the machine's full untruncated name
+
+    # Upstream #31154: periodic update polls transitioned an available or downloaded update back to
+    # checking, flickering the sidebar button and re-announcing the same release on every poll.
+    @backlog @desktop @priority-low
+    Scenario: A waiting desktop update is not re-announced on periodic background polls
+      Given a desktop update is already available or downloaded and waiting for the user
+      When a periodic background update check runs and finds the same release
+      Then the update state stays available or downloaded without flickering to checking or re-announcing the update
+
+    # Upstream #31324: after a desktop update download failed, returning to the available state
+    # showed the generic release message in the About retry tooltip instead of the download error.
+    @backlog @desktop @priority-low
+    Scenario: A failed desktop update download shows the failure in its retry tooltip
+      Given downloading a known desktop update release failed and the updater returned to available state for retry
+      When the user inspects the retry action tooltip in About settings
+      Then the tooltip describes the download failure rather than the generic update-available message
 
   Rule: Updating providers
 
@@ -1300,6 +1577,33 @@ Feature: Updating the server, the desktop app and providers
       And "WSL · Ubuntu" is not connected
       When the user starts the update of "WSL · Ubuntu"
       Then the row of "WSL · Ubuntu" says "This environment isn’t connected — try again once it reconnects."
+
+    # Upstream #33538: each MC cached the newest provider version for an hour, so a new release
+    # showed on some machines only, and "Check for updates" checked the app alone.
+    @backlog @mc @shared
+    Scenario: Checking for updates also checks providers on every connected machine
+      Given "laptop" and "desk" last looked up Claude's newest version before its new release
+      When the user checks for updates
+      Then "laptop" and "desk" look up provider versions again
+      And the Claude update is offered for both
+      And the check stays busy until both have answered
+    # Upstream #26298: a failed Claude update showed the updater's closing hint ("Try running
+    # claude doctor") instead of the error it printed first.
+    @backlog @mc
+    Scenario: A failed provider update shows the updater's error, not its closing hint
+      Given updating Claude fails with the error "release host unreachable"
+      And the updater ends its output with a hint to run its diagnostics
+      When the user updates Claude
+      Then the update fails with a message naming "release host unreachable"
+
+
+    # Upstream #36472: mise updates looked up only short tool names and missed tools configured
+    # by their backend name (such as "npm:@openai/codex").
+    @backlog @mc
+    Scenario: mise updates a provider tool configured by its backend name
+      Given a provider is installed through mise under its backend name rather than a short alias
+      When the user updates that provider
+      Then the MC matches the configured mise tool and runs the upgrade with that backend name
 
   Rule: Maintaining an environment from a phone
 

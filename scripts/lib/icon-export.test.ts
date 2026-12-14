@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { describe, expect, it } from "bun:test";
 
 import { readPngDimensions } from "./icon-export.ts";
 
@@ -13,6 +13,6 @@ const pngHeader = (width: number, height: number) => {
 
 describe("icon export", () => {
   it("reads dimensions from a PNG IHDR chunk", () => {
-    assert.deepEqual(readPngDimensions(pngHeader(1024, 512)), { width: 1024, height: 512 });
+    expect(readPngDimensions(pngHeader(1024, 512))).toEqual({ width: 1024, height: 512 });
   });
 });

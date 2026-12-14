@@ -24,3 +24,7 @@ if (!result.success) {
 
 NodeFS.rmSync(NodePath.join(root, "dist/qml"), { recursive: true, force: true });
 NodeFS.cpSync(NodePath.join(root, "qml"), NodePath.join(root, "dist/qml"), { recursive: true });
+NodeFS.rmSync(NodePath.join(root, "dist/grammars"), { recursive: true, force: true });
+NodeFS.cpSync(NodePath.join(root, "grammars"), NodePath.join(root, "dist/grammars"), {
+  recursive: true,
+});

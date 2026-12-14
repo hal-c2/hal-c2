@@ -9,6 +9,7 @@ packages/*/dist
 .env
 .env.local
 build/
+!mise-tasks/build/
 .logs/
 release/*
 !release/minisign.pub
@@ -22,9 +23,9 @@ __screenshots__/
 .gstack/
 .plans/
 /audits/
-apps/desktop-ljos/licenses/
-apps/mobile-ljos/licenses/*
-!apps/mobile-ljos/licenses/.gitkeep
+apps/desktop/licenses/
+apps/mobile/licenses/*
+!apps/mobile/licenses/.gitkeep
 /.generated/
 .github/pr-assets/
 native/**/target/

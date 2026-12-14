@@ -16,6 +16,8 @@
 #   https://github.com/pingdotgg/t3code/pull/14548
 #   https://github.com/pingdotgg/t3code/pull/22496
 #   https://github.com/pingdotgg/t3code/pull/24494
+#   https://github.com/pingdotgg/t3code/pull/29642
+#   https://github.com/pingdotgg/t3code/pull/35161
 
 Feature: Keybindings settings
   Settings → Keybindings lists every command with its shortcut and condition, and lets the
@@ -78,6 +80,17 @@ Feature: Keybindings settings
         | thread.editQueuedMessage  | Queue: Edit Last Queued Message          |
         | thread.copyReference      | Pull Request: Copy Link or Thread ID     |
         | script.test.run           | Run Script: Test                         |
+
+    # Upstream #35161: pressing Escape in the keybindings search cleared the query and closed
+    # Settings at the same time.
+    @backlog @desktop
+    Scenario: Escape in the keybindings search clears the query without closing Settings
+      Given the user searched keybindings for "sidebar"
+      When the user presses Escape in the keybindings search
+      Then the search query is cleared and stays focused
+      And Settings stays open
+      When the user presses Escape again with the search empty
+      Then Settings closes
 
   Rule: Recording a shortcut
 
@@ -251,6 +264,18 @@ Feature: Keybindings settings
         | Linux    | both bindings say they conflict with each other |
         | Windows  | both bindings say they conflict with each other |
         | macOS    | neither binding says it conflicts               |
+
+    # Upstream #29642: "previewOpen" was flagged as an unknown condition although every shortcut honours it.
+    @backlog @desktop @priority-low
+    Scenario Outline: A condition the keybindings guide lists is not flagged
+      When the user types the condition "<condition>"
+      Then "<condition>" is not flagged as unknown
+
+      Examples:
+        | condition    |
+        | previewOpen  |
+        | terminalOpen |
+        | previewFocus |
 
   Rule: Reset, remove and add
 

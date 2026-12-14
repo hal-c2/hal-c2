@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { ClusterSocket, type ShapeFrame, withProtocol } from "./clusterSocket.ts";
 
@@ -38,6 +38,10 @@ function setup() {
   return { socket, sockets };
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("withProtocol", () => {
   it("names protocol 3 and keeps the credential", () => {
     const url = new URL(withProtocol("ws://mc:5733/ws?wsTicket=abc"));
@@ -61,7 +65,7 @@ describe("ClusterSocket", () => {
     socket.close();
   });
 
-  it("a shell sub says the rows the client holds as they are when it is sent", async () => {
+  it("a shell sub says the rows the client holds as they are when it is sent", () => {
     vi.useFakeTimers();
     const { socket, sockets } = setup();
     let have: Record<string, readonly [string, number]> = {};
@@ -76,16 +80,15 @@ describe("ClusterSocket", () => {
 
     have = { "hal_c2@a": ["e1", 7] };
     sockets[0]!.close();
-    await vi.advanceTimersByTimeAsync(10);
+    vi.advanceTimersByTime(10);
     sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
     expect(sockets[1]!.sent).toEqual([
       { t: "sub", id: 1, shape: { type: "shell" }, offset: null, have: { "hal_c2@a": ["e1", 7] } },
     ]);
     socket.close();
-    vi.useRealTimers();
   });
 
-  it("reconnects and resumes each stream from the last offset it saw", async () => {
+  it("reconnects and resumes each stream from the last offset it saw", () => {
     vi.useFakeTimers();
     const { socket, sockets } = setup();
     const shape = { type: "stream", mc: "hal_c2@b", stream: "thread-1" } as const;
@@ -95,11 +98,10 @@ describe("ClusterSocket", () => {
     sockets[0]!.serve({ t: "events", id: 1, offset: 42, events: [] });
 
     sockets[0]!.close();
-    await vi.advanceTimersByTimeAsync(10);
+    vi.advanceTimersByTime(10);
     sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
     expect(sockets[1]!.sent).toEqual([{ t: "sub", id: 1, shape, offset: 42 }]);
     socket.close();
-    vi.useRealTimers();
   });
 
   it("a resync resubscribes from the offset the MC names", () => {
@@ -118,7 +120,7 @@ describe("ClusterSocket", () => {
   describe("an acknowledged terminal", () => {
     const shape = { type: "terminal", mc: "hal_c2@b", input: { threadId: "t" } } as const;
 
-    it("says so on every sub, a reconnect's too, and acks on its id", async () => {
+    it("says so on every sub, a reconnect's too, and acks on its id", () => {
       vi.useFakeTimers();
       const { socket, sockets } = setup();
       const subscription = socket.subscribeAcknowledged(shape, () => {});
@@ -128,11 +130,10 @@ describe("ClusterSocket", () => {
       expect(sockets[0]!.sent.at(-1)).toEqual({ t: "ack", id: 1, sequence: 7 });
 
       sockets[0]!.close();
-      await vi.advanceTimersByTimeAsync(10);
+      vi.advanceTimersByTime(10);
       sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(sockets[1]!.sent).toEqual([{ t: "sub", id: 1, shape, offset: null, acks: true }]);
       socket.close();
-      vi.useRealTimers();
     });
 
     it("drops an ack it cannot deliver", () => {
@@ -178,7 +179,7 @@ describe("ClusterSocket", () => {
       socket.close();
     });
 
-    it("resumes by the floor and handle the MC gave, and the offset a page reached", async () => {
+    it("resumes by the floor and handle the MC gave, and the offset a page reached", () => {
       vi.useFakeTimers();
       const { socket, sockets } = setup();
       const frames: ShapeFrame[] = [];
@@ -201,7 +202,7 @@ describe("ClusterSocket", () => {
       sockets[0]!.serve({ t: "page", id: 1, rows: [], done: true, offset: 41, floor: 5 });
 
       sockets[0]!.close();
-      await vi.advanceTimersByTimeAsync(10);
+      vi.advanceTimersByTime(10);
       sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
       // The events after the page are not asked for again: the offset only ever moves forward.
       expect(sockets[1]!.sent).toEqual([
@@ -215,10 +216,9 @@ describe("ClusterSocket", () => {
         "page",
       ]);
       socket.close();
-      vi.useRealTimers();
     });
 
-    it("asks for a page again when a resync or a reconnect dropped it", async () => {
+    it("asks for a page again when a resync or a reconnect dropped it", () => {
       vi.useFakeTimers();
       const { socket, sockets } = setup();
       const subscription = socket.subscribeWindow(shape, 200, () => {});
@@ -242,7 +242,7 @@ describe("ClusterSocket", () => {
       ]);
 
       sockets[0]!.close();
-      await vi.advanceTimersByTimeAsync(10);
+      vi.advanceTimersByTime(10);
       sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(sockets[1]!.sent).toMatchObject([
         { t: "sub", id: 1, window: { floor: 12 } },
@@ -254,7 +254,6 @@ describe("ClusterSocket", () => {
       sockets[1]!.serve({ t: "resync", id: 1, offset: 42 });
       expect(sockets[1]!.sent.at(-1)).toMatchObject({ t: "sub", id: 1, window: { floor: 5 } });
       socket.close();
-      vi.useRealTimers();
     });
 
     it("carries on from where another socket's subscription stopped", () => {

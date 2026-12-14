@@ -16,6 +16,7 @@
 #   apps/server/src/cli/project.ts (hal-c2 project add, remove, rename; live server or stored state)
 #   https://github.com/pingdotgg/t3code/pull/22867
 #   https://github.com/pingdotgg/t3code/pull/30562
+#   https://github.com/pingdotgg/t3code/pull/34529
 
 Feature: Removing and updating projects
   A project entry can be renamed, changed, and removed. Removing a project clears its
@@ -254,3 +255,11 @@ Feature: Removing and updating projects
       Given the MC is not running
       When the operator runs "hal-c2 project add ~/code/api"
       Then "api" is listed once the MC starts
+
+    # Upstream #34529: CLI project commands treated a stale server-runtime.json from a dead server
+    # as live instead of ignoring it and operating on stored projects.
+    @backlog @mc
+    Scenario: Project CLI commands ignore a stale runtime file whose server process is gone
+      Given the runtime state file names a process that is no longer running
+      When the operator runs "hal-c2 project list"
+      Then the command skips the dead server and lists the stored projects offline

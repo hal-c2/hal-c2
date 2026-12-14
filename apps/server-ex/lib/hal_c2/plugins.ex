@@ -9,7 +9,9 @@ defmodule HalC2.Plugins do
   with a `plugin.json`: their `mc/` sources compile to at most one plugin module, a
   package without them is UI parts only, and the MC serves the package's files to
   clients (`plugins.file`). A running extension answers its UI parts
-  (`plugins.call`) and pushes state to them by topic (`publish/3`).
+  (`plugins.call`) and pushes state to them by topic (`publish/3`). Users install
+  packages from a zip (`plugins.install`, `HalC2.Plugins.Zip`), which replaces the
+  installed version and keeps its settings.
 
   The directory is compiled at boot and on `plugins.rescan`; a file or package that
   changed is compiled again, and one whose new code does not load keeps the old
@@ -57,7 +59,7 @@ defmodule HalC2.Plugins do
   use GenServer
   require Logger
 
-  alias HalC2.Plugins.{CompileCheck, Package}
+  alias HalC2.Plugins.{CompileCheck, Package, Zip}
 
   # The plugin API this MC offers; a plugin's manifest names the one it was built for.
   @api_version 1
@@ -250,8 +252,64 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # A package from a zip the client uploaded (`attachments.createUploadUrl`), which is
+  # used up either way; or from an address, once the user accepted that nothing vouches
+  # for what it serves. It is installed off, as a package put in the plugins directory is.
+  def handle("install", %{"attachmentId" => upload}, _scopes) when is_binary(upload) do
+    result =
+      case HalC2.Attachments.read(%{"id" => upload}) do
+        {:ok, zip} -> install(zip)
+        _ -> install_error("The uploaded zip is not on this MC.")
+      end
+
+    HalC2.Attachments.delete(%{"attachmentId" => upload})
+    result
+  end
+
+  def handle("install", %{"url" => url} = input, _scopes) when is_binary(url) do
+    cond do
+      not String.starts_with?(url, ["https://", "http://"]) ->
+        install_error("A plugin is downloaded over https.")
+
+      input["acceptUnsigned"] != true ->
+        {:error,
+         %{
+           "_tag" => "PluginUnsigned",
+           "message" =>
+             "The plugin at #{url} is not signed: nothing says who made it or that it is " <>
+               "what they made. Install it only if you trust where it comes from."
+         }}
+
+      true ->
+        case Zip.download(url) do
+          {:ok, zip} -> install(zip)
+          {:error, message} -> install_error(message)
+        end
+    end
+  end
+
   def handle(method, _input, _scopes),
     do: {:error, "plugins.#{method} is not served by this MC yet"}
+
+  # Unpacked and checked beside the plugins directory, in the caller; the host puts it in
+  # place (`HalC2.Plugins.Package.replace/3`) and scans, one install at a time.
+  # `into` is a name the MC makes under its own data directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp install(zip) do
+    into = Path.join(HalC2.Paths.data_dir(), ".plugin-zip-#{System.unique_integer([:positive])}")
+
+    try do
+      case Zip.unpack(zip, into) do
+        {:ok, dir} -> GenServer.call(__MODULE__, {:install, dir}, @compiles)
+        {:error, message} -> install_error(message)
+      end
+    after
+      File.rm_rf(into)
+    end
+  end
+
+  defp install_error(message),
+    do: {:error, %{"_tag" => "PluginInstallError", "message" => message}}
 
   defp shell?(:all), do: true
   defp shell?(scopes), do: "terminal:operate" in scopes
@@ -1465,6 +1523,17 @@ defmodule HalC2.Plugins do
   def handle_call(:rescan, _from, state) do
     state = state |> scan() |> reconcile() |> push()
     {:reply, list(state), state}
+  end
+
+  # `state.dir` is the MC's plugins directory, and `dir` a package `Zip.unpack/3` checked:
+  # its folder is the manifest's id, a slug (`HalC2.Plugins.Package.read/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  def handle_call({:install, dir}, _from, state) do
+    id = Path.basename(dir)
+    File.mkdir_p!(state.dir)
+    Package.replace(state.dir, id, &File.rename!(dir, &1))
+    state = state |> scan() |> reconcile() |> push()
+    {:reply, {:ok, %{"plugin" => Enum.find(list(state), &(&1["id"] == id))}}, state}
   end
 
   def handle_call({:running, kind}, _from, state) do

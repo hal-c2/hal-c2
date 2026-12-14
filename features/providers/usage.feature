@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25711
+#   https://github.com/pingdotgg/t3code/pull/36367
+#   https://github.com/pingdotgg/t3code/pull/36727
+#   https://github.com/pingdotgg/t3code/pull/33725
+#   https://github.com/pingdotgg/t3code/pull/30565
+#   https://github.com/pingdotgg/t3code/pull/30694
+#   https://github.com/pingdotgg/t3code/pull/30859
+#   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
 #   https://github.com/pingdotgg/t3code/pull/24139
 #   https://github.com/pingdotgg/t3code/pull/15632
@@ -36,6 +44,16 @@
 #   https://github.com/pingdotgg/t3code/pull/30690
 #   https://github.com/pingdotgg/t3code/pull/28004
 #   https://github.com/pingdotgg/t3code/pull/28952
+#   https://github.com/pingdotgg/t3code/pull/13809
+#   https://github.com/pingdotgg/t3code/pull/33661
+#   https://github.com/pingdotgg/t3code/pull/33721
+#   https://github.com/pingdotgg/t3code/pull/20276
+#   https://github.com/pingdotgg/t3code/pull/25430
+#   https://github.com/pingdotgg/t3code/pull/35179
+#   https://github.com/pingdotgg/t3code/pull/35423
+#   https://github.com/pingdotgg/t3code/pull/35497
+#   https://github.com/pingdotgg/t3code/pull/36237
+#   https://github.com/pingdotgg/t3code/pull/24319
 
 Feature: Usage
   Usage adds up token use and estimated API-equivalent cost from the provider CLIs' own
@@ -82,7 +100,7 @@ Feature: Usage
     Then that turn is missing from the totals
 
   # Upstream #21863: Codex per-request and cumulative token counters are reconciled in usage totals.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex tokens are counted once when it reports both per-request and running totals
     Given a Codex turn reported 3 requests of 1000 tokens each and a running total of 3000 tokens
     When the user opens usage
@@ -90,7 +108,7 @@ Feature: Usage
 
   # Upstream #29415: a Codex request finished in a turn that was then interrupted is written only as
   # its own record, and the next turn's running total was dropped as inconsistent with it.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex requests of an interrupted turn are counted
     Given a Codex turn was interrupted after a request of 390 tokens finished
     And the next turn used 120 tokens, its running total counting both
@@ -100,7 +118,7 @@ Feature: Usage
 
   # Upstream #23729: a forked or subagent Codex transcript starts with totals it inherited, and
   # its first request was dropped as a skipped record.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: The first request of a forked Codex transcript is counted
     Given a Codex subagent's transcript starts with its parent's running total of 5000 tokens
     And its first request used 800 tokens
@@ -127,7 +145,7 @@ Feature: Usage
     Then that model is marked unpriced rather than priced at one generation's rate
 
   # Upstream #28004: a reseller listing a bare model name at a markup left the name unpriced.
-  @backlog @mc
+  @mc
   Scenario: A bare model name is priced at its maker's rate when a reseller marks it up
     Given the price table lists "gemini-4-argon" from Google and at 2.7 times that from a reseller
     And a turn recorded the model "gemini-4-argon"
@@ -136,7 +154,7 @@ Feature: Usage
 
   # Upstream #28004: if the model makers' own entries disagree with each other, the bare name
   # stays unpriced.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A bare model name stays unpriced when its makers disagree
     Given the price table lists "orbit-1" from two model makers at different prices
     And a turn recorded the model "orbit-1"
@@ -226,7 +244,7 @@ Feature: Usage
     Then that history is counted once
 
   # Upstream #25220: a recreated container gets a new hostname, so kept history looked like another machine's.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: History kept across a recreated container still counts once
     Given the MC runs in a container whose HAL-C2 home is kept on a volume
     When the container is recreated with a new hostname
@@ -240,21 +258,21 @@ Feature: Usage
     When the user opens Usage again
     Then only the new lines of that transcript are read
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Codex repeating an unchanged token count is counted once
     Given a Codex session re-sends the same token count at a stream boundary
     When the user opens Usage
     Then the repeated count adds nothing to the totals
 
   # Upstream #22392: Codex re-sending the first count of its sequence billed that request twice.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: Codex re-sending its first token count of a run is counted once
     Given a Codex session reported a request of 120 tokens and then a running total of 240 tokens
     When it re-sends its first count and then reports a running total of 360 tokens
     Then the session counts 360 tokens
     And no record is skipped
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A transcript record too large to hold in memory still counts its usage
     Given a Codex transcript holds a tool output of several hundred megabytes that records 10,000 tokens
     And a Claude transcript records 2,000 tokens
@@ -301,21 +319,21 @@ Feature: Usage
       | has one entry whose records are damaged        |
 
   # Legacy: apps/server/src/usage/UsageService.ts (in-flight scans keyed by request and prices)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Identical requests that overlap share one scan
     Given the user opened Usage in two clients at the same moment
     When both ask for the same window and time zone
     Then the transcripts are scanned once and both get the same totals
 
   # Legacy: apps/server/src/usage/UsageService.ts ("does not share an in-flight scan after custom prices change")
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A scan under way does not answer a request made after a price changed
     Given a usage scan is under way
     When the user saves a custom price and asks for usage
     Then the new request gets totals priced with the new price
 
   # Legacy: apps/server/src/usage/UsageService.ts ("does not orphan an in-flight scan when its first caller is interrupted")
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A scan other callers wait for survives its first caller leaving
     Given two clients wait on the same usage scan
     When the client that started it disconnects
@@ -330,7 +348,7 @@ Feature: Usage
     And an ordinary open of Usage never fetches inside the daily refresh
 
   # Legacy: apps/server/src/usage/UsageService.ts (pricing fetched while transcripts stream, 10 s timeout)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A price table that is slow to fetch does not hold up the scan
     Given the price table has to be fetched and the source is slow
     When the user opens Usage
@@ -356,7 +374,7 @@ Feature: Usage
     And the two identical events inside a single rollout are both counted
 
   # Upstream #25453: compressed Codex rollouts were skipped, so those sessions were missing from the totals.
-  @backlog @mc
+  @mc
   Scenario: A compressed Codex rollout is counted
     Given a Codex rollout saved compressed as ".jsonl.zst"
     When the user opens Usage
@@ -437,7 +455,7 @@ Feature: Usage
     Then the user is told "Transcripts could not be scanned."
 
   # Upstream #15661: unreadable files used to drop their usage while the source said ok.
-  @backlog @mc
+  @mc
   Scenario: A scan that could not read every transcript says its usage is incomplete
     Given one Claude transcript cannot be read and the others can
     When the user opens Usage
@@ -447,7 +465,7 @@ Feature: Usage
 
   # Upstream #21862: records a reader skipped inside a readable transcript went unreported, and
   # the next incremental scan forgot them.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Records a scan skipped keep the usage marked incomplete
     Given a Claude transcript can be read but some of its records could not be understood
     When the user opens Usage
@@ -455,7 +473,7 @@ Feature: Usage
     And it stays marked incomplete after a later scan that reads only what was added since
 
   # Clients leave a missing source out of the totals; saved records keep counting.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A provider with no history folder on an environment is noted and its saved usage still counts
     Given an environment where Grok has never written a history folder
     And the MC counted Grok usage there before
@@ -642,3 +660,154 @@ Feature: Usage
       | dir              | counted                                                                       |
       | /srv/pi-sessions | the sessions in "/srv/pi-sessions" and in Pi's own directory are counted once |
       | pi-sessions      | only the sessions in Pi's own directory are counted                           |
+
+  # Upstream #13809: Antigravity records named with effort or routing suffixes were left unpriced.
+  @backlog @mc @plugin-antigravity @priority-low
+  Scenario Outline: An Antigravity Gemini Flash variant is priced as its base model
+    Given Antigravity's history records tokens for "<model>"
+    When the user opens Usage
+    Then those tokens are priced as "gemini-3-flash"
+
+    Examples:
+      | model                 |
+      | gemini-3-flash-low    |
+      | gemini-3-flash-high   |
+      | gemini-3-flash-tiered |
+
+  # Upstream #33661: Antigravity history can name a model only by a number, which a fixed table
+  # left unknown or priced as the wrong model.
+  @backlog @mc @plugin-antigravity @priority-low
+  Scenario: Antigravity usage learns model names from its own history
+    Given Antigravity's history records tokens for model 1319 without a name
+    And another record in its history names model 1319 "Gemini 3.5 Flash"
+    When the user opens Usage
+    Then the tokens of model 1319 are counted and priced as "Gemini 3.5 Flash"
+    And this works while no Antigravity session is connected
+  # Upstream #33721: Mythos 5.2 had no price, so its usage was not costed.
+  @backlog @mc @priority-low
+  Scenario: Mythos 5.2 usage is priced at its Bedrock rate
+    When a thread's usage includes Mythos 5.2 tokens
+    Then their cost uses Mythos 5.2's Bedrock price
+  # Upstream #20276: Claude writes copies of one request, and the first copy can carry only part
+  # of the output, so keeping it undercounted subagent tokens and cost.
+  @backlog @mc @plugin-claude
+  Scenario: Copies of one Claude request count their fullest usage
+    Given a Claude subagent transcript has two copies of one request
+    And the first copy reports 10 output tokens and the second 900
+    When the user opens Usage
+    Then that request counts 900 output tokens, once
+  # Upstream #25430: requests past a model's long-context threshold were priced at base rates, so
+  # a large Codex request cost half what it did.
+  @backlog @mc
+  Scenario: A request past the long-context threshold is priced at the higher rate
+    Given the price table charges "gpt-6-sol" more per token above 272,000 input tokens
+    When a turn on "gpt-6-sol" sends 300,000 input tokens
+    Then that request is priced at the long-context rate
+  # Upstream #30859: a hung or slow Muse CLI blocked the whole Usage summary for 15 seconds.
+  @backlog @mc @plugin-muse
+  Scenario: Opening Usage does not wait on slow Muse home discovery
+    Given the Muse CLI on PATH hangs while resolving its home directory
+    When the user opens Usage
+    Then other providers' usage totals appear right away while Muse refreshes in the background
+
+  # Upstream #30683: OpenCode Go usage dropped its providerID and fell back to wrong bare-model rates.
+  @backlog @mc @plugin-opencode
+  Scenario: OpenCode Go usage is priced from opencode_go rates
+    Given OpenCode recorded usage under providerID "opencode-go" for a model whose bare name has different reseller rates
+    When the user opens Usage
+    Then the MC prices that usage using the "opencode_go" rates rather than the bare model's rates
+  # Upstream #35179: usage buckets estimated unpriced tokens from the share of unpriced records,
+  # skewing unpriced token totals and cost per million tokens when record sizes differed.
+  @backlog @mc @shared
+  Scenario: Usage model details count the actual tokens of unpriced records
+    Given a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens
+    When the user opens Usage and inspects that model's details
+    Then the unpriced token count is 9,900 rather than a record-share estimate
+    And the cost per million tokens reflects only the 100 priced tokens
+
+  # Upstream #35423: Claude 1-hour ephemeral cache writes were priced at the 5-minute cache write
+  # rate instead of the 1-hour rate when the model's pricing table includes a 1-hour rate.
+  @backlog @mc @plugin-claude @shared
+  Scenario: Claude 1-hour cache writes are priced at the 1-hour rate
+    Given a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens
+    And the model has a distinct 1-hour cache-write rate
+    When the user views Claude Code usage cost
+    Then the 600,000 one-hour cache-write tokens are billed at the 1-hour rate and the 400,000 at the 5-minute rate
+
+  # Upstream #35497: Codex usage scanning dropped tokens when context counters rewound on resume
+  # or compaction, and kept stale skipped-record warnings after transcripts were compressed.
+  @backlog @mc @plugin-codex
+  Scenario: Codex usage counts per-request ledgers across resume and replaces archived cache entries
+    Given a Codex transcript contains identified per-request ledger records across a resume and compaction
+    And an older uncompressed transcript was later archived
+    When the MC scans Codex usage
+    Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
+    And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #25711: show saved totals before scanning history.
+  @backlog @mc @shared
+  Scenario: Saved usage totals appear while history refreshes
+    Given the MC has saved usage records and prices
+    When the user opens Usage during a history scan
+    Then the saved totals appear marked as refreshing
+    And current totals replace them when the scan finishes
+
+  # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
+  @backlog @mc @shared @plugin-codex
+  Scenario: A repeated Codex usage snapshot adds no second charge
+    Given Codex repeats an earlier cumulative total after newer usage records
+    When the user checks the usage report
+    Then the repeated snapshot adds no tokens and later increases count only once
+
+  # Upstream #36727: keep default-home history after the default account moves.
+  @backlog @mc @shared
+  Scenario: Moving the default account keeps earlier usage
+    Given the provider's default home contains usage history
+    When the user changes the default account to use another home
+    Then the usage report still includes the original home's history
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc @shared
+  Scenario: A missing model rate prompts an early price refresh
+    Given the cached daily rates omit a model that now has a published price
+    When the MC scans usage of that model
+    Then the same scan uses the newly fetched price
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc
+  Scenario: An unpriced model triggers only one successful check per price table
+    Given the MC refreshed prices for a missing model and still found no rate
+    When another scan finds the same model before the next daily refresh
+    Then it reuses the table without requesting it again
+
+  # Upstream #36237: Cursor account usage history fetched only personal usage events and missed
+  # usage billed under a Cursor team membership.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor account usage history includes team usage alongside personal usage
+    Given Cursor is signed in with Cursor account usage enabled and the user belongs to a Cursor team
+    When the MC syncs Cursor account usage history
+    Then team usage events are discovered and merged with personal usage events without duplicating entries
+
+  # Upstream #24319: when Windows and a WSL backend pointed at the same shared provider transcript
+  # directory, Usage counted those sessions twice.
+  @backlog @mc @desktop
+  Scenario: Shared Windows and WSL provider transcript directories are counted once in Usage
+    Given Windows and a WSL environment both read transcripts from the same underlying provider directory
+    When the user views Usage across environments
+    Then each shared transcript is counted only once
+
+  # Upstream #30565: OpenCode 2 records automatic and manual compaction spend on dedicated
+  # compaction messages, which were omitted from OpenCode usage totals.
+  @backlog @mc @plugin-opencode
+  Scenario: OpenCode usage totals include tokens and cost spent on OpenCode 2 compaction
+    Given an OpenCode 2 session performed automatic or manual compaction with recorded token and cost usage
+    When the MC computes usage totals for that session
+    Then the compaction tokens and cost are included alongside assistant message usage
+
+  # Upstream #30694: Grok usage deduplicated turns by session and per-process prompt counter,
+  # dropping turns after a session resumed in a new process where the counter restarted.
+  @backlog @mc @plugin-grok
+  Scenario: Grok usage counts turns from resumed sessions without dropping restarted prompt indices
+    Given a Grok session ran turns, resumed in a new process, and ran additional turns whose prompt counter restarted
+    When the MC aggregates Grok usage
+    Then turns from both the original and resumed processes are counted while exact duplicate events are still deduplicated

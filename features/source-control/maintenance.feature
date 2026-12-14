@@ -5,8 +5,8 @@
 #   plugins/maintenance/mc/runs.ex (how a run moves)
 #   plugins/maintenance/mc/schedule.ex (when a scheduled run is due)
 #   plugins/maintenance/skill/SKILL.md (the maintain skill its agents follow)
-#   plugins/maintenance/ui/MaintenancePage.qml, MaintenanceSettings.qml, MaintenanceHeader.qml,
-#     MaintenanceRowMark.qml
+#   plugins/maintenance/ui/MaintenancePage.qml, MaintenanceSettings.qml, MaintenanceHeader.ljos,
+#     MaintenanceRowMark.ljos
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (projects, pull requests, threads for plugins)
 #   docs/user/maintenance.md
 #

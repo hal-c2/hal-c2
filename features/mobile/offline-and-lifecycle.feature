@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35683
+#   https://github.com/pingdotgg/t3code/pull/32330
 #   https://github.com/pingdotgg/t3code/pull/21527
 #   https://github.com/pingdotgg/t3code/pull/26540
 #   https://github.com/pingdotgg/t3code/pull/26565
@@ -41,6 +43,7 @@
 #   apps/mobile/src/state/use-composer-drafts.ts, apps/mobile/src/features/cloud/cloud-drafts.ts (unsent work across sign-out)
 # MC reconnection and replay are specified in features/connections/. This file covers
 # what a phone does as the system suspends and resumes it, and what it keeps offline.
+#   https://github.com/pingdotgg/t3code/pull/35072
 
 Feature: Staying useful through backgrounding and bad connections
   Phones suspend apps and lose the network often. The app keeps what it last saw, says
@@ -852,3 +855,32 @@ Feature: Staying useful through backgrounding and bad connections
     Given Android replaced the app's window while the app was running
     When the user does something that asks for confirmation
     Then the confirmation appears and can be answered
+
+  # Upstream #35072: at launch, mobile downloaded full provider skill and slash-command catalogs
+  # and redundant provider lists from every saved environment (~475 KB each); mobile now requests
+  # catalog digests and status deltas, loads skills and slash commands on demand when the composer
+  # opens them, and delays usage refresh with omitProviders until the thread list is live.
+  @backlog @mc @mobile
+  Scenario: Mobile launch defers full provider catalogs until needed while staying compatible with older MCs
+    Given the mobile app connects to its saved environments at launch
+    When each environment sends its initial configuration and usage refresh
+    Then the initial configuration sends provider catalog digests without full skill and slash-command lists
+    And provider status updates send deltas rather than the full provider list
+    And the launch usage refresh waits until the thread list is live and omits provider lists
+    When the user opens the composer slash menu or a catalog digest changes
+    Then the phone loads the current skills and slash commands on demand
+    And an older MC that ignores the mobile flags still works with full payloads
+
+  # Upstream #35683: a cold launch shows the cached thread rows with the first frame.
+  @backlog @mobile
+  Scenario: Cached threads appear as Home opens
+    Given cached threads are ready within the 1.5-second startup allowance
+    When the user launches the app from cold
+    Then the first view of Home already lists those threads
+
+  # Upstream #32330: a lost launch reply never restores an accepted first message.
+  @backlog @mc @mobile @priority-high
+  Scenario: A lost launch reply never restores an accepted first message
+    Given the MC accepted a new thread's first message but the phone lost the reply
+    When the phone reconnects and finds the thread
+    Then the sent message appears once and the composer stays empty

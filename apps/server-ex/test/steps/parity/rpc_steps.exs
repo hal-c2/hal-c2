@@ -91,6 +91,13 @@ defmodule HalC2.Steps.Parity.Rpc do
     context
   end
 
+  step "the MC answers with the sweep's results and the space it recovered", context do
+    {:rpc, _, {:ok, result}} = context.answer
+    assert %{"entries" => entries, "bytesRecovered" => bytes} = result
+    assert is_list(entries) and is_integer(bytes)
+    context
+  end
+
   step "the MC answers with the settings document with its version", context do
     {:rpc, _, {:ok, result}} = context.answer
     assert %{"settings" => %{}, "version" => version} = result
@@ -316,6 +323,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
 
       "hal-c2.removeKeybinding" ->
         {keybinding(), with_keybinding(context)}
+
+      "hal-c2.deleteStorageNow" ->
+        {%{}, World.start_storage_cleanup(context)}
 
       "server.removeKeybinding" ->
         {keybinding(), with_keybinding(context)}

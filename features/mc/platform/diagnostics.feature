@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33782
+#   https://github.com/pingdotgg/t3code/pull/29641
+#   https://github.com/pingdotgg/t3code/pull/34488
+#   https://github.com/pingdotgg/t3code/pull/28192
 #   https://github.com/pingdotgg/t3code/pull/23274
 #   https://github.com/pingdotgg/t3code/pull/24556
 #   https://github.com/pingdotgg/t3code/pull/19789
@@ -10,6 +14,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29770
 #   https://github.com/pingdotgg/t3code/pull/27503
 #   https://github.com/pingdotgg/t3code/pull/29786
+#   https://github.com/pingdotgg/t3code/pull/32905
 #   apps/server-ex/lib/hal_c2/diagnostics.ex (ps sampler, process list, telemetry, signalProcess, traces)
 #   apps/server-ex/lib/hal_c2/environment.ex (server config observability, logs directory)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (resourceTelemetry shape)
@@ -29,6 +34,8 @@
 #   docs/internals/providers.md (Provider diagnostics)
 #   docs/internals/resource-telemetry.md
 #   docs/user/telemetry.md
+#   https://github.com/pingdotgg/t3code/pull/35378
+#   https://github.com/pingdotgg/t3code/pull/35975
 
 Feature: MC diagnostics
   The MC reports what it and the processes it started are doing, so the user can find a
@@ -123,7 +130,7 @@ Feature: MC diagnostics
   # Upstream #27904: traces and logged failures kept the connection ticket and proof in request URLs,
   # and the state folder was readable by everyone.
   # Upstream #27986: pairing tokens and OAuth codes, states and challenges are redacted the same way.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: Credentials in a request's address never reach a trace or a log
     Given tracing is enabled on the MC
     When a request arrives whose address carries <credential>
@@ -152,7 +159,7 @@ Feature: MC diagnostics
     Then the trace records a stall with the CPU and memory use around it
 
   # Legacy: apps/server/src/observability/RpcInstrumentation.ts (RPC_SPAN_PREFIX, DEFAULT_RPC_SPAN_ATTRIBUTES)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Each request a client makes is a span naming its method
     Given tracing is enabled on the MC
     When a client makes a request over its connection
@@ -160,7 +167,7 @@ Feature: MC diagnostics
     And the span says the request came over a websocket
 
   # Legacy: apps/server/src/observability/RpcInstrumentation.ts (RPC_METHODS_WITH_TRACING_DISABLED)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Reading diagnostics does not fill the trace with its own requests
     Given tracing is enabled on the MC
     When a client reads trace diagnostics, process diagnostics or a process's resource history, or signals a process
@@ -337,6 +344,8 @@ Feature: MC diagnostics
     And the summary keeps the routing ids, method, status and error fields
     And the provider still receives and handles the full response
 
+  # Upstream #29641: Cursor turns wrote every streamed assistant and thinking delta to
+  # provider logs; Cursor now skips streaming deltas like the other providers.
   @mc
   Scenario: Streaming deltas are left out of provider event logs
     Given provider event logging is on
@@ -344,7 +353,7 @@ Feature: MC diagnostics
     Then the log keeps lifecycle events, responses and failures but not the deltas
 
   # Upstream #19789: provider logs skip Claude's thinking-token counters
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: Claude's thinking-token counters are left out of provider event logs
     Given provider event logging is on
     When a Claude turn thinks and finishes
@@ -352,9 +361,9 @@ Feature: MC diagnostics
     And it keeps Claude's usage and result records
 
   # Rotation and retention of apps/server/src/provider/Layers/EventNdjsonLogger.ts
-  # (10 MiB a file, ten files a thread, 512 MiB and 14 days in all). The MC's provider_log.ex
-  # appends to one file per thread and neither rotates nor prunes it.
-  @backlog @mc @priority-low
+  # (10 MiB a file, ten files a thread, 512 MiB and 14 days in all). The MC rotates in
+  # provider_log.ex and prunes in provider_log/retention.ex.
+  @mc @priority-low
   Scenario: Provider event logs rotate at 10 MiB and keep ten files for each thread
     Given provider event logging is on
     When a thread's provider log passes 10 MiB
@@ -363,7 +372,7 @@ Feature: MC diagnostics
 
   # Upstream #29770: delegated thread IDs share a long prefix, so every delegated thread of one
   # parent wrote into the same provider log.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Delegated threads each get their own provider event log
     Given provider event logging is on
     And "parent" delegated two tasks whose thread IDs share a prefix longer than a log name holds
@@ -371,7 +380,7 @@ Feature: MC diagnostics
     Then each writes its events to a provider log of its own
     And a thread with a short ID keeps its log's name
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Old and excess provider event logs are removed
     Given provider event logging is on
     And the provider logs hold files older than 14 days and more than 512 MiB in all
@@ -381,7 +390,7 @@ Feature: MC diagnostics
     And the file a thread is still writing to is kept
 
   # Upstream #23274: a running server held every finished thread's current log as in use, so neither limit reclaimed it.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A finished thread's provider log falls under the limits while the MC keeps running
     Given provider event logging is on
     And a thread wrote its provider log and has written nothing since the last check
@@ -389,7 +398,7 @@ Feature: MC diagnostics
     Then that thread's log is removed like any other once it is older than 14 days
     And it counts as removable when the logs pass 512 MiB
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Provider events outside any thread share one log
     Given provider event logging is on
     When a provider sends an event that belongs to no thread
@@ -456,7 +465,8 @@ Feature: MC diagnostics
     And they hold no environment values and no credential for the "hal-c2" server
 
   # Upstream #24556: signed asset and upload URLs carry their token in the path, so they get no HTTP span.
-  @backlog @mc @priority-high
+  # The MC traces them with the token replaced by a redaction marker instead.
+  @mc @priority-high
   Scenario Outline: Traces never record a signed URL's token
     Given tracing is enabled on the MC
     When a client uses <url>
@@ -466,7 +476,12 @@ Feature: MC diagnostics
       | url                      |
       | a signed asset URL       |
       | an attachment upload URL |
-      | a webhook URL            |
+
+    # The MC has no webhook route yet.
+    @backlog
+    Examples:
+      | url           |
+      | a webhook URL |
 
   # The triage command is run by an operator next to an installed HAL-C2, with or without an
   # MC running.
@@ -548,3 +563,62 @@ Feature: MC diagnostics
     And it reads the source at the installed release tag, not the latest source
     And it does not patch the installed source
     And it files a report only after the user explicitly agrees
+
+  # Upstream #32905: every status refresh of a repository without a remote counted as a failure.
+  @backlog @mc @priority-low
+  Scenario: A repository without a remote adds no failures to diagnostics
+    Given a project's repository has no remote
+    When its git status refreshes
+    Then diagnostics count no failure for it
+  # Upstream #34488: a failed stdout log write on a full disk crashed the MC process.
+  @backlog @mc
+  Scenario: A full disk does not crash the MC through a failed log write
+    Given the filesystem holding the MC's log output becomes completely full
+    When the MC writes log lines while handling requests
+    Then the MC absorbs the log-write failure and stays running instead of crashing
+
+  # Upstream #28192: when hal-c2 triage's launched agent exited non-zero, triage stopped silently without pointing at the prompt.
+  @backlog @mc @priority-low
+  Scenario: When the triage agent fails to start, hal-c2 triage points at the written prompt
+    Given Codex or Claude is installed but exits with a non-zero status when started
+    When the operator runs "hal-c2 triage"
+    Then the command exits with the agent's status and prints which agent exited and its exit code
+    And it prints the paths to "prompt.md" and "context.md" along with the launch prompt so the operator can run an agent manually
+  # Upstream #35378: desktop startup log pruning parsed backup suffixes with Number(), deleting
+  # non-canonical neighbour files such as ".04", ".4.0", ".4e0", ".0x4" and ".+4".
+  @backlog @desktop @priority-low
+  Scenario Outline: Desktop startup log pruning keeps files whose suffix rotation never creates
+    Given the desktop log folder holds "<name>" beside the rotating log backups
+    When the desktop app starts and prunes overflow log backups
+    Then "<name>" is kept while canonical overflow backups above the retention limit are removed
+
+    Examples:
+      | name                 |
+      | server-child.log.04  |
+      | server-child.log.4.0 |
+      | server-child.log.4e0 |
+      | server-child.log.0x4 |
+      | server-child.log.+4  |
+
+  # Upstream #33782: triage follows the draft when you switch machines.
+  @backlog @mc @shared
+  Scenario: A triage draft follows its destination
+    When the user moves an unsent triage draft to another machine
+    Then the destination prepares its own context and playbook
+    And the draft links the new playbook while preserving edits made during the move
+
+  # Upstream #33782: triage follows the draft when you switch machines.
+  @backlog @mc @shared @priority-high
+  Scenario: A failed triage move keeps the original draft
+    Given the destination cannot prepare triage
+    When the user moves a triage draft there
+    Then the draft stays on the original machine and the user sees the reason
+
+  # Upstream #35975: Codex protocol records from a shared app-server were written to _global
+  # instead of the thread's own protocol log file.
+  @backlog @mc @priority-low
+  Scenario: Codex protocol records are written to the log of the thread they belong to
+    Given two Codex threads share one Codex app-server process
+    When protocol records arrive carrying a thread identifier
+    Then each record is written to that thread's own protocol log
+    And records without a thread identifier are written to the global protocol log

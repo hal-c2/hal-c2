@@ -44,6 +44,7 @@ Item {
     property string beforePreviousId: ""
     property string nextId: ""
     property bool readOnly: false
+    property bool highlighted: false
     // A heading's level, 1 to 6 (0 or none counts as 2).
     property int level: 0
     // A code block's language ("" for none).
@@ -106,7 +107,7 @@ Item {
     // A drawn bullet or numbered item has its marker drawn with its text, as
     // the chat draws a list; the lead keeps the indent that nests it. A text
     // the brick would read out of the item keeps its marker in the lead.
-    readonly property string marker: drawn && editor === null && (kind === "bullet" || kind === "numbered") && !leavesItem(markdownLead.replace(/^ +/, ""), text) ? markdownLead.replace(/^ +/, "") : ""
+    readonly property string marker: drawn && editor === null && (kind === "bullet" || kind === "numbered") && !leavesItem(block.markdownLead.replace(/^ +/, ""), text) ? block.markdownLead.replace(/^ +/, "") : ""
     // What the brick draws: an item's further lines are indented under its
     // marker, so a second paragraph stays in the item.
     // Code is drawn inside a fence longer than any it holds.
@@ -243,6 +244,18 @@ Item {
         border.color: Theme.palette.color("border", "#191919")
     }
 
+    // The mark a Space search hit leaves: above the block's own backgrounds, below its content.
+    Rectangle {
+        objectName: "spaceBlockHighlight"
+        anchors.fill: parent
+        anchors.topMargin: 1
+        anchors.bottomMargin: 1
+        radius: Theme.radiusMd
+        visible: block.highlighted
+        color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), Theme.appearance === "dark" ? 0.22 : 0.14)
+        border.color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), 0.55)
+    }
+
     SpaceBlockImage {
         id: picture
 
@@ -375,22 +388,22 @@ Item {
                 Item {
                     id: blockLine
 
-                    readonly property real leadWidth: markdownLead.visible ? markdownLead.implicitWidth + Theme.space.sm : 0
+                    readonly property real leadWidth: leadText.visible ? leadText.implicitWidth + Theme.space.sm : 0
                     readonly property real tickWidth: spaceTick.visible ? spaceTick.implicitWidth + 8 : 0
-                    readonly property real tailWidth: markdownTail.visible ? markdownTail.implicitWidth : 0
+                    readonly property real tailWidth: tailText.visible ? tailText.implicitWidth : 0
                     readonly property real availWidth: Math.max(0, width - leadWidth - tickWidth - tailWidth)
 
                     Layout.fillWidth: true
                     implicitHeight: Math.max(
-                        markdownLead.visible ? markdownLead.implicitHeight : 0,
+                        leadText.visible ? leadText.implicitHeight : 0,
                         spaceTick.visible ? spaceTick.implicitHeight : 0,
                         scroller.visible ? scroller.implicitHeight : 0,
-                        markdownTail.visible ? markdownTail.implicitHeight : 0
+                        tailText.visible ? tailText.implicitHeight : 0
                     )
 
                     // Under the line above, as the MC writes it: a section's summary under its tag.
                     Text {
-                        id: markdownLead
+                        id: leadText
 
                         objectName: "spaceMarkdownLead:" + block.text
                         visible: text.length > 0
@@ -608,7 +621,7 @@ Item {
                     }
 
                     Text {
-                        id: markdownTail
+                        id: tailText
 
                         objectName: "spaceMarkdownTail:" + block.text
                         visible: block.markdownTail.length > 0
