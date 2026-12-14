@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34698
 #   https://github.com/pingdotgg/t3code/pull/27148
 #   https://github.com/pingdotgg/t3code/pull/23157
 #   https://github.com/pingdotgg/t3code/pull/22970
@@ -8,6 +9,7 @@
 #   apps/web/src/components/settings/IntegrationsSettings.tsx (Import from, browser profiles)
 #   apps/desktop/src/preview/BrowserImport (browser and profile discovery, running detection, cookie reading and writing)
 #   plugins/browser-import (the plugin importing belongs to now; its own scenarios are features/plugins/browser-import.feature)
+#   https://github.com/pingdotgg/t3code/pull/29243
 
 @plugin-browser-import @priority-low
 Feature: Importing cookies from another browser
@@ -109,7 +111,22 @@ Feature: Importing cookies from another browser
       Then the user is told that browser profile no longer exists
       And no file outside Chrome's own folder is read
 
+    # Upstream #29243: Linux browsers were only looked for under ~/.config, ignoring XDG_CONFIG_HOME.
+    @backlog @desktop
+    Scenario: Linux browsers are found under XDG_CONFIG_HOME
+      Given the user is on Linux with XDG_CONFIG_HOME set to "~/cfg"
+      And Chrome keeps its profiles in "~/cfg/google-chrome"
+      When the user chooses to import cookies
+      Then Chrome's profiles are offered
+
   Rule: Importing
+
+    # Upstream #34698: an emptied browser cookie jar imports as empty instead of failing.
+    @backlog @desktop
+    Scenario: A wiped browser cookie database imports as empty
+      Given a browser profile has a valid cookie database with no tables
+      When the user imports its cookies
+      Then the import reports zero cookies without a read error
 
     @backlog @desktop
     Scenario: Importing into an existing profile

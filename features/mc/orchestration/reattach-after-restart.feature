@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24538
 #   apps/server-ex/lib/hal_c2/subprocess.ex (Exile stops a program with its owner, not with the VM)
 #   apps/server-ex/lib/hal_c2/subprocess/orphans.ex (the records a boot reads, the kill this falls back to)
 #   apps/server-ex/lib/hal_c2/orchestration/recovery.ex (what a boot does to a turn it could not reattach)
@@ -9,6 +10,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/254 (a resume beside a program still working)
 #   apps/server-ex/lib/hal_c2/subprocess/durable.ex, https://github.com/hal-c2/hal-c2/issues/2111
 #     (a revocation the program's files refused is kept in the MC's own data)
+#   https://github.com/pingdotgg/t3code/pull/34833
 #
 # A program started without durability, as every scenario of
 # recovery-and-idle-sessions.feature's is, still dies at the next boot.
@@ -391,6 +393,22 @@ Feature: Reattaching to provider programs after a restart
       And the MC restarts
       Then the provider process of "t1" is the one that was running
       And a call with that credential is refused with "invalid_mcp_credential"
+
+    # Upstream #24538: restarting the MC cancelled a yielded root Codex command after its turn ended without waking its caller.
+    @backlog @mc @plugin-codex
+    Scenario: An MC restart that cancels a yielded Codex command still wakes its caller
+      Given a Codex turn yielded a root background command with completion notification promised and its turn ended
+      When the MC restarts and cancels that orphaned command
+      Then the caller thread is woken with the command's cancellation notice
+
+    # Upstream #34833: restart recovery skipped waking delegated child threads that were waiting
+    # on background work when the MC stopped, leaving the parent waiting forever.
+    @backlog @priority-high
+    Scenario: Restart recovery wakes a delegated child that was waiting on background work
+      Given a delegated child thread ended its turn waiting on a background command
+      And the MC restarts while that background work is lost with the stop
+      When recovery finishes on boot
+      Then the child thread is woken so it can finish and report back to its parent
 
   Rule: Still to come
 

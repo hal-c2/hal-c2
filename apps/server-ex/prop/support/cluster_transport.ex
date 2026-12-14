@@ -13,7 +13,7 @@ defmodule HalC2.Prop.ClusterTransport do
   def install do
     if :ets.whereis(@table) != :undefined, do: :ets.delete(@table)
     :ets.new(@table, [:named_table, :public])
-    :ets.insert(@table, [{:owner, self()}, {:connected, []}])
+    :ets.insert(@table, [{:owner, self()}, {:connected, []}, {:allowed, []}])
     Application.put_env(:hal_c2, :cluster_transport, __MODULE__)
   end
 
@@ -25,6 +25,11 @@ defmodule HalC2.Prop.ClusterTransport do
   def connected, do: :ets.lookup_element(@table, :connected, 2)
 
   def disconnect(mc), do: :ets.insert(@table, {:connected, List.delete(connected(), mc)})
+
+  @doc "Every id `HalC2.Cluster` has let connect under its own name, as `net_kernel` keeps them."
+  def allowed, do: :ets.lookup_element(@table, :allowed, 2)
+
+  def allow(ids), do: :ets.insert(@table, {:allowed, Enum.uniq(allowed() ++ ids)})
 
   def send(mc, message), do: Kernel.send(owner(), {:cluster_sent, mc, message})
 

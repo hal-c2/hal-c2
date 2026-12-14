@@ -1,8 +1,8 @@
 # Sources:
-#   apps/desktop-ljos/shell/src/controllers/theme/mod.rs (Themes: the standard look and the system accent)
-#   apps/desktop-ljos/shell/src/controllers/theme/color.rs (with_accent)
+#   apps/desktop/shell/src/controllers/theme/mod.rs (Themes: the standard look and the system accent)
+#   apps/desktop/shell/src/controllers/theme/color.rs (with_accent)
 #   Apple Human Interface Guidelines, "Color": apps follow the accent colour the user picks
-#   Proved today by apps/desktop-ljos/shell/tests/hub/theme.rs (the system's accent) and
+#   Proved today by apps/desktop/shell/tests/hub/theme.rs (the system's accent) and
 #   theme_prop.rs; no Gherkin step sets the system's accent yet.
 
 @desktop @backlog-desktop

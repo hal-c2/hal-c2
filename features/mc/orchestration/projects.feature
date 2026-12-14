@@ -1,8 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31661
 #   https://github.com/pingdotgg/t3code/pull/17340
 #   https://github.com/pingdotgg/t3code/pull/20035
 #   https://github.com/pingdotgg/t3code/pull/13129
 #   https://github.com/pingdotgg/t3code/pull/19202
+#   https://github.com/pingdotgg/t3code/pull/32359
+#   https://github.com/pingdotgg/t3code/pull/32342
 #   apps/server-ex/lib/hal_c2/projects.ex (projects.mutate: project.create, project.update,
 #     project.delete; which project a folder belongs to; repository identity)
 #   apps/server/src/project/RepositoryIdentityResolver.ts,
@@ -14,6 +17,9 @@
 #   apps/server/src/project/ProjectService.ts (create, update, bootstrap, forced delete),
 #     apps/server/src/project/ProjectEnrichmentService.ts (background repository and icon lookups)
 #   packages/shared/src/path.ts (the same folder written with a trailing separator or another case)
+#   https://github.com/pingdotgg/t3code/pull/35005
+#   https://github.com/pingdotgg/t3code/pull/35080
+#   https://github.com/pingdotgg/t3code/pull/21574
 Feature: Projects on an MC
   A project is a workspace folder on the MC with its own settings. Threads live
   in projects.
@@ -144,6 +150,13 @@ Feature: Projects on an MC
     Given project "outer" has "~/code" and project "inner" has "~/code/app"
     Then "~/code/app/src" belongs to project "inner"
     And "~/code/other" belongs to project "outer"
+
+  # Upstream #31661: t3 project add brings back an archived project instead of refusing it.
+  @backlog @mc
+  Scenario: Adding an archived folder from the command line restores its project
+    Given the folder belongs to an archived project
+    When the user adds that folder again from the command line
+    Then the same project becomes active and the command reports its restoration
 
   Rule: A project knows the repository its folder is a checkout of, so clients can
     group checkouts of one repository on different machines
@@ -370,3 +383,47 @@ Feature: Projects on an MC
     And the provider that thread would use is switched off
     When the MC starts in "~/code/app"
     Then the MC finishes starting with the project and no new thread
+
+  # Upstream #32359: a project's repository read as none once a minute while it refreshed, so it
+  # split out of its repository's group.
+  @backlog @mc
+  Scenario: A project keeps its repository while the MC checks it again
+    Given project "p1" is a checkout of "github.com/acme/shop"
+    When the MC is checking the repository again
+    Then project "p1" is still a checkout of "github.com/acme/shop"
+
+  # Upstream #32342: No project threads were turned off without a reason when the data folder sat
+  # inside a git repository.
+  @backlog @mc
+  Scenario: No project threads say why they are unavailable
+    Given the MC's data folder is inside the git repository "~/work"
+    When an agent starts a No project thread
+    Then it is refused naming the data folder and "~/work"
+    And it says to move that repository's ".git" or the data folder elsewhere
+    And the MC logs the same reason once
+  # Upstream #35005: when a repository has a single default remote set via "gh repo set-default"
+  # (remote.<name>.gh-resolved = base), project repository identity now prefers it ahead of
+  # upstream and origin.
+  @backlog @mc
+  Scenario: Repository identity follows the default remote chosen with gh repo set-default
+    Given a project repository has both an "origin" fork remote and a single remote configured as the gh default base
+    When the MC resolves the project's repository identity
+    Then it uses the gh default remote ahead of "upstream" and "origin"
+
+  # Upstream #35080: Git remote URLs containing spaces (such as Azure DevOps project names)
+  # failed URL parsing and left the project with no repository identity.
+  @backlog @mc
+  Scenario: A project whose Git remote URL contains spaces resolves its repository identity
+    Given a project repository has a Git remote URL whose path contains a space
+    When the MC resolves the project's repository identity
+    Then it parses the remote URL and resolves the project's repository identity instead of leaving it blank
+
+    # Upstream #21574: repository identity also resolves gh-resolved OWNER/REPO marks to the
+    # matching fetch remote on that host, keeping upstream/origin/alphabetical fallback when
+    # missing, ambiguous, or unmatched.
+    @backlog @mc
+    Scenario: Repository identity resolves a gh-resolved OWNER/REPO remote and falls back when unmatched
+      Given a fork checkout with remotes "origin" and "upstream" has remote.origin.gh-resolved set to "octocat/shop"
+      When the MC resolves the project repository identity
+      Then the project identity uses the fetch remote matching "octocat/shop" with its real remote name and URL
+      But when gh-resolved marks are ambiguous or match no fetch remote the MC falls back to upstream, then origin, then alphabetical order

@@ -7,6 +7,7 @@
 #   https://github.com/pingdotgg/t3code/pull/14140
 #   https://github.com/pingdotgg/t3code/pull/8645
 #   https://github.com/pingdotgg/t3code/pull/22904
+#   https://github.com/pingdotgg/t3code/pull/33676
 #   docs/user/source-control.md (Troubleshooting)
 #   packages/contracts/src/vcs.ts (VcsProcessExitError, VcsProcessTimeoutError, VcsOutputLimitError, VcsProcessSpawnError, VcsRepositoryDetectionError, VcsUnsupportedOperationError)
 #   packages/contracts/src/git.ts (GitManagerError, GitPullRequestMaterializationError, TextGenerationError)
@@ -335,3 +336,11 @@ Feature: When source control goes wrong
       | action                                 |
       | starts a thread in a new worktree from |
       | switches the checkout to               |
+
+  # Upstream #33676: a proxy's 403 with Retry-After was read as a GitHub rate limit and paused reads.
+  @backlog @mc @plugin-github
+  Scenario: A 403 that is not GitHub's rate limit does not pause reads
+    Given a proxy in front of GitHub answers with a 403 and a Retry-After header
+    When the MC reads a pull request
+    Then the read fails saying GitHub returned HTTP 403
+    And the MC's later GitHub reads are still sent
