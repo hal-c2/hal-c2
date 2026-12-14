@@ -849,7 +849,7 @@ FocusScope {
                         anchors.bottom: parent.bottom
                         width: parent.width
                         height: card.radius
-                        color: parent.color
+                        color: headerFill.color
                     }
                 }
 
