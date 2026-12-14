@@ -131,7 +131,7 @@ Rectangle {
             spacing: Theme.space.xs
 
             Item {
-                Layout.preferredHeight: Theme.space.sm
+                implicitHeight: Theme.space.sm
             }
 
             ShellTextField {
@@ -224,7 +224,7 @@ Rectangle {
             Repeater {
                 model: inspector.needs
 
-                delegate: ColumnLayout {
+                delegate: Item {
                     id: need
 
                     required property var modelData
@@ -233,24 +233,32 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space.md
                     Layout.rightMargin: Theme.space.md
-                    spacing: 2
+                    implicitWidth: needCol.implicitWidth
+                    implicitHeight: needCol.implicitHeight
 
-                    Label {
-                        objectName: "nodeGrantConsent"
-                        Layout.fillWidth: true
-                        text: need.modelData.consent
-                        color: Theme.palette.color("warningForeground", "#f59e0b")
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.meta.size
-                    }
+                    ColumnLayout {
+                        id: needCol
 
-                    ShellButton {
-                        objectName: "nodeGrant"
-                        visible: !inspector.readOnly
-                        primary: true
-                        text: qsTr("Grant")
-                        Accessible.name: qsTr("Grant: %1").arg(need.modelData.consent)
-                        onClicked: Shell.dispatch("flow.grant", { flowId: inspector.flowId, nodeId: need.modelData.nodeId, permission: need.modelData.permission, scope: need.modelData.scope })
+                        width: parent.width
+                        spacing: 2
+
+                        Label {
+                            objectName: "nodeGrantConsent"
+                            Layout.fillWidth: true
+                            text: need.modelData.consent
+                            color: Theme.palette.color("warningForeground", "#f59e0b")
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.type.meta.size
+                        }
+
+                        ShellButton {
+                            objectName: "nodeGrant"
+                            visible: !inspector.readOnly
+                            primary: true
+                            text: qsTr("Grant")
+                            Accessible.name: qsTr("Grant: %1").arg(need.modelData.consent)
+                            onClicked: Shell.dispatch("flow.grant", { flowId: inspector.flowId, nodeId: need.modelData.nodeId, permission: need.modelData.permission, scope: need.modelData.scope })
+                        }
                     }
                 }
             }
@@ -258,7 +266,7 @@ Rectangle {
             Repeater {
                 model: inspector.granted
 
-                delegate: RowLayout {
+                delegate: Item {
                     id: grant
 
                     required property var modelData
@@ -267,23 +275,31 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space.md
                     Layout.rightMargin: Theme.space.md
-                    spacing: Theme.space.xs
+                    implicitWidth: grantRow.implicitWidth
+                    implicitHeight: grantRow.implicitHeight
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Granted %1: %2").arg(grant.modelData.permission).arg(inspector.scopeText(grant.modelData.scope))
-                        color: inspector.foreground
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.meta.size
-                    }
+                    RowLayout {
+                        id: grantRow
 
-                    ShellButton {
-                        objectName: "nodeRevoke"
-                        visible: !inspector.readOnly
-                        subtle: true
-                        text: qsTr("Revoke")
-                        Accessible.name: qsTr("Revoke %1").arg(grant.modelData.permission)
-                        onClicked: Shell.dispatch("flow.revoke", { flowId: inspector.flowId, nodeId: grant.modelData.nodeId, permission: grant.modelData.permission })
+                        width: parent.width
+                        spacing: Theme.space.xs
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Granted %1: %2").arg(grant.modelData.permission).arg(inspector.scopeText(grant.modelData.scope))
+                            color: inspector.foreground
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.type.meta.size
+                        }
+
+                        ShellButton {
+                            objectName: "nodeRevoke"
+                            visible: !inspector.readOnly
+                            subtle: true
+                            text: qsTr("Revoke")
+                            Accessible.name: qsTr("Revoke %1").arg(grant.modelData.permission)
+                            onClicked: Shell.dispatch("flow.revoke", { flowId: inspector.flowId, nodeId: grant.modelData.nodeId, permission: grant.modelData.permission })
+                        }
                     }
                 }
             }
@@ -297,7 +313,7 @@ Rectangle {
             Repeater {
                 model: inspector.spec ? inspector.spec.config : []
 
-                delegate: ColumnLayout {
+                delegate: Item {
                     id: field
 
                     required property var modelData
@@ -307,126 +323,134 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space.md
                     Layout.rightMargin: Theme.space.md
-                    spacing: 2
+                    implicitWidth: fieldCol.implicitWidth
+                    implicitHeight: fieldCol.implicitHeight
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: field.modelData.label
-                        color: inspector.foreground
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.type.meta.size
-                        font.weight: Font.Medium
-                    }
+                    ColumnLayout {
+                        id: fieldCol
 
-                    Label {
-                        Layout.fillWidth: true
-                        visible: text.length > 0
-                        text: field.modelData.description ?? ""
-                        color: inspector.muted
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.caption.size
-                    }
+                        width: parent.width
+                        spacing: 2
 
-                    ShellTextField {
-                        objectName: "control"
-                        Layout.fillWidth: true
-                        visible: ["text", "secret", "number"].indexOf(field.modelData.type) >= 0
-                        enabled: !inspector.readOnly
-                        echoMode: field.modelData.type === "secret" ? TextInput.Password : TextInput.Normal
-                        inputMethodHints: field.modelData.type === "number" ? Qt.ImhFormattedNumbersOnly : Qt.ImhNone
-                        text: field.value === undefined || field.value === null ? "" : String(field.value)
-                        Accessible.name: field.modelData.label
-                        onEditingFinished: {
-                            if (field.modelData.type !== "number")
-                                inspector.setConfig(field.modelData.key, text);
-                            else if (text.trim().length === 0)
-                                inspector.setConfig(field.modelData.key, null);
-                            else if (!isNaN(Number(text)))
-                                inspector.setConfig(field.modelData.key, Number(text));
+                        Label {
+                            Layout.fillWidth: true
+                            text: field.modelData.label
+                            color: inspector.foreground
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.type.meta.size
+                            font.weight: Font.Medium
                         }
-                    }
 
-                    ShellTextArea {
-                        objectName: "control"
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(96, implicitHeight)
-                        visible: ["longText", "list", "object"].indexOf(field.modelData.type) >= 0
-                        enabled: !inspector.readOnly
-                        placeholderText: field.modelData.type === "list" ? qsTr("One per line") : ""
-                        text: {
-                            const value = field.value;
-                            if (field.modelData.type === "list")
-                                return (value ?? []).join("\n");
-                            if (field.modelData.type === "object")
-                                return value === undefined || value === null ? "" : JSON.stringify(value, null, 2);
-                            return value ?? "";
+                        Label {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: field.modelData.description ?? ""
+                            color: inspector.muted
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.type.caption.size
                         }
-                        Accessible.name: field.modelData.label
-                        onEditingFinished: {
-                            if (field.modelData.type === "list") {
-                                inspector.setConfig(field.modelData.key, text.split("\n").map(line => line.trim()).filter(line => line.length > 0));
-                            } else if (field.modelData.type === "object") {
-                                try {
-                                    inspector.setConfig(field.modelData.key, text.trim().length === 0 ? null : JSON.parse(text));
-                                } catch (e) {
-                                    // Left as typed; it is not sent until it parses.
-                                }
-                            } else {
-                                inspector.setConfig(field.modelData.key, text);
+
+                        ShellTextField {
+                            objectName: "control"
+                            Layout.fillWidth: true
+                            visible: ["text", "secret", "number"].indexOf(field.modelData.type) >= 0
+                            enabled: !inspector.readOnly
+                            echoMode: field.modelData.type === "secret" ? TextInput.Password : TextInput.Normal
+                            inputMethodHints: field.modelData.type === "number" ? Qt.ImhFormattedNumbersOnly : Qt.ImhNone
+                            text: field.value === undefined || field.value === null ? "" : String(field.value)
+                            Accessible.name: field.modelData.label
+                            onEditingFinished: {
+                                if (field.modelData.type !== "number")
+                                    inspector.setConfig(field.modelData.key, text);
+                                else if (text.trim().length === 0)
+                                    inspector.setConfig(field.modelData.key, null);
+                                else if (!isNaN(Number(text)))
+                                    inspector.setConfig(field.modelData.key, Number(text));
                             }
                         }
-                    }
 
-                    ShellSwitch {
-                        objectName: "control"
-                        visible: field.modelData.type === "boolean"
-                        enabled: !inspector.readOnly
-                        checked: field.value === true
-                        Accessible.name: field.modelData.label
-                        onToggled: inspector.setConfig(field.modelData.key, checked)
-                    }
-
-                    ShellComboBox {
-                        readonly property var options: field.modelData.options ?? []
-
-                        objectName: "control"
-                        Layout.fillWidth: true
-                        visible: field.modelData.type === "choice"
-                        enabled: !inspector.readOnly
-                        outline: true
-                        model: options.map(option => option.label)
-                        disabledRows: options.map((option, index) => option.disabled === true ? index : -1).filter(index => index >= 0)
-                        currentIndex: options.findIndex(option => option.value === field.value)
-                        Accessible.name: field.modelData.label
-                        onActivated: index => {
-                            if (options[index].disabled === true)
-                                currentIndex = Qt.binding(() => options.findIndex(option => option.value === field.value));
-                            else
-                                inspector.setConfig(field.modelData.key, options[index].value);
+                        ShellTextArea {
+                            objectName: "control"
+                            Layout.fillWidth: true
+                            Layout.minimumHeight: 96
+                            visible: ["longText", "list", "object"].indexOf(field.modelData.type) >= 0
+                            enabled: !inspector.readOnly
+                            placeholderText: field.modelData.type === "list" ? qsTr("One per line") : ""
+                            text: {
+                                const value = field.value;
+                                if (field.modelData.type === "list")
+                                    return (value ?? []).join("\n");
+                                if (field.modelData.type === "object")
+                                    return value === undefined || value === null ? "" : JSON.stringify(value, null, 2);
+                                return value ?? "";
+                            }
+                            Accessible.name: field.modelData.label
+                            onEditingFinished: {
+                                if (field.modelData.type === "list") {
+                                    inspector.setConfig(field.modelData.key, text.split("\n").map(line => line.trim()).filter(line => line.length > 0));
+                                } else if (field.modelData.type === "object") {
+                                    try {
+                                        inspector.setConfig(field.modelData.key, text.trim().length === 0 ? null : JSON.parse(text));
+                                    } catch (e) {
+                                        // Left as typed; it is not sent until it parses.
+                                    }
+                                } else {
+                                    inspector.setConfig(field.modelData.key, text);
+                                }
+                            }
                         }
-                    }
 
-                    // The plugin's value, beside the user's.
-                    Label {
-                        objectName: "nodeSettingGhost"
-                        Layout.fillWidth: true
-                        visible: inspector.changed("config." + field.modelData.key)
-                        text: {
-                            if (!visible)
-                                return "";
-                            const type = field.modelData.type;
-                            if (type !== "choice")
-                                return inspector.ghost("config." + field.modelData.key, type);
-                            const base = inspector.node.base ?? ({});
-                            const option = (field.modelData.options ?? []).find(option => option.value === base["config." + field.modelData.key]);
-                            return option ? qsTr("The plugin's: %1").arg(option.label) : inspector.ghost("config." + field.modelData.key, type);
+                        ShellSwitch {
+                            objectName: "control"
+                            visible: field.modelData.type === "boolean"
+                            enabled: !inspector.readOnly
+                            checked: field.value === true
+                            Accessible.name: field.modelData.label
+                            onToggled: inspector.setConfig(field.modelData.key, checked)
                         }
-                        color: inspector.muted
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 4
-                        elide: Text.ElideRight
-                        font.italic: true
-                        font.pixelSize: Theme.type.caption.size
+
+                        ShellComboBox {
+                            readonly property var options: field.modelData.options ?? []
+
+                            objectName: "control"
+                            Layout.fillWidth: true
+                            visible: field.modelData.type === "choice"
+                            enabled: !inspector.readOnly
+                            outline: true
+                            model: options.map(option => option.label)
+                            disabledRows: options.map((option, index) => option.disabled === true ? index : -1).filter(index => index >= 0)
+                            currentIndex: options.findIndex(option => option.value === field.value)
+                            Accessible.name: field.modelData.label
+                            onActivated: index => {
+                                if (options[index].disabled === true)
+                                    currentIndex = Qt.binding(() => options.findIndex(option => option.value === field.value));
+                                else
+                                    inspector.setConfig(field.modelData.key, options[index].value);
+                            }
+                        }
+
+                        // The plugin's value, beside the user's.
+                        Label {
+                            objectName: "nodeSettingGhost"
+                            Layout.fillWidth: true
+                            visible: inspector.changed("config." + field.modelData.key)
+                            text: {
+                                if (!visible)
+                                    return "";
+                                const type = field.modelData.type;
+                                if (type !== "choice")
+                                    return inspector.ghost("config." + field.modelData.key, type);
+                                const base = inspector.node.base ?? ({});
+                                const option = (field.modelData.options ?? []).find(option => option.value === base["config." + field.modelData.key]);
+                                return option ? qsTr("The plugin's: %1").arg(option.label) : inspector.ghost("config." + field.modelData.key, type);
+                            }
+                            color: inspector.muted
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 4
+                            elide: Text.ElideRight
+                            font.italic: true
+                            font.pixelSize: Theme.type.caption.size
+                        }
                     }
                 }
             }
@@ -440,7 +464,7 @@ Rectangle {
             Repeater {
                 model: inspector.spec ? inspector.spec.inputs.map(p => ({ port: p, side: "in" })).concat(inspector.spec.outputs.map(p => ({ port: p, side: "out" }))) : []
 
-                delegate: RowLayout {
+                delegate: Item {
                     id: portRow
 
                     required property var modelData
@@ -448,36 +472,44 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space.md
                     Layout.rightMargin: Theme.space.md
-                    spacing: Theme.space.xs
+                    implicitWidth: valueRow.implicitWidth
+                    implicitHeight: valueRow.implicitHeight
 
-                    Rectangle {
-                        width: 8
-                        height: 8
-                        radius: 4
-                        color: Theme.palette.color(Graph.portColour(portRow.modelData.port.type)[0], Graph.portColour(portRow.modelData.port.type)[1])
-                    }
+                    RowLayout {
+                        id: valueRow
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: (portRow.modelData.side === "in" ? qsTr("In: %1") : qsTr("Out: %1")).arg(portRow.modelData.port.label)
-                        color: inspector.foreground
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.type.meta.size
-                    }
+                        width: parent.width
+                        spacing: Theme.space.xs
 
-                    Label {
-                        text: portRow.modelData.port.type
-                        color: inspector.muted
-                        font.pixelSize: Theme.type.caption.size
-                    }
+                        Rectangle {
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: Theme.palette.color(Graph.portColour(portRow.modelData.port.type)[0], Graph.portColour(portRow.modelData.port.type)[1])
+                        }
 
-                    ShellButton {
-                        objectName: "nodeValue:" + portRow.modelData.port.id
-                        visible: portRow.modelData.side === "out" && inspector.entry !== null && inspector.entry.status === "completed"
-                        subtle: true
-                        text: qsTr("Full value")
-                        Accessible.name: qsTr("Show the full value of %1").arg(portRow.modelData.port.label)
-                        onClicked: Shell.dispatch("flow.run.value", { flowId: inspector.flowId, runId: inspector.run.id, nodeId: inspector.node.id, port: portRow.modelData.port.id })
+                        Label {
+                            Layout.fillWidth: true
+                            text: (portRow.modelData.side === "in" ? qsTr("In: %1") : qsTr("Out: %1")).arg(portRow.modelData.port.label)
+                            color: inspector.foreground
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.type.meta.size
+                        }
+
+                        Label {
+                            text: portRow.modelData.port.type
+                            color: inspector.muted
+                            font.pixelSize: Theme.type.caption.size
+                        }
+
+                        ShellButton {
+                            objectName: "nodeValue:" + portRow.modelData.port.id
+                            visible: portRow.modelData.side === "out" && inspector.entry !== null && inspector.entry.status === "completed"
+                            subtle: true
+                            text: qsTr("Full value")
+                            Accessible.name: qsTr("Show the full value of %1").arg(portRow.modelData.port.label)
+                            onClicked: Shell.dispatch("flow.run.value", { flowId: inspector.flowId, runId: inspector.run.id, nodeId: inspector.node.id, port: portRow.modelData.port.id })
+                        }
                     }
                 }
             }
@@ -574,7 +606,7 @@ Rectangle {
             }
 
             Item {
-                Layout.preferredHeight: Theme.space.md
+                implicitHeight: Theme.space.md
             }
         }
     }
