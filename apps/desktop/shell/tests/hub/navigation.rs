@@ -563,3 +563,107 @@ fn navigation_reads_back_what_it_shows() {
         assert_eq!(n.tab(), "threads");
     });
 }
+
+/// A hub on a Mac whose shell shows settings in their own window, its
+/// preferences in `config`, with thread t1 open.
+fn windowed(config: &Path) -> Hub {
+    let hub = hub_with(
+        Launch {
+            config_dir: Some(config.to_owned()),
+            ..plain()
+        },
+        &[("t1", "First")],
+    );
+    open(&hub, "env-1:t1");
+    hub.dispatch("settings.windowed", json!({"on": true}));
+    hub
+}
+
+fn settings_route(hub: &Hub) -> Json {
+    hub.published(navigation::SETTINGS_ROUTE)
+}
+
+#[test]
+fn settings_in_their_own_window_leave_the_thread_where_it_is() {
+    let config = state();
+    let hub = windowed(config.path());
+    assert_eq!(settings_route(&hub)["kind"], "none");
+
+    run(&hub, "settings.open");
+    assert_eq!(kind(&hub), "thread", "the window keeps its thread");
+    let shown = settings_route(&hub);
+    assert_eq!(shown["kind"], "settings");
+    assert_eq!(shown["window"], true);
+    let raised = shown["raise"].as_u64().unwrap();
+
+    // Any way into a section opens it there.
+    hub.dispatch("keybindings.open", json!({}));
+    assert_eq!(kind(&hub), "thread");
+    assert_eq!(
+        settings_route(&hub)["section"],
+        navigation::KEYBINDINGS_SECTION
+    );
+    // Opening settings again brings the window forward on the same pane.
+    run(&hub, "settings.open");
+    let again = settings_route(&hub);
+    assert_eq!(again["section"], navigation::KEYBINDINGS_SECTION);
+    assert!(again["raise"].as_u64().unwrap() > raised);
+
+    // Back (Escape) closes it; so does the user closing the window.
+    hub.dispatch("settings.back", json!({}));
+    assert_eq!(settings_route(&hub)["kind"], "none");
+    assert_eq!(kind(&hub), "thread");
+    run(&hub, "settings.open");
+    hub.dispatch("settings.windowClosed", json!({}));
+    assert_eq!(settings_route(&hub)["kind"], "none");
+}
+
+#[test]
+fn settings_reopen_on_the_pane_they_were_left_on() {
+    let config = state();
+    {
+        let hub = windowed(config.path());
+        hub.dispatch("connections.open", json!({}));
+        hub.dispatch("settings.windowClosed", json!({}));
+    }
+    // A later run, from the preference.
+    let hub = windowed(config.path());
+    run(&hub, "settings.open");
+    assert_eq!(
+        settings_route(&hub)["section"],
+        navigation::CONNECTIONS_SECTION
+    );
+    // A section asked for is the one shown.
+    hub.dispatch("settings.windowClosed", json!({}));
+    hub.dispatch("settings.navigate", json!({"to": "/settings/archived"}));
+    assert_eq!(settings_route(&hub)["section"], "/settings/archived");
+}
+
+#[test]
+fn settings_stay_in_the_window_off_a_mac_or_when_the_user_says_so() {
+    let config = state();
+    std::fs::write(
+        config.path().join("preferences.json"),
+        r#"{"settingsWindow": false}"#,
+    )
+    .unwrap();
+    let hub = windowed(config.path());
+    run(&hub, "settings.open");
+    assert_eq!(kind(&hub), "settings", "the preference keeps them here");
+    assert_eq!(settings_route(&hub)["kind"], "settings");
+    assert_eq!(settings_route(&hub)["window"], Json::Null);
+    hub.dispatch("settings.back", json!({}));
+    assert_eq!(kind(&hub), "thread");
+    assert_eq!(settings_route(&hub)["kind"], "none");
+
+    // A shell that turns its own window off takes settings shown there back.
+    let other = state();
+    let hub = windowed(other.path());
+    hub.dispatch("cluster.open", json!({}));
+    hub.dispatch("settings.windowed", json!({"on": false}));
+    assert_eq!(kind(&hub), "settings");
+    assert_eq!(route(&hub)["section"], navigation::CLUSTER_SECTION);
+    hub.dispatch("settings.windowed", json!({"on": true}));
+    assert_eq!(kind(&hub), "thread", "and back to their own window");
+    assert_eq!(settings_route(&hub)["section"], navigation::CLUSTER_SECTION);
+}

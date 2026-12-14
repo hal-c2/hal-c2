@@ -1185,3 +1185,77 @@ fn every_toolbar_command_is_in_the_menu_bar() {
         assert!(commands.contains(command), "no menu item runs {command}");
     }
 }
+
+#[test]
+fn settings_open_in_a_window_of_their_own_and_closing_it_returns_the_keys() {
+    use hal_c2_shell::commands::Commands;
+    use ljos_controls::{WindowRequest, WindowSystem};
+
+    let mut example = with_thread_open(1280.0);
+    let engine = example.engine.clone();
+    let system = WindowSystem::of(&engine);
+    // As on a Mac.
+    engine
+        .write_by_name(example.root, "settingsWindow", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    let settings = find_where(&engine, example.root, &|obj| {
+        text(&engine, obj, "objectName") == "settingsWindow"
+    })
+    .expect("the shell has a settings window");
+    let shown = || engine.read_by_name(settings, "visible") == Value::Bool(true);
+    let run = |example: &mut Example, command: &str| {
+        assert!(
+            Commands::of(&engine).run(&engine, command),
+            "{command} runs"
+        );
+        example.window.settle().unwrap();
+    };
+    assert!(!shown());
+    system.take_requests();
+
+    // ⌘, opens it and gives it the keys; the thread stays in the window.
+    run(&mut example, "settings.open");
+    assert!(shown());
+    assert!(
+        system
+            .take_requests()
+            .contains(&(settings, WindowRequest::Activate)),
+        "the settings window takes the keys"
+    );
+    assert_eq!(
+        Bridge::of(&engine).published(&engine, "route").unwrap()["kind"],
+        "thread",
+        "the main window keeps its thread"
+    );
+    assert_eq!(text(&engine, example.root, "settingsActive"), "false");
+    // Titled by its pane.
+    Bridge::of(&engine).dispatch(
+        &engine,
+        "settings.navigate",
+        serde_json::json!({"to": "/settings/keybindings"}),
+    );
+    example.window.settle().unwrap();
+    assert_eq!(text(&engine, settings, "title"), "Keybindings");
+
+    // A second ⌘, brings it forward.
+    system.take_requests();
+    run(&mut example, "settings.open");
+    let requests = system.take_requests();
+    assert!(requests.contains(&(settings, WindowRequest::Raise)));
+    assert!(requests.contains(&(settings, WindowRequest::Activate)));
+    assert_eq!(text(&engine, settings, "title"), "Keybindings");
+
+    // Closing it hands the keys back to the thread's window.
+    call(&engine, settings, "close", &[]);
+    example.window.settle().unwrap();
+    assert!(!shown());
+    assert!(
+        system
+            .take_requests()
+            .contains(&(example.root, WindowRequest::Activate)),
+        "the thread window gets the keys back"
+    );
+    let closed = Bridge::of(&engine).published(&engine, "settingsRoute");
+    assert_eq!(closed.unwrap()["kind"], "none");
+}

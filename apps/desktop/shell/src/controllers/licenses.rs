@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::bridge::Bridge;
 use crate::controller::{Controller, Init, Me};
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::json::Json;
 
 pub const SECTION: &str = "/settings/open-source-licenses";
@@ -112,15 +113,16 @@ impl Controller for Licenses {
         self.active = true;
         // Read when the page opens, until it has read.
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            if opened(route) {
-                me.run(engine, |licenses, engine| licenses.open(engine));
-            }
-        });
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                if opened(route) {
+                    me.run(engine, |licenses, engine| licenses.open(engine));
+                }
+            });
         self.publish(engine);
         if self
             .bridge
-            .published(engine, "route")
+            .published(engine, SETTINGS_ROUTE)
             .is_some_and(|r| opened(&r))
         {
             self.open(engine);

@@ -37,6 +37,7 @@ use serde_json::json;
 
 use crate::bridge::Bridge;
 use crate::controller::{Controller, Init, Me};
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::json::Json;
 use crate::mc::{Mc, SubId};
 
@@ -116,22 +117,23 @@ impl Controller for SandboxSettings {
         }
         self.active = true;
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = opened(route);
-            me.run(engine, |s, engine| {
-                if open != s.open {
-                    s.open = open;
-                    if open {
-                        s.open_page(engine);
-                    } else {
-                        s.close_page(engine);
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = opened(route);
+                me.run(engine, |s, engine| {
+                    if open != s.open {
+                        s.open = open;
+                        if open {
+                            s.open_page(engine);
+                        } else {
+                            s.close_page(engine);
+                        }
                     }
-                }
+                });
             });
-        });
         self.open = self
             .bridge
-            .published(engine, "route")
+            .published(engine, SETTINGS_ROUTE)
             .is_some_and(|r| opened(&r));
         if self.open {
             self.open_page(engine);

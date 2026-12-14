@@ -52,6 +52,7 @@ use crate::bridge::Bridge;
 use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me, Window};
 use crate::controllers::menus::{Answer, Menus};
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::navigation::{Navigation, PROVIDERS_SECTION, Route, at_section};
 use crate::controllers::settings::Settings;
 use crate::controllers::terminals;
@@ -738,10 +739,11 @@ impl Controller for ProviderSettings {
         }
         self.active = true;
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = at_section(route, PROVIDERS_SECTION);
-            me.run(engine, |c, engine| c.set_open(engine, open));
-        });
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = at_section(route, PROVIDERS_SECTION);
+                me.run(engine, |c, engine| c.set_open(engine, open));
+            });
         // An environment that comes, goes, or drops changes what can be shown.
         let me = self.me.clone();
         store::on_changed(engine, move |engine| {
@@ -759,7 +761,7 @@ impl Controller for ProviderSettings {
                 }
             });
         });
-        let route = self.bridge.published(engine, "route");
+        let route = self.bridge.published(engine, SETTINGS_ROUTE);
         self.set_open(
             engine,
             route.is_some_and(|r| at_section(&r, PROVIDERS_SECTION)),
