@@ -127,12 +127,14 @@ sending an answer or restarting the agent.
 By default, environments settle inactive threads after three days and settle
 threads whose pull request merged. A closed pull request can also settle an idle
 thread. Work in progress, pending questions or approvals, and live background work
-prevent automatic settlement. An open linked pull request keeps its thread active;
-one found only on the thread's branch does not hold off settling for inactivity. With
-several linked pull requests, any one still open keeps the thread active; otherwise the one
-that finished last decides. An old closed or merged pull request does not settle work you
-resumed after it closed, and a merged pull request no longer counts once its branch has
-a new open one.
+prevent automatic settlement. An open linked pull request does not hold off settling for
+inactivity. With several linked pull requests, the thread does not settle on a merge or a
+close while any one is still open; otherwise the one that finished last decides. An old
+closed or merged pull request does not settle work you resumed after it closed, and a merged
+pull request no longer counts once its branch has a new open one. Only messages you write
+count as resuming: a turn the agent starts on its own, such as when a background command
+finishes, does not undo a merge. A pull request linked after it had already merged or closed
+is kept as a record and does not settle the thread.
 
 Change these rules in **Settings → General** on desktop, or **Settings → Thread behavior** on mobile.
 They continue to run when your apps are closed. On desktop, choose an environment at the

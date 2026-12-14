@@ -17,6 +17,9 @@ defmodule HalC2.Usage.Pricing do
   # Locally generated messages, and bare family names that span generations.
   @unpriceable MapSet.new(~w(<synthetic> synthetic opus sonnet haiku fable))
 
+  # Table prefixes of the model makers themselves, whose rate a bare name takes.
+  @makers MapSet.new(~w(anthropic deepseek gemini meta mistral openai xai))
+
   @doc "No rates yet."
   def empty, do: %{table: %{}, fetched_at_ms: nil, status: "unavailable"}
 
@@ -74,7 +77,15 @@ defmodule HalC2.Usage.Pricing do
   defp url, do: Application.get_env(:hal_c2, :usage_rates_url, @litellm)
 
   defp fetch do
-    case url() do
+    # Tests stand a fetch they control in for the table.
+    case Application.get_env(:hal_c2, :usage_rates_fetch) do
+      fetch when is_function(fetch, 0) -> fetch.()
+      nil -> fetch(url())
+    end
+  end
+
+  defp fetch(url) do
+    case url do
       "http" <> _ = url ->
         case :httpc.request(
                :get,
@@ -96,8 +107,9 @@ defmodule HalC2.Usage.Pricing do
   @doc """
   Projects a LiteLLM document into `%{normalized_name => rate}`. Entries without both
   an input and an output rate are dropped (half-pricing would under-report). A bare
-  name (`gpt-5` for `openai/gpt-5`) is added when no entry has it and every qualified
-  entry agrees on its rate.
+  name (`gpt-5` for `openai/gpt-5`) is added when no entry has it: at the model maker's
+  rate when a maker lists it (a reseller's markup does not count), else at the rate
+  every reseller agrees on. Entries of the same kind that disagree leave it unpriced.
   """
   def parse(%{} = document) do
     table =
@@ -113,17 +125,22 @@ defmodule HalC2.Usage.Pricing do
       end
 
     aliases =
-      Enum.reduce(table, %{}, fn {key, rate}, aliases ->
-        alias = bare(key)
+      for {key, rate} <- table,
+          alias = bare(key),
+          alias != "" and alias != key and not Map.has_key?(table, alias),
+          reduce: %{} do
+        aliases ->
+          rank = if maker?(key), do: :maker, else: :reseller
 
-        cond do
-          alias == "" or alias == key or Map.has_key?(table, alias) -> aliases
-          Map.get(aliases, alias, rate) == rate -> Map.put(aliases, alias, rate)
-          true -> Map.put(aliases, alias, :conflict)
-        end
-      end)
+          Map.update(aliases, alias, %{rank => MapSet.new([rate])}, fn ranks ->
+            Map.update(ranks, rank, MapSet.new([rate]), &MapSet.put(&1, rate))
+          end)
+      end
 
-    for {alias, rate} <- aliases, rate != :conflict, into: table, do: {alias, rate}
+    for {alias, ranks} <- aliases,
+        [rate] <- [MapSet.to_list(ranks[:maker] || ranks[:reseller])],
+        into: table,
+        do: {alias, rate}
   end
 
   def parse(_), do: %{}
@@ -183,6 +200,8 @@ defmodule HalC2.Usage.Pricing do
   end
 
   defp normalize(model), do: model |> String.trim() |> String.downcase()
+
+  defp maker?(key), do: MapSet.member?(@makers, key |> String.split("/") |> hd())
 
   defp bare(key), do: key |> String.split("/") |> List.last()
 

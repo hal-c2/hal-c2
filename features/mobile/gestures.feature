@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33852
+#   https://github.com/pingdotgg/t3code/pull/37011
 #   https://github.com/pingdotgg/t3code/pull/23205
 #   https://github.com/pingdotgg/t3code/pull/17648
 #   https://github.com/pingdotgg/t3code/pull/21401
@@ -15,6 +17,7 @@
 #   apps/mobile/src/lib/copyTextWithHaptic.ts, apps/mobile/src/components/CopyTextButton.tsx (copy feedback)
 #   apps/mobile/src/components/ControlPillMenu.android.tsx (long press opens a menu with feedback, tap keeps working)
 #   https://github.com/pingdotgg/t3code/pull/23499
+#   https://github.com/pingdotgg/t3code/pull/26578
 # The thread actions themselves are specified in features/threads/ (settle.feature,
 # snooze.feature, pinning-and-order.feature). This file covers how a phone user reaches them.
 
@@ -417,3 +420,24 @@ Feature: Touch gestures on a phone
     Then the phone gives a medium tap of feedback and the menu opens
     When the user taps the same control
     Then the control does what a tap does and no menu opens
+
+  # Upstream #26578: an un-settle while the settle still waited on the MC did nothing at all.
+  @backlog @mobile
+  Scenario: Un-settling a thread whose settle is still pending is not ignored
+    Given the user settled a thread and the MC has not answered yet
+    When the user un-settles the thread
+    Then the thread is active once the MC answers
+
+  # Upstream #33852: retain inline image zoom on iOS.
+  @backlog @mobile @priority-low
+  Scenario: An inline image stays zoomed where the user pinched
+    When the user pinches to enlarge part of a chat image on iOS and lets go
+    Then that part remains enlarged in the conversation
+    And zooming back to fit lets the user scroll the conversation again
+
+  # Upstream #37011: diagonal thread-row swipes open on Android instead of scrolling the list.
+  @backlog @mobile @priority-high
+  Scenario: A diagonal swipe opens thread actions on Android
+    Given the Android thread list is at rest
+    When the user swipes a thread sideways with some upward drift
+    Then its actions open without scrolling the list

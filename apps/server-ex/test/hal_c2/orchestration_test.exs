@@ -467,6 +467,78 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["failed", "failed", "completed"])
   end
 
+  # A queued run that comes up while its provider's plugin is gone fails before it
+  # reaches the provider, so it leaves the provider thread as it was: one for another
+  # instance takes nothing over, and the earlier runs keep their conversation.
+  test "a run that fails for its gone provider plugin leaves the provider thread alone" do
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+    on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    start_supervised!(HalC2.Orchestration.TurnWatch)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.Plugins)
+    _ = :sys.get_state(HalC2.Plugins)
+    {_, version} = HalC2.Settings.get()
+    work = %{"codex-work" => %{"driver" => "codex", "enabled" => true}}
+    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => work}, version)
+
+    thread_id = launch("hello")
+    _ = await_statuses(thread_id, ["completed"])
+    keys = ~w(id providerInstanceId nativeThreadRef lastRunOrdinal unconfirmedRunId)
+    held = &for(t <- StreamState.list(&1, "provider-thread"), do: Map.take(t, keys))
+
+    {:ok, _} = send_message(thread_id, "m2", "wait for me")
+    await_provider_turn(thread_id)
+    elsewhere = %{"modelSelection" => %{"instanceId" => "codex-work", "model" => "gpt-5.4"}}
+    {:ok, _} = send_message(thread_id, "m3", "hello", elsewhere)
+    before = thread_id |> await_statuses(["completed", "running", "queued"]) |> held.()
+    assert [%{"providerInstanceId" => "codex", "nativeThreadRef" => %{"nativeId" => _}}] = before
+
+    {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "codex"})
+    state = await_statuses(thread_id, ["completed", "failed", "failed"])
+    assert [%{"failure" => failure}] = state |> runs() |> Enum.take(-1)
+    assert failure =~ ~s(provider "codex-work" is not available)
+
+    assert held.(state) == before
+  end
+
+  # The same for a queued run whose instance was turned off in settings after it was
+  # queued, its plugin still there: it fails as it starts (`begin_turn_now/2`).
+  test "a run that fails for its provider turned off leaves the provider thread alone" do
+    start_supervised!(HalC2.Settings)
+    {_, version} = HalC2.Settings.get()
+    work = %{"codex-work" => %{"driver" => "codex", "enabled" => true}}
+    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => work}, version)
+
+    thread_id = launch("hello")
+    _ = await_statuses(thread_id, ["completed"])
+    keys = ~w(id providerInstanceId nativeThreadRef lastRunOrdinal unconfirmedRunId)
+    held = &for(t <- StreamState.list(&1, "provider-thread"), do: Map.take(t, keys))
+
+    {:ok, _} = send_message(thread_id, "m2", "wait for me")
+    await_provider_turn(thread_id)
+    elsewhere = %{"modelSelection" => %{"instanceId" => "codex-work", "model" => "gpt-5.4"}}
+    {:ok, _} = send_message(thread_id, "m3", "hello", elsewhere)
+    before = thread_id |> await_statuses(["completed", "running", "queued"]) |> held.()
+    assert [%{"providerInstanceId" => "codex", "nativeThreadRef" => %{"nativeId" => _}}] = before
+
+    {_, version} = HalC2.Settings.get()
+    off = %{"codex-work" => %{"driver" => "codex", "enabled" => false}}
+    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => off}, version)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => thread_id,
+        "holdQueue" => false
+      })
+
+    state = await_statuses(thread_id, ["completed", "interrupted", "failed"])
+    assert [%{"failure" => failure}] = state |> runs() |> Enum.take(-1)
+    assert failure =~ "turned off"
+
+    assert held.(state) == before
+  end
+
   # #2268: a provider plugin's run that crashes more than it may gives up, stopping the
   # runtime driving its turn as turning the plugin off does. The run fails naming the
   # plugin, the message queued behind it comes up and fails naming the missing
@@ -2235,6 +2307,44 @@ defmodule HalC2.OrchestrationTest do
 
       assert %{"status" => "queued", "queuePosition" => 1} =
                StreamState.get(current(thread_id), "run")[run_id]
+    end
+
+    # A completed run on a thread its queue may not run on releases nothing held, or
+    # what no person wrote would start as soon as the thread is unarchived.
+    test "a held unattended run on an archived thread stays held when a run completes" do
+      thread_id = launch("hello")
+      [first] = runs(await_statuses(thread_id, ["completed"]))
+      at = HalC2.Orchestration.Entities.now()
+
+      ids = %{
+        thread: thread_id,
+        run: "run-held",
+        root_node: "node-held",
+        provider_thread: first["providerThreadId"],
+        message: "m2",
+        attempt: "attempt-held",
+        instance: "codex",
+        driver: "codex"
+      }
+
+      run =
+        HalC2.Orchestration.Entities.run(ids, 2, first["modelSelection"], at)
+        |> Map.merge(%{"status" => "queued", "queuePosition" => 1, "queueHeld" => true})
+
+      message =
+        HalC2.Orchestration.Entities.message(ids, "m2", "user", "from an agent", false, at)
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"thread", thread_id, %{"s" => %{"archivedAt" => at}}},
+          {"run", "run-held", %{"s" => run}},
+          {"message", "m2", %{"s" => Map.put(message, "createdBy", "agent")}}
+        ])
+
+      assert :ok = Orchestration.start_next(thread_id)
+
+      assert %{"status" => "queued", "queueHeld" => true} =
+               StreamState.get(current(thread_id), "run")["run-held"]
     end
 
     test "a moved thread starts nothing from its queue" do

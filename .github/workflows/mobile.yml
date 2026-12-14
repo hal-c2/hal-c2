@@ -1,0 +1,214 @@
+name: mobile
+
+# The phone shell on Ljós (apps/mobile): HalC2.Mobile over
+# desktop's shell, in a Cargo workspace of its own. Its jobs build in
+# desktop's target directory, restored from desktop.yml's `test`
+# cache (the two lockfiles pin the same crates), so only the phone's own
+# crate and what its features change build cold. They never save a cache
+# of their own.
+#
+# A pull request runs only `phone`: format, unit and property tests, the QML compile check
+# and the features runner's clippy, in one job that stops at its first failure. A newer push
+# cancels the older run.
+#
+# The scenarios (`features`, three shares) run only in ci.yml's main check, which calls this
+# workflow whole on what changed since `verified` every few hours and on everything nightly,
+# and files the `main-check` issue when a job fails. A dispatch runs every job.
+
+on:
+  # The phone's crate, the shell, controllers and MC client it runs on (and the features
+  # World and steps its runner shares), and the bricks and the phone's QML it compiles.
+  # Scenarios alone do not start it, as in desktop.yml: the Ledger check in ci.yml
+  # fails one that breaks the RATCHET, and the main check runs the rest.
+  pull_request:
+    paths:
+      - "apps/mobile/**"
+      - "apps/desktop/**"
+      - "packages/qml/**"
+      - ".github/workflows/mobile.yml"
+  # ci.yml's main check.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# As desktop.yml's: rust-cache keys on the CARGO_* variables, so these
+# must match for its `test` cache to restore here.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_STRIP: debuginfo
+  CARGO_TERM_COLOR: always
+  LJOS_QT_TYPES: none
+  # Ljós from its shared runtime, as desktop.yml's test jobs, whose
+  # `test` cache this restores (the env is part of its key).
+  RUSTFLAGS: -C prefer-dynamic
+  CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+
+defaults:
+  run:
+    working-directory: apps/desktop
+
+jobs:
+  phone:
+    name: Unit tests and QML check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # The same toolchain desktop pins (apps/mobile/mise.toml
+      # follows it), read where desktop.yml reads it.
+      - &rust
+        name: Setup Rust
+        run: |
+          version="$(sed -n 's/^rust = .*version = "\([0-9.]*\)".*/\1/p' mise.toml)"
+          rustup toolchain install "$version" --profile minimal --component rustfmt,clippy
+          rustup default "$version"
+
+      - name: Format
+        working-directory: apps/mobile
+        run: cargo fmt --check
+
+      - &zig
+        name: Setup Zig
+        id: zig
+        run: |
+          version="$(sed -n 's/^zig = "\([0-9.]*\)"/\1/p' mise.toml)"
+          mkdir -p "$RUNNER_TOOL_CACHE/zig"
+          curl -fsSL "https://ziglang.org/download/$version/zig-x86_64-linux-$version.tar.xz" \
+            | tar -xJ -C "$RUNNER_TOOL_CACHE/zig"
+          echo "$RUNNER_TOOL_CACHE/zig/zig-x86_64-linux-$version" >> "$GITHUB_PATH"
+          echo "ghostty=$(grep -o 'libghostty-rs?rev=[0-9a-f]*' Cargo.lock | head -1 | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      # desktop.yml's caches, restored only.
+      - &zig-packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/zig/p
+          key: zig-packages-${{ steps.zig.outputs.ghostty }}
+
+      - &cef-version
+        name: CEF version
+        id: cef-version
+        run: |
+          echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=$HOME/cef" >> "$GITHUB_ENV"
+
+      - &cef
+        name: Restore CEF
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/cef
+          key: cef-${{ steps.cef-version.outputs.version }}
+
+      # The build's (fontconfig, ALSA) and the tests' (a session bus, a
+      # software Vulkan, a font), as desktop.yml's `test` job.
+      - &packages
+        name: Install system packages
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh pkg-config libfontconfig1-dev libasound2-dev dbus mesa-vulkan-drivers fonts-dejavu-core'
+
+      - &rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop
+          shared-key: test
+          save-if: false
+
+      # As desktop.yml's: a restored target leaves out the libcef.so
+      # the cef crate's build script copies beside the binaries.
+      - &cef-beside
+        name: CEF beside the binaries
+        run: |
+          dist=$(dirname "$(ls "$CEF_PATH"/*/*/archive.json 2>/dev/null | head -1)")
+          dir=target/x86_64-unknown-linux-gnu/debug
+          if [[ -d $dir/deps && ! -f $dir/libcef.so ]]; then
+            if [[ -f $dist/libcef.so ]]; then
+              find "$dist" -maxdepth 1 -type f -exec cp -t "$dir" {} +
+              cp -r "$dist/locales" "$dir/"
+            else
+              cargo clean --profile dev -p cef-dll-sys
+            fi
+          fi
+
+      # Every step builds in the dev profile into desktop's target, so
+      # the two share one build (`mise run mobile:check` uses release
+      # locally; the compile check is the same).
+      - name: Unit and property tests
+        working-directory: apps/mobile
+        run: cargo test --target-dir ../desktop/target --features dylib --no-fail-fast
+
+      - name: QML compile check
+        working-directory: apps/mobile
+        run: cargo run -q --target-dir ../desktop/target -p hal_c2_mobile --features dylib -- --check
+
+      # The features runner is `test = false` (opt-in), so `cargo test` and a
+      # plain clippy skip it.
+      - name: Clippy (features runner)
+        working-directory: apps/mobile
+        run: cargo clippy -q --target-dir ../desktop/target --features dylib --test features -- -D warnings
+
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
+  features:
+    name: Features (${{ matrix.shard }}/3)
+    # The phone's proof (tests/features/RATCHET, about 1,100 scenarios of
+    # default-globs.txt) is too long for one job, so it runs in three
+    # shares split by a hash of each scenario's id (HAL_C2_FEATURES_SHARD):
+    # every scenario is in exactly one, whatever default-globs.txt gains.
+    # Only in the main check (the header), after `phone`, and two at a time,
+    # so they do not hold every runner. One failing does not cancel the
+    # rest, so the `main-check` issue names every share that fails.
+    needs: [phone]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - *checkout
+      - *rust
+      - *zig
+      - *zig-packages
+      - *cef-version
+      - *cef
+      - *packages
+      - *rust-cache
+      - *cef-beside
+
+      # The scenarios RATCHET holds in this share fail the run when one
+      # stops passing.
+      - name: Run scenarios
+        working-directory: apps/mobile
+        env:
+          HAL_C2_FEATURES_SHARD: ${{ matrix.shard }}/3
+        run: cargo test -q --target-dir ../desktop/target -p hal_c2_mobile --features dylib --test features

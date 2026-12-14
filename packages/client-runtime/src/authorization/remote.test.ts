@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@hal-c2/shared/testing";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -27,24 +27,30 @@ type FetchCall = readonly [input: RequestInfo | URL, init: RequestInit];
 const recordedFetch = (...responses: ReadonlyArray<Response>) => {
   const calls: Array<FetchCall> = [];
   let responseIndex = 0;
-  const fetchFn = ((input, init) => {
-    calls.push([input, init ?? {}]);
-    const response = responses[responseIndex++];
-    if (!response) {
-      return Promise.reject(new Error("Unexpected fetch call"));
-    }
-    return Promise.resolve(response);
-  }) satisfies typeof fetch;
+  const fetchFn: typeof fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push([input, init ?? {}]);
+      const response = responses[responseIndex++];
+      if (!response) {
+        return Promise.reject(new Error("Unexpected fetch call"));
+      }
+      return Promise.resolve(response);
+    },
+    { preconnect: () => {} },
+  );
 
   return { fetchFn, calls };
 };
 
 const hangingFetch = () => {
   const calls: Array<FetchCall> = [];
-  const fetchFn = ((input, init) => {
-    calls.push([input, init ?? {}]);
-    return new Promise<Response>(() => undefined);
-  }) satisfies typeof fetch;
+  const fetchFn: typeof fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push([input, init ?? {}]);
+      return new Promise<Response>(() => undefined);
+    },
+    { preconnect: () => {} },
+  );
 
   return { fetchFn, calls };
 };

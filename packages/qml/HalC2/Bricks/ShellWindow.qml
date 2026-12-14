@@ -47,6 +47,12 @@ Window {
     readonly property var route: Shell.state.route ?? null
     // "HAL-C2 (Dev)" or "HAL-C2 (Nightly)" for a build that is not a release (StageController).
     readonly property string appName: Shell.state.stage && Shell.state.stage.label ? qsTr("HAL-C2 (%1)").arg(Shell.state.stage.label) : qsTr("HAL-C2")
+    // Settings open in a window of their own (SettingsWindow) on macOS. A
+    // shell that shows them in this window, as off a Mac, turns it off; the
+    // `settingsWindow` device preference set to false does too.
+    property bool settingsWindow: Qt.platform.os === "osx"
+    onSettingsWindowChanged: Shell.dispatch("settings.windowed", { on: settingsWindow })
+    // Settings show in this window (SettingsHost).
     readonly property bool settingsActive: route !== null && route.kind === "settings"
     // The settings section showing (js/settingsPages.js): layouts show
     // SettingsHost and hide the composer while settingsActive, and CentreHost
@@ -93,7 +99,10 @@ Window {
     // Again once the layout is there: the shell may start after the window.
     // Later, as the answer republishes sidebarWidth while it is still changing.
     onSidebarWidthChanged: Qt.callLater(reportWidth)
-    Component.onCompleted: reportWidth()
+    Component.onCompleted: {
+        reportWidth();
+        Shell.dispatch("settings.windowed", { on: settingsWindow });
+    }
     minimumWidth: 640
     minimumHeight: 400
     visible: true
@@ -112,10 +121,28 @@ Window {
         // Not there while the first-run wizard covers the window: its
         // controls would still take Tab and be read out from under it.
         visible: !welcomeWizard.visible
+        // Under the menu bar when it is in the window rather than the
+        // system's.
+        y: menuBar.inWindow ? menuBar.height : 0
         width: root.width / root.zoom
-        height: root.height / root.zoom
+        height: (root.height - y) / root.zoom
         scale: root.zoom
         transformOrigin: Item.TopLeft
+    }
+
+    SettingsWindow {
+        owner: root
+        transientParent: null
+    }
+
+    // The app's menus: the system's menu bar on macOS, in the window
+    // elsewhere when the theme asks for it.
+    AppMenuBar {
+        id: menuBar
+
+        readonly property bool inWindow: visible && !systemBar
+
+        window: root
     }
 
     // Every attached ToolTip shares one instance; this dresses it.

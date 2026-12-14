@@ -243,6 +243,95 @@ defmodule HalC2.AgentSessionsTest do
              "dev.azure.com/org/proj/_git/repo"
   end
 
+  test "a remote on its section's header line, and a bare flag continued onto the next line" do
+    config = ~s([remote "origin"] url = git@github.com:a/b.git\n[remote "up"]\n url = x\n)
+    assert AgentSessions.origin_url(config) == "git@github.com:a/b.git"
+
+    assert AgentSessions.bare?("[core]\n\tbare = true\n")
+    assert AgentSessions.bare?("[core]\n\tbare = \\\n\ttrue")
+    refute AgentSessions.bare?("[core]\n\tbare = false\n")
+    refute AgentSessions.bare?("[other]\n\tbare = true\n")
+  end
+
+  test "a git config that is not a regular file is not opened", %{app: app} do
+    config = Path.join([app, ".git", "config"])
+    File.rm!(config)
+    {_, 0} = System.cmd("mkfifo", [config])
+
+    assert {:ok, %{"candidates" => [%{"git" => %{"remoteKey" => nil}}]}} = AgentSessions.scan()
+  end
+
+  test "a source's header reads share one byte budget, and running out truncates the scan" do
+    Application.put_env(:hal_c2, :agent_sessions_scan_source_bytes, 64)
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_scan_source_bytes) end)
+
+    assert {:ok, %{"candidates" => [], "truncated" => true}} = AgentSessions.scan()
+  end
+
+  # A header read stuck in the kernel (a stalled network disk) or one that crashes
+  # costs that transcript only: the scan returns the rest within the read timeout.
+  @tag timeout: 30_000
+  test "a header read that crashes or hangs is dropped and the scan still returns the rest",
+       %{tmp_dir: dir, app: app} do
+    crash = codex_session(dir, Path.join([dir, "work", "crash"]))
+    hang = codex_session(dir, Path.join([dir, "work", "hang"]))
+
+    Application.put_env(:hal_c2, :agent_sessions_header_timeout, 500)
+
+    Application.put_env(:hal_c2, :agent_sessions_before_header, fn
+      ^crash -> raise "header read crashed"
+      ^hang -> receive do: (:never -> :ok)
+      _path -> :ok
+    end)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :agent_sessions_header_timeout)
+      Application.delete_env(:hal_c2, :agent_sessions_before_header)
+    end)
+
+    {result, log} = ExUnit.CaptureLog.with_log(fn -> AgentSessions.scan() end)
+
+    assert {:ok, %{"candidates" => [%{"path" => ^app, "threadCount" => 2}], "truncated" => true}} =
+             result
+
+    assert log =~ "agent session header unreadable: #{crash}"
+    assert log =~ "agent session header unreadable: #{hang}: :timeout"
+  end
+
+  # The index is read under the import lock, so one past a transcript's budgets
+  # names nothing rather than being read whole.
+  for {budget, env, value, index} <- [
+        {"records", :agent_sessions_max_records, 6, {:names, 7}},
+        {"bytes", :agent_sessions_max_import_bytes, 4_096, {:padding, 5_000}}
+      ] do
+    test "Codex's saved-name index past a transcript's #{budget} budget names nothing", %{
+      app: app
+    } do
+      Application.put_env(:hal_c2, unquote(env), unquote(value))
+      on_exit(fn -> Application.delete_env(:hal_c2, unquote(env)) end)
+
+      name = &(JSON.encode!(%{"id" => "codex-s1", "thread_name" => &1}) <> "\n")
+
+      lines =
+        case unquote(Macro.escape(index)) do
+          {:names, n} -> Enum.map_join(1..n, "", &name.("Saved #{&1}"))
+          {:padding, n} -> name.("Saved") <> String.duplicate("x", n) <> "\n"
+        end
+
+      File.write!(Path.join(System.get_env("CODEX_HOME"), "session_index.jsonl"), lines)
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => "p1",
+          "workspaceRoot" => app
+        })
+
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert %{"title" => "Add tests"} = thread_entity(thread("import:codex:codex-s1"))
+    end
+  end
+
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp thread_entity(state), do: state |> StreamState.list("thread") |> hd()
 
@@ -251,10 +340,10 @@ defmodule HalC2.AgentSessionsTest do
 
   defp codex_session(dir, cwd) do
     n = System.unique_integer([:positive])
-
-    jsonl(Path.join([dir, "codex", "sessions", "2026", "09", "21", "rollout-#{n}.jsonl"]), [
-      %{"type" => "session_meta", "payload" => %{"id" => "codex-#{n}", "cwd" => cwd}}
-    ])
+    File.mkdir_p!(cwd)
+    path = Path.join([dir, "codex", "sessions", "2026", "09", "21", "rollout-#{n}.jsonl"])
+    jsonl(path, [%{"type" => "session_meta", "payload" => %{"id" => "codex-#{n}", "cwd" => cwd}}])
+    path
   end
 
   defp jsonl(path, lines) do

@@ -38,9 +38,12 @@ defmodule HalC2.SourceControl.ChangeRequests do
   def for_branch(cwd, %{kind: "azure-devops"}, branch) do
     args =
       ["repos", "pr", "list", "--detect", "true", "--source-branch", branch] ++
-        ~w(--status all --top 1 --only-show-errors --output json)
+        ~w(--status all --top 20 --only-show-errors --output json)
 
-    with [%{"pullRequestId" => number} = pr | _] <- cli_json("az", args, cwd) do
+    # `--source-branch` matches a fork's branch of the same name too, newest first, so
+    # the branch's own is the newest that did not come from a fork (upstream #29817).
+    with prs when is_list(prs) <- cli_json("az", args, cwd),
+         %{"pullRequestId" => number} = pr <- Enum.find(prs, &(&1["forkSource"] == nil)) do
       change_request(
         number,
         pr["title"],

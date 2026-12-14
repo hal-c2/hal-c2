@@ -3,7 +3,7 @@ import {
   type ThreadPullRequestLink,
   type ThreadPullRequestSnapshot,
 } from "@hal-c2/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 import {
   legacyLinkedPullRequestOf,
@@ -17,18 +17,22 @@ import {
 
 // Match Hermes: these ES2023 array methods are absent on mobile, and this module runs in
 // the home thread list on every launch.
+const es2023ArrayMethods = ["toSorted", "toReversed", "toSpliced"] as const;
+let savedArrayMethodDescriptors: ReadonlyArray<PropertyDescriptor | undefined> = [];
+
 beforeEach(() => {
-  const methods = ["toSorted", "toReversed", "toSpliced"] as const;
-  const descriptors = methods.map((method) =>
+  savedArrayMethodDescriptors = es2023ArrayMethods.map((method) =>
     Object.getOwnPropertyDescriptor(Array.prototype, method),
   );
-  for (const method of methods) Reflect.deleteProperty(Array.prototype, method);
-  return () => {
-    for (const [index, method] of methods.entries()) {
-      const descriptor = descriptors[index];
-      if (descriptor) Reflect.defineProperty(Array.prototype, method, descriptor);
-    }
-  };
+  for (const method of es2023ArrayMethods) Reflect.deleteProperty(Array.prototype, method);
+});
+
+afterEach(() => {
+  for (const [index, method] of es2023ArrayMethods.entries()) {
+    const descriptor = savedArrayMethodDescriptors[index];
+    if (descriptor) Reflect.defineProperty(Array.prototype, method, descriptor);
+  }
+  savedArrayMethodDescriptors = [];
 });
 
 function snapshot(input: Partial<ThreadPullRequestSnapshot> = {}): ThreadPullRequestSnapshot {

@@ -6,7 +6,7 @@ import {
   type ServerProvider,
 } from "@hal-c2/contracts";
 import * as Duration from "effect/Duration";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
 import { createModelSelection } from "./model.ts";
 import { resolveProjectScripts, projectScriptsInheritDefaults } from "./projectScripts.ts";

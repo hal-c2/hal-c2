@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37032
+#   https://github.com/pingdotgg/t3code/pull/33452
+#   https://github.com/pingdotgg/t3code/pull/34638
+#   https://github.com/pingdotgg/t3code/pull/30312
+#   https://github.com/pingdotgg/t3code/pull/34624
 #   https://github.com/pingdotgg/t3code/pull/25437
 #   https://github.com/pingdotgg/t3code/pull/24871
 #   https://github.com/pingdotgg/t3code/pull/21314
@@ -17,6 +22,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30403
 #   https://github.com/hal-c2/hal-c2/issues/518
 #   https://github.com/pingdotgg/t3code/pull/29633
+#   https://github.com/pingdotgg/t3code/pull/24599
 #   apps/server-ex/lib/hal_c2/pull_requests/wakes.ex
 #   apps/server-ex/lib/hal_c2/pull_requests/sync.ex (the sweep that reads each link's host state)
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (@summary_selection: the review and comment marker)
@@ -31,6 +37,12 @@
 #   https://github.com/hal-c2/hal-c2/issues/984
 #   packages/contracts/src/orchestration.ts (ThreadPullRequestLink heard, ThreadPullRequestSnapshot activity)
 #   packages/contracts/src/orchestrationV2.ts (OrchestrationV2Notification pull_request source)
+#   https://github.com/pingdotgg/t3code/pull/21239
+#   https://github.com/pingdotgg/t3code/pull/27953
+#   https://github.com/pingdotgg/t3code/pull/34884
+#   https://github.com/pingdotgg/t3code/pull/35109
+#   https://github.com/pingdotgg/t3code/pull/23522
+#   https://github.com/pingdotgg/t3code/pull/24141
 Feature: A thread hears when a pull request it owns needs attention
   A thread owns the pull requests it links, while it is neither settled nor
   archived. When one of them changes in a way worth acting on, the MC tells the
@@ -562,3 +574,109 @@ Feature: A thread hears when a pull request it owns needs attention
     Given a thread watches a review thread with more replies than fit in one page
     When a reviewer edits a reply on a later page
     Then the thread reads the edited reply
+
+  # Upstream #24599: a watched pull request whose workflows wait for a maintainer's approval
+  # told the agent nothing, or read as green when the runs could not be read.
+  @backlog @mc
+  Scenario: A watched pull request whose checks await approval tells the agent once
+    Given the agent watches pull request 42
+    And the workflows of its head commit are waiting for a maintainer to approve them
+    When the MC checks the pull request
+    Then the agent is woken once for that head, told the checks await approval
+    And the hold stays through a failed read or an MC restart
+    And checks that could not be read never count as passing
+  # Upstream #21239: a pull request wake queued behind other work started after its watch had
+  # stopped, its link was gone, its head had moved or the pull request had finished.
+  @backlog @mc
+  Scenario Outline: A queued wake that went stale is dropped when its turn comes
+    Given a wake about "acme/app#7" is queued behind the running turn of "t1"
+    And "later" is queued after it
+    When <change> before the running turn ends
+    Then the wake is dropped without reaching the agent
+    And "later" runs next
+
+    Examples:
+      | change                                   |
+      | the user stops watching "acme/app#7"     |
+      | "acme/app#7" is unlinked from "t1"       |
+      | a new commit is pushed to "acme/app#7"   |
+
+  # Upstream #27953: a closed pull request whose activity could not be read kept its watch going;
+  # the watch then told the agent to watch it again, and the agent did, over and over.
+  @backlog @mc
+  Scenario: A watch on a closed pull request ends even when its activity cannot be read
+    Given "t1" watches "acme/app#12"
+    And "acme/app#12" was closed and its activity cannot be read
+    When the watch reads "acme/app#12"
+    Then the watch ends as closed
+    And a watch that gives up tells the agent to watch again only a pull request that is still open
+  # Upstream #34624: GitHub's statusCheckRollup omitted queued workflow runs that had not yet spawned jobs, waking PR watch too early.
+  @backlog @mc
+  Scenario: Pull request watch waits for queued GitHub workflow runs
+    Given a pull request watch is waiting for checks to finish on a GitHub pull request
+    And a GitHub Actions workflow run for the pull request head is queued with no check runs created yet
+    When the MC polls the pull request
+    Then the watch keeps waiting until the queued workflow run completes instead of waking as all checks passed
+  # Upstream #34884: when an agent started watching a pull request after a mid-turn self-settle
+  # request had already been deferred, turn end still settled the thread and stopped the new watch.
+  @backlog @mc @priority-high
+  Scenario: Starting a pull request watch cancels a deferred mid-turn settle
+    Given a running turn asked to settle the thread at turn end
+    When the agent starts watching a pull request later in the same turn
+    Then the deferred settle is cancelled
+    And when the turn ends, the thread stays open and the pull request watch stays active
+
+  # Upstream #35109: a sync pass that saw changes on several watched PRs sent one wake per PR,
+  # flooding the thread with back-to-back turns; combined wakes now fire once whether idle or queued,
+  # and stale PR sections are stripped if a PR is unwatched, merged, closed or superseded before promotion.
+  @backlog @mc
+  Scenario: One sync pass changing several watched pull requests wakes their thread once
+    Given a thread watches three pull requests that all change in the same sync pass
+    When the watch pass runs while the thread is idle or busy
+    Then the thread receives a single combined wake covering all three pull requests
+    And if one of those pull requests is unwatched, closed, merged or moves to a new head before a queued combined wake runs, the delivered wake is rebuilt with only the remaining current pull requests
+    And if all of them have become stale before promotion, the queued wake is cancelled
+
+  # Upstream #37032: PR watch wakes quote a bot comment's text, not its HTML.
+  @backlog @mc @shared
+  Scenario: A review wake quotes the bot's words
+    Given a review bot starts a comment with a long HTML badge followed by a warning about `Promise<void>`
+    When the comment wakes the thread
+    Then the quote omits the badge before shortening the text and keeps `Promise<void>` intact
+
+  # Upstream #33452: a failed comments read no longer hides PR check updates.
+  @backlog @mc @plugin-github
+  Scenario: A failed comment read still lets check updates wake the agent
+    Given the agent watches a pull request for check changes
+    When a check finishes and the MC can read the checks but cannot read comments
+    Then the agent wakes with the new check result
+
+  # Upstream #23522: starting a pull request watch treated the first observed head SHA as a change and woke the thread for checks and conflicts that already existed.
+  @backlog @mc
+  Scenario: Starting a pull request watch baselines existing checks and conflicts
+    Given a pull request already has completed check results or merge conflicts on its current head commit
+    When a thread starts watching that pull request
+    Then the first read establishes a baseline without waking the thread for results that already existed
+
+  # Upstream #24141: watching a pull request never woke the thread when GitHub's merge queue dropped it because the PR head's own checks stayed green.
+  @backlog @mc
+  Scenario: Watching a pull request wakes the thread when GitHub's merge queue drops it
+    Given a thread is watching a pull request queued in GitHub's merge queue whose head checks remain green
+    When GitHub removes the pull request from the merge queue
+    Then the watch wakes the thread once with the merge queue removal reason
+
+  # Upstream #34638: GitLab merge request watches lacked a cheap watch fingerprint and performed
+  # full multi-request reads on every poll while a pipeline ran.
+  @backlog @mc
+  Scenario: GitLab merge request watches check a single-query fingerprint before performing full reads
+    Given a thread is watching an open GitLab merge request whose state and checks have not changed
+    When the watcher polls the merge request
+    Then it checks a single-query GraphQL fingerprint first and skips the full multi-call read when nothing changed
+
+  # Upstream #30312: GitLab merge request watches discarded detailed_merge_status "need_rebase" and
+  # never woke the watching thread when a rebase became required.
+  @backlog @mc
+  Scenario: GitLab merge request watches wake the thread when a rebase becomes required
+    Given a thread is watching an open GitLab merge request whose head SHA and CI checks stay unchanged
+    When GitLab begins reporting that the merge request requires a rebase
+    Then the watch detects the change and wakes the thread with the rebase-required update

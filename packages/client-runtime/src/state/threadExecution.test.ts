@@ -10,7 +10,7 @@ import {
   type OrchestrationV2RunStatus,
 } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

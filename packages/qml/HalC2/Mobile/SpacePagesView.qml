@@ -169,6 +169,7 @@ ColumnLayout {
             required property string title
             required property string snippet
             required property string matchedIn
+            required property string blockId
 
             objectName: "spaceSearchHit:" + pageId
             width: ListView.view.width
@@ -178,7 +179,7 @@ ColumnLayout {
             rightPadding: 16
             topPadding: 8
             bottomPadding: 8
-            onClicked: view.screen.openPage(hit.pageId)
+            onClicked: view.screen.openPage(hit.pageId, hit.blockId)
 
             contentItem: ColumnLayout {
                 id: hitCol

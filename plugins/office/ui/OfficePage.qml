@@ -122,6 +122,20 @@ Item {
     // where anyone goes.
     property var screenRng: game.random(0x5c4ee7)
 
+    // Mishaps: a desk that catches fire as its thread fails in front of you,
+    // toast left in too long. Each is a {key, x, y, z, owner, sprayed, out,
+    // burnsOut}, `owner` the one who puts it out, keyed "desk:<seat>" or
+    // "toaster"; replaced, never changed in place. A fire that is out smokes
+    // for a while. What goes wrong draws from its own stream, so it never
+    // changes where anyone goes.
+    property var fires: []
+    property real fireOdds: 0.5
+    property real toastOdds: 0.3
+    property var funRng: game.random(0xf12e)
+    // Whether someone has the extinguisher off its bracket.
+    property bool extinguisherOut: false
+    readonly property var grumbles: [qsTr("Have you tried turning it off and on again?"), qsTr("Come on…"), qsTr("Not again"), qsTr("Is it plugged in?"), qsTr("It worked yesterday"), qsTr("Ctrl+Alt+Del!")]
+
     // What a waiting or idle person slacks off with on its screen: a
     // background and a few frames, each a list of [x, y, w, h, color] on the
     // 8×6 screen. A frame lasts a second (see updateScreens()).
@@ -584,6 +598,7 @@ Item {
                 board.progress = board.blank;
         }
         countMoves();
+        calm();
         page.seen = {};
         page.arrival = {};
         game.claims = {};
@@ -629,7 +644,11 @@ Item {
         page.outside = [];
         page.doorOpensAt = 0;
         page.primed = false;
+        // Any fire is out by now, and whoever fought it back at what it was doing.
+        const calmed = calm();
         take(page.office);
+        for (const actor of calmed)
+            actor.decide(true);
         for (const actor of Object.values(game.actors)) {
             if (actor.goal) {
                 actor.place(actor.goal.x, actor.goal.y, false);
@@ -732,6 +751,8 @@ Item {
         // The furniture follows at once, and says which tiles it takes.
         page.world = w;
         game.compile();
+        // The desks move: whatever burned on them is out.
+        calm();
         if (old)
             carry(old, w);
         page.screens = w.screens;
@@ -1265,7 +1286,7 @@ Item {
             x: seat.x,
             y: seat.y,
             face: seat.face,
-            offY: pose === "ask" ? (seat.face === 0 ? 2 : 0) : seat.offY,
+            offY: pose === "ask" || pose === "fix" || pose === "spray" ? (seat.face === 0 ? 2 : 0) : seat.offY,
             pose: pose,
             kind: "desk",
             seat: true,
@@ -1346,7 +1367,8 @@ Item {
             armchair: 1,
             chat: 3
         } : {
-            coffee: 3,
+            coffee: 5,
+            toaster: 2,
             cooler: 2,
             fridge: 1,
             vending: 1,
@@ -1356,7 +1378,7 @@ Item {
             armchair: 1,
             chat: 2
         };
-        const options = game.plan().spots.filter(s => s.area === "break" && weights[s.kind] && (!s.pets || pet) && game.free(s, actor));
+        const options = game.plan().spots.filter(s => s.area === "break" && weights[s.kind] && (!s.pets || pet) && !(s.kind === "toaster" && fireAt("toaster")) && game.free(s, actor));
         if (!options.length) {
             const free = game.nearestFree(page.world.bx + 4 + Math.floor(game.rng() * 4), 11 + Math.floor(game.rng() * 3), actor.key) ?? page.world.entrance.slice();
             const goal = {
@@ -1410,8 +1432,11 @@ Item {
     function restless(actor) {
         actor.cup = false;
         actor.until = game.now + game.between(game.rng, 15000, 45000);
-        if (game.rng() >= actor.restless)
+        // Staying put, now and then with the mug from its desk.
+        if (game.rng() >= actor.restless) {
+            actor.cup = page.funRng() < 0.25;
             return;
+        }
         let away = 0;
         for (const id of Object.keys(game.actors)) {
             const other = game.actors[id];
@@ -1432,6 +1457,188 @@ Item {
         actor.stay = stage ? game.between(game.rng, 3000, 5000) : goal.kind === "arcade" ? game.between(game.rng, 8000, 15000) : game.between(game.rng, 10000, 25000);
         if (!stage && goal.kind !== "table" && goal.kind !== "couch" && goal.kind !== "armchair" && goal.kind !== "chat")
             actor.cup = false;
+    }
+
+    // ── Mishaps ─────────────────────────────────────────────────────────────
+
+    function fireAt(key) {
+        return page.fires.find(f => f.key === key) ?? null;
+    }
+
+    function light(fire) {
+        page.fires = page.fires.filter(f => f.key !== fire.key).concat([Object.assign({
+                sprayed: 0,
+                out: 0
+            }, fire)]);
+    }
+
+    function updateFire(key, change) {
+        page.fires = page.fires.map(f => f.key === key ? Object.assign({}, f, change) : f);
+    }
+
+    function putOut(key) {
+        const fire = fireAt(key);
+        if (fire && !fire.out)
+            updateFire(key, {
+                out: game.now
+            });
+    }
+
+    // Every fire out at once and everyone back at what it was doing: the
+    // office changed under them. The ones who were fighting one.
+    function calm() {
+        page.fires = [];
+        page.extinguisherOut = false;
+        const calmed = [];
+        for (const actor of Object.values(game.actors)) {
+            if (!actor.mishap && !actor.holding)
+                continue;
+            actor.mishap = "";
+            actor.fire = "";
+            actor.holding = false;
+            calmed.push(actor);
+        }
+        return calmed;
+    }
+
+    // A thread failed in an office already drawn: now and then its computer
+    // catches fire. Its person runs for the extinguisher; a pet watches it
+    // burn out. Seen failed already, it is just a dead computer, as it is
+    // once the office catches up after being out of sight (see catchUp()).
+    function onFailure(actor) {
+        actor.grumbleAt = 0;
+        if (!page.settled || !page.primed || page.funRng() >= page.fireOdds)
+            return;
+        const seat = page.world?.seatOf[actor.key];
+        if (!seat || seat.state !== "in" || fireAt("desk:" + seat.index))
+            return;
+        const north = seat.face === 0;
+        const pet = actor.look?.pet;
+        light({
+            key: "desk:" + seat.index,
+            x: seat.x * 16,
+            y: seat.deskY * 16 - (north ? 15 : 20),
+            z: north ? (seat.y + 3) * 16 + 2 : seat.y * 16 + 3,
+            owner: actor.key,
+            burnsOut: game.now + (pet ? 9000 : 60000)
+        });
+        if (pet) {
+            actor.say(qsTr("This is fine."), 4000);
+            return;
+        }
+        actor.fire = "desk:" + seat.index;
+        actor.mishap = "fetch";
+        actor.say(game.pick(page.funRng, [qsTr("Fire!"), qsTr("FIRE!"), qsTr("Uh oh…")]), 2500);
+    }
+
+    // Done at the toaster: now and then the toast burns.
+    function burnToast(actor) {
+        if (actor.look?.pet || fireAt("toaster") || page.funRng() >= page.toastOdds)
+            return false;
+        light({
+            key: "toaster",
+            x: (page.world.bx + 2) * 16 + 4,
+            y: 12,
+            z: 65,
+            owner: actor.key,
+            burnsOut: game.now + 60000
+        });
+        actor.fire = "toaster";
+        actor.mishap = "fetch";
+        actor.say(qsTr("My toast!"), 2500);
+        return true;
+    }
+
+    // In front of the extinguisher by the break room's door.
+    function extinguisherGoal(actor) {
+        const x = game.wallX - 1, y = 4;
+        const at = game.walkable(x, y) && game.free({
+            x: x,
+            y: y
+        }, actor) ? [x, y] : game.nearestFree(x, y, actor.key);
+        if (!at) {
+            game.release(actor);
+            return null;
+        }
+        const goal = {
+            x: at[0],
+            y: at[1],
+            face: 3,
+            offY: 0,
+            pose: "grab",
+            kind: "extinguisher"
+        };
+        game.claim(actor, goal);
+        return goal;
+    }
+
+    // Where it sprays the fire from: its own seat for its desk, in front of
+    // the toaster for that. With the fire gone, back to the bracket.
+    function sprayGoal(actor) {
+        const fire = fireAt(actor.fire);
+        if (!fire || fire.out)
+            return extinguisherGoal(actor);
+        if (fire.key !== "toaster") {
+            const goal = seatGoal(actor, "spray");
+            if (goal?.kind === "desk")
+                goal.kind = "spray";
+            return goal;
+        }
+        const x = page.world.bx + 2, y = 4;
+        const at = game.free({
+            x: x,
+            y: y
+        }, actor) ? [x, y] : game.nearestFree(x, y, actor.key);
+        if (!at) {
+            game.release(actor);
+            return null;
+        }
+        const goal = {
+            x: at[0],
+            y: at[1],
+            face: 3,
+            offY: 0,
+            pose: "spray",
+            kind: "spray"
+        };
+        game.claim(actor, goal);
+        return goal;
+    }
+
+    // Each tick: foam on a fire its sprayer stands at, fires out once they
+    // burn out or their sprayer has gone, the smoke gone a while after, and
+    // now and then a word from someone at a dead computer.
+    function tendFires() {
+        const gone = [];
+        for (const fire of page.fires) {
+            const owner = game.actors[fire.owner];
+            if (!fire.out && !fire.sprayed && owner?.mishap === "spray" && owner.arrived && owner.goal?.kind === "spray")
+                updateFire(fire.key, {
+                    sprayed: game.now
+                });
+            else if (!fire.out && (game.now >= fire.burnsOut || !owner))
+                putOut(fire.key);
+            else if (fire.out && game.now >= fire.out + 6000)
+                gone.push(fire.key);
+        }
+        if (gone.length)
+            page.fires = page.fires.filter(f => !gone.includes(f.key));
+        if (page.fires.length || page.extinguisherOut)
+            page.extinguisherOut = Object.values(game.actors).some(a => a.holding);
+        if (game.ticks % 25 !== 0)
+            return;
+        for (const actor of Object.values(game.actors)) {
+            if (actor.plan !== "failed" || actor.look?.pet || !actor.arrived || actor.bubble || actor.talk)
+                continue;
+            if (!actor.grumbleAt) {
+                actor.grumbleAt = game.now + game.between(page.funRng, 3000, 8000);
+                continue;
+            }
+            if (game.now < actor.grumbleAt)
+                continue;
+            actor.say(game.pick(page.funRng, page.grumbles), 3500);
+            actor.grumbleAt = game.now + game.between(page.funRng, 9000, 20000);
+        }
     }
 
     // ── Talks ───────────────────────────────────────────────────────────────
@@ -1501,6 +1708,7 @@ Item {
             updateScreens(game.now - page.screensSeen);
             page.screensSeen = game.now;
         }
+        tendFires();
         if (page.closeTo && game.ticks % 25 === 0)
             closeRows();
         if (page.jobs.length || page.outside.length)
@@ -1525,6 +1733,19 @@ Item {
             }
         case "stand":
             return !actor.cup ? F.stand : time % 4000 < 700 ? F.sip : F.cup;
+        case "fix":
+            {
+                // Smacking the monitor, staring at it, stamping, then
+                // giving it a piece of its mind.
+                const t = (time + actor.beat * 240) % 6400;
+                if (t < 1200)
+                    return Math.floor(t / 150) % 2 ? F.stand : F.raise1;
+                if (t < 3200)
+                    return F.stand;
+                if (t < 4400)
+                    return Math.floor(t / 120) % 2 ? F.walk2 : F.walk1;
+                return F.talk;
+            }
         case "type":
         case "ask":
         case "board":
@@ -1532,6 +1753,8 @@ Item {
         case "machine":
         case "book":
         case "nap":
+        case "grab":
+        case "spray":
             return null;
         }
         return !actor.cup ? F.sit : time % 4500 < 800 ? F.sitSip : F.sitCup;
@@ -1573,14 +1796,19 @@ Item {
             const i = seat.y * page.world.cols + seat.x;
             const actor = game.actors[game.claims[i]];
             let mode = "off", slack = "";
-            if (actor && actor.goal?.kind === "desk" && (actor.ty * page.world.cols + actor.tx === i || actor.next === i)) {
+            const fire = fireAt("desk:" + seat.index);
+            if (fire && !fire.out) {
+                mode = "burning";
+            } else if (actor && actor.goal?.kind === "desk" && (actor.ty * page.world.cols + actor.tx === i || actor.next === i)) {
                 const p = actor.person;
-                mode = p.state === "failed" ? "failed" : p.state === "working" ? (p.activity ?? "idle") : "idle";
+                // Dead, but for a flicker as its person smacks it (see frameAt()).
+                const smack = (game.now + actor.beat * 240) % 6400;
+                mode = p.state === "failed" ? (actor.goal.pose === "fix" && smack >= 300 && smack < 700 ? "blink" : "dead") : p.state === "working" ? (p.activity ?? "idle") : "idle";
                 slack = slackOf(actor);
             }
             const scene = slack ? Math.floor((game.now + actor.beat * 40) / 1000) % page.slackArt[slack].frames.length : view.scene;
             // Only working screens move with the clock.
-            const phase = slack || mode === "off" || mode === "idle" || mode === "failed" ? view.phase : Math.floor(game.now / 240);
+            const phase = slack || mode === "off" || mode === "idle" || mode === "dead" || mode === "blink" ? view.phase : Math.floor(game.now / 240);
             if (view.mode === mode && view.slack === slack && view.scene === scene && view.phase === phase)
                 continue;
             view.mode = mode;
@@ -1730,7 +1958,9 @@ Item {
                 Pose { name: "arcade"; frames: [page.frame.type2, page.frame.type1]; every: 260 },
                 Pose { name: "machine"; frames: [page.frame.stand] },
                 Pose { name: "book"; frames: [page.frame.book] },
-                Pose { name: "nap"; frames: [page.frame.nap] }
+                Pose { name: "nap"; frames: [page.frame.nap] },
+                Pose { name: "grab"; frames: [page.frame.raise1] },
+                Pose { name: "spray"; frames: [page.frame.stand, page.frame.raise1]; every: [900, 300] }
             ]
             // Hidden until set up; the people in it are out of reach until
             // then too (see their Touchable).
@@ -1842,6 +2072,17 @@ Item {
                 solid: true
             }
 
+            // The fire extinguisher by the break room's door, while it is there.
+            Furniture {
+                objectName: "officeExtinguisher"
+                kind: "extinguisher"
+                tx: game.wallX - 1
+                ty: 3
+                height: 30
+                solid: true
+                empty: page.extinguisherOut
+            }
+
             // The break room, along its wall.
             Furniture {
                 kind: "fridge"
@@ -1861,6 +2102,7 @@ Item {
                 solid: true
 
                 Spot { kind: "coffee"; ty: 1; face: "up"; pose: "machine"; area: "break"; extra: ({ cup: true }) }
+                Spot { kind: "toaster"; tx: 1; ty: 1; face: "up"; pose: "machine"; area: "break"; extra: ({ cup: false }) }
             }
             Furniture {
                 kind: "cooler"
@@ -2095,7 +2337,7 @@ Item {
                     z: modelData.z
                     width: 8
                     height: 6
-                    color: art ? art.color : mode === "off" ? "#141a24" : mode === "failed" ? "#7a1f2b" : mode === "browsing" ? "#f2f4f8" : terminal ? "#0d1210" : mode === "idle" ? "#24406a" : "#1d2a44"
+                    color: art ? art.color : mode === "off" ? "#141a24" : mode === "dead" ? "#07090d" : mode === "blink" ? "#2b55d6" : mode === "burning" ? "#f08a3c" : mode === "browsing" ? "#f2f4f8" : terminal ? "#0d1210" : mode === "idle" ? "#24406a" : "#1d2a44"
                     visible: page.deskIn(modelData.seat)
 
                     Repeater {
@@ -2104,13 +2346,15 @@ Item {
                         delegate: Rectangle {
                             required property int index
 
-                            visible: screen.mode !== "off" && !screen.art
+                            visible: screen.mode !== "off" && screen.mode !== "dead" && !screen.art
                             x: screen.mode === "browsing" ? 1 : 1 + (index === 1 ? 1 : 0)
                             y: 1 + index * 2 - (screen.mode === "browsing" && index === 0 ? 1 : 0)
                             height: 1
                             width: {
-                                if (screen.mode === "failed")
-                                    return index === 1 ? 6 : 0;
+                                if (screen.mode === "blink")
+                                    return index === 1 ? 4 : 0;
+                                if (screen.mode === "burning")
+                                    return 2 + ((screen.phase + index * 2) % 5);
                                 if (screen.mode === "browsing")
                                     return index === 0 ? 8 : 2 + ((screen.phase + index * 3) % 4);
                                 if (screen.mode === "idle")
@@ -2118,8 +2362,10 @@ Item {
                                 return 1 + ((screen.phase * (index + 2) + index * 5) % 6);
                             }
                             color: {
-                                if (screen.mode === "failed")
-                                    return "#ffb3b3";
+                                if (screen.mode === "blink")
+                                    return "#ffffff";
+                                if (screen.mode === "burning")
+                                    return "#ffd84a";
                                 if (screen.mode === "browsing")
                                     return index === 0 ? "#4a90d9" : "#9aa5b0";
                                 if (screen.mode === "testing")
@@ -2149,6 +2395,42 @@ Item {
                             height: block?.[3] ?? 0
                             color: block?.[4] ?? "transparent"
                         }
+                    }
+                }
+            }
+
+            // What is on fire, being put out or smoking: a frame of the fire
+            // sheet (see OfficeArt.paintFire()).
+            Repeater {
+                model: page.fires
+
+                delegate: Item {
+                    id: fireView
+
+                    required property var modelData
+                    readonly property int sheetFrame: {
+                        const fire = modelData, now = game.now;
+                        if (fire.out)
+                            return 5 + Math.min(2, Math.floor((now - fire.out) / 1500));
+                        if (fire.sprayed)
+                            return 3 + Math.floor(now / 150) % 2;
+                        return Math.floor(now / 130) % 3;
+                    }
+
+                    objectName: "officeFire:" + modelData.key
+                    x: modelData.x
+                    y: modelData.y
+                    z: modelData.z
+                    width: 16
+                    height: 24
+                    clip: true
+                    opacity: modelData.out ? Math.max(0, 1 - (game.now - modelData.out) / 6000) : 1
+
+                    Art {
+                        x: -fireView.sheetFrame * 18
+                        width: 144
+                        height: 24
+                        draw: ctx => artist.paintFire(ctx)
                     }
                 }
             }
@@ -2351,6 +2633,14 @@ Item {
                     property string slackFor: ""
                     property real slackUntil: 0
                     readonly property int beat: game.hash(key) % 25
+                    // A fire it is fighting: "fetch"ing the extinguisher, "spray"ing
+                    // the fire, "stow"ing the extinguisher, or "" (see onFailure()).
+                    property string mishap: ""
+                    property string fire: ""
+                    property bool holding: false
+                    // When it next grumbles at its dead computer.
+                    property real grumbleAt: 0
+                    readonly property bool failing: person?.state === "failed"
                     readonly property string headIcon: goal?.pose === "nap" && tx === goal.x && ty === goal.y ? "nap" : icon
                     readonly property alias breakTime: breakTime
 
@@ -2369,8 +2659,50 @@ Item {
                         look = artist.lookFor(entry);
                         restless = game.between(game.rng, 0.15, 0.5);
                     }
+                    // Only a change: someone failed already when first seen
+                    // has no fire.
+                    onFailingChanged: {
+                        if (failing)
+                            page.onFailure(who);
+                    }
 
                     activities: [
+                        Activity {
+                            name: "fire:fetch"
+                            when: who.mishap === "fetch"
+                            goal: actor => page.extinguisherGoal(actor)
+                            stay: 500
+                            onChosen: {
+                                who.cup = false;
+                                who.icon = "";
+                            }
+                            onEnded: {
+                                const fire = page.fireAt(who.fire);
+                                who.holding = !!fire && !fire.out;
+                                who.mishap = who.holding ? "spray" : "";
+                            }
+                        },
+                        Activity {
+                            name: "fire:spray"
+                            when: who.mishap === "spray"
+                            goal: actor => page.sprayGoal(actor)
+                            stay: 2800
+                            onEnded: {
+                                page.putOut(who.fire);
+                                who.mishap = "stow";
+                            }
+                        },
+                        Activity {
+                            name: "fire:stow"
+                            when: who.mishap === "stow"
+                            goal: actor => page.extinguisherGoal(actor)
+                            stay: 400
+                            onEnded: {
+                                who.holding = false;
+                                who.fire = "";
+                                who.mishap = "";
+                            }
+                        },
                         Activity {
                             name: "asking"
                             when: who.person?.state === "asking"
@@ -2382,8 +2714,9 @@ Item {
                         },
                         Activity {
                             name: "failed"
-                            when: who.person?.state === "failed"
-                            goal: actor => page.seatGoal(actor, "sit")
+                            when: who.failing
+                            // A pet sits it out; a person tries to fix it.
+                            goal: actor => page.seatGoal(actor, actor.look?.pet ? "sit" : "fix")
                             onChosen: {
                                 who.cup = false;
                                 who.icon = "fail";
@@ -2395,8 +2728,9 @@ Item {
                             name: "working:" + kindOfWork + (kindOfWork === "planning" ? ":" + (who.person?.kind ?? "") : "")
                             when: who.person?.state === "working"
                             goal: actor => page.workGoal(actor)
+                            // Thinking goes better with a coffee.
                             onChosen: {
-                                who.cup = false;
+                                who.cup = kindOfWork === "thinking";
                                 who.icon = kindOfWork === "thinking" || kindOfWork === "delegating" ? "think" : "";
                             }
                         },
@@ -2423,6 +2757,8 @@ Item {
                             // With a cup from the machine it sits down with it
                             // in the break room, or takes it back to its desk.
                             onEnded: {
+                                if (who.goal?.kind === "toaster" && page.burnToast(who))
+                                    return;
                                 if (who.goal?.pose !== "machine" || !who.goal.cup)
                                     return;
                                 who.cup = true;
@@ -2440,6 +2776,18 @@ Item {
                         facing: who.dir
                         // A row each facing us, left and away.
                         draw: (f, row) => artist.personCell(who.look, f, [0, 1, 3][row])
+                    }
+                    // The extinguisher in its hands, behind it seen from behind.
+                    Art {
+                        objectName: "officeHeld:" + who.key
+                        visible: who.holding
+                        z: who.dir === 3 ? -1 : 1
+                        x: who.dir === 1 ? 0 : 10
+                        y: 12
+                        width: 6
+                        height: 9
+                        key: who.dir === 1
+                        draw: ctx => artist.paintHeld(ctx, who.dir === 1)
                     }
                     // Tab walks the people; a focused one shows its card as a
                     // hovered one does, and Return or Space opens its thread.
@@ -2640,9 +2988,12 @@ Item {
         // Which way a stool faces.
         property int facing: 0
         property int seed: world ? world.hash(kind + x + "," + y) : 0
+        // What usually stands there has been taken away, as the extinguisher is
+        // while someone is using it.
+        property bool empty: false
 
         Art {
-            key: furniture.seed
+            key: furniture.seed + (furniture.empty ? 0.5 : 0)
             draw: (ctx, w, h) => furniture.drawn(ctx, w, h)
         }
 
@@ -2812,7 +3163,7 @@ Item {
                     R("#c9a37a", 12, 25, 2, 4);
                     R("#c9a37a", 18, 25, 2, 4);
                     R("#c9a37a", 44, 25, 2, 4);
-                    // The coffee machine, a mug and a kettle, the sink.
+                    // The coffee machine, a mug and the toaster, the sink.
                     R(O, 2, 1, 12, 15);
                     R("#2f2b31", 3, 2, 10, 13);
                     R("#47414a", 3, 2, 10, 2);
@@ -2823,9 +3174,17 @@ Item {
                     R("#6b4226", 6, 10, 4, 1);
                     R(O, 18, 9, 5, 6);
                     R("#e8894a", 19, 10, 3, 4);
-                    R(O, 24, 6, 7, 9);
-                    R("#d0d6dd", 25, 7, 5, 7);
-                    R("#2f2b31", 26, 6, 3, 1);
+                    R(O, 25, 6, 3, 3);
+                    R(O, 28, 6, 3, 3);
+                    R("#d9a55a", 26, 7, 1, 2);
+                    R("#d9a55a", 29, 7, 1, 2);
+                    R(O, 24, 8, 8, 7);
+                    R("#c8ccd4", 25, 9, 6, 5);
+                    R("#eef0f4", 25, 9, 6, 1);
+                    R("#3a3542", 26, 9, 1, 1);
+                    R("#3a3542", 29, 9, 1, 1);
+                    R("#9aa0aa", 25, 13, 6, 1);
+                    R("#2f2b31", 31, 10, 1, 2);
                     R("#9aa5b0", 34, 16, 12, 2);
                     R("#7c8794", 35, 16, 10, 1);
                     R(O, 39, 8, 3, 8);
@@ -2981,6 +3340,29 @@ Item {
                     R(light, 2, 5, 9, 1);
                     break;
                 }
+            case "extinguisher":
+                // A fire sign over a bracket, and the extinguisher on it.
+                R(O, 3, 0, 10, 8);
+                R("#d8343a", 4, 1, 8, 6);
+                R("#ffffff", 7, 2, 2, 1);
+                R("#ffffff", 6, 3, 4, 3);
+                R("#d8343a", 7, 5, 2, 1);
+                R("#7c858f", 3, 14, 10, 2);
+                R("#5f6770", 3, 15, 10, 1);
+                if (empty)
+                    break;
+                R("rgba(0,0,0,0.25)", 4, 28, 9, 2);
+                R(O, 6, 8, 4, 3);
+                R(O, 9, 8, 4, 1);
+                R(O, 4, 10, 8, 19);
+                R("#d8343a", 5, 11, 6, 17);
+                R("#f0656a", 5, 11, 1, 16);
+                R("#a8242a", 10, 11, 1, 17);
+                R("#f2efe8", 5, 18, 6, 3);
+                R("#3a3542", 7, 9, 2, 1);
+                R(O, 12, 11, 1, 10);
+                R(O, 13, 20, 1, 3);
+                break;
             case "petBed":
                 {
                     R("rgba(0,0,0,0.2)", 1, 11, 14, 2);
@@ -4082,6 +4464,56 @@ Item {
             // A thought bubble with three dots.
             paintCell(ctx, [[], [[0, 2, 9, 5, "#ffffff"], [1, 1, 7, 7, "#ffffff"], [1, 8, 2, 1, "#ffffff"]], [[2, 4, 1, 1, "#4b4a57"], [4, 4, 1, 1, "#4b4a57"], [6, 4, 1, 1, "#4b4a57"]]], 32, 0, false);
             icon(48, z, "#9cc8ff");
+        }
+
+        // A fire's frames, 16×24 each on an 18-wide grid as a sprite sheet's are:
+        // three of flames, two of foam smothering them, three of smoke thinning
+        // out. The bottom row is where it burns.
+        function paintFire(ctx) {
+            ctx.clearRect(0, 0, 144, 24);
+            const red = "#e04a2a", orange = "#f59a23", yellow = "#ffd84a", core = "#fff1b8", soot = "rgba(58,54,64,0.8)";
+            const flames = [
+                [[[2, 16, 12, 8, red], [3, 12, 4, 4, red], [8, 10, 4, 6, red], [6, 8, 2, 4, red], [11, 13, 2, 3, red]],
+                 [[4, 17, 8, 7, orange], [4, 14, 3, 3, orange], [9, 12, 2, 5, orange], [5, 19, 6, 5, yellow], [6, 16, 2, 3, yellow], [9, 15, 1, 3, yellow], [6, 21, 4, 3, core], [7, 3, 3, 3, soot], [5, 0, 3, 3, soot]]],
+                [[[2, 16, 12, 8, red], [2, 13, 4, 3, red], [6, 9, 4, 7, red], [10, 11, 3, 5, red], [8, 6, 2, 3, red]],
+                 [[4, 17, 8, 7, orange], [3, 15, 3, 2, orange], [7, 12, 3, 5, orange], [10, 14, 2, 3, orange], [5, 19, 6, 5, yellow], [7, 15, 2, 4, yellow], [10, 17, 1, 2, yellow], [6, 21, 4, 3, core], [9, 2, 3, 3, soot], [6, 0, 2, 2, soot]]],
+                [[[2, 16, 12, 8, red], [4, 11, 3, 5, red], [9, 9, 3, 7, red], [12, 13, 2, 3, red], [3, 14, 2, 2, red], [10, 7, 2, 2, red]],
+                 [[4, 17, 8, 7, orange], [5, 13, 2, 4, orange], [9, 12, 2, 5, orange], [5, 19, 6, 5, yellow], [5, 16, 2, 3, yellow], [9, 16, 2, 3, yellow], [6, 21, 4, 3, core], [6, 3, 3, 3, soot], [8, 0, 3, 2, soot]]]
+            ];
+            for (const [i, [main, over]] of flames.entries())
+                paintCell(ctx, [[], main, over], i * 18, 0, false);
+            // Foam heaped on what is left of the flames.
+            const foam = "#f4f6fa", foamShade = "#c9d3de";
+            for (let i = 0; i < 2; i++) {
+                const k = i ? 1 : 0;
+                paintCell(ctx, [[], [[3 + k, 14, 4, 4, foam], [7, 12 + k, 5, 5, foam], [2, 17, 12, 7, foam], [11 - k, 15, 3, 3, foam]],
+                                [[4, 20, 3, 2, foamShade], [9, 21 - k, 3, 2, foamShade], [6 + k, 9, 1, 2, orange], [12, 18 + k, 1, 1, foamShade], [1 + k, 12 - k, 2, 2, foam], [12 - k, 10 + k, 2, 2, foam]]], (3 + i) * 18, 0, false);
+            }
+            // Smoke drifting up from the charred thing, a little less each frame.
+            const smoke = ["rgba(96,92,104,0.85)", "rgba(120,116,128,0.7)", "rgba(150,146,156,0.5)"];
+            for (let i = 0; i < 3; i++) {
+                const s = smoke[i];
+                const r = (x, y, w, h) => rect(ctx, s, (5 + i) * 18 + x, y, w, h);
+                r(5, 17 - i * 2, 6, 5);
+                r(3 + i, 11 - i * 2, 5, 5);
+                r(8 - i, 5 - i, 4, 4);
+                if (i < 2)
+                    r(5 + i, 0, 3, 3);
+                rect(ctx, "#2a2630", (5 + i) * 18 + 4, 22, 8, 2);
+            }
+        }
+
+        // A fire extinguisher held at the hip, 6×9, its hose to the `left` or right.
+        function paintHeld(ctx, left) {
+            ctx.clearRect(0, 0, 6, 9);
+            const O = "#211d2a", bx = left ? 1 : 0, hose = left ? 0 : 5;
+            rect(ctx, O, bx + 1, 0, 3, 2);
+            rect(ctx, O, bx, 1, 5, 8);
+            rect(ctx, "#d8343a", bx + 1, 2, 3, 6);
+            rect(ctx, "#f0656a", bx + 1, 2, 1, 5);
+            rect(ctx, "#f2efe8", bx + 1, 5, 3, 1);
+            rect(ctx, "#3a3542", bx + 2, 0, 1, 1);
+            rect(ctx, O, hose, 2, 1, 4);
         }
 
         // ── Painting the room ───────────────────────────────────────────────────
