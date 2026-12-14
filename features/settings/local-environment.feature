@@ -5,6 +5,7 @@
 #   apps/web/src/components/settings/useAvailableSettingsSearchItems.ts (localEnvironmentOnly)
 #   apps/web/src/components/settings/ConnectionsSettings.tsx (This machine)
 #   apps/desktop/src/ipc/methods/localEnvironment.ts, apps/desktop/src/app/DesktopLifecycle.ts (restart only on change, dev relaunch)
+#   https://github.com/pingdotgg/t3code/pull/36168
 
 Feature: Local environment
   The desktop app runs its own environment on this machine. The user can turn it off to use
@@ -132,3 +133,12 @@ Feature: Local environment
       Given the app has no way to restart itself without its local environment
       When the user opens the Connections settings
       Then no local environment switch is shown
+
+    # Upstream #36168: a single unreadable or schema-invalid key in desktop-settings.json caused
+    # the whole file to fall back to defaults, silently turning Local environment back on.
+    @backlog @desktop
+    Scenario: Turning Local environment off survives an unreadable field in desktop-settings.json
+      Given the user turned Local environment off in desktop-settings.json
+      And an unrelated key in desktop-settings.json holds an unreadable or invalid value
+      When the desktop app starts and reads desktop-settings.json
+      Then only the invalid key is dropped and Local environment stays off

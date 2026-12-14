@@ -1,4 +1,18 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24475
+#   https://github.com/pingdotgg/t3code/pull/36411
+#   https://github.com/pingdotgg/t3code/pull/34924
+#   https://github.com/pingdotgg/t3code/pull/32307
+#   https://github.com/pingdotgg/t3code/pull/32331
+#   https://github.com/pingdotgg/t3code/pull/34958
+#   https://github.com/pingdotgg/t3code/pull/31905
+#   https://github.com/pingdotgg/t3code/pull/15622
+#   https://github.com/pingdotgg/t3code/pull/30334
+#   https://github.com/pingdotgg/t3code/pull/32573
+#   https://github.com/pingdotgg/t3code/pull/33426
+#   https://github.com/pingdotgg/t3code/pull/33420
+#   https://github.com/pingdotgg/t3code/pull/25680
+#   https://github.com/pingdotgg/t3code/pull/26776
 #   https://github.com/pingdotgg/t3code/pull/23456
 #   https://github.com/pingdotgg/t3code/pull/29909
 #   https://github.com/pingdotgg/t3code/pull/22579
@@ -58,6 +72,22 @@
 #   https://github.com/pingdotgg/t3code/pull/29842
 #   https://github.com/pingdotgg/t3code/pull/27468
 #   https://github.com/pingdotgg/t3code/pull/29906
+#   https://github.com/pingdotgg/t3code/pull/27753
+#   https://github.com/pingdotgg/t3code/pull/33469
+#   https://github.com/pingdotgg/t3code/pull/32815
+#   https://github.com/pingdotgg/t3code/pull/33446
+#   https://github.com/pingdotgg/t3code/pull/32504
+#   https://github.com/pingdotgg/t3code/pull/21676
+#   https://github.com/pingdotgg/t3code/pull/27387
+#   https://github.com/pingdotgg/t3code/pull/34568
+#   https://github.com/pingdotgg/t3code/pull/34790
+#   https://github.com/pingdotgg/t3code/pull/34877
+#   https://github.com/pingdotgg/t3code/pull/34915
+#   https://github.com/pingdotgg/t3code/pull/35032
+#   https://github.com/pingdotgg/t3code/pull/29773
+#   https://github.com/pingdotgg/t3code/pull/36473
+#   https://github.com/pingdotgg/t3code/pull/36529
+#   https://github.com/pingdotgg/t3code/pull/36525
 Feature: Delegating tasks to subagents
   A running agent can hand a task to a subagent. The engine starts a child thread
   marked as a subagent of the caller, records the task in the caller's timeline,
@@ -312,6 +342,13 @@ Feature: Delegating tasks to subagents
     And the subagent is still working after 1 second
     Then the wait returns the task as working and says the wait timed out
 
+  # Upstream #34924: running delegates leave the agent free to continue independent work.
+  @backlog @mc @priority-high
+  Scenario: Running delegates leave the agent free to continue independent work
+    Given an agent has other work after starting an asynchronous delegate
+    When the agent receives a still-running task result
+    Then the guidance says to continue that work without waiting or polling and end the turn when done
+
   # Upstream #24782: a running task's result tells the agent its completion wakes it, so it ends its turn.
   # Upstream #24887: the hint says not to wait on the task or poll it.
   @mc @priority-high
@@ -346,6 +383,14 @@ Feature: Delegating tasks to subagents
     Then the wait returns the task as working with the approval's request, kind and run
     And the subagent keeps running once the approval is answered
     And the task's later result still wakes "parent"
+
+  # Upstream #32573: a wait that returned after "parent"'s run had ended used up the result, so "parent" was never woken.
+  @backlog @mc
+  Scenario: A wait that returns after its caller's run ended still wakes the caller
+    Given the agent in "parent" delegated a task and waits on it
+    And "parent"'s run ends before the wait returns
+    When the task finishes
+    Then "parent" is woken with the task's result
 
   @mc @plugin-codex
   Scenario: A Codex wait is not cut short by Codex's own tool time limit
@@ -1462,3 +1507,246 @@ Feature: Delegating tasks to subagents
     Then the inherited options do not include fast mode
     When it delegates a task giving those inherited options
     Then the subagent starts with only the options its model has
+
+  # Upstream #27753: an organization limited to Sonnet ran an Opus task on Sonnet, and the parent
+  # reported an "Opus review" Sonnet did.
+  @backlog @mc @plugin-claude
+  Scenario: A delegated task says when the provider ran another model than the one asked for
+    Given the agent in "parent" delegated a task to "claudeAgent" on "claude-opus-5-5"
+    When Claude reports running the task on "claude-sonnet-5-5"
+    Then the task's status and the child's runs name "claude-sonnet-5-5" as the model that ran
+    And the result the parent receives starts with "Requested model claude-opus-5-5; the provider reported running claude-sonnet-5-5."
+
+  # Upstream #27753: a dated model id counts as the catalog model it belongs to.
+  @backlog @mc @plugin-claude @priority-low
+  Scenario: A dated model the provider reports counts as the model asked for
+    Given the agent in "parent" delegated a task to "claudeAgent" on "claude-opus-4-5"
+    When Claude reports running the task on "claude-opus-4-5-20251101"
+    Then the result the parent receives does not say another model ran
+  # Upstream #33469: steering the parent while its completion wake restarted stranded the results
+  # of other children that had finished meanwhile.
+  @backlog @mc
+  Scenario: Steering a waking parent does not strand its children's results
+    Given two children of a thread have finished and the parent is being woken with their results
+    When the user steers the parent while the wake restarts
+    Then the parent still receives both children's results
+
+  # Upstream #32815: cancelling one queued completion wake dropped the wakes of its siblings.
+  @backlog @mc
+  Scenario: Cancelling one queued completion keeps its siblings' wakes
+    Given the results of two finished children wait in the parent's queue
+    When the user cancels the first
+    Then the parent is still woken with the second child's result
+  # Upstream #33446: a follow-up sent to a finished child from a shell, outside any thread,
+  # ran the child but never reached its parent.
+  @backlog @mc
+  Scenario: A follow-up sent to a finished subagent from outside any thread reaches its caller
+    Given "parent" delegated the task "one" and it finished
+    When a message is sent to the subagent of "one" from a shell that is not a thread
+    Then a new task in "parent" tracks the follow-up
+    And "parent" is woken with its result when it finishes
+
+  # Upstream #32504: a follow-up task settled on the turn where the subagent queued a
+  # continuation on its own thread, so the continuation's reply never reached the caller.
+  @backlog @mc
+  Scenario: A follow-up task waits for a continuation the subagent queued on its own thread
+    Given "parent" sent a follow-up to the finished subagent of task "one"
+    And the subagent queued a continuation on its own thread and ended its turn with "HANDOFF"
+    When the continuation finishes with "FINAL"
+    Then the follow-up task's result is "FINAL"
+
+  # Upstream #21676: cancelling a task whose turn had ended but whose background work still ran
+  # stopped the work while the task kept reading "completed" and the caller kept waiting.
+  @backlog @mc
+  Scenario: Cancelling a task with only background work left reports it interrupted
+    Given the subagent of task "one" ended its turn and left a command running in the background
+    When "parent" cancels task "one"
+    Then the background command is stopped
+    And task "one" reads "interrupted"
+    And "parent" is no longer waiting for it
+  # Upstream #27387: a steer during a waiting delegate_task ended the wait without a task id, and
+  # a result that landed while the caller's turn still ran was never delivered.
+  @backlog @mc @priority-high
+  Scenario: A steer during a wait on a task keeps the task's result
+    Given the agent in "parent" delegated a task and is waiting on it
+    When the user steers "parent"
+    And the subagent completes while the turn of "parent" still runs
+    Then "parent" receives the delegated task result as a message
+  # Upstream #33426: delegation refused a model the provider had added since the MC last read its
+  # models, though a thread could use it.
+  @backlog @mc
+  Scenario: Delegating to a model newer than the MC's list of models reads the list again
+    Given the MC's list of Muse models was read before "muse-wonder-1.0" was added
+    When the agent delegates a task to "muse-wonder-1.0"
+    Then the MC reads Muse's models again
+    And the task starts on "muse-wonder-1.0"
+
+  # Upstream #33420: a run an agent stopped read "Stopped by user".
+  @backlog @mc @shared
+  Scenario: A run an agent stops says an agent stopped it
+    Given the agent of "lead" stops the run of "worker" with the reason "superseded"
+    When the user looks at the run of "worker"
+    Then it says an agent stopped it, with the reason "superseded"
+    And it does not say the user stopped it
+
+  # Upstream #25680: a child's question queued a wake on its parent that still ran after the
+  # child finished or the question was answered.
+  @backlog @mc
+  Scenario: A wake about a child's question is dropped once the question is gone
+    Given a delegated child asked a question and a wake about it is queued on its busy parent
+    When the child finishes, or its question is answered or closed, before the parent's turn ends
+    Then the parent is not woken about that question
+  # Upstream #26776: following up on a finished remote delegated task with hal_c2_thread_send did not wake the parent when it finished.
+  @backlog @mc
+  Scenario: A follow-up to a finished remote delegated task wakes the parent when it completes
+    Given a parent agent delegated a task to a remote machine and that task finished
+    When the parent sends a follow-up to that remote thread with "hal_c2_thread_send"
+    Then the follow-up is tracked as a new delegated task that wakes the parent thread when it completes
+  # Upstream #34568: a delegated task result or still-owed task was lost across a wake turn or
+  # retry when the parent ran again before reading every finished worker.
+  @backlog @mc @priority-high
+  Scenario: Delegated task results and still-owed workers survive wake turns and retries
+    Given "parent" delegated two tasks and the first finishes while the second still runs
+    When "parent" runs a wake turn or retries a turn before the second task finishes
+    Then the first task's result and the still-owed second task remain preserved for "parent"
+
+  # Upstream #34790: delegating to another machine with a driver name (such as "claude") failed to
+  # find a matching provider instance on the target machine.
+  @backlog @mc
+  Scenario: Delegating to another machine by driver name resolves a matching provider instance there
+    Given another MC in the cluster runs an enabled Claude instance
+    When an agent delegates a task to that MC asking for driver "claude" without naming an instance id
+    Then the MC queries the target machine's capabilities and starts the child on a matching Claude instance
+  # Upstream #34877: subagent thread ids concatenated the parent thread id and task id, growing
+  # past 100 characters across nested delegations and breaking agent citations.
+  @backlog @mc
+  Scenario: Subagent threads receive short ids while pre-existing legacy ids keep working
+    When an agent delegates a subagent task, including from an already delegated thread
+    Then the subagent thread receives a fixed-length 16-hex short id prefixed with "thread:subagent:"
+    And pre-existing subagent tasks with longer legacy thread ids still resume into their existing thread without creating duplicates
+
+  # Upstream #34915: a failed delegated task returned only the final error even when the child had
+  # already written a detailed assistant message before failing.
+  @backlog @mc
+  Scenario: A failed delegated task includes the child's last assistant message alongside the error
+    Given a delegated child task wrote an assistant message before failing with an error
+    When the parent reads or receives the failed task outcome
+    Then the failure result includes both the error and the child's last non-empty assistant message
+    And if the child wrote no assistant message before failing, only the error is returned
+
+  # Upstream #35032: delegate_task in wait mode defaulted to 10 minutes, which exceeded Claude Code's
+  # 300-second MCP tool timeout and left the caller without the taskId or childThreadId.
+  @backlog @mc @priority-high
+  Scenario: delegate_task in wait mode defaults to a 4-minute timeout so callers get the task ids back
+    When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
+    Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
+    And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
+
+  # Upstream #24475: task_status says starting until the child's provider starts.
+  @backlog @mc @priority-high
+  Scenario: A delegated task distinguishes startup from running
+    Given a child has finished preparing but its provider has yet to start the turn
+    Then delegate_task and task_status report "starting"
+    When the provider starts the turn
+    Then task_status reports "running"
+
+  # Upstream #24475: task_status says starting until the child's provider starts.
+  @backlog @mc @priority-high
+  Scenario: Workspace preparation counts as active delegated work
+    When a child is preparing its worktree for a delegated task
+    Then task_status reports "running" while that work is under way
+
+  # Upstream #34958: a follow-up waits for the subagent's own delegates.
+  @backlog @mc @priority-high
+  Scenario: A follow-up waits for the subagent's own delegates
+    Given a finished subagent starts another delegate during a follow-up
+    When the subagent ends its turn with an interim answer
+    Then the follow-up stays open until the subagent processes the delegate's result
+    And the parent receives only the final answer
+
+  # Upstream #32331: a failure tracking a remote delegate settles its task.
+  @backlog @mc @priority-high
+  Scenario: A failure tracking a remote delegate settles its task
+    Given an agent delegated work to another MC in the cluster
+    When tracking the remote task repeatedly fails unexpectedly
+    Then the parent receives a failure and the task leaves the running list
+
+  # Upstream #32307: Stop clears a finished task held open by stale native activity.
+  @backlog @mc @shared @priority-high
+  Scenario: Stop clears a finished task held open by stale native activity
+    Given a delegated child finished with no live work but a native subagent still appears active
+    When the user stops the task
+    Then the task leaves the parent's running list
+
+  # Upstream #36411: a follow-up waits for background work the child is awaiting.
+  @backlog @mc @priority-high
+  Scenario: A follow-up waits for background work the child is awaiting
+    Given a delegated child starts a background command during a follow-up
+    When its turn ends while it awaits the command
+    Then the follow-up stays open through the child's wake and delivers the final answer
+
+  # Upstream #36411: a follow-up awaiting a background command can still be cancelled.
+  @backlog @mc @priority-high
+  Scenario: A follow-up awaiting a background command can still be cancelled
+    Given the child's follow-up turn ended while waiting for a background command
+    When the parent cancels the follow-up
+    Then the command stops and the follow-up reports cancellation
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: A refused delegation suggests an advertised model name
+    Given a provider offers "model-x"
+    When an agent requests "vendor/model-x" which the provider does not offer
+    Then the refusal suggests retrying with "model-x"
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: An unknown model without a close match lists usable alternatives
+    Given the provider advertises ten models
+    When an agent requests an unrelated model name
+    Then the refusal lists eight models with current ones first and explains how to find the remaining two
+
+  # Upstream #29773: hal_c2_background_wait returned a normal success with zero matches when none of the requested IDs existed, causing agents to stop and wait forever.
+  @backlog @mc
+  Scenario: Background wait fails when none of the requested task IDs exist on the thread
+    Given an agent calls "hal_c2_background_wait" with task IDs that do not match any background task on the thread
+    Then the tool returns an error instead of succeeding with zero matched tasks
+
+  # Upstream #36473: parent runs could duplicate items belonging to delegated child task threads.
+  @backlog @mc
+  Scenario: Parent runs do not duplicate items from delegated child task threads
+    Given a parent thread delegates work to a child task thread
+    When the child task thread emits tool calls and messages
+    Then those child thread items stay on the child thread and are not duplicated onto the parent run
+
+  # Upstream #36529: when startup recovery held a queued follow-up on a delegated child thread,
+  # its parent delegated task stayed marked working instead of becoming idle.
+  @backlog @mc
+  Scenario: Holding a delegated task's follow-up during recovery marks the parent task idle
+    Given a delegated task thread has a queued follow-up that startup recovery places on hold
+    When runtime reconciliation runs on startup
+    Then the parent delegated task transitions to idle while the child follow-up remains queued and held
+
+  # Upstream #36525: child sessions launched by delegate_task started as top-level Codex threads
+  # instead of marking threadSource as "subagent".
+  @backlog @mc @plugin-codex
+  Scenario: Delegated task children start as Codex subagents
+    Given a thread delegates a task to a Codex provider
+    When the MC launches the child session
+    Then the Codex session is started with its thread source marked as a subagent
+
+  # Upstream #15622: blocking delegate_task calls could outlive an MCP client's request timeout
+  # before returning the child task handle needed to track or recover the child.
+  @backlog @mc @priority-high
+  Scenario: Blocking delegated task calls return task handles before client MCP timeouts
+    Given a parent agent calls "delegate_task" in blocking mode and the child runs longer than the bounded observation window
+    When the observation window elapses
+    Then the tool returns the child task handles and recovery guidance before the MCP client times out
+
+  # Upstream #30334: subagents spawned by a remotely delegated thread inherited delegatedFrom and
+  # falsely displayed the remote parent as their own parent.
+  @backlog @mc
+  Scenario: Subagent threads do not inherit the remote parent their parent thread was delegated from
+    Given a linked environment delegated a thread to this environment with a "delegatedFrom" reference
+    When that delegated thread spawns a local subagent child thread
+    Then the subagent thread does not inherit "delegatedFrom" and shows its immediate parent rather than the remote parent

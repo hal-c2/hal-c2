@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/15015
 #   https://github.com/pingdotgg/t3code/pull/22084
 #   https://github.com/pingdotgg/t3code/pull/24769
 #   https://github.com/pingdotgg/t3code/pull/21307
@@ -15,11 +16,14 @@
 #   https://github.com/pingdotgg/t3code/pull/12052
 #   https://github.com/pingdotgg/t3code/pull/21405
 #   https://github.com/pingdotgg/t3code/pull/27699
+#   https://github.com/pingdotgg/t3code/pull/24933
+#   https://github.com/pingdotgg/t3code/pull/24079
 # The @dropped scenarios were HAL-C2 Connect's relay push (and connections/agent-activity-publishing.feature);
 # the MC now pushes through the user's UnifiedPush distributor. This file covers what the phone does with it.
 # Delivery itself is the web-push plugin's (@plugin-web-push, features/plugins/web-push.feature):
 # the core decides an alert is due, the plugin carries it to the phone. The @mc scenarios below
 # run with that plugin on, as it ships.
+#   https://github.com/pingdotgg/t3code/pull/26557
 
 Feature: Push notifications and live agent activity
   A phone is told when an agent finishes, fails, needs approval or asks a question, and can
@@ -723,3 +727,48 @@ Feature: Push notifications and live agent activity
     Given the app is in the foreground on a thread
     When alerts arrive for that and other threads
     Then only the open thread's alert is suppressed
+
+  # Upstream #24933: on Android, muting the Agent alerts channel kept the phone from registering
+  # and dropped the ongoing activity with it. Alerts and ongoing activity are separate channels.
+  @backlog @mobile
+  Scenario: Muting agent alerts on Android keeps the ongoing activity and its result
+    Given the user is on an Android phone
+    And the user has muted the "Agent alerts" channel in the system settings
+    When the user sends a message in "Fix checkout" and the agent finishes
+    Then the ongoing activity card follows the agent and ends showing "Done"
+    And no separate alert is shown for the finished turn
+
+  # Upstream #24933: a finished activity fell out of its live update into the plain notification list.
+  @backlog @mobile @priority-low
+  Scenario: A finished activity on Android 16 stays a live update until dismissed
+    Given the user is on an Android 16 phone
+    When the agent in "Fix checkout" finishes
+    Then the live update shows its "Done" result with a Dismiss action
+    And it stays a live update until the user dismisses it or 15 minutes pass
+
+  # Upstream #24079: a delegated subagent waiting on an approval left the phone showing "Agent is
+  # working", or nothing once the parent's turn had ended.
+  @backlog @mc @mobile @plugin-web-push
+  Scenario: A subagent waiting on an approval alerts the phone for the thread that started it
+    Given the agent in "Fix checkout" delegated a task to a subagent
+    When the subagent stops to ask for an approval
+    Then the phone is alerted "Approval needed" for "Fix checkout"
+    And the alert is not repeated while that same request waits
+
+  # Upstream #15015: unrelated activity never repeats a completion alert.
+  @backlog @mc @mobile
+  Scenario: Unrelated activity never repeats a completion alert
+    Given the phone already announced a finished thread
+    When another thread changes or a subagent disappears
+    Then the phone receives no second alert for the finished thread
+
+  # Upstream #26557: when OS notification permission was granted but fetching a push token failed,
+  # registration sent notificationsEnabled: false and still reported "Notifications enabled" on a
+  # fresh device, or disabled notifications on an already-registered device during refresh.
+  @backlog @mobile
+  Scenario: Push-token lookup failures do not misreport or disable notifications
+    Given notification permission is granted on the phone
+    When reading the device push token fails during initial registration
+    Then settings do not claim notifications are enabled without a valid push token
+    When reading the device push token fails transiently on an already-registered device
+    Then the device keeps its previously registered push token and notifications remain enabled

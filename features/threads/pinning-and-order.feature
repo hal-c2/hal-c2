@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33248
+#   https://github.com/pingdotgg/t3code/pull/29628
+#   https://github.com/pingdotgg/t3code/pull/28016
+#   https://github.com/pingdotgg/t3code/pull/26724
+#   https://github.com/pingdotgg/t3code/pull/25901
 #   https://github.com/pingdotgg/t3code/pull/25444
 #   https://github.com/pingdotgg/t3code/pull/27691
 #   https://github.com/pingdotgg/t3code/pull/31924
@@ -368,6 +373,22 @@ Feature: Pinning and arranging threads
     Then the composer references "Alpha" and "Gamma"
     And the order of the threads in the list is unchanged
 
+  @backlog @desktop
+  Scenario Outline: A thread is dragged onto the composer from <where>
+    Given <where> shows "Alpha"
+    When the user drags "Alpha" onto the composer
+    Then the composer references "Alpha"
+
+    # Upstream #28016: rows in the sidebar's search results could not be dragged at all.
+    Examples: search results
+      | where                            |
+      | the thread list's search results |
+
+    # Upstream #26724: with the list grouped by project, its rows could not be dragged at all.
+    Examples: grouped by project
+      | where                              |
+      | the thread list grouped by project |
+
   # Upstream #31924: leaving the list on the way to the composer crossed its bottom edge, and
   # the list scrolled away, often to the end.
   @backlog @desktop @priority-low
@@ -423,3 +444,27 @@ Feature: Pinning and arranging threads
       | into the active section from snoozed | Failed to wake thread             |
       | to a new place among active threads  | Failed to reorder active threads  |
       | to a new place among pinned threads  | Failed to reorder pinned threads  |
+
+  # Upstream #25901: screen reader users got no announcement when pinning a thread or undoing a thread action.
+  @backlog @desktop @priority-low
+  Scenario: Screen readers announce pinning a thread and undoing a thread action
+    Given a screen reader is running
+    When the user pins a thread
+    Then the screen reader announces "Pinned 1 thread"
+    When the user undoes a thread action
+    Then the screen reader announces what was restored once the undo finishes
+
+  # Upstream #33248: undoing a settle puts the thread back where you placed it.
+  @backlog @shared @priority-high
+  Scenario: Undoing a settle restores the manual Active order
+    Given the user placed "Alpha" between "Beta" and "Gamma" in Active
+    When the user settles "Alpha" and undoes the settle
+    Then "Alpha" is back between "Beta" and "Gamma"
+
+  # Upstream #29628: on mobile, archiving or deleting a thread cleared its earlier Settled,
+  # Snoozed or Unpinned Undo before the server accepted the request, losing Undo if it failed.
+  @backlog @mobile
+  Scenario: A failed archive or delete on mobile keeps an earlier Settled, Snoozed or Unpinned Undo
+    Given the user recently settled, snoozed or unpinned a thread on mobile and its Undo toast is active
+    When the user archives or deletes that thread and the server rejects the request
+    Then the earlier Undo remains available until an archive or delete actually succeeds

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37030
 #   https://github.com/pingdotgg/t3code/pull/19949
 #   https://github.com/pingdotgg/t3code/pull/19166
 #   https://github.com/pingdotgg/t3code/pull/28482
@@ -202,3 +203,10 @@ Feature: The hal-c2.json project file
     When the MC reads the project's settings
     Then the project uses the defaults
     And no read failure is reported or logged
+
+  # Upstream #37030: check out cloned submodules when one submodule clone fails in a new worktree.
+  @backlog @mc
+  Scenario: A failed submodule clone leaves successful siblings usable
+    Given a new worktree needs two submodules
+    When one clones successfully and the other fails
+    Then the successful submodule is checked out at the pinned commit

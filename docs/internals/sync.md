@@ -112,7 +112,7 @@ unreadable one takes nothing from the members until it is mended.
 
 Everything above is opt-in per subscription, so the protocol stays version 3.
 
-The Ljós clients (desktop-ljos's Rust cache, which the phone shares) keep the sidebar and the threads
+The Ljós clients (desktop's Rust cache, which the phone shares) keep the sidebar and the threads
 the user opened in a local SQLite cache, paint from it before the socket is up, and subscribe with what
 they hold.
 

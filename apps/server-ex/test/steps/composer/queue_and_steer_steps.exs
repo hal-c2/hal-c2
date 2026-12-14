@@ -273,8 +273,19 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
     do: held_queue(context, texts)
   )
 
+  # Send now starts the message on an idle thread, and promotes it to steer the turn
+  # `World.running_turn/3` left running (`features/mc/orchestration/queue-and-steering.feature`).
   step "the user sends {string} now", %{args: [text]} = context do
-    queue_command(context, "queued-run.start", queued_run(context, text), %{})
+    run = queued_run(context, text)
+
+    if context[:running],
+      do:
+        queue_command(context, "queued-message.promote-to-steer", %{}, %{
+          "queuedRunId" => run["id"],
+          "targetRunId" => context.running
+        })
+        |> Map.put(:sent, text),
+      else: queue_command(context, "queued-run.start", run, %{})
   end
 
   step "a turn starts with {string}", %{args: [text]} = context do

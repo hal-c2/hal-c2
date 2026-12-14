@@ -19,6 +19,7 @@
 #   https://github.com/pingdotgg/t3code/pull/14527
 #   https://github.com/pingdotgg/t3code/pull/14635
 #   https://github.com/pingdotgg/t3code/pull/21409
+#   https://github.com/pingdotgg/t3code/pull/14493
 
 Feature: Projects settings panel
   The Projects panel manages one project across its checkouts: its name, its icon, its
@@ -288,6 +289,14 @@ Feature: Projects settings panel
     When the clone finishes
     Then the project shows the repository's favicon instead of a generated monogram
     And no reload is needed
+
+  # Upstream #14493: a grouped project showed one checkout's icon in the picker and another
+  # checkout's icon in the preview, when that checkout was added first.
+  @backlog @desktop @priority-low
+  Scenario: A project with several checkouts shows one icon throughout its settings
+    Given "shop" has a custom icon on its main checkout and a remote checkout added before it
+    When the user opens the settings of "shop"
+    Then the picker, the preview and the icon choice all show its custom icon
 
   # Upstream #26154: projects piled up with no way to keep favourites first or hide finished ones.
   @backlog @mc @shared @priority-high
