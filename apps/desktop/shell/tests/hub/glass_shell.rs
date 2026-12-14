@@ -12,7 +12,9 @@ use std::sync::Arc;
 use hal_c2_shell::Launch;
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::commands::Commands;
+use hal_c2_shell::controllers::toasts::Toasts;
 use hal_c2_shell::qml::Roots;
+use ljos::keys::{KeyEvent, key};
 use ljos::prelude::{ObjectId, Value};
 use ljos::testing::Contrast;
 use serde_json::json;
@@ -609,6 +611,49 @@ fn a_long_computer_name_keeps_the_chip_in_its_room() {
     assert!(tip.contains(label), "the tooltip has the whole name: {tip}");
 }
 
+// A plugin's status and a long computer name together: the chip's word
+// elides first, so the status stays whole inside the band, before the chip.
+#[test]
+fn a_long_computer_name_leaves_the_plugin_status_in_the_band() {
+    let (hub, _dir, root, window, url) = with_status_part();
+    window.resize(760.0, 860.0);
+    contribute_status(&hub, &url);
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "connection",
+        json!({"phase": "connected", "state": "ready", "status": "Connected", "title": "",
+               "detail": "", "settling": false, "versionWarning": null}),
+    );
+    let label = "a-computer-with-a-very-long-name-that-goes-on-and-on-and-on.example.internal";
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "threadComputer",
+        json!({"kind": "offline", "environmentId": "far", "title": format!("{label} is offline"),
+               "detail": "", "canReconnect": true, "canDisconnect": false}),
+    );
+    hub.advance(0);
+    let notice = named(&hub, root, "glassConnection");
+    assert_eq!(text(&hub, notice, "source"), "computer");
+    let clock = named(&hub, root, "statusClock");
+    let (x, y) = scene(&hub, clock);
+    let (width, height) = (number(&hub, clock, "width"), number(&hub, clock, "height"));
+    assert!(width > 0.0, "drawn");
+    let content = scene(&hub, named(&hub, root, "glassContent")).0;
+    assert!(x >= content, "starts inside the band: {x} from {content}");
+    assert!(
+        y >= 0.0 && y + height <= number(&hub, root, "chromeHeight"),
+        "in the band"
+    );
+    assert!(
+        right(&hub, clock) <= scene(&hub, notice).0,
+        "before the chip"
+    );
+    assert!(
+        right(&hub, notice) <= scene(&hub, named(&hub, root, "glassTrailing")).0,
+        "the chip ends before the trailing group"
+    );
+}
+
 /// A thread with a Files tab on its stage: beside the conversation, or
 /// over it with the timeline put away (`focus`).
 fn show_stage(hub: &Hub, focus: bool) {
@@ -874,14 +919,46 @@ fn dismissing_the_sidebar_keeps_a_hidden_inspector_open() {
         "true",
         "the sidebar's sheet"
     );
-    hub.engine
-        .invoke_by_name(root, "dismissOverlays", &[])
-        .expect("dismissOverlays");
+    window.key(&KeyEvent::press(key::ESCAPE));
     hub.advance(0);
     assert_eq!(text(&hub, root, "overlayActive"), "false", "put away");
     assert_eq!(
         hub.published("panel")["isOpen"],
         true,
         "the inspector stays open"
+    );
+}
+
+// A stack of toasts taller than the room under the band, expanded, scrolls
+// inside the window rather than running off its bottom.
+#[test]
+fn a_tall_toast_stack_stays_inside_the_window() {
+    let (hub, _dir, root, window) = glass_shell();
+    window.resize(1360.0, 400.0);
+    for n in 0..8 {
+        hub.with_controller::<Toasts, _>(|t, e| {
+            t.show(
+                e,
+                "info",
+                &format!("Toast {n}"),
+                "Something happened.",
+                None,
+                0,
+            )
+        });
+    }
+    hub.dispatch("notification.expand", json!({"expanded": true}));
+    hub.advance(0);
+    let toasts = named(&hub, root, "glassToasts");
+    let height = number(&hub, toasts, "height");
+    assert!(
+        number(&hub, toasts, "stackHeight") > height,
+        "the stack is taller than the room: it scrolls"
+    );
+    let (_, y) = scene(&hub, toasts);
+    assert!(
+        y + height <= 400.0,
+        "ends inside the window: {}",
+        y + height
     );
 }

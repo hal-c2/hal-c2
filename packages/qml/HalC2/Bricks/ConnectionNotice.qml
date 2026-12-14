@@ -38,6 +38,9 @@ Item {
     // The widest the opened panel may be: the parent's width less margins,
     // unless the layout leaves it less room (a toolbar's, before its buttons).
     property real maximumWidth: parent ? parent.width - 32 : 520
+    // The widest the closed chip may be, its word eliding past it: the
+    // opened panel's room unless the layout keeps some of it for others.
+    property real chipMaximumWidth: maximumWidth
     // The closed chip's size, for a layout that makes room for it.
     readonly property real chipWidth: chip.implicitWidth
     readonly property real chipHeight: chip.implicitHeight
@@ -170,7 +173,7 @@ Item {
         objectName: "connectionNoticeButton"
         anchors.horizontalCenter: notice.atEnd ? undefined : parent.horizontalCenter
         anchors.right: notice.atEnd ? parent.right : undefined
-        implicitWidth: Math.min(chipRow.implicitWidth + 20, Math.max(0, notice.maximumWidth))
+        implicitWidth: Math.min(chipRow.implicitWidth + 20, Math.max(0, notice.chipMaximumWidth))
         implicitHeight: chipRow.implicitHeight + 10
         hoverEnabled: true
         Accessible.name: notice.plainTip
@@ -208,7 +211,7 @@ Item {
                 // the chip has; the tooltip has it whole.
                 Label {
                     objectName: "connectionNoticeStatus"
-                    Layout.maximumWidth: Math.max(0, notice.maximumWidth - 20 - chipIcon.implicitWidth - chipRow.spacing)
+                    Layout.maximumWidth: Math.max(0, notice.chipMaximumWidth - 20 - chipIcon.implicitWidth - chipRow.spacing)
                     elide: Text.ElideRight
                     text: notice.word
                     font.pixelSize: Theme.type.meta.size

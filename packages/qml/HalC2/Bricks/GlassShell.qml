@@ -300,6 +300,10 @@ ShellWindow {
                         atEnd: true
                         // Opened, it keeps to the room before the trailing group.
                         maximumWidth: Math.max(0, trailing.x - 12 - 8)
+                        // Closed, it leaves the plugin status its room too:
+                        // the chip's word elides before the status leaves
+                        // the band.
+                        chipMaximumWidth: Math.max(0, maximumWidth - (statusSlot.visible ? statusSlot.width + 12 : 0))
                         y: Math.round((root.chromeHeight - chipHeight) / 2)
                     }
                     // The status bar's slot: what plugins show there sits in
@@ -816,10 +820,13 @@ ShellWindow {
             panelOpen: rightPanel.open
         }
     }
+    // A stack taller than the room under the band scrolls inside the window.
     Notifications {
+        objectName: "glassToasts"
         anchors.right: parent.right
         anchors.rightMargin: 20
         anchors.top: parent.top
         anchors.topMargin: root.chromeHeight + 12
+        maximumHeight: parent.height - anchors.topMargin - 16
     }
 }

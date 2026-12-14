@@ -1,6 +1,6 @@
 # Sources:
 #   packages/qml/HalC2/Bricks/GlassShell.qml (the Liquid Glass shell)
-#   apps/desktop/qml/Main.qml (the built-in shell per platform)
+#   apps/desktop/qml/Main.ljos (the built-in shell per platform)
 #   apps/desktop/examples/glass (the example that is GlassShell)
 #   Apple Human Interface Guidelines, "Materials", "Toolbars", "Sidebars" (macOS 26)
 #   Proved today by apps/desktop/shell/tests/hub/glass_shell.rs; no Gherkin step loads a
@@ -33,31 +33,33 @@ Feature: The Liquid Glass shell
     When the theme sets the window to not frameless
     Then the window shows the system's title bar with its title
 
-  Scenario: Zooming keeps the sidebar toggle clear of the traffic lights
+  Scenario: Zooming out keeps the toolbar's actions clear of the window's controls
     Given the glass shell on macOS
     When the user zooms out twice
-    Then the sidebar toggle still starts past the traffic lights
+    Then the window's controls and every toolbar action can still be used, none covering another
 
-  Scenario: The toolbar is two groups of glass buttons
+  Scenario: The toolbar offers the window's actions
     Given the glass shell
-    Then the sidebar toggle, Back and Forward sit together after the traffic lights
-    And the inspector toggle sits at the trailing end, with Stop beside it while a turn runs
-    And the toolbar has no settings button and no bar behind it
+    Then the user can show or hide the sidebar, go back and forward, and show or hide the inspector from the toolbar
+    And while a turn runs the user can stop it from the toolbar
+    And settings are not among the toolbar's actions
+    And what scrolls under the toolbar fades out rather than ending at a bar
 
-  Scenario: The traffic lights share the toolbar's line
+  Scenario: The window's controls share the toolbar
     Given the glass shell on macOS
-    Then the window's title bar is a toolbar's height, its traffic lights centred in the band
-    And the sidebar toggle starts past the traffic lights by the width AppKit gives them
+    Then the window has no title bar above the toolbar
+    And the window's controls cover none of the toolbar's actions
 
-  Scenario: The inspector's tabs share the toolbar's line
+  Scenario: The open inspector spends no row on its tabs
     Given the glass shell with the inspector open
-    Then the inspector's tabs sit in the toolbar band, level with the sidebar toggle and the content's buttons
+    Then the inspector's tabs can be chosen from the toolbar, beside the thread's actions
+    And the inspector's content starts under the toolbar
 
-  Scenario: The connection's status sits apart from the toolbar's actions
+  Scenario: The connection's status leaves the toolbar's actions usable
     Given the glass shell
     When calls to the MC are slow
-    Then the status chip sits in the toolbar band, beside the trailing group
-    And the header's buttons end before it, none of them under it
+    Then the toolbar says that calls are slow
+    And every one of the thread's actions can still be used, none covered by the status
 
   Scenario: Reduce Transparency draws the shell solid
     Given the glass shell
@@ -135,13 +137,35 @@ Feature: The Liquid Glass shell
     When the user opens the inspector
     Then the floating device is gone
 
-  Scenario: A plugin's status sits in the toolbar band
+  Scenario: A plugin's status shows in the toolbar
     Given the glass shell
     When an MC plugin contributes to the status bar
-    Then its status sits in the toolbar band, before the trailing group
-    And the header's buttons end before it
+    Then its status is shown whole in the toolbar
+    And every one of the thread's actions can still be used, none covered by it
     When the plugin's contribution goes away
-    Then the band shows no plugin status
+    Then no plugin status is shown
+
+  Scenario: A long computer name leaves a plugin's status whole
+    Given the glass shell in a window 760 points wide
+    And an MC plugin contributes to the status bar
+    When the thread's computer, which has a long name, goes offline
+    Then the plugin's status is still shown whole
+    And the connection's status shortens the computer's name, its tooltip naming it whole
+
+  Scenario: A tall stack of notifications scrolls inside the window
+    Given the glass shell in a window 400 points tall
+    And more notifications than fit under the toolbar
+    When the user expands the notifications
+    Then the stack ends inside the window
+    And the user can scroll to the oldest notification
+
+  Scenario: Escape puts the sidebar away and leaves a hidden inspector open
+    Given the glass shell in a window narrower than 688 points
+    And the inspector is open for a thread a plugin's page is hiding
+    When the user shows the sidebar
+    And the user presses Escape
+    Then the sidebar is put away
+    And the inspector is still open when the user goes back to the thread
 
   Scenario: A thread's stage shows beside the conversation
     Given the glass shell showing a thread
@@ -152,13 +176,14 @@ Feature: The Liquid Glass shell
 
   Scenario: A user shell's toolbar shows in the glass shell
     Given a shell.qml built on the glass shell with its own toolbar
-    Then the toolbar sits under the toolbar band, across the content
+    Then the user shell's toolbar is shown whole
+    And it covers none of the glass shell's toolbar actions or the conversation
 
   Scenario: A user shell's navigation panel shows in the glass shell
     Given a shell.qml built on the glass shell with its own navigation panel
-    Then the navigation panel sits beside the thread list in a wide window
+    Then the navigation panel is shown with the thread list in a wide window
     When the window is narrowed
-    Then the navigation panel sits under the thread list
+    Then the navigation panel is still shown with the thread list, neither covering the other
 
   Scenario: The glass shell is still while idle
     Given the glass shell has settled

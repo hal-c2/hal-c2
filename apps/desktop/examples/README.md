@@ -40,22 +40,31 @@ change here is one you want:
 ## Mac (Liquid Glass)
 
 `glass` is the `GlassShell` brick, the shell the macOS build starts with
-when you have no `shell.qml` of your own. Copy
+when you have no shell of your own. Copy
 `packages/qml/HalC2/Bricks/GlassShell.qml` instead of the two-line
-`shell.qml` when you want to change its layout.
+`shell.qml` when you want to change its layout. Save the copy as
+`shell.qml` in the config directory; a `shell.ljos` there (the `folders`
+example is one) is loaded first, so move it out for the copy to take over.
 
-The sidebar is the window's glass, edge to edge under the title bar, with a
-hairline at its trailing edge: `window.liquidGlass`, with `transparent` and
-`blur`, asks for Liquid Glass on macOS 26, the vibrancy material before it,
-and the compositor's blur on KDE and Windows; the example's `theme.json`
-asks for it, and without it the window and the sidebar are solid. Where
-nothing blurs, the sidebar keeps most of its own colour so it stays legible.
-The toolbar has no
-bar: its items are glass buttons in two groups, the sidebar toggle, back and
-forward after the traffic lights, and the inspector and Stop (while a turn
-runs) at the trailing end, and what scrolls under it fades out. The
-conversation, composer, code, terminal and docked inspector are opaque,
-following Apple's
+The sidebar is the window's glass, with a hairline at its trailing edge.
+`window.transparent` makes the window see-through, and `window.liquidGlass`
+and `blur` choose what shows through it: Liquid Glass on macOS 26, the
+vibrancy material before it, and the compositor's blur on KDE and Windows.
+The example's `theme.json` asks for all three; with `transparent: false` the
+window and the docked sidebar are solid. Where nothing blurs, the sidebar
+keeps most of its own colour so it stays legible.
+
+The example's `theme.json` also sets `window.frameless: false`, so on macOS
+the system's title bar stays above the toolbar. Remove it, or set it to
+`true`, for the extended frame the built-in shell uses: the sidebar runs
+edge to edge under the title bar and the traffic lights share the toolbar's
+line.
+
+The toolbar has no bar: its items are glass buttons in two groups, the
+sidebar toggle, back and forward after the traffic lights, and the inspector
+and Stop (while a turn runs) at the trailing end, and what scrolls under it
+fades out. The conversation, composer, code, terminal and docked inspector
+are opaque, following Apple's
 [Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/liquid-glass).
 
 `GlassShell` takes the same `toolbar` and `navigationPanel` as
