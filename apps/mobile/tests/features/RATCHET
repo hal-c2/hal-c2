@@ -825,6 +825,7 @@ space/prompt.feature: Words to @agent on a page's prompt ask an agent
 space/search-and-links.feature: A hit with no block on the page already open takes the mark off and goes to the top
 space/search-and-links.feature: A link to a page under a trashed parent does not open as live
 space/search-and-links.feature: A wikilink inside code is not drawn as a link
+space/search-and-links.feature: Editing a block while a search hit is marked keeps the edited block in view
 space/search-and-links.feature: Opening a search hit shows its matching block
 space/search-and-links.feature: Opening a search hit whose block is gone opens the page at the top
 space/search-and-links.feature: The links of the open page list its backlinks and the Space's dead links
