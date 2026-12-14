@@ -31,6 +31,129 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  # A settings.json that is a link into a dotfiles repository is written where the link
+  # leads, through a temporary file beside that target, and stays a link.
+  test "a save through a symbolic link rewrites the target and keeps the link", %{
+    tmp_dir: dir,
+    path: path
+  } do
+    dotfiles = Path.join(dir, "dotfiles")
+    File.mkdir_p!(dotfiles)
+    target = Path.join(dotfiles, "settings.json")
+    File.write!(target, "{}")
+    File.ln_s!(target, path)
+
+    assert {:ok, 1} = Settings.put(%{"enableAssistantStreaming" => false}, 0)
+
+    assert {:ok, %{type: :symlink}} = File.lstat(path)
+    assert %{"enableAssistantStreaming" => false} = JSON.decode!(File.read!(target))
+    assert File.ls!(dotfiles) == ["settings.json"]
+  end
+
+  # A dotfiles folder is the user's, so a `<file>.tmp` there can be theirs: the save
+  # stages under a name of HAL-C2's own and leaves it alone.
+  test "a save through a link leaves the user's .tmp beside the target", %{
+    tmp_dir: dir,
+    path: path
+  } do
+    dotfiles = Path.join(dir, "dotfiles")
+    File.mkdir_p!(dotfiles)
+    target = Path.join(dotfiles, "settings.json")
+    File.write!(target, "{}")
+    File.ln_s!(target, path)
+    theirs = Path.join(dotfiles, "settings.json.tmp")
+    File.write!(theirs, "the user's")
+
+    assert {:ok, 1} = Settings.put(%{"enableAssistantStreaming" => false}, 0)
+
+    assert File.read!(theirs) == "the user's"
+    assert %{"enableAssistantStreaming" => false} = JSON.decode!(File.read!(target))
+    assert Enum.sort(File.ls!(dotfiles)) == ["settings.json", "settings.json.tmp"]
+  end
+
+  # The system reads `hop/..` as the parent of where `hop` leads, not of `hop`, so a save
+  # through a link whose target goes back up past another link lands where reads find it.
+  test "a save through a link whose target climbs out of another link writes what is read",
+       %{tmp_dir: dir, path: path} do
+    File.mkdir_p!(Path.join([dir, "dotfiles", "subdir"]))
+    target = Path.join([dir, "dotfiles", "actual.json"])
+    File.write!(target, "{}")
+    File.ln_s!("dotfiles/subdir", Path.join(dir, "hop"))
+    File.ln_s!("hop/../actual.json", path)
+
+    assert {:ok, 1} = Settings.put(%{"a" => 1}, 0)
+
+    assert {:ok, %{type: :symlink}} = File.lstat(path)
+    assert %{"a" => 1} = JSON.decode!(File.read!(path))
+    assert %{"a" => 1} = JSON.decode!(File.read!(target))
+    refute File.exists?(Path.join(dir, "actual.json"))
+  end
+
+  # A member's records the MC cannot write (the rules file's temporary name is taken by
+  # a folder) are not merged, and the failure removes only what it wrote: a `.tmp`
+  # beside the settings link's target is the user's own until the MC stages one there.
+  test "a merge that fails before staging settings leaves the user's file beside the target",
+       %{tmp_dir: dir, path: path} do
+    dotfiles = Path.join(dir, "dotfiles")
+    File.mkdir_p!(dotfiles)
+    target = Path.join(dotfiles, "prefs.json")
+    File.write!(target, "{}")
+    File.ln_s!(target, path)
+    theirs = Path.join(dotfiles, "prefs.json.tmp")
+    File.write!(theirs, "the user's")
+    File.mkdir_p!(HalC2.Keybindings.path() <> ".hal-c2.tmp")
+
+    at = System.os_time(:millisecond)
+    rule = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      Settings.merge_shared(%{
+        "keybindings" => %{"at" => at, "by" => "zz", "value" => [rule]},
+        "defaultRuntimeMode" => %{"at" => at, "by" => "zz", "value" => "full-access"}
+      })
+
+      :sys.get_state(Settings)
+    end)
+
+    assert File.read!(theirs) == "the user's"
+    assert File.read!(target) == "{}"
+    assert {%{}, 0} = Settings.get()
+  end
+
+  # Linux follows 40 links in one path and refuses the 41st (ELOOP); so does a save.
+  test "a save follows as many links as the system does", %{tmp_dir: tmp, path: path} do
+    # The system counts every link in the whole path, so a scratch folder that sits under
+    # a link (a symlinked TMPDIR) would use some of the 40: work from its resolved place.
+    dir = HalC2.Paths.canonical(tmp)
+    path = Path.join(dir, Path.basename(path))
+    Application.put_env(:hal_c2, :home, dir)
+    :ok = stop_supervised(Settings)
+    start_supervised!(Settings)
+    target = Path.join(dir, "dotfiles.json")
+    File.write!(target, "{}")
+
+    last =
+      Enum.reduce(40..2//-1, target, fn n, to ->
+        link = Path.join(dir, "link-#{n}")
+        File.ln_s!(to, link)
+        link
+      end)
+
+    File.ln_s!(last, path)
+    assert {:ok, 1} = Settings.put(%{"a" => 1}, 0)
+    assert %{"a" => 1} = JSON.decode!(File.read!(target))
+
+    File.rm!(path)
+    File.ln_s!(path <> ".41", path)
+    File.ln_s!(last, path <> ".41")
+    assert {:error, :eloop} = File.read(path)
+
+    assert {:error, %{"_tag" => "ServerSettingsError"}} =
+             HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => %{"a" => 2}, "version" => 1})
+
+    assert %{"a" => 1} = JSON.decode!(File.read!(target))
+  end
+
   # Two clients adding the same provider instance (#2272): each reads, adds and writes
   # back at the version it read. The second write is refused as stale, so its re-read
   # finds the id taken and its add, which never writes over an instance, stops there.
@@ -60,7 +183,9 @@ defmodule HalC2.SettingsTest do
     :ok = Settings.watch(self())
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
 
-    HalC2.Keybindings.write([%{"key" => "mod+k", "command" => "commandPalette.toggle"}])
+    path = HalC2.Keybindings.path()
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, JSON.encode!([%{"key" => "mod+k", "command" => "commandPalette.toggle"}]))
     {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
 
     assert_receive {:hal_c2_settings, _, %{}}

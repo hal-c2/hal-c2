@@ -102,6 +102,7 @@ defmodule HalC2.SettingsPropTest do
   # newest first. records: the shared keys' records, a local stamp taken from the
   # clock as :local. held: the document could not be read at start, so members'
   # records wait. rules: what keybindings.json holds, and bound whether there is one.
+  # link and rules_link: settings.json and keybindings.json are links into a dotfiles folder.
   def initial_state,
     do: %{
       doc: %{},
@@ -114,7 +115,9 @@ defmodule HalC2.SettingsPropTest do
       records: %{},
       held: false,
       rules: [],
-      bound: false
+      bound: false,
+      link: false,
+      rules_link: false
     }
 
   def command(state) do
@@ -142,6 +145,10 @@ defmodule HalC2.SettingsPropTest do
             {1, {:call, __MODULE__, :put_provider_changed, []}},
             {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
             {2, {:call, __MODULE__, :saved, []}},
+            {1, {:call, __MODULE__, :link_settings, [oneof([:direct, :climbing])]}},
+            {3, {:call, __MODULE__, :link_intact, []}},
+            {1, {:call, __MODULE__, :link_rules, [oneof([:direct, :climbing])]}},
+            {3, {:call, __MODULE__, :rules_link_intact, []}},
             {2, {:call, __MODULE__, :watch, []}},
             {2, {:call, __MODULE__, :providers_burst, [range(1, 6)]}},
             {1, {:call, __MODULE__, :unwatch, []}},
@@ -239,6 +246,14 @@ defmodule HalC2.SettingsPropTest do
 
   def precondition(state, {:call, _, :put_over_hand_edit, _}), do: state.file != :garbage
 
+  def precondition(state, {:call, _, :link_settings, _}),
+    do: state.exists and state.file != :garbage and not state.link and not state.held
+
+  def precondition(state, {:call, _, :link_intact, _}), do: state.link
+
+  def precondition(state, {:call, _, :link_rules, _}), do: state.bound and not state.rules_link
+  def precondition(state, {:call, _, :rules_link_intact, _}), do: state.rules_link
+
   def precondition(state, {:call, _, op, _})
       when op in [:put_on_read, :put_provider_changed, :add_instance],
       do: state.file != :garbage and not state.held
@@ -251,17 +266,35 @@ defmodule HalC2.SettingsPropTest do
 
   def precondition(_state, _call), do: true
 
+  # settings.json as a symbolic link (into a dotfiles repository) stays one through every
+  # save, restart and crash; only a file put over it from outside (an editor's atomic
+  # replace) or the user removing it ends it. keybindings.json likewise, through every
+  # edit and member's rules: nothing here puts a file over it.
+  def next_state(state, result, call), do: state |> advance(result, call) |> link_after(call)
+
+  defp link_after(state, {:call, _, :link_settings, _}), do: %{state | link: true}
+  defp link_after(state, {:call, _, :link_rules, _}), do: %{state | rules_link: true}
+
+  defp link_after(state, {:call, _, :external_edit, [_doc, in_place?]}),
+    do: %{state | link: state.link and in_place?}
+
+  defp link_after(state, {:call, _, op, _})
+       when op in [:external_garbage, :put_over_hand_edit, :restart_unreadable_then_removed],
+       do: %{state | link: false}
+
+  defp link_after(state, _call), do: state
+
   # A file the user left unreadable is not written over: every save is refused until
   # they repair it.
-  def next_state(%{file: :garbage} = state, _result, {:call, _, op, _})
-      when op in [:put_retry, :put_queued_before_upgrade, :merge, :drop],
-      do: state
+  defp advance(%{file: :garbage} = state, _result, {:call, _, op, _})
+       when op in [:put_retry, :put_queued_before_upgrade, :merge, :drop],
+       do: state
 
-  def next_state(state, _result, {:call, _, op, [doc]})
-      when op in [:put_retry, :put_queued_before_upgrade],
-      do: accepted(state, doc)
+  defp advance(state, _result, {:call, _, op, [doc]})
+       when op in [:put_retry, :put_queued_before_upgrade],
+       do: accepted(state, doc)
 
-  def next_state(state, _result, {:call, _, :add_instance, [id, name]}) do
+  defp advance(state, _result, {:call, _, :add_instance, [id, name]}) do
     if Map.has_key?(instances(state.doc), id),
       do: state,
       else:
@@ -275,13 +308,13 @@ defmodule HalC2.SettingsPropTest do
         )
   end
 
-  def next_state(state, _result, {:call, _, op, [patch]}) when op in [:merge, :put_on_read],
+  defp advance(state, _result, {:call, _, op, [patch]}) when op in [:merge, :put_on_read],
     do: accepted(state, Map.merge(state.doc, patch))
 
-  def next_state(state, _result, {:call, _, :drop, [keys]}),
+  defp advance(state, _result, {:call, _, :drop, [keys]}),
     do: accepted(state, Map.drop(state.doc, keys))
 
-  def next_state(state, _result, {:call, _, :external_edit, [doc, _in_place?]}) do
+  defp advance(state, _result, {:call, _, :external_edit, [doc, _in_place?]}) do
     if doc == state.doc and not state.held do
       %{state | file: doc, exists: true}
     else
@@ -289,21 +322,21 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  def next_state(state, _result, {:call, _, :external_garbage, [text]}) do
+  defp advance(state, _result, {:call, _, :external_garbage, [text]}) do
     case JSON.decode(text) do
       {:ok, %{}} -> state
       _ -> %{state | file: :garbage, exists: true}
     end
   end
 
-  def next_state(%{held: true} = state, _result, {:call, _, :gossip, _}), do: state
-  def next_state(state, _result, {:call, _, :gossip, [incoming]}), do: gossiped(state, incoming)
+  defp advance(%{held: true} = state, _result, {:call, _, :gossip, _}), do: state
+  defp advance(state, _result, {:call, _, :gossip, [incoming]}), do: gossiped(state, incoming)
 
   # A merge is all or nothing: one file it changes that this MC cannot write lets go of
   # everything the member sent.
-  def next_state(%{held: true} = state, _result, {:call, _, :gossip_unwritable, _}), do: state
+  defp advance(%{held: true} = state, _result, {:call, _, :gossip_unwritable, _}), do: state
 
-  def next_state(state, _result, {:call, _, :gossip_unwritable, [file, incoming]}) do
+  defp advance(state, _result, {:call, _, :gossip_unwritable, [file, incoming]}) do
     merged = gossiped(state, incoming)
 
     written? =
@@ -316,18 +349,18 @@ defmodule HalC2.SettingsPropTest do
     if written?, do: state, else: merged
   end
 
-  def next_state(state, _result, {:call, _, :bind, [key]}), do: bound_rules(state, key)
+  defp advance(state, _result, {:call, _, :bind, [key]}), do: bound_rules(state, key)
 
   # The member's rules are taken up first, and the edit is made on whatever they leave.
-  def next_state(%{held: true} = state, _result, {:call, _, :bind_racing, [key, _incoming]}),
+  defp advance(%{held: true} = state, _result, {:call, _, :bind_racing, [key, _incoming]}),
     do: bound_rules(state, key)
 
-  def next_state(state, _result, {:call, _, :bind_racing, [key, incoming]}),
+  defp advance(state, _result, {:call, _, :bind_racing, [key, incoming]}),
     do: state |> gossiped(incoming) |> bound_rules(key)
 
   # Every setting the client changed from what it read is its; the rest is the hand
   # edit's, setting by setting, inside `nest` too.
-  def next_state(state, _result, {:call, _, :put_over_hand_edit, [hand, client]}) do
+  defp advance(state, _result, {:call, _, :put_over_hand_edit, [hand, client]}) do
     state = accepted(state, nested(state.doc))
     {base, disk, client} = {state.doc, change(state.doc, hand), change(state.doc, client)}
 
@@ -345,14 +378,14 @@ defmodule HalC2.SettingsPropTest do
     accepted(state, saved)
   end
 
-  def next_state(state, _result, {:call, _, :watch, []}), do: %{state | watching: true}
-  def next_state(state, _result, {:call, _, :unwatch, []}), do: %{state | watching: false}
-  def next_state(state, _result, {:call, _, :drain, []}), do: %{state | pending: []}
+  defp advance(state, _result, {:call, _, :watch, []}), do: %{state | watching: true}
+  defp advance(state, _result, {:call, _, :unwatch, []}), do: %{state | watching: false}
+  defp advance(state, _result, {:call, _, :drain, []}), do: %{state | pending: []}
 
   # Records outlive a restart, unless their file is gone: then the machine learns them
   # from the members again. A document that cannot be read is stood in for by the shared
   # keys' records.
-  def next_state(state, _result, {:call, _, :restart, []}) do
+  defp advance(state, _result, {:call, _, :restart, []}) do
     records = if state.exists, do: state.records, else: Map.take(state.records, ["keybindings"])
     records = if state.bound, do: records, else: Map.delete(records, "keybindings")
 
@@ -379,11 +412,11 @@ defmodule HalC2.SettingsPropTest do
   # The server alone, or its supervisor with the root heir kept: watchers stay kept across
   # the restart, and a watch or unwatch in the gap takes effect before the next run
   # pushes what it read.
-  def next_state(state, result, {:call, _, :restart_supervisor, [mode]}),
-    do: next_state(state, result, {:call, __MODULE__, :crash, [mode]})
+  defp advance(state, result, {:call, _, :restart_supervisor, [mode]}),
+    do: advance(state, result, {:call, __MODULE__, :crash, [mode]})
 
-  def next_state(state, result, {:call, _, :crash, [mode]}) do
-    restarted = next_state(state, result, {:call, __MODULE__, :restart, []})
+  defp advance(state, result, {:call, _, :crash, [mode]}) do
+    restarted = advance(state, result, {:call, __MODULE__, :restart, []})
     watching = watching_after_crash(state.watching, mode)
 
     %{
@@ -395,9 +428,9 @@ defmodule HalC2.SettingsPropTest do
 
   # Started on a file with nothing to read, which is then removed: a machine starting
   # over, as a deleted file is.
-  def next_state(state, _result, {:call, _, :restart_unreadable_then_removed, []}) do
+  defp advance(state, _result, {:call, _, :restart_unreadable_then_removed, []}) do
     restarted =
-      next_state(%{state | file: :garbage, exists: true}, nil, {:call, __MODULE__, :restart, []})
+      advance(%{state | file: :garbage, exists: true}, nil, {:call, __MODULE__, :restart, []})
 
     %{
       restarted
@@ -410,7 +443,7 @@ defmodule HalC2.SettingsPropTest do
     }
   end
 
-  def next_state(state, _result, _call), do: state
+  defp advance(state, _result, _call), do: state
 
   # A member's records taken up: the newer ones win, the document takes their keys,
   # and the rules file their rules.
@@ -603,6 +636,22 @@ defmodule HalC2.SettingsPropTest do
       rules == if(watching_after_crash(state.watching, mode), do: [state.rules], else: [])
   end
 
+  # A merge that failed on the rules wrote nothing beside the settings, so a file the
+  # user had there stays; one whose rules were unchanged staged the settings over it.
+  def postcondition(state, {:call, _, :gossip_unwritable, [file, incoming]}, {result, kept?}) do
+    result == :ok and
+      (kept? or
+         (file == "keybindings.json" and not state.held and
+            gossiped(state, incoming).rules == state.rules))
+  end
+
+  # The link is still there, and the file it leads to holds what the model says.
+  def postcondition(state, {:call, _, :link_intact, _}, result),
+    do: result == {true, state.file}
+
+  def postcondition(state, {:call, _, :rules_link_intact, _}, result),
+    do: result == {true, state.rules}
+
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
   defp watching_after_crash(watching, :keep), do: watching
@@ -723,6 +772,56 @@ defmodule HalC2.SettingsPropTest do
   end
 
   def saved, do: Settings.saved()
+
+  # The file moves into a dotfiles folder and settings.json becomes a link to it: by
+  # its full path, or climbing out of another link (`hop/../settings.json`, `hop` leading
+  # to a folder inside dotfiles), which the system reads as dotfiles/settings.json, not
+  # as the settings.json the link itself is.
+  def link_settings(how), do: link("settings.json", how)
+
+  # The same for keybindings.json, which an edit and a member's rules both write.
+  def link_rules(how), do: link("keybindings.json", how)
+
+  defp link(file, how) do
+    config = HalC2.Paths.config_dir()
+    path = Path.join(config, file)
+    target = Path.join([config, "dotfiles", file])
+    File.mkdir_p!(Path.join([config, "dotfiles", "sub"]))
+    File.rename!(path, target)
+
+    case how do
+      :direct ->
+        File.ln_s!(target, path)
+
+      :climbing ->
+        File.rm(Path.join(config, "hop"))
+        File.ln_s!("dotfiles/sub", Path.join(config, "hop"))
+        File.ln_s!("hop/../" <> file, path)
+    end
+
+    :ok
+  end
+
+  def link_intact do
+    path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+
+    link? = match?({:ok, %{type: :symlink}}, File.lstat(path))
+
+    file =
+      with {:ok, text} <- File.read(path),
+           {:ok, %{} = doc} <- JSON.decode(text) do
+        doc
+      else
+        _ -> :garbage
+      end
+
+    {link?, file}
+  end
+
+  def rules_link_intact do
+    link? = match?({:ok, %{type: :symlink}}, File.lstat(HalC2.Keybindings.path()))
+    {link?, HalC2.Keybindings.rules()}
+  end
 
   # What `mix hal_c2.theme` does beside a live MC, replacing the file atomically, or
   # an editor that writes over it in place.
@@ -880,15 +979,24 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # A member's records arriving when one of the files a merge writes cannot be written:
-  # `<file>.tmp` is a directory.
+  # `<file>.hal-c2.tmp` is a directory. When that is the rules, which are staged first, a file
+  # of the user's already beside the settings (a dotfiles folder's) is there too, and
+  # says whether the failed merge left it: it never staged the settings over it.
   def gossip_unwritable(file, records) do
-    tmp = Path.join(HalC2.Paths.config_dir(), file <> ".tmp")
+    tmp = tmp_beside(file)
     File.mkdir_p!(tmp)
+    theirs = if file == "keybindings.json", do: tmp_beside("settings.json")
+    if theirs, do: File.write!(theirs, "the user's")
     {result, _log} = ExUnit.CaptureLog.with_log(fn -> gossip(records) end)
-    result
+    {result, theirs == nil or File.read(theirs) == {:ok, "the user's"}}
   after
-    File.rm_rf!(Path.join(HalC2.Paths.config_dir(), file <> ".tmp"))
+    File.rm_rf!(tmp_beside(file))
+    if file == "keybindings.json", do: File.rm(tmp_beside("settings.json"))
   end
+
+  # A save writes beside the file it replaces, and settings.json may be a link to another.
+  defp tmp_beside(file),
+    do: HalC2.Paths.canonical(Path.join(HalC2.Paths.config_dir(), file), 40) <> ".hal-c2.tmp"
 
   def records, do: Settings.shared_records()
 
@@ -908,13 +1016,13 @@ defmodule HalC2.SettingsPropTest do
     :ok
   end
 
-  # A client's edit when the rules cannot be written: `<path>.tmp` is a directory.
+  # A client's edit when the rules cannot be written: `<path>.hal-c2.tmp` is a directory,
+  # beside where a link leads.
   def bind_unwritable(key) do
-    tmp = HalC2.Keybindings.path() <> ".tmp"
-    File.mkdir_p!(tmp)
+    File.mkdir_p!(tmp_beside("keybindings.json"))
     HalC2.Keybindings.upsert(rule(key))
   after
-    File.rm_rf!(HalC2.Keybindings.path() <> ".tmp")
+    File.rm_rf!(tmp_beside("keybindings.json"))
   end
 
   def rules, do: HalC2.Keybindings.rules()
