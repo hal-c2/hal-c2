@@ -48,7 +48,9 @@ MenuItem {
     Accessible.description: [detail, reason].filter(part => part.length > 0).join(". ")
 
     contentItem: Item {
-        implicitWidth: mainRow.implicitWidth
+        // As wide as the main row or the unwrapped reason, whichever is wider,
+        // so a long reason widens the menu rather than wrapping.
+        implicitWidth: Math.max(mainRow.implicitWidth, control.reason.length > 0 ? reasonText.implicitWidth + reasonText.anchors.leftMargin : 0)
         implicitHeight: Theme.control.md + (control.reason.length > 0 ? reasonText.implicitHeight + Theme.space.xs : 0)
 
         RowLayout {
@@ -98,7 +100,8 @@ MenuItem {
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    width: control.detail.length === 0 ? parent.width : Math.min(implicitWidth, Math.max(Math.min(implicitWidth, 80), parent.width - detailText.implicitWidth - Theme.space.sm))
+                    // The label takes its width first; the detail gets what is left.
+                    width: control.detail.length === 0 ? parent.width : Math.min(implicitWidth, parent.width)
                     text: control.text
                     font: control.font
                     color: control.destructive ? Theme.palette.color("destructive", "#f87171") : Theme.palette.color("text", "#f2f3f5")
@@ -111,7 +114,7 @@ MenuItem {
                     id: detailText
 
                     objectName: "menuItemDetail"
-                    visible: control.detail.length > 0
+                    visible: control.detail.length > 0 && width > 0
                     anchors.left: labelText.right
                     anchors.leftMargin: Theme.space.sm
                     anchors.right: parent.right
