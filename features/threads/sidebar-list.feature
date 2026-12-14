@@ -72,6 +72,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35426
 #   https://github.com/pingdotgg/t3code/pull/35522
 #   https://github.com/pingdotgg/t3code/pull/35499
+#   https://github.com/pingdotgg/t3code/pull/36543
 
 Feature: The thread list
   The thread list shows every thread the user can act on, grouped by how much attention
@@ -1287,3 +1288,11 @@ Feature: The thread list
     Given a collapsed project folder in the sidebar shows a hidden-thread count
     When the user moves keyboard focus to that folder's "New thread" button
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
+
+  # Upstream #36543: moving a thread to another project (for example promoting a scratch folder)
+  # left the source and destination projects' settled thread counts stale until a full reload.
+  @backlog @desktop @mobile
+  Scenario: Moving a thread between projects updates both projects' settled counts
+    Given project "scratch" and project "shop" display per-project settled thread counts
+    When a settled thread moves from "scratch" to "shop"
+    Then both projects' settled counts refresh immediately to reflect the move

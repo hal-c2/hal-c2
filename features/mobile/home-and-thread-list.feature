@@ -27,6 +27,7 @@
 # the phone home screen, which lists threads across every paired environment.
 #   https://github.com/pingdotgg/t3code/pull/34596
 #   https://github.com/pingdotgg/t3code/pull/35325
+#   https://github.com/pingdotgg/t3code/pull/24462
 
 Feature: Home screen and thread list on a phone
   The phone opens on a single list of threads from every paired environment, grouped by
@@ -705,3 +706,11 @@ Feature: Home screen and thread list on a phone
         | Settings |
         | PRs      |
         | Usage    |
+
+    # Upstream #24462: adaptive SVG project icons using prefers-color-scheme ignored the app's
+    # selected light or dark appearance on iOS.
+    @backlog @mobile
+    Scenario: Adaptive SVG project icons follow the app's color scheme on iOS
+      Given a project has an adaptive SVG icon with light and dark color-scheme rules
+      When the user switches the app's appearance between light and dark mode on iOS
+      Then the project icon renders the variant matching the app's active color scheme

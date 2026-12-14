@@ -27,6 +27,7 @@
 #     that is this machine, several hosts side by side; all dropped with SSH hosts, a remote machine is
 #     an MC of the cluster)
 #   https://github.com/pingdotgg/t3code/pull/27564
+#   https://github.com/pingdotgg/t3code/pull/24566 (dropped)
 
 @plugin-devices
 Feature: Device hosts
@@ -173,6 +174,16 @@ Feature: Device hosts
       Given the device host "mac-mini" is set up
       When two threads launch a device on it at the same moment
       Then both devices start
+
+    # Upstream #24566: SSH device host probes reported hosts with only adb as Android-capable
+    # instead of requiring a complete Android SDK matching the host's shared setup.
+    # Dropped: SSH device hosts are dropped; a remote machine's devices come from its own MC.
+    @dropped @mc
+    Scenario: An SSH device host is reported Android-capable only with a complete Android SDK
+      Given an SSH device host has adb installed without a complete Android SDK
+      When the MC probes the SSH device host
+      Then the host is not reported as Android-capable
+
   # Upstream #21846: an EAS Simulator host runs iOS simulators in Expo's cloud for one
   # environment, which holds the Expo credential and starts the sessions. Sessions bill the
   # Expo account until they stop, so every session is bounded. Not an SSH host and not a

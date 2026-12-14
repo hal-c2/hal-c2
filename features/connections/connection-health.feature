@@ -55,6 +55,8 @@
 #   https://github.com/pingdotgg/t3code/pull/28487
 #   https://github.com/pingdotgg/t3code/pull/23194
 #   https://github.com/pingdotgg/t3code/pull/34623
+#   https://github.com/pingdotgg/t3code/pull/33244
+#   https://github.com/pingdotgg/t3code/pull/24932
 
 Feature: Connection health
   Each environment has one connection owner in a client. It retries transport failures with
@@ -916,3 +918,19 @@ Feature: Connection health
     When the direct route fails with a retryable error during reconnect
     Then the client skips the silent route instead of waiting out its full descriptor timeout
     But the silent route is still tried when no other route was attempted or the only other failure is blocked
+
+  # Upstream #33244: a defect in the environment thread-list stream could leave the sidebar
+  # thread list permanently stale instead of recovering from its saved cursor.
+  @backlog @desktop @mobile
+  Scenario: Thread list updates recover after a stream defect
+    Given a client is subscribed to an environment's thread-list stream
+    When the stream suffers an unexpected defect and terminates
+    Then the client recovers by resubscribing from its last saved cursor and resumes live thread updates
+
+  # Upstream #24932: clicking Reconnect did nothing when the platform falsely reported the device
+  # as offline (for example on loopback or VPN interfaces).
+  @backlog @desktop @mobile
+  Scenario: Reconnect still attempts to connect when the platform reports offline
+    Given a client's environment connection is disconnected while the platform reports the network as offline
+    When the user explicitly triggers Reconnect
+    Then the client still attempts to reconnect to the environment instead of refusing because of the offline flag

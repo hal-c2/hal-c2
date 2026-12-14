@@ -200,6 +200,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34934
 #   https://github.com/pingdotgg/t3code/pull/35037
 #   https://github.com/pingdotgg/t3code/pull/35054
+#   https://github.com/pingdotgg/t3code/pull/24695
 
 @plugin-claude @mc
 Feature: Claude
@@ -3154,3 +3155,11 @@ Feature: Claude
     When the user runs native "/clear" and Claude initializes a new session id
     Then the thread records the new session id
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
+
+  # Upstream #24695: on Bedrock or Vertex with a model allowlist, Claude Code ignored the catalog
+  # model picked in the composer because the provider sent the catalog slug instead of the reported alias.
+  @backlog @mc
+  Scenario: Claude on Bedrock or Vertex runs the allowlisted model chosen in the composer
+    Given Claude Code is configured against Bedrock or Vertex with a reported model allowlist
+    When the user selects a catalog model in the composer and sends a prompt
+    Then the MC maps the selection to the allowlist row's reported model alias so Claude runs that chosen model

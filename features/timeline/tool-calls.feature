@@ -94,6 +94,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35022
 #   https://github.com/pingdotgg/t3code/pull/35408
 #   https://github.com/pingdotgg/t3code/pull/35549
+#   https://github.com/pingdotgg/t3code/pull/36497
 
 Feature: Tool calls and file changes
   The agent's work shows as tool calls between its messages. Calls group into a short
@@ -1632,3 +1633,11 @@ Feature: Tool calls and file changes
     When the user views the timeline
     Then each work row aligns its timestamp with the right edge of the worked-for timestamp
     And entries without expandable details omit a disclosure chevron
+
+  # Upstream #36497: clicking a <label> inside an inline html_render frame scrolled the outer
+  # conversation timeline unexpectedly.
+  @backlog @desktop
+  Scenario: Clicking a label inside an inline html_render page does not jump the chat scroll
+    Given an inline html_render page in the timeline contains form controls with associated labels
+    When the user clicks a label inside that rendered page
+    Then the associated control activates while the conversation timeline keeps its scroll position

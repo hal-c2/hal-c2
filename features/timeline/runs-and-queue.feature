@@ -57,6 +57,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27383
 #   https://github.com/pingdotgg/t3code/pull/30369
 #   https://github.com/pingdotgg/t3code/pull/24336
+#   https://github.com/pingdotgg/t3code/pull/23590
 
 Feature: Runs, interruptions and the queue
   A turn runs until it finishes, fails or the user stops it. Messages sent meanwhile
@@ -1023,3 +1024,11 @@ Feature: Runs, interruptions and the queue
       Given the end of the timeline is out of view
       And the thread needs the user's input and has 2 queued messages
       Then "Scroll to end" reads "Needs input · 2 queued"
+
+    # Upstream #23590: reloading or opening a thread while its provider session was still starting
+    # hid the timeline's Working indicator until the first streaming event arrived.
+    @backlog @desktop
+    Scenario: Opening a thread while its provider session is starting shows the Working state
+      Given a thread's provider session is currently in the "starting" phase
+      When the user opens or reloads that thread
+      Then the timeline immediately displays the Working indicator until the session finishes starting or completes

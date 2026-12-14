@@ -32,6 +32,12 @@
 #   https://github.com/pingdotgg/t3code/pull/28566
 #   https://github.com/pingdotgg/t3code/pull/23913
 #   https://github.com/pingdotgg/t3code/pull/29432
+#   https://github.com/pingdotgg/t3code/pull/26030
+#   https://github.com/pingdotgg/t3code/pull/33064
+#   https://github.com/pingdotgg/t3code/pull/23743
+#   https://github.com/pingdotgg/t3code/pull/28205
+#   https://github.com/pingdotgg/t3code/pull/35617
+#   https://github.com/pingdotgg/t3code/pull/24656
 
 Feature: The MC working with its host machine
   An MC opens editors on its own machine, lists folders for adding projects, finds
@@ -864,3 +870,51 @@ Feature: The MC working with its host machine
     Given the MC runs on Windows
     When the user opens "C:/work/shop" in the file manager
     Then File Explorer opens the folder "C:\work\shop"
+
+  # Upstream #26030: when the MC ran inside WSL, Windows drive paths (C:\..., C:/..., file:///C:/...)
+  # were rejected or unresolved instead of mapping to the WSL mount path.
+  @backlog @mc
+  Scenario: Windows drive paths open and resolve when the MC runs under WSL
+    Given the MC runs inside a WSL distribution with Windows drives mounted
+    When a client opens or resolves a Windows drive path such as "C:\work\app\README.md" or "file:///C:/work/app/README.md"
+    Then the MC translates the path to its WSL mount path and opens the file
+
+  # Upstream #33064: revealing a local Windows drive-letter file in File Explorer spawned PowerShell
+  # instead of using the desktop shell's native reveal call.
+  @backlog @desktop @priority-low
+  Scenario: Revealing a local Windows file in File Explorer uses native desktop reveal
+    Given HAL-C2 desktop runs on Windows with a local drive-letter file
+    When the user chooses to reveal that file in File Explorer
+    Then the desktop reveals it natively in File Explorer without waiting on a PowerShell process
+
+  # Upstream #23743: JetBrains Toolbox generates numbered shell scripts (such as "idea1") when
+  # multiple installs exist, which editor discovery missed.
+  @backlog @mc
+  Scenario: JetBrains IDEs with numbered Toolbox launcher scripts are discovered
+    Given JetBrains Toolbox installed IntelliJ IDEA with a numbered launcher script such as "idea1"
+    When the MC discovers installed editors and opens a workspace in IntelliJ IDEA
+    Then IntelliJ IDEA is detected and launches through that Toolbox script
+
+  # Upstream #28205: opening or revealing folders on Windows hardcoded Explorer instead of
+  # respecting a custom default folder handler such as Directory Opus.
+  @backlog @mc
+  Scenario: Opening a folder on Windows respects a custom default file manager
+    Given Windows is configured with a non-Explorer default folder handler such as Directory Opus
+    When the user opens a project folder in the system file manager
+    Then HAL-C2 delegates to the configured default file manager instead of forcing Explorer
+
+  # Upstream #35617: login-shell environment probing failed when the user's shell profile replaced
+  # PATH without standard system directories such as /usr/bin.
+  @backlog @mc
+  Scenario: Login-shell environment probing captures values even when the profile replaces PATH
+    Given the user's login shell profile replaces PATH with a custom path that omits "/usr/bin"
+    When the MC probes the login shell for environment variables
+    Then the exported variables are still captured instead of failing to invoke system utilities
+
+  # Upstream #24656: choosing generic "Zed" on Windows launched a prerelease Zed install when it
+  # appeared earlier on PATH than stable Zed.
+  @backlog @mc
+  Scenario: Choosing Zed on Windows opens stable Zed ahead of a prerelease install on PATH
+    Given both a prerelease Zed binary and stable Zed are installed on Windows with the prerelease earlier on PATH
+    When the user opens a workspace with generic "Zed"
+    Then stable Zed is launched rather than the prerelease install

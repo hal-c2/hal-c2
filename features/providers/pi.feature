@@ -58,6 +58,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34528
 #   https://github.com/pingdotgg/t3code/pull/34726
 #   https://github.com/pingdotgg/t3code/commit/f03db4fbef59c42113e37c32897bf4d25d31cb2b
+#   https://github.com/pingdotgg/t3code/pull/23506
 
 @plugin-pi @mc @priority-low
 # Pi has no built-in subagents, so the subagents setting (features/settings/subagents.feature) has nothing to turn off here.
@@ -1311,3 +1312,11 @@ Feature: Pi
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
+
+  # Upstream #23506: Pi extension info notifications were rendered in the timeline with the
+  # orange warning alert style instead of an informational style.
+  @backlog @mc @desktop @mobile
+  Scenario: Pi info notifications render with an informational style rather than as warnings
+    Given a Pi extension emits a system notification with level "info"
+    When the notification appears in the thread timeline
+    Then it is styled as an informational notice rather than an orange warning alert

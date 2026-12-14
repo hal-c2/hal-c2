@@ -47,6 +47,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34889
 #   https://github.com/pingdotgg/t3code/pull/35121
 #   https://github.com/pingdotgg/t3code/pull/34774
+#   https://github.com/pingdotgg/t3code/pull/24604
 
 Feature: Worktrees and setup scripts
   A thread can start in its own worktree. The MC creates it from a base ref, runs the
@@ -955,3 +956,11 @@ Feature: Worktrees and setup scripts
     When that worktree is removed on Windows or another platform
     Then the HEAD watch checks whether its git directory still exists and closes once it is gone
     And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #24604: fetching a remote base branch while creating a worktree timed out too
+  # quickly on slow connections or large repositories.
+  @backlog @mc
+  Scenario: Slow remote base-branch fetches while creating a worktree have up to five minutes
+    Given creating a worktree needs to fetch its remote base branch over a slow network
+    When the fetch takes longer than a minute but finishes within five minutes
+    Then the base-branch fetch completes and the worktree is created instead of timing out prematurely

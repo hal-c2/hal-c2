@@ -27,6 +27,7 @@
 #   apps/tui/src/host/sections/backgroundActivity.ts (custom intervals)
 #   https://github.com/pingdotgg/t3code/pull/29923
 #   https://github.com/pingdotgg/t3code/pull/34886
+#   https://github.com/pingdotgg/t3code/pull/30487 (dropped)
 
 Feature: Background activity and the background service
   The MC does periodic work such as fetching git and checking providers only
@@ -483,6 +484,16 @@ Feature: Background activity and the background service
       Given a Linux host whose user has no login session but a running user service manager
       When the user installs the background service
       Then the service is installed and starts the MC
+
+    # Upstream #30487: the npm launcher forwarded SIGTERM and waited forever when a stalled runtime
+    # could not exit, so launchd killed only the launcher and left the runtime behind.
+    # Dropped: HAL-C2 ships a native release with no Node npm launcher wrapper.
+    @dropped @mc
+    Scenario: The npm launcher forces a stalled runtime to stop after a stop signal
+      Given the npm launcher receives a stop signal while the runtime is stalled shutting down
+      When the runtime does not exit within the shutdown grace period
+      Then the launcher escalates to force-stop the runtime before exiting
+
   # Upstream #34524: Windows hosts can install and run the background service via Task Scheduler so remote Update reaches them.
   Rule: Running the background service on Windows
 

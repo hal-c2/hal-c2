@@ -48,6 +48,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33587
 #   https://github.com/pingdotgg/t3code/pull/28258
 #   https://github.com/pingdotgg/t3code/pull/35468
+#   https://github.com/pingdotgg/t3code/pull/25121
 
 Feature: Device panel
   A thread's Device tab lists the simulators and emulators of the thread's environment,
@@ -725,6 +726,15 @@ Feature: Device panel
       Given the machine runs Xcode 26
       When the user takes a screenshot of the iOS Simulator "iPhone 17"
       Then the screenshot is saved
+
+    # Upstream #25121: adb screencap on Android devices such as multi-display foldables can
+    # emit text warnings around the PNG bytes, producing a corrupt 0x0 screenshot.
+    @backlog @mc @desktop @plugin-devices
+    Scenario: Android screenshots ignore surrounding adb warnings and fail clearly without a valid PNG
+      Given an Android device's screencap output includes warning lines around the PNG payload
+      When a user or agent captures a screenshot of that Android device
+      Then HAL-C2 extracts the valid PNG image and returns it cleanly
+      And if no complete PNG is present in the output, the capture fails with a clear error instead of returning an empty image
 
   Rule: Driving a device
 

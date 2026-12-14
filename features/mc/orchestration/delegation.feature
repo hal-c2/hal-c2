@@ -75,6 +75,9 @@
 #   https://github.com/pingdotgg/t3code/pull/34877
 #   https://github.com/pingdotgg/t3code/pull/34915
 #   https://github.com/pingdotgg/t3code/pull/35032
+#   https://github.com/pingdotgg/t3code/pull/36473
+#   https://github.com/pingdotgg/t3code/pull/36529
+#   https://github.com/pingdotgg/t3code/pull/36525
 Feature: Delegating tasks to subagents
   A running agent can hand a task to a subagent. The engine starts a child thread
   marked as a subagent of the caller, records the task in the caller's timeline,
@@ -1621,3 +1624,26 @@ Feature: Delegating tasks to subagents
     When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
     Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
     And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
+
+  # Upstream #36473: parent runs could duplicate items belonging to delegated child task threads.
+  @backlog @mc
+  Scenario: Parent runs do not duplicate items from delegated child task threads
+    Given a parent thread delegates work to a child task thread
+    When the child task thread emits tool calls and messages
+    Then those child thread items stay on the child thread and are not duplicated onto the parent run
+
+  # Upstream #36529: when startup recovery held a queued follow-up on a delegated child thread,
+  # its parent delegated task stayed marked working instead of becoming idle.
+  @backlog @mc
+  Scenario: Holding a delegated task's follow-up during recovery marks the parent task idle
+    Given a delegated task thread has a queued follow-up that startup recovery places on hold
+    When runtime reconciliation runs on startup
+    Then the parent delegated task transitions to idle while the child follow-up remains queued and held
+
+  # Upstream #36525: child sessions launched by delegate_task started as top-level Codex threads
+  # instead of marking threadSource as "subagent".
+  @backlog @mc @plugin-codex
+  Scenario: Delegated task children start as Codex subagents
+    Given a thread delegates a task to a Codex provider
+    When the MC launches the child session
+    Then the Codex session is started with its thread source marked as a subagent

@@ -46,6 +46,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35179
 #   https://github.com/pingdotgg/t3code/pull/35423
 #   https://github.com/pingdotgg/t3code/pull/35497
+#   https://github.com/pingdotgg/t3code/pull/24319
 
 Feature: Usage
   Usage adds up token use and estimated API-equivalent cost from the provider CLIs' own
@@ -735,3 +736,11 @@ Feature: Usage
     When the MC scans Codex usage
     Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #24319: when Windows and a WSL backend pointed at the same shared provider transcript
+  # directory, Usage counted those sessions twice.
+  @backlog @mc @desktop
+  Scenario: Shared Windows and WSL provider transcript directories are counted once in Usage
+    Given Windows and a WSL environment both read transcripts from the same underlying provider directory
+    When the user views Usage across environments
+    Then each shared transcript is counted only once

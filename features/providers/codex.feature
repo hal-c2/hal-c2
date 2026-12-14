@@ -117,6 +117,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35004
 #   https://github.com/pingdotgg/t3code/pull/35089
 #   https://github.com/pingdotgg/t3code/pull/21249
+#   https://github.com/pingdotgg/t3code/pull/36501
 
 @plugin-codex @mc
 Feature: Codex
@@ -1971,6 +1972,14 @@ Feature: Codex
     Then "Update Codex" is offered beside "Change account"
     And updating verifies the package checksum and keeps the previous install if the checksum does not match
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
+
+  # Upstream #36501: intentionally stopping a dev server started by a Codex agent woke Codex
+  # with a crash notification as if the background command had died unexpectedly.
+  @backlog @mc
+  Scenario: Intentionally stopping an agent-started server does not wake Codex as a crash
+    Given a Codex thread started a background dev server
+    When the user or HAL-C2 intentionally stops that background server
+    Then Codex is not woken with a command-crashed notification
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

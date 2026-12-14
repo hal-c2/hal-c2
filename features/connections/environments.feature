@@ -39,6 +39,8 @@
 #   https://github.com/pingdotgg/t3code/pull/15467
 #   https://github.com/pingdotgg/t3code/pull/22962
 #   https://github.com/pingdotgg/t3code/pull/34745
+#   https://github.com/pingdotgg/t3code/pull/25734
+#   https://github.com/pingdotgg/t3code/pull/35719
 
 Feature: Managing environments on a client
   A client keeps a list of the environments it has paired with. Each shows its machine, label
@@ -513,3 +515,19 @@ Feature: Managing environments on a client
     Given sshd on the MC listens only on the machine's Tailscale IPv4 address
     When the MC advertises its SSH names
     Then it advertises the Tailscale MagicDNS name and omits mDNS names
+
+  # Upstream #25734: starting a desktop-managed WSL backend relied on wslpath to read the runtime
+  # archive from a Windows drive, failing in distros with [automount] enabled=false.
+  @backlog @desktop
+  Scenario: A WSL backend starts in a distro with Windows drive automount disabled
+    Given a WSL distribution has "[automount] enabled=false" so Windows drives are not mounted inside WSL
+    When the Windows desktop starts a WSL backend in that distribution
+    Then the desktop streams the runtime archive into the distro and starts the backend without relying on wslpath
+
+  # Upstream #35719: Windows desktop launched WSL backends with the inherited Windows working
+  # directory instead of the distro user's Linux home directory.
+  @backlog @desktop
+  Scenario: A WSL backend starts in the distro user's Linux home directory
+    Given the Windows desktop launches a managed WSL backend
+    When the WSL backend starts
+    Then its working directory is the distro user's Linux home directory rather than the inherited Windows folder

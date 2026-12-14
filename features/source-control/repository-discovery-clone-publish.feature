@@ -37,6 +37,8 @@
 #   https://github.com/pingdotgg/t3code/pull/33439
 #   https://github.com/hal-c2/hal-c2/issues/1851
 #   https://github.com/pingdotgg/t3code/pull/34857
+#   https://github.com/pingdotgg/t3code/pull/36290
+#   https://github.com/pingdotgg/t3code/pull/36547
 
 Feature: Finding hosting tools, cloning and publishing repositories
   The MC finds which version control and hosting tools it can use and whether they are
@@ -808,3 +810,20 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | https://github.com/acme/shop.git?ref=main    | acme/shop         |
       | https://github.com/acme/shop.git#readme      | acme/shop         |
       | https://github.com/acme/my.git.git           | acme/my.git       |
+
+  # Upstream #36290: for Forgejo servers hosted under a URL subpath, the sign-in hint told users
+  # to run fj auth login even though fj cannot target subpath servers and loops back to the error.
+  @backlog @mc @plugin-forgejo
+  Scenario: Forgejo sign-in hint points subpath-hosted servers to tea
+    Given a Forgejo server is hosted under a URL subpath such as "https://git.example.com/forgejo"
+    And the user is not signed in to that host
+    When the MC reports the sign-in hint for that Forgejo host
+    Then the hint directs the user to sign in with "tea" instead of looping on "fj"
+
+  # Upstream #36547: bracketed IPv6 SCP-style remotes (such as git@[2001:db8::1]:org/repo.git)
+  # failed to normalise to the same repository identity as ssh://git@[2001:db8::1]/org/repo.git.
+  @backlog @mc
+  Scenario: Bracketed IPv6 SCP remotes match equivalent ssh:// repository identities
+    Given a repository remote is configured as "git@[2001:db8::1]:acme/shop.git"
+    When the MC normalises its repository identity
+    Then it matches the identity produced for "ssh://git@[2001:db8::1]/acme/shop.git"

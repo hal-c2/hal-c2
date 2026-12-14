@@ -36,6 +36,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23422
 #   https://github.com/pingdotgg/t3code/pull/23539
 #   https://github.com/pingdotgg/t3code/pull/35400
+#   https://github.com/pingdotgg/t3code/pull/36072
 
 Feature: Picking, switching and creating branches
   The user moves a thread's checkout between refs, or makes a new one, from the thread
@@ -538,3 +539,11 @@ Feature: Picking, switching and creating branches
     Then the switch fails and no untracked local "feature" branch is left behind
     When the lock clears and the user selects "origin/feature" again
     Then local branch "feature" is checked out tracking "origin/feature"
+
+  # Upstream #36072: refreshing the current branch waited behind a slow detailed git status diff
+  # instead of reading HEAD directly and publishing the branch update right away.
+  @backlog @mc @priority-low
+  Scenario: Branch refresh publishes the new HEAD immediately without waiting for detailed Git status
+    Given a detailed Git status diff is taking a long time to finish in a large checkout
+    When the branch changes and a branch refresh runs
+    Then the MC reads HEAD directly and publishes the updated branch immediately without waiting for the detailed status diff

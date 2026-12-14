@@ -116,6 +116,10 @@
 #   https://github.com/pingdotgg/t3code/pull/35144
 #   https://github.com/pingdotgg/t3code/pull/35448
 #   https://github.com/pingdotgg/t3code/pull/35539
+#   https://github.com/pingdotgg/t3code/pull/36466
+#   https://github.com/pingdotgg/t3code/pull/34569
+#   https://github.com/pingdotgg/t3code/pull/36545
+#   https://github.com/pingdotgg/t3code/pull/36552
 
 Feature: Viewing and editing files
   The user can read any text file in a project, preview media, and make small edits that
@@ -1259,6 +1263,22 @@ Feature: Viewing and editing files
       Then the unreachable tailnet hostname is omitted and only reachable targets such as ".local" remain
       And once Tailscale returns to running the tailnet target is advertised again on the next refresh
 
+    # Upstream #36466: copying a selection or Select All in a virtualised file preview dropped
+    # off-screen lines or altered LF/CRLF/CR line endings.
+    @backlog @desktop
+    Scenario: Copying a file preview selection preserves every selected line and its line endings
+      Given a long file is open in the file preview with mixed or CRLF line endings
+      When the user selects across scrolled lines or chooses Select All and copies
+      Then the clipboard receives the exact selected lines with their original line endings intact
+
+    # Upstream #34569: an HTML file outside the workspace turned blank with "Not Found" in the
+    # preview after an agent replaced it atomically with a new inode.
+    @backlog @desktop
+    Scenario: An edited HTML preview outside the workspace refreshes instead of turning blank
+      Given an HTML report outside the workspace is open in the file preview
+      When an agent atomically replaces that file on disk and the workspace updates
+      Then the preview renews its file URL and displays the updated HTML instead of "Not Found"
+
   Rule: Editing
 
     @mc
@@ -1601,6 +1621,22 @@ Feature: Viewing and editing files
       When the user changes the code font size or family in Appearance and returns to the file
       And clicks a character column or drags a selection in the editor
       Then the caret and selection align with the rendered characters at the new font metrics
+
+    # Upstream #36545: reading a non-UTF-8 workspace file for editing silently decoded invalid
+    # bytes to U+FFFD and corrupted the file on autosave.
+    @backlog @mc
+    Scenario: Opening a non-UTF-8 workspace file for editing is refused instead of corrupting it
+      Given a workspace file contains bytes that are not valid UTF-8
+      When a client requests to read that file for editing
+      Then the MC refuses it as a binary file so invalid bytes are never silently replaced with U+FFFD
+
+    # Upstream #36552: saving a UTF-8 file that started with a BOM stripped the BOM, and lenient
+    # JSON parsing rejected files with a leading BOM.
+    @backlog @mc
+    Scenario: Saving an edited UTF-8 file preserves its BOM and lenient JSON accepts a leading BOM
+      Given a workspace text file and a workspace JSON file each begin with a UTF-8 byte-order mark
+      When the user edits and saves the text file and the MC parses the JSON file
+      Then the saved text file retains its leading UTF-8 BOM and the JSON file parses cleanly
 
   Rule: Paths stay inside the project
 

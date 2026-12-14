@@ -24,6 +24,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26395
 #   https://github.com/pingdotgg/t3code/pull/29025
 #   https://github.com/pingdotgg/t3code/pull/19665
+#   https://github.com/pingdotgg/t3code/pull/24891
 
 Feature: Settling threads
   Settling marks a thread as done without archiving it. Threads also settle on their own
@@ -361,3 +362,12 @@ Feature: Settling threads
     Given thread "Cart totals" is linked to pull request 42, which merges as the thread is settled
     When the user settles "Cart totals"
     Then "Cart totals" shows pull request 42 as merged
+
+  # Upstream #24891: held automatic messages from other agents or scheduled tasks blocked settling
+  # a thread just like queued human messages.
+  @backlog @mc
+  Scenario: Held automatic agent or scheduled messages do not block settling a thread
+    Given an idle thread has held automatic messages from another agent or a scheduled task
+    When the user settles the thread
+    Then settling is allowed
+    But if the thread has a queued human message, settling remains blocked

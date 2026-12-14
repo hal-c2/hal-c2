@@ -88,6 +88,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35084
 #   https://github.com/pingdotgg/t3code/pull/35384
 #   https://github.com/pingdotgg/t3code/pull/35432
+#   https://github.com/pingdotgg/t3code/pull/35272
+#   https://github.com/pingdotgg/t3code/pull/24701
+#   https://github.com/pingdotgg/t3code/pull/36523
 
 @plugin-opencode @mc
 Feature: OpenCode
@@ -1563,3 +1566,27 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #35272: OpenCode threads did not support explicit hal_c2_background_wait markers on
+  # running background shell processes.
+  @backlog @mc
+  Scenario: OpenCode threads support explicit background waits
+    Given an OpenCode thread has a background shell command running
+    When the agent calls "hal_c2_background_wait" for that background process
+    Then the MC records the wait marker and wakes the OpenCode thread when the watched condition fires
+
+  # Upstream #24701: when a steer prompt failed on OpenCode 1.x, the provider kept holding the
+  # session idle guard and left the turn stuck Working indefinitely.
+  @backlog @mc
+  Scenario: A failed steer on OpenCode 1.x releases the idle hold instead of hanging Working
+    Given an OpenCode 1.x thread is actively running a turn
+    When a steer prompt fails to dispatch to the session
+    Then the idle hold is released and the turn finishes normally instead of staying stuck Working
+
+  # Upstream #36523: OpenCode 1.x marked background subagent tool calls as completed immediately
+  # after launching them instead of tracking the child session until it finished or aborted.
+  @backlog @mc
+  Scenario: OpenCode 1.x background subagents stay running until their child session finishes
+    Given an OpenCode 1.x thread launches a background subagent session
+    When the launch call returns while the child session is still active
+    Then the subagent stays reported as running until the child session finishes, aborts or disconnects

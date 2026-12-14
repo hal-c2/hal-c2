@@ -80,6 +80,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34204
 #   https://github.com/pingdotgg/t3code/pull/18588
 #   https://github.com/pingdotgg/t3code/pull/25978
+#   https://github.com/pingdotgg/t3code/pull/36365
+#   https://github.com/pingdotgg/t3code/pull/24130
 
 Feature: Agents drive the preview browser
   An agent can open, read and operate the thread's browser tabs through its preview tools. The
@@ -1076,6 +1078,22 @@ Feature: Agents drive the preview browser
       Given an agent is recording its tab
       When the agent clicks "Save" and stops the recording as the page settles
       Then the recording's last frame shows the page after the click
+
+    # Upstream #36365: navigating or reloading a preview tab whose page ran an infinite
+    # synchronous script hung instead of leaving the stuck page.
+    @backlog @desktop @mc
+    Scenario: Preview navigation and reload leave a page whose script never yields
+      Given a preview tab is running a script that never yields to the event loop
+      When the user or an agent navigates the tab to another address or reloads it
+      Then the stuck page is terminated and the tab loads the requested page
+
+    # Upstream #24130: preview_snapshot timed out at 10 seconds while reporting a misleading 5-second
+    # timeout message and hiding which capture stage stalled.
+    @backlog @mc
+    Scenario: A preview snapshot timeout reports the actual 10-second deadline and stalled stage
+      Given taking a preview snapshot stalls until the capture deadline passes
+      When an agent calls "preview_snapshot"
+      Then the timeout error reports the actual 10-second deadline and names the capture stage that was still pending
 
   Rule: The desktop hosts the agent's browser
 

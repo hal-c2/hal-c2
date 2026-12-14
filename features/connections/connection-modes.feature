@@ -59,6 +59,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35545
 #   https://github.com/pingdotgg/t3code/pull/35544
 #   https://github.com/pingdotgg/t3code/pull/35556
+#   https://github.com/pingdotgg/t3code/pull/35717
+#   https://github.com/pingdotgg/t3code/pull/24570
 
 Feature: How clients reach an environment
   An MC listens on loopback unless told otherwise. Clients reach it directly on a LAN or
@@ -922,3 +924,19 @@ Feature: How clients reach an environment
     When the user opens SSH host suggestions in Add environment
     Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
     And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
+
+  # Upstream #35717: a failed managed SSH launch tailed stale lines left in server.log from an
+  # earlier run, reporting misleading errors from a previous launch.
+  @backlog @desktop
+  Scenario: A failed SSH launch reports only output from that launch
+    Given an SSH host has an older server.log left behind from a previous failed launch
+    When a new managed SSH launch starts and fails
+    Then the previous server.log is removed before launching so the failure reports only output from the current attempt
+
+  # Upstream #24570: SSH config aliases with RemoteCommand or RequestTTY intercepted HAL-C2's
+  # remote scripts and broke piped commands.
+  @backlog @desktop
+  Scenario: Managed SSH connections ignore alias RemoteCommand and RequestTTY directives
+    Given the user's SSH config defines RemoteCommand and RequestTTY on an alias "build"
+    When HAL-C2 connects to "build" to install, launch or tunnel the MC
+    Then the managed SSH invocations override RemoteCommand and RequestTTY so HAL-C2's commands and piped scripts succeed

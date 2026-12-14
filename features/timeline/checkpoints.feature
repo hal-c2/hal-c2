@@ -14,6 +14,7 @@
 #   packages/qml/HalC2/Bricks/RevertDialog.qml (revert dialog, shared with a reply's Revert)
 #   packages/qml/HalC2/Bricks/ThreadView.qml (a reply's Revert)
 #   apps/desktop-qt/tests/native/features/PanelSteps.cpp, CentreSteps.cpp
+#   https://github.com/pingdotgg/t3code/pull/36467
 
 Feature: Checkpoints and rewinding
   Every finished turn leaves a checkpoint of the workspace. The user can rewind the
@@ -200,3 +201,11 @@ Feature: Checkpoints and rewinding
     Given the checkpoint after turn 1 has gone stale
     When the user rewinds to it
     Then the rewind is refused because the checkpoint cannot be restored
+
+  # Upstream #36467: rewinding a thread running directly in the project folder offered "Revert
+  # files too", which could discard unrelated work across the shared checkout.
+  @backlog @desktop
+  Scenario: Rewinding a project-folder thread does not offer to revert files
+    Given a thread runs directly in the main project folder rather than a dedicated worktree
+    When the user asks to revert the thread to an earlier checkpoint
+    Then the confirmation offers to rewind the conversation only and does not offer "Revert files too"

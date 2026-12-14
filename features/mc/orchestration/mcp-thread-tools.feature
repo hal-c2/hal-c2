@@ -49,6 +49,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34674
 #   https://github.com/pingdotgg/t3code/pull/34895
 #   https://github.com/pingdotgg/t3code/pull/35377
+#   https://github.com/pingdotgg/t3code/pull/35907
+#   https://github.com/pingdotgg/t3code/pull/36083
 Feature: Agents working with threads through MCP tools
   An agent reads, messages, creates and organizes threads as the thread it runs in.
   It lists its own project unless it asks for all projects, and can read and
@@ -922,3 +924,19 @@ Feature: Agents working with threads through MCP tools
     When the search returns matching threads
     Then the result includes "currentThreadId" set to "t1" beside the matches
     And when called outside a thread context "currentThreadId" is null
+
+  # Upstream #35907: hal_c2_attachment_prepare_upload returned only a relative upload path, so
+  # MCP clients without the server base URL could not upload attachments directly.
+  @backlog @mc
+  Scenario: Preparing an MCP attachment upload returns an absolute upload URL
+    Given an MCP client prepares an attachment upload for a thread
+    When the client calls "hal_c2_attachment_prepare_upload"
+    Then the response includes an absolute upload URL alongside the relative upload path
+
+  # Upstream #36083: when the orchestrator refused delegate_task, hal_c2_thread_interrupt,
+  # task_cancel or create_threads, the MCP tool returned only a generic outer dispatch error.
+  @backlog @mc
+  Scenario: MCP orchestration tools report why the orchestrator refused a command
+    Given the orchestrator refuses a "delegate_task", "hal_c2_thread_interrupt", "task_cancel" or "create_threads" command with a specific reason
+    When an MCP client invokes that tool
+    Then the tool error surfaces the orchestrator's refusal reason instead of only a generic dispatch failure

@@ -24,6 +24,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27500
 #   https://github.com/pingdotgg/t3code/pull/30743
 #   https://github.com/pingdotgg/t3code/pull/33209
+#   https://github.com/pingdotgg/t3code/pull/36477
 
 Feature: Welcome wizard
   A new installation, or a first visit to the hosted app, walks the user through connecting
@@ -460,6 +461,14 @@ Feature: Welcome wizard
       Given "studio" also has other agents set up
       When the wizard checks agents
       Then only Claude Code and Codex are listed
+
+    # Upstream #36477: during onboarding, finishing an agent install command in the setup
+    # terminal did not recheck agent availability until the user closed the terminal or refreshed.
+    @backlog @desktop
+    Scenario: Onboarding rechecks an agent as soon as its install command finishes
+      Given the user is on the Check your agents onboarding step with an agent not yet installed
+      When the agent's install command finishes inside the setup terminal while the terminal stays open
+      Then onboarding immediately rechecks that agent and updates its status to installed
 
   @priority-low
   Rule: Import your projects

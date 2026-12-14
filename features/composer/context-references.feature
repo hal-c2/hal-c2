@@ -78,6 +78,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33124
 #   https://github.com/pingdotgg/t3code/pull/28352
 #   https://github.com/pingdotgg/t3code/pull/35137
+#   https://github.com/pingdotgg/t3code/pull/35701
 
 Feature: Referencing files, skills, commands and context
   The user pulls things into a message by typing a trigger character or by
@@ -1280,3 +1281,11 @@ Feature: Referencing files, skills, commands and context
     And pull request 11 updated at "2026-04-01T10:00:00Z"
     When the user types "#"
     Then pull request 11 is offered before pull request 10
+
+  # Upstream #35701: truncating a long reply context label sliced UTF-16 code units and could
+  # split an emoji surrogate pair in half.
+  @backlog @desktop @mobile
+  Scenario: Shortening a reply context label stops before splitting an emoji
+    Given the user replies to a long message whose cutoff boundary falls inside an emoji
+    When the composer displays the shortened reply context label
+    Then the label truncates cleanly before the emoji instead of emitting a broken surrogate half

@@ -139,6 +139,11 @@
 #   https://github.com/pingdotgg/t3code/pull/32283
 #   https://github.com/pingdotgg/t3code/pull/35111
 #   https://github.com/pingdotgg/t3code/pull/35114
+#   https://github.com/pingdotgg/t3code/pull/35295
+#   https://github.com/pingdotgg/t3code/pull/31146
+#   https://github.com/pingdotgg/t3code/pull/36504
+#   https://github.com/pingdotgg/t3code/pull/36171
+#   https://github.com/pingdotgg/t3code/pull/24151
 
 @plugin-github @plugin-forgejo
 Feature: Reviewing a pull request
@@ -3682,6 +3687,38 @@ Feature: Reviewing a pull request
     When the user views the collapsed comment preview
     Then the preview shows plain decoded text with no raw HTML tags or entities
 
+  # Upstream #35295: loading changed files in an Azure DevOps PR Code tab spawned two az
+  # processes per file instead of batching blob fetches per page.
+  @backlog @mc @priority-low
+  Scenario: Azure DevOps PR Code tab batch-loads changed file contents
+    Given an Azure DevOps pull request changes dozens of files
+    When the user opens the pull request Code tab
+    Then the MC fetches changed file blobs in batched requests of up to 100 blobs instead of spawning two Azure CLI runs per file
+
+  # Upstream #31146: Azure DevOps pull requests hardcoded checks as empty instead of reading
+  # Build and Status policy evaluations.
+  @backlog @mc
+  Scenario: Azure DevOps pull requests report build and status validation policies as checks
+    Given an Azure DevOps pull request has Build and Status policy evaluations alongside reviewer policies
+    When the MC loads pull request detail, summary or checks for a watch
+    Then Build and Status policy evaluations are reported as pull request checks while reviewer policies are excluded
+
+  # Upstream #36504: pull request @ mention completion only matched ASCII word characters and
+  # missed display names in other scripts.
+  @backlog @desktop @mobile
+  Scenario: Pull request @ mentions complete display names in non-Latin scripts
+    Given a pull request collaborator's display name is written in a non-Latin Unicode script
+    When the user types "@" followed by characters from that display name in a PR comment or review
+    Then the mention picker matches and completes that collaborator
+
+  # Upstream #36171: GitCafe pull request review summaries rendered emoji reaction controls even
+  # though GitCafe does not support review reactions.
+  @backlog @desktop @mobile
+  Scenario: GitCafe pull request review summaries hide unsupported reaction controls
+    Given a pull request is hosted on GitCafe and has review summaries
+    When the user views the pull request review timeline
+    Then emoji reaction controls are hidden on review summaries while still shown on hosts that support them
+
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.
   Rule: How much of a pull request is code
@@ -3814,3 +3851,11 @@ Feature: Reviewing a pull request
       Given "src/cart.ts" is marked viewed in pull request 42
       When the user expands every file
       Then "src/cart.ts" is not folded
+
+    # Upstream #24151: on hosts whose viewed marks are tracked locally, re-ticking a file after a
+    # new push left it falsely displayed as Viewed even though the underlying revision changed.
+    @backlog @desktop @mobile @mc
+    Scenario: Re-ticking a viewed file after a new push reflects the latest commit state
+      Given a pull request on a host with locally tracked viewed marks has "src/cart.ts" marked viewed
+      When a new commit pushes changes to "src/cart.ts" and the user re-ticks it
+      Then the file is not falsely left marked Viewed against the stale commit state

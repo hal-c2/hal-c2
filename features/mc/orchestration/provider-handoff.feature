@@ -27,6 +27,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34847
 #   https://github.com/pingdotgg/t3code/pull/34926
 #   https://github.com/pingdotgg/t3code/pull/35029
+#   https://github.com/pingdotgg/t3code/pull/24641
 Feature: Changing model and provider mid-thread
   A thread can change model or move to another provider between turns. The next
   run starts the new provider's thread with the conversation handed over as a
@@ -640,3 +641,11 @@ Feature: Changing model and provider mid-thread
     When a client tries to change the thread's runtime mode, workspace or switch its provider or model in a way that would detach the session
     Then the MC refuses the change while background work is still running
     And the active Claude session and its background work continue undisturbed
+
+  # Upstream #24641: a detached thread with no live session and no native provider thread reference
+  # blocked switching providers even though portable history handoff does not need a native handle.
+  @backlog @desktop @mobile
+  Scenario: A detached thread can switch providers using portable history handoff
+    Given a thread is detached with prior conversation history, no live session and no native provider thread reference
+    When the user switches the thread to a different provider and sends a message
+    Then the provider switch is allowed and hands off the thread using portable conversation history

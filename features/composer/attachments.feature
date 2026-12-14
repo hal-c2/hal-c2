@@ -45,6 +45,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33949
 #   https://github.com/pingdotgg/t3code/pull/34087
 #   https://github.com/pingdotgg/t3code/pull/35265
+#   https://github.com/pingdotgg/t3code/pull/30037
 
 Feature: Attaching images and files to a message
   The user adds images and files to a turn by choosing, dropping, pasting or
@@ -794,3 +795,11 @@ Feature: Attaching images and files to a message
     Then no extra preparing tile flashes in the attachment strip
     And only one copy of the image remains in the draft
     But a different image with the same filename, type and byte size is still attached once compressed
+
+  # Upstream #30037: dropping or pasting a Windows folder into the composer on a desktop-local
+  # WSL backend either refused it as remote or inserted a raw C:\ path the Linux agent could not read.
+  @backlog @desktop
+  Scenario: Dropping a Windows folder onto a WSL backend inserts its WSL path
+    Given the Windows desktop app is connected to a local WSL backend (primary or secondary)
+    When the user drops or pastes a Windows folder such as "C:\Projects\shop" into the composer
+    Then the folder is accepted and inserted using its translated WSL path rather than refusing it or inserting the raw Windows path

@@ -25,6 +25,7 @@
 #   docs/user/install.md (Coming from T3 Code)
 #   https://github.com/pingdotgg/t3code/pull/15009
 #   https://github.com/pingdotgg/t3code/pull/30689
+#   https://github.com/pingdotgg/t3code/pull/36518
 
 Feature: Where HAL-C2 keeps its files
   HAL-C2 follows the XDG Base Directory layout on every platform. Settings, data the
@@ -427,6 +428,14 @@ Feature: Where HAL-C2 keeps its files
         | count | outcome                                               |
         | 40    | the file at the end is rewritten and the links remain |
         | 41    | the save is refused, as reading the path would be     |
+
+    # Upstream #36518: on Linux btrfs filesystems, SQLite database directories suffered severe
+    # copy-on-write fragmentation unless the directory was marked No_COW before creating databases.
+    @backlog @mc @priority-low
+    Scenario: Database directories on btrfs are marked No_COW before SQLite files are created
+      Given the MC stores its SQLite databases on a Linux btrfs filesystem
+      When the MC prepares its database directories before creating database files
+      Then those directories have the btrfs No_COW attribute set so new SQLite files avoid copy-on-write fragmentation
 
   Rule: The desktop app's and the hosted server's files are sorted by kind
 

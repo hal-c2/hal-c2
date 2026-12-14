@@ -56,6 +56,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28459
 #   https://github.com/pingdotgg/t3code/pull/16546
 #   https://github.com/pingdotgg/t3code/pull/23479
+#   https://github.com/pingdotgg/t3code/pull/24619
 
 Feature: Choosing the model, effort, permissions and workspace for a turn
   Before sending, the user decides which model runs the turn, how hard it
@@ -1167,3 +1168,11 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user opens the model choices for Codex
     Then the favourites list does not open empty
     And a favourite whose model is gone can still be unfavourited in settings
+
+  # Upstream #24619: seeded default composer models could overwrite the model or traits already
+  # selected on a thread that had started.
+  @backlog @desktop
+  Scenario: Seeded default models yield to a started thread's selection
+    Given a thread has already started with a chosen provider model and traits
+    When default composer models are seeded or refreshed
+    Then the started thread keeps its selected model and traits instead of being overwritten by the seeded default

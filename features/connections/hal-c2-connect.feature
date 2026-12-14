@@ -93,6 +93,12 @@
 #   https://github.com/pingdotgg/t3code/pull/24946
 #   https://github.com/pingdotgg/t3code/pull/33628
 #   https://github.com/pingdotgg/t3code/pull/34866
+#   https://github.com/pingdotgg/t3code/pull/27887 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/36419 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/36465 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/29788 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/24247 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/27479 (dropped)
 
 # HAL-C2 Connect was removed: the MC is reached over the LAN or a tailnet, and
 # machines share one sidebar through the cluster (connections/cluster.feature).
@@ -1328,3 +1334,56 @@ Feature: HAL-C2 Connect
   Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
     Given connecting to the HAL-C2 Connect address fails local DNS resolution
     Then the error checks public DNS and reports whether the host exists there
+
+  # Upstream #27887: clients connecting through T3 Connect were labelled "T3 Connect connect".
+  # Dropped: HAL-C2 has no T3 Connect relay; remote access uses LAN pairing, Tailscale, SSH or clustering.
+  @dropped @mc
+  Scenario: Relay-authenticated clients are labelled without duplicating the service name
+    Given a client signs in through the cloud relay
+    When the user lists authorized clients
+    Then the client is labelled cleanly without duplicating the word "connect"
+
+  # Upstream #36419: hosts linked to a T3 Connect account can require explicit approval before
+  # a new device on that account gets access to the machine.
+  # Dropped: HAL-C2 has no T3 Connect relay or account-wide automatic host access; devices pair per environment.
+  @dropped @mc @desktop @mobile
+  Scenario: A relay-linked host can require approval before new devices connect
+    Given a machine linked to the cloud relay has approval for new devices turned on
+    When another device signed in to the same account tries to connect
+    Then the machine holds access until the user approves that device
+
+  # Upstream #36465: server startup stopped orphaned cloudflared relay clients left behind by a
+  # crashed server before starting replacements.
+  # Dropped: HAL-C2 has no cloudflared relay client or T3 Connect service.
+  @dropped @mc
+  Scenario: Server startup stops an orphaned relay tunnel left by a crashed server
+    Given an earlier server crashed and left its cloud relay tunnel process running
+    When the server starts again
+    Then the orphaned relay tunnel process is stopped before a replacement tunnel starts
+
+  # Upstream #29788: machines newly linked to a T3 Connect account did not appear on signed-in
+  # clients until signing out and back in.
+  # Dropped: HAL-C2 has no T3 Connect account discovery; environments are added directly or by cluster.
+  @dropped @desktop @mobile
+  Scenario: Newly linked cloud relay machines appear on signed-in clients without signing in again
+    Given a client is already signed in to the cloud relay account
+    When a new machine is linked to that account and the user returns to the app
+    Then the new machine appears in the connection list without signing out and back in
+
+  # Upstream #24247: a T3 Connect tunnel stayed routed to a dead local port after a port mismatch
+  # instead of recovering automatically.
+  # Dropped: HAL-C2 has no T3 Connect relay tunnel.
+  @dropped @mc
+  Scenario: A cloud relay tunnel routed to a dead local port recovers to the listening port
+    Given the cloud relay ingress points at a local port where the server is not listening
+    When the server detects the dead local port route
+    Then it re-registers its active local port so relay requests succeed again
+
+  # Upstream #27479: the Windows desktop offered T3 Connect routes for its own WSL backend as if
+  # it were a remote machine.
+  # Dropped: HAL-C2 has no T3 Connect routes.
+  @dropped @desktop
+  Scenario: The desktop does not offer cloud relay routes for its own local WSL backend
+    Given the Windows desktop has a local WSL backend linked to the cloud relay
+    When the user views cloud relay connection rows in settings or onboarding
+    Then the desktop's own WSL backend is omitted from the offered relay routes
