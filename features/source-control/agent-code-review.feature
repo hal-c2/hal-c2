@@ -5,7 +5,7 @@
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex, codex/thread_runtime.ex (a sandboxed turn skips this machine's checks, skills, tasks and quota)
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
-#   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.qml, ReviewSettings.qml
+#   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.ljos, ReviewSettings.qml
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (list, detail, trust, submitReview through gh)
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (who opened a pull request, commented on it, labeled it and asked for its review, and their standing in the repository)
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (providers with model options, organizing review threads, peers, pull request trust)

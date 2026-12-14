@@ -22,14 +22,14 @@ use tempfile::TempDir;
 use crate::Hub;
 use crate::common::compile_roots;
 
-/// Each window's root, as qml/Main.qml is, with `Builtin.qml` for the
+/// Each window's root, as qml/Main.ljos is, with `Builtin.qml` for the
 /// built-in shell.
-const MAIN_QML: &str =
+const ROOT: &str =
     "import Ljos.Blocks\nShellLoader { source: \"shell.qml\"; fallback: \"Builtin.qml\" }\n";
 
 const BUILT_IN: &str = "import QtQuick\nWindow { objectName: \"built-in\" }\n";
 
-/// A shell whose QML is `app/` (its root `app/Main.qml`, the built-in
+/// A shell whose QML is `app/` (its root `app/Main.ljos`, the built-in
 /// shell `app/Builtin.qml`) and whose config dir is `config/`, both in a
 /// new temporary directory, not yet open.
 fn hub() -> (Hub, TempDir) {
@@ -37,7 +37,7 @@ fn hub() -> (Hub, TempDir) {
     for sub in ["app", "config", "state"] {
         std::fs::create_dir(dir.path().join(sub)).unwrap();
     }
-    write(&dir.path().join("app/Main.qml"), MAIN_QML);
+    write(&dir.path().join("app/Main.ljos"), ROOT);
     write(&dir.path().join("app/Builtin.qml"), BUILT_IN);
     let hub = Hub::with(Launch {
         config_dir: Some(dir.path().join("config")),
@@ -575,7 +575,7 @@ fn closing_the_hosts_view_only_hides_it() {
     assert!(runtime::root_of(engine, "two").is_some());
 }
 
-/// The root of each window, qml/Main.qml, no longer compiles: no loader,
+/// The root of each window, qml/Main.ljos, no longer compiles: no loader,
 /// so no shell, can be made for a window.
 const BROKEN_MAIN: &str = "import Ljos.Blocks\nShellLoader { Nonsense {} }\n";
 
@@ -585,7 +585,7 @@ fn a_window_no_shell_can_be_made_for_is_closed_and_not_saved() {
     let (hub, dir) = hub();
     open(&hub, &dir);
     controller::set_window_opener(&hub.engine, runtime::open_window);
-    write(&dir.path().join("app/Main.qml"), BROKEN_MAIN);
+    write(&dir.path().join("app/Main.ljos"), BROKEN_MAIN);
     compile(&hub, &dir);
 
     controller::open_window(&hub.engine, Some("two"));
@@ -616,7 +616,7 @@ fn a_saved_window_no_shell_can_be_made_for_at_restore_keeps_its_saved_state() {
         r#"{"open":["main","two"]}"#,
     )
     .unwrap();
-    write(&dir.path().join("app/Main.qml"), MAIN_QML);
+    write(&dir.path().join("app/Main.ljos"), ROOT);
     write(&dir.path().join("app/Builtin.qml"), BUILT_IN);
     let hub = Hub::with(Launch {
         config_dir: Some(dir.path().join("config")),
@@ -627,7 +627,7 @@ fn a_saved_window_no_shell_can_be_made_for_at_restore_keeps_its_saved_state() {
     open(&hub, &dir);
     controller::set_window_opener(&hub.engine, runtime::open_window);
     // The windows' root broke after the first window started.
-    write(&dir.path().join("app/Main.qml"), BROKEN_MAIN);
+    write(&dir.path().join("app/Main.ljos"), BROKEN_MAIN);
     compile(&hub, &dir);
 
     controller::restore_windows(&hub.engine);
@@ -651,7 +651,7 @@ fn a_saved_window_no_shell_can_be_made_for_at_restore_keeps_its_saved_state() {
 
     // Once the first window shows another shell, it comes back as it was
     // saved.
-    write(&dir.path().join("app/Main.qml"), MAIN_QML);
+    write(&dir.path().join("app/Main.ljos"), ROOT);
     compile(&hub, &dir);
     runtime::reload(&hub.engine);
     hub.advance(1);

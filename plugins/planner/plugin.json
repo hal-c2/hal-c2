@@ -219,14 +219,14 @@
       {
         "kind": "action",
         "label": "Planner",
-        "rowMark": "ui/PlannerRowMark.qml",
-        "header": "ui/PlannerHeader.qml"
+        "rowMark": "ui/PlannerRowMark.ljos",
+        "header": "ui/PlannerHeader.ljos"
       },
       {
         "kind": "work",
         "label": "Task",
-        "rowMark": "ui/PlannerRowMark.qml",
-        "header": "ui/PlannerHeader.qml"
+        "rowMark": "ui/PlannerRowMark.ljos",
+        "header": "ui/PlannerHeader.ljos"
       }
     ],
     "settingsPage": "ui/PlannerSettings.qml"
