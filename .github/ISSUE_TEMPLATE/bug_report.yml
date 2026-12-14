@@ -29,8 +29,8 @@ body:
       description: Which part of the project is affected?
       options:
         - apps/server-ex (the MC)
-        - apps/desktop-ljos
-        - apps/mobile-ljos
+        - apps/desktop
+        - apps/mobile
         - apps/tui
         - packages/contracts or packages/shared
         - Build, CI, or release tooling

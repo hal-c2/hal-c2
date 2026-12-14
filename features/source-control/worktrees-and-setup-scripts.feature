@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35769
+#   https://github.com/pingdotgg/t3code/pull/35718
+#   https://github.com/pingdotgg/t3code/pull/25472
+#   https://github.com/pingdotgg/t3code/pull/31882
+#   https://github.com/pingdotgg/t3code/pull/31662
+#   https://github.com/pingdotgg/t3code/pull/36760
+#   https://github.com/pingdotgg/t3code/pull/32927
+#   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
 #   https://github.com/pingdotgg/t3code/pull/28373
 #   https://github.com/pingdotgg/t3code/pull/25212
@@ -41,6 +49,13 @@
 #   https://github.com/pingdotgg/t3code/pull/23576
 #   https://github.com/pingdotgg/t3code/pull/29645
 #   https://github.com/pingdotgg/t3code/pull/23241
+#   https://github.com/pingdotgg/t3code/pull/26601
+#   https://github.com/pingdotgg/t3code/pull/34889
+#   https://github.com/pingdotgg/t3code/pull/35121
+#   https://github.com/pingdotgg/t3code/pull/34774
+#   https://github.com/pingdotgg/t3code/pull/33687
+#   https://github.com/pingdotgg/t3code/pull/29461
+#   https://github.com/pingdotgg/t3code/pull/24604
 
 Feature: Worktrees and setup scripts
   A thread can start in its own worktree. The MC creates it from a base ref, runs the
@@ -198,6 +213,7 @@ Feature: Worktrees and setup scripts
     When the temporary branch is renamed to "feature/add-tax"
     Then the subagent keeps the branch of the worktree it moved to
 
+  # Upstream #35718: native subagents recheck the branch after a prefixed rename.
   @mc @backlog @priority-low
   Scenario: A provider's own subagent made on the temporary branch records the worktree's current branch
     Given the temporary branch of a new worktree was renamed to "feature/add-tax"
@@ -321,7 +337,31 @@ Feature: Worktrees and setup scripts
     When a worktree is created with no path given for a long branch whose 40th character is an emoji
     Then its folder name holds whole characters only
 
+  # Upstream #32934: "feat/a" and "feat-a", or two repositories with the same folder name, got the same worktree folder.
+  @backlog @mc
+  Scenario Outline: Worktrees whose folder names would match get folders of their own
+    Given <first> and <second>
+    When a worktree is created for each with no path given
+    Then the two worktrees are made in different folders
 
+    Examples:
+      | first                                       | second                                              |
+      | the branch "feat/a" of "shop"               | the branch "feat-a" of "shop"                       |
+      | the branch "fix" of "~/work/app"            | the branch "fix" of "~/play/app"                    |
+      | the branch "Fix" of "shop" on macOS         | the branch "fix" of "shop" on macOS                 |
+
+  # Upstream #32927: new worktrees on a Mac took seconds to write every file, and their first status re-read them all.
+  @backlog @mc @priority-low
+  Scenario: On macOS a new worktree can be cloned from a cached checkout
+    Given the MC runs on macOS and the user turned on cached checkouts for new worktrees
+    And the MC keeps a recent checkout of "shop"
+    When a worktree is created for "shop"
+    Then it is cloned from the cached checkout without copying its files
+    And it holds exactly what a plain worktree would
+    And a case the cache cannot reproduce gets a plain worktree
+
+
+  # Upstream #33687: new worktrees stopped registering the Init submodules stage and left checkout stuck at 100% while submodules downloaded.
   @mc
   Scenario: Submodule initialization is its own setup stage
     Given "shop" has submodules
@@ -834,6 +874,7 @@ Feature: Worktrees and setup scripts
     When a worktree is created
     Then submodules are not initialized
 
+  # Upstream #35718: temporary branches use the project's static prefix.
   @mc @priority-low
   Scenario Outline: A temporary worktree branch gets its name from the prefix
     Given <state>
@@ -891,3 +932,97 @@ Feature: Worktrees and setup scripts
     Then the first queued message fails, saying the worktree could not be made and to resume the queue
     And the other one waits in the queue instead of starting
     And it starts once the worktree can be made and the user resumes the queue
+
+  # Upstream #26601: git commands that timed out but ignored the stop signal held their slots,
+  # and a worktree launch waited hours for an error git gives at once.
+  @backlog @mc
+  Scenario: Git commands stuck past their time limit do not hold up other git work
+    Given eight git commands on "shop" ignore being stopped after their time limit
+    When the user sends the first message of a thread in a new worktree
+    Then the worktree is set up without waiting for the stuck commands
+  # Upstream #34889: worktree creation failed with a buffer-limit error when a git hook or
+  # checkout filter wrote more than 1 MiB to stdout or stderr; output is now truncated in place
+  # while still streaming progress lines.
+  @backlog @mc
+  Scenario: Creating a worktree succeeds even when git hooks or filters write more than 1 MiB
+    Given a repository has a git hook or checkout filter that emits more than 1 MiB of output
+    When the MC creates a new worktree
+    Then the command streams progress lines and truncates buffered output instead of failing with a buffer-limit error
+    And the worktree is created cleanly
+
+  # Upstream #35121: creating a new worktree failed when an auto-generated folder name collided
+  # with an existing folder from an earlier worktree; auto-generated paths now append -2, -3, ...
+  # while explicit paths still fail if occupied.
+  @backlog @mc
+  Scenario: Auto-generated worktree paths pick a numbered suffix when a folder already exists
+    Given an auto-generated worktree folder name already exists on disk from an earlier worktree
+    When the MC creates a new worktree with an auto-generated path
+    Then it creates the worktree at a suffixed folder such as "-2" and leaves the existing folder untouched
+    But creating a worktree at an explicit path that already exists still fails
+  # Upstream #34774: on Windows, removing a watched worktree left fs.watch firing endless rename
+  # events on the deleted git worktree directory, spinning the server until it hung.
+  @backlog @mc
+  Scenario: Removing a watched worktree ends its HEAD watch cleanly instead of spinning
+    Given a client is viewing a thread in a worktree whose git HEAD directory is being watched
+    When that worktree is removed on Windows or another platform
+    Then the HEAD watch checks whether its git directory still exists and closes once it is gone
+    And recreating a worktree at the same path starts a fresh watch on the next subscription
+
+  # Upstream #35718: honor worktree prefixes when automatic naming fails.
+  @backlog @mc @shared
+  Scenario: Automatic naming failure preserves the project prefix
+    Given the project uses the branch prefix "team/"
+    When automatic naming of a new worktree fails
+    Then the temporary branch name still starts with "team/"
+
+  # Upstream #35769: restored worktrees find pushed thread work on a non-origin remote.
+  @backlog @mc @shared @priority-high
+  Scenario: Recreating a worktree recovers pushed work from the primary remote
+    Given a thread's worktree and branch are gone and its only remote is "upstream"
+    When the user restores the worktree
+    Then the branch starts at its pushed tip on "upstream"
+
+  # Upstream #25472: setup scripts complete with shell line editors.
+  @backlog @mc @shared @priority-high
+  Scenario: A Bash line editor lets worktree setup finish
+    Given the worktree uses Bash with a multiline command editor enabled
+    When its multiline setup script succeeds
+    Then setup reports success and the waiting agent starts
+
+  # Upstream #31662: parallel worktree launches no longer leave all but one branch on its t3/ name.
+  @backlog @mc @shared
+  Scenario: Parallel launches get distinct generated branch names
+    Given three new worktrees in one repository start together
+    When all three generate the available name "feat/search"
+    Then the branches become "feat/search", "feat/search-1" and "feat/search-2" in some order
+
+  # Upstream #31882: setup script output no longer shows stray bytes of escape sequences.
+  @backlog @mc @shared
+  Scenario: Setup output omits terminal control sequences
+    Given a setup script uses cursor save and restore and curly underline formatting
+    When the user reads its output
+    Then only the progress text appears without stray digits or formatting codes
+
+  # Upstream #29461: worktree setup and settle scripts hung when the setup terminal's shell was Nushell because of POSIX $? wrapping and line-editor timing.
+  @backlog @mc
+  Scenario: Worktree setup and settle scripts complete cleanly in Nushell
+    Given the user's setup terminal shell is Nushell ("nu")
+    When a worktree setup or settle script runs
+    Then the MC runs the script with Nushell-compatible exit-code reporting
+    And the setup stage completes and reports the script's real exit code instead of hanging
+
+  # Upstream #24604: fetching a remote base branch while creating a worktree timed out too
+  # quickly on slow connections or large repositories.
+  @backlog @mc
+  Scenario: Slow remote base-branch fetches while creating a worktree have up to five minutes
+    Given creating a worktree needs to fetch its remote base branch over a slow network
+    When the fetch takes longer than a minute but finishes within five minutes
+    Then the base-branch fetch completes and the worktree is created instead of timing out prematurely
+
+  # Upstream #36760: cancelling a new worktree setup while its post-checkout hook was still
+  # running left the unclaimed worktree registered and its new branch checked out.
+  @backlog @mc
+  Scenario: Cancelling worktree setup removes its unclaimed worktree and branch
+    Given a new worktree setup is running a slow post-checkout hook before the caller claims the worktree
+    When the user cancels the worktree setup
+    Then the MC removes that invocation's unclaimed worktree registration and deletes its newly created branch without disturbing a competing process

@@ -7,7 +7,7 @@
 #   testing, so an earlier failure on the same commit still counts. The main
 #   check tests the commits since `verified`, `MC check` and its
 #   proof-coverage check among them whenever the MC changed;
-# - every desktop-ljos.yml job, its scenario shards included, as the main
+# - every desktop.yml job, its scenario shards included, as the main
 #   check runs them (ci.yml's `Desktop` job calls that workflow, so each check
 #   is named `Desktop / <job>`). A shard added there must be added here, or a
 #   release never sees it; one removed there fails here as never run. A job
@@ -35,7 +35,7 @@ required=(
   "Desktop / Features (timeline)"
 )
 
-# Conditional desktop-ljos.yml jobs gated by `Desktop changes`: must have
+# Conditional desktop.yml jobs gated by `Desktop changes`: must have
 # completed on $sha and either succeeded or skipped (never failed/cancelled).
 required_unless_skipped=(
   "Desktop / macOS check"

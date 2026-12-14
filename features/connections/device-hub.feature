@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34175
+#   https://github.com/pingdotgg/t3code/pull/34313
 #   https://github.com/pingdotgg/t3code/pull/25836
 #   https://github.com/pingdotgg/t3code/pull/22358
 #   https://github.com/pingdotgg/t3code/pull/25205
@@ -33,6 +35,8 @@
 #   apps/server/src/device/DeviceHubProxy.ts, DeviceHubProxy.test.ts (path allow-lists, operate scope per
 #     route, header and credential stripping, origin rewrite, socket pump)
 #   https://github.com/pingdotgg/t3code/pull/21478
+#   https://github.com/pingdotgg/t3code/pull/35988
+#   https://github.com/pingdotgg/t3code/pull/33566
 
 @plugin-devices
 Feature: Device hub on an MC
@@ -727,3 +731,41 @@ Feature: Device hub on an MC
     And the device list warns that virtual devices could not be listed
     When a later listing succeeds
     Then the warning is gone
+
+  # Upstream #34175: archiving or deleting a thread or its project left its device sessions claimed.
+  @backlog @mc
+  Scenario Outline: Ending a thread or its project releases its claimed devices
+    Given thread "t1" has claimed devices on two hosts and one of those hosts is unreachable
+    When <action>
+    Then the reachable host's device session is released even though the other host is unreachable
+    And terminal cleanup and device cleanup each run even if the other fails
+
+    Examples:
+      | action                     |
+      | the user archives "t1"     |
+      | the user deletes "t1"      |
+      | the user deletes its project |
+
+  # Upstream #34313: capturing a screenshot of a Simlock-hosted device returned 404 by hitting the wrong host.
+  @backlog @mc
+  Scenario: A device screenshot is captured through the device's selected host
+    Given an iOS or Android device is hosted on a remote device host
+    When the user requests a screenshot from the device panel
+    Then the MC captures the screenshot through that device's selected host
+
+  # Upstream #35988: Simlock lease renewals sent a fixed TTL that exceeded gateways with a
+  # lower lease TTL cap, causing renewals to fail with 400.
+  @backlog @mc @priority-low
+  Scenario: Simlock lease renewals respect the gateway default lease TTL
+    Given a thread holds an active Simlock device lease on a gateway with a shorter TTL cap
+    When the MC renews the Simlock lease
+    Then the renewal lets the gateway apply its default lease TTL instead of sending an explicit TTL above the cap
+    And the lease stays active
+
+  # Upstream #33566: stopping the MC waited sequentially for a slow device hub shutdown before
+  # stopping the detached agent-device daemon, so a timed-out hub shutdown could leave the daemon running.
+  @backlog @mc @priority-low
+  Scenario: Stopping the MC stops the agent-device daemon even while the device hub shuts down slowly
+    Given the device hub and the detached agent-device daemon are both running
+    When the MC shuts down while the device hub takes several seconds to stop
+    Then the MC stops the agent-device daemon concurrently without waiting for the device hub to exit first

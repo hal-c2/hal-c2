@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35661
+#   https://github.com/pingdotgg/t3code/pull/36785
 #   https://github.com/pingdotgg/t3code/pull/17118
 #   https://github.com/pingdotgg/t3code/pull/21019
 #   https://github.com/pingdotgg/t3code/pull/21026
@@ -469,3 +471,19 @@ Feature: Snoozing threads
       | event                                    |
       | the agent starts a turn with the message |
       | the agent session fails                  |
+
+  # Upstream #35661: snooze no longer waits two minutes after a steered queued message.
+  @backlog @mc @shared @priority-high
+  Scenario: Steering with queued input leaves Snooze ready at turn end
+    Given the user steered a running turn with a queued message
+    When the turn finishes
+    Then the user can snooze the thread immediately
+
+  # Upstream #36785: snoozing a thread for 1 hour mid-minute kept seconds on snoozedUntil while
+  # the header passed minute-floored now, rounding 60.5 minutes up to "2h left" while the shelf
+  # read "60m".
+  @backlog @shared @priority-low
+  Scenario: A one-hour snooze reads "60m left" rather than "2h left" in the header
+    Given the current time is 14:47:30 and the user snoozes a thread for 1 hour until 15:47:30
+    When the header and Snoozed shelf display the remaining snooze duration
+    Then both count whole clock minutes and show "60m" rather than "2h left"
