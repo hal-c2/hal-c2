@@ -310,8 +310,10 @@ ShellWindow {
                         id: statusSlot
 
                         objectName: "statusbarSlot"
-                        anchors.right: bandNotice.visible ? bandNotice.left : trailing.left
-                        anchors.rightMargin: 12
+                        // Before the closed chip's footprint, which its
+                        // opened panel, wider, does not move.
+                        anchors.right: trailing.left
+                        anchors.rightMargin: 12 + (bandNotice.visible ? bandNotice.chipWidth + 12 : 0)
                         anchors.verticalCenter: parent.verticalCenter
                         clip: true
                         height: Math.min(implicitHeight, root.chromeHeight)
