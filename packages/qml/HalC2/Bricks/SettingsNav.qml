@@ -14,7 +14,7 @@ Rectangle {
     id: nav
 
     // The section showing, from the shell's route.
-    readonly property var route: Shell.state.route ?? null
+    readonly property var route: Shell.state.settingsRoute ?? null
     readonly property string currentSection: Pages.current(route !== null && route.kind === "settings" ? route.section : "")
     readonly property string query: search.text.trim()
     // A query set from elsewhere (settings.search); the field follows each asking.
@@ -107,6 +107,8 @@ Rectangle {
     // strip the traffic lights sit in is then the window's drag handle, and
     // the sections start under it.
     property real topInset: 0
+    // The way back to the thread; a window of their own closes instead.
+    property bool backButton: true
 
     Item {
         objectName: "settingsNavTitleBand"
@@ -134,6 +136,7 @@ Rectangle {
             spacing: 8
 
             ShellButton {
+                visible: nav.backButton
                 subtle: true
                 text: "←"
                 Accessible.name: qsTr("Back")

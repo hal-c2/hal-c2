@@ -165,7 +165,11 @@ pub fn registrations() -> Vec<Registration> {
         Registration::new::<mc_plugin::McPlugin>("mcPlugins", &["mcPlugins"], Scope::Shared),
         Registration::new::<menus::Menus>("menus", &["menu", "confirmation"], Scope::Window),
         Registration::new::<mermaid::Mermaid>("mermaid", &[], Scope::Shared),
-        Registration::new::<navigation::Navigation>("navigation", &["route"], Scope::Window),
+        Registration::new::<navigation::Navigation>(
+            "navigation",
+            &["route", navigation::SETTINGS_ROUTE],
+            Scope::Window,
+        ),
         Registration::new::<notice_stack::NoticeStack>(
             "noticeStack",
             &["noticeStack"],

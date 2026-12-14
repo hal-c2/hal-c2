@@ -29,6 +29,7 @@ use crate::bridge::Bridge;
 use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::menus::Menus;
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::navigation::{ARCHIVED_SECTION, Navigation, Route, at_section};
 use crate::controllers::settings::Settings;
 use crate::controllers::settings_scope::SettingsScope;
@@ -111,10 +112,11 @@ impl Controller for ArchivedThreads {
         }
         self.active = true;
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = at_section(route, ARCHIVED_SECTION);
-            me.run(engine, |c, engine| c.set_open(engine, open));
-        });
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = at_section(route, ARCHIVED_SECTION);
+                me.run(engine, |c, engine| c.set_open(engine, open));
+            });
         // An environment that comes or goes changes whose archive can be
         // listed.
         let me = self.me.clone();
@@ -135,7 +137,7 @@ impl Controller for ArchivedThreads {
                 }
             });
         });
-        let route = self.bridge.published(engine, "route");
+        let route = self.bridge.published(engine, SETTINGS_ROUTE);
         self.set_open(
             engine,
             route.is_some_and(|r| at_section(&r, ARCHIVED_SECTION)),
