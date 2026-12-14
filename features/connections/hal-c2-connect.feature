@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33822
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1328,3 +1329,11 @@ Feature: HAL-C2 Connect
   Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
     Given connecting to the HAL-C2 Connect address fails local DNS resolution
     Then the error checks public DNS and reports whether the host exists there
+
+  # HAL-C2 has no Connect relay to hold webhooks.
+  # Upstream #33822: t3 connect unlink with T3 stopped also clears the webhook hold setting.
+  @dropped @mc
+  Scenario: Unlinking offline clears the relay's webhook hold preference
+    Given holding webhooks offline is enabled and the server is stopped
+    When the user unlinks the environment from the command line
+    Then the stored preference is off

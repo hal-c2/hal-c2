@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35479
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -922,3 +923,11 @@ Feature: How clients reach an environment
     When the user opens SSH host suggestions in Add environment
     Then all three host-and-port suggestions appear separately without collapsing or colliding with bare IPv6 addresses
     And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
+
+  # Upstream #35479: include hosts from wildcard filenames with line separators.
+  @backlog @mc @shared @priority-low
+  Scenario: SSH wildcard includes match filenames containing line separators
+    Given the SSH config includes "config.d/*"
+    And two files there have a Unicode line separator and a paragraph separator respectively in their names
+    When the user looks for SSH hosts
+    Then the hosts from both files are offered

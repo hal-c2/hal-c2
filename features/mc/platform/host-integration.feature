@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34308
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -864,3 +865,17 @@ Feature: The MC working with its host machine
     Given the MC runs on Windows
     When the user opens "C:/work/shop" in the file manager
     Then File Explorer opens the folder "C:\work\shop"
+
+  # Upstream #34308: open editors when saving their preference fails.
+  @backlog @desktop
+  Scenario: Opening an editor still works when its preference cannot be saved
+    Given the desktop cannot save the preferred editor
+    When the user chooses an available editor to open a project
+    Then the project opens in that editor
+
+  # Upstream #34308: open editors when saving their preference fails.
+  @backlog @desktop
+  Scenario: An unreadable editor preference falls back to an available editor
+    Given the saved editor preference is unreadable
+    When the user asks to open the project in an editor
+    Then an available editor opens the project

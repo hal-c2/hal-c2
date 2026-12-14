@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36917
 #   https://github.com/pingdotgg/t3code/pull/21524
 #   https://github.com/pingdotgg/t3code/pull/33974
 #   https://github.com/pingdotgg/t3code/pull/33975
@@ -714,3 +715,10 @@ Feature: Provider setup, updates and sign-in
     When HAL-C2 resolves which installation owns the binary
     Then it reads the Vite+ configuration under VP_HOME and only falls back to XDG config when VP_HOME is unset
     And updates target the installation the shim actually runs
+
+  # Upstream #36917: recognize Windows Volta provider installs.
+  @backlog @shared @priority-low
+  Scenario: Windows provider updates recognize Volta command scripts
+    Given Volta installed a provider on Windows with a generated command script and matching package
+    When a new version is available
+    Then the user can update the provider in the app

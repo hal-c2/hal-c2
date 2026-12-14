@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33435
 #   https://github.com/pingdotgg/t3code/pull/26195
 #   https://github.com/pingdotgg/t3code/pull/27327
 #   https://github.com/pingdotgg/t3code/pull/26112
@@ -1287,3 +1288,10 @@ Feature: The thread list
     Given a collapsed project folder in the sidebar shows a hidden-thread count
     When the user moves keyboard focus to that folder's "New thread" button
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
+
+  # Upstream #33435: opening a thread from a draft only renders its sidebar row.
+  @backlog @shared
+  Scenario: Opening a thread from a draft redraws only that thread in the list
+    Given a draft is open beside four listed threads
+    When the user opens a listed thread
+    Then only the newly opened thread is redrawn in the list

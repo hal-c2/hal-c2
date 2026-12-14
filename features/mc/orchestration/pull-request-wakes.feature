@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33452
 #   https://github.com/pingdotgg/t3code/pull/34624
 #   https://github.com/pingdotgg/t3code/pull/25437
 #   https://github.com/pingdotgg/t3code/pull/24871
@@ -630,3 +631,10 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the thread receives a single combined wake covering all three pull requests
     And if one of those pull requests is unwatched, closed, merged or moves to a new head before a queued combined wake runs, the delivered wake is rebuilt with only the remaining current pull requests
     And if all of them have become stale before promotion, the queued wake is cancelled
+
+  # Upstream #33452: a failed comments read no longer hides PR check updates.
+  @backlog @mc @plugin-github
+  Scenario: A failed comment read still lets check updates wake the agent
+    Given the agent watches a pull request for check changes
+    When a check finishes and the MC can read the checks but cannot read comments
+    Then the agent wakes with the new check result

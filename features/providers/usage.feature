@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33725
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -735,3 +736,17 @@ Feature: Usage
     When the MC scans Codex usage
     Then tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc @shared
+  Scenario: A missing model rate prompts an early price refresh
+    Given the cached daily rates omit a model that now has a published price
+    When the MC scans usage of that model
+    Then the same scan uses the newly fetched price
+
+  # Upstream #33725: refetch cached rates early for a model they do not list.
+  @backlog @mc
+  Scenario: An unpriced model triggers only one successful check per price table
+    Given the MC refreshed prices for a missing model and still found no rate
+    When another scan finds the same model before the next daily refresh
+    Then it reuses the table without requesting it again

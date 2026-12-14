@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33795
 #   https://github.com/pingdotgg/t3code/pull/24209
 #   https://github.com/pingdotgg/t3code/pull/22100
 #   https://github.com/pingdotgg/t3code/pull/24193
@@ -427,6 +428,13 @@ Feature: Appearance
         | word wrapping              |
 
   Rule: Motion
+
+    # Upstream #33795: audio and server spinners respect reduced motion.
+    @backlog @desktop @mobile @priority-low
+    Scenario: Audio loading and server shutdown respect reduced motion
+      Given reduced motion is enabled
+      When audio is loading while a server is stopping
+      Then both operations show their progress without animation
 
     @desktop
     Scenario: Panels open and close immediately by default

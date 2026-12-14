@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34662
 #   https://github.com/pingdotgg/t3code/pull/33134
 #   https://github.com/pingdotgg/t3code/pull/27595
 #   https://github.com/pingdotgg/t3code/pull/34607
@@ -3772,6 +3773,36 @@ Feature: Reviewing a pull request
   # Upstream #33989: pull request links in a thread opened the pull request at its top, even when
   # the link named a comment, review, diff line, the checks or a commit; the phone ignored them too.
   Rule: A link into a pull request opens at what it names
+
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario: A GitLab link to a removed line uses the old line number
+      Given line 107 was removed in a GitLab merge request
+      When the user follows its diff link ending in "_107_106"
+      Then the review selects removed line 107
+
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario: A GitLab commit link opens that commit's changes
+      When the user opens a merge request link with a commit_id parameter
+      Then the review shows the changes of the named commit
+
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario: A GitLab Rapid Diffs link opens the named line
+      When the user follows a Rapid Diffs line link ending in "_A253"
+      Then the review opens the matching file at line 253
+
+    # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
+    @backlog @shared
+    Scenario Outline: GitLab file links open the named change
+      When the user opens a merge request link naming a file by <reference>
+      Then the review opens at that file's changes
+
+      Examples:
+        | reference |
+        | its diff-content anchor |
+        | the file query parameter |
 
     @backlog @desktop @mobile
     Scenario Outline: A link to <target> of a pull request opens there

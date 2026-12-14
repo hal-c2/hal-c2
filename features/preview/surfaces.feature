@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34314
+#   https://github.com/pingdotgg/t3code/pull/35299
 #   https://github.com/pingdotgg/t3code/pull/23537
 #   https://github.com/pingdotgg/t3code/pull/34315
 #   https://github.com/pingdotgg/t3code/pull/24829
@@ -678,6 +680,19 @@ Feature: In-app preview browser
       Then the server on port 3000 is suggested once, with the configured address
 
   Rule: The desktop shows the page beside the thread
+
+    # Upstream #34314: preserve recordings saved in the same millisecond.
+    @backlog @desktop @priority-high
+    Scenario: Simultaneous preview recordings are saved separately
+      When two tabs save recordings in the same format in the same millisecond
+      Then both recordings can be played back with their own contents
+
+    # Upstream #35299: desktop browser tabs show native navigation immediately.
+    @backlog @desktop
+    Scenario: A desktop preview follows local navigation immediately
+      Given the MC has not acknowledged navigation in a desktop browser tab
+      When the page opens locally
+      Then the preview already shows the page and its current address
 
     # The desktop draws pages with QtWebEngine (BrowserPanel), one per MC tab.
     # The phone and the TUI have no in-app browser: they open pages in the system's browser.

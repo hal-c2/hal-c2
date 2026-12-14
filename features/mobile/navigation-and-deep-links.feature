@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34990
+#   https://github.com/pingdotgg/t3code/pull/33726
 #   https://github.com/pingdotgg/t3code/pull/27576
 #   https://github.com/pingdotgg/t3code/pull/27089
 #   https://github.com/pingdotgg/t3code/pull/24262
@@ -442,3 +444,17 @@ Feature: Navigating the phone app and opening links into it
       | apps    | environment | This app cannot be shown.  |
       | apps    | thread      | This app cannot be shown.  |
       | apps    | item        | This app cannot be shown.  |
+
+  # Upstream #33726: removing an environment drops its threads from Android launcher shortcuts.
+  @backlog @mobile
+  Scenario: Removing an environment clears its Android launcher shortcuts
+    Given Android offers recent threads from two saved environments
+    When the user removes one environment and restarts the app
+    Then only the remaining environment's threads are offered
+
+  # Upstream #34990: a link during video playback no longer rebuilds the open thread.
+  @backlog @mobile @priority-low
+  Scenario: A link to the current thread leaves video playback in place
+    Given the user is watching a video from a thread on iOS
+    When a link opens that same thread
+    Then the video stays open at the current playback position

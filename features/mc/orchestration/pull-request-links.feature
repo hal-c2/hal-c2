@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36901
 #   https://github.com/pingdotgg/t3code/pull/24803
 #   https://github.com/pingdotgg/t3code/pull/14626
 #   https://github.com/pingdotgg/t3code/pull/18854
@@ -642,3 +643,10 @@ Feature: Pull requests linked to a thread
     When the sync sweep runs 15 minutes after the last read
     Then the host is asked about "acme/app#12"
     And a read a client asks for reaches the host at once
+
+  # Upstream #36901: PR sync backs off links on hosts it cannot read.
+  @backlog @mc @plugin-github
+  Scenario: An unreadable pull request waits for the slower refresh interval
+    Given the host reported a linked pull request as unavailable
+    When another routine sync runs within 15 minutes
+    Then the MC skips that pull request

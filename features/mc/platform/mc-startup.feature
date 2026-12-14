@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33840
 #   https://github.com/pingdotgg/t3code/pull/23356
 #   https://github.com/pingdotgg/t3code/pull/33068
 #   https://github.com/pingdotgg/t3code/pull/27465
@@ -720,3 +721,10 @@ Feature: Starting the MC
     When the MC starts and clients probe its environment endpoint before migrations finish
     Then the MC responds promptly with HTTP 503 and a Retry-After header instead of hanging
     And each migration logs its "N of M" progress and commits on its own so a restart resumes at the next migration
+
+  # Upstream #33840: preserve whitespace in POSIX PATH directories.
+  @backlog @mc @priority-low
+  Scenario: Command discovery preserves spaces at the ends of POSIX search paths
+    Given a provider command is installed only in the directory "/opt/tools " on PATH
+    When the MC looks for the command on Linux
+    Then it finds the command in "/opt/tools "

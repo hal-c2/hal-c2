@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34332
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1632,3 +1633,10 @@ Feature: Tool calls and file changes
     When the user views the timeline
     Then each work row aligns its timestamp with the right edge of the worked-for timestamp
     And entries without expandable details omit a disclosure chevron
+
+  # Upstream #34332: preserve Unicode during command output overwrites.
+  @backlog @mc @shared
+  Scenario: Command output overwrites respect wide and combining characters
+    Given a command printed "界éa"
+    When the command replaces the fourth terminal column with "Z"
+    Then the output reads "界éZ"

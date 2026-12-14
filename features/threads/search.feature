@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34402
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -292,3 +293,10 @@ Feature: Searching threads
     Given a turn has an empty assistant text reply alongside an inline HTML render or MCP app
     When the user searches the thread for "empty response"
     Then that turn is not matched as "(empty response)"
+
+  # Upstream #34402: keep thread find working with many matches in one row.
+  @backlog @shared @priority-high
+  Scenario: Find handles many matches in a single message
+    Given one message contains 200000 occurrences of "ab"
+    When the user finds "ab" in the thread
+    Then all 200000 matches can be visited in order

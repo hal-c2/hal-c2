@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36938
+#   https://github.com/pingdotgg/t3code/pull/36817
 #   https://github.com/pingdotgg/t3code/pull/34595
 #   https://github.com/pingdotgg/t3code/pull/29879
 #   https://github.com/pingdotgg/t3code/pull/24744
@@ -511,3 +513,17 @@ Feature: Committing with written or generated messages
     When the user commits only "sub/dir/a.txt"
     Then the commit holds only "sub/dir/a.txt"
     And "b.txt" remains uncommitted
+
+  # Upstream #36817: refuse unresolved UTF-16 merge commits.
+  @backlog @mc @shared @priority-high
+  Scenario: Commit all detects unresolved conflicts in UTF-16 files
+    Given Git decodes a UTF-16 working file containing unresolved merge markers
+    When the user tries to commit all changes
+    Then the commit is refused before staging the file
+
+  # Upstream #36938: conventional commit subjects start lowercase.
+  @backlog @mc @shared
+  Scenario: Generated Conventional Commit descriptions start lowercase
+    Given the user chose Conventional Commits for generated messages
+    When the writer proposes "fix(api): Retry failed calls"
+    Then the suggested subject is "fix(api): retry failed calls"

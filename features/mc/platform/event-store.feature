@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36898
 #   https://github.com/pingdotgg/t3code/pull/29956
 #   https://github.com/pingdotgg/t3code/pull/23496
 #   https://github.com/pingdotgg/t3code/pull/24571
@@ -402,3 +403,10 @@ Feature: The MC's event store and projections
     Given an outside process holds an open read transaction on the MC SQLite database while the WAL exceeds its checkpoint threshold
     When the checkpoint worker cannot truncate the WAL because of that reader
     Then it releases writer admission so MC writes keep moving and retries checkpointing once the reader finishes
+
+  # Upstream #36898: a malformed message could block startup when the queue index was built.
+  @backlog @mc @priority-high
+  Scenario: A malformed stored message does not block startup or queue counts
+    Given a stored user message has a malformed payload alongside a valid queued message
+    When the MC starts and reads the queue
+    Then it reports one queued message

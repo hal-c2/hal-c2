@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36909
+#   https://github.com/pingdotgg/t3code/pull/36800
 #   https://github.com/pingdotgg/t3code/pull/34199
 #   https://github.com/pingdotgg/t3code/pull/24489
 #   https://github.com/pingdotgg/t3code/pull/22160
@@ -357,3 +359,24 @@ Feature: Archiving and deleting threads
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
     Then the session of "t1" is let go and its MCP credentials no longer work
+
+  # Upstream #36800: deleting a thread with side chats offers to delete its worktree.
+  @backlog @shared @priority-high
+  Scenario: Side chats being deleted do not prevent offering worktree removal
+    Given only a thread and its side chats occupy a worktree
+    When the user deletes the parent thread
+    Then the user can choose whether to remove the worktree
+
+  # Upstream #36909: refresh open archive when threads are archived elsewhere.
+  @backlog @mc @shared
+  Scenario: An open archive follows changes from another device
+    Given the user is viewing archived threads
+    When another device archives a thread
+    Then the thread appears in the open archive without reopening it
+
+  # Upstream #36909: refresh open archive when threads are archived elsewhere.
+  @backlog @mc @shared
+  Scenario: Deleting an archived thread elsewhere removes it from the open archive
+    Given the user is viewing archived threads
+    When another device deletes one of those threads
+    Then it disappears from the open archive

@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34196
+#   https://github.com/pingdotgg/t3code/pull/34984
+#   https://github.com/pingdotgg/t3code/pull/33586
 #   https://github.com/pingdotgg/t3code/pull/25883
 #   https://github.com/pingdotgg/t3code/pull/32941
 #   https://github.com/pingdotgg/t3code/pull/31069
@@ -45,6 +48,29 @@ Feature: Storage cleanup
     Given an MC with a project "api"
 
   Rule: The MC removes worktrees only when nothing can be lost
+
+    # Upstream #34196: keep files when submodule checks retain a worktree.
+    @backlog @mc @priority-high
+    Scenario: A failed submodule check leaves untracked and ignored files intact
+      Given cleanup may discard untracked and ignored files in an idle worktree
+      When the MC cannot inspect a nested submodule during cleanup
+      Then the worktree is kept with all its untracked and ignored files
+
+    # Upstream #34984: storage cleanup removes idle worktrees whose branch was renamed or switched.
+    @backlog @mc
+    Scenario: An idle worktree on a renamed branch becomes eligible on the next sweep
+      Given an idle worktree qualifies for removal except that its branch was renamed while nobody was watching
+      When the MC sweeps storage
+      Then it keeps the worktree and records the new branch on the thread
+      When the MC next sweeps storage
+      Then it removes the worktree
+
+    # Upstream #33586: remove worktrees through their owning repository.
+    @backlog @mc
+    Scenario: Cleanup removes a worktree through the clone that owns it
+      Given the project moved to another clone and an idle worktree of the old clone qualifies for removal
+      When the MC sweeps storage
+      Then the old clone no longer lists the worktree and its folder is gone
 
     @mc
     Scenario Outline: A worktree is removed by the rule the user turned on

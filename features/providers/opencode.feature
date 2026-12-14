@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36887
+#   https://github.com/pingdotgg/t3code/pull/33640
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1563,3 +1565,17 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
+  @backlog @shared @priority-high
+  Scenario: OpenCode keeps cached models through an empty startup probe
+    Given the MC restarts with a saved list of OpenCode models
+    When OpenCode is running but reports no models yet
+    Then the user can still choose the saved models
+
+  # Upstream #36887: show background replies after a turn settles.
+  @backlog @shared @priority-high
+  Scenario: An OpenCode background reply appears after the foreground turn settles
+    Given an OpenCode background agent finishes after the foreground run has settled
+    When OpenCode follows up in the parent session
+    Then a new run shows the follow-up once in the parent thread

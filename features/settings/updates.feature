@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33605
 #   https://github.com/pingdotgg/t3code/pull/30804
 #   https://github.com/pingdotgg/t3code/pull/26109
 #   https://github.com/pingdotgg/t3code/pull/26893
@@ -354,6 +355,13 @@ Feature: Updating the server, the desktop app and providers
       Then "server" settles as up to date without sending another update command to it
 
   Rule: Updating the desktop app
+
+    # Upstream #33605: A retry after losing the progress connection can install the prepared update.
+    @backlog @mc @desktop
+    Scenario: A retry after losing the progress connection can install the prepared update
+      Given a remote desktop update finished preparing after the progress connection closed
+      When the user retries the same version on the same release channel
+      Then the desktop can install the prepared update without downloading it again
 
     @desktop
     Scenario: The desktop app downloads an update and installs it on restart
@@ -814,6 +822,7 @@ Feature: Updating the server, the desktop app and providers
         | reports that the update failed because "feed unreachable"  | feed unreachable                                |
         | stops reporting before it has an outcome                   | The desktop app stopped reporting its update.   |
 
+    # Upstream #33605: Retrying a prepared desktop update recovers it after losing progress reports.
     @mc
     Scenario: A desktop update that is ready can be asked for again
       Given a desktop update was prepared and is ready to install

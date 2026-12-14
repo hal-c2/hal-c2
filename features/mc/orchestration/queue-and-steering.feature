@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34620
+#   https://github.com/pingdotgg/t3code/pull/36855
 #   https://github.com/pingdotgg/t3code/pull/34581
 #   https://github.com/pingdotgg/t3code/pull/27141
 #   https://github.com/pingdotgg/t3code/pull/27221
@@ -428,6 +430,21 @@ Feature: Queueing, steering and restarting
     And the run for "Something else" has ordinal 2
     And the thread's latest run is the run for "A"
 
+  # Upstream #34620: queued messages and task results now run in request order, preserving manual reordering.
+  @backlog @mc @priority-high
+  Scenario: A later delegated result waits behind an earlier queued message
+    Given "t1" has a running turn and a queued message "Next"
+    And a delegated task finishes after "Next" was queued
+    When the running turn completes
+    Then "Next" starts before the turn carrying the task result
+
+  # Upstream #34620: queued messages and task results now run in request order, preserving manual reordering.
+  @backlog @mc @priority-high
+  Scenario: Ordering delegated results by request time preserves manual message order
+    Given the user moved queued message "B" ahead of "A" while a turn was running
+    When a delegated task finishes and the running turn ends
+    Then "B" runs before "A" and both precede the later result
+
   @mc
   Scenario: A queued delegated task result runs before the user's queued messages
     Given "t1" has a running turn and a queued message "Next"
@@ -741,3 +758,10 @@ Feature: Queueing, steering and restarting
     When the user steers "t1" with "use pnpm"
     Then "use pnpm" is delivered to the turn as soon as it starts
     And it does not wait for the turn to end
+
+  # Upstream #36855: a steer that missed its turn used to appear under the previous run.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer that misses its turn appears in the run it starts
+    Given the provider finished the turn before accepting a steer
+    When the steer starts the next run
+    Then its message appears once in that run before the answer or start error

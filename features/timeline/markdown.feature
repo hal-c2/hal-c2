@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36936
+#   https://github.com/pingdotgg/t3code/pull/36915
+#   https://github.com/pingdotgg/t3code/pull/36876
+#   https://github.com/pingdotgg/t3code/pull/36867
+#   https://github.com/pingdotgg/t3code/pull/36830
+#   https://github.com/pingdotgg/t3code/pull/33794
 #   https://github.com/pingdotgg/t3code/pull/32190
 #   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
@@ -257,11 +263,12 @@ Feature: Formatted messages
     And the user chooses "Copy" from the reply's right-click menu
     Then the clipboard holds "apps/server-ex"
   # Upstream #26639: a double-click on inline code selected only up to a hyphen.
+  # Upstream #36936: reversed #26639 so a double-click selects a word within inline code.
   @shared @backlog
-  Scenario: A double-click on inline code selects all of it
-    Given the agent answers "Run `migration-gate` again."
-    When the user double-clicks "migration" in the reply
-    Then "migration-gate" is selected
+  Scenario: A double-click inside inline code selects one word
+    Given the agent answers "Run `git status` again."
+    When the user double-clicks "status" in the reply
+    Then only "status" is selected
     And a double-click on "again" still selects only that word
 
 
@@ -2015,3 +2022,34 @@ Feature: Formatted messages
     Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
     When the table is rendered on the phone
     Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #33794: completed Markdown blocks no longer render twice.
+  @backlog @shared
+  Scenario: Streaming a paragraph leaves completed paragraphs alone
+    When a reply streams 30 complete paragraphs one at a time
+    Then the client renders the paragraphs 30 times in total
+
+  # Upstream #36830: copied email links keep their destination.
+  @backlog @shared
+  Scenario: Copying a labelled email link retains the address and subject
+    When the user copies a link labelled "Support" addressed to "support@example.com" with subject "Help"
+    Then pasting into the composer gives "[Support](mailto:support@example.com?subject=Help)"
+
+  # Upstream #36867: copied literal Markdown sends as shown.
+  @backlog @shared
+  Scenario: Copied literal Markdown stays literal when sent again
+    Given a reply shows literal asterisks around a word and literal link notation
+    When the user copies that prose into the composer and sends it
+    Then the new message shows the same punctuation without adding emphasis or links
+
+  # Upstream #36876: Arabic and Hebrew folds in chat read right to left.
+  @backlog @shared
+  Scenario: Folded right-to-left passages keep their reading direction
+    When the user expands a folded Arabic passage in a reply
+    Then both its summary and its contents read from right to left
+
+  # Upstream #36915: copying from a later list item keeps its numbers.
+  @backlog @shared
+  Scenario: Copying from partway through a numbered list keeps the visible numbers
+    When the user copies items 2 and 3 of a reply through the following paragraph
+    Then pasting into the composer numbers the items 2 and 3

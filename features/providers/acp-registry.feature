@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33836
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/33604
 #   https://github.com/pingdotgg/t3code/pull/34246
@@ -2892,3 +2893,10 @@ Feature: ACP registry agents
     When the user sends a follow-up message
     Then the MC retries the prompt until the agent accepts it and completes the turn
     And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
+
+  # Upstream #33836: a uv-installed agent launches its managed command, not a same-named one on PATH.
+  @backlog @mc
+  Scenario: A registry agent uses its own uv command before a namesake on PATH
+    Given the registry installed "fast-agent-acp" with uv and PATH offers an unrelated "fast-agent"
+    When the user starts the registry agent "fast-agent"
+    Then the MC runs the managed "fast-agent-acp"

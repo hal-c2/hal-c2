@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36912
 #   https://github.com/pingdotgg/t3code/pull/30625
 #   https://github.com/pingdotgg/t3code/pull/30623
 #   https://github.com/pingdotgg/t3code/pull/30624
@@ -308,3 +309,10 @@ Feature: Dictating to an environment
     And presses Escape inside a separate citation comment box or preview annotation editor
     Then the composer recording is not cancelled
     And when dictation finishes, the transcript is inserted without discarding the draft edits or splitting emoji surrogate pairs
+
+  # Upstream #36912: voice cleanup pinned to an ACP provider uses the text model.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: Voice cleanup uses the text model when the selected agent cannot generate text
+    Given voice cleanup names an ACP registry agent without text generation
+    When the user asks to clean up a transcript
+    Then the configured text generation model cleans it up

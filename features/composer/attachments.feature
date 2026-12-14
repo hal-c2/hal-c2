@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36883
+#   https://github.com/pingdotgg/t3code/pull/35191
+#   https://github.com/pingdotgg/t3code/pull/35528
+#   https://github.com/pingdotgg/t3code/pull/36849
+#   https://github.com/pingdotgg/t3code/pull/36845
+#   https://github.com/pingdotgg/t3code/pull/36824
 #   https://github.com/pingdotgg/t3code/pull/26522
 #   https://github.com/pingdotgg/t3code/pull/21356
 #   https://github.com/pingdotgg/t3code/pull/21355
@@ -794,3 +800,39 @@ Feature: Attaching images and files to a message
     Then no extra preparing tile flashes in the attachment strip
     And only one copy of the image remains in the draft
     But a different image with the same filename, type and byte size is still attached once compressed
+
+  # Upstream #36824: RTF attachment text keeps joiners and direction marks.
+  @backlog @mc
+  Scenario: RTF attachments retain joiners and direction marks
+    When the user sends an RTF document with zero-width joiners, non-joiners and left-to-right and right-to-left marks
+    Then the agent receives those characters in their original positions
+
+  # Upstream #36845: preserve DOCX non-breaking hyphens in attachment text.
+  @backlog @mc
+  Scenario: Word attachments preserve non-breaking hyphens
+    When the user attaches a Word document with a non-breaking hyphen in "non‑stop"
+    Then the agent receives "non‑stop" with the hyphen intact
+
+  # Upstream #36849: decode escaped XLSX attachment text.
+  @backlog @mc
+  Scenario: Spreadsheet attachments decode escaped cell text once
+    When the user attaches an XLSX sheet containing the escaped literal "_x005F_x000D_"
+    Then the agent reads the literal "_x000D_" in that cell
+
+  # Upstream #35528: pasted images stay at their original insertion point.
+  @backlog @shared @priority-high
+  Scenario: A pasted image keeps its place while the user types
+    When the user pastes an image and types "hello" before it finishes loading
+    Then the image precedes "hello" and typing continues after "hello"
+
+  # Upstream #35191: keep boolean XLSX cells as true/false in extracted text.
+  @backlog @mc
+  Scenario: Spreadsheet attachments distinguish booleans from numbers
+    When the user attaches an XLSX sheet with true and false boolean cells
+    Then the agent reads "true" and "false" in those cells
+
+  # Upstream #36883: preserve ODF paragraph whitespace in agent sidecars.
+  @backlog @mc
+  Scenario: OpenDocument attachments distinguish paragraph spacing from explicit breaks
+    When the user sends an OpenDocument presentation with a phrase split by XML indentation and an explicit line break after it
+    Then the agent reads the phrase with a single space and the line break after it

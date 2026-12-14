@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36870
+#   https://github.com/pingdotgg/t3code/pull/29155
+#   https://github.com/pingdotgg/t3code/pull/33845
 #   https://github.com/pingdotgg/t3code/pull/34460
 #   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
@@ -224,6 +227,7 @@ Feature: Repository status and working tree changes
     Then the Changes totals show the three working tree lines
     And they are never counted against the remote's default branch
 
+  # Upstream #33845: a zero Git fetch interval also stops the status upstream fetch.
   @mc
   Scenario: A fetch interval of zero never fetches on its own
     Given the automatic Git fetch interval is 0 seconds
@@ -797,3 +801,16 @@ Feature: Repository status and working tree changes
     When the MC runs git commands for a project checkout
     Then inherited Git repository override variables are cleared so commands operate on the project's own repository
     And command-specific Git environment variables passed explicitly still apply
+
+  # Upstream #29155: git status refresh reads local status once unless refs moved.
+  @backlog @mc
+  Scenario: A refresh reads local Git status once when refs stay unchanged
+    When the MC refreshes Git status and fetching leaves all refs unchanged
+    Then the MC reads local status only once
+
+  # Upstream #36870: skip the full untracked scan when Git status shows none.
+  @backlog @mc
+  Scenario: A clean Git status avoids a second scan for untracked files
+    Given Git status includes untracked files and reports none
+    When the MC computes branch totals
+    Then it performs no further scan for untracked files

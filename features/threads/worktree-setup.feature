@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34452
 #   https://github.com/pingdotgg/t3code/pull/14753
 #   https://github.com/pingdotgg/t3code/pull/18443
 #   https://github.com/pingdotgg/t3code/pull/17654
@@ -304,3 +305,9 @@ Feature: Preparing a new thread's worktree
     Given renaming a new worktree's temporary branch fails during workspace preparation
     When the thread proceeds on the temporary branch
     Then a durable "Branch not renamed" notice is posted in the thread
+
+  # Upstream #34452: a worktree launch from a missing base branch names the branch.
+  @backlog @mc @shared
+  Scenario: A failed worktree launch identifies the missing base branch
+    When the user starts a new worktree thread from the missing branch "release-old"
+    Then the launch error says the base branch "release-old" was not found
