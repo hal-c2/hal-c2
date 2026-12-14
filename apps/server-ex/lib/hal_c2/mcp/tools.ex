@@ -479,8 +479,11 @@ defmodule HalC2.Mcp.Tools do
       bind = args["bindToCurrentThread"]
 
       # Unbound runs launch a fresh worktree each time; bound ones post into the thread.
+      # Binding or unbinding says where runs go anew (`HalC2.ScheduledTasks.upsert/1`).
       input =
-        Map.merge(task, %{
+        task
+        |> then(&if(bind == nil, do: &1, else: Map.delete(&1, "threadMode")))
+        |> Map.merge(%{
           "title" => args["title"] || task["title"],
           "prompt" => args["prompt"] || task["prompt"],
           "enabled" =>

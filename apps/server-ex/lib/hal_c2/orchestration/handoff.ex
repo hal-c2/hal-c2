@@ -238,6 +238,34 @@ defmodule HalC2.Orchestration.Handoff do
     }
   end
 
+  @doc """
+  How a run that asks for a fresh session starts (a scheduled task whose runs each start
+  a new conversation in its thread, `HalC2.Flows.Nodes.AgentSend`): in a new
+  conversation holding none of the thread, with the message alone. A provider thread
+  whose conversation has background work running goes on as `plan/6` says instead, as
+  leaving that conversation would stop the work.
+  """
+  def fresh_session(state, provider_thread, ids, ordinal, at, message) do
+    provider_thread = unsent_mark(state, provider_thread)
+
+    if provider_thread != nil and background?(state, provider_thread, ids.run) do
+      plan(state, provider_thread, ids, ordinal, at, message)
+    else
+      native? = get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil
+
+      %{
+        fork: nil,
+        fallback: nil,
+        context: nil,
+        new_conversation: native? or began_in?(state, provider_thread, ids.run),
+        unconfirmed_since: 0,
+        refusal: nil,
+        sent_tokens: room(state, provider_thread, message).message,
+        changes: []
+      }
+    end
+  end
+
   # A context window nobody reported is taken to be this big.
   @assumed_window 128_000
   # What an attachment on the message takes from the budget: an image inline, a file

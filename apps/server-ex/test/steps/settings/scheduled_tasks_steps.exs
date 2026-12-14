@@ -19,6 +19,13 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   @monday ~D[2026-09-21]
   @clock {__MODULE__, :clock}
 
+  # A task's destinations as the editor names them, and the mode each saves.
+  @destinations %{
+    "New thread each run" => "new_thread",
+    "One thread" => "continue",
+    "One thread, fresh session each run" => "fresh_session"
+  }
+
   # --- tasks and their schedules -----------------------------------------------------
 
   step ~r/^a task "(?<title>[^"]+)" that runs at (?<time>\d\d:\d\d) on every day$/,
@@ -398,6 +405,153 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     thread = new_thread(context)
     assert_prompt_in(thread)
     assert thread != context.threads["Triage"]
+    context
+  end
+
+  # --- where runs go -----------------------------------------------------------------
+
+  # Runs here are real turns on the fake Codex CLI, so a session the thread
+  # continues and one a run starts afresh can be told apart by its log.
+  step ~r/^the user creates the task "(?<title>[^"]+)" with the destination "(?<destination>[^"]+)"$/,
+       %{args: [title, destination]} = context do
+    context
+    |> World.providers()
+    |> save_task(%{
+      "title" => title,
+      "schedule" => every(60),
+      "threadMode" => Map.fetch!(@destinations, destination)
+    })
+  end
+
+  step "it has run twice", context do
+    context |> run_now() |> run_now()
+  end
+
+  step "each run started its own thread", context do
+    assert [first, second] = run_threads(context)
+    assert first != second
+    for thread <- [first, second], do: assert(prompts_in(thread) == 1)
+    assert task(context)["threadId"] == nil
+    context
+  end
+
+  step "both runs went into the thread its first run started, in one conversation", context do
+    thread = one_thread(context)
+    assert prompts_in(thread) == 2
+    assert starts(context) == 1
+    context
+  end
+
+  step "both runs went into that thread, the second starting a fresh session", context do
+    thread = one_thread(context)
+    assert prompts_in(thread) == 2
+    assert starts(context) == 2
+    context
+  end
+
+  # The form is the task as the editor loaded it: no thread yet.
+  step ~r/^the user opened the task "(?<title>[^"]+)", destination "One thread", before its first run$/,
+       %{args: [title]} = context do
+    context =
+      context
+      |> World.providers()
+      |> save_task(%{"title" => title, "schedule" => every(60), "threadMode" => "continue"})
+
+    assert %{"threadId" => nil, "threadMode" => "continue"} = context.task
+    Map.put(context, :form, context.task)
+  end
+
+  step ~r/^the first run started the thread "(?<title>[^"]+)"$/, %{args: [title]} = context do
+    context = run_now(context)
+    assert [thread] = run_threads(context)
+    assert {"thread", %{"title" => ^title}} = HalC2.Shell.row(node(), thread)
+    Map.update(context, :threads, %{title => thread}, &Map.put(&1, title, thread))
+  end
+
+  step "the user saves the form", context do
+    context = context |> Map.put(:task, context.form) |> edit(%{"threadMode" => "continue"})
+    assert {:ok, %{"task" => task}} = context.reply
+    Map.put(context, :task, task)
+  end
+
+  step ~r/^the task still runs into "(?<title>[^"]+)"$/, %{args: [title]} = context do
+    thread = World.thread_id(context, title)
+    assert %{"threadId" => ^thread, "threadMode" => "continue"} = task(context)
+    context = run_now(context)
+    assert prompts_in(thread) == 2
+    context
+  end
+
+  step "only choosing \"New thread each run\" unbinds it", context do
+    thread = task(context)["threadId"]
+
+    for mode <- ["continue", "fresh_session"] do
+      context = edit(context, %{"threadId" => nil, "threadMode" => mode})
+      assert {:ok, %{"task" => %{"threadId" => ^thread, "threadMode" => ^mode}}} = context.reply
+    end
+
+    context = edit(context, %{"threadId" => nil, "threadMode" => "new_thread"})
+    assert {:ok, %{"task" => %{"threadId" => nil, "threadMode" => "new_thread"}}} = context.reply
+    context
+  end
+
+  step ~r/^the task "(?<title>[^"]+)" runs into the thread "(?<thread>[^"]+)" and has run three times$/,
+       %{args: [title, thread]} = context do
+    context =
+      context
+      |> World.providers()
+      |> World.create_thread(thread, "api")
+      |> World.create_thread("Ops log", "api")
+
+    context =
+      save_task(context, %{
+        "title" => title,
+        "schedule" => every(60),
+        "threadId" => World.thread_id(context, thread)
+      })
+
+    context = context |> run_now() |> run_now() |> run_now()
+    assert prompts_in(World.thread_id(context, thread)) == 3
+    context
+  end
+
+  step ~r/^the user picks the thread "(?<title>[^"]+)" in the same project as its destination$/,
+       %{args: [title]} = context do
+    context = edit(context, %{"threadId" => World.thread_id(context, title)})
+    assert {:ok, %{"task" => task}} = context.reply
+    Map.merge(context, %{task: task, moved: task})
+  end
+
+  step ~r/^its next run goes into "(?<title>[^"]+)"$/, %{args: [title]} = context do
+    context = run_now(context)
+    assert prompts_in(World.thread_id(context, title)) == 1
+    assert prompts_in(World.thread_id(context, "Sentry triage")) == 3
+    context
+  end
+
+  # As the move saved it, before the run after it.
+  step "it keeps its schedule, prompt and three past runs", context do
+    assert %{
+             "schedule" => %{"type" => "interval", "everyMs" => 3_600_000},
+             "prompt" => "Look at new Sentry errors.",
+             "runCount" => 3,
+             "title" => "Check Sentry"
+           } = context.moved
+
+    context
+  end
+
+  # The threads a destination is picked from are the project's sidebar rows.
+  step "the destination can be searched among the project's threads or set back to \"New thread each run\"",
+       context do
+    project = World.project(context, "api").id
+
+    for title <- ["Sentry triage", "Ops log"] do
+      assert %{"projectId" => ^project} = World.row(context, title)
+    end
+
+    context = edit(context, %{"threadId" => nil, "threadMode" => "new_thread"})
+    assert {:ok, %{"task" => %{"threadId" => nil, "threadMode" => "new_thread"}}} = context.reply
     context
   end
 
@@ -900,6 +1054,52 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
         end
     end
   end
+
+  # Runs the task now and waits for the turns it started to finish. A run's
+  # key is the time it fired, so the scenario's clock moves on a minute first.
+  defp run_now(context) do
+    context = start(context)
+    set_clock(DateTime.add(now(), 1, :minute))
+    {reply, context} = World.call(context, "scheduledTasks.runNow", %{"id" => context.task["id"]})
+    assert {:ok, %{"task" => %{"lastRunStatus" => "succeeded"}}} = reply
+
+    for thread <- Enum.uniq([task(context)["threadId"] | run_threads(context)]), thread != nil do
+      World.await_stream(thread, fn state ->
+        runs = HalC2.StreamState.list(state, "run")
+        runs != [] and Enum.all?(runs, &(&1["status"] == "completed"))
+      end)
+    end
+
+    context
+  end
+
+  # The threads the task's runs launched, oldest first. A run into a bound
+  # thread launches none.
+  defp run_threads(context) do
+    HalC2.Flows.stream_id(context.task["id"])
+    |> HalC2.Streams.state()
+    |> HalC2.StreamState.list("flowRun")
+    |> Enum.sort_by(&{&1["startedAt"], &1["id"]})
+    |> Enum.flat_map(fn run ->
+      for {_node, %{"threadId" => thread}} <- run["nodes"] || %{}, do: thread
+    end)
+  end
+
+  # The one thread a one-thread task's runs went into: its first run's, bound since.
+  defp one_thread(context) do
+    assert [thread] = run_threads(context)
+    assert task(context)["threadId"] == thread
+    thread
+  end
+
+  defp prompts_in(thread_id) do
+    HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
+    |> HalC2.StreamState.list("message")
+    |> Enum.count(&(&1["role"] == "user" and &1["text"] == "Look at new Sentry errors."))
+  end
+
+  defp starts(context),
+    do: context |> World.codex_methods() |> Enum.count(&(&1 == "thread/start"))
 
   defp assert_prompt_in(thread_id) do
     state = HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
