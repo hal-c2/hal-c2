@@ -9,7 +9,7 @@
       "version": "24"
     },
     // native/resource-monitor (edition 2024, needs stable >= 1.85):
-    // `vp run build:resource-monitor` and `vp run test:resource-monitor`.
+    // `mise run build:resource-monitor` and `mise run test:resource-monitor`.
     "ghcr.io/devcontainers/features/rust:1": {},
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
