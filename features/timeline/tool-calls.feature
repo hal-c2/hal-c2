@@ -1,4 +1,19 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35680
+#   https://github.com/pingdotgg/t3code/pull/30290
+#   https://github.com/pingdotgg/t3code/pull/24042
+#   https://github.com/pingdotgg/t3code/pull/36321
+#   https://github.com/pingdotgg/t3code/pull/34332
+#   https://github.com/pingdotgg/t3code/pull/30806
+#   https://github.com/pingdotgg/t3code/pull/36793
+#   https://github.com/pingdotgg/t3code/pull/21652
+#   https://github.com/pingdotgg/t3code/pull/33131
+#   https://github.com/pingdotgg/t3code/pull/32833
+#   https://github.com/pingdotgg/t3code/pull/34333
+#   https://github.com/pingdotgg/t3code/pull/33832
+#   https://github.com/pingdotgg/t3code/pull/33829
+#   https://github.com/pingdotgg/t3code/pull/34344
+#   https://github.com/pingdotgg/t3code/pull/33772
 #   https://github.com/pingdotgg/t3code/pull/29878
 #   https://github.com/pingdotgg/t3code/pull/23351
 #   https://github.com/pingdotgg/t3code/pull/21542
@@ -76,6 +91,19 @@
 #   https://github.com/pingdotgg/t3code/pull/28631
 #   https://github.com/pingdotgg/t3code/pull/30389
 #   https://github.com/pingdotgg/t3code/pull/29309
+#   https://github.com/pingdotgg/t3code/pull/25835
+#   https://github.com/pingdotgg/t3code/pull/33647
+#   https://github.com/pingdotgg/t3code/pull/33957
+#   https://github.com/pingdotgg/t3code/pull/30473
+#   https://github.com/pingdotgg/t3code/pull/22349
+#   https://github.com/pingdotgg/t3code/pull/21968
+#   https://github.com/pingdotgg/t3code/pull/34883
+#   https://github.com/pingdotgg/t3code/pull/35022
+#   https://github.com/pingdotgg/t3code/pull/35408
+#   https://github.com/pingdotgg/t3code/pull/35549
+#   https://github.com/pingdotgg/t3code/pull/33347
+#   https://github.com/pingdotgg/t3code/pull/36116
+#   https://github.com/pingdotgg/t3code/pull/36497
 
 Feature: Tool calls and file changes
   The agent's work shows as tool calls between its messages. Calls group into a short
@@ -1271,6 +1299,14 @@ Feature: Tool calls and file changes
     Then the thread scrolls
     And the frame grows to the page's measured height, up to 20,000 pixels, whatever height the agent gave
 
+  # Upstream #21652: on Android a sideways swipe over an inline page scrolled the thread once the finger drifted.
+  @backlog @mobile @priority-low
+  Scenario: A sideways swipe over a wide inline HTML page stays with the page
+    Given an inline page wider than the thread
+    When the user swipes sideways across it, drifting a little up or down
+    Then the page scrolls sideways until the finger lifts
+    And the thread does not scroll
+
   # Upstream #22131: a page sized from the viewport would grow its frame without end.
   @backlog @mc @priority-low
   Scenario: An HTML page sized in viewport units is refused
@@ -1299,6 +1335,18 @@ Feature: Tool calls and file changes
     When the agent previews the page
     Then the console line it gets back is cut before the emoji
     And the preview still returns its screenshot
+
+  # Upstream #32833: the HTML tools took only inline HTML, so agents retyped whole pages they had on disk.
+  @backlog @mc @priority-low
+  Scenario Outline: An agent previews or publishes an HTML page by its file path
+    Given an agent in <mode> wrote its page to "/work/app/report.html"
+    When it previews or publishes the page by that path
+    Then <outcome>
+
+    Examples:
+      | mode        | outcome                                                          |
+      | full access | the page is read from the file and the agent need not send it again |
+      | supervised  | the tool refuses and tells the agent to send the page itself     |
 
   # Upstream #30318: under Clash or Mihomo fake-IP DNS, a public CDN resolved into 198.18.0.0/15 and
   # the preview reported only the browser's generic connection error.
@@ -1400,6 +1448,14 @@ Feature: Tool calls and file changes
       | Hide all        | no calls, its in-between message folded under "Worked for"               |
       | Zen             | the user's message and the agent's last reply, with no "Worked for" row  |
 
+  # Upstream #33131: "Tool calls in chat" left Labs for the chat settings, and Restore defaults resets it.
+  @backlog @shared @mobile @priority-low
+  Scenario: The tool calls setting is an ordinary chat setting
+    Given "Tool calls in chat" is set to "Hide all"
+    When the user restores the default settings
+    Then "Tool calls in chat" is back to "Show all"
+    And the setting is found with the chat settings, not in Labs
+
   # Upstream #30000: part of the Labs "Tool calls in chat" setting.
   @backlog @shared @priority-low
   Scenario: With successful calls hidden, a call shows while it runs
@@ -1460,3 +1516,202 @@ Feature: Tool calls and file changes
     Given "Tool calls in chat" is set to "Zen" on the laptop
     When the user opens the same thread on the phone
     Then the phone shows every tool call
+
+  # Upstream #25835: a chat video's full screen only filled the app window, leaving the taskbar
+  # and window controls; a preview tab's full screen stays inside the window on purpose.
+  @backlog @desktop @priority-low
+  Scenario: A video in a message fills the whole screen while a preview's video stays in the window
+    Given an agent published an HTML page with a video that has controls
+    When the user presses the video's full screen button
+    Then the video covers the whole screen, taskbar and window controls included
+    When a page in the preview browser makes its video full screen
+    Then that video fills only the window
+  # Upstream #33647: the background-work banner gained a Details action for a background command
+  # that outlives its turn: description, command, state, captured output and the subagent.
+  @backlog @shared
+  Scenario: A background command's details show what it is and what it printed
+    Given the agent started a background command that outlived its turn
+    When the user opens the command's details from the background-work banner
+    Then they show the task's description, its whole command and whether it is running or waiting
+    And the output captured so far, when the provider gives it
+    And a way to open the subagent that started it, when one did
+
+  # Upstream #33957: the phone showed a tool call's command as plain proportional text; it now
+  # highlights it like the desktop, scripts embedded in it in their own language.
+  @backlog @mobile @priority-low
+  Scenario: A command in an opened tool call is highlighted on the phone
+    Given the agent ran a command that pipes a Python heredoc into "python3"
+    When the user opens the tool call on the phone
+    Then the command is shown in a monospace font with shell highlighting
+    And the heredoc's body is highlighted as Python
+  # Upstream #30473: images the agent opened existed only inside the folded tool group, so the user
+  # read "I examined the mockups" with nothing to look at.
+  @backlog @shared
+  Scenario: Images the agent opened stay in view below its folded work
+    Given the agent opened "mockups/a.png" and "mockups/b.png" during the turn
+    When the turn's work is folded
+    Then thumbnails of both images show below the work, in the order they were opened
+    When the user opens a thumbnail
+    Then the image is shown full size
+
+  # Upstream #22349: a rendered page opened full screen was stretched across the window, sat in
+  # a fixed-height frame, and zoom scaled it off the edges instead of reflowing it.
+  @backlog @desktop @priority-low
+  Scenario: A rendered page opened full screen fits its content and zooms by reflowing
+    Given the agent rendered an HTML page in its reply
+    When the user opens the page full screen
+    Then the page is about as wide as it was written for, and as tall as its content
+    When the user zooms in
+    Then the page reflows to fit the frame rather than running off its edges
+  # Upstream #21968: a work row expanded near the composer while reading history kept its output
+  # hidden under the composer.
+  @backlog @shared
+  Scenario: Expanding a work row near the composer brings its output into view
+    Given the user has scrolled up in the history of "t1"
+    And a command's row sits just above the composer
+    When the user expands it
+    Then the command's whole output is in view above the composer
+  # Upstream #34333: an image the agent viewed opened alone, so the user could not step to the
+  # others it viewed with it.
+  @backlog @shared
+  Scenario: The images an agent viewed together can be stepped through
+    Given the agent viewed four images in one step
+    When the user opens the second
+    Then the viewer shows it as 2 of 4
+    And the user can step to the next and previous images with the arrow keys or the buttons
+
+  # Upstream #33832: the one-line summary of a tool's oversized input or output could end in half
+  # an emoji.
+  @backlog @mc @priority-low
+  Scenario: A summary of a tool's oversized output ends on a whole character
+    Given a tool's output is too large to send and an emoji falls at the summary's limit
+    When the user looks at the tool call
+    Then its summary ends on a whole character
+
+  # Upstream #33829: the name of an image opened from an HTML page the agent rendered could end
+  # in half an emoji.
+  @backlog @shared @priority-low
+  Scenario: An image opened from a rendered HTML page keeps a whole name
+    Given the agent rendered an HTML page with an image whose description is longer than the limit
+    When the user opens the image
+    Then the image's name is cut on a whole character
+  # Upstream #34344: a ">" inside a quoted attribute on <head> or <body> broke html_render bootstrap injection.
+  @backlog @shared
+  Scenario: Inline HTML pages with ">" inside quoted head or body attributes render properly
+    Given an agent publishes an HTML page whose <head> or <body> tag contains ">" inside a quoted attribute
+    When HAL-C2 prepares the page for display
+    Then the bootstrap script is inserted after the opening tag rather than inside the attribute value
+
+  # Upstream #33772: MCP App requests whose params held an undefined value failed in the client before reaching the MC.
+  @backlog @shared
+  Scenario: MCP App requests containing undefined parameter values still reach the MC
+    Given an inline MCP App sends a tool or resource request whose params object includes an undefined property
+    When the client forwards the request
+    Then the request reaches the MC cleanly instead of failing client-side validation
+  # Upstream #34883: clicking an image inside an inline HTML page did nothing; it now opens the
+  # full-screen image viewer across all eligible images on that page starting at the clicked one.
+  @backlog @desktop @priority-low
+  Scenario: Clicking an image in an inline HTML page opens the image viewer
+    Given an inline HTML page in the timeline contains multiple standalone images and an image inside a link
+    When the user clicks the second standalone image
+    Then the image viewer opens showing the standalone images at the second image's index
+    And clicking the image inside a link or button does not hijack its normal link or button action
+
+  # Upstream #35022: OpenCode 2 Code Mode wraps tool calls inside an execute tool item, so
+  # html_render pages returned inside it were not rendered inline or cleaned up on thread delete.
+  @backlog @mc @shared @plugin-opencode
+  Scenario: Inline HTML pages returned from OpenCode 2 Code Mode execute tools render in the timeline
+    Given an OpenCode 2 agent calls html_render inside a Code Mode execute tool item
+    When the tool completes
+    Then the rendered HTML page appears inline in the thread timeline
+    And deleting the thread cleans up the stored HTML artifact
+  # Upstream #35408: on mobile, a settled turn steered mid-run collapsed both before-steer and
+  # after-steer work into a single "Worked for" fold above the steer message.
+  @backlog @mobile
+  Scenario: A mid-run steer splits a settled turn's work fold on mobile
+    Given a settled turn ran work before a mid-run steer and more work after the steer
+    When the user views the settled turn on the phone
+    Then the pre-steer work folds above the steer message and the post-steer work folds below it
+    And expanding the first fold reveals only the work done before the steer
+
+  # Upstream #35549: work rows placed timestamps before a trailing disclosure slot, leaving them
+  # inset from the worked-for accordion timestamp.
+  @backlog @desktop @priority-low
+  Scenario: Timeline activity timestamps align on the right edge without empty disclosure chevrons
+    Given a thread timeline shows a worked-for accordion alongside non-expandable watch or work rows
+    When the user views the timeline
+    Then each work row aligns its timestamp with the right edge of the worked-for timestamp
+    And entries without expandable details omit a disclosure chevron
+
+  # Upstream #35680: long MCP app download names no longer split an emoji.
+  @backlog @desktop @mobile @priority-low
+  Scenario: MCP downloads keep whole characters
+    When an MCP app offers a filename of 199 ASCII letters followed by an emoji
+    Then the suggested download name ends after the 199 letters
+
+  # Upstream #24042: PASS and FAIL badges stay readable in dark command output.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Command badges stay readable on dark themes
+    When command output shows PASS and FAIL on coloured backgrounds
+    Then the fallback text colour gives at least 3:1 contrast against each background
+
+  # Upstream #30290: file changes with an empty list keep their file name.
+  @backlog @mc @shared @priority-high
+  Scenario: An empty change list keeps the reported filename
+    Given the provider reports a file change for "report.md" with an empty list of changes
+    Then the work log and handoff history both name "report.md"
+
+  # Upstream #36321: an image opened in an expanded tool belongs to its group.
+  @backlog @shared
+  Scenario: An image opened in an expanded tool belongs to its group
+    Given a group of tool calls viewed three images
+    When the user opens the second from its expanded call
+    Then the user can go back to the first or forward to the third
+
+  # Upstream #34332: preserve Unicode during command output overwrites.
+  @backlog @mc @shared
+  Scenario: Command output overwrites respect wide and combining characters
+    Given a command printed "界éa"
+    When the command replaces the fourth terminal column with "Z"
+    Then the output reads "界éZ"
+
+  # Upstream #33347: MCP app tool calls hid their standard tool row and result behind only the
+  # inline app card, losing visibility into tool arguments, status, and text output.
+  @backlog @mc @desktop @mobile
+  Scenario: MCP app tool calls keep their tool row and result beside the inline app card
+    Given an agent tool call returns an MCP app resource
+    When the user views the turn in the timeline
+    Then the timeline shows the tool call row with its bounded tool result alongside the rendered MCP app card
+
+  # Upstream #36116: on mobile, an assistant final answer followed by more work in the same run
+  # was folded into "Worked for" and hidden in Zen mode instead of staying visible.
+  @backlog @mobile
+  Scenario: A final answer followed by more work in the same run stays visible on mobile
+    Given an agent emits a final answer and then runs follow-up work within the same run
+    When the user views the thread on mobile in standard mode or Zen mode
+    Then the final answer stays visible outside any "Worked for" fold
+
+  # Upstream #36497: clicking a <label> inside an inline html_render frame scrolled the outer
+  # conversation timeline unexpectedly.
+  @backlog @desktop
+  Scenario: Clicking a label inside an inline html_render page does not jump the chat scroll
+    Given an inline html_render page in the timeline contains form controls with associated labels
+    When the user clicks a label inside that rendered page
+    Then the associated control activates while the conversation timeline keeps its scroll position
+
+  # Upstream #30806: pretty-printing JSON tool output parsed through JavaScript Number and
+  # silently rounded integers beyond 2^53 such as 64-bit IDs.
+  @backlog @shared
+  Scenario: Tool output displays integers beyond 2^53 without rounding
+    Given a tool returns JSON text containing a 64-bit integer such as 9007199254740993 or 1234567890123456789
+    When the work log formats that tool output for display
+    Then the exact integer digits are preserved without floating-point rounding
+
+  # Upstream #36793: commands that printed a JSON object shaped like a legacy Claude Bash result
+  # lost their braces, keys, extra fields and trailing newline when expanded.
+  @backlog @mc @shared
+  Scenario: Command output that happens to be a JSON object stays literal when expanded
+    Given a shell command prints a JSON object containing keys like "stdout" and "requestId" with a trailing newline
+    When the user expands that command's output in the work log
+    Then the literal JSON object including its braces, "requestId" field and trailing newline is preserved verbatim
+    And legacy Claude envelope unpacking applies only to rows recorded by Claude before October 8, 2026

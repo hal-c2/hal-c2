@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27653
+#   https://github.com/pingdotgg/t3code/pull/36262
+#   https://github.com/pingdotgg/t3code/pull/34990
+#   https://github.com/pingdotgg/t3code/pull/33726
+#   https://github.com/pingdotgg/t3code/pull/36975
+#   https://github.com/pingdotgg/t3code/pull/27576
 #   https://github.com/pingdotgg/t3code/pull/27089
 #   https://github.com/pingdotgg/t3code/pull/24262
 #   https://github.com/pingdotgg/t3code/pull/24750
@@ -26,6 +32,8 @@
 # This file covers links into the phone app and moving between phone screens. The one link the
 # QML client answers so far, the link that pairs (hal-c2://pair), is in
 # pairing-and-environments.feature.
+#   https://github.com/pingdotgg/t3code/pull/35415
+#   https://github.com/pingdotgg/t3code/pull/36224
 
 Feature: Navigating the phone app and opening links into it
   Every screen a user can reach has a link, so a notification, widget, shortcut or shared
@@ -396,6 +404,13 @@ Feature: Navigating the phone app and opening links into it
     Then the navigation spans the full width of the screen
     And new task is offered in the header beside search, not beside the navigation
 
+  # Upstream #27576: Android drew the system navigation bar for the system theme, not the app's.
+  @backlog @mobile @priority-low
+  Scenario: The system navigation bar follows the app's appearance
+    Given the phone's system theme is light
+    When the user sets the app's appearance to dark
+    Then the system navigation bar is drawn for a dark app
+
   # Upstream #24524: Settings is a workspace tab whose list stays in the sidebar beside its page.
   @backlog @mobile
   Scenario: Settings on a split layout keeps its list beside the page
@@ -417,3 +432,69 @@ Feature: Navigating the phone app and opening links into it
     Given the layout is split and Settings was last on "Environments"
     When the user returns to Settings from Chats
     Then "Environments" is marked in the settings list as soon as it shows
+
+  # Upstream #35415: deep links to the mobile browser or fullscreen MCP-app route with blank
+  # (whitespace-only) environment, thread, or item IDs threw a schema error and crashed the screen.
+  @backlog @mobile @priority-low
+  Scenario Outline: Browser and MCP-app deep links with blank IDs show a safe empty state
+    When the phone opens a deep link to "<route>" with a blank "<param>" ID
+    Then the screen does not crash with a schema error
+    And it shows "<fallback>" with a working close control
+
+    Examples:
+      | route   | param       | fallback                   |
+      | browser | environment | an empty Browser sheet     |
+      | browser | thread      | an empty Browser sheet     |
+      | apps    | environment | This app cannot be shown.  |
+      | apps    | thread      | This app cannot be shown.  |
+      | apps    | item        | This app cannot be shown.  |
+
+  # Upstream #27653: Back from a PR opened in a chat returns to the chat on Android.
+  @backlog @mobile
+  Scenario: Android Back retraces pull request links
+    Given the user follows a pull request from a thread and another from the stack
+    When the user goes back twice on Android
+    Then the first return opens the original pull request and the second opens the thread
+
+  # Upstream #36262: a Settings link returns a running app to Settings.
+  @backlog @mobile
+  Scenario: A Settings link returns a running app to Settings
+    Given the phone is showing About
+    When the user follows a link to Settings
+    Then Settings opens at its starting page and Back returns home
+
+  # Upstream #33726: removing an environment drops its threads from Android launcher shortcuts.
+  @backlog @mobile
+  Scenario: Removing an environment clears its Android launcher shortcuts
+    Given Android offers recent threads from two saved environments
+    When the user removes one environment and restarts the app
+    Then only the remaining environment's threads are offered
+
+  # Upstream #34990: a link during video playback no longer rebuilds the open thread.
+  @backlog @mobile @priority-low
+  Scenario: A link to the current thread leaves video playback in place
+    Given the user is watching a video from a thread on iOS
+    When a link opens that same thread
+    Then the video stays open at the current playback position
+
+  # Upstream #36224: pressing Android Back on the Pulls or Usage top-level tabs exited the app
+  # instead of returning to the Threads tab first.
+  @backlog @mobile
+  Scenario Outline: Pressing Android Back from <tab> returns to Threads
+    Given the user is on the <tab> tab on Android
+    When the user presses the system Back button
+    Then the app returns to the Threads tab instead of exiting
+
+    Examples:
+      | tab   |
+      | Pulls |
+      | Usage |
+
+  # Upstream #36975: opening a thread via notification or deep link while the Usage tab was
+  # selected left the iOS tab bar visible over the thread composer.
+  @backlog @mobile @priority-low
+  Scenario: Opening a thread from the Usage tab hides the iOS tab bar
+    Given the user is viewing the Usage tab on iOS
+    When a notification tap or deep link opens a thread
+    Then the iOS tab bar is hidden while the thread is open so it does not cover the composer
+    And navigating back returns to the Usage tab with the tab bar visible again

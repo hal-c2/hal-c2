@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36393
+#   https://github.com/pingdotgg/t3code/pull/37042
 #   https://github.com/pingdotgg/t3code/pull/27848
 #   https://github.com/pingdotgg/t3code/pull/25222
 #   https://github.com/pingdotgg/t3code/pull/24554
@@ -41,6 +43,7 @@
 #   AGENTS.md (npx hal-c2 pair, HAL_C2_DEV_AUTH_TOKEN)
 #   https://github.com/pingdotgg/t3code/pull/23782
 #   https://github.com/pingdotgg/t3code/pull/30337
+#   https://github.com/pingdotgg/t3code/pull/35640
 
 Feature: MC authentication and scopes
   An MC issues its own sessions. Pairing hands out a session with a set of scopes, a
@@ -807,3 +810,25 @@ Feature: MC authentication and scopes
     When the page opens a file picker
     Then only the controlling viewer can answer it
     And when control passes to the other viewer, the picker is offered to them
+
+  # Upstream #36393: rejected token requests leave no DPoP replay records.
+  @backlog @mc @priority-high
+  Scenario: Rejected token requests leave no DPoP replay records
+    Given a token exchange includes a valid proof but invalid subject credentials
+    When the MC refuses the exchange
+    Then it stores no replay marker for that proof
+
+  # Upstream #37042: session cookies are Secure when the request arrived over HTTPS.
+  # HAL-C2 clients do not sign in with browser cookies.
+  @dropped @mc
+  Scenario: A browser session over HTTPS gets a Secure cookie
+    Given a browser connects over HTTPS
+    When the user signs in
+    Then the session cookie is restricted to secure connections
+
+  # Upstream #35640: subscribing to the authorized clients access list loaded the snapshot before subscribing to change events, dropping concurrent grant or session updates.
+  @backlog @mc
+  Scenario: Access list subscriptions keep grant and session changes made while the snapshot loads
+    Given a client subscribes to the authorized clients access list
+    When a pairing grant or session changes while the initial snapshot is still loading
+    Then the client receives that change rather than losing it between the snapshot and live updates

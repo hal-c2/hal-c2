@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31780
+#   https://github.com/pingdotgg/t3code/pull/36912
 #   https://github.com/pingdotgg/t3code/pull/30625
 #   https://github.com/pingdotgg/t3code/pull/30623
 #   https://github.com/pingdotgg/t3code/pull/30624
@@ -6,11 +8,18 @@
 #   https://github.com/pingdotgg/t3code/pull/32045
 #   https://github.com/pingdotgg/t3code/pull/32197
 #   https://github.com/pingdotgg/t3code/pull/32035
+#   https://github.com/pingdotgg/t3code/pull/34096
 #   mobile/voice-input.feature (dictating on the phone itself, and to a cloud provider)
+#   https://github.com/pingdotgg/t3code/pull/31956
+#   https://github.com/pingdotgg/t3code/pull/33140
 # #30625 builds on #14882 by UtkarshUsername (native inference and model discovery).
 # Dictation is the dictation plugin's (@plugin-dictation): an environment
 # transcribes through a speech backend plugin (features/plugins/speech-backends.feature);
 # the core works with no backend running and offers no dictation then.
+#   https://github.com/pingdotgg/t3code/pull/35467
+#   https://github.com/pingdotgg/t3code/pull/35489
+#   https://github.com/pingdotgg/t3code/pull/32682
+#   https://github.com/pingdotgg/t3code/pull/33624
 
 @priority-low @plugin-dictation
 Feature: Dictating to an environment
@@ -227,3 +236,100 @@ Feature: Dictating to an environment
     Given this phone dictates to "Build box" but may not change its settings
     When the user opens the transcription model of "Build box"
     Then the models are listed without a way to download or switch them
+
+  # Upstream #31956: the reference speed was always the GPU one, even on an environment that transcribes on its CPU.
+  @backlog @mc @desktop
+  Scenario Outline: A model's reference speed matches where the environment transcribes
+    Given "Build box" transcribes on its <hardware>
+    When the user looks at the transcription models of "Build box"
+    Then each model shows its reference speed on a <hardware>
+    And a model with no result for a <hardware> says it is not benchmarked
+
+    Examples:
+      | hardware |
+      | CPU      |
+      | GPU      |
+  # Upstream #34096: every app with local speech-to-text downloaded its own copy of the same
+  # models; a copy already on the machine that matches the catalog is linked instead.
+  @backlog @mc
+  Scenario: Installing a transcription model reuses a matching copy already on the machine
+    Given another app already downloaded the same model file on the environment's machine
+    When the user installs that transcription model on the environment
+    Then the environment uses that copy instead of downloading it again
+    And a file whose size and checksum do not match the catalog is never used
+
+  # Upstream #34096
+  @backlog @mc @desktop
+  Scenario: The user points the environment at model files already on disk
+    Given a folder on the environment's machine holds downloaded transcription models
+    When the user gives that folder in the voice settings
+    Then every catalog model found in it is installed without a download
+  # Upstream #33140: desktop microphone selection is an ordered preference list seeded from the old
+  # single-microphone setting; unplugged devices fall through and newly seen ones append below
+  # System default.
+  @backlog @desktop
+  Scenario: Dictation uses the first connected microphone in the user's ordered list
+    Given the user ordered "Desk Mic" above "Built-in Mic" in Voice settings
+    When "Desk Mic" is unplugged and the user dictates
+    Then recording falls through to "Built-in Mic" instead of failing
+    And a newly plugged-in microphone is added below System default without changing the active microphone
+
+  # Upstream #33140: the cleanup instruction editor appears only when Custom is chosen and starts
+  # from the built-in cleanup prompt.
+  @backlog @desktop
+  Scenario: Custom transcript cleanup starts from the built-in prompt
+    When the user chooses custom cleanup instructions in Voice settings
+    Then the cleanup instruction editor appears prefilled with the built-in prompt
+    And switching back to a preset hides the editor
+  # Upstream #35467: pressing Enter to confirm an IME candidate in the voice dictionary term or
+  # alias field submitted the unfinished reading instead of letting the IME finish.
+  @backlog @desktop
+  Scenario: Voice dictionary term and alias inputs ignore Enter while an IME is composing
+    Given the user is entering a term or alias in the voice dictionary using an IME
+    When the user presses Enter to confirm an IME candidate
+    Then the unfinished reading is not saved and the input stays open with the draft
+    When the user then presses Enter outside IME composition
+    Then the term or alias is saved normally
+
+  # Upstream #35489: checking whether a speech post-processing model's provider instance existed
+  # hit Object.prototype keys like "constructor", "toString", or "valueOf" and failed with 500
+  # instead of falling back after that instance was removed.
+  @backlog @mc
+  Scenario: Voice cleanup falls back when its removed provider instance was named like an Object key
+    Given voice post-processing still points at a removed provider instance named "constructor", "toString" or "valueOf"
+    When a dictated transcript is sent for voice post-processing
+    Then the removed instance is not treated as enabled
+    And voice cleanup falls back to the default text-generation provider and returns the cleaned text
+
+  # Upstream #32682: editing the draft (such as citing assistant text, dropping a file, or pasting)
+  # while dictating discarded the transcript, and pressing Escape in another dictation editor
+  # (such as the citation comment box or preview annotation box) cancelled the composer's recording.
+  @backlog @desktop
+  Scenario: Dictation keeps the transcript across draft changes and ignores Escape in another editor
+    Given voice dictation is recording in the composer draft
+    When the user inserts a citation or edits the draft while still speaking
+    And presses Escape inside a separate citation comment box or preview annotation editor
+    Then the composer recording is not cancelled
+    And when dictation finishes, the transcript is inserted without discarding the draft edits or splitting emoji surrogate pairs
+
+  # Upstream #31780: dictionary spellings apply next to Chinese and Japanese text.
+  @backlog @mc @shared
+  Scenario: Dictionary spellings apply inside Chinese and Japanese sentences
+    Given the voice dictionary spells "React" with the alias "瑞安特"
+    When the user dictates "我用瑞安特写前端" and "reactを使う"
+    Then the transcripts read "我用React写前端" and "Reactを使う"
+
+  # Upstream #36912: voice cleanup pinned to an ACP provider uses the text model.
+  @backlog @mc @plugin-acp-registry @priority-low
+  Scenario: Voice cleanup uses the text model when the selected agent cannot generate text
+    Given voice cleanup names an ACP registry agent without text generation
+    When the user asks to clean up a transcript
+    Then the configured text generation model cleans it up
+
+  # Upstream #33624: when the MC stopped or closed the speech worker pipe mid-dictation,
+  # native backends could still invoke audio callbacks against destroyed state and segfault.
+  @backlog @mc @priority-low
+  Scenario: The speech worker exits cleanly when the MC disconnects during dictation
+    Given environment dictation is active on a speech worker
+    When the MC closes its control pipe while audio is still streaming
+    Then the speech worker stops cleanly without crashing or dumping core
