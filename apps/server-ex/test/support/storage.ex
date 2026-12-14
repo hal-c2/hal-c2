@@ -351,9 +351,10 @@ defmodule HalC2.Test.Storage do
   @doc """
   Starts the MC from a checkout of this app (its config files, as a developer's
   checkout has them) under the user's home, as `mix hal_c2.server` starts it there:
-  the main checkout (`:checkout`) or a linked worktree of it (`:worktree`).
+  the main checkout (`:checkout`) or a linked worktree of it (`:worktree`), with
+  the command-line `args` the task reads its home from (`HalC2.Paths.home_flags/1`).
   """
-  def start_checkout(context, kind) do
+  def start_checkout(context, kind, args \\ []) do
     context = user(context)
     main = path(context, "~/code/hal-c2")
 
@@ -377,7 +378,40 @@ defmodule HalC2.Test.Storage do
         do: File.cp!(file, Path.join(config, Path.basename(file)))
 
     boot = boot_config(:dev, Path.dirname(config))
+    # The task puts a flag's home over the one the config read.
+    {:ok, home, []} = Paths.home_flags(args)
+    boot = if home, do: Keyword.put(boot, :home, home), else: boot
     context |> Map.put(:checkout, checkout) |> start(boot)
+  end
+
+  @doc """
+  Starts the MC as the release's start command does with the command-line `args`
+  (`bin/hal_c2 start <args>`): its script sources bin/hal-c2-data-dir with them,
+  which turns a `--home-dir` or `--base-dir` into the variable the MC reads, and
+  works out the data directory the cluster's TLS options go in. That directory is
+  the one the MC then uses.
+  """
+  def start_release(context, args) do
+    context = user(context)
+    script = Path.join(project_dir(), "rel/overlays/bin/hal-c2-data-dir")
+
+    {out, 0} =
+      System.cmd(
+        "sh",
+        [
+          "-c",
+          ~S|. "$0"; printf '%s\n%s\n%s\n' "${HAL_C2_MC_HOME-}" "${HAL_C2_HOME-}" "$hal_c2_data"|,
+          script,
+          "start" | args
+        ]
+      )
+
+    [mc_home, home, data] = String.split(out, "\n", trim: false) |> Enum.take(3)
+    World.put_os_env("HAL_C2_MC_HOME", if(mc_home != "", do: mc_home))
+    World.put_os_env("HAL_C2_HOME", if(home != "", do: home))
+    context = start(context)
+    assert Paths.data_dir() == data
+    context
   end
 
   # --- background services ---------------------------------------------------------
