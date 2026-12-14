@@ -66,14 +66,16 @@ defmodule HalC2.OrchestrationSettleTest do
   end
 
   # The receipt is committed with the snooze (hal-c2/hal-c2#1743): an MC that stops
-  # after the commit and before the outcome is recorded still answers the retry.
+  # after the commit and before the outcome is recorded still answers the retry. The
+  # wake time differs from setup's: a snooze to the same one in the same millisecond
+  # changes nothing, so there would be no commit to stop in.
   test "a snooze retried after a stop between its commit and its outcome keeps when it was snoozed",
        %{thread_id: thread_id} do
     command = %{
       "type" => "thread.snooze",
       "commandId" => "snooze-#{thread_id}",
       "threadId" => thread_id,
-      "snoozedUntil" => thread(thread_id)["snoozedUntil"]
+      "snoozedUntil" => "#{Date.add(Date.utc_today(), 3)}T09:00:00.000Z"
     }
 
     :crashed = dispatch_and_stop(thread_id, command)
