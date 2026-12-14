@@ -458,7 +458,7 @@ Feature: The MC working with its host machine
     When a client reads the available editors
     Then the file manager is not offered
 
-  @backlog @mc
+  @mc
   Scenario Outline: A Linux host offers the file manager only when something can open folders
     Given a Linux host with a display and xdg-open installed
     And <handler state>
@@ -471,7 +471,7 @@ Feature: The MC working with its host machine
       | xdg-mime is not installed                           |
       | the query for the folder handler fails              |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A folder handler lookup that stalls drops only the file manager
     Given a Linux host with a display whose folder handler lookup never answers
     When a client reads the MC's server config
@@ -510,27 +510,27 @@ Feature: The MC working with its host machine
       | the Explorer bridge is not installed                         |
       | Explorer cannot select the path the file lives under         |
 
-  @backlog @mc
+  @mc
   Scenario: Editors found outside the PATH are launched from where they are installed
     Given Cursor is installed in an application folder that is not on the PATH
     When a client opens a folder in Cursor
     Then the MC launches Cursor from its installed location
 
-  @backlog @mc
+  @mc
   Scenario: An application folder that holds no launcher does not hide an editor on the PATH
     Given an editor application folder exists but contains no usable launcher
     And the editor's command is on the PATH
     When a client reads the available editors
     Then the editor is offered launched through the PATH command
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Installing an editor shows up in the server config within a minute
     Given a client read the server config a moment ago
     When an editor is installed on the host
     Then the next read within a minute may still omit it
     But a read after a minute offers the new editor
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A client that disconnects during an editor scan does not break the next one
     Given a client disconnects while the MC is scanning for editors
     When another client reads the server config
@@ -602,47 +602,47 @@ Feature: The MC working with its host machine
     Then the MC applies backpressure through the process's pipe
     And its memory stays bounded
 
-  @backlog @mc
+  @mc
   Scenario: A command the MC runs for a client that never finishes is stopped
     Given a client asks the MC to run a command that never exits
     When the command has run for a minute
     Then the MC stops it
     And the client is told the command timed out after the time it was given
 
-  @backlog @mc
+  @mc
   Scenario: A command that writes more than the MC will hold is stopped
     Given a client asks the MC to run a command that prints more than 8 MiB
     When the output passes the limit
     Then the MC stops the command without waiting for it to finish
     And the client is told which stream went over the limit and what the limit is
 
-  @backlog @mc
+  @mc
   Scenario: A command whose output may be long is cut at the limit instead of failing
     Given the MC runs a command for a view that can show a partial result
     When the command prints more than the view's limit
     Then the view receives the output up to the limit followed by a marker that it was cut
     And the command is reported as having succeeded or failed by its own exit code
 
-  @backlog @mc
+  @mc
   Scenario: A command that exits with an error is a result and not a failure of the MC
     Given a client asks the MC to run a command that exits with status 1 and prints a message
     When the command finishes
     Then the client receives the exit status, the output and the error output
 
-  @backlog @mc
+  @mc
   Scenario: A command that cannot start says which command and where
     Given a client asks the MC to run a command that is not installed
     Then the client is told the command could not be started and in which folder it was tried
 
   # Upstream #14345: a spawn that fails because PATH runs through a file is a start failure
-  @backlog @mc
+  @mc
   Scenario: A command whose search path runs through a file is reported as not started
     Given a PATH entry is a file, not a folder
     When the MC runs a command found through that PATH
     Then the user is told the command could not start and why
     And the client stays connected
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Output that is not valid text is passed on and marked
     Given a command prints bytes that are not valid UTF-8
     When the command finishes

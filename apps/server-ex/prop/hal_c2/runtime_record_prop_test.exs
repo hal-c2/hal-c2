@@ -2,7 +2,8 @@ defmodule HalC2.RuntimeRecordPropTest do
   @moduledoc """
   `HalC2.RuntimeRecord.locate/2` over generated homes and record layouts: a chosen home
   only ever locates its own record; otherwise the tool's own profile comes first, then
-  the installed MC, then the other profile. Only a live record counts. Each home is one
+  the installed MC, then the other profile. Only a live record counts, and a damaged one
+  met on the way stops the search as unreadable rather than passing for none. Each home is one
   of five places on disk, with a root `HalC2.Paths` ignores meaning the installed
   profile, and the model knows them by that place alone.
   """
@@ -46,7 +47,13 @@ defmodule HalC2.RuntimeRecordPropTest do
       {own, installed} = {resolve(own, base), resolve(installed, base)}
       write_layout(layout, base)
 
-      found = RuntimeRecord.locate(own, installed)
+      found =
+        try do
+          RuntimeRecord.locate(own, installed)
+        rescue
+          RuntimeRecord.Unreadable -> :unreadable
+        end
+
       expected = expected(own, installed, layout, base)
 
       (found == expected)
@@ -69,7 +76,12 @@ defmodule HalC2.RuntimeRecordPropTest do
 
     Enum.find_value(tried, fn home ->
       place = place(home, base)
-      if layout[place] == :live, do: {home, record(place)}
+
+      case layout[place] do
+        :live -> {home, record(place)}
+        :garbage -> :unreadable
+        _ -> nil
+      end
     end)
   end
 
@@ -94,6 +106,7 @@ defmodule HalC2.RuntimeRecordPropTest do
   end
 
   defp outcome(nil, _own, _installed), do: :none
+  defp outcome(:unreadable, _own, _installed), do: :unreadable
   defp outcome({home, _}, home, _installed), do: :own
   defp outcome({home, _}, _own, home), do: :installed
   defp outcome(_found, _own, _installed), do: :other_profile

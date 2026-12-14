@@ -37,19 +37,38 @@ Rectangle {
 
     // An account's hub, name and plan; a name that is an email is scrambled
     // until clicked, the hub it came through still named.
-    component Account: RowLayout {
+    component Account: Item {
         id: named
 
         property var account: null
         readonly property bool sensitive: !!account && account.sensitive === true
         readonly property string source: account ? account.source ?? "" : ""
         readonly property string plan: account ? account.plan ?? "" : ""
+        readonly property real redactedWidth: named.sensitive ? redactedAccount.implicitWidth : 0
+        readonly property real sourceWidth: {
+            if (!named.sensitive || named.source.length === 0)
+                return 0;
+            const avail = Math.max(0, named.width - redactedWidth);
+            const planWanted = planLabel.implicitWidth;
+            if (sourceLabel.implicitWidth + planWanted <= avail)
+                return sourceLabel.implicitWidth;
+            const half = Math.max(0, avail - Math.min(planWanted, avail / 2));
+            return Math.min(sourceLabel.implicitWidth, half);
+        }
 
-        spacing: 0
+        implicitWidth: named.sensitive
+            ? (named.source.length > 0 ? sourceLabel.implicitWidth : 0) + redactedAccount.implicitWidth + planLabel.implicitWidth
+            : plainLabel.implicitWidth
+        implicitHeight: named.sensitive
+            ? Math.max(sourceLabel.implicitHeight, redactedAccount.implicitHeight, planLabel.implicitHeight)
+            : plainLabel.implicitHeight
 
         Label {
+            id: plainLabel
+
             visible: !named.sensitive
-            Layout.fillWidth: !named.sensitive
+            width: parent.width
+            anchors.verticalCenter: parent.verticalCenter
             text: named.account ? (named.source.length > 0 ? named.source + " · " : "") + named.account.label + (named.plan.length > 0 ? " · " + named.plan : "") : ""
             elide: Text.ElideRight
             color: Theme.palette.color("textMuted", "#a1a1aa")
@@ -57,10 +76,12 @@ Rectangle {
         }
 
         Label {
+            id: sourceLabel
+
             visible: named.sensitive && named.source.length > 0
-            // The hub gives way (with the plan), so a long name leaves room for the account.
-            Layout.fillWidth: true
-            Layout.maximumWidth: implicitWidth
+            x: 0
+            width: named.sourceWidth
+            anchors.verticalCenter: parent.verticalCenter
             text: named.source + " · "
             elide: Text.ElideRight
             color: Theme.palette.color("textMuted", "#a1a1aa")
@@ -68,8 +89,12 @@ Rectangle {
         }
 
         RedactedText {
+            id: redactedAccount
+
             objectName: "composerUsageLimitsAccount"
             visible: named.sensitive
+            x: named.sourceWidth
+            anchors.verticalCenter: parent.verticalCenter
             value: named.sensitive ? named.account.label : ""
             Accessible.name: qsTr("Toggle account label visibility")
             revealTip: qsTr("Click to reveal account")
@@ -77,8 +102,12 @@ Rectangle {
         }
 
         Label {
+            id: planLabel
+
             visible: named.sensitive
-            Layout.fillWidth: named.sensitive
+            x: named.sourceWidth + named.redactedWidth
+            width: Math.max(0, named.width - x)
+            anchors.verticalCenter: parent.verticalCenter
             text: named.plan.length > 0 ? " · " + named.plan : ""
             elide: Text.ElideRight
             color: Theme.palette.color("textMuted", "#a1a1aa")
@@ -89,7 +118,9 @@ Rectangle {
     ColumnLayout {
         id: column
 
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
         anchors.margins: 8
         spacing: 4
 
@@ -122,59 +153,67 @@ Rectangle {
         Repeater {
             model: card.limits ? card.limits.accounts : []
 
-            delegate: ColumnLayout {
+            delegate: Item {
                 id: entry
 
                 required property var modelData
 
                 Layout.fillWidth: true
-                spacing: 2
+                implicitWidth: entryCol.implicitWidth
+                implicitHeight: entryCol.implicitHeight
 
-                // Each is named once there are several.
-                Account {
-                    Layout.fillWidth: true
-                    visible: card.limits.accounts.length > 1
-                    account: entry.modelData
-                }
+                ColumnLayout {
+                    id: entryCol
 
-                Label {
-                    Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: entry.modelData.notice
-                    color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.Wrap
-                }
+                    width: parent.width
+                    spacing: 2
 
-                Repeater {
-                    model: entry.modelData.windows
-
-                    delegate: RowLayout {
-                        id: row
-
-                        required property var modelData
-
+                    // Each is named once there are several.
+                    Account {
                         Layout.fillWidth: true
-                        spacing: 8
+                        visible: card.limits.accounts.length > 1
+                        account: entry.modelData
+                    }
 
-                        Label {
+                    Label {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: entry.modelData.notice
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+
+                    Repeater {
+                        model: entry.modelData.windows
+
+                        delegate: RowLayout {
+                            id: row
+
+                            required property var modelData
+
                             Layout.fillWidth: true
-                            text: row.modelData.label
-                            elide: Text.ElideRight
-                            color: Theme.palette.color("text", "#e4e4e7")
-                            font.pixelSize: Theme.type.meta.size
-                        }
+                            spacing: 8
 
-                        Label {
-                            text: qsTr("%1% left").arg(Math.round(row.modelData.remainingPercent))
-                            color: Theme.palette.color("text", "#e4e4e7")
-                            font.pixelSize: Theme.type.meta.size
-                        }
+                            Label {
+                                Layout.fillWidth: true
+                                text: row.modelData.label
+                                elide: Text.ElideRight
+                                color: Theme.palette.color("text", "#e4e4e7")
+                                font.pixelSize: Theme.type.meta.size
+                            }
 
-                        Label {
-                            text: card.resets(row.modelData.resetsAt)
-                            color: Theme.palette.color("textMuted", "#a1a1aa")
-                            font.pixelSize: Theme.type.meta.size
+                            Label {
+                                text: qsTr("%1% left").arg(Math.round(row.modelData.remainingPercent))
+                                color: Theme.palette.color("text", "#e4e4e7")
+                                font.pixelSize: Theme.type.meta.size
+                            }
+
+                            Label {
+                                text: card.resets(row.modelData.resetsAt)
+                                color: Theme.palette.color("textMuted", "#a1a1aa")
+                                font.pixelSize: Theme.type.meta.size
+                            }
                         }
                     }
                 }

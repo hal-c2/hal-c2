@@ -218,6 +218,32 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # An archive's release_session/2 and IdleSessions' can both find the thread idle
+  # before a message starts its turn, and each release the session under the start:
+  # the start goes to a new session after each, and the turn runs.
+  test "a turn whose start finds its session released twice still runs" do
+    thread_id = launch("hello")
+    _ = await_run(thread_id, "completed")
+    stand_in(HalC2.Codex.Registry, thread_id, :start_turn, 2)
+
+    {:ok, _} = send_message(thread_id, "m2", "again")
+    assert ["completed", "completed"] = await_ended(thread_id, 2)
+  end
+
+  # The statuses of the thread's runs once `count` of them have ended.
+  defp await_ended(thread_id, count) do
+    statuses = Enum.map(runs(current(thread_id)), & &1["status"])
+
+    if length(statuses) == count and
+         Enum.all?(statuses, &(&1 in ~w(completed failed interrupted cancelled))) do
+      statuses
+    else
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> await_ended(thread_id, count)
+      end
+    end
+  end
+
   # The thread's session stops as it is asked to steer the running turn: the command
   # answers as with no session, and the message does not join the turn.
   test "a steer whose session stops as it is asked is refused while the turn runs" do
@@ -1163,6 +1189,71 @@ defmodule HalC2.OrchestrationTest do
     assert archived.() == ["vite"]
     {:ok, _} = command.("delete", "vite")
     assert archived.() == []
+  end
+
+  # An archive's terminal cleanup checked that the archive stood, then closed the
+  # thread's terminals and deleted their output: an unarchive committed in between,
+  # and a terminal opened after it lost its output to the earlier archive. The
+  # unarchive now waits for the cleanup's removal.
+  test "an unarchive waits for the removal of an archive's terminal cleanup under way" do
+    start_supervised!({Registry, keys: :unique, name: HalC2.Terminal.Registry})
+    lease = start_supervised!(HalC2.WorkspaceLease)
+    test = self()
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.create",
+        "threadId" => "t1",
+        "projectId" => "project-1",
+        "title" => "Old t1"
+      })
+
+    HalC2.Terminal.put_scrollback("t1", "term-1", "before the archive")
+
+    # The thread's running terminal, which holds its close until let go.
+    terminal =
+      spawn(fn ->
+        {:ok, _} = Registry.register(HalC2.Terminal.Registry, {"t1", "term-1"}, nil)
+        send(test, :registered)
+
+        receive do
+          {:"$gen_call", from, {:close, true}} ->
+            send(test, {:closing, self()})
+            receive do: (:go -> GenServer.reply(from, :ok))
+        end
+      end)
+
+    assert_receive :registered
+
+    archive =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => "t1"})
+      end)
+
+    assert_receive {:closing, ^terminal}, 5_000
+
+    # What the lease server received is the receipt that the unarchive asked.
+    :erlang.trace(lease, true, [:receive])
+
+    unarchive =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => "t1"})
+      end)
+
+    pid = unarchive.pid
+
+    assert_receive {:trace, ^lease, :receive,
+                    {:"$gen_call", {^pid, _}, {:acquire, {:archive, "t1"}}}},
+                   5_000
+
+    :erlang.trace(lease, false, [:receive])
+    assert StreamState.get(HalC2.Streams.state("t1"), "thread")["t1"]["archivedAt"] != nil
+
+    send(terminal, :go)
+    assert {:ok, _} = Task.await(archive)
+    assert {:ok, _} = Task.await(unarchive)
+    assert HalC2.Terminal.saved_scrollback("t1") == []
+    assert StreamState.get(HalC2.Streams.state("t1"), "thread")["t1"]["archivedAt"] == nil
   end
 
   test "a launch retried with its command id after a reconnect starts one thread with one message" do
@@ -4083,7 +4174,9 @@ defmodule HalC2.OrchestrationTest do
     end
 
     # #1233: a wake sends Claude nothing, so what another provider did before it is
-    # still Claude's to hear, from the next run that sends it something.
+    # still Claude's to hear, from the next run that sends it something. Only work
+    # Claude left in the background wakes it, and only that work keeps its process
+    # through another provider's turn (provider-handoff.feature).
     test "a wake leaves the runs Claude missed to the next run that sends it a message",
          %{tmp_dir: dir} do
       log = Path.join(dir, "prompts.jsonl")
@@ -4093,20 +4186,84 @@ defmodule HalC2.OrchestrationTest do
 
       thread_id = launch("hello", "claudeAgent")
       _ = await_run(thread_id, "completed")
-      assert {:ok, _} = send_message(thread_id, "m2", "codex was here", selection.("codex"))
-      _ = await_statuses(thread_id, ~w(completed completed))
 
-      # Claude takes a turn by itself, as a background task's end wakes it.
+      # Claude leaves a command running in the background.
+      claude_says(thread_id, %{
+        "type" => "assistant",
+        "message" => %{
+          "id" => "m-bash",
+          "content" => [
+            %{
+              "type" => "tool_use",
+              "id" => "bash-bg",
+              "name" => "Bash",
+              "input" => %{"command" => "mix test", "run_in_background" => true}
+            }
+          ]
+        }
+      })
+
+      claude_says(thread_id, task_started("task-bash-bg", "bash-bg", "local_bash"))
+
+      claude_says(thread_id, %{
+        "type" => "user",
+        "message" => %{
+          "content" => [
+            %{"type" => "tool_result", "tool_use_id" => "bash-bg", "content" => "running"}
+          ]
+        }
+      })
+
+      claude_says(thread_id, %{"type" => "result", "subtype" => "success", "is_error" => false})
+      _ = await_statuses(thread_id, ~w(completed completed))
+      [{claude_pid, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+
+      assert {:ok, _} = send_message(thread_id, "m2", "codex was here", selection.("codex"))
+      _ = await_statuses(thread_id, ~w(completed completed completed))
+      assert [{^claude_pid, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+
+      # The command's end wakes Claude, which takes a turn by itself.
+      claude_says(thread_id, notification("task-bash-bg", "bash-bg", "completed", "ok"))
+
       claude_says(thread_id, %{
         "type" => "assistant",
         "message" => %{"id" => "m-wake", "content" => [%{"type" => "text", "text" => "Woke"}]}
       })
 
       claude_says(thread_id, %{"type" => "result", "subtype" => "success", "is_error" => false})
-      _ = await_statuses(thread_id, ~w(completed completed completed))
+      _ = await_statuses(thread_id, ~w(completed completed completed completed))
 
       assert {:ok, _} = send_message(thread_id, "m4", "back to claude", selection.("claudeAgent"))
-      _ = await_statuses(thread_id, ~w(completed completed completed completed))
+      _ = await_statuses(thread_id, ~w(completed completed completed completed completed))
+
+      assert [_hello, back] =
+               log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+
+      assert back =~ "codex was here"
+      assert back =~ "back to claude"
+    end
+
+    # provider-handoff.feature: handing the thread to another provider stops the one it
+    # left. An idle Claude has nothing left to wake it, so another provider's turn ends
+    # its process, and the next run on Claude is handed what it missed.
+    test "another provider's turn stops an idle Claude, and the next Claude run hears it",
+         %{tmp_dir: dir} do
+      log = Path.join(dir, "prompts.jsonl")
+      claude = ["env", "FAKE_CLAUDE_PROMPT_LOG=" <> log, "python3", "-u", @fake_claude]
+      Application.put_env(:hal_c2, :claude_command, claude)
+      selection = &%{"modelSelection" => %{"instanceId" => &1, "model" => "gpt-5.4"}}
+
+      thread_id = launch("hello", "claudeAgent")
+      _ = await_run(thread_id, "completed")
+      [{claude_pid, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+      ref = Process.monitor(claude_pid)
+
+      assert {:ok, _} = send_message(thread_id, "m2", "codex was here", selection.("codex"))
+      assert_receive {:DOWN, ^ref, :process, ^claude_pid, _}, 5_000
+      _ = await_statuses(thread_id, ~w(completed completed))
+
+      assert {:ok, _} = send_message(thread_id, "m3", "back to claude", selection.("claudeAgent"))
+      _ = await_statuses(thread_id, ~w(completed completed completed))
 
       assert [_hello, back] =
                log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
@@ -6240,9 +6397,10 @@ defmodule HalC2.OrchestrationTest do
   end
 
   # Stands in for the thread's session in `registry`: it exits as a released session
-  # would when it is asked `tag` (a request, or the tag of one). The real session, if
-  # any, leaves the registry and keeps running, so a turn it holds still runs.
-  defp stand_in(registry, thread_id, tag) do
+  # would when it is asked `tag` (a request, or the tag of one), `times` times over,
+  # each time with the next stand-in in its place. The real session, if any, leaves
+  # the registry and keeps running, so a turn it holds still runs.
+  defp stand_in(registry, thread_id, tag, times \\ 1) do
     case Registry.lookup(registry, thread_id) do
       [{real, _}] ->
         :sys.replace_state(real, fn state ->
@@ -6257,19 +6415,26 @@ defmodule HalC2.OrchestrationTest do
     test = self()
 
     # Not linked: its exit would take the test with it.
-    session =
-      spawn(fn ->
-        {:ok, _} = Registry.register(registry, thread_id, nil)
-        send(test, :registered)
-
-        receive do
-          {:"$gen_call", _from, request} when request == tag when elem(request, 0) == tag ->
-            exit({:shutdown, :released})
-        end
-      end)
-
+    session = spawn(fn -> released_stand_in(registry, thread_id, tag, times, test) end)
     assert_receive :registered
     on_exit(fn -> Process.exit(session, :kill) end)
+  end
+
+  defp released_stand_in(registry, thread_id, tag, times, registered) do
+    {:ok, _} = Registry.register(registry, thread_id, nil)
+    send(registered, :registered)
+
+    receive do
+      {:"$gen_call", _from, request} when request == tag when elem(request, 0) == tag ->
+        if times > 1 do
+          :ok = Registry.unregister(registry, thread_id)
+          me = self()
+          spawn(fn -> released_stand_in(registry, thread_id, tag, times - 1, me) end)
+          assert_receive :registered
+        end
+
+        exit({:shutdown, :released})
+    end
   end
 
   # A question asked in the background is answered by the next message the user

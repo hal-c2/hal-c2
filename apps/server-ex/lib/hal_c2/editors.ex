@@ -33,13 +33,135 @@ defmodule HalC2.Editors do
     {"webstorm", ["webstorm"], [], :line_column}
   ]
 
-  @doc "The ids of the editors installed here: the host's default first, the file manager last."
-  def available do
-    installed =
-      for {id, commands, _, _} <- @editors, Enum.any?(commands, &System.find_executable/1), do: id
+  @doc """
+  The ids of the editors installed here: the host's default first, the file manager last.
 
-    if(default_editor(), do: ["default"], else: []) ++
-      installed ++ if(file_manager(), do: ["file-manager"], else: [])
+  Every server config asks, so a scan is kept for `:editor_scan_cache_ms` (a minute by
+  default; tests set 0): an editor installed meanwhile shows up within that minute. Only
+  a finished scan is kept, so a caller that goes away mid-scan leaves the next one to
+  scan again. The default editor and the file manager are looked up side by side, each
+  within its own deadline.
+  """
+  def available do
+    ttl = Application.get_env(:hal_c2, :editor_scan_cache_ms, 60_000)
+    now = System.monotonic_time(:millisecond)
+
+    case ttl > 0 && :persistent_term.get({__MODULE__, :available}, nil) do
+      {expires, editors} when now < expires ->
+        editors
+
+      _ ->
+        editors = scan()
+
+        # The result is no fresher than the Windows association it may hold (or lack),
+        # which is itself kept for a while: expire with whichever ends first.
+        if ttl > 0 do
+          expires = min(now + ttl, windows_editor_expiry())
+          :persistent_term.put({__MODULE__, :available}, {expires, editors})
+        end
+
+        editors
+    end
+  end
+
+  defp windows_editor_expiry do
+    case :persistent_term.get({__MODULE__, :windows_editor}, nil) do
+      {expires, _} -> expires
+      nil -> :infinity
+    end
+  end
+
+  defp scan do
+    default = Task.async(&default_editor/0)
+    manager = Task.async(&file_manager/0)
+
+    installed =
+      for {id, commands, _, style} <- @editors, find_command(commands, style), do: id
+
+    if(Task.await(default, :infinity), do: ["default"], else: []) ++
+      installed ++ if(Task.await(manager, :infinity), do: ["file-manager"], else: [])
+  end
+
+  # An editor's command on the PATH, else where Linux installers put it when that is not
+  # on the PATH (an MC run as a service has a short one): `~/.local/bin`, the system
+  # folders and, for JetBrains IDEs, the Toolbox's scripts. Nil when none is found.
+  defp find_command(commands, style) do
+    Enum.find_value(commands, &System.find_executable/1) ||
+      Enum.find_value(install_dirs(style), fn dir ->
+        Enum.find_value(commands, &executable_in(dir, &1))
+      end)
+  end
+
+  defp install_dirs(style) do
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:unix, :linux} ->
+        home = System.get_env("HOME", "")
+        data = xdg_dirs("XDG_DATA_HOME", Path.join(home, ".local/share")) |> hd()
+        toolbox = if style == :line_column, do: [Path.join(data, "JetBrains/Toolbox/scripts")]
+
+        ([Path.join(home, ".local/bin")] ++
+           Application.get_env(
+             :hal_c2,
+             :editor_system_dirs,
+             ~w(/usr/local/bin /usr/bin /snap/bin)
+           ) ++
+           (toolbox || []))
+        |> Enum.filter(&absolute?/1)
+
+      _ ->
+        []
+    end
+  end
+
+  defp executable_in(dir, name) do
+    path = Path.join(dir, name)
+
+    case File.stat(path) do
+      {:ok, %{type: :regular} = stat} -> if executable?(stat), do: path
+      _ -> nil
+    end
+  end
+
+  # Whether the MC's own user may run the file: an execute bit that belongs to another
+  # owner or group (mode 0641) does not make it runnable, and a launch of it would fail
+  # silently after the editor was offered.
+  defp executable?(%{mode: mode, uid: uid, gid: gid}) do
+    import Bitwise
+    {me, groups} = identity()
+
+    cond do
+      me == nil -> (mode &&& 0o111) != 0
+      me == 0 -> (mode &&& 0o111) != 0
+      uid == me -> (mode &&& 0o100) != 0
+      gid in groups -> (mode &&& 0o010) != 0
+      true -> (mode &&& 0o001) != 0
+    end
+  end
+
+  # The MC's user and groups, asked of `id` once per node (nil when it cannot say).
+  # `id` is found on the PATH and given fixed arguments.
+  # sobelow_skip ["CI.System"]
+  defp identity do
+    case :persistent_term.get({__MODULE__, :identity}, :unset) do
+      :unset ->
+        found =
+          with id when id != nil <- System.find_executable("id"),
+               {uid, 0} <- System.cmd(id, ["-u"]),
+               {gids, 0} <- System.cmd(id, ["-G"]) do
+            {String.to_integer(String.trim(uid)),
+             gids |> String.split() |> Enum.map(&String.to_integer/1)}
+          else
+            _ -> {nil, []}
+          end
+
+        :persistent_term.put({__MODULE__, :identity}, found)
+        found
+
+      found ->
+        found
+    end
+  rescue
+    _ -> {nil, []}
   end
 
   @doc "Opens `cwd` (optionally `path:line[:column]`) in an editor, without waiting for it."
@@ -71,7 +193,7 @@ defmodule HalC2.Editors do
         {:error, %{"_tag" => "ExternalLauncherUnknownEditorError", "editor" => id}}
 
       {_, commands, base, style} ->
-        case Enum.find_value(commands, &System.find_executable/1) do
+        case find_command(commands, style) do
           nil ->
             {:error,
              %{
@@ -487,7 +609,28 @@ defmodule HalC2.Editors do
         "explorer"
 
       _ ->
-        if display?() && System.find_executable("xdg-open"), do: "xdg-open"
+        if display?() && System.find_executable("xdg-open") && folder_handler?(), do: "xdg-open"
+    end
+  end
+
+  # Whether anything opens folders: without an `inode/directory` handler xdg-open fails
+  # after it has detached, and the client would see nothing happen. A missing xdg-mime,
+  # a query that fails and one that stalls past its deadline count as none, which costs
+  # only the file manager.
+  defp folder_handler? do
+    case System.find_executable("xdg-mime") do
+      nil ->
+        false
+
+      xdg_mime ->
+        lookup(
+          fn ->
+            Exile.stream!([xdg_mime, "query", "default", "inode/directory"], stderr: :disable)
+            |> Enum.join()
+            |> String.trim() != ""
+          end,
+          false
+        )
     end
   end
 

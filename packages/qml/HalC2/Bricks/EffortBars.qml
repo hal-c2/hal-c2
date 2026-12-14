@@ -13,8 +13,8 @@ Item {
     // Rounding each bar mixes 1px and 2px steps, so the step is rounded once.
     readonly property int rise: Math.max(1, Math.round(maxBar / 2 / Math.max(count - 1, 1)))
 
-    width: Math.max(0, 4 * count - 2)
-    height: 14
+    implicitWidth: Math.max(0, 4 * count - 2)
+    implicitHeight: 14
 
     Repeater {
         model: glyph.count

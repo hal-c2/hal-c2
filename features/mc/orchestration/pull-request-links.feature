@@ -45,7 +45,7 @@ Feature: Pull requests linked to a thread
     And thread "t1" exists in "demo" on branch "feature/x"
 
   # Legacy: packages/shared/src/threadPullRequests.ts (legacyLinkedPullRequestOf with no host)
-  @backlog @mc
+  @mc
   Scenario: A project whose remote is a plain local path loads its threads
     Given the project's "origin" is a local folder path with no hosting provider
     When the MC starts
@@ -253,7 +253,7 @@ Feature: Pull requests linked to a thread
 
   # Upstream #24803: a worktree folder that was left without its .git sent the branch look-ups and
   # the auto-settle sweep to a folder git could not read, so they found nothing.
-  @backlog @mc
+  @mc
   Scenario: Discovery reads from the project folder when the worktree folder is no checkout
     Given thread "t1" is in a worktree folder that still exists but no longer has a .git
     When the MC looks for branch pull requests
@@ -277,7 +277,7 @@ Feature: Pull requests linked to a thread
 
   # Upstream #20223: a finished pull request found automatically is kept only while the thread is
   # on its source branch; links the user made stay.
-  @backlog @mc
+  @mc
   Scenario: A finished pull request of another branch is dropped when the thread's branch changes
     Given thread "t1" has no worktree of its own and records the merged "acme/app#7" of "feature/x" as its branch pull request
     And the user linked "acme/app#9" to "t1"
@@ -404,7 +404,7 @@ Feature: Pull requests linked to a thread
   # Upstream #16761: a read anywhere that sees the state change syncs the link at
   # once; the minute sweep is only the fallback.
   # Upstream #17148: same change as #16761.
-  @backlog @mc
+  @mc
   Scenario Outline: A pull request state seen by any read syncs the thread's link at once
     Given pull request "acme/app#12" is linked to "t1" and its last read said open
     When <read> sees "acme/app#12" merged
@@ -416,7 +416,7 @@ Feature: Pull requests linked to a thread
       | a client opening the pull request's details |
       | a branch status look-up                      |
 
-  @backlog @mc
+  @mc
   Scenario: A late read cannot unmerge a pull request
     Given "t1" shows "acme/app#12" as merged
     When a read that started before the merge answers that "acme/app#12" is open
@@ -594,7 +594,7 @@ Feature: Pull requests linked to a thread
 
   # Upstream #13689: a turn that adds a remote must not leave its pull request unlinked until a
   # cached repository identity expires.
-  @backlog @mc
+  @mc
   Scenario: A pull request opened in a turn that added the remote is linked when the turn ends
     Given the thread's project had no remote when the turn started
     When the turn adds the remote "origin" and opens a pull request for its branch

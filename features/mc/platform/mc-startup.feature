@@ -200,7 +200,7 @@ Feature: Starting the MC
 
   # Upstream #22559: a second creator racing the first read an empty secret; it now waits for
   # the winner's whole secret.
-  @backlog @mc
+  @mc
   Scenario: A secret that already exists is reused, never regenerated
     Given the MC already stored a secret
     When the MC needs that secret again, or two parts of it need it at once
@@ -225,7 +225,7 @@ Feature: Starting the MC
     When the MC stops
     Then its state directory holds no runtime record
 
-  @backlog @mc
+  @mc
   Scenario: The runtime record says when the background service supervises the MC
     Given the MC runs under the background service
     When a local tool reads its runtime record
@@ -233,7 +233,7 @@ Feature: Starting the MC
     And an MC started by hand is not marked as service-managed
 
   # Upstream #14263: an MC started from a terminal of a service-run MC runs as one started by hand.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An MC started from a terminal of a service-run MC runs as one started by hand
     Given the MC runs under the background service
     When the user starts another MC from one of its terminals
@@ -247,7 +247,7 @@ Feature: Starting the MC
     Then it does not treat that MC as running
 
   # Upstream #20336: a stale runtime record that names the starting MC's own process does not block it.
-  @backlog @mc
+  @mc
   Scenario: A runtime record naming the MC's own process does not stop it starting
     Given the MC stopped uncleanly and left its runtime record
     And the MC starts again under the same process id
@@ -255,7 +255,7 @@ Feature: Starting the MC
     Then it starts and replaces the record
     And a record naming another live process still stops the start
 
-  @backlog @mc
+  @mc
   Scenario: A runtime record that cannot be read fails loudly instead of looking absent
     Given a runtime record that is damaged
     When a local tool reads it
@@ -287,14 +287,14 @@ Feature: Starting the MC
     And it declares orchestration protocol version 3
     And it lists the MC's capabilities
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: An MC started with a minimal environment finds the tools on the user's search path
     Given the MC is started by a service manager or a desktop launcher with a short PATH
     When the MC starts
     Then the MC adds the folders the user's login shell would have on its PATH
     And provider and editor commands installed there can be started
 
-  @backlog @mc
+  @mc
   Scenario: Folders the MC was started with stay on its search path
     Given the MC is started with a PATH that names a folder the login shell does not
     When the MC starts
@@ -303,7 +303,7 @@ Feature: Starting the MC
 
   # Upstream #7295: a login shell whose startup ignored the stop signal held server startup past
   # the probe's 5-second limit.
-  @backlog @mc
+  @mc
   Scenario: A login shell that will not stop does not hold up the MC
     Given the user's login shell startup ignores being asked to stop and never finishes
     When the MC starts with a short PATH
@@ -320,7 +320,7 @@ Feature: Starting the MC
 
   # Upstream #21913: a login shell that printed a lot of startup messages filled the unread error
   # pipe and stalled until the time limit, so its PATH was missed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A login shell that prints a lot while starting still gives its search path
     Given the user's login shell startup prints two megabytes of messages
     When the MC starts with a short PATH
@@ -328,7 +328,7 @@ Feature: Starting the MC
     And the MC does not wait for the 5-second limit
 
   # Upstream #7894: Nushell rejected the POSIX login-shell probe, so its PATH was missed.
-  @backlog @mc
+  @mc
   Scenario: The search path comes from a Nushell login shell too
     Given the user's login shell is Nushell and its configuration adds "~/.cargo/bin" to the PATH
     When the MC starts with a short PATH
@@ -336,7 +336,7 @@ Feature: Starting the MC
     And a variable the Nushell configuration does not set does not stop the others being read
 
   # Upstream #19340: the login shell's PATH also brings mise's record of what it added, so wrappers no longer loop
-  @backlog @mc
+  @mc
   Scenario: Provider commands behind a mise wrapper start as they do in a terminal
     Given the user's "claude" and "codex" are wrappers that run the real tool through mise
     And the user's login shell activates mise
@@ -345,7 +345,7 @@ Feature: Starting the MC
     And Claude and Codex answer their status checks instead of timing out
 
   # Upstream #19604: CA trust variables come from the login shell
-  @backlog @mc
+  @mc
   Scenario Outline: Certificate settings from the login shell reach the commands the MC starts
     Given the MC is started by a desktop launcher without "<variable>"
     And the user's login shell exports "<variable>"
@@ -359,7 +359,7 @@ Feature: Starting the MC
       | SSL_CERT_DIR        |
       | NODE_EXTRA_CA_CERTS |
 
-  @backlog @mc
+  @mc
   Scenario: A login shell that cannot be read does not stop the MC
     Given the user's login shell fails or does not answer when the MC asks for its PATH
     When the MC starts
@@ -367,7 +367,7 @@ Feature: Starting the MC
     And the failure is written to the log
 
   # Upstream #11275: the login shell probe stopped on job control and held up startup past its timeout.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A login shell that wants the terminal does not hold up the MC
     Given the MC was started from a terminal another program is in the foreground of
     And the user's shell reads its PATH only when it runs interactively
@@ -397,7 +397,7 @@ Feature: Starting the MC
     And a folder that is already on the PATH is not listed twice
 
   # Legacy: apps/desktop/src/shell/DesktopShellEnvironment.ts (installPosixEnvironment)
-  @backlog @mc
+  @mc
   Scenario: An MC started from a desktop launcher finds the user's SSH agent
     Given the MC is started without an SSH agent socket
     And the user's login shell has one
@@ -405,7 +405,7 @@ Feature: Starting the MC
     Then SSH connections the MC makes use that agent
     And an agent socket the MC was given is kept
 
-  @backlog @mc
+  @mc
   Scenario: An MC started from a desktop launcher on Linux finds the user's session bus
     Given the MC runs on Linux without a session bus address
     And the user's runtime folder holds a session bus
@@ -425,14 +425,14 @@ Feature: Starting the MC
     When the MC starts
     Then the locale variables the MC was given are kept as they are
 
-  @backlog @mc
+  @mc
   Scenario: An MC started without a HOME finds the user's home folder
     Given the MC is started by a service manager that sets no HOME
     When the MC starts
     Then the MC uses the home folder of the account it runs as
     And a HOME it was given is kept
 
-  @backlog @mc
+  @mc
   Scenario: A leading tilde in a configured folder means the user's home folder
     Given a folder setting or flag is written as "~/work/hal-c2"
     When the MC reads it
@@ -505,7 +505,7 @@ Feature: Starting the MC
 
   # Upstream #12199: a service install whose start failed looked current to the next install; it
   # now stays marked as needing repair until a start succeeds.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A service install that failed to start is not taken as current
     Given installing the background service wrote the new version but the service manager could not start it
     When a user asks to install the background service again
@@ -656,13 +656,13 @@ Feature: Starting the MC
     Then the server uses that home directory
 
   # Upstream #15795: unknown bare words are rejected instead of starting a server
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The MC command line rejects an unknown word
     When the MC command is run with a bare word that names no command or existing directory
     Then it fails with help instead of starting a server
 
   # Upstream #15795: a launch checks the recorded live pid before creating directories or opening state
-  @backlog @mc
+  @mc
   Scenario: A launch while a recorded MC is still alive is refused
     Given the home records an MC that is still alive
     When another MC is launched on that home

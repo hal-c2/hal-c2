@@ -47,12 +47,19 @@ MenuItem {
     arrow: null
     Accessible.description: [detail, reason].filter(part => part.length > 0).join(". ")
 
-    contentItem: ColumnLayout {
-        spacing: 0
+    contentItem: Item {
+        // As wide as the main row or the unwrapped reason, whichever is wider,
+        // so a long reason widens the menu rather than wrapping.
+        implicitWidth: Math.max(mainRow.implicitWidth, control.reason.length > 0 ? reasonText.implicitWidth + reasonText.anchors.leftMargin : 0)
+        implicitHeight: Theme.control.md + (control.reason.length > 0 ? reasonText.implicitHeight + Theme.space.xs : 0)
 
         RowLayout {
-            Layout.fillWidth: true
-            Layout.preferredHeight: Theme.control.md
+            id: mainRow
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: Math.max(implicitHeight, parent.height - (control.reason.length > 0 ? reasonText.implicitHeight + Theme.space.xs : 0))
             spacing: Theme.space.sm
 
             ProjectIcon {
@@ -75,32 +82,51 @@ MenuItem {
             // The icon column, kept when other rows of the menu have icons.
             Item {
                 visible: !control.hasIcon && control.menuHasIcons
-                Layout.preferredWidth: Theme.icon.md
-                Layout.preferredHeight: Theme.icon.md
+                implicitWidth: Theme.icon.md
+                implicitHeight: Theme.icon.md
             }
 
-            Text {
-                objectName: "menuItemLabel"
-                text: control.text
-                font: control.font
-                color: control.destructive ? Theme.palette.color("destructive", "#f87171") : Theme.palette.color("text", "#f2f3f5")
-                opacity: control.enabled ? 1 : 0.5
-                verticalAlignment: Text.AlignVCenter
-                elide: control.elide
-                Layout.fillWidth: control.detail.length === 0
-                Layout.minimumWidth: control.detail.length === 0 ? 0 : Math.min(implicitWidth, 80)
-            }
-
-            Text {
-                objectName: "menuItemDetail"
-                visible: control.detail.length > 0
-                text: control.detail
-                font: control.font
-                color: Theme.palette.color("textMuted", "#8b919e")
-                opacity: control.enabled ? 1 : 0.5
-                verticalAlignment: Text.AlignVCenter
-                elide: control.detailElide
+            Item {
                 Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
+                Layout.minimumWidth: 0
+                implicitWidth: control.detail.length > 0 ? labelText.implicitWidth + Theme.space.sm + detailText.implicitWidth : labelText.implicitWidth
+                implicitHeight: Math.max(labelText.implicitHeight, control.detail.length > 0 ? detailText.implicitHeight : 0)
+
+                Text {
+                    id: labelText
+
+                    objectName: "menuItemLabel"
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    // The label takes its width first; the detail gets what is left.
+                    width: control.detail.length === 0 ? parent.width : Math.min(implicitWidth, parent.width)
+                    text: control.text
+                    font: control.font
+                    color: control.destructive ? Theme.palette.color("destructive", "#f87171") : Theme.palette.color("text", "#f2f3f5")
+                    opacity: control.enabled ? 1 : 0.5
+                    verticalAlignment: Text.AlignVCenter
+                    elide: control.elide
+                }
+
+                Text {
+                    id: detailText
+
+                    objectName: "menuItemDetail"
+                    visible: control.detail.length > 0 && width > 0
+                    anchors.left: labelText.right
+                    anchors.leftMargin: Theme.space.sm
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    text: control.detail
+                    font: control.font
+                    color: Theme.palette.color("textMuted", "#8b919e")
+                    opacity: control.enabled ? 1 : 0.5
+                    verticalAlignment: Text.AlignVCenter
+                    elide: control.detailElide
+                }
             }
 
             // The right column: the shortcut, a submenu's chevron, or a
@@ -145,9 +171,11 @@ MenuItem {
 
             objectName: "menuItemReason"
             visible: control.reason.length > 0
-            Layout.fillWidth: true
-            Layout.leftMargin: control.hasIcon || control.menuHasIcons ? Theme.icon.md + Theme.space.sm : 0
-            Layout.bottomMargin: Theme.space.xs
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: control.hasIcon || control.menuHasIcons ? Theme.icon.md + Theme.space.sm : 0
+            anchors.bottomMargin: Theme.space.xs
             text: control.reason
             font.family: control.font.family
             font.pixelSize: Theme.type.meta.size

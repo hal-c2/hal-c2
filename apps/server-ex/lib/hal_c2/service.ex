@@ -37,6 +37,35 @@ defmodule HalC2.Service do
   @old_units ["t3code.service"]
   @old_labels ["com.t3tools.t3code.service", "io.github.halc2.halc2.service"]
 
+  # Set by the release's wrapper (`HAL_C2_SERVICE`) and a unit run from a checkout
+  # (`HAL_C2_WAIT_FOR_HOME`) for the MC they start, and for nothing that MC starts.
+  @launch_vars ~w(HAL_C2_SERVICE HAL_C2_WAIT_FOR_HOME)
+
+  @doc """
+  Reads at boot whether the service started this MC, then takes its launch variables
+  out of the MC's environment: an MC started from one of this MC's terminals is one
+  started by hand, not the service's.
+  """
+  def claim_launch do
+    launch = launch_from_env()
+    :persistent_term.put({__MODULE__, :launch}, launch)
+    Enum.each(@launch_vars, &System.delete_env/1)
+    launch
+  end
+
+  @doc "Whether the release's service wrapper runs this MC, restarting it on exit 75."
+  def wrapped?, do: launch().wrapped
+
+  @doc "Whether a background service, the release's or a checkout's unit, runs this MC."
+  def managed?, do: launch().managed
+
+  defp launch, do: :persistent_term.get({__MODULE__, :launch}, nil) || launch_from_env()
+
+  defp launch_from_env do
+    wrapped = System.get_env("HAL_C2_SERVICE") == "1"
+    %{wrapped: wrapped, managed: wrapped or System.get_env("HAL_C2_WAIT_FOR_HOME") == "1"}
+  end
+
   @doc "Runs a `bin/hal-c2-service` subcommand and prints its outcome; exits 1 on failure."
   def main(args) do
     case command(args) do

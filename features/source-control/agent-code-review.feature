@@ -1771,7 +1771,13 @@ Feature: Agent code review
     that handed it over, which shows it there. With no such machine connected, it runs
     where it was asked for and fails saying what to set up. A review that needs no
     sandbox stays where it is. One the user stops while it is being handed over is
-    stopped on the machine that took it too.
+    stopped on the machine that took it too. A machine that takes a review handed over
+    sandboxes it, whatever its own settings say, so one that cannot open sandboxes
+    refuses it. The machine handing it over waits a short while for each answer; a
+    machine that answers after that does not keep the review. A review handed to a
+    machine still running an earlier commit stays shown there until that run ends. A
+    review that failed for want of a sandbox is offered again when the machine meets
+    another.
 
     @mc
     Scenario: Two machines watching the same repository review a pull request once
@@ -1849,6 +1855,53 @@ Feature: Agent code review
       And "code-review" keeps its default of sandboxing every review
       When the pull request #12 is opened on "acme/api"
       Then the review of #12 is failed saying "Run `hal-c2-service openshell install`."
+
+    @mc
+    Scenario: A review handed over to be sandboxed is refused by a machine that cannot open one
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And pull requests are trusted
+      And the pull request #12 is opened on "acme/api"
+      When the user asks "laptop" to review #12
+      Then "laptop" shows its review of #12 failed saying "Run `hal-c2-service openshell install`."
+      And this machine is not reviewing #12
+
+    @mc
+    Scenario: A review handed over too late to be waited for is stopped
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And review sandboxes can run on this MC
+      And the pull request #12 is opened on "acme/api"
+      And this machine is slow to read #12 when it is handed the review
+      And "laptop" waits only a moment for another machine to take a review
+      When the user asks "laptop" to review #12
+      And this machine takes #12 after "laptop" stopped waiting for it
+      Then "laptop" shows its review of #12 failed saying "Run `hal-c2-service openshell install`."
+      And this machine is not reviewing #12
+
+    @mc
+    Scenario: A review handed to a machine still running another commit stays shown there
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And review sandboxes can run on this MC
+      And this machine is reviewing #12
+      And #12 has a new head commit
+      When the user asks "laptop" to review #12
+      And this machine's review of #12 ends
+      Then "laptop" shows #12 reviewing on this machine, having shown it there since it handed it over
+
+    @mc
+    Scenario: A review that failed for want of a sandbox moves to a machine that can run it once they meet
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And pull requests are trusted
+      And the pull request #12 is opened on "acme/api"
+      And the user's review of #12 on "laptop" failed, as no machine could run its sandbox
+      And review sandboxes can run on this MC
+      And "laptop" is apart from this machine
+      When "laptop" comes back
+      Then #12 is reviewed in a sandbox on this machine
+      And "laptop" shows #12 reviewing on this machine
 
     @mc
     Scenario: A machine that cannot run review sandboxes reviews what needs none itself

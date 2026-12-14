@@ -21,17 +21,7 @@ RowLayout {
 
     objectName: "serverUpdateAction"
     visible: offered
-    spacing: 8
-
-    Label {
-        objectName: "serverUpdateManual"
-        Layout.fillWidth: true
-        visible: action.offered && action.machine.path === "desktop-manual"
-        text: qsTr("Update the desktop app on that machine to update this server.")
-        color: Theme.palette.color("textMuted", "#a1a1aa")
-        font.pixelSize: Theme.type.meta.size
-        wrapMode: Text.Wrap
-    }
+    spacing: 0
 
     ShellButton {
         objectName: "serverUpdateButton"
@@ -45,13 +35,41 @@ RowLayout {
         })
     }
 
-    Label {
-        objectName: "serverUpdateReason"
+    // One fill cell for whichever words apply; the two never show together
+    // (`blocked` excludes "desktop-manual"). The reason sits beside the button,
+    // so it keeps the row's old 8 px gap as its own margin.
+    Item {
         Layout.fillWidth: true
-        visible: action.blocked
-        text: action.blockedReason
-        color: Theme.palette.color("textMuted", "#a1a1aa")
-        font.pixelSize: Theme.type.meta.size
-        wrapMode: Text.Wrap
+        implicitWidth: manualLabel.visible ? manualLabel.implicitWidth : reasonLabel.visible ? reasonLabel.implicitWidth + 8 : 0
+        implicitHeight: manualLabel.visible ? manualLabel.implicitHeight : reasonLabel.visible ? reasonLabel.implicitHeight : 0
+
+        Label {
+            id: manualLabel
+
+            objectName: "serverUpdateManual"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: action.offered && action.machine.path === "desktop-manual"
+            text: qsTr("Update the desktop app on that machine to update this server.")
+            color: Theme.palette.color("textMuted", "#a1a1aa")
+            font.pixelSize: Theme.type.meta.size
+            wrapMode: Text.Wrap
+        }
+
+        Label {
+            id: reasonLabel
+
+            objectName: "serverUpdateReason"
+            anchors.left: parent.left
+            anchors.leftMargin: 8
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: action.blocked
+            text: action.blockedReason
+            color: Theme.palette.color("textMuted", "#a1a1aa")
+            font.pixelSize: Theme.type.meta.size
+            wrapMode: Text.Wrap
+        }
     }
 }

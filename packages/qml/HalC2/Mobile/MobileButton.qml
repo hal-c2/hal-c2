@@ -8,5 +8,5 @@ ShellButton {
     implicitHeight: 44
     leftPadding: 16
     rightPadding: 16
-    font.pixelSize: Math.round(15 * Theme.fontScale)
+    fontPixelSize: Math.round(15 * Theme.fontScale)
 }

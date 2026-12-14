@@ -20,6 +20,7 @@ defmodule HalC2.Attachments do
   @chunk_bytes 64 * 1024
   @stream_timeout_ms 60_000
   @pending_max_age_s 24 * 60 * 60
+  @part_max_age_s 60 * 60
   @image_types %{
     "image/png" => ".png",
     "image/jpeg" => ".jpg",
@@ -65,12 +66,23 @@ defmodule HalC2.Attachments do
         "expiresAt" => expires
       }
 
-      {:ok,
-       %{
-         "attachmentId" => id,
-         "relativeUrl" => "/api/attachments/upload/" <> sign(claims),
-         "expiresAt" => expires
-       }}
+      case sign(claims) do
+        {:ok, token} ->
+          {:ok,
+           %{
+             "attachmentId" => id,
+             "relativeUrl" => "/api/attachments/upload/" <> token,
+             "expiresAt" => expires
+           }}
+
+        {:error, message} ->
+          {:error,
+           %{
+             "_tag" => "AttachmentUploadSigningKeyError",
+             "message" => "Failed to load the attachment upload signing key.",
+             "cause" => message
+           }}
+      end
     else
       {:error, "Attachments may be at most #{div(limit, 1024 * 1024)} MB."}
     end
@@ -148,9 +160,20 @@ defmodule HalC2.Attachments do
   Moves a message's pending uploads into its thread: each is copied under a
   thread-scoped id of its own, which the message then names, so two messages naming
   one upload hold two copies. Attachments the thread already has pass through, without
-  the mark only the MC's own folds carry.
+  the mark only the MC's own folds carry; one naming another thread is refused, as is a
+  message naming one attachment twice.
   """
   def claim(thread_id, attachments) when is_list(attachments) do
+    ids = for %{"id" => id} <- attachments, do: id
+
+    if length(Enum.uniq(ids)) == length(ids),
+      do: claim_all(thread_id, attachments),
+      else: {:error, "Duplicate attachment ids are not allowed."}
+  end
+
+  def claim(_thread_id, _attachments), do: {:ok, []}
+
+  defp claim_all(thread_id, attachments) do
     Enum.reduce_while(attachments, {:ok, []}, fn attachment, {:ok, acc} ->
       case claim_one(thread_id, attachment) do
         {:ok, claimed} -> {:cont, {:ok, [claimed | acc]}}
@@ -167,8 +190,6 @@ defmodule HalC2.Attachments do
         error
     end
   end
-
-  def claim(_thread_id, _attachments), do: {:ok, []}
 
   @doc """
   Gives back what `claim/2` returned for `attachments` when the MC then refuses the
@@ -208,6 +229,15 @@ defmodule HalC2.Attachments do
     end
   end
 
+  # Another thread's copy is not this thread's to name: it was claimed once already.
+  defp claim_one(thread_id, %{"id" => "t_" <> _ = id} = attachment) do
+    own = thread_segment(thread_id) <> "-"
+
+    if Regex.match?(~r/^t_[0-9a-f]{32}-/, id) and not String.starts_with?(id, own),
+      do: {:error, "Attachment '#{attachment["name"]}' must be a pending upload."},
+      else: {:ok, unmarked(attachment)}
+  end
+
   defp claim_one(_thread_id, attachment), do: {:ok, unmarked(attachment)}
 
   @doc """
@@ -241,11 +271,12 @@ defmodule HalC2.Attachments do
   straight into the thread as its attachments. Every image is checked before any is
   written, so one that is not what it claims to be stores none of the message's images.
   """
-  def persist(%{"threadId" => thread_id, "attachments" => attachments}) do
+  def persist(%{"threadId" => thread_id, "attachments" => attachments} = input) do
     attachments
-    |> Enum.reduce_while({:ok, []}, fn attachment, {:ok, acc} ->
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {attachment, index}, {:ok, acc} ->
       case pasted_image(attachment) do
-        {:ok, decoded} -> {:cont, {:ok, [{attachment, decoded} | acc]}}
+        {:ok, decoded} -> {:cont, {:ok, [{attachment, index, decoded} | acc]}}
         :error -> {:halt, {:error, persist_error(attachment)}}
       end
     end)
@@ -254,7 +285,7 @@ defmodule HalC2.Attachments do
         decoded
         |> Enum.reverse()
         |> Enum.reduce_while({:ok, []}, fn image, {:ok, saved} ->
-          case store_pasted(thread_id, image) do
+          case store_pasted(thread_id, input["messageId"], image) do
             {:ok, attachment} -> {:cont, {:ok, [attachment | saved]}}
             {:error, _} = error -> {:halt, error}
           end
@@ -294,14 +325,22 @@ defmodule HalC2.Attachments do
     end
   end
 
-  # The file is named by a checked thread segment and a fresh uuid in the attachments folder.
+  # The file is named by a checked thread segment and a hash in the attachments folder.
+  # A message's image is named by the message, its place and its bytes, so the same
+  # message sent again after a lost reply finds the image it stored the first time.
   # sobelow_skip ["Traversal.FileModule"]
-  defp store_pasted(thread_id, {attachment, {mime, bytes}}) do
-    id = "#{thread_segment(thread_id)}-#{HalC2.Environment.uuid4()}"
+  defp store_pasted(thread_id, message_id, {attachment, index, {mime, bytes}}) do
+    key =
+      if is_binary(message_id),
+        do: [message_id, Integer.to_string(index), :crypto.hash(:sha256, bytes)],
+        else: HalC2.Environment.uuid4()
+
+    hash = :crypto.hash(:sha256, key) |> binary_part(0, 16) |> Base.encode16(case: :lower)
+    id = "#{thread_segment(thread_id)}-#{hash}"
     file = Path.join(dir(), id <> extension("image", mime, attachment["name"]))
 
     with :ok <- File.mkdir_p(dir()),
-         :ok <- File.write(file, bytes) do
+         :ok <- if(File.regular?(file), do: :ok, else: File.write(file, bytes)) do
       {:ok, stored(id, attachment, mime, bytes)}
     else
       {:error, _reason} -> {:error, persist_error(attachment)}
@@ -611,7 +650,9 @@ defmodule HalC2.Attachments do
         do: {String.downcase(mime), Base.encode64(bytes)}
   end
 
-  # Uploads no message took within a day go away, checked at most every 15 minutes.
+  # Uploads no message took within a day go away, and bytes still arriving after an
+  # hour (an upload URL lasts ten minutes) were abandoned. Checked at most every 15
+  # minutes.
   defp sweep_pending do
     now = System.os_time(:second)
 
@@ -620,7 +661,9 @@ defmodule HalC2.Attachments do
 
       for file <- Path.wildcard(Path.join(dir(), "pending-*")),
           {:ok, %File.Stat{mtime: mtime}} <- [File.stat(file, time: :posix)],
-          now - mtime > @pending_max_age_s,
+          max_age =
+            if(Path.extname(file) == ".part", do: @part_max_age_s, else: @pending_max_age_s),
+          now - mtime > max_age,
           do: File.rm(file)
     end
 
@@ -637,20 +680,36 @@ defmodule HalC2.Attachments do
   default icon. `now` (epoch ms) is when the URL counts as issued.
   """
   def create_url(%{"resource" => resource}, now \\ now_ms()) do
-    with {:ok, claims, name} <- asset_claims(resource, now) do
-      claims =
-        Map.merge(claims, %{
-          "kind" => "asset",
-          "fileName" => claims["fileName"] || name,
-          "expiresAt" => claims["expiresAt"] || now + @asset_ttl_ms
-        })
-
+    with {:ok, claims, name} <- asset_claims(resource, now),
+         claims =
+           Map.merge(claims, %{
+             "kind" => "asset",
+             "fileName" => claims["fileName"] || name,
+             "expiresAt" => claims["expiresAt"] || now + @asset_ttl_ms
+           }),
+         {:ok, token} <- sign_asset(claims, resource) do
       {:ok,
        %{
          "relativeUrl" =>
-           "/api/assets/" <> sign(claims) <> "/" <> URI.encode(name, &URI.char_unreserved?/1),
+           "/api/assets/" <> token <> "/" <> URI.encode(name, &URI.char_unreserved?/1),
          "expiresAt" => claims["expiresAt"]
        }}
+    end
+  end
+
+  defp sign_asset(claims, resource) do
+    case sign(claims) do
+      {:ok, token} ->
+        {:ok, token}
+
+      {:error, message} ->
+        {:error,
+         %{
+           "_tag" => "AssetSigningKeyLoadError",
+           "resource" => resource,
+           "message" => "Failed to load the asset signing key.",
+           "cause" => message
+         }}
     end
   end
 
@@ -724,30 +783,54 @@ defmodule HalC2.Attachments do
              do: error("AssetWorkspaceResolutionError", resource, "That file is not served."),
              else: :ok
            ) do
-      disposition =
-        if resource["disposition"] in ["inline", "attachment"],
-          do: resource["disposition"],
-          else: if(resource["_tag"] == "attachment", do: "attachment", else: "inline")
-
-      claims = %{
-        "path" => path,
-        "mimeType" => mime,
-        "fileName" => name,
-        "disposition" => disposition
-      }
+      claims =
+        %{
+          "path" => path,
+          "mimeType" => mime,
+          "fileName" => name,
+          "disposition" => disposition(resource, mime)
+        }
+        |> attachment_cache(resource, mime)
 
       claims = mcp_app_claims(claims, resource)
 
       # A file at a path is served only while it is the file that was signed:
       # one replaced under its name (a rename or a symlink over it) needs a
-      # new URL.
+      # new URL, and the URL answers only to that file's name.
       {:ok,
        if(resource["_tag"] in @identified_tags,
-         do: Map.merge(claims, identity(path)),
+         do: claims |> Map.merge(identity(path)) |> Map.put("exactName", true),
          else: claims
        ), name}
     end
   end
+
+  # A file at a path is shown as the client asks. A thread attachment is a
+  # download unless it is a video, or a viewer asks to show an image, recording,
+  # PDF or page inline: anything else stays a download whatever it claims.
+  defp disposition(%{"_tag" => "attachment"} = resource, mime) do
+    viewable? =
+      String.starts_with?(mime, ["image/", "audio/", "video/"]) or
+        mime in ["application/pdf", "text/html"]
+
+    case resource["disposition"] do
+      "inline" -> if viewable?, do: "inline", else: "attachment"
+      nil -> if String.starts_with?(mime, "video/"), do: "inline", else: "attachment"
+      _ -> "attachment"
+    end
+  end
+
+  defp disposition(resource, _mime),
+    do: if(resource["disposition"] == "attachment", do: "attachment", else: "inline")
+
+  # A thread attachment's recording is not kept by caches past its signed URL.
+  defp attachment_cache(claims, %{"_tag" => "attachment"}, mime) do
+    if String.starts_with?(mime, ["audio/", "video/"]),
+      do: Map.put(claims, "cacheControl", "private, no-store"),
+      else: claims
+  end
+
+  defp attachment_cache(claims, _resource, _mime), do: claims
 
   # An MCP app document shown inline is served as an app (`HalC2.McpApps`): in its
   # own sandbox, with the host's bootstraps. It gets that sandbox whether or not the
@@ -796,16 +879,27 @@ defmodule HalC2.Attachments do
   @doc """
   Serves a signed asset on this MC for a request with `headers` (`range` and
   `if-range`, lower-case): `{:ok, status, headers, body}` or `{:error, status, message}`.
+  `name`, the URL's trailing segments, must be the signed file's name when given.
   A successful file body is `{:stream, pid, ref}`; the consumer starts it with
   `{ref, :start, consumer_pid}` and acknowledges each `{ref, :chunk, bytes}` with
   `{ref, :ack}`. A single byte range is answered with 206, so a player seeks a
   long video without downloading it.
   """
-  def serve(token, headers \\ %{}) do
+  def serve(token, headers \\ %{}, name \\ nil) do
     case verify(token) do
-      {:ok, %{"kind" => "asset"} = claims} -> serve_claims(claims, headers)
-      {:ok, _} -> {:error, 403, "Not an asset URL."}
-      {:error, message} -> {:error, 403, message}
+      # An exact-name URL answers only to its name: not to another, nor to none.
+      {:ok, %{"kind" => "asset", "exactName" => true, "fileName" => signed}}
+      when name != signed ->
+        {:error, 404, "That name is not the signed file's."}
+
+      {:ok, %{"kind" => "asset"} = claims} ->
+        serve_claims(claims, headers)
+
+      {:ok, _} ->
+        {:error, 403, "Not an asset URL."}
+
+      {:error, message} ->
+        {:error, 403, message}
     end
   end
 
@@ -837,12 +931,12 @@ defmodule HalC2.Attachments do
       {:ok, %File.Stat{type: :regular}} ->
         case File.read(path) do
           {:ok, html} ->
-            name = safe_name(claims["fileName"] || Path.basename(path))
+            name = claims["fileName"] || Path.basename(path)
 
             {:ok, 200,
              [
                {"content-type", "text/html; charset=utf-8"},
-               {"content-disposition", ~s(inline; filename="#{name}")},
+               {"content-disposition", content_disposition("inline", name)},
                {"x-content-type-options", "nosniff"},
                {"cache-control", "private, no-cache"}
                | HalC2.McpApps.serve_headers()
@@ -917,32 +1011,63 @@ defmodule HalC2.Attachments do
   # may break out of it.
   defp safe_name(name), do: String.replace(name, ~r/["\\\x00-\x1F\x7F]/, "_")
 
+  # A `content-disposition` value for `name` (RFC 6266): a quoted ASCII name, and
+  # the full name percent-encoded in `filename*` when the plain one had to change.
+  defp content_disposition(disposition, name) do
+    plain = name |> safe_name() |> String.replace(~r/[^\x20-\x7E]/u, "_")
+
+    if plain == name,
+      do: ~s(#{disposition}; filename="#{plain}"),
+      else:
+        ~s(#{disposition}; filename="#{plain}"; filename*=UTF-8''#{URI.encode(name, &URI.char_unreserved?/1)})
+  end
+
+  # A well-formed `type/subtype`, parameters aside.
+  defp plain_type?(mime),
+    do: Regex.match?(~r/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/, mime |> String.split(";") |> hd())
+
   defp send_file_answer(caller, ref, file, size, path, claims, headers) do
-    name = safe_name(claims["fileName"] || Path.basename(path))
+    name = claims["fileName"] || Path.basename(path)
     mime = claims["mimeType"] || "application/octet-stream"
+    essence = mime |> String.split(";") |> hd() |> String.trim() |> String.downcase()
 
     disposition =
       if claims["disposition"] in ["inline", "attachment"],
         do: claims["disposition"],
         else: "inline"
 
-    # Active content served inline gets the same no-script sandbox as
-    # GitHub-hosted media: it renders, but never as a document of this origin.
-    sandbox =
-      if disposition == "inline" and mime in @active_types,
-        do: [
-          {"content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
-        ],
-        else: []
+    # A download is opaque bytes in a sandbox: a type a browser would render as a
+    # document, or one that is not a type at all, goes out as octet-stream. Active
+    # content shown inline gets the same no-script sandbox as GitHub-hosted media:
+    # it renders, but never as a document of this origin.
+    {mime, sandbox} =
+      cond do
+        disposition == "attachment" ->
+          {if(
+             essence in @active_types or String.ends_with?(essence, "+xml") or
+               not plain_type?(mime),
+             do: "application/octet-stream",
+             else: mime
+           ), "default-src 'none'; sandbox"}
+
+        essence == "text/html" ->
+          {"text/html; charset=utf-8", "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
+
+        essence in @active_types ->
+          {mime, "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
+
+        true ->
+          {mime, nil}
+      end
 
     base =
       [
         {"content-type", mime},
-        {"content-disposition", ~s(#{disposition}; filename="#{name}")},
+        {"content-disposition", content_disposition(disposition, name)},
         {"x-content-type-options", "nosniff"},
-        {"cache-control", "private, max-age=3600"},
+        {"cache-control", claims["cacheControl"] || "private, max-age=3600"},
         {"accept-ranges", "bytes"}
-      ] ++ sandbox
+      ] ++ if(sandbox, do: [{"content-security-policy", sandbox}], else: [])
 
     case byte_range(headers["range"], size) do
       nil ->
@@ -1015,9 +1140,13 @@ defmodule HalC2.Attachments do
   defp byte_range("bytes=" <> spec, size) do
     case String.split(spec, "-", parts: 2) do
       ["", suffix] ->
-        with {n, ""} when n > 0 <- Integer.parse(suffix),
-             do: if(size == 0, do: :unsatisfiable, else: {max(size - n, 0), size - 1}),
-             else: (_ -> nil)
+        # The last zero bytes are no bytes at all: nothing can satisfy that.
+        case Integer.parse(suffix) do
+          {0, ""} -> :unsatisfiable
+          {n, ""} when n > 0 and size == 0 -> :unsatisfiable
+          {n, ""} when n > 0 -> {max(size - n, 0), size - 1}
+          _ -> nil
+        end
 
       [first, last] ->
         with {a, ""} <- Integer.parse(first),
@@ -1182,12 +1311,13 @@ defmodule HalC2.Attachments do
       |> JSON.encode!()
       |> Base.url_encode64(padding: false)
 
-    payload <> "." <> mac(payload)
+    with {:ok, mac} <- mac(payload), do: {:ok, payload <> "." <> mac}
   end
 
   defp verify(token) do
     with [payload, signature] <- String.split(token, ".", parts: 2),
-         true <- Plug.Crypto.secure_compare(signature, mac(payload)),
+         {:ok, mac} <- mac(payload),
+         true <- Plug.Crypto.secure_compare(signature, mac),
          {:ok, json} <- Base.url_decode64(payload, padding: false),
          {:ok, %{"expiresAt" => expires} = claims} <- JSON.decode(json),
          true <- expires > now_ms() do
@@ -1197,33 +1327,62 @@ defmodule HalC2.Attachments do
     end
   end
 
-  defp mac(payload),
-    do: :crypto.mac(:hmac, :sha256, secret(), payload) |> Base.url_encode64(padding: false)
+  defp mac(payload) do
+    with {:ok, key} <- secret(),
+         do: {:ok, :crypto.mac(:hmac, :sha256, key, payload) |> Base.url_encode64(padding: false)}
+  end
 
-  # One random key per MC, kept owner-only in its home.
+  # One random key per MC, kept owner-only in its home. It is made only when there
+  # is none: a key that exists but cannot be read is an error, never replaced, so
+  # the URLs signed with it come back once it is readable again.
   defp secret do
     case :persistent_term.get({__MODULE__, :secret}, nil) do
       nil ->
         path = Path.join([HalC2.Paths.data_dir(), "secrets", "asset-signing-key"])
 
-        key =
-          case File.read(path) do
-            {:ok, key} when byte_size(key) == 32 ->
-              key
-
-            _ ->
-              key = :crypto.strong_rand_bytes(32)
-              File.mkdir_p!(Path.dirname(path))
-              File.write!(path, key)
-              File.chmod!(path, 0o600)
-              key
-          end
-
-        :persistent_term.put({__MODULE__, :secret}, key)
-        key
+        with {:ok, key} <- read_or_create_key(path) do
+          :persistent_term.put({__MODULE__, :secret}, key)
+          {:ok, key}
+        end
 
       key ->
-        key
+        {:ok, key}
+    end
+  end
+
+  # `path` is `secret/0`'s `<data>/secrets/asset-signing-key`, this MC's own file. The
+  # key is written owner-only beside it and linked into place whole, so a reader racing
+  # its creation never sees part of it, and the first of two creators wins.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_or_create_key(path) do
+    case File.read(path) do
+      {:ok, key} when byte_size(key) == 32 ->
+        {:ok, key}
+
+      {:ok, _key} ->
+        {:error, "The signing key is malformed."}
+
+      {:error, :enoent} ->
+        key = :crypto.strong_rand_bytes(32)
+        tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+
+        result =
+          with :ok <- File.mkdir_p(Path.dirname(path)),
+               :ok <- File.write(tmp, key, [:exclusive]),
+               :ok <- File.chmod(tmp, 0o600) do
+            File.ln(tmp, path)
+          end
+
+        File.rm(tmp)
+
+        case result do
+          :ok -> {:ok, key}
+          {:error, :eexist} -> read_or_create_key(path)
+          {:error, reason} -> {:error, "The signing key could not be created: #{reason}"}
+        end
+
+      {:error, reason} ->
+        {:error, "The signing key could not be read: #{reason}"}
     end
   end
 

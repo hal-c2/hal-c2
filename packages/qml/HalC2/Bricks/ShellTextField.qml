@@ -6,10 +6,12 @@ import HalC2.Shell
 TextField {
     id: control
 
+    property real fontPixelSize: Theme.type.body.size
+
     implicitHeight: Theme.control.md
     leftPadding: Theme.space.sm
     rightPadding: Theme.space.sm
-    font.pixelSize: Theme.type.body.size
+    font.pixelSize: fontPixelSize
     color: Theme.palette.color("text", "#e4e4e7")
     placeholderTextColor: Theme.palette.color("placeholder", "#71717a")
     selectionColor: Theme.palette.color("accent", "#2563eb")

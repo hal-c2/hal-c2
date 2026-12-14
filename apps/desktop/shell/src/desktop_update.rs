@@ -13,13 +13,14 @@ use crate::json::Json;
 pub const STABLE: &str = "latest";
 pub const NIGHTLY: &str = "nightly";
 pub const RELEASE_HISTORY_URL: &str = "https://github.com/hal-c2/hal-c2/releases";
+/// Why a server-asked update failed when its check did not report in time.
+pub const NO_CHECK_RESULT: &str = "The desktop app did not report an update result.";
 pub const CONFIRMATION_DETAIL: &str =
     "Any running tasks will be interrupted. Make sure you're ready before continuing.";
 
 const MAX_GROUPS: usize = 6;
 const MAX_ITEMS: usize = 8;
 const MAX_ITEM_LENGTH: usize = 220;
-const MAX_REMOTE_CHECKS: i32 = 2;
 const MAX_REMOTE_DOWNLOADS: i32 = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1055,6 +1056,8 @@ pub struct RemoteStep {
     pub reason: String,
 }
 
+/// A check under way is waited for (`Wait`); the controller bounds that
+/// wait ([`NO_CHECK_RESULT`]).
 pub fn next_remote_step(
     state: &State,
     checks: i32,
@@ -1124,12 +1127,6 @@ pub fn next_remote_step(
             }
         } else {
             failed(&state.message, "The desktop app update failed.")
-        };
-    }
-    if checks >= MAX_REMOTE_CHECKS {
-        return RemoteStep {
-            kind: RemoteKind::Failed,
-            reason: "The desktop app did not report an update result.".into(),
         };
     }
     RemoteStep {

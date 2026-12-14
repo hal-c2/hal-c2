@@ -94,7 +94,7 @@ Row {
         text: chip.upload.length > 0 ? chip.label + " " + chip.upload : chip.label
         keptEnd: chip.upload
         tint: chip.failed ? Theme.palette.color("errorForeground", "#f87171") : Theme.palette.color("text", "#e4e4e7")
-        font.pixelSize: Theme.type.meta.size
+        fontPixelSize: Theme.type.meta.size
         Accessible.name: chip.removable ? qsTr("Remove %1").arg(chip.label) : chip.label
         ToolTip.visible: hovered && chip.failed && ToolTip.text.length > 0
         ToolTip.text: chip.attachment.error ?? ""
