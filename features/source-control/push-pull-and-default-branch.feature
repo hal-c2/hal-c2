@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36695
+#   https://github.com/pingdotgg/t3code/pull/24047
+#   https://github.com/pingdotgg/t3code/pull/30059
+#   https://github.com/pingdotgg/t3code/pull/29619
+#   https://github.com/pingdotgg/t3code/pull/36786
+#   https://github.com/pingdotgg/t3code/pull/29845
+#   https://github.com/pingdotgg/t3code/pull/33581
 #   https://github.com/pingdotgg/t3code/pull/22107
 #   https://github.com/pingdotgg/t3code/pull/18716
 #   https://github.com/pingdotgg/t3code/pull/17376
@@ -17,6 +24,10 @@
 #   apps/server/src/vcs/GitVcsDriverCore.ts (resolvePushRemoteName)
 #   apps/server/src/vcs/GitVcsDriverCore.ts (pushCurrentBranch: base-branch upstream, aliases, chosen remote)
 #   https://github.com/pingdotgg/t3code/pull/22098
+#   https://github.com/pingdotgg/t3code/pull/35014
+#   https://github.com/pingdotgg/t3code/pull/35386
+#   https://github.com/pingdotgg/t3code/pull/26568
+#   https://github.com/pingdotgg/t3code/pull/28815
 
 Feature: Pushing, pulling and guarding the default branch
   Pushing publishes the branch to its upstream, pulling only fast-forwards, and anything
@@ -113,6 +124,14 @@ Feature: Pushing, pulling and guarding the default branch
       | "acme/shop" only         | feature/tax        |
       | "forker/shop" only       | forker:feature/tax |
       | both of them             | forker:feature/tax |
+
+  # Upstream #36695: publish Create PR branches to split push URLs.
+  # This would change the base-only case of hal-c2#1887 above.
+  @backlog @mc @shared @priority-high
+  Scenario: Create PR publishes to a separate push address
+    Given the branch is level with its upstream in the fetch repository but absent from the push repository
+    When the user creates a pull request
+    Then the branch is published to the push repository before the pull request opens
 
   @mc
   Scenario: Pushing an up to date branch does nothing
@@ -296,3 +315,100 @@ Feature: Pushing, pulling and guarding the default branch
     When the MC starts
     Then the failure is written to the MC's log
     And the MC finishes starting
+
+  # Upstream #33581: push failed for a branch tracking another local branch, and a local parent
+  # with a slash in its name was lost as the branch's base.
+  @backlog @mc
+  Scenario: Pushing a branch that tracks a local branch publishes it
+    Given the branch "child" tracks the local branch "feature/base"
+    When the user pushes "child"
+    Then "child" is published to the remote
+    And "feature/base" stays the base that "child" is compared with and opens pull requests against
+  # Upstream #35014: automatic pulls and pull request branch refreshes hit a hard 30-second
+  # timeout in repositories with slow checkout filters such as Git LFS smudge filters.
+  @backlog @mc
+  Scenario: Automatic pulls and pull request branch refreshes do not abort after 30 seconds
+    Given a repository uses slow checkout filters such as Git LFS that take longer than 30 seconds
+    When the MC runs an automatic pull or refreshes a pull request branch
+    Then the Git command is allowed to finish instead of being aborted at 30 seconds
+
+  # Upstream #24047: honor the configured push remote on tracked branches.
+  @backlog @mc @shared @priority-high
+  Scenario: A tracked branch honours its configured push remote
+    Given "topic" tracks "origin/topic" but Git is configured to push to "fork"
+    When the user pushes "topic"
+    Then the commits go to "fork/topic" and the branch still tracks "origin/topic"
+
+  # Upstream #24047: honor the configured push remote on tracked branches.
+  @backlog @mc @shared @priority-high
+  Scenario: Push and create PR checks the configured destination
+    Given "topic" matches its upstream but the configured push remote lacks the branch
+    When the user pushes and creates a pull request
+    Then the new pull request uses the newly published branch on the push remote as its head
+
+  # Upstream #35386: non-fast-forward push rejection detection matched only English Git output,
+  # so users running Git in another locale saw a raw error instead of the pull-and-rebase explanation.
+  @backlog @mc
+  Scenario: A rejected non-fast-forward push explains itself even under a translated Git locale
+    Given Git runs with a non-English locale and "feature/tax" is behind its remote branch
+    When the user pushes "feature/tax" and the remote rejects the non-fast-forward update
+    Then the MC recognizes the rejection and shows the pull-and-rebase explanation
+
+  # Upstream #26568: background status fetches overwrote .git/FETCH_HEAD and caused concurrent git pull commands to fail with "Cannot fast-forward to multiple branches".
+  @backlog @mc
+  Scenario: Background status fetches do not overwrite FETCH_HEAD
+    Given a thread is open in a repository where the user runs "git pull"
+    When the MC performs a background fetch to refresh upstream branch counts
+    Then the fetch does not overwrite ".git/FETCH_HEAD"
+    And a concurrent "git pull" in the checkout is not disrupted
+
+  # Upstream #28815: default branch detection fell back to guessing main/master whenever the sole remote was not named origin.
+  @backlog @mc
+  Scenario: Default branch detection uses the sole remote even when it is not named origin
+    Given a repository has a single remote named "github" whose default branch is "trunk"
+    When the MC reads git status for the repository
+    Then the default branch is detected as "trunk" from "github" rather than guessing "main" or "master"
+
+  # Upstream #30059: clicking Pull waited behind queued background status fetches for other open
+  # repositories instead of claiming its own queued fetch and starting immediately.
+  @backlog @mc
+  Scenario: Pulling a repository does not wait behind queued background fetches for other repositories
+    Given several repositories have background status fetches queued ahead of the active repository
+    When the user triggers Pull on the active repository
+    Then Pull claims its queued background fetch and starts immediately while still waiting if a fetch for the same repository is already running
+
+  # Upstream #29619: after a remote branch was deleted and its tracking ref pruned, status still
+  # reported an upstream with no divergence so Push returned "up to date" without republishing it.
+  @backlog @mc
+  Scenario: Pushing a branch whose remote branch was deleted republishes it
+    Given a local branch previously tracked a remote branch that was deleted and pruned
+    When the user pushes or runs Commit & push on that branch
+    Then HAL-C2 treats the gone remote tracking branch as unpublished and pushes it to its configured remote again
+
+  # Upstream #36786: when Push was disabled on a dirty worktree (either with no commits to push
+  # or behind upstream), its tooltip wrongly blamed uncommitted local changes even though Push
+  # works with uncommitted edits.
+  @backlog @desktop @priority-low
+  Scenario Outline: A disabled Push tooltip names the real blocker even with local uncommitted edits
+    Given the branch has uncommitted local edits and <branch_state>
+    When the user hovers over the disabled Push action
+    Then the tooltip explains "<reason>" rather than asking to commit or stash local changes
+
+    Examples:
+      | branch_state                    | reason                    |
+      | no local commits ahead          | no local commits to push  |
+      | upstream commits behind         | branch is behind upstream |
+
+  # Upstream #29845: on the default branch with unpushed commits and local edits, the confirmation
+  # dialog for Push and Create PR offered "Check out feature branch & continue" even though the
+  # server rejects feature-branch checkout for non-committing actions.
+  @backlog @desktop
+  Scenario Outline: Push and Create PR on the default branch disable "Check out feature branch & continue"
+    Given the thread is on the default branch with unpushed commits and uncommitted local edits
+    When the user opens the confirmation dialog for <action>
+    Then "Check out feature branch & continue" is disabled with an explanation while continuing on the current branch remains available
+
+    Examples:
+      | action    |
+      | Push      |
+      | Create PR |

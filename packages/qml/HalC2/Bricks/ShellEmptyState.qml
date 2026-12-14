@@ -26,6 +26,9 @@ ColumnLayout {
 
     spacing: 0
     width: Math.min(implicitWidth, 360)
+    // The spacer below keeps the content at the top when the state is given more
+    // height; it must not make a parent layout give it that height.
+    Layout.fillHeight: false
 
     Rectangle {
         objectName: "emptyStateIcon"

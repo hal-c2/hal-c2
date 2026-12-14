@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35781
+#   https://github.com/pingdotgg/t3code/pull/35778
+#   https://github.com/pingdotgg/t3code/pull/36716
+#   https://github.com/pingdotgg/t3code/pull/36938
+#   https://github.com/pingdotgg/t3code/pull/36817
+#   https://github.com/pingdotgg/t3code/pull/28912
+#   https://github.com/pingdotgg/t3code/pull/28850
+#   https://github.com/pingdotgg/t3code/pull/34595
 #   https://github.com/pingdotgg/t3code/pull/29879
 #   https://github.com/pingdotgg/t3code/pull/24744
 #   https://github.com/pingdotgg/t3code/pull/31819
@@ -31,6 +39,10 @@
 #   https://github.com/pingdotgg/t3code/pull/29580
 #   https://github.com/pingdotgg/t3code/pull/28275
 #   https://github.com/pingdotgg/t3code/pull/29126
+#   https://github.com/pingdotgg/t3code/pull/35120
+#   https://github.com/pingdotgg/t3code/pull/35128
+#   https://github.com/pingdotgg/t3code/pull/35132
+#   https://github.com/pingdotgg/t3code/commit/49b858b807faf994569bd435c942abee478adcaf
 
 Feature: Committing with written or generated messages
   The user reviews what goes into a commit, may leave the message to the writer model,
@@ -459,3 +471,109 @@ Feature: Committing with written or generated messages
     Given the host reports the pull request as not mergeable
     When its status is read
     Then mergeability is unknown, not conflicted
+
+  # Upstream #34595: preparing a generated commit message stored a copy of every changed file in
+  # the repository, kept until git cleaned it up even when no commit followed.
+  @backlog @mc @priority-low
+  Scenario: Generating a commit message stores nothing in the repository
+    Given "shop" has a large changed data file
+    When the user asks for a commit message and then cancels the commit
+    Then the repository holds no new objects
+  # Upstream #35120: partial commits with selected files were blocked during a merge but allowed
+  # during a cherry-pick or revert, silently dropping the rest of the operation's changes.
+  @backlog @mc @priority-high
+  Scenario Outline: Committing selected files is refused during an in-progress cherry-pick or revert
+    Given a repository has an in-progress <operation>
+    When the user tries to commit only selected files
+    Then the commit is refused naming the in-progress <operation>
+    And the repository's <operation> state stays intact
+
+    Examples:
+      | operation   |
+      | cherry-pick |
+      | revert      |
+
+  # Upstream #35128: staging or committing thousands of selected files passed every path as a CLI
+  # argument and failed with E2BIG; file paths are now passed over stdin with --pathspec-from-file.
+  @backlog @mc
+  Scenario: Committing a very large selection of files passes paths via stdin instead of hitting E2BIG
+    Given the user selects thousands of files whose combined paths exceed the OS argument length limit
+    When the user commits the selected files
+    Then the MC streams the file paths over stdin so the commit succeeds without an E2BIG error
+
+  # Upstream #35132: committing could accidentally commit unresolved conflict markers in unmerged
+  # files, while a naive check for "=======" falsely rejected Markdown or text headings.
+  @backlog @mc @priority-high
+  Scenario: Committing refuses unmerged files that still hold conflict markers but accepts resolved headings
+    Given an unmerged file still contains conflict markers with opening and closing boundaries
+    When the user tries to commit
+    Then the commit is refused naming the unresolved conflict markers
+    But a resolved file that contains a standalone "=======" heading line is accepted for commit
+  # Upstream 49b858b807faf994569bd435c942abee478adcaf: selected-file commits resolved git's
+  # index and object paths against the symlinked cwd instead of the physical path.
+  @backlog @mc
+  Scenario: Selected-file commits work when the project is opened through a symlinked subdirectory
+    Given a project's path is a symlink to a nested directory inside a git repository
+    And "sub/dir/a.txt" and "b.txt" are both changed
+    When the user commits only "sub/dir/a.txt"
+    Then the commit holds only "sub/dir/a.txt"
+    And "b.txt" remains uncommitted
+
+  # Upstream #35778: Commit finishes a merge resolved to the current branch's tree.
+  @backlog @mc @shared
+  Scenario: Commit finishes a merge resolved entirely in favour of the current branch
+    Given a resolved merge has no changes against HEAD
+    When the user commits
+    Then the merge commit records both parents
+
+  # Upstream #35781: a failed commit keeps the commit message you typed.
+  @backlog @shared @priority-high
+  Scenario: A rejected commit keeps the typed message
+    Given a hook rejects the user's commit
+    When the user tries to commit again
+    Then the message they wrote is still available
+
+  # Upstream #36716: first commit dialog shows net file changes.
+  @backlog @mc @shared
+  Scenario: The first commit shows net changes
+    Given the user staged a new one-line file and replaced that line without staging again
+    When the user prepares the first commit with all changes
+    Then the file shows one addition and no deletions
+
+  # Upstream #36817: refuse unresolved UTF-16 merge commits.
+  @backlog @mc @shared @priority-high
+  Scenario: Commit all detects unresolved conflicts in UTF-16 files
+    Given Git decodes a UTF-16 working file containing unresolved merge markers
+    When the user tries to commit all changes
+    Then the commit is refused before staging the file
+
+  # Upstream #36938: conventional commit subjects start lowercase.
+  @backlog @mc @shared
+  Scenario: Generated Conventional Commit descriptions start lowercase
+    Given the user chose Conventional Commits for generated messages
+    When the writer proposes "fix(api): Retry failed calls"
+    Then the suggested subject is "fix(api): retry failed calls"
+
+  # Upstream #28912: partial commits with selected files went through during a conflicted
+  # multi-commit cherry-pick (--no-commit, which writes .git/sequencer) and during a stopped
+  # cherry-pick or revert in a reftable repository, erasing conflict state or ending the operation.
+  @backlog @mc
+  Scenario Outline: Selected-file commits are refused during conflicted multi-commit or reftable cherry-picks and reverts
+    Given the repository is stopped in <operation>
+    When the user tries to commit only a subset of selected files
+    Then the partial commit is refused so the conflict state and ongoing operation are preserved
+    And committing all files still works
+
+    Examples:
+      | operation                                                  |
+      | a conflicted multi-commit cherry-pick with .git/sequencer  |
+      | a stopped cherry-pick in a reftable repository             |
+      | a stopped revert in a reftable repository                  |
+
+  # Upstream #28850: staging selected files via --pathspec-from-file failed on Git older than
+  # 2.25, breaking every selected-file commit on those servers.
+  @backlog @mc @priority-low
+  Scenario: Selected-file commits still work when the host runs Git older than 2.25
+    Given the environment's Git binary is older than 2.25
+    When the user commits only a subset of selected files
+    Then the MC stages the selected paths using the legacy pathspec argument form and commits them cleanly

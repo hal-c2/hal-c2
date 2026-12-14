@@ -24,6 +24,7 @@
 #   https://github.com/pingdotgg/t3code/pull/15490
 #   https://github.com/pingdotgg/t3code/pull/16290
 #   https://github.com/pingdotgg/t3code/pull/23640
+#   https://github.com/pingdotgg/t3code/pull/34048 (covered: an action opens its preview when asked to)
 
 Feature: Project actions
   An action is a named command for a project, such as starting the dev server or running
@@ -87,6 +88,7 @@ Feature: Project actions
       When the user looks at the actions of "shop"
       Then "Install" is offered
 
+    # Upstream #34048: project actions auto-opened Preview only in the desktop app; web clients never did.
     @backlog @shared
     Scenario: Running an action opens its preview when asked to
       Given an action with a preview address and "open preview automatically" on
