@@ -302,9 +302,10 @@ jobs:
     # both install steps' own 10-minute limits, with room to spare, so a stalled
     # download can't cancel a passing suite: at 15 one was cancelled as it finished
     # (#1494). The time is the sync suite; the Test step ends by listing the slowest
-    # tests and modules. The Test step has 30 of these and stops itself; the rest covers
-    # setup, whose two apt installs can each retry for about 8.5 minutes before succeeding.
-    timeout-minutes: 55
+    # tests and modules. The limit is the sum of the steps' own: the Test step's 30 and the
+    # three install steps' 10 each, plus 5 for checkout, setup and the helper builds, so the
+    # Test step's limit always fires first and keeps its log.
+    timeout-minutes: 65
     env:
       MIX_ENV: test
     defaults:
