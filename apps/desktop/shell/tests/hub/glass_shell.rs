@@ -42,6 +42,17 @@ fn glass_shell_with(theme: &str) -> (Hub, TempDir, ObjectId, Window) {
 
 /// A hub with `theme` as its theme.json, and `probe` (a GlassShell) in it.
 fn glass_shell_from(theme: &str, probe_source: &str) -> (Hub, TempDir, ObjectId, Window) {
+    let (hub, dir, root, window, _) = glass_shell_with_files(theme, probe_source, &[]);
+    (hub, dir, root, window)
+}
+
+/// As `glass_shell_from`, with `files` (a name and its QML) compiled beside
+/// the probe, as the app runs compiled QML only; and each file's URL.
+fn glass_shell_with_files(
+    theme: &str,
+    probe_source: &str,
+    files: &[(&str, &str)],
+) -> (Hub, TempDir, ObjectId, Window, Vec<String>) {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     std::fs::write(dir.path().join("theme.json"), theme).unwrap();
     // A user past onboarding, so the shell's body shows, not the wizard.
@@ -56,6 +67,14 @@ fn glass_shell_from(theme: &str, probe_source: &str) -> (Hub, TempDir, ObjectId,
     });
     let probe = tempfile::tempdir().expect("a directory for the probe");
     std::fs::write(probe.path().join("GlassProbe.qml"), probe_source).expect("the probe");
+    let urls = files
+        .iter()
+        .map(|(name, source)| {
+            let path = probe.path().join(name);
+            std::fs::write(&path, source).expect("the file");
+            url::Url::from_file_path(&path).unwrap().to_string()
+        })
+        .collect();
     let mut dirs = Roots::checkout().dirs().expect("the roots are there");
     dirs.push(probe.path().to_path_buf());
     let snapshot = ljos::engine();
@@ -65,7 +84,7 @@ fn glass_shell_from(theme: &str, probe_source: &str) -> (Hub, TempDir, ObjectId,
     let (root, window) = hub.show(compiled.source, "GlassProbe");
     window.resize(1360.0, 860.0);
     hub.advance(0);
-    (hub, dir, root, window)
+    (hub, dir, root, window, urls)
 }
 
 /// The first object under `obj` whose objectName is `name`.
@@ -437,42 +456,145 @@ fn a_floating_device_shows_over_the_content() {
     assert_eq!(text(&hub, device, "visible"), "false");
 }
 
+/// A plugin's status bar part, with a size of its own.
+const STATUS_PART: &str = r#"
+import QtQuick
+
+Rectangle {
+    objectName: "statusClock"
+    implicitWidth: 64
+    implicitHeight: 18
+    color: "gray"
+}
+"#;
+
+/// The glass shell with `STATUS_PART` compiled in, and its URL.
+fn with_status_part() -> (Hub, TempDir, ObjectId, Window, String) {
+    let (hub, dir, root, window, mut urls) =
+        glass_shell_with_files(GLASS_THEME, PROBE, &[("StatusClock.qml", STATUS_PART)]);
+    (hub, dir, root, window, urls.remove(0))
+}
+
+/// An MC plugin contributes the part at `url` to the status bar.
+fn contribute_status(hub: &Hub, url: &str) {
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "mcPlugins",
+        json!({"slots": [{"slot": "statusbar", "url": url,
+                          "pluginId": "clock", "environment": "here", "order": 1}]}),
+    );
+    hub.advance(0);
+}
+
 // What plugins add to the status bar sits in the toolbar band, before the
 // trailing group, with the header ending before it: no strip of its own.
+// The part is drawn there, at its own size, not merely listed.
 #[test]
 fn the_status_bar_slot_sits_in_the_band() {
-    let (hub, _dir, root, _window) = glass_shell();
+    let (hub, _dir, root, _window, url) = with_status_part();
     let slot = named(&hub, root, "statusbarSlot");
     assert_eq!(text(&hub, slot, "name"), "statusbar");
     assert_eq!(text(&hub, slot, "visible"), "false", "absent while empty");
 
-    Bridge::main(&hub.engine).publish(
-        &hub.engine,
-        "mcPlugins",
-        json!({"slots": [{"slot": "statusbar", "url": "file:///clock/Clock.qml",
-                          "pluginId": "clock", "environment": "here", "order": 1}]}),
-    );
-    hub.advance(0);
+    contribute_status(&hub, &url);
     assert_eq!(text(&hub, slot, "visible"), "true");
-    let (x, y) = scene(&hub, slot);
+    let clock = named(&hub, slot, "statusClock");
+    let (x, y) = scene(&hub, clock);
+    let (width, height) = (number(&hub, clock, "width"), number(&hub, clock, "height"));
+    assert!(width > 0.0 && height > 0.0, "drawn: {width}x{height}");
     let band = number(&hub, root, "chromeHeight");
+    assert!(y >= 0.0 && y + height <= band, "in the band");
+    let content = named(&hub, root, "glassContent");
+    assert!(x >= scene(&hub, content).0, "inside the content");
     assert!(
-        y >= 0.0 && y + number(&hub, slot, "height") <= band,
-        "in the band"
-    );
-    assert!(
-        right(&hub, slot) <= scene(&hub, named(&hub, root, "glassTrailing")).0,
+        x + width <= scene(&hub, named(&hub, root, "glassTrailing")).0,
         "before the trailing group"
     );
     let header = named(&hub, root, "glassWorkspace");
     assert!(
-        right(&hub, header) <= x,
+        right(&hub, header) <= scene(&hub, slot).0,
         "the header's buttons end before it"
     );
 
     Bridge::main(&hub.engine).publish(&hub.engine, "mcPlugins", json!({"slots": []}));
     hub.advance(0);
     assert_eq!(text(&hub, slot, "visible"), "false", "gone with the plugin");
+}
+
+// The plugin's status keeps its place before the connection's closed
+// chip when the chip's panel opens wider than it: in a narrow window it
+// stays whole inside the content.
+#[test]
+fn the_plugin_status_stays_put_when_the_connection_notice_opens() {
+    let (hub, _dir, root, window, url) = with_status_part();
+    window.resize(760.0, 860.0);
+    contribute_status(&hub, &url);
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "slowRequests",
+        json!({"title": "Some requests are slow", "description": "",
+               "requests": [{"id": "1", "method": "thread.read", "environment": "here", "started": "now"}]}),
+    );
+    hub.advance(0);
+    let clock = named(&hub, root, "statusClock");
+    let notice = named(&hub, root, "glassConnection");
+    let closed = scene(&hub, clock).0;
+    assert!(right(&hub, clock) <= scene(&hub, notice).0, "before the chip");
+
+    hub.engine
+        .write_by_name(notice, "open", Value::Bool(true))
+        .unwrap();
+    hub.advance(0);
+    assert_eq!(scene(&hub, clock).0, closed, "where it was");
+    let content = named(&hub, root, "glassContent");
+    assert!(closed >= scene(&hub, content).0, "inside the content: {closed}");
+}
+
+// A computer with a long name: the chip's word elides, so the chip, and the
+// panel it opens, keep to the room before the trailing group.
+#[test]
+fn a_long_computer_name_keeps_the_chip_in_its_room() {
+    let (hub, _dir, root, window) = glass_shell();
+    window.resize(760.0, 860.0);
+    // Connected, so the chip speaks for the computer, not for the window's
+    // first connection (connecting until the MC's shell snapshot lands).
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "connection",
+        json!({"phase": "connected", "state": "ready", "status": "Connected", "title": "",
+               "detail": "", "settling": false, "versionWarning": null}),
+    );
+    let label = "a-computer-with-a-very-long-name-that-goes-on-and-on-and-on.example.internal";
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "threadComputer",
+        json!({"kind": "offline", "environmentId": "far", "title": format!("{label} is offline"),
+               "detail": "", "canReconnect": true, "canDisconnect": false}),
+    );
+    hub.advance(0);
+    let notice = named(&hub, root, "glassConnection");
+    assert_eq!(
+        text(&hub, notice, "source"),
+        "computer",
+        "the chip is the computer's: {}",
+        text(&hub, notice, "tip")
+    );
+    let maximum = number(&hub, notice, "maximumWidth");
+    let content = named(&hub, root, "glassContent");
+    let trailing = scene(&hub, named(&hub, root, "glassTrailing")).0;
+    for open in [false, true] {
+        hub.engine
+            .write_by_name(notice, "open", Value::Bool(open))
+            .unwrap();
+        hub.advance(0);
+        let width = number(&hub, notice, "width");
+        assert!(width <= maximum, "open {open}: {width} within {maximum}");
+        let (x, _) = scene(&hub, notice);
+        assert!(x >= scene(&hub, content).0, "open {open}: starts inside the content: {x}");
+        assert!(x + width <= trailing, "open {open}: ends before the trailing group");
+    }
+    let tip = text(&hub, notice, "tip");
+    assert!(tip.contains(label), "the tooltip has the whole name: {tip}");
 }
 
 /// A thread with a Files tab on its stage: beside the conversation, or
@@ -568,19 +690,25 @@ GlassShell {
 }
 "#;
 
-// A user's shell fills the toolbar and the navigation panel: the toolbar
-// under the band, the panel beside the thread list in a wide window and
-// under it in a narrower one.
+// A user's shell fills the toolbar: under the band, across the content.
 #[test]
-fn a_user_toolbar_and_navigation_panel_show() {
-    let (hub, _dir, root, window) = glass_shell_from(GLASS_THEME, FILLED);
+fn a_user_toolbar_shows_under_the_band() {
+    let (hub, _dir, root, _window) = glass_shell_from(GLASS_THEME, FILLED);
     let toolbar = named(&hub, root, "userToolbar");
     let band = number(&hub, root, "chromeHeight");
     assert_eq!(scene(&hub, toolbar).1, band, "under the band");
     assert_eq!(number(&hub, toolbar, "height"), 32.0);
     let content = named(&hub, root, "glassContent");
     assert_eq!(scene(&hub, toolbar).0, scene(&hub, content).0);
+    assert_eq!(number(&hub, toolbar, "width"), number(&hub, content, "width"));
+}
 
+// A user's shell fills the navigation panel: beside the thread list in a
+// wide window and under it in a narrower one.
+#[test]
+fn a_user_navigation_panel_shows_beside_or_under_the_list() {
+    let (hub, _dir, root, window) = glass_shell_from(GLASS_THEME, FILLED);
+    let content = named(&hub, root, "glassContent");
     let panel = named(&hub, root, "userPanel");
     let list = named(&hub, root, "glassSidebar");
     assert_eq!(text(&hub, panel, "visible"), "true");
@@ -595,4 +723,90 @@ fn a_user_toolbar_and_navigation_panel_show() {
     hub.advance(0);
     assert_eq!(scene(&hub, panel).0, scene(&hub, list).0, "under the list");
     assert!(scene(&hub, panel).1 > scene(&hub, list).1);
+}
+
+// The sidebar's breakpoint is the layout's: the window's width over the
+// zoom, rounded as ShellWindow reports it. At 825 points zoomed in twice
+// (687.5) both say there is room; at 824 both say there is not.
+#[test]
+fn the_sidebar_breakpoint_is_the_layouts() {
+    let (hub, _dir, root, window) = glass_shell();
+    for _ in 0..2 {
+        assert!(Commands::of(&hub.engine).run(&hub.engine, "view.zoomIn"));
+    }
+    for (width, compact) in [(825.0, false), (824.0, true)] {
+        window.resize(width, 860.0);
+        hub.advance(0);
+        assert_eq!(
+            text(&hub, root, "compact"),
+            compact.to_string(),
+            "at {width}, zoom {}",
+            number(&hub, root, "zoom")
+        );
+        assert_eq!(
+            hub.published("layout")["sidebarCollapsed"],
+            json!(compact),
+            "the layout agrees at {width}"
+        );
+    }
+}
+
+// The inspector docks only while the thread keeps its minimum beside it
+// and the other docked columns, as DefaultLayout's right panel does: the
+// folder explorer opening in a wide window puts it over the thread.
+#[test]
+fn the_inspector_is_a_sheet_when_the_docked_columns_leave_no_room() {
+    let (hub, _dir, root, window) = glass_shell();
+    window.resize(1200.0, 860.0);
+    hub.advance(0);
+    assert_eq!(text(&hub, root, "inspectorOverlay"), "false", "room for it");
+
+    hub.dispatch("folders.toggle", json!({}));
+    hub.advance(0);
+    assert_eq!(
+        text(&hub, root, "inspectorOverlay"),
+        "true",
+        "the list and the folders leave the thread too little"
+    );
+
+    hub.dispatch("folders.toggle", json!({}));
+    hub.advance(0);
+    assert_eq!(text(&hub, root, "inspectorOverlay"), "false", "docked again");
+}
+
+// Escape over the sidebar's sheet puts away only what shows: an inspector
+// hidden behind a plugin's page stays open for its thread.
+#[test]
+fn dismissing_the_sidebar_keeps_a_hidden_inspector_open() {
+    let (hub, _dir, root, window) = glass_shell();
+    hub.mc.set_ready(&hub.engine, true);
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell", "mcs": [{"mc": "a", "online": true, "epoch": "e", "rev": 1,
+            "environment": {"environmentId": "env-1", "label": "Here", "capabilities": {}}}],
+            "rows": [["a", "p1", "project", {"id": "p1", "title": "P", "workspaceRoot": "/work/p"}],
+                     ["a", "t1", "thread", {"id": "t1", "projectId": "p1", "title": "T1"}]]}),
+    );
+    hub.dispatch("thread.open", json!({"key": "env-1:t1"}));
+    hub.dispatch("rightPanel.toggle", json!({}));
+    assert_eq!(hub.published("panel")["isOpen"], true, "the inspector is open");
+    // A plugin's page takes the thread's place, hiding the inspector.
+    let mut route = hub.published("route");
+    route["tab"] = json!("plugin:clock");
+    Bridge::main(&hub.engine).publish(&hub.engine, "route", route);
+    window.resize(660.0, 860.0);
+    hub.advance(0);
+    assert_eq!(text(&hub, root, "inspectorShown"), "false");
+
+    hub.dispatch("sidebar.toggle", json!({}));
+    hub.advance(0);
+    assert_eq!(text(&hub, root, "overlayActive"), "true", "the sidebar's sheet");
+    hub.engine
+        .invoke_by_name(root, "dismissOverlays", &[])
+        .expect("dismissOverlays");
+    hub.advance(0);
+    assert_eq!(text(&hub, root, "overlayActive"), "false", "put away");
+    assert_eq!(hub.published("panel")["isOpen"], true, "the inspector stays open");
 }
