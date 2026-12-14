@@ -32,9 +32,10 @@ ShellWindow {
     readonly property color glassTint: Qt.platform.os === "osx" ? Theme.palette.color("glassTint", "#f6f6f833") : Qt.alpha(Theme.palette.color("sidebar", "#f0f0f2"), 0.86)
     // The breakpoints: the sidebar goes off-canvas where the layout has no
     // room for it beside the thread (LayoutController's 208 + 480, with no
-    // rail: sidebarModes below), and the right panel becomes a sheet under
+    // rail: sidebarModes below), on the rounded width reportWidth() gives
+    // it, so the two never disagree. The right panel becomes a sheet under
     // 980. Above them both sit beside the content, as in the app.
-    readonly property bool compact: width / zoom < 688
+    readonly property bool compact: Math.round(width / zoom) < 688
     readonly property bool inspectorOverlay: width / zoom < 980
     readonly property bool sidebarVisible: !root.sidebarCollapsed || root.settingsActive
     // Settings navigation always takes the column, even in a narrow window.
