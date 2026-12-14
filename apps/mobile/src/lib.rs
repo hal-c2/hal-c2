@@ -8,7 +8,7 @@
 //! [`hal_c2_shell::start_with`]. This crate adds only what is the
 //! phone's alone: its controllers ([`pairing`], [`scanner`],
 //! [`notifications`], [`maintenance`], [`mobile_terminal`], [`layout`],
-//! [`resume`]) and its QML entry (`qml/Main.qml`); the C++ types the
+//! [`resume`]) and its QML entry (`qml/Main.ljos`); the C++ types the
 //! phone's screens name (`TerminalEvents`, `TurnAgents`, #1624) are
 //! the shell's native types now, so `qml/HalC2/Shell` has no stubs.
 

@@ -494,7 +494,12 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   defp canonical(cwd), do: cwd
 
-  defp ensure_session(state, turn) do
+  # The host's launch and its session's servers share one project environment
+  # load (`HalC2.ProjectEnvironment.once/1`).
+  defp ensure_session(state, turn),
+    do: HalC2.ProjectEnvironment.once(fn -> launch_session(state, turn) end)
+
+  defp launch_session(state, turn) do
     instance = Entities.instance(turn.ids)
     # A live host keeps the trust it started with while the project cannot be read (#1965).
     launched = if state.conn, do: elem(state.host, 3)

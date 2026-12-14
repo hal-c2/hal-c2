@@ -1,5 +1,5 @@
 # Sources:
-#   apps/desktop/qml/Main.qml (a ShellLoader: the user's shell.ljos or shell.qml, else DefaultShell built ahead)
+#   apps/desktop/qml/Main.ljos (a ShellLoader: the user's shell.ljos or shell.qml, else DefaultShell built ahead)
 #   ljos-ui docs/DIALECT.md §4.23 (`.ljos` is Ljós's API, `.qml` Qt's QML; a run reads the `.ljos` of the two)
 #   apps/desktop/shell/src/runtime.rs (the user's shell, its error and its fallback, from the ShellLoader)
 #   apps/desktop/shell/src/main.rs (the shell's QML built ahead, the user's files over it while it runs)

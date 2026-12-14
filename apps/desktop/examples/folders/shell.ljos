@@ -1,4 +1,6 @@
-import QtQuick
+pragma Scripts: JavaScript
+import Ljos.Ui
+import Ljos.Core
 import HalC2.Shell
 import HalC2.Bricks
 

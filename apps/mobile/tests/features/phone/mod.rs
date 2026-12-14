@@ -1,5 +1,5 @@
 //! What only the phone has, over desktop's World: its root
-//! (MobileShell, behind Main.qml's loader) in a phone's window, touches
+//! (MobileShell, behind Main.ljos's loader) in a phone's window, touches
 //! on the item with an objectName, its pairing exchange and where it
 //! keeps its session; and the phone's own steps, one file per domain as
 //! mobile-qt's tests/features lays them out. A step the phone does
@@ -25,7 +25,7 @@ mod question;
 mod review;
 pub mod scan;
 mod scrolling;
-mod space;
+pub mod space;
 mod streaming;
 mod tablet;
 mod terminal;
@@ -216,7 +216,7 @@ impl PhoneWorld for World {
             self.restart()?;
         }
         let engine = self.engine().clone();
-        // Main.qml's loader, showing the phone's shell, from the pack
+        // Main.ljos's loader, showing the phone's shell, from the pack
         // build.rs made, as main.rs gives the app its source.
         engine.set_component_source(hal_c2_mobile::pack());
         crate::world::install_text_compiler(&engine);

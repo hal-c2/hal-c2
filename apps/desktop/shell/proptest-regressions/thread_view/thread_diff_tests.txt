@@ -5,3 +5,6 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc d52318cf6021ca16bfad46fb34af930eb1983fae064fb75301abba060dab1dc2 # shrinks to actions = [SetThread(0, false)]
+cc 4063401c64ad67918a5779fd9819af1c4d189dc41709ecb666ccc10f7ea46c95 # shrinks to actions = [SetActive(true), SetThread(1, true, 1), SetActive(false), AnswerOne(0, true), NewTurn(1, true), SetViewed(12114348682995569908, true), Select(-2), SetViewed(9215985197812581010, false), SetThread(1, false, 0)]
+cc 6a14ed9098e2bbab7fca5469b56763cf712496943bb510198142ddab924310a2 # shrinks to actions = [NewTurn(1, true), SetThread(1, true, 0), SetActive(true), Reload, AnswerOne(713448514020107173, true), Reload, Reload, NewTurn(0, false), Focus(1), AnswerOne(24601863253739733, false), AnswerOne(10635461636085130279, false)]
+cc 15fe863d84f2a7ec72421d5099bd725b817b1f02a232901eb88678b9961e5773 # shrinks to actions = [SetActive(true), SetThread(0, true, 1), AnswerOne(0, true), Reload, Focus(1), AnswerOne(0, false)]

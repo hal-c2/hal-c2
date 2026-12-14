@@ -1427,6 +1427,7 @@ navigation/layout.feature: The right panel's tabs and width survive a restart
 navigation/layout.feature: The sidebar cannot be narrower than its minimum or wider than the window allows
 navigation/layout.feature: The sidebar shortcut hides and shows the sidebar
 navigation/layout.feature: The sidebar snaps rather than animating its width
+navigation/layout.feature: The sidebar's More menu holds the app's pages and settings
 navigation/layout.feature: The sidebar's rows follow the window's width [1000, one-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [1100, two-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [1280, two-line rows]
@@ -3295,8 +3296,11 @@ space/prompt.feature: The palette's key opens the palette over a page, whatever 
 space/prompt.feature: The palette's key opens the palette over a page, whatever has the keyboard [the page's title, ]
 space/prompt.feature: The prompt says where an ask would run before it is sent
 space/prompt.feature: Words to @agent on a page's prompt ask an agent
+space/search-and-links.feature: A hit with no block on the page already open takes the mark off and goes to the top
 space/search-and-links.feature: A link to a page under a trashed parent does not open as live
 space/search-and-links.feature: A wikilink inside code is not drawn as a link
+space/search-and-links.feature: Opening a search hit shows its matching block
+space/search-and-links.feature: Opening a search hit whose block is gone opens the page at the top
 space/search-and-links.feature: The links of the open page list its backlinks and the Space's dead links
 space/search-and-links.feature: The open links view refreshes when the Space changes elsewhere
 space/search-and-links.feature: The user opens a page from the Space's search

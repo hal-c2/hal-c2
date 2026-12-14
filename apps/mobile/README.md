@@ -10,7 +10,7 @@ Why the phone is shaped as it is: `docs/internals/mobile.md`.
 
 - `src/main.rs` is the thin binary (`hal-c2-mobile`): it registers
   desktop's `HalC2.Shell`, starts its controllers with the phone's
-  beside them, and loads `qml/Main.qml` (the phone's root) instead of the
+  beside them, and loads `qml/Main.ljos` (the phone's root) instead of the
   desktop's.
 - `src/` is what is the phone's alone, each naming the Qt client's C++
   it ports or stands in for: `pairing.rs` (Pairing, ported: the pairing
@@ -41,7 +41,7 @@ in `Cargo.toml` and follows desktop's when it moves. The phone's QML,
 As on the desktop, the app runs the QML its `build.rs` compiled into it
 (its pack: packages/qml's bricks and `HalC2.Mobile`, and `qml/`), with the
 user's `<config>/qml` and `<config>/shell.ljos` or `shell.qml` laid over
-it; `qml/Main.qml` is a ShellLoader of the one there is, else the built-in
+it; `qml/Main.ljos` is a ShellLoader of the one there is, else the built-in
 `MobileShell`. A build
 with `--features dev-qml` compiles the checkout's directories at
 start-up instead and does not follow saves. The bricks' fonts, icons and

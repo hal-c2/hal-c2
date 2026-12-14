@@ -134,22 +134,21 @@ Popup {
                 }
                 event.accepted = true;
             }
-        }
 
-        // Names what Enter does with the typed path, and the key for the highlighted folder.
-        // Parented to the field's right end, so the list does not move.
-        ShellButton {
-            id: submit
+            // Names what Enter does with the typed path, and the key for the highlighted folder.
+            // Inside the field's right end, so the list does not move.
+            ShellButton {
+                id: submit
 
-            objectName: "commandPaletteSubmit"
-            parent: field
-            anchors.right: parent.right
-            anchors.rightMargin: 4
-            anchors.verticalCenter: parent.verticalCenter
-            visible: PaletteModel.mode === "browse" && PaletteModel.submitLabel.length > 0
-            focusPolicy: Qt.NoFocus
-            text: PaletteModel.submitLabel + "  " + PaletteModel.submitShortcut
-            onClicked: PaletteModel.addBrowsedFolder()
+                objectName: "commandPaletteSubmit"
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                visible: PaletteModel.mode === "browse" && PaletteModel.submitLabel.length > 0
+                focusPolicy: Qt.NoFocus
+                text: PaletteModel.submitLabel + "  " + PaletteModel.submitShortcut
+                onClicked: PaletteModel.addBrowsedFolder()
+            }
         }
 
         // A thread search names the environments it could not reach.
@@ -210,7 +209,7 @@ Popup {
             Accessible.name: qsTr("Commands")
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.preferredHeight: count > 0 ? contentHeight : empty.implicitHeight + 24
+            implicitHeight: count > 0 ? contentHeight : empty.implicitHeight + 24
             clip: true
             model: PaletteModel
             currentIndex: PaletteModel.highlighted
@@ -290,12 +289,19 @@ Popup {
                     anchors.rightMargin: edge.scrolls ? edge.reserve + Theme.space.md : Theme.space.sm
                     spacing: 8
 
-                    Text {
-                        text: row.title
-                        color: Theme.palette.color("text", "#e4e4e7")
-                        font.pixelSize: Theme.type.body.size
-                        elide: Text.ElideRight
-                        Layout.maximumWidth: row.width * 0.6
+                    Item {
+                        implicitWidth: Math.min(titleText.implicitWidth, Math.max(0, row.width * 0.6))
+                        implicitHeight: titleText.implicitHeight
+
+                        Text {
+                            id: titleText
+
+                            anchors.fill: parent
+                            text: row.title
+                            color: Theme.palette.color("text", "#e4e4e7")
+                            font.pixelSize: Theme.type.body.size
+                            elide: Text.ElideRight
+                        }
                     }
                     Text {
                         id: describing

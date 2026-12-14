@@ -34,7 +34,7 @@ defmodule HalC2.Mermaid do
   # Longer than :wait plus :timeout, so the server answers first.
   @call_timeout 60_000
   @name "hal-c2-mermaid"
-  # Built by `vp run build:mermaid` in a checkout; a release bundles it in priv/bin.
+  # Built by `mise run build:mermaid` in a checkout; a release bundles it in priv/bin.
   @checkout Path.expand("../../../../native/mermaid/target", __DIR__)
 
   @type request :: %{source: String.t(), format: String.t(), theme: String.t()}

@@ -26,13 +26,63 @@ Loader {
     // band of its own above it.
     readonly property bool titleBar: status === Loader.Ready && item?.titleBar === true
 
+    // Keep this switch in sync with `views[].brick` in js/centreViews.js
+    // (checked by shell_tree::route_view_matches_centre_views_js).
     active: brick.length > 0
-    source: active ? Qt.resolvedUrl(brick + ".qml") : ""
+    sourceComponent: {
+        switch (brick) {
+        case "ThreadView":
+            return threadViewComponent;
+        case "PullRequestsPage":
+            return pullRequestsPageComponent;
+        case "HomePage":
+            return homePageComponent;
+        case "UsagePage":
+            return usagePageComponent;
+        case "SpaceWorkspace":
+            return spaceWorkspaceComponent;
+        case "FlowsPage":
+            return flowsPageComponent;
+        default:
+            return null;
+        }
+    }
     onLoaded: {
         item.radius = Qt.binding(() => host.radius);
         if ("touch" in item)
             item.touch = Qt.binding(() => host.touch);
         if ("trailingInset" in item)
             item.trailingInset = Qt.binding(() => host.trailingInset);
+    }
+
+    Component {
+        id: threadViewComponent
+
+        ThreadView {}
+    }
+    Component {
+        id: pullRequestsPageComponent
+
+        PullRequestsPage {}
+    }
+    Component {
+        id: homePageComponent
+
+        HomePage {}
+    }
+    Component {
+        id: usagePageComponent
+
+        UsagePage {}
+    }
+    Component {
+        id: spaceWorkspaceComponent
+
+        SpaceWorkspace {}
+    }
+    Component {
+        id: flowsPageComponent
+
+        FlowsPage {}
     }
 }
