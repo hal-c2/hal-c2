@@ -18,7 +18,7 @@ use ljos::prelude::{Engine, ObjectId, Value};
 use ljos::testing::TestWindow;
 use tempfile::TempDir;
 
-use crate::common::{FakeMc, compile_roots, number, text};
+use crate::common::{FakeMc, call, compile_roots, number, text};
 
 /// 2026-10-25T12:00:00Z, the dashboard's today.
 const NOW_MS: f64 = 1_792_929_600_000.0;
@@ -812,5 +812,225 @@ fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
             !names.iter().any(|n| n == mark),
             "{mark:?} is not read out in {names:?}"
         );
+    }
+}
+
+/// The title bar macOS reports over a window whose content reaches under it
+/// (Qt.ExpandedClientAreaHint): SafeArea's top. Ljós does not report the
+/// traffic lights' width yet (hal-c2/ljos-ui#1352), so the left stays 0.
+const MAC_TITLE_BAR: f64 = 28.0;
+/// Where the traffic lights end, as DefaultLayout assumes until then.
+const MAC_LIGHTS: f64 = 80.0;
+
+impl Example {
+    /// The window as macOS lays it out under a full-size title bar.
+    fn under_mac_title_bar(&mut self) {
+        ljos_quick::set_safe_area_insets(&self.engine, 0.0, MAC_TITLE_BAR, 0.0, 0.0);
+        self.window.settle().unwrap();
+    }
+
+    /// With `SHELL_EXAMPLE_PICTURES` set to a directory, a picture of the
+    /// window there as `<name>.png`, to look at; else nothing.
+    fn picture(&self, name: &str, width: f64) {
+        let Some(dir) = std::env::var_os("SHELL_EXAMPLE_PICTURES") else {
+            return;
+        };
+        let png =
+            ljos::render::render_png(&self.engine, self.root, (width as u32, HEIGHT as u32), 0)
+                .expect("a picture");
+        std::fs::write(Path::new(&dir).join(format!("{name}.png")), png).unwrap();
+    }
+}
+
+#[test]
+fn the_folders_example_shortens_the_home_directory() {
+    let example = Example::install("folders", 1000.0);
+    let shortened = |path: &str| {
+        let value = call(
+            &example.engine,
+            example.root,
+            "homeShortened",
+            &[Value::from(path)],
+        );
+        example.engine.to_js_string(&value).to_string()
+    };
+    assert_eq!(shortened("/home/ada/dev/hal-c2"), "~/dev/hal-c2");
+    assert_eq!(shortened("/Users/ada/dev"), "~/dev");
+    assert_eq!(shortened("/home/ada"), "~");
+    assert_eq!(shortened("/Users/ada/"), "~/");
+    assert_eq!(shortened("C:\\Users\\ada\\dev"), "~\\dev");
+    assert_eq!(shortened("D:/Users/ada"), "~");
+    // Not a home directory, or only one's parent.
+    assert_eq!(shortened("/homeless/ada"), "/homeless/ada");
+    assert_eq!(shortened("/home"), "/home");
+    assert_eq!(shortened("/opt/home/ada"), "/opt/home/ada");
+    assert_eq!(
+        shortened("C:\\Program Files\\ada"),
+        "C:\\Program Files\\ada"
+    );
+    assert_eq!(shortened(""), "");
+    let name = |path: &str| {
+        let value = call(
+            &example.engine,
+            example.root,
+            "folderName",
+            &[Value::from(path)],
+        );
+        example.engine.to_js_string(&value).to_string()
+    };
+    assert_eq!(name("~/dev/hal-c2"), "hal-c2");
+    assert_eq!(name("~/dev/hal-c2/"), "hal-c2");
+    assert_eq!(name("~\\dev"), "dev");
+    assert_eq!(name("~"), "~");
+    assert_eq!(name("/"), "/");
+}
+
+#[test]
+fn the_folders_example_is_headed_by_the_folder_it_browses() {
+    let mut example = Example::install("folders", 1400.0);
+    let heading = example.item("folderExplorerHeading");
+    assert_eq!(text(&example.engine, heading, "text"), "Explorer");
+    // The explorer browses only a folder that is there.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let folder = home.path().join("hal-c2");
+    std::fs::create_dir(&folder).unwrap();
+    example
+        .engine
+        .write_by_name(
+            example.root,
+            "browsePath",
+            Value::from(folder.to_str().unwrap()),
+        )
+        .unwrap();
+    example.window.settle().unwrap();
+    assert_eq!(text(&example.engine, heading, "text"), "hal-c2");
+    // The root the explorer chose, which may be the folder's real path.
+    let browsing = text(&example.engine, example.root, "browsePath");
+    assert!(browsing.ends_with("hal-c2"), "it browses {browsing:?}");
+    let shown = call(
+        &example.engine,
+        example.root,
+        "homeShortened",
+        &[Value::from(browsing.as_str())],
+    );
+    let shown = example.engine.to_js_string(&shown).to_string();
+    let explorer = example.item("folderExplorer");
+    assert_eq!(text(&example.engine, explorer, "headingTip"), shown);
+    let title = text(&example.engine, example.root, "title");
+    assert!(
+        title.starts_with(&format!("{shown} — ")),
+        "the window is titled {title:?}"
+    );
+}
+
+#[test]
+fn the_built_in_layout_keeps_clear_of_the_traffic_lights_on_macos() {
+    // The folders example is DefaultShell with an explorer in its slot.
+    use crate::workspace::{project, shell_frame, thread};
+
+    for width in [1280.0, 640.0] {
+        let mc = Rc::new(FakeMc::default());
+        let mut example = Example::install_on("folders", width, Some(mc.clone()));
+        // A thread open, for its header strip.
+        let engine = example.engine.clone();
+        mc.frame(
+            &engine,
+            "shell",
+            "",
+            shell_frame(vec![
+                project(serde_json::json!({})),
+                thread("t1", "main", None),
+            ]),
+        );
+        Bridge::of(&engine).dispatch(
+            &engine,
+            "thread.open",
+            serde_json::json!({"key": "env-1:t1"}),
+        );
+        example.window.settle().unwrap();
+        example.picture(&format!("folders-{width}"), width);
+        let rail = width < 768.0;
+        let hide = example.item("sidebarHideToggle");
+        if !rail {
+            assert!(
+                example.at(hide).0 < MAC_LIGHTS,
+                "at {width}, off macOS the toggle sits at the edge"
+            );
+        }
+        example.under_mac_title_bar();
+        example.picture(&format!("folders-{width}-mac"), width);
+        if rail {
+            // The rail is narrower than the lights: it starts under them.
+            let expand = example.item("railExpand");
+            if example.visible(expand) {
+                assert!(
+                    example.at(expand).1 >= MAC_TITLE_BAR,
+                    "at {width}, the rail starts under the title bar"
+                );
+            }
+            // The explorer, alone at the leading edge, starts under it too.
+            let heading = example.item("folderExplorerHeading");
+            assert!(example.shown(heading), "at {width}");
+            assert!(
+                example.at(heading).1 >= MAC_TITLE_BAR,
+                "at {width}, the explorer starts under the title bar"
+            );
+        } else {
+            assert!(
+                example.at(hide).0 >= MAC_LIGHTS,
+                "at {width}, the sidebar's toggle clears the lights"
+            );
+            let wordmark_band = parent(&example.engine, hide).unwrap();
+            assert!(
+                example.at(wordmark_band).1 < MAC_TITLE_BAR,
+                "at {width}, the brand band is the title band"
+            );
+        }
+        fits(&example, width);
+
+        // With the thread list hidden the header strip lies under the lights.
+        if !rail {
+            example.toggle_sidebar();
+            example.advance(1_000);
+            let show = example.item("showSidebarToggle");
+            assert!(example.visible(show), "at {width}");
+            assert!(
+                example.at(show).0 >= MAC_LIGHTS,
+                "at {width}, the header's toggle clears the lights"
+            );
+            let label = example.item("threadLabel");
+            assert!(
+                example.at(label).0 >= example.at(show).0 + example.width(show),
+                "at {width}, the title follows the toggle"
+            );
+            example.picture(&format!("folders-{width}-mac-collapsed"), width);
+        }
+    }
+}
+
+#[test]
+fn the_minimal_example_draws_its_title_bar_at_the_top() {
+    for width in [1280.0, 640.0] {
+        let mut example = Example::install("minimal", width);
+        let bar = example.item("minimalTitleBar");
+        // Its theme asks for a frameless window: off macOS the shell draws
+        // the title bar, at the top.
+        assert!(example.shown(bar), "at {width}");
+        assert_eq!(example.at(bar), (0.0, 0.0), "at {width}");
+        example.under_mac_title_bar();
+        example.picture(&format!("minimal-{width}-mac"), width);
+        assert!(example.shown(bar), "at {width}");
+        assert_eq!(example.at(bar), (0.0, 0.0), "at {width}");
+        assert_eq!(
+            number(&example.engine, bar, "height"),
+            MAC_TITLE_BAR,
+            "at {width}"
+        );
+        assert!(example.shown(example.centre()), "at {width}");
+        // Not connected: its notice shows under the title bar, not over the title.
+        let notice = example.item("minimalConnectionNotice");
+        assert!(example.shown(notice), "at {width}");
+        assert!(example.at(notice).1 >= MAC_TITLE_BAR, "at {width}");
+        fits(&example, width);
     }
 }

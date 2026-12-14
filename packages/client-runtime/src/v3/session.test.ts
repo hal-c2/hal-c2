@@ -5,7 +5,7 @@ import {
   OrchestrationV2TurnItem,
   WS_METHODS,
 } from "@hal-c2/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@hal-c2/shared/testing";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

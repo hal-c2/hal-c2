@@ -10,6 +10,10 @@
       // Knip loads its preprocessor through a CLI option.
       "entry": ["knip-schemas.ts"],
     },
+    "packages/shared": {
+      // Loaded by bun test via bunfig.toml [test].preload.
+      "entry": ["src/testing/bunTimeout.ts"],
+    },
     "packages/*": {
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,

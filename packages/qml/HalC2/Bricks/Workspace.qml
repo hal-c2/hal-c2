@@ -35,7 +35,15 @@ Rectangle {
     // The window, for a frameless shell: the strip is its drag handle and
     // carries the window buttons.
     property Window window: null
-    readonly property bool framelessChrome: window !== null && Theme.frameless
+    // macOS: the strip lies under the title bar (DefaultLayout.titleBand), so
+    // it is the window's drag handle there too, and starts `leadingInset`
+    // in, clear of the traffic lights over its left end.
+    property bool titleBand: false
+    property real leadingInset: 0
+    readonly property bool framelessChrome: window !== null && (Theme.frameless || titleBand)
+    // Where the toggle and the breadcrumb start.
+    readonly property real toggleX: Math.max(Theme.space.md, leadingInset)
+    readonly property real leadingMargin: sidebarToggle === true ? toggleX + 40 : Math.max(20, leadingInset)
     // Whether the strip carries the window buttons. A layout that draws them
     // once, in the window's corner, turns this off and says with
     // `trailingInset` how much of the strip's right end they cover.
@@ -48,7 +56,7 @@ Rectangle {
     // run and open pills fold into one overflow menu (`tight`; the thread
     // details offer them too), and only then does the title shorten. The
     // title, the git pill and the toggles always stay.
-    readonly property real room: width - (sidebarToggle === true ? 52 : 20) - Math.max(20, trailingInset)
+    readonly property real room: width - leadingMargin - Math.max(20, trailingInset)
     readonly property bool hasScripts: ready && model.scripts.length > 0
     readonly property bool hasEditors: ready && model.editors.length > 0
     readonly property bool hasSshNote: ready && (model.noSshRoute ?? "") !== ""
@@ -103,7 +111,8 @@ Rectangle {
     }
 
     ShellButton {
-        x: Theme.space.md
+        objectName: "showSidebarToggle"
+        x: strip.toggleX
         y: Theme.space.md
         subtle: true
         implicitHeight: Theme.control.md
@@ -117,7 +126,7 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: strip.sidebarToggle === true ? 52 : 20
+        anchors.leftMargin: strip.leadingMargin
         anchors.rightMargin: Math.max(20, strip.trailingInset)
         spacing: strip.rowSpacing
 

@@ -47,12 +47,13 @@ pub const WINDOW_ITEMS: i64 = 200;
 /// How long changes wait for more before they go to the cache.
 pub const FLUSH_DELAY_MS: i32 = 500;
 
-/// The entity kinds the timeline reads; the stream's others (nodes,
-/// provider sessions, ...) are left out. Plans and the user's messages are
-/// kept for the composer (turnChanged), checkpoints for the diff panel
+/// The entity kinds the timeline reads; the stream's others (nodes, ...)
+/// are left out. Plans, the user's messages and provider sessions (what
+/// their turns can do: steering) are kept for the composer (turnChanged),
+/// checkpoints for the diff panel
 /// (checkpointsChanged) and a reply's revert (checkpointOf), subagents for
 /// the Agents tab (agentsChanged); they draw no rows.
-pub const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 10] = [
     "turn-item",
     "run",
     "run-attempt",
@@ -62,6 +63,7 @@ pub const KINDS: [&str; 9] = [
     "checkpoint",
     "subagent",
     "provider-thread",
+    "provider-session",
 ];
 /// The kinds a window bounds (HalC2.Streams.View): the client holds those
 /// of the runs from its floor on. The rest are held whole.
@@ -1739,6 +1741,32 @@ impl Timeline {
         self.entities.get(kind).unwrap_or(&NO_ENTITIES)
     }
 
+    /// Whether the thread's provider can take a message into its running
+    /// turn (the active session's `turns.supportsActiveSteering`); a
+    /// provider that cannot is only offered the queue. The active session
+    /// is the one of the latest running run's provider thread, as
+    /// client-runtime's `activeProviderSession`: sessions are never
+    /// deleted, so an earlier provider's session must not speak for the
+    /// current one. With no running run, or no session known for it, the
+    /// provider reads as able.
+    pub fn can_steer(&self) -> bool {
+        let run = self
+            .entities("run")
+            .values()
+            .filter(|run| RUNNING.contains(&text(run, "status")))
+            .max_by_key(|run| number(run, "ordinal") as i64);
+        let session = run
+            .map(|run| self.entity("provider-thread", text(run, "providerThreadId")))
+            .map(|thread| self.entity("provider-session", text(thread, "providerSessionId")));
+        session.is_none_or(|session| {
+            session
+                .get("capabilities")
+                .and_then(|c| c.get("turns"))
+                .and_then(|t| t.get("supportsActiveSteering"))
+                != Some(&json!(false))
+        })
+    }
+
     fn row_time(&self, row: &Row) -> Option<DateTime<Utc>> {
         if row.kind == "fold" {
             return row.at;
@@ -2369,7 +2397,7 @@ impl Timeline {
             self.store(kind, id, next);
             return false;
         }
-        if kind == "plan" || kind == "message" {
+        if kind == "plan" || kind == "message" || kind == "provider-session" {
             // The agent's streamed replies are the turn items'; only the
             // user's messages (a queued run's text) are kept.
             if kind == "message" && text(next.as_ref().unwrap_or(&NONE), "role") != "user" {
