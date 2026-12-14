@@ -49,7 +49,7 @@ impl Example {
         Example::install_with(name, width, None, |shell| shell, &[])
     }
 
-    /// [`Example::install`], with `edit` made to its shell.qml first, as a
+    /// [`Example::install`], with `edit` made to its shell file first, as a
     /// user's copy may differ.
     fn install_edited(name: &str, width: f64, edit: impl Fn(String) -> String) -> Example {
         Example::install_with(name, width, None, edit, &[])
@@ -61,7 +61,7 @@ impl Example {
         Example::install_with(name, width, mc, |shell| shell, &[])
     }
 
-    /// [`Example::install_on`] with `edit` made to its shell.qml and `files`
+    /// [`Example::install_on`] with `edit` made to its shell file and `files`
     /// (name, content) written into the config dir beside the example's,
     /// such as a theme.json.
     fn install_with(
@@ -79,7 +79,13 @@ impl Example {
                 let path = entry.unwrap().path();
                 std::fs::copy(&path, config.join(path.file_name().unwrap())).unwrap();
             }
-            let shell = config.join("shell.qml");
+            // An example migrated to Ljós has a shell.ljos in place of its
+            // shell.qml.
+            let shell = ["shell.qml", "shell.ljos"]
+                .map(|file| config.join(file))
+                .into_iter()
+                .find(|path| path.exists())
+                .unwrap();
             let edited = edit(std::fs::read_to_string(&shell).unwrap());
             std::fs::write(&shell, edited).unwrap();
         }
