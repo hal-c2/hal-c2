@@ -18,7 +18,7 @@ ShellCard {
     readonly property bool balancing: model !== null && model.enabled
     readonly property var preferences: model ? model.preferences : []
     property bool open: false
-    readonly property var route: Shell.state.route ?? null
+    readonly property var route: Shell.state.settingsRoute ?? null
     readonly property int targetSeq: route !== null && route.targetSeq !== undefined ? route.targetSeq : 0
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")

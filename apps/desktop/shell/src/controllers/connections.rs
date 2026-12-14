@@ -298,7 +298,7 @@ impl Controller for Connections {
     }
 }
 
-const KEY_ROUTE: &str = "route";
+const KEY_ROUTE: &str = crate::controllers::navigation::SETTINGS_ROUTE;
 
 impl Connections {
     /// Open, the page watches the access list; closed, it forgets it and the

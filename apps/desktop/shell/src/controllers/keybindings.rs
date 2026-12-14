@@ -159,6 +159,8 @@ struct State {
     /// Each menu accelerator's sequence, as MENU_KEYS.
     menu_sequences: Vec<String>,
     shortcuts: Vec<Json>,
+    /// What the app menu bar shows of each command (`menu`).
+    menu: Json,
     rows: Vec<Json>,
     saving: u32,
     file_path: String,
@@ -295,6 +297,9 @@ impl Keymap {
                 };
                 if changed {
                     keymap.refresh_shortcuts(engine);
+                } else if !keymap.0.state.borrow().registering {
+                    // A title or `enabled` the menu bar shows.
+                    keymap.refresh_menu(engine);
                 }
             });
         });
@@ -672,6 +677,7 @@ impl Keymap {
     /// One entry per sequence; each flag says whether the key is the
     /// shell's with that focus.
     fn refresh_shortcuts(&self, engine: &Engine) {
+        self.refresh_menu(engine);
         let commands = Commands::of(engine);
         let focuses = [
             Focus::default(),
@@ -737,6 +743,105 @@ impl Keymap {
             let shown = Json::Array(shortcuts).to_value();
             let _ = cx.set(KeybindingsObject::SHORTCUTS, shown);
         }
+    }
+
+    /// `{command: {title, enabled, chrome, composer, editable, terminal,
+    /// preview}}` for every command in the registry, as the app menu bar
+    /// (AppMenuBar) shows it: each focus's entry is the key that runs the
+    /// command with the keyboard there, or empty. An item carries the key of
+    /// the focus it is in only, so the system's menu, which hears a key
+    /// before the window does, never takes one the focused control or
+    /// another command owns.
+    fn refresh_menu(&self, engine: &Engine) {
+        let focuses = [
+            Focus::default(),
+            Focus {
+                composer: true,
+                editable: true,
+                ..Focus::default()
+            },
+            Focus {
+                editable: true,
+                ..Focus::default()
+            },
+            Focus {
+                terminal: true,
+                ..Focus::default()
+            },
+            Focus {
+                preview: true,
+                ..Focus::default()
+            },
+        ];
+        let contexts = focuses.map(|focus| self.context(engine, focus));
+        let mut menu = serde_json::Map::new();
+        for row in Commands::of(engine).rows() {
+            // The key that runs the command with the keyboard in each
+            // place, or empty.
+            let [chrome, composer, editable, terminal, preview] = contexts.each_ref().map(|c| {
+                let sequence = self.sequence_for(&row.command, c);
+                if !sequence.is_empty() && self.resolve_in(&sequence, c) == row.command {
+                    sequence
+                } else {
+                    String::new()
+                }
+            });
+            menu.insert(
+                row.command.clone(),
+                json!({
+                    "title": row.title,
+                    "enabled": row.enabled,
+                    "chrome": chrome,
+                    "composer": composer,
+                    "editable": editable,
+                    "terminal": terminal,
+                    "preview": preview,
+                }),
+            );
+        }
+        let menu = Json::Object(menu);
+        {
+            let mut s = self.0.state.borrow_mut();
+            if s.menu == menu {
+                return;
+            }
+            s.menu = menu.clone();
+        }
+        if let Some(cx) = Keymap::object(engine) {
+            let _ = cx.set(KeybindingsObject::MENU, menu.to_value());
+        }
+    }
+
+    /// What the app menu bar shows of each command (`refresh_menu`).
+    pub fn menu(&self) -> Json {
+        self.0.state.borrow().menu.clone()
+    }
+
+    /// The sequence of the shortcut that runs `command` in `context`, or
+    /// empty: `shortcut_label`'s choice, as a sequence.
+    fn sequence_for(&self, command: &str, context: &Context) -> String {
+        let s = self.0.state.borrow();
+        let mut claimed = HashSet::new();
+        for (index, binding) in s.bindings.iter().enumerate().rev() {
+            if !keymap::evaluate(binding.when.as_ref(), context) {
+                continue;
+            }
+            let sequence = &s.sequences[index];
+            if !claimed.insert(sequence.clone()) {
+                continue;
+            }
+            if binding.command == command {
+                return sequence.clone();
+            }
+        }
+        MENU_KEYS
+            .iter()
+            .zip(&s.menu_sequences)
+            .find(|((_, menu_command), sequence)| {
+                *menu_command == command && !claimed.contains(*sequence)
+            })
+            .map(|(_, sequence)| sequence.clone())
+            .unwrap_or_default()
     }
 
     /// The label of the shortcut that runs `command` outside any focus, or
@@ -1483,6 +1588,9 @@ pub struct KeybindingsObject {
     commands: Value,
     #[qml(notify, readonly)]
     shortcuts: Value,
+    /// What the app menu bar shows of each command (`Keymap::menu`).
+    #[qml(notify, readonly)]
+    menu: Value,
     #[qml(notify, readonly)]
     bindings: Value,
     #[qml(notify, readonly)]
@@ -1501,6 +1609,7 @@ impl Default for KeybindingsObject {
         KeybindingsObject {
             commands: Value::Undefined,
             shortcuts: Value::Undefined,
+            menu: Value::Undefined,
             bindings: Value::Undefined,
             custom_count: 0,
             saving: false,

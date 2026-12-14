@@ -15,6 +15,7 @@ use hal_c2_shell::qml::Roots;
 use hal_c2_shell::runtime::{self, ShellRuntime};
 use ljos::App;
 use ljos::dev::Severity;
+use ljos::item::PointerEvent;
 use ljos::keys::KeyEvent;
 use ljos::prelude::{Engine, ObjectId, Value};
 use ljos::testing::TestWindow;
@@ -45,26 +46,30 @@ impl Example {
     /// of a user past onboarding, then the shell compiled and opened.
     /// [`DEFAULT`] copies none: the built-in shell, DefaultShell.
     fn install(name: &str, width: f64) -> Example {
-        Example::install_with(name, width, None, |shell| shell)
+        Example::install_with(name, width, None, |shell| shell, &[])
     }
 
     /// [`Example::install`], with `edit` made to its shell.qml first, as a
     /// user's copy may differ.
     fn install_edited(name: &str, width: f64, edit: impl Fn(String) -> String) -> Example {
-        Example::install_with(name, width, None, edit)
+        Example::install_with(name, width, None, edit, &[])
     }
 
     /// [`Example::install`] following the cluster through `mc`, which the
     /// test plays, in place of an MC it never reaches.
     fn install_on(name: &str, width: f64, mc: Option<Rc<FakeMc>>) -> Example {
-        Example::install_with(name, width, mc, |shell| shell)
+        Example::install_with(name, width, mc, |shell| shell, &[])
     }
 
+    /// [`Example::install_on`] with `edit` made to its shell.qml and `files`
+    /// (name, content) written into the config dir beside the example's,
+    /// such as a theme.json.
     fn install_with(
         name: &str,
         width: f64,
         mc: Option<Rc<FakeMc>>,
         edit: impl Fn(String) -> String,
+        files: &[(&str, &str)],
     ) -> Example {
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let config = home.path().join("config");
@@ -77,6 +82,9 @@ impl Example {
             let shell = config.join("shell.qml");
             let edited = edit(std::fs::read_to_string(&shell).unwrap());
             std::fs::write(&shell, edited).unwrap();
+        }
+        for (file, content) in files {
+            std::fs::write(config.join(file), content).unwrap();
         }
         std::fs::write(
             config.join("preferences.json"),
@@ -237,6 +245,19 @@ impl Example {
 
     fn width(&self, item: ObjectId) -> f64 {
         number(&self.engine, item, "width")
+    }
+
+    /// Presses and releases the left button on `item`'s middle.
+    fn click(&mut self, item: ObjectId) {
+        let (x, y) = self.at(item);
+        let (x, y) = (
+            x + self.width(item) / 2.0,
+            y + number(&self.engine, item, "height") / 2.0,
+        );
+        let now = self.window.now();
+        self.window.pointer(&PointerEvent::press(x, y, now));
+        self.window.pointer(&PointerEvent::release(x, y, now));
+        self.window.settle().unwrap();
     }
 
     fn advance(&mut self, ms: u64) {
@@ -2111,4 +2132,335 @@ fn the_minimal_example_draws_its_title_bar_at_the_top() {
         );
         fits(&example, width);
     }
+}
+
+/// The folders example following a FakeMc with a thread open.
+fn with_thread_open(width: f64) -> Example {
+    with_thread_open_and(width, &[])
+}
+
+/// [`with_thread_open`] with `files` in the config dir too.
+fn with_thread_open_and(width: f64, files: &[(&str, &str)]) -> Example {
+    use crate::workspace::{project, shell_frame, thread};
+    let mc = Rc::new(FakeMc::default());
+    let mut example =
+        Example::install_with("folders", width, Some(mc.clone()), |shell| shell, files);
+    let engine = example.engine.clone();
+    mc.frame(
+        &engine,
+        "shell",
+        "",
+        shell_frame(vec![
+            project(serde_json::json!({})),
+            thread("t1", "main", None),
+        ]),
+    );
+    Bridge::of(&engine).dispatch(
+        &engine,
+        "thread.open",
+        serde_json::json!({"key": "env-1:t1"}),
+    );
+    example.window.settle().unwrap();
+    example
+}
+
+/// Every item of the app menu bar that runs a command, with whether the
+/// registry has it.
+fn menu_commands(example: &Example) -> Vec<(String, bool)> {
+    fn walk(engine: &Engine, item: ObjectId, into: &mut Vec<(String, bool)>) {
+        if let Value::String(command) = engine.read_by_name(item, "command") {
+            let known = !matches!(
+                engine.read_by_name(item, "entry"),
+                Value::Null | Value::Undefined
+            );
+            into.push((command.to_string(), known));
+        }
+        for child in engine.children(item) {
+            walk(engine, child, into);
+        }
+    }
+    let mut found = Vec::new();
+    walk(&example.engine, menu_bar(example), &mut found);
+    found
+}
+
+#[test]
+fn every_menu_item_runs_a_command_the_shell_has() {
+    let example = with_thread_open(1280.0);
+    let items = menu_commands(&example);
+    assert!(items.len() > 40, "the menus hold {} commands", items.len());
+    let missing: Vec<_> = items
+        .iter()
+        .filter(|(_, known)| !known)
+        .map(|(command, _)| command.as_str())
+        .collect();
+    assert!(missing.is_empty(), "no such commands: {missing:?}");
+    // Each item's action is enabled as its command is: the system's menu
+    // reads it off the action, so a command that can't run is greyed out
+    // there too, and the item follows it.
+    let mut differ = Vec::new();
+    walk_items(&example, &mut |engine, item| {
+        if let Value::Object(entry) = engine.read_by_name(item, "entry") {
+            let runs = engine.read_by_name(entry, "enabled") == Value::Bool(true);
+            let acts = action_enabled(engine, item) == Value::Bool(true);
+            let shown = engine.read_by_name(item, "enabled") == Value::Bool(true);
+            if runs != acts || runs != shown {
+                differ.push(text(engine, item, "command"));
+            }
+        }
+    });
+    assert!(
+        differ.is_empty(),
+        "enabled unlike their commands: {differ:?}"
+    );
+    // One that can't run any more is greyed out.
+    let commands = hal_c2_shell::commands::Commands::of(&example.engine);
+    commands.set_enabled(&example.engine, "chat.new", false);
+    let mut example = example;
+    example.window.settle().unwrap();
+    let mut greyed = Vec::new();
+    walk_items(&example, &mut |engine, item| {
+        if text(engine, item, "command") == "chat.new" {
+            greyed.push((
+                action_enabled(engine, item),
+                engine.read_by_name(item, "enabled"),
+            ));
+        }
+    });
+    assert_eq!(greyed, vec![(Value::Bool(false), Value::Bool(false))]);
+}
+
+/// The `enabled` of the action behind a menu item, which the system's menu
+/// reads.
+fn action_enabled(engine: &Engine, item: ObjectId) -> Value {
+    match engine.read_by_name(item, "action") {
+        Value::Object(action) => engine.read_by_name(action, "enabled"),
+        other => panic!("the item has no action: {other:?}"),
+    }
+}
+
+/// The app menu bar in the example's window.
+fn menu_bar(example: &Example) -> ObjectId {
+    find_where(&example.engine, example.root, &|obj| {
+        text(&example.engine, obj, "objectName") == "appMenuBar"
+    })
+    .expect("the window has an app menu bar")
+}
+
+/// Runs `f` on every item under the app menu bar.
+fn walk_items(example: &Example, f: &mut dyn FnMut(&Engine, ObjectId)) {
+    fn walk(engine: &Engine, item: ObjectId, f: &mut dyn FnMut(&Engine, ObjectId)) {
+        f(engine, item);
+        for child in engine.children(item) {
+            walk(engine, child, f);
+        }
+    }
+    walk(&example.engine, menu_bar(example), f);
+}
+
+#[test]
+fn every_toolbar_command_is_in_the_menu_bar() {
+    let example = with_thread_open(1280.0);
+    let commands: std::collections::HashSet<String> = menu_commands(&example)
+        .into_iter()
+        .map(|(command, _)| command)
+        .collect();
+    // The header's buttons and the command each runs.
+    for (button, command) in [
+        ("sidebarHideToggle", "sidebar.toggle"),
+        ("terminalToggle", "terminal.toggle"),
+        ("threadDetailsToggle", "threadPanel.toggle"),
+        ("panelToggle", "rightPanel.toggle"),
+        ("openEditorButton", "editor.openFavorite"),
+    ] {
+        example.item(button);
+        assert!(
+            commands.contains(command),
+            "{button} runs {command}, which no menu item does"
+        );
+    }
+    for command in [
+        "navigation.back",
+        "navigation.forward",
+        "thread.stop",
+        "thread.pin",
+        "thread.settle",
+        "thread.copyReference",
+    ] {
+        assert!(commands.contains(command), "no menu item runs {command}");
+    }
+}
+
+#[test]
+fn settings_open_in_a_window_of_their_own_and_closing_it_returns_the_keys() {
+    use hal_c2_shell::commands::Commands;
+    use ljos_controls::{WindowRequest, WindowSystem};
+
+    let mut example = with_thread_open(1280.0);
+    let engine = example.engine.clone();
+    let system = WindowSystem::of(&engine);
+    // As on a Mac.
+    engine
+        .write_by_name(example.root, "settingsWindow", Value::Bool(true))
+        .unwrap();
+    example.window.settle().unwrap();
+    let settings = find_where(&engine, example.root, &|obj| {
+        text(&engine, obj, "objectName") == "settingsWindow"
+    })
+    .expect("the shell has a settings window");
+    let shown = || engine.read_by_name(settings, "visible") == Value::Bool(true);
+    let run = |example: &mut Example, command: &str| {
+        assert!(
+            Commands::of(&engine).run(&engine, command),
+            "{command} runs"
+        );
+        example.window.settle().unwrap();
+    };
+    assert!(!shown());
+    system.take_requests();
+
+    // ⌘, opens it and gives it the keys; the thread stays in the window.
+    run(&mut example, "settings.open");
+    assert!(shown());
+    assert!(
+        system
+            .take_requests()
+            .contains(&(settings, WindowRequest::Activate)),
+        "the settings window takes the keys"
+    );
+    assert_eq!(
+        Bridge::of(&engine).published(&engine, "route").unwrap()["kind"],
+        "thread",
+        "the main window keeps its thread"
+    );
+    assert_eq!(text(&engine, example.root, "settingsActive"), "false");
+    // Titled by its pane.
+    Bridge::of(&engine).dispatch(
+        &engine,
+        "settings.navigate",
+        serde_json::json!({"to": "/settings/keybindings"}),
+    );
+    example.window.settle().unwrap();
+    assert_eq!(text(&engine, settings, "title"), "Keybindings");
+
+    // A second ⌘, brings it forward.
+    system.take_requests();
+    run(&mut example, "settings.open");
+    let requests = system.take_requests();
+    assert!(requests.contains(&(settings, WindowRequest::Raise)));
+    assert!(requests.contains(&(settings, WindowRequest::Activate)));
+    assert_eq!(text(&engine, settings, "title"), "Keybindings");
+
+    // Closing it hands the keys back to the thread's window.
+    call(&engine, settings, "close", &[]);
+    example.window.settle().unwrap();
+    assert!(!shown());
+    assert!(
+        system
+            .take_requests()
+            .contains(&(example.root, WindowRequest::Activate)),
+        "the thread window gets the keys back"
+    );
+    let closed = Bridge::of(&engine).published(&engine, "settingsRoute");
+    assert_eq!(closed.unwrap()["kind"], "none");
+}
+
+/// The theme.json of a theme that puts the menus in the window.
+const MENUS_IN_THE_WINDOW: (&str, &str) = ("theme.json", r#"{"window":{"menuBar":true}}"#);
+
+#[test]
+fn the_menus_show_in_the_window_off_macos_only_when_the_theme_asks() {
+    for (files, shown) in [(&[][..], false), (&[MENUS_IN_THE_WINDOW][..], true)] {
+        let example = with_thread_open_and(1280.0, files);
+        let bar = menu_bar(&example);
+        assert_eq!(example.shown(bar), shown, "with {files:?}");
+    }
+}
+
+/// The Edit menu in the window takes the keyboard as it opens, as the bar
+/// does when it is clicked: its items still act on the field the user was
+/// in.
+#[test]
+fn the_edit_menu_in_the_window_edits_the_field_the_user_was_in() {
+    let mut example = with_thread_open_and(1280.0, &[MENUS_IN_THE_WINDOW]);
+    let engine = example.engine.clone();
+    let bar = menu_bar(&example);
+    let input = find_where(&engine, example.root, &|obj| {
+        engine.read_by_name(obj, "composerInput") == Value::Bool(true)
+    })
+    .expect("the composer's input");
+    engine
+        .write_by_name(input, "text", Value::from("hello"))
+        .unwrap();
+    engine
+        .invoke_by_name(input, "forceActiveFocus", &[])
+        .unwrap();
+    engine.invoke_by_name(input, "selectAll", &[]).unwrap();
+    example.window.settle().unwrap();
+
+    let edit = find_where(&engine, bar, &|obj| {
+        text(&engine, obj, "objectName") == "editMenu"
+    })
+    .expect("the Edit menu");
+    let title = find_where(&engine, bar, &|obj| {
+        engine.read_by_name(obj, "menu") == Value::Object(edit)
+            && text(&engine, obj, "text") == "Edit"
+    })
+    .expect("the Edit menu's title in the bar");
+    example.click(title);
+    assert_eq!(engine.read_by_name(edit, "visible"), Value::Bool(true));
+    assert_eq!(
+        engine.read_by_name(example.root, "editableFocused"),
+        Value::Bool(false),
+        "the menu has the keyboard"
+    );
+
+    let item = |label: &str| {
+        find_where(&engine, edit, &|obj| {
+            text(&engine, obj, "text") == label
+                && !matches!(
+                    engine.read_by_name(obj, "action"),
+                    Value::Null | Value::Undefined
+                )
+        })
+        .unwrap_or_else(|| panic!("the Edit menu has {label}"))
+    };
+    let copy = item("Copy");
+    assert_eq!(action_enabled(&engine, copy), Value::Bool(true));
+    assert_eq!(action_enabled(&engine, item("Cut")), Value::Bool(true));
+    example.click(copy);
+    assert_eq!(
+        ljos_quick::text_input::Clipboard::of(&engine).text(),
+        "hello",
+        "Copy copied the composer's selection"
+    );
+    assert_eq!(engine.read_by_name(edit, "visible"), Value::Bool(false));
+
+    // Once the keyboard is somewhere that isn't a field or the menus, the
+    // Edit menu has nothing to act on.
+    engine.invoke_by_name(bar, "forceActiveFocus", &[]).unwrap();
+    engine
+        .invoke_by_name(example.centre(), "forceActiveFocus", &[])
+        .unwrap();
+    example.window.settle().unwrap();
+    assert_eq!(engine.read_by_name(bar, "field"), Value::Null);
+}
+
+#[test]
+fn the_view_menu_offers_to_hide_the_preview_once_it_is_open() {
+    let mut example = with_thread_open(1280.0);
+    let label = |example: &Example| {
+        let mut found = Vec::new();
+        walk_items(example, &mut |engine, item| {
+            if text(engine, item, "command") == "preview.toggle" {
+                found.push(text(engine, item, "text"));
+            }
+        });
+        found
+    };
+    assert_eq!(label(&example), ["Show Preview"]);
+    let commands = hal_c2_shell::commands::Commands::of(&example.engine);
+    assert!(commands.run(&example.engine, "preview.toggle"));
+    example.window.settle().unwrap();
+    assert_eq!(label(&example), ["Hide Preview"]);
 }
