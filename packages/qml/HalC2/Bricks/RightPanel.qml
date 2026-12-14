@@ -96,9 +96,7 @@ Rectangle {
             // Over the body, which its hairline overlaps.
             z: 1
             Layout.fillWidth: true
-            Layout.preferredHeight: panel.headerHeight
-            Layout.minimumHeight: panel.headerHeight
-            Layout.maximumHeight: panel.headerHeight
+            implicitHeight: panel.headerHeight
 
             // The header's hairline, level with the thread's: the first row
             // under the header, as the timeline's cut edge is.
@@ -222,14 +220,23 @@ Rectangle {
                         iconName: tab.iconName
                     }
 
-                    Row {
+                    Item {
                         id: tabRow
 
+                        readonly property real labelX: tab.iconName.length > 0 ? tabIcon.width + Theme.space.sm : 0
+                        readonly property real labelW: renameField.visible ? renameField.width : titleText.width
+
                         anchors.centerIn: parent
-                        spacing: Theme.space.sm
+                        implicitWidth: labelX + labelW + Theme.space.sm + tabCloseBtn.width
+                        width: implicitWidth
+                        implicitHeight: Math.max(tab.iconName.length > 0 ? tabIcon.height : 0, renameField.visible ? renameField.height : titleText.implicitHeight, tabCloseBtn.height)
+                        height: implicitHeight
 
                         ShellIcon {
+                            id: tabIcon
+
                             visible: tab.iconName.length > 0
+                            x: 0
                             name: tab.iconName
                             size: Theme.icon.sm
                             color: tab.active ? panel.foreground : panel.muted
@@ -240,6 +247,7 @@ Rectangle {
                             id: titleText
 
                             visible: panel.editingId !== tab.modelData.id
+                            x: tabRow.labelX
                             text: tab.modelData.title
                             width: Math.min(implicitWidth, 3.5 * Theme.space.xxl)
                             elide: Text.ElideRight
@@ -262,6 +270,7 @@ Rectangle {
 
                             objectName: "panelRename-" + tab.modelData.id
                             visible: panel.editingId === tab.modelData.id
+                            x: tabRow.labelX
                             width: 3.5 * Theme.space.xxl
                             anchors.verticalCenter: parent.verticalCenter
                             property bool cancelled: false
@@ -290,7 +299,10 @@ Rectangle {
                         }
 
                         ShellButton {
+                            id: tabCloseBtn
+
                             objectName: "panelClose-" + tab.modelData.id
+                            x: tabRow.labelX + tabRow.labelW + Theme.space.sm
                             subtle: true
                             iconName: "x"
                             iconSize: Theme.icon.sm
@@ -482,13 +494,17 @@ Rectangle {
         }
 
         // The shown tab's body, kept while another tab shows (PanelBodies).
-        PanelBodySlot {
-            objectName: "panelBodySlot"
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: panel.open
-            bodies: panel.pool
-            tabId: panel.open ? panel.activeId : ""
+
+            PanelBodySlot {
+                objectName: "panelBodySlot"
+                anchors.fill: parent
+                visible: panel.open
+                bodies: panel.pool
+                tabId: panel.open ? panel.activeId : ""
+            }
         }
 
         // The thread side-panel slot: parts running plugins contribute beside
@@ -506,7 +522,6 @@ Rectangle {
             Layout.leftMargin: Theme.space.md
             Layout.rightMargin: Theme.space.md
             Layout.bottomMargin: Theme.space.md
-            Layout.preferredHeight: implicitHeight
             slotData: ({
                     "threadKey": panel.model?.threadKey ?? "",
                     "threadId": (panel.model?.threadKey ?? "").slice((panel.model?.threadKey ?? "").indexOf(":") + 1)
