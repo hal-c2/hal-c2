@@ -140,6 +140,10 @@ mod CODE-REVIEW-CLAIMS is
   --- X's review failed for want of a sandbox ("unboxed"); X was told of a machine
   --- that connected ({:nodeup, ...}); X's run is offering it again ("reoffer").
   ops sbf up ro : Id -> Item [ctor] .
+  --- A peer's plugin started, or came to open review sandboxes (started/0), and X has
+  --- not handled it yet (:peer_started); X heard it while it offered its review again,
+  --- which is offered once more if that offer fails (reoffer_again).
+  ops hi ra : Id -> Item [ctor] .
   --- How many looks X applied, up to five: a ghost for the cycle check.
   op polls : Id Nat -> Item [ctor] .
   --- The check's switch: handed/3 left out, as before #1836.
@@ -159,6 +163,8 @@ mod CODE-REVIEW-CLAIMS is
   op stumbles : Id -> Item [ctor] .
   --- The machine that finds once that it cannot open review sandboxes after all.
   op unable : Id -> Item [ctor] .
+  --- X, which cannot open review sandboxes, comes to once.
+  op heals : Id -> Item [ctor] .
 
   --- A review's life after its claim (a failed turn, the report, the post) happens; the
   --- checks that reviews get done leave it out, as nothing in it gives a claim up.
@@ -538,6 +544,8 @@ mod CODE-REVIEW-CLAIMS is
   --- A review being offered again (reoffer/1) is loaded failed as it was, its sandbox
   --- failure with it (load/0), so it is offered again.
   eq lose(X, ro(X) C) = lose(X, once(sbf(X), C)) .
+  eq lose(X, hi(X) C) = lose(X, C) .
+  eq lose(X, ra(X) C) = lose(X, C) .
   eq lose(X, looks(X, lk(K, Ms, Se, B) ; Ls) C) = lose(X, looks(X, Ls) C) .
   eq lose(X, C) = C [owise] .
 
@@ -689,8 +697,12 @@ mod CODE-REVIEW-CLAIMS is
   rl [unoffered] :
     { run(X, offer(noids)) ro(X) mc(X, true, N, R) C }
     => { if st(R) == running
-         then once(sbf(X), set(X, R, unoffer(R), mc(X, true, N, R) C))
+         then onceMore(X, once(sbf(X), set(X, R, unoffer(R), mc(X, true, N, R) C)))
          else mc(X, true, N, R) C fi } .
+  --- ... and offered once more if a peer started as it was offered.
+  op onceMore : Id Conf -> Conf .
+  eq onceMore(X, ra(X) C) = once(up(X), C) .
+  eq onceMore(X, C) = C [owise] .
   op reoffering : Id Conf -> Bool .
   eq reoffering(X, ro(X) C) = true .
   eq reoffering(X, C) = false [owise] .
@@ -765,8 +777,11 @@ mod CODE-REVIEW-CLAIMS is
   crl [reoffer] :
     { up(X) sbf(X) mc(X, true, N, rv(failed, Cl, S, S, E, Ho)) C }
     => { pump(X, set(X, rv(failed, Cl, S, S, E, Ho), queued(rv(failed, false, S, S, E, Ho)),
-           mc(X, true, N, rv(failed, Cl, S, S, E, Ho)) ro(X) giveBack(X, S, C))) }
+           mc(X, true, N, rv(failed, Cl, S, S, E, Ho)) ro(X) giveBack(X, S, unra(X, C)))) }
     if not stopped(X, C) .
+  op unra : Id Conf -> Conf .
+  eq unra(X, ra(X) C) = C .
+  eq unra(X, C) = C [owise] .
   crl [reoffer] : { up(X) C } => { C } if not offerable(X, C) .
   op offerable : Id Conf -> Bool .
   ceq offerable(X, sbf(X) mc(X, true, N, rv(failed, Cl, S, S, E, Ho)) C) = true if not stopped(X, C) .
@@ -1022,13 +1037,33 @@ mod CODE-REVIEW-CLAIMS is
   --- then a first :poll, and handle_continue :announce tells the connected machines.
   rl [restart] :
     { mc(X, false, N, R) poll(X, Pl) C }
-    => { pings(near(X, C), boot(X, mc(X, true, true, reload(R)) poll(X, armed) C)) } .
+    => { hello(X, pings(near(X, C), boot(X, mc(X, true, true, reload(R)) poll(X, armed) C))) } .
+  --- ... and started/0 on each, as :peer_started, which only a review that failed for
+  --- want of a sandbox, or is offered again, acts on (as wake/2, only in the checks of
+  --- reoffer/1).
+  op hello : Id Conf -> Conf .
+  eq hello(X, rejoins C) = his(near(X, rejoins C), rejoins C) .
+  eq hello(X, C) = C [owise] .
+  op his : Ids Conf -> Conf .
+  eq his(noids, C) = C .
+  eq his(Y & I, mc(Y, true, N, R) C) = his(I, once(hi(Y), mc(Y, true, N, R) C)) .
+  eq his(Y & I, C) = his(I, C) [owise] .
+  --- handle_info :peer_started: a review being offered again is marked to be offered
+  --- once more, and one that failed for want of a sandbox is offered (reoffer/1).
+  rl [peer-started] : { hi(X) C } => { wake(X, mark(X, C)) } .
+  op mark : Id Conf -> Conf .
+  eq mark(X, ro(X) C) = once(ra(X), ro(X) C) .
+  eq mark(X, C) = C [owise] .
   --- init/1: the machines connected before the plugin started send it no {:nodeup, ...},
   --- so it sends itself :reoffer, which only a review that failed for want of a sandbox
   --- acts on (as wake/2, only in the checks of reoffer/1).
   op boot : Id Conf -> Conf .
   ceq boot(X, rejoins sbf(X) C) = once(up(X), rejoins sbf(X) C) if near(X, C) =/= noids .
   eq boot(X, C) = C [owise] .
+
+  --- A machine that could not open review sandboxes comes to (its gateway started, say),
+  --- seen at its next look ({:sandboxes, true}), and tells its peers as a start does.
+  rl [mend] : { mc(X, true, true, R) nosb(X) heals(X) C } => { hello(X, mc(X, true, true, R) C) } .
 
   rl [partition] : { link(X, Y) splits(s F) C } => { sever(X, Y, link(X, Y) C) splits(F) } .
   rl [partition] : { link(X, Y) drops(X, Y) C } => { sever(X, Y, link(X, Y) C) } .
@@ -1151,6 +1186,29 @@ mod CODE-REVIEW-CLAIMS is
          looks(a, nolook) nosb(a) sbf(a) made(a, h1)
          mc(b, true, true, unknown) poll(b, spent) looks(b, nolook)
          link(a, b) gh(h1) periodic(0) free rejoins (if B then stumbles(a) else empty fi) } .
+  --- The same, a's plugin running throughout as b's restarts (#2583).
+  op peerRestarted : -> Sys .
+  eq peerRestarted =
+       { mc(a, true, true, rv(failed, true, h1, h1, nobody, nohold)) poll(a, spent)
+         looks(a, nolook) nosb(a) sbf(a) made(a, h1)
+         mc(b, false, true, unknown) poll(b, spent) looks(b, nolook)
+         link(a, b) gh(h1) periodic(0) free rejoins } .
+  --- The same, a already offering the review again as b's plugin, down, restarts: b
+  --- refuses the offer, and tells a it started before a hears that (#2583).
+  op peerOffered : -> Sys .
+  eq peerOffered =
+       { mc(a, true, true, rv(running, false, h1, h1, nobody, nohold)) poll(a, spent)
+         looks(a, nolook) nosb(a) run(a, fetch) ro(a)
+         mc(b, false, true, unknown) poll(b, spent) looks(b, nolook)
+         link(a, b) gh(h1) periodic(0) free rejoins } .
+  --- The same, both running throughout as b, which could not open review sandboxes,
+  --- comes to (#2583).
+  op mended : -> Sys .
+  eq mended =
+       { mc(a, true, true, rv(failed, true, h1, h1, nobody, nohold)) poll(a, spent)
+         looks(a, nolook) nosb(a) sbf(a) made(a, h1)
+         mc(b, true, true, unknown) poll(b, spent) looks(b, nolook) nosb(b) heals(b)
+         link(a, b) gh(h1) periodic(0) free rejoins } .
 
   --- b has the review queued behind another of its reviews, and a shows it there.
   op behind : Nat Nat Nat -> Sys .
@@ -1312,6 +1370,9 @@ mod CODE-REVIEW-CLAIMS is
   eq renamedItem(sbf(X), Pm) = sbf(X @ Pm) .
   eq renamedItem(up(X), Pm) = up(X @ Pm) .
   eq renamedItem(ro(X), Pm) = ro(X @ Pm) .
+  eq renamedItem(hi(X), Pm) = hi(X @ Pm) .
+  eq renamedItem(ra(X), Pm) = ra(X @ Pm) .
+  eq renamedItem(heals(X), Pm) = heals(X @ Pm) .
   eq renamedItem(polls(X, F), Pm) = polls(X @ Pm, F) .
   eq renamedItem(bm(X, P, Sts, I, F), Pm) = bm(X @ Pm, P, startsAs(Sts, Pm), idsAs(I, Pm), F) .
   eq renamedItem(asks(X, F), Pm) = asks(X @ Pm, F) .

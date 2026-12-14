@@ -92,10 +92,11 @@ defmodule HalC2.ProviderUsageLimits do
 
   @doc """
   Records the account a probe saw for `instance` (`auth` fields); a signed-out one
-  also has the `message` telling the user how to sign in.
+  also has the `message` telling the user how to sign in. `key` tells apart accounts
+  with no email, such as two API keys (a short hash, never published); nil for none.
   """
-  def remember_account(instance, account),
-    do: GenServer.cast(__MODULE__, {:account, instance, account})
+  def remember_account(instance, account, key \\ nil),
+    do: GenServer.cast(__MODULE__, {:account, instance, account, key})
 
   @doc """
   The sign-in status a probe last recorded for `instance`
@@ -396,19 +397,21 @@ defmodule HalC2.ProviderUsageLimits do
   # (`HalC2.Plugins.provider_account/1`): not on its first sighting since this process
   # started, not on a sign-out, and not when only the plan or label of the same account
   # changed. A sign-out keeps the last account, so signing back in to it is no change.
-  defp signed_in(instance, account) do
-    with who when who != nil <- identity(account) do
+  defp signed_in(instance, account, key) do
+    with who when who != nil <- identity(account, key) do
       before = lookup({:signed_in, instance})
       :ets.insert(__MODULE__, {{:signed_in, instance}, who})
       if before not in [nil, who], do: HalC2.Plugins.provider_account(instance)
     end
   end
 
-  # The account's email, or for one without (an API key, a cloud provider) its kind.
-  defp identity(%{"status" => "unauthenticated"}), do: nil
-  defp identity(%{"email" => email}) when is_binary(email) and email != "", do: email
-  defp identity(%{"type" => type}) when is_binary(type), do: {:type, type}
-  defp identity(_account), do: nil
+  # The account's email, or for one without (an API key, a cloud provider) its kind and
+  # the key's hash, so swapping one API key for another is another account (#2326).
+  defp identity(%{"status" => "unauthenticated"}, _key), do: nil
+  defp identity(%{"email" => email}, _key) when is_binary(email) and email != "", do: email
+  defp identity(%{"type" => type}, nil) when is_binary(type), do: {:type, type}
+  defp identity(%{"type" => type}, key) when is_binary(type), do: {:type, type, key}
+  defp identity(_account, _key), do: nil
 
   # --- server --------------------------------------------------------------------
 
@@ -501,10 +504,24 @@ defmodule HalC2.ProviderUsageLimits do
     do: "The reset was applied, but Codex could not confirm the new limits. Refresh to check."
 
   @impl true
-  def handle_cast({key, instance, value}, state) when key in [:account, :commands] do
-    if lookup({key, instance}) != value do
-      :ets.insert(__MODULE__, {{key, instance}, value})
-      if key == :account, do: signed_in(instance, value)
+  def handle_cast({:account, instance, account, key}, state) do
+    if lookup({:account, instance}) != account do
+      :ets.insert(__MODULE__, {{:account, instance}, account})
+      HalC2.Settings.notify_providers()
+    end
+
+    # Outside the check: another API key leaves the published account as it was.
+    signed_in(instance, account, key)
+    {:noreply, state}
+  end
+
+  # A cast queued across a hot upgrade, from before accounts carried a key.
+  def handle_cast({:account, instance, account}, state),
+    do: handle_cast({:account, instance, account, nil}, state)
+
+  def handle_cast({:commands, instance, value}, state) do
+    if lookup({:commands, instance}) != value do
+      :ets.insert(__MODULE__, {{:commands, instance}, value})
       HalC2.Settings.notify_providers()
     end
 

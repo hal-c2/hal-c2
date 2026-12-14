@@ -16,7 +16,7 @@ defmodule HalC2.CodeReviewPropTest do
   checked out and never runs it here), hold checkouts at the fetch and posts at
   GitHub, end a run held at its fetch (it exits, or runs past its start's deadline,
   which a run that began already ignores, or is killed inside its claim's lock), refuse
-  posts, look
+  posts, refuse comments on a file too large to diff (they go into the body), look
   for pull requests, start, retry, stop (once as a run reads the pull request), report,
   dismiss, discard and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
@@ -25,8 +25,9 @@ defmodule HalC2.CodeReviewPropTest do
   reviews run on; a limit a run of the old model hits after
   that only queues it; a queued review the user asks to start now starts next),
   answer a superseded post late, comment the review command and label pull requests,
-  change settings (also while a look reads GitHub), turn the plugin off and on, and
-  crash it. After every step:
+  change settings (also while a look reads GitHub), turn the plugin off and on, hand
+  this machine a running review to be sandboxed (refused, as it runs outside one, and
+  sandboxed from its next run on), and crash it. After every step:
 
   - one review runs per pull request: each run has a thread of its own once it starts
     and none before, and a retry replaces a run rather than adding one;
@@ -373,6 +374,42 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
   end
 
+  # #2584 (#2333's fix): a review handed over to be sandboxed while it runs here
+  # outside one is refused, the run going on, and its next run is sandboxed. Found by
+  # this property: the refusal kept that mark unsaved, and a restart lost it.
+  test "a review handed over to be sandboxed while it runs here unsandboxed is refused" do
+    replay([
+      {:start, ["acme/api#1"]},
+      {:take, ["acme/api#1"]},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:retry, ["acme/api#1"]}
+    ])
+
+    replay([
+      {:start, ["acme/api#1"]},
+      {:take, ["acme/api#1"]},
+      {:crash, []},
+      {:retry, ["acme/api#1"]}
+    ])
+  end
+
+  # #2588: GitHub refused the whole review over a comment on a file too large to diff.
+  # The comments go into the body, of a post held at GitHub or refused as well.
+  test "comments on a file GitHub will not diff go into the body of the post" do
+    replay([
+      {:too_large, [true]},
+      {:start, ["acme/api#1"]},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:publish, ["acme/api#1", true]},
+      {:start, ["acme/api#2"]},
+      {:report, [{"acme/api#2", 1}, :findings]},
+      {:gate, [:closed]},
+      {:publish, ["acme/api#2", true]},
+      {:refuse, [true]},
+      {:gate, [:open]}
+    ])
+  end
+
   # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
   test "a run held at its fetch that is stopped ends its fetch" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
@@ -622,6 +659,7 @@ defmodule HalC2.CodeReviewPropTest do
       github: MapSet.new(),
       gate: :open,
       refusing: false,
+      too_large: false,
       hold: false,
       held_runs: [],
       held_pubs: [],
@@ -703,6 +741,7 @@ defmodule HalC2.CodeReviewPropTest do
         {1, {:call, __MODULE__, :sweep, []}}
       ] ++
         if(m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
+        if(running != [], do: [{1, {:call, __MODULE__, :take, [elements(running)]}}], else: []) ++
         if(waiting != [], do: [{1, {:call, __MODULE__, :age, [elements(waiting)]}}], else: []) ++
         if(launched != [],
           do: [
@@ -735,6 +774,7 @@ defmodule HalC2.CodeReviewPropTest do
       {1, {:call, __MODULE__, :codex, [boolean()]}},
       {2, {:call, __MODULE__, :gate, [oneof([:open, :closed])]}},
       {1, {:call, __MODULE__, :refuse, [boolean()]}},
+      {1, {:call, __MODULE__, :too_large, [boolean()]}},
       {2, {:call, __MODULE__, :hold, [boolean()]}},
       {2, {:call, __MODULE__, :hand_login, [oneof([:hubot, :impostor, :nobody])]}},
       {2,
@@ -790,6 +830,9 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp allowed?(m, {:call, _, :enable, _}), do: not m.enabled
   defp allowed?(m, {:call, _, :crash, _}), do: m.enabled and m.crashes < 2
+
+  defp allowed?(m, {:call, _, :take, [key]}),
+    do: m.enabled and match?(%{status: :running}, m.reviews[key])
 
   defp allowed?(m, {:call, _, cmd, [{key, k} | _]})
        when cmd in [:report, :turn_finished, :limited],
@@ -975,6 +1018,12 @@ defmodule HalC2.CodeReviewPropTest do
         {m, :error}
     end
   end
+
+  # Another machine hands over the review of `key` to be sandboxed while it runs here,
+  # which (this MC opening none) is outside a sandbox: refused, the run goes on, and
+  # every later run of it is sandboxed, so fails at its sandbox once checked out.
+  defp step(m, {:call, _, :take, [key]}),
+    do: {put_review(m, key, Map.put(m.reviews[key], :sandbox, true)), :error}
 
   defp step(m, {:call, _, :discard, [key]}) do
     case m.reviews[key] do
@@ -1262,6 +1311,7 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   defp step(m, {:call, _, :refuse, [refusing]}), do: {%{m | refusing: refusing}, :ok}
+  defp step(m, {:call, _, :too_large, [on]}), do: {%{m | too_large: on}, :ok}
   defp step(m, {:call, _, :hand_login, [holder]}), do: {%{m | holder: holder}, :ok}
   defp step(m, {:call, _, :hold, [true]}), do: {%{m | hold: true}, :ok}
 
@@ -1638,7 +1688,7 @@ defmodule HalC2.CodeReviewPropTest do
                model: m.settings.model,
                run: length(runs),
                launched:
-                 {r.trusted, r.approved, m.settings.here,
+                 {r.trusted, r.approved, m.settings.here and r[:sandbox] != true,
                   m.settings.new_pushes and not m.settings.rebases, r.read},
                started: m.tick,
                stopped: false,
@@ -1794,11 +1844,11 @@ defmodule HalC2.CodeReviewPropTest do
         {put_review(m, key, %{r | status: :published, publish_error: false}), :ok}
 
       m.gate == :closed ->
-        m = %{m | posts: m.posts ++ [sent]}
+        m = %{m | posts: m.posts ++ sent(m, sent)}
         {%{m | held_pubs: m.held_pubs ++ [{key, r.run, r.reviewed, m.refusing}]}, :held}
 
       true ->
-        m = %{m | posts: m.posts ++ [sent]}
+        m = %{m | posts: m.posts ++ sent(m, sent)}
 
         {complete(m, key, r.run, r.reviewed, m.refusing), if(m.refusing, do: :error, else: :ok)}
     end
@@ -1812,13 +1862,19 @@ defmodule HalC2.CodeReviewPropTest do
         if {key, reviewed} in m.github do
           put_review(m, key, %{r | status: :published, publish_error: false})
         else
-          complete(%{m | posts: m.posts ++ [sent]}, key, run, reviewed, m.refusing)
+          complete(%{m | posts: m.posts ++ sent(m, sent)}, key, run, reviewed, m.refusing)
         end
 
       _ ->
         m
     end
   end
+
+  # What GitHub is sent for one post: while it will not diff src/limits.ts, where the
+  # kept line comments are, it refuses the post with them, and they go into the body of
+  # the one sent after (#2588). That one is held or refused as any post is.
+  defp sent(%{too_large: true}, sent) when elem(sent, 2) > 0, do: [sent, put_elem(sent, 2, 0)]
+  defp sent(_m, sent), do: [sent]
 
   # The line a post opens with, after its heading: the findings of a report the user
   # kept, where a report with findings has a high one and an unrated one on lines
@@ -2043,6 +2099,16 @@ defmodule HalC2.CodeReviewPropTest do
 
   def discard(key), do: observe(discarding(key))
 
+  # The take another machine's handoff sends this one (`take/1`) of a review that must
+  # be sandboxed. `take/1` itself refuses it here before the plugin's server hears of
+  # it, as this MC can open no sandbox; the server's own refusal of a review it runs
+  # outside one is what this checks.
+  def take(key) do
+    {repo, number} = @prs[key]
+    pr = %{"key" => key, "repository" => "acme/" <> repo, "number" => number, "sandbox" => true}
+    observe(reply(GenServer.call(@server, {:take, pr, "watch"})))
+  end
+
   # A run held at its fetch is ended by the Stop (#1855): it goes, and its held git
   # with it, rather than fetching on to its deadline. Every run the server still tracks
   # once the plugin settled is one held at its fetch or one behind it on the clone's
@@ -2067,7 +2133,7 @@ defmodule HalC2.CodeReviewPropTest do
       receive do
         {:DOWN, ^ref, :process, _, _} -> :ok
       after
-        @settle_ms -> problem("the run of #{key} held at its fetch outlived its Stop")
+        @hang_ms -> problem("the run of #{key} held at its fetch outlived its Stop")
       end
     end
 
@@ -2617,6 +2683,13 @@ defmodule HalC2.CodeReviewPropTest do
 
   def refuse(refusing) do
     put_world(%{Process.get(:cr_world) | refusing: refusing})
+    observe(:ok)
+  end
+
+  # GitHub calls src/limits.ts too large to diff, and refuses any review with a comment
+  # on it at once, held or not (#2588).
+  def too_large(on) do
+    put_world(%{Process.get(:cr_world) | too_large: on})
     observe(:ok)
   end
 
@@ -3267,6 +3340,7 @@ defmodule HalC2.CodeReviewPropTest do
            }}
         ),
       refusing: false,
+      too_large: false,
       holder: :hubot
     })
 
@@ -3398,6 +3472,14 @@ defmodule HalC2.CodeReviewPropTest do
       }
     }
 
+    too_large = %{
+      "args" => ["--method POST", "pulls/"],
+      "stdin" => [~s("path":"src/limits.ts")],
+      "exit" => 1,
+      "stderr" =>
+        "gh: Unprocessable Entity: Diff entry src/limits.ts diff is too large (HTTP 422)\n"
+    }
+
     # The reviews of each pull request GitHub took, read before a post.
     taken = fx_path("taken.jsonl")
 
@@ -3444,6 +3526,7 @@ defmodule HalC2.CodeReviewPropTest do
         trust(world) ++
         activity ++
         [permissions_rule()] ++
+        if(world.too_large, do: [too_large], else: []) ++
         if(world.refusing, do: [refusal], else: []) ++
         [
           %{

@@ -11,8 +11,10 @@ defmodule HalC2.OpenShellReviewPropTest do
 
     * a review opens once: a thread stopped before its sandbox was made gets none
       while its end is kept;
-    * a review whose setup calls the gateway answered too late, a provider made
-      before its answer was lost among them, still opens once tried again (#1900);
+    * a review whose setup calls the gateway answered too late, a provider or sandbox
+      made before its answer was lost among them, still opens once tried again
+      (#1900), as does one whose sandbox Podman refused as busy, its record kept
+      (#2543);
     * a review whose caller ends while its sandbox is made leaves no sandbox, provider
       or token, and its thread ends as a close ends it, so no later opening of it is
       taken by that deletion (#2007);
@@ -56,8 +58,15 @@ defmodule HalC2.OpenShellReviewPropTest do
   @budget 100
   @threads ~w(T1 T2 T3)
   @owners ~w(code-review other)
-  # Setup calls whose answers come too late, fewer for each than `Review` tries it.
-  @losses [[], ["CreateProvider"], ~w(GetProviderProfile CreateProvider CreateProvider)]
+  # Setup calls whose answers come too late, fewer for each than `Review` tries it, and
+  # creates Podman refuses as busy (`:busy`, each keeping the gateway's record).
+  @losses [
+    [],
+    ["CreateProvider"],
+    ~w(GetProviderProfile CreateProvider CreateProvider),
+    ["CreateSandbox"],
+    [:busy, :busy]
+  ]
 
   property "a review sandbox is open exactly while its review is, and ends once",
     numtests: HalC2.Prop.numtests(25),
@@ -431,10 +440,13 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  # The gateway answers each of `lost` too late once, having done it.
+  # The gateway answers each of `lost` too late once, having done it, and refuses as
+  # many sandbox creates as `lost` has `:busy`, keeping their records (#2543).
   def open(t, owner, lost) do
     g = Process.get(:review_prop).gateway
+    {busy, lost} = Enum.split_with(lost, &(&1 == :busy))
     FakeOpenShell.lose(g, lost)
+    FakeOpenShell.busy(g, length(busy))
 
     observe(
       fn ->
@@ -442,6 +454,7 @@ defmodule HalC2.OpenShellReviewPropTest do
           Review.open(Map.put(spec(t), :owner, owner))
         after
           FakeOpenShell.lose(g, [])
+          FakeOpenShell.busy(g, 0)
         end
       end,
       []
