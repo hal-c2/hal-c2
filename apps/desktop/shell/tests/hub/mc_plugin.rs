@@ -234,6 +234,44 @@ fn a_page_shows_once_all_the_files_of_its_plugin_have_come_and_they_are_kept() {
 }
 
 #[test]
+fn a_page_in_ljos_is_kept_and_shown_by_its_own_name() {
+    let (hub, cache) = hub("ljos");
+    let mut plugin = reviews("r1");
+    plugin["contributes"]["pages"][0]["qml"] = json!("Inbox.ljos");
+    plugin["contributes"]["slots"][0]["qml"] = json!("Slot.ljos");
+    plugins(&hub, "env-1", vec![plugin]);
+    let mut paths = asked(&hub, "env-1");
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "Header.qml",
+            "Inbox.ljos",
+            "Mark.qml",
+            "Slot.ljos",
+            "icon.svg"
+        ]
+    );
+    serve(&hub, "env-1", "Inbox.ljos", "r1", "Item {}");
+    for path in ["Header.qml", "Mark.qml", "Slot.ljos", "icon.svg"] {
+        serve(&hub, "env-1", path, "r1", "x");
+    }
+    let shown = state(&hub);
+    let kept = cache.join("env-1/reviews/r1/running/Inbox.ljos");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "Item {}");
+    assert_eq!(
+        shown["pages"][0]["url"],
+        format!("file://{}", kept.display())
+    );
+    assert!(
+        shown["slots"][0]["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("/running/Slot.ljos")),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_file_is_not_asked_for_again_and_a_new_revision_replaces_the_old_ones_files() {
     let (hub, cache) = hub("revisions");
     plugins(&hub, "env-1", vec![reviews("r1")]);
