@@ -1034,3 +1034,97 @@ fn the_minimal_example_draws_its_title_bar_at_the_top() {
         fits(&example, width);
     }
 }
+
+/// The folders example following a FakeMc with a thread open.
+fn with_thread_open(width: f64) -> Example {
+    use crate::workspace::{project, shell_frame, thread};
+    let mc = Rc::new(FakeMc::default());
+    let mut example = Example::install_on("folders", width, Some(mc.clone()));
+    let engine = example.engine.clone();
+    mc.frame(
+        &engine,
+        "shell",
+        "",
+        shell_frame(vec![
+            project(serde_json::json!({})),
+            thread("t1", "main", None),
+        ]),
+    );
+    Bridge::of(&engine).dispatch(
+        &engine,
+        "thread.open",
+        serde_json::json!({"key": "env-1:t1"}),
+    );
+    example.window.settle().unwrap();
+    example
+}
+
+/// Every item of the app menu bar that runs a command, with whether the
+/// registry has it.
+fn menu_commands(example: &Example) -> Vec<(String, bool)> {
+    fn walk(engine: &Engine, item: ObjectId, into: &mut Vec<(String, bool)>) {
+        if let Value::String(command) = engine.read_by_name(item, "command") {
+            let known = !matches!(
+                engine.read_by_name(item, "entry"),
+                Value::Null | Value::Undefined
+            );
+            into.push((command.to_string(), known));
+        }
+        for child in engine.children(item) {
+            walk(engine, child, into);
+        }
+    }
+    let bar = find_where(&example.engine, example.root, &|obj| {
+        text(&example.engine, obj, "objectName") == "appMenuBar"
+    })
+    .expect("the window has an app menu bar");
+    let mut found = Vec::new();
+    walk(&example.engine, bar, &mut found);
+    found
+}
+
+#[test]
+fn every_menu_item_runs_a_command_the_shell_has() {
+    let example = with_thread_open(1280.0);
+    let items = menu_commands(&example);
+    assert!(items.len() > 40, "the menus hold {} commands", items.len());
+    let missing: Vec<_> = items
+        .iter()
+        .filter(|(_, known)| !known)
+        .map(|(command, _)| command.as_str())
+        .collect();
+    assert!(missing.is_empty(), "no such commands: {missing:?}");
+}
+
+#[test]
+fn every_toolbar_command_is_in_the_menu_bar() {
+    let example = with_thread_open(1280.0);
+    let commands: std::collections::HashSet<String> = menu_commands(&example)
+        .into_iter()
+        .map(|(command, _)| command)
+        .collect();
+    // The header's buttons and the command each runs.
+    for (button, command) in [
+        ("sidebarHideToggle", "sidebar.toggle"),
+        ("terminalToggle", "terminal.toggle"),
+        ("threadDetailsToggle", "threadPanel.toggle"),
+        ("panelToggle", "rightPanel.toggle"),
+        ("openEditorButton", "editor.openFavorite"),
+    ] {
+        example.item(button);
+        assert!(
+            commands.contains(command),
+            "{button} runs {command}, which no menu item does"
+        );
+    }
+    for command in [
+        "navigation.back",
+        "navigation.forward",
+        "thread.stop",
+        "thread.pin",
+        "thread.settle",
+        "thread.copyReference",
+    ] {
+        assert!(commands.contains(command), "no menu item runs {command}");
+    }
+}

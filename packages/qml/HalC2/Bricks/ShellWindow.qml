@@ -112,10 +112,23 @@ Window {
         // Not there while the first-run wizard covers the window: its
         // controls would still take Tab and be read out from under it.
         visible: !welcomeWizard.visible
+        // Under the menu bar when it is in the window rather than the
+        // system's.
+        y: menuBar.inWindow ? menuBar.height : 0
         width: root.width / root.zoom
-        height: root.height / root.zoom
+        height: (root.height - y) / root.zoom
         scale: root.zoom
         transformOrigin: Item.TopLeft
+    }
+
+    // The app's menus: the system's menu bar on macOS, in the window
+    // elsewhere when the theme asks for it.
+    AppMenuBar {
+        id: menuBar
+
+        readonly property bool inWindow: visible && !systemBar
+
+        window: root
     }
 
     // Every attached ToolTip shares one instance; this dresses it.
