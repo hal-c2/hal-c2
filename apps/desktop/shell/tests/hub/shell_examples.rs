@@ -1094,14 +1094,16 @@ fn every_menu_item_runs_a_command_the_shell_has() {
         .map(|(command, _)| command.as_str())
         .collect();
     assert!(missing.is_empty(), "no such commands: {missing:?}");
-    // Each item is enabled as its command is: a command that can't run is
-    // greyed out, and read out as such.
+    // Each item's action is enabled as its command is: the system's menu
+    // reads it off the action, so a command that can't run is greyed out
+    // there too, and the item follows it.
     let mut differ = Vec::new();
     walk_items(&example, &mut |engine, item| {
         if let Value::Object(entry) = engine.read_by_name(item, "entry") {
             let runs = engine.read_by_name(entry, "enabled") == Value::Bool(true);
+            let acts = action_enabled(engine, item) == Value::Bool(true);
             let shown = engine.read_by_name(item, "enabled") == Value::Bool(true);
-            if runs != shown {
+            if runs != acts || runs != shown {
                 differ.push(text(engine, item, "command"));
             }
         }
@@ -1118,10 +1120,22 @@ fn every_menu_item_runs_a_command_the_shell_has() {
     let mut greyed = Vec::new();
     walk_items(&example, &mut |engine, item| {
         if text(engine, item, "command") == "chat.new" {
-            greyed.push(engine.read_by_name(item, "enabled"));
+            greyed.push((
+                action_enabled(engine, item),
+                engine.read_by_name(item, "enabled"),
+            ));
         }
     });
-    assert_eq!(greyed, vec![Value::Bool(false)]);
+    assert_eq!(greyed, vec![(Value::Bool(false), Value::Bool(false))]);
+}
+
+/// The `enabled` of the action behind a menu item, which the system's menu
+/// reads.
+fn action_enabled(engine: &Engine, item: ObjectId) -> Value {
+    match engine.read_by_name(item, "action") {
+        Value::Object(action) => engine.read_by_name(action, "enabled"),
+        other => panic!("the item has no action: {other:?}"),
+    }
 }
 
 /// Runs `f` on every item under the app menu bar.
