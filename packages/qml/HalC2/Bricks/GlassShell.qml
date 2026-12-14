@@ -33,10 +33,16 @@ ShellWindow {
     // The breakpoints: the sidebar goes off-canvas where the layout has no
     // room for it beside the thread (LayoutController's 208 + 480, with no
     // rail: sidebarModes below), on the rounded width reportWidth() gives
-    // it, so the two never disagree. The right panel becomes a sheet under
-    // 980. Above them both sit beside the content, as in the app.
+    // it, so the two never disagree. The right panel becomes a sheet under 980,
+    // or sooner when the docked sidebar and folder explorer leave the thread
+    // and the panel no room side by side, as in DefaultLayout. Above them
+    // both sit beside the content, as in the app.
     readonly property bool compact: Math.round(width / zoom) < 688
-    readonly property bool inspectorOverlay: width / zoom < 980
+    readonly property int threadMinimumWidth: Shell.state.layout?.contentMinimumWidth ?? 480
+    // The room right of the docked columns, at their open widths, so a
+    // slide never flips the panel between docked and sheet.
+    readonly property real besideList: width / zoom - (root.sidebarOverlay || !root.sidebarVisible ? 0 : navigation.openWidth) - (folderExplorer.active ? folderExplorer.Layout.preferredWidth : 0)
+    readonly property bool inspectorOverlay: Math.round(width / zoom) < 980 || besideList - threadMinimumWidth < rightPanel.minimumWidth
     readonly property bool sidebarVisible: !root.sidebarCollapsed || root.settingsActive
     // Settings navigation always takes the column, even in a narrow window.
     readonly property bool sidebarOverlay: root.compact && !root.settingsActive
@@ -427,7 +433,7 @@ ShellWindow {
                         bodies: root.panelBodies
                         objectName: "threadArea"
                         routeKind: root.route?.kind ?? ""
-                        threadMinimumWidth: Shell.state.layout?.contentMinimumWidth ?? 480
+                        threadMinimumWidth: root.threadMinimumWidth
                     }
                     ThreadDetailsPanel {
                         id: detailsView
