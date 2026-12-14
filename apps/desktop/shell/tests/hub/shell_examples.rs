@@ -1355,62 +1355,150 @@ fn the_glass_chip_stays_reachable_while_the_list_slides() {
     }
 }
 
-/// DefaultShell in narrow windows, a thread open whose computer, with a long
-/// label, is offline: the thread header's toggles and window buttons stay in
-/// the header, where the user can press them; the chip elides, or gives its
-/// place up, rather than push them out.
+/// The thread header's controls, left to right, that a window shows on
+/// Linux: the terminal, details and panel toggles, then the window's buttons
+/// in its corner over the header's end.
+const HEADER_CONTROLS: [&str; 4] = [
+    "terminalToggle",
+    "threadDetailsToggle",
+    "panelToggle",
+    "windowButtons",
+];
+
+/// DefaultShell in narrow windows, a thread with a short title open in a
+/// project of the MC's (so the terminal, details and panel toggles and the
+/// window's buttons all show), while the thread's computer, with a long
+/// label, is unreachable: with the thread's environment offline (the header
+/// says "Offline" beside the title) and online, the chip in the header ends
+/// before the first of the controls, and each control is whole in the
+/// header, before the next one, where the user can press it. The chip
+/// elides, or gives its place up, rather than cover or push them out.
 #[test]
 fn the_thread_header_chip_leaves_the_header_its_controls() {
+    use crate::workspace::{project, shell_frame, thread};
     let label = "The build server in the basement rack, behind the long hallway";
-    for width in [640.0, 760.0, 900.0] {
-        let mut example = Example::install(DEFAULT, width);
-        let engine = example.engine.clone();
-        Bridge::of(&engine).publish(&engine, "workspace", open_thread());
-        example.advance(1000);
-        connected(&engine);
-        example.advance(50);
-        let names = [
-            "terminalToggle",
-            "threadDetailsToggle",
-            "panelToggle",
-            "windowControls",
-        ];
-        let before: Vec<&str> = names
-            .into_iter()
-            .filter(|name| example.find(name).is_some_and(|item| example.shown(item)))
-            .collect();
-        Bridge::of(&engine).publish(
-            &engine,
-            "threadComputer",
-            serde_json::json!({
-                "kind": "offline",
-                "environmentId": "env-basement",
-                "title": format!("{label} is offline"),
-                "detail": "",
-                "canReconnect": true,
-                "canDisconnect": true,
-            }),
-        );
-        example.advance(50);
-        assert_eq!(notices(&example).len(), 1, "one chip shows at {width}");
-        let toggle = example.item("threadDetailsToggle");
-        let header = lineage(&engine, toggle)
-            .find(|&at| engine.find_property(at, "tight").is_some())
-            .expect("the toggle is in the thread's header");
-        let (hx, _) = example.at(header);
-        let header_end = hx + example.width(header);
-        for name in before {
-            let item = example.item(name);
-            let (x, _) = example.at(item);
-            let end = x + example.width(item);
-            assert!(
-                example.shown(item)
-                    && on_screen(&example, item)
-                    && x >= hx
-                    && end <= header_end + 0.5,
-                "{name} at {x}..{end} stays in the header ({hx}..{header_end}) at {width}"
+    for offline in [true, false] {
+        let state = if offline { "offline" } else { "online" };
+        // The widths the chip is in the header at, at least one of them.
+        let mut in_header = Vec::new();
+        for width in [640.0, 760.0, 900.0] {
+            let mc = Rc::new(FakeMc::default());
+            // A frameless window, so the header's corner carries the window's
+            // buttons too.
+            let mut example = Example::install_with(
+                DEFAULT,
+                width,
+                Some(mc.clone()),
+                |shell| shell,
+                &[("theme.json", r#"{"window":{"frameless":true}}"#)],
             );
+            let engine = example.engine.clone();
+            let mut short = thread("t1", "main", None);
+            short[3]["title"] = "Fix".into();
+            mc.frame(
+                &engine,
+                "shell",
+                "",
+                shell_frame(vec![project(serde_json::json!({})), short]),
+            );
+            Bridge::of(&engine).dispatch(
+                &engine,
+                "thread.open",
+                serde_json::json!({"key": "env-1:t1"}),
+            );
+            example.advance(1000);
+            if offline {
+                mc.frame(
+                    &engine,
+                    "shell",
+                    "",
+                    serde_json::json!({"t": "shell.mc", "mc": "a", "online": false}),
+                );
+            }
+            connected(&engine);
+            Bridge::of(&engine).publish(
+                &engine,
+                "threadComputer",
+                serde_json::json!({
+                    "kind": state,
+                    "environmentId": "env-1",
+                    "title": format!("{label} is {state}"),
+                    "detail": "",
+                    "canReconnect": true,
+                    "canDisconnect": true,
+                }),
+            );
+            example.advance(50);
+            let at = format!("{state} at {width}");
+            assert_eq!(
+                example.shown(example.item("offlineLabel")),
+                offline,
+                "the header says Offline only while it is, {at}"
+            );
+            let shown = notices(&example);
+            assert_eq!(shown.len(), 1, "one chip shows, {at}");
+            let chip = shown[0];
+            assert_eq!(
+                text(&engine, chip, "source"),
+                "computer",
+                "the chip is the computer's, {at}"
+            );
+            let toggle = example.item("threadDetailsToggle");
+            let header = lineage(&engine, toggle)
+                .find(|&at| engine.find_property(at, "tight").is_some())
+                .expect("the toggle is in the thread's header");
+            let (hx, _) = example.at(header);
+            let header_end = hx + example.width(header);
+            let span = |item: ObjectId| {
+                let (x, _) = example.at(item);
+                (x, x + example.width(item))
+            };
+            let mut before = if lineage(&engine, chip).any(|at| at == header) {
+                let (x, end) = span(chip);
+                if offline {
+                    let (_, said) = span(example.item("offlineLabel"));
+                    assert!(
+                        said <= x + 0.5,
+                        "the chip at {x}..{end} is clear of Offline, ending at {said}, {at}"
+                    );
+                }
+                in_header.push(width);
+                Some(("the chip", end))
+            } else {
+                // No room in the header for the chip's least: it is in its
+                // next place, and the controls have the header.
+                None
+            };
+            // The layout's own, not the welcome's, which has its buttons too.
+            let layout = lineage(&engine, toggle)
+                .find(|&at| engine.find_property(at, "windowButtonsInset").is_some())
+                .expect("the toggle is in the layout");
+            for name in HEADER_CONTROLS {
+                let item = find_under(&engine, layout, name)
+                    .unwrap_or_else(|| panic!("the layout has no {name}"));
+                let (x, end) = span(item);
+                assert!(
+                    example.shown(item) && on_screen(&example, item),
+                    "{name} shows, {at}"
+                );
+                assert!(
+                    x >= hx && end <= header_end + 0.5,
+                    "{name} at {x}..{end} is in the header ({hx}..{header_end}), {at}"
+                );
+                if let Some((left, left_end)) = before {
+                    assert!(
+                        left_end <= x + 0.5,
+                        "{left}, ending at {left_end}, leaves {name} at {x}..{end} clear, {at}"
+                    );
+                }
+                before = Some((name, end));
+            }
         }
+        assert!(
+            !in_header.is_empty(),
+            "{state}, the chip is in the header at one of the widths at least"
+        );
+        eprintln!("{state}: the chip is in the header at {in_header:?}");
     }
 }
 
@@ -1621,6 +1709,52 @@ fn the_title_band_chip_stays_in_a_zoomed_window() {
         "the chip at {x}..{end} (rank {}) is in the window",
         number(&engine, notice, "rank")
     );
+}
+
+/// DefaultShell on home, the pull requests, usage and flows, the thread list
+/// put away, in a window 640 wide at 500%, while the MC is slow: the title
+/// band has no room for the chip, so it is in the page's own header, capped
+/// to the room that header leaves (its icon alone where that is less than
+/// its word's), and in the window.
+#[test]
+fn the_page_header_chip_stays_in_a_zoomed_window() {
+    let width = 640.0;
+    for kind in ["home", "pullRequests", "usage", "flows"] {
+        let mut example = Example::install(DEFAULT, width);
+        let engine = example.engine.clone();
+        Bridge::of(&engine).publish(&engine, "route", serde_json::json!({"kind": kind}));
+        Bridge::of(&engine).publish(
+            &engine,
+            "layout",
+            serde_json::json!({
+                "sidebarCollapsed": true,
+                "sidebarWidth": 256,
+                "sidebarMode": "full",
+                "sidebarOverlay": false,
+                "contentMinimumWidth": 480,
+                "zoom": 5.0,
+            }),
+        );
+        connected(&engine);
+        slow_requests(&engine);
+        example.advance(1000);
+        let shown = notices(&example);
+        assert_eq!(shown.len(), 1, "one chip shows on {kind}");
+        let notice = shown[0];
+        assert_eq!(
+            number(&engine, notice, "rank"),
+            2.0,
+            "on {kind} the chip is in the page's header"
+        );
+        let button = find_under(&engine, notice, "connectionNoticeButton").unwrap();
+        for item in [notice, button] {
+            let ((x, _), (end, _)) = corners(&engine, item);
+            assert!(
+                x >= -0.5 && end <= width + 0.5,
+                "on {kind} the chip at {x}..{end} is in the window"
+            );
+        }
+    }
 }
 
 #[test]
