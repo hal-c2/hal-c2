@@ -4183,12 +4183,14 @@ defmodule HalC2.Orchestration do
 
   # A message's `with_context/2` fields and, for one the MC sends for the agent, what it
   # reports (`notification`, see `message_item/6`) and which delegated task it delivers
-  # (`HalC2.Orchestration.Delegation`).
+  # (`HalC2.Orchestration.Delegation`). A scheduled task's prompt may ask for a fresh
+  # session (`freshSession`), which its run starts in when it leaves the queue.
   defp with_message_fields(message, command) do
     message
     |> with_context(command)
     |> Map.merge(
       Map.take(command, [
+        "freshSession",
         "delegatedCompletion",
         "providerWake",
         "notification",
@@ -6032,6 +6034,11 @@ defmodule HalC2.Orchestration do
   # every such command is one. Claude takes history in a block ahead of a command
   # (`HalC2.Claude.ThreadRuntime`), Pi after its `/skill:`s (`HalC2.Pi.message/3`),
   # and Codex drives no slash commands but these.
+  # How a run's conversation goes on: a scheduled prompt that asks for a fresh session
+  # starts a new one (`HalC2.Orchestration.Handoff.fresh_session/6`).
+  defp handoff_plan(%{"freshSession" => true}), do: &HalC2.Orchestration.Handoff.fresh_session/6
+  defp handoff_plan(_command), do: &HalC2.Orchestration.Handoff.plan/6
+
   defp provider_command?(text, instance) do
     text = String.trim(text)
 
@@ -6628,7 +6635,7 @@ defmodule HalC2.Orchestration do
           changes: []
         },
         else:
-          HalC2.Orchestration.Handoff.plan(state, planned_thread, ids, ordinal, at, %{
+          handoff_plan(command).(state, planned_thread, ids, ordinal, at, %{
             text: provider_text,
             attachments: attachments
           })

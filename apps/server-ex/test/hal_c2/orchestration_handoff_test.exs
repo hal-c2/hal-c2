@@ -608,6 +608,55 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert consumes_note?(plan.changes)
   end
 
+  defp fresh_session(state) do
+    ids = %{
+      driver: "claudeAgent",
+      run: "run-2",
+      message: "message:user-2",
+      thread: "t",
+      provider_thread: "pt"
+    }
+
+    Handoff.fresh_session(
+      state,
+      HalC2.StreamState.get(state, "provider-thread")["pt"],
+      ids,
+      2,
+      "2026-10-01T10:02:00Z",
+      %{text: "", attachments: []}
+    )
+  end
+
+  defp native_thread,
+    do:
+      {"provider-thread",
+       %{"id" => "pt", "nativeThreadRef" => %{"driver" => "claudeAgent", "nativeId" => "n"}}}
+
+  test "a fresh session starts a new conversation holding none of the thread" do
+    state = state(turn(1, "first", "answer") ++ [{"thread", %{"id" => "t"}}, native_thread()])
+    plan = fresh_session(state)
+
+    assert plan.new_conversation
+    assert plan.context == nil
+    assert plan.changes == []
+  end
+
+  # A fresh session would otherwise leave them pending, and its task's later runs are
+  # all fresh sessions too.
+  test "a fresh session after a restart or a move takes its note as any run does" do
+    assert consumes_note?(fresh_session(noted()).changes)
+
+    moved =
+      state([
+        {"thread", %{"id" => "t", "arrived" => %{"from" => "/old", "to" => "/new"}}},
+        native_thread()
+      ])
+
+    plan = fresh_session(moved)
+    assert plan.context =~ "is now at /new"
+    assert Enum.any?(plan.changes, &match?({"thread", "t", %{"u" => ["arrived"]}}, &1))
+  end
+
   describe "what a provider thread missed" do
     # Runs alternate between the provider thread "pt" and another, "po": `{ordinal,
     # provider thread, status, request, extra run fields}`, each answered when completed.
