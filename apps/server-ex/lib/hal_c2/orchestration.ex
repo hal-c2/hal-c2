@@ -1733,6 +1733,7 @@ defmodule HalC2.Orchestration do
   # token cannot tell the two sessions apart.
   defp stop_session(thread_id) do
     with :ok <- release_runtimes(thread_id) do
+      HalC2.StorageCleanup.session_stopped(thread_id)
       if session_running?(thread_id), do: :ok, else: HalC2.Mcp.revoke(thread_id)
     end
   end
