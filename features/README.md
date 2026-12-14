@@ -4,14 +4,14 @@ Every behaviour HAL-C2 has, will have, or has deliberately dropped is written he
 This tree is the ledger of what HAL-C2 does, including everything the surfaces it started from did.
 Those surfaces are no longer in the tree:
 
-| Removed                                   | Replaced by                            |
-| ----------------------------------------- | -------------------------------------- |
-| the Node server (`apps/server`)           | the MC (`apps/server-ex`)              |
-| the Electron desktop app (`apps/desktop`) | the Ljós desktop (`apps/desktop-ljos`) |
-| the Qt/QML desktop (`apps/desktop-qt`)    | the Ljós desktop (`apps/desktop-ljos`) |
-| the React Native app (`apps/mobile`)      | the QML mobile client                  |
-| the web app (`apps/web`)                  | nothing; there is no web client        |
-|                                           | the QML TUI (`apps/tui`)               |
+| Removed                                              | Replaced by                        |
+| ---------------------------------------------------- | ---------------------------------- |
+| the Node server (`apps/server`)                      | the MC (`apps/server-ex`)          |
+| the Electron desktop app (upstream's `apps/desktop`) | the Ljós desktop (`apps/desktop`)  |
+| the Qt/QML desktop (`apps/desktop-qt`)               | the Ljós desktop (`apps/desktop`)  |
+| the React Native app (upstream's `apps/mobile`)      | the Ljós phone app (`apps/mobile`) |
+| the web app (`apps/web`)                             | nothing; there is no web client    |
+|                                                      | the QML TUI (`apps/tui`)           |
 
 A behaviour that is not in this tree does not exist as far as HAL-C2 is concerned.
 
@@ -64,8 +64,8 @@ MC, native QML, and the TUI.
   the desktop it becomes `@desktop @mobile @backlog-mobile`; `@shared @backlog-mobile
   @backlog-tui` passes only on the desktop. Each runner treats its own surface's tag like
   `@backlog`.
-- `@backlog-desktop-ljos` is a waiver, not a backlog tag: the scenario passes on the desktop
-  surface (on desktop-ljos against the runner's test doubles) but not yet in the shipped Ljós
+- `@waiver-desktop-native` is a waiver, not a backlog tag: the scenario passes on the desktop
+  surface (on the Ljós desktop against the runner's test doubles) but not yet in the shipped Ljós
   app on the platform it names — Snap Shot has no native side there on Windows
   ([#1568](https://github.com/hal-c2/hal-c2/issues/1568)) or macOS ([#1569](https://github.com/hal-c2/hal-c2/issues/1569)). No runner skips by it and the ledger still counts the
   scenario claimed; it only records that the shipped app waits on native ports and proof on
@@ -174,18 +174,18 @@ to fail there.
 | ------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | MC      | `mise run features:mc <globs>`, `features:mc:all`   | `mix features [--backlog] <globs>` in `apps/server-ex`                                                           |
 | TUI     | `mise run features:tui <globs>`, `features:tui:all` | `TUI_FEATURES="<globs>" [TUI_INCLUDE_BACKLOG=1] bun test ./features/runner.ts` in `apps/tui`                     |
-| Desktop | `mise run features:desktop [globs]`                 | `HAL_C2_FEATURES="<globs>" cargo test -p hal_c2_shell --test features` in `apps/desktop-ljos`                    |
-| Phone   | `mise run features:mobile [--backlog] [globs]`      | `HAL_C2_FEATURES="<globs>" [HAL_C2_BACKLOG=1] cargo test -p hal_c2_mobile --test features` in `apps/mobile-ljos` |
+| Desktop | `mise run features:desktop [globs]`                 | `HAL_C2_FEATURES="<globs>" cargo test -p hal_c2_shell --test features` in `apps/desktop`                    |
+| Phone   | `mise run features:mobile [--backlog] [globs]`      | `HAL_C2_FEATURES="<globs>" [HAL_C2_BACKLOG=1] cargo test -p hal_c2_mobile --test features` in `apps/mobile` |
 
 MC globs are required; `features:mc:all` runs the suite one top-level directory at a time,
 because one run of everything is slow. `features:tui:all` runs every file with a `@tui` or
-`@shared` scenario. On the desktop, desktop-ljos's runner runs its default scope
-(`apps/desktop-ljos/shell/tests/features/default-globs.txt`) against a fake MC and holds what
-passes in its `RATCHET` (`HAL_C2_FEATURES="<globs>"` picks other files). On the phone, mobile-ljos's runner
+`@shared` scenario. On the desktop, the desktop's runner runs its default scope
+(`apps/desktop/shell/tests/features/default-globs.txt`) against a fake MC and holds what
+passes in its `RATCHET` (`HAL_C2_FEATURES="<globs>"` picks other files). On the phone, the phone's runner
 runs the `@mobile` and `@shared` scenarios of the files its `default-globs.txt` lists against the same fake MC, tapping and typing into the phone's real
 root, and holds what passes in its own `RATCHET`; like the desktop's it leaves out `@backlog` and its own surface's `@backlog-mobile`, and `--backlog` runs only those instead.
 `mise run features` runs all four and reports each. Step definitions live in `apps/server-ex/test/steps/`, `apps/tui/features/`,
-`apps/desktop-ljos/shell/tests/features/steps/` and `apps/mobile-ljos/tests/features/phone/` (beside the desktop's, which it reuses).
+`apps/desktop/shell/tests/features/steps/` and `apps/mobile/tests/features/phone/` (beside the desktop's, which it reuses).
 
 The runners select by their own glob lists and RATCHETs, not by tag alone, so a scenario can
 look passing here while no runner runs it. `mise run features:check` fails on those (CI's Ledger
