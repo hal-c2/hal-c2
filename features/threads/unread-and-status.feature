@@ -337,7 +337,7 @@ Feature: Unread and status in the thread list
     When the user rests the pointer on "Build search"
     Then a preview shows the thread's project, branch and latest activity
 
-  # The edge flip is proved by apps/desktop-ljos/shell/tests/hub/sidebar_row.rs (a_row_preview_never_covers_the_row).
+  # The edge flip is proved by apps/desktop/shell/tests/hub/sidebar_row.rs (a_row_preview_never_covers_the_row).
   @desktop @backlog-desktop
   Scenario: The preview stays in the thread list
     When the user rests the pointer on "Build search"

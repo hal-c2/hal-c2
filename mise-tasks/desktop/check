@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Compile the bricks (packages/qml) and desktop's QML against HalC2.Shell on Ljós; fails when a file does not"
+#MISE dir="{{config_root}}/apps/desktop"
+set -euo pipefail
+exec mise exec -- cargo run --release -q -p hal_c2_shell -- --check "$@"
