@@ -10,8 +10,9 @@ defmodule HalC2.VcsWatchPropTest do
     request found for one branch is never held for another;
   - opening the branch list (`vcs.listRefs` with no search) reads the checkout like a
     refresh, so a branch switched in a terminal shows; searching it reads nothing;
-  - the background fetch timer firing (with no client in front, so nothing is fetched or
-    pulled) leaves the status as it was;
+  - the background fetch timer firing leaves the branch shown as it was, and looks up
+    the pull request of the checkout's branch as the watcher's newest read (the checkout
+    has no host, so it finds none and holds none);
   - reads of the pull request begun at any point (`HalC2.Vcs.Watch.stamp/0`) and answered
     in any order, as `vcs.refreshStatus` publishing or a turn's lookup finding: the one
     held is always that of the latest read begun, so a slow read landing late never
