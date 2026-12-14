@@ -292,6 +292,8 @@ pub struct DiffTab {
     /// Viewed files by [`DiffTab::viewed_key`], kept across threads and
     /// selections.
     viewed: HashMap<String, HashSet<String>>,
+    /// The [`DiffTab::viewed_key`] whose files the diff last collapsed.
+    collapsed_for: String,
     effects: Vec<Effect>,
 }
 
@@ -341,6 +343,7 @@ impl Default for DiffTab {
             revert_turn: 0,
             reverting: false,
             viewed: HashMap::new(),
+            collapsed_for: String::new(),
             effects: Vec::new(),
         }
     }
@@ -1149,7 +1152,11 @@ impl DiffTab {
         };
         if self.diff.file_count() > 0 && key == self.shown_key {
             // A diff seen before stays on screen, named as possibly out of date
-            // (the panel's stale banner reads `message` while ready).
+            // (the panel's stale banner reads `message` while ready), cut to
+            // a file focused while it was asked for.
+            if self.focus != self.presented {
+                self.present();
+            }
             self.set_status("ready", reason);
             return;
         }
@@ -1335,6 +1342,7 @@ impl DiffTab {
 
     /// Collapses the shown selection's viewed files in the diff.
     fn apply_viewed(&mut self) {
+        self.collapsed_for = self.viewed_key();
         for path in self.viewed_paths() {
             if let Some(file) = self.diff.file_of(&path) {
                 self.diff.set_expanded(file, false);
@@ -1526,7 +1534,14 @@ impl DiffTab {
             .unwrap_or("")
     }
 
+    /// Ends each change: collapses the viewed files of the selection now
+    /// shown, when the selection changed under a diff that stays (a turn,
+    /// checkout or thread switch, or a pick the tab does not load while
+    /// hidden), then hands over what to ask the MC.
     pub fn take_effects(&mut self) -> Vec<Effect> {
+        if !self.lazy && self.focus.is_empty() && self.collapsed_for != self.viewed_key() {
+            self.apply_viewed();
+        }
         std::mem::take(&mut self.effects)
     }
 }
