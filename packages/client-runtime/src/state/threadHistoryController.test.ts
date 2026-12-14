@@ -1,5 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@hal-c2/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@hal-c2/shared/testing";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

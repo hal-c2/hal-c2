@@ -217,7 +217,7 @@ Feature: Writing to an agent from a phone
     Given the agent is idle but the message must wait for a connection
     Then the send control reads "Queue"
 
-  @mobile @priority-high @backlog-mobile
+  @mobile @priority-high
   Scenario: An agent that cannot take a steer is only offered the queue
     Given the agent is working on a turn
     And the agent's provider cannot steer a running turn

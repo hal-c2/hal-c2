@@ -1,5 +1,5 @@
 import type { InteractionUpdate, SendOptions, StoredSdkCredentials } from "@cursor/sdk";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "bun:test";
 
 import type { AgentOptions } from "@cursor/sdk";
 

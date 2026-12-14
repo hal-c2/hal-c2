@@ -735,6 +735,19 @@ jobs:
         working-directory: apps/tui
         run: bun test
 
+      - name: JS unit
+        run: >-
+          bun test
+          packages/contracts
+          packages/shared
+          packages/client-runtime
+          packages/cursor-acp
+          packages/opentui-image
+          scripts
+          oxlint-plugin-hal-c2
+          native/gnome-snap-shot
+          native/kde-snap-shot
+
       # Some scenarios run against a real MC (apps/tui/features/support/realMc.ts).
       - name: Setup the MC
         uses: ./.github/actions/setup-mc

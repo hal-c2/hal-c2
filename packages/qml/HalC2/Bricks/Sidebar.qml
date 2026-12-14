@@ -39,6 +39,13 @@ Rectangle {
     // The build the MC is (StageController): {label, artwork, pill}.
     readonly property var stage: Shell.state.stage ?? null
     property Window window: null
+    // macOS: the list's top lies under the title bar (DefaultLayout.titleBand),
+    // whose traffic lights cover its first `leadingInset` across and
+    // `topInset` down. The brand band starts clear of them and is the
+    // window's drag handle; without it, the list starts under them.
+    property bool titleBand: false
+    property real leadingInset: 0
+    property real topInset: 0
     readonly property var projects: model ? model.projects : []
     // The new thread buttons start in the project the list is scoped to; else,
     // with several projects, they ask which one (DraftController) unless Shift
@@ -299,7 +306,7 @@ Rectangle {
     ColumnLayout {
         objectName: "sidebarRail"
         anchors.fill: parent
-        anchors.topMargin: Theme.space.sm
+        anchors.topMargin: Theme.space.sm + sidebar.topInset
         anchors.bottomMargin: Theme.space.sm
         spacing: Theme.space.xs
         visible: sidebar.rail
@@ -347,6 +354,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: Math.min(0, sidebar.width - sidebar.minimumWidth)
+        anchors.topMargin: sidebar.showBrand ? 0 : sidebar.topInset
         spacing: 0
         visible: !sidebar.rail
 
@@ -387,7 +395,7 @@ Rectangle {
             }
 
             DragHandler {
-                enabled: sidebar.window !== null && Theme.frameless
+                enabled: sidebar.window !== null && (Theme.frameless || sidebar.titleBand)
                 target: null
                 grabPermissions: PointerHandler.CanTakeOverFromAnything
                 onActiveChanged: if (active)
@@ -395,7 +403,10 @@ Rectangle {
             }
 
             ShellButton {
-                x: Theme.space.md
+                id: hideToggle
+
+                objectName: "sidebarHideToggle"
+                x: Math.max(Theme.space.md, sidebar.leadingInset)
                 y: Theme.space.md
                 subtle: true
                 implicitHeight: Theme.control.md
@@ -409,7 +420,7 @@ Rectangle {
             HalC2Wordmark {
                 id: wordmark
 
-                x: Theme.space.md + Theme.control.md + Theme.space.md
+                x: hideToggle.x + Theme.control.md + Theme.space.md
                 size: Theme.type.caption.size
                 dev: sidebar.stage !== null && sidebar.stage.artwork === "dev"
                 anchors.verticalCenter: parent.verticalCenter
