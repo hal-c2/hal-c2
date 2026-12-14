@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36430
 #   https://github.com/pingdotgg/t3code/pull/36386
 #   https://github.com/pingdotgg/t3code/pull/23120
+#   https://github.com/pingdotgg/t3code/pull/35401
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1602,3 +1603,10 @@ Feature: OpenCode
     Given the model catalog lists a context limit and the thread uses the default variant
     When an OpenCode 1.x turn reports its usage
     Then the thread shows used tokens against the model's limit
+
+  # Upstream #35401: Full access subagents start without approval prompts.
+  @backlog @shared @priority-high
+  Scenario: A Full access OpenCode child can work outside the project
+    Given the user started OpenCode with Full access
+    When a new subagent reads a folder outside the project
+    Then the read proceeds without a permission prompt

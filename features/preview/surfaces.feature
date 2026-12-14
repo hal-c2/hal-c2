@@ -9,6 +9,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36315
 #   https://github.com/pingdotgg/t3code/pull/33276
 #   https://github.com/pingdotgg/t3code/pull/34943
+#   https://github.com/pingdotgg/t3code/pull/29710
 #   https://github.com/pingdotgg/t3code/pull/23537
 #   https://github.com/pingdotgg/t3code/pull/34315
 #   https://github.com/pingdotgg/t3code/pull/24829
@@ -2739,6 +2740,13 @@ Feature: In-app preview browser
       Given the desktop backend started without a desktop browser channel
       When the user opens the Browser pane and enters "example.com" or clicks a detected local server
       Then the server marks the tab headless and streams the loaded page to the Browser pane
+
+    # Upstream #29710: use HTTP for schemeless loopback previews.
+    @backlog @desktop
+    Scenario: A bare IPv4 loopback address opens over HTTP
+      Given a local development server uses plain HTTP on port 443
+      When the user previews "127.0.0.2:443"
+      Then the preview opens "http://127.0.0.2:443"
 
   Rule: Only the desktop draws pages
 

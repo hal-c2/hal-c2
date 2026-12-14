@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/32307
 #   https://github.com/pingdotgg/t3code/pull/32331
 #   https://github.com/pingdotgg/t3code/pull/34958
+#   https://github.com/pingdotgg/t3code/pull/31905
 #   https://github.com/pingdotgg/t3code/pull/32573
 #   https://github.com/pingdotgg/t3code/pull/33426
 #   https://github.com/pingdotgg/t3code/pull/33420
@@ -1684,3 +1685,17 @@ Feature: Delegating tasks to subagents
     Given the child's follow-up turn ended while waiting for a background command
     When the parent cancels the follow-up
     Then the command stops and the follow-up reports cancellation
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: A refused delegation suggests an advertised model name
+    Given a provider offers "model-x"
+    When an agent requests "vendor/model-x" which the provider does not offer
+    Then the refusal suggests retrying with "model-x"
+
+  # Upstream #31905: model refusals suggest accepted slugs from the provider.
+  @backlog @mc
+  Scenario: An unknown model without a close match lists usable alternatives
+    Given the provider advertises ten models
+    When an agent requests an unrelated model name
+    Then the refusal lists eight models with current ones first and explains how to find the remaining two

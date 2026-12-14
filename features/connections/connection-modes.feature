@@ -7,6 +7,8 @@
 #   https://github.com/pingdotgg/t3code/pull/28297
 #   https://github.com/pingdotgg/t3code/pull/36672
 #   https://github.com/pingdotgg/t3code/pull/36351
+#   https://github.com/pingdotgg/t3code/pull/32157
+#   https://github.com/pingdotgg/t3code/pull/32140
 #   https://github.com/pingdotgg/t3code/pull/33273
 #   https://github.com/pingdotgg/t3code/pull/29264
 #   https://github.com/pingdotgg/t3code/pull/25187
@@ -985,3 +987,17 @@ Feature: How clients reach an environment
     Given the desktop launched the remote MC through an SSH alias
     When the user renames the alias and reconnects to the same host
     Then the desktop still recognizes the running MC as its own to update or stop
+
+  # Upstream #32140: NixOS container and systemd-nspawn veths are no longer advertised as LAN routes.
+  @backlog @mc @shared
+  Scenario: Container interfaces stay out of automatic LAN routes
+    Given a Linux host has a LAN bridge and systemd container interfaces named "ve-app", "vb-app" and "vz-app"
+    When the MC advertises its LAN addresses
+    Then the bridge address appears and the container addresses are absent
+
+  # Upstream #32157: Add Environment drops the old tab's error when switching mode.
+  @backlog @desktop
+  Scenario: Changing connection methods clears the previous error
+    Given adding an environment over SSH failed validation
+    When the user switches to entering a remote link
+    Then the SSH error disappears

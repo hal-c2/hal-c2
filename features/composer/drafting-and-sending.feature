@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31880
 #   https://github.com/pingdotgg/t3code/pull/22777
 #   docs/user/composer.md (message limits, sending, background prompts, multiple models)
 #   packages/qml/HalC2/Bricks/Composer.qml (text sync, submit, draft target, the folding toolbar, Send's accent)
@@ -338,3 +339,17 @@ Feature: Drafting and sending a message
     When the user presses Mod+Enter
     Then the new thread starts in the foreground
     And pressing Mod+Shift+Enter instead starts a new thread in the background
+
+  # Upstream #31880: reopened composer drafts keep quote spacing and show the caret.
+  @backlog @shared @priority-high
+  Scenario: A reopened draft keeps quote spacing
+    Given a comment follows a quote without a blank line
+    When the user leaves the thread and returns
+    Then the comment still immediately follows the quote
+
+  # Upstream #31880: reopened composer drafts keep quote spacing and show the caret.
+  @backlog @desktop @mobile @priority-high
+  Scenario: Reopening a long draft keeps the insertion point in view
+    Given the insertion point is at the end of a long draft
+    When the draft reopens while the terminal has focus
+    Then the end of the draft is visible

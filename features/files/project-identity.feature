@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35764
 #   https://github.com/pingdotgg/t3code/pull/35767
 #   https://github.com/pingdotgg/t3code/pull/25244
+#   https://github.com/pingdotgg/t3code/pull/31195
 #   https://github.com/pingdotgg/t3code/pull/20372
 #   https://github.com/pingdotgg/t3code/pull/17149
 #   https://github.com/pingdotgg/t3code/pull/12810
@@ -374,6 +375,13 @@ Feature: Project and environment identity
       When project enrichment runs repeatedly within one minute
       Then the missing-folder favicon result is negatively cached for one minute without repeated filesystem probes
       And the project still reports its workspace root as missing
+
+    # Upstream #31195: grouped projects show their own monogram in the picker and draft rows.
+    @backlog @mobile @priority-low
+    Scenario: Grouped projects keep their own initials on the phone
+      Given the project "widget" belongs to the group "acme/widget"
+      When the user chooses that project and saves a draft
+      Then the project choice and draft both show the monogram "WT"
 
   @priority-low
   Rule: Environment icons

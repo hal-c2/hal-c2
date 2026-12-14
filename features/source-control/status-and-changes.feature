@@ -3,6 +3,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35780
 #   https://github.com/pingdotgg/t3code/pull/35770
 #   https://github.com/pingdotgg/t3code/pull/35766
+#   https://github.com/pingdotgg/t3code/pull/29625
+#   https://github.com/pingdotgg/t3code/pull/31781
 #   https://github.com/pingdotgg/t3code/pull/34460
 #   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
@@ -823,3 +825,17 @@ Feature: Repository status and working tree changes
     When the turn ends
     Then the latest local ahead and behind counts appear immediately
     And the late lookup cannot replace them with stale counts
+
+  # Upstream #31781: recognize SSH remotes with a single path component.
+  @backlog @mc
+  Scenario: A single repository name can identify an SSH remote
+    Given the repository fetches from "gitserver:repo.git"
+    When the MC identifies the remote
+    Then it recognizes SSH with host "gitserver"
+
+  # Upstream #29625: branch PRs stay matched when a remote has a second push URL.
+  @backlog @mc @shared
+  Scenario: A second remote URL leaves branch discovery on the fetch host
+    Given origin lists a GitHub URL followed by a GitLab mirror
+    When the user checks the current branch
+    Then the branch still shows its GitHub pull request

@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/33852
+#   https://github.com/pingdotgg/t3code/pull/37011
 #   https://github.com/pingdotgg/t3code/pull/23205
 #   https://github.com/pingdotgg/t3code/pull/17648
 #   https://github.com/pingdotgg/t3code/pull/21401
@@ -433,3 +434,10 @@ Feature: Touch gestures on a phone
     When the user pinches to enlarge part of a chat image on iOS and lets go
     Then that part remains enlarged in the conversation
     And zooming back to fit lets the user scroll the conversation again
+
+  # Upstream #37011: diagonal thread-row swipes open on Android instead of scrolling the list.
+  @backlog @mobile @priority-high
+  Scenario: A diagonal swipe opens thread actions on Android
+    Given the Android thread list is at rest
+    When the user swipes a thread sideways with some upward drift
+    Then its actions open without scrolling the list

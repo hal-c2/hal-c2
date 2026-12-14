@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36677
+#   https://github.com/pingdotgg/t3code/pull/33857
 #   https://github.com/pingdotgg/t3code/pull/34581
 #   https://github.com/pingdotgg/t3code/pull/27141
 #   https://github.com/pingdotgg/t3code/pull/27221
@@ -750,3 +751,10 @@ Feature: Queueing, steering and restarting
     When the user resumes the turn
     Then the provider receives the replacement text and image as the current request
     And later resumes do not resend accepted input
+
+  # Upstream #33857: a send to an idle thread with a queue now waits behind it.
+  @backlog @mc @shared @priority-high
+  Scenario: A new send waits behind work already queued on an idle thread
+    Given a run just ended and an earlier queued message is ready
+    When the user sends another message before the queue advances
+    Then the earlier message runs first and the new message waits its turn

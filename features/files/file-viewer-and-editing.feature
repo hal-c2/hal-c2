@@ -7,6 +7,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36613
 #   https://github.com/pingdotgg/t3code/pull/36595
 #   https://github.com/pingdotgg/t3code/pull/36602
+#   https://github.com/pingdotgg/t3code/pull/31929
 #   https://github.com/pingdotgg/t3code/pull/27353
 #   https://github.com/pingdotgg/t3code/pull/34360
 #   https://github.com/pingdotgg/t3code/pull/34578
@@ -1316,6 +1317,13 @@ Feature: Viewing and editing files
       When the MC resolves remote open targets for the environment
       Then the unreachable tailnet hostname is omitted and only reachable targets such as ".local" remain
       And once Tailscale returns to running the tailnet target is advertised again on the next refresh
+
+    # Upstream #31929: notebook error previews no longer show terminal color codes.
+    @backlog @desktop @mobile
+    Scenario: Notebook tracebacks are readable as plain text
+      Given a saved notebook error contains terminal colour codes
+      When the user previews the notebook
+      Then the traceback keeps its line breaks without showing the colour codes
 
   Rule: Editing
 

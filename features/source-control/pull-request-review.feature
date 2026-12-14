@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36660
+#   https://github.com/pingdotgg/t3code/pull/35466
+#   https://github.com/pingdotgg/t3code/pull/29784
 #   https://github.com/pingdotgg/t3code/pull/33134
 #   https://github.com/pingdotgg/t3code/pull/27595
 #   https://github.com/pingdotgg/t3code/pull/34607
@@ -3688,6 +3690,20 @@ Feature: Reviewing a pull request
   Scenario: Reference links cross embedded recordings
     When a pull request description or comment separates a Markdown reference link from its definition with a recording
     Then the link opens the destination from the first matching definition in the full text
+
+  # Upstream #29784: review guides work for checkouts whose SSH remote is not the web host.
+  @backlog @mc @shared
+  Scenario: Forgejo review guides recognize a separate SSH host
+    Given a project's SSH remote and resolved Forgejo web address use different hosts
+    When the user requests a review guide for that project's pull request
+    Then the guide is generated for the repository at the resolved web address
+
+  # Upstream #35466: Git LFS images in pull request descriptions load the object, not its pointer.
+  @backlog @mc @desktop @mobile
+  Scenario: GitHub pull request descriptions display Git LFS images
+    Given a description links to an image tracked by Git LFS on GitHub
+    When the user reads the pull request
+    Then the preview shows the image stored in LFS
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.

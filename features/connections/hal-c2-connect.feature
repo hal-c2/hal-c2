@@ -2,6 +2,8 @@
 #   https://github.com/pingdotgg/t3code/pull/26542
 #   https://github.com/pingdotgg/t3code/pull/33967
 #   https://github.com/pingdotgg/t3code/pull/23620
+#   https://github.com/pingdotgg/t3code/pull/29764
+#   https://github.com/pingdotgg/t3code/pull/32183
 #   https://github.com/pingdotgg/t3code/pull/25198
 #   https://github.com/pingdotgg/t3code/pull/32937
 #   https://github.com/pingdotgg/t3code/pull/25218
@@ -1355,3 +1357,19 @@ Feature: HAL-C2 Connect
     Given a multiline guest message fits the character limit with single line breaks
     When the browser submits it with CRLF endings
     Then the message is accepted and stored with LF endings
+
+  # Upstream #32183: slow APNs requests no longer delay other devices.
+  # HAL-C2 does not use the hosted push relay.
+  @dropped @mc @mobile
+  Scenario: A slow Apple push leaves other devices independent
+    Given the relay has notifications for two devices
+    When Apple delays delivery to the first device
+    Then the relay proceeds with the second device
+
+  # Upstream #29764: guests of a forked thread can expand the commands it inherited.
+  # HAL-C2 does not offer hosted guest links.
+  @dropped @mc
+  Scenario: A guest can inspect commands inherited by a shared fork
+    Given the shared fork includes a command from its source thread
+    When a guest expands the inherited command
+    Then the guest sees its output

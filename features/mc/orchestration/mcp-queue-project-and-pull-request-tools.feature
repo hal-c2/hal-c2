@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/29149
 #   https://github.com/pingdotgg/t3code/pull/36360
+#   https://github.com/pingdotgg/t3code/pull/35913
 #   https://github.com/pingdotgg/t3code/pull/27588
 #   https://github.com/pingdotgg/t3code/pull/18143
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -462,3 +463,10 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
   Scenario: A project model accepts null options
     When an agent updates the project's default model with null options
     Then the update succeeds as if the options were omitted
+
+  # Upstream #35913: read_pull_request_guide reads no-checkout hosts through the caller's project.
+  @backlog @mc
+  Scenario: An agent reads a public review guide without a matching checkout
+    Given no local project matches a public pull request on a host that supports remote reads
+    When the agent requests its review guide
+    Then the MC reads the guide using the caller's project

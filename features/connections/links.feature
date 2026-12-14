@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/30884
 #   https://github.com/pingdotgg/t3code/pull/26944
+#   https://github.com/pingdotgg/t3code/pull/31946
 #   https://github.com/pingdotgg/t3code/pull/26737
 #   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
@@ -477,3 +478,11 @@ Feature: Linking an MC to environments outside its cluster
     Given a thread is waiting to link a machine by name
     When a second request for the same machine and access succeeds
     Then the earlier request stops asking for input
+
+  # Upstream #31946: thread_not_found points agents at linked environments.
+  # MCs join through clustering and have no environment links.
+  @dropped @mc
+  Scenario: A missing thread suggests checking linked environments
+    Given an agent has access to a linked environment
+    When it requests an unknown thread without naming the environment
+    Then the error suggests checking the linked environments

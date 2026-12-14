@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31894
 #   https://github.com/pingdotgg/t3code/pull/33109
 #   https://github.com/pingdotgg/t3code/pull/32242
 #   https://github.com/pingdotgg/t3code/pull/23156
@@ -594,3 +595,17 @@ Feature: Command palette
       When the user presses the new-thread shortcut
       Then no thread is started
       And the command palette stays open
+
+    # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
+    @backlog @desktop @mobile @priority-high
+    Scenario: Opening a project skips settled and snoozed threads
+      Given the two newest main threads are settled and snoozed respectively
+      When the user chooses the project from the command palette
+      Then its most recent active main thread opens
+
+    # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
+    @backlog @desktop @mobile @priority-high
+    Scenario: A project with only settled or snoozed threads opens a fresh draft
+      Given every main thread in the project is settled or snoozed
+      When the user chooses the project from the command palette
+      Then a new thread opens in that project

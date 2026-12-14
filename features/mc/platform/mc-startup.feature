@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31543
+#   https://github.com/pingdotgg/t3code/pull/32053
 #   https://github.com/pingdotgg/t3code/pull/23356
 #   https://github.com/pingdotgg/t3code/pull/33068
 #   https://github.com/pingdotgg/t3code/pull/27465
@@ -720,3 +722,17 @@ Feature: Starting the MC
     When the MC starts and clients probe its environment endpoint before migrations finish
     Then the MC responds promptly with HTTP 503 and a Retry-After header instead of hanging
     And each migration logs its "N of M" progress and commits on its own so a restart resumes at the next migration
+
+  # Upstream #32053: regenerate an empty persisted secret instead of failing startup.
+  @backlog @mc @priority-high
+  Scenario: An empty signing key is replaced on startup
+    Given the saved signing key file is empty
+    When the MC starts
+    Then it saves a fresh random key and starts successfully
+
+  # Upstream #31543: the already-running error names the t3 pair command that connects.
+  @backlog @mc
+  Scenario: Starting a second MC gives a usable pairing command
+    Given an MC already serves the selected home
+    When the user tries to start another from a linked worktree
+    Then the refusal gives the pairing command for the running MC's home

@@ -6,6 +6,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35691
 #   https://github.com/pingdotgg/t3code/pull/25924
 #   https://github.com/pingdotgg/t3code/pull/36359
+#   https://github.com/pingdotgg/t3code/pull/31906
 #   https://github.com/pingdotgg/t3code/pull/34524
 #   https://github.com/pingdotgg/t3code/pull/29244
 #   https://github.com/pingdotgg/t3code/pull/23541 (dropped)
@@ -551,6 +552,13 @@ Feature: Background activity and the background service
       Given the machine cannot run a background service
       When the user sets up the service
       Then setup prints the command that runs the MC in a terminal with the chosen routes
+
+    # Upstream #31906: service hints lost the custom home passed on the command line.
+    @backlog @mc
+    Scenario: Service instructions keep the selected home
+      Given the user requests service status for a custom HAL-C2 home
+      When the command suggests installing the service
+      Then the suggested command selects that same home
 
     # Upstream #29923: on a Linux host with no login session, such as a container or a remote
     # workspace, installing the service stopped at once.

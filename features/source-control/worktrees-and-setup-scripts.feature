@@ -2,6 +2,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35769
 #   https://github.com/pingdotgg/t3code/pull/35718
 #   https://github.com/pingdotgg/t3code/pull/25472
+#   https://github.com/pingdotgg/t3code/pull/31882
+#   https://github.com/pingdotgg/t3code/pull/31662
 #   https://github.com/pingdotgg/t3code/pull/32927
 #   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
@@ -981,3 +983,17 @@ Feature: Worktrees and setup scripts
     Given the worktree uses Bash with a multiline command editor enabled
     When its multiline setup script succeeds
     Then setup reports success and the waiting agent starts
+
+  # Upstream #31662: parallel worktree launches no longer leave all but one branch on its t3/ name.
+  @backlog @mc @shared
+  Scenario: Parallel launches get distinct generated branch names
+    Given three new worktrees in one repository start together
+    When all three generate the available name "feat/search"
+    Then the branches become "feat/search", "feat/search-1" and "feat/search-2" in some order
+
+  # Upstream #31882: setup script output no longer shows stray bytes of escape sequences.
+  @backlog @mc @shared
+  Scenario: Setup output omits terminal control sequences
+    Given a setup script uses cursor save and restore and curly underline formatting
+    When the user reads its output
+    Then only the progress text appears without stray digits or formatting codes

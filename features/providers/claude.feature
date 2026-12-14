@@ -12,6 +12,10 @@
 #   https://github.com/pingdotgg/t3code/pull/36417
 #   https://github.com/pingdotgg/t3code/pull/36339
 #   https://github.com/pingdotgg/t3code/pull/36384
+#   https://github.com/pingdotgg/t3code/pull/31338
+#   https://github.com/pingdotgg/t3code/pull/33575
+#   https://github.com/pingdotgg/t3code/pull/31748
+#   https://github.com/pingdotgg/t3code/pull/37019
 #   https://github.com/pingdotgg/t3code/pull/33863
 #   https://github.com/pingdotgg/t3code/pull/34263
 #   https://github.com/pingdotgg/t3code/pull/23807
@@ -3263,3 +3267,31 @@ Feature: Claude
     Given a delegated Claude child is waiting on a Monitor
     When the Monitor emits a line while it is still running
     Then the parent stays asleep and its task stays open
+
+  # Upstream #37019: show monitor commands in background work details.
+  @backlog @shared
+  Scenario: A Claude monitor keeps its launch command
+    Given Claude started a monitor with a description and a shell command
+    When the user inspects its background work after newer monitors finish
+    Then the full command and a link to the launch are still available
+
+  # Upstream #31748: a Claude hub account with an unmeasured window keeps its other limits.
+  @backlog @shared @plugin-cliproxyapi
+  Scenario: An unmeasured Claude window leaves other limits visible
+    Given a Claude proxy account reports five-hour usage but no weekly measurement
+    When the user checks limits
+    Then the account still shows its five-hour usage and omits the unmeasured window
+
+  # Upstream #33575: Claude MCP elicitations T3 cannot show are cancelled, not declined.
+  @backlog @priority-high
+  Scenario: An unsupported Claude MCP form is cancelled
+    Given an MCP server asks Claude for a form the client cannot present
+    When the MC handles the request
+    Then the server receives a cancellation without attributing a refusal to the user
+
+  # Upstream #31338: incomplete image blocks prevented the app receiving even the structured result.
+  @backlog @shared
+  Scenario: An MCP app receives results with incomplete images
+    Given a Claude tool result includes structured data and an image whose bytes were stripped
+    When the app receives the tool result
+    Then it can display the structured data without waiting for the missing image

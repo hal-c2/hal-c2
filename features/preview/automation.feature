@@ -4,6 +4,8 @@
 #   https://github.com/pingdotgg/t3code/pull/25862
 #   https://github.com/pingdotgg/t3code/pull/36300
 #   https://github.com/pingdotgg/t3code/pull/34922
+#   https://github.com/pingdotgg/t3code/pull/30299
+#   https://github.com/pingdotgg/t3code/pull/32845
 #   https://github.com/pingdotgg/t3code/pull/28255
 #   https://github.com/pingdotgg/t3code/pull/34580
 #   https://github.com/pingdotgg/t3code/pull/26055
@@ -1109,6 +1111,20 @@ Feature: Agents drive the preview browser
       Given an agent is recording its tab
       When the agent clicks "Save" and stops the recording as the page settles
       Then the recording's last frame shows the page after the click
+
+    # Upstream #32845: typing after a click by coordinates no longer hangs a preview tab.
+    @backlog @mc @desktop
+    Scenario: Typing after a coordinate click respects the time limit
+      Given an agent clicked by coordinates and the preview cannot identify the focused field
+      When the agent types without a target and the time limit expires
+      Then the action times out and the tab accepts further actions
+
+    # Upstream #30299: desktop preview uploads accept files over 50 MB.
+    @backlog @mc @desktop
+    Scenario: An agent uploads large local files to a desktop preview
+      Given the desktop and MC share a filesystem
+      When an agent uploads a 55 MB local file to the preview
+      Then the page receives the complete file
 
   Rule: The desktop hosts the agent's browser
 

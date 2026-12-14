@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36393
+#   https://github.com/pingdotgg/t3code/pull/37042
 #   https://github.com/pingdotgg/t3code/pull/27848
 #   https://github.com/pingdotgg/t3code/pull/25222
 #   https://github.com/pingdotgg/t3code/pull/24554
@@ -815,3 +816,11 @@ Feature: MC authentication and scopes
     Given a token exchange includes a valid proof but invalid subject credentials
     When the MC refuses the exchange
     Then it stores no replay marker for that proof
+
+  # Upstream #37042: session cookies are Secure when the request arrived over HTTPS.
+  # HAL-C2 clients do not sign in with browser cookies.
+  @dropped @mc
+  Scenario: A browser session over HTTPS gets a Secure cookie
+    Given a browser connects over HTTPS
+    When the user signs in
+    Then the session cookie is restricted to secure connections

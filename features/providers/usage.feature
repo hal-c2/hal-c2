@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/25711
 #   https://github.com/pingdotgg/t3code/pull/36367
+#   https://github.com/pingdotgg/t3code/pull/36727
 #   https://github.com/pingdotgg/t3code/pull/30859
 #   https://github.com/pingdotgg/t3code/pull/30683
 #   https://github.com/pingdotgg/t3code/pull/29415
@@ -752,3 +753,10 @@ Feature: Usage
     Given Codex repeats an earlier cumulative total after newer usage records
     When the user checks the usage report
     Then the repeated snapshot adds no tokens and later increases count only once
+
+  # Upstream #36727: keep default-home history after the default account moves.
+  @backlog @mc @shared
+  Scenario: Moving the default account keeps earlier usage
+    Given the provider's default home contains usage history
+    When the user changes the default account to use another home
+    Then the usage report still includes the original home's history

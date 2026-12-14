@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/28277
+#   https://github.com/pingdotgg/t3code/pull/35209
 #   https://github.com/pingdotgg/t3code/pull/27733
 #   https://github.com/pingdotgg/t3code/pull/27511
 #   https://github.com/pingdotgg/t3code/pull/26770
@@ -816,3 +817,10 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Given the user is composing a repository path with an input method
     When the user presses Enter to accept a candidate
     Then the path is updated and publishing waits for a separate confirmation
+
+  # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
+  @backlog @mc @shared
+  Scenario: A pasted GitLab URL selects the project on its own host
+    Given the user adds a GitLab project
+    When the user pastes "https://git.example.org/group/sub/app"
+    Then the MC looks up "group/sub/app" on "git.example.org" and offers its clone addresses

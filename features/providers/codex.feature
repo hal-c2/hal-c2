@@ -5,6 +5,12 @@
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
+#   https://github.com/pingdotgg/t3code/pull/30019
+#   https://github.com/pingdotgg/t3code/pull/29498
+#   https://github.com/pingdotgg/t3code/pull/32188
+#   https://github.com/pingdotgg/t3code/pull/32177
+#   https://github.com/pingdotgg/t3code/pull/37029
+#   https://github.com/pingdotgg/t3code/pull/31192
 #   https://github.com/pingdotgg/t3code/pull/31149
 #   https://github.com/pingdotgg/t3code/pull/25911
 #   https://github.com/pingdotgg/t3code/pull/34461
@@ -1540,6 +1546,7 @@ Feature: Codex
     When Codex exits with code 1
     Then the request fails with "Codex App Server process exited with code 1"
 
+  # Upstream #37029: an early process exit reports stderr even when the initialization write fails.
   # Upstream #23938: Codex exiting before it started showed only its exit code.
   Scenario: Codex that exits before it starts says why
     Given the Codex command exits with code 1 after printing "Error: Missing optional dependency @openai/codex-darwin-arm64"
@@ -2018,6 +2025,41 @@ Feature: Codex
     When the stop deadline expires
     Then the thread offers Force stop without reporting the turn as stopped
 
+  # Upstream #31192: crashed handlers and transport workers no longer hang silently.
+  @backlog @shared @priority-high
+  Scenario: A crash while handling Codex traffic ends the session
+    Given a request to Codex is pending
+    When the Codex adapter crashes while reading, writing or handling a Codex message
+    Then the session closes with an error and the pending request fails
+
+  # Upstream #31192: crashed handlers and transport workers no longer hang silently.
+  @backlog @priority-high
+  Scenario: A failed answer reaches Codex as an error
+    Given Codex is waiting for an approval answer
+    When the MC fails while handling that question
+    Then Codex receives an error and the session remains usable
+
+  # Upstream #32177: settle unfinished web searches when turns end.
+  @backlog @shared @priority-high
+  Scenario: An unfinished Codex search settles with its turn
+    Given Codex started a web search but never reported its outcome
+    When the turn ends
+    Then the search is cancelled on success and otherwise shares the turn's failed or interrupted status
+
+  # Upstream #32188: proxied Codex usage limits keep their reset time.
+  @backlog @shared @plugin-cliproxyapi @priority-high
+  Scenario: A proxied Codex limit can use the reset time in the failure
+    Given the proxy omits the reset from its limits but Codex reports a local retry time
+    When the thread reaches that limit
+    Then the user can resume at the reported time interpreted in Codex's time zone
+
+  # Upstream #30019: both forms of delegation bypass Code Mode to avoid polling during long waits.
+  @backlog
+  Scenario: Codex delegates directly even when Code Mode is enabled
+    Given Codex can use Code Mode
+    When it delegates a long task in wait mode
+    Then one direct tool call returns the result without polling a script
+
   Rule: An MCP app a Codex tool returns runs inside the thread
 
     # Upstream #16236: a tool result pointing at a ui:// resource is an MCP app.
@@ -2111,3 +2153,10 @@ Feature: Codex
         | height | shown                              |
         | 150    | 150                                |
         | 900    | 420, and the app scrolls inside it |
+
+    # Upstream #29498: Fix #29433: Restore Codex MCP apps after thread unload.
+    @backlog @shared @priority-high
+    Scenario: A Codex app interaction resumes an unloaded thread
+      Given Codex has unloaded the native thread hosting an MCP app
+      When the user interacts with the app
+      Then the thread resumes and the original operation succeeds without a second user action

@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36327
+#   https://github.com/pingdotgg/t3code/pull/33107
+#   https://github.com/pingdotgg/t3code/pull/31816
 #   https://github.com/pingdotgg/t3code/pull/14519
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
@@ -872,3 +874,17 @@ Feature: The MC working with its host machine
     Given a tool launch waits for a network directory on the executable search path
     When the user opens a different thread
     Then the MC serves the thread while the launch is still waiting
+
+  # Upstream #31816: open WSL-mounted Windows drives directly in File Explorer.
+  @backlog @mc @desktop
+  Scenario: Explorer opens a mounted Windows drive directly from WSL
+    Given the project is at "/mnt/c/projects/app" in WSL
+    When the user opens the project folder in Explorer
+    Then Explorer opens "C:\projects\app" directly on the drive
+
+  # Upstream #33107: boot-started linux servers offer and open the file manager.
+  @backlog @mc @desktop
+  Scenario: A Linux MC started at boot can reveal files after login
+    Given the MC started before a graphical session existed
+    When the user signs in to the desktop and chooses to reveal a file
+    Then the file manager is available and opens at that file without an MC restart

@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35690
+#   https://github.com/pingdotgg/t3code/pull/35069
 #   https://github.com/pingdotgg/t3code/pull/27817
 #   https://github.com/pingdotgg/t3code/pull/22089
 #   https://github.com/pingdotgg/t3code/pull/23343
@@ -503,3 +504,10 @@ Feature: Pairing a client with an environment
     Given the pairing command and MC speak different protocols
     When the operator requests a link for a custom home containing spaces
     Then the suggested command selects the same home as one quoted argument
+
+  # Upstream #35069: pairing codes typed in hyphen- or space-separated groups are accepted.
+  @backlog @mc @shared @priority-high
+  Scenario: A pairing code accepts spaces and hyphens between groups
+    Given the MC issued the code "K7QX2MRP9TWD"
+    When the user enters "k7qx-2mrp 9twd"
+    Then the device pairs using the issued code

@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/31038
 #   https://github.com/pingdotgg/t3code/pull/36635
 #   https://github.com/pingdotgg/t3code/pull/36526
+#   https://github.com/pingdotgg/t3code/pull/31640
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -946,3 +947,10 @@ Feature: Runs and turns
     Given a database lock prevented recording the outcome of a failed turn start
     When the lock clears
     Then the MC can retry or report failure and the thread leaves "starting"
+
+  # Upstream #31640: preserve run start time when steering restarts a turn.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer that restarts a turn keeps the run clock
+    Given a run started five minutes ago
+    When a steer starts a replacement attempt
+    Then every client counts those five minutes in the run's elapsed time

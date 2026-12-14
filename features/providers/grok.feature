@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/36422
+#   https://github.com/pingdotgg/t3code/pull/32109
 #   https://github.com/pingdotgg/t3code/pull/32560
 #   https://github.com/pingdotgg/t3code/pull/24605
 #   https://github.com/pingdotgg/t3code/pull/32408
@@ -886,3 +887,10 @@ Feature: Grok
     When the tool call succeeds or returns an error
     Then the Grok adapter normalizes the call into the real MCP server, tool name, arguments and standard CallToolResult
     And failed Grok MCP calls are marked as errors while successful ones such as "html_render" work like any MCP tool
+
+  # Upstream #32109: Grok runs complete when a background dev server keeps running.
+  @backlog @shared
+  Scenario: An unattended development server lets Grok finish
+    Given a delegated Grok task launched a background server it is not waiting for
+    When Grok gives its final answer
+    Then the run completes and the parent wakes while the server keeps running
