@@ -138,198 +138,203 @@ ColumnLayout {
         }
     }
 
-    Label {
-        objectName: "spaceSearchStatus"
-        visible: Spaces.search.active && (Spaces.search.failed || Spaces.search.results.count === 0)
-        Layout.fillWidth: true
-        padding: 16
-        wrapMode: Text.Wrap
-        color: Theme.palette.color("textMuted", "#a1a1aa")
-        font.pixelSize: Math.round(14 * Theme.fontScale)
-        text: Spaces.search.failed
-            ? qsTr("Search failed.")
-            : Spaces.search.loading
-                ? qsTr("Searching…")
-                : qsTr("No pages match “%1”.").arg(Spaces.search.query)
-    }
-
-    ListView {
-        objectName: "spaceSearchResults"
-        visible: Spaces.search.active && Spaces.search.results.count > 0
+    // The search's status, its results or the pages, whichever is shown,
+    // in the room the bar, the search and the projects leave.
+    Item {
         Layout.fillWidth: true
         Layout.fillHeight: true
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        model: Spaces.search.results
 
-        delegate: ItemDelegate {
-            id: hit
+        Label {
+            objectName: "spaceSearchStatus"
+            visible: Spaces.search.active && (Spaces.search.failed || Spaces.search.results.count === 0)
+            width: parent.width
+            padding: 16
+            wrapMode: Text.Wrap
+            color: Theme.palette.color("textMuted", "#a1a1aa")
+            font.pixelSize: Math.round(14 * Theme.fontScale)
+            text: Spaces.search.failed
+                ? qsTr("Search failed.")
+                : Spaces.search.loading
+                    ? qsTr("Searching…")
+                    : qsTr("No pages match “%1”.").arg(Spaces.search.query)
+        }
 
-            required property string pageId
-            required property string title
-            required property string snippet
-            required property string matchedIn
-            required property string blockId
+        ListView {
+            objectName: "spaceSearchResults"
+            visible: Spaces.search.active && Spaces.search.results.count > 0
+            anchors.fill: parent
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: Spaces.search.results
 
-            objectName: "spaceSearchHit:" + pageId
-            width: ListView.view.width
-            Accessible.name: hit.snippet !== "" ? qsTr("%1, %2").arg(hit.title).arg(hit.snippet) : hit.title
-            implicitHeight: Math.max(56, hitCol.implicitHeight + 16)
-            leftPadding: 16
-            rightPadding: 16
-            topPadding: 8
-            bottomPadding: 8
-            onClicked: view.screen.openPage(hit.pageId, hit.blockId)
+            delegate: ItemDelegate {
+                id: hit
 
-            contentItem: ColumnLayout {
-                id: hitCol
+                required property string pageId
+                required property string title
+                required property string snippet
+                required property string matchedIn
+                required property string blockId
 
-                spacing: 2
+                objectName: "spaceSearchHit:" + pageId
+                width: ListView.view.width
+                Accessible.name: hit.snippet !== "" ? qsTr("%1, %2").arg(hit.title).arg(hit.snippet) : hit.title
+                implicitHeight: Math.max(56, hitCol.implicitHeight + 16)
+                leftPadding: 16
+                rightPadding: 16
+                topPadding: 8
+                bottomPadding: 8
+                onClicked: view.screen.openPage(hit.pageId, hit.blockId)
 
-                Label {
-                    Layout.fillWidth: true
-                    text: hit.title
-                    elide: Text.ElideRight
-                    font.pixelSize: Math.round(15 * Theme.fontScale)
+                contentItem: ColumnLayout {
+                    id: hitCol
+
+                    spacing: 2
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: hit.title
+                        elide: Text.ElideRight
+                        font.pixelSize: Math.round(15 * Theme.fontScale)
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: hit.snippet !== ""
+                        text: hit.snippet
+                        elide: Text.ElideRight
+                        maximumLineCount: 2
+                        wrapMode: Text.Wrap
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
+                    }
                 }
+            }
+        }
+
+        ListView {
+            objectName: "spacePages"
+            visible: !Spaces.search.active
+            anchors.fill: parent
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: Spaces.pages
+
+            delegate: SpaceListRow {
+                required property var model
+                required property string parentPageId
+
+                objectName: "spacePage:" + title
+                width: ListView.view.width
+                title: model.title
+                depth: model.depth
+                iconName: model.fromThread ? "message-square" : "file-text"
+                menuName: "spacePageMenu:" + model.title
+                onClicked: view.screen.openPage(model.id)
+                onMenuRequested: view.screen.pageMenu(model.id, model.title, parentPageId)
+            }
+
+            footer: ColumnLayout {
+                width: ListView.view.width
+                spacing: 0
 
                 Label {
+                    objectName: "spaceEmptyText"
                     Layout.fillWidth: true
-                    visible: hit.snippet !== ""
-                    text: hit.snippet
-                    elide: Text.ElideRight
-                    maximumLineCount: 2
+                    Layout.margins: 24
+                    visible: Spaces.pages.count === 0
+                    horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.pixelSize: Math.round(13 * Theme.fontScale)
+                    font.pixelSize: Math.round(14 * Theme.fontScale)
+                    text: view.emptyText
                 }
-            }
-        }
-    }
 
-    ListView {
-        objectName: "spacePages"
-        visible: !Spaces.search.active
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        model: Spaces.pages
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 16
+                    Layout.rightMargin: 4
+                    spacing: 8
 
-        delegate: SpaceListRow {
-            required property var model
-            required property string parentPageId
+                    Label {
+                        objectName: "spaceDecks"
+                        Layout.fillWidth: true
+                        text: qsTr("Decks")
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
+                        font.weight: Font.DemiBold
+                    }
 
-            objectName: "spacePage:" + title
-            width: ListView.view.width
-            title: model.title
-            depth: model.depth
-            iconName: model.fromThread ? "message-square" : "file-text"
-            menuName: "spacePageMenu:" + model.title
-            onClicked: view.screen.openPage(model.id)
-            onMenuRequested: view.screen.pageMenu(model.id, model.title, parentPageId)
-        }
+                    MobileButton {
+                        objectName: "spaceNewDeck"
+                        subtle: true
+                        text: qsTr("New deck")
+                        onClicked: view.screen.askNewDeck()
+                    }
+                }
 
-        footer: ColumnLayout {
-            width: ListView.view.width
-            spacing: 0
+                Repeater {
+                    model: Spaces.decks
 
-            Label {
-                objectName: "spaceEmptyText"
-                Layout.fillWidth: true
-                Layout.margins: 24
-                visible: Spaces.pages.count === 0
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Math.round(14 * Theme.fontScale)
-                text: view.emptyText
-            }
+                    delegate: SpaceListRow {
+                        required property var model
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: 16
-                Layout.topMargin: 16
-                Layout.rightMargin: 4
-                spacing: 8
+                        objectName: "spaceDeck:" + title
+                        Layout.fillWidth: true
+                        title: model.title
+                        iconName: "play"
+                        menuName: "spaceDeckMenu:" + model.title
+                        onClicked: view.screen.openDeck(model.id)
+                        onMenuRequested: view.screen.deckMenu(model.id, model.title)
+                    }
+                }
 
                 Label {
-                    objectName: "spaceDecks"
+                    objectName: "spaceTrash"
                     Layout.fillWidth: true
-                    text: qsTr("Decks")
+                    Layout.leftMargin: 16
+                    Layout.topMargin: 16
+                    Layout.bottomMargin: 4
+                    visible: Spaces.trash.count > 0 || Spaces.deckTrash.count > 0
+                    text: qsTr("Trash")
                     color: Theme.palette.color("textMuted", "#a1a1aa")
                     font.pixelSize: Math.round(13 * Theme.fontScale)
                     font.weight: Font.DemiBold
                 }
 
-                MobileButton {
-                    objectName: "spaceNewDeck"
-                    subtle: true
-                    text: qsTr("New deck")
-                    onClicked: view.screen.askNewDeck()
+                Repeater {
+                    model: Spaces.trash
+
+                    delegate: SpaceListRow {
+                        id: trashed
+
+                        required property var model
+
+                        objectName: "spaceTrashRow:" + title
+                        Layout.fillWidth: true
+                        title: model.title
+                        iconName: "trash"
+                        menuName: "spaceTrashMenu:" + model.title
+                        onClicked: view.screen.openPage(model.id)
+                        onMenuRequested: view.screen.trashMenu(model.id)
+                    }
                 }
-            }
 
-            Repeater {
-                model: Spaces.decks
+                Repeater {
+                    model: Spaces.deckTrash
 
-                delegate: SpaceListRow {
-                    required property var model
+                    delegate: SpaceListRow {
+                        required property var model
 
-                    objectName: "spaceDeck:" + title
-                    Layout.fillWidth: true
-                    title: model.title
-                    iconName: "play"
-                    menuName: "spaceDeckMenu:" + model.title
-                    onClicked: view.screen.openDeck(model.id)
-                    onMenuRequested: view.screen.deckMenu(model.id, model.title)
-                }
-            }
-
-            Label {
-                objectName: "spaceTrash"
-                Layout.fillWidth: true
-                Layout.leftMargin: 16
-                Layout.topMargin: 16
-                Layout.bottomMargin: 4
-                visible: Spaces.trash.count > 0 || Spaces.deckTrash.count > 0
-                text: qsTr("Trash")
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Math.round(13 * Theme.fontScale)
-                font.weight: Font.DemiBold
-            }
-
-            Repeater {
-                model: Spaces.trash
-
-                delegate: SpaceListRow {
-                    id: trashed
-
-                    required property var model
-
-                    objectName: "spaceTrashRow:" + title
-                    Layout.fillWidth: true
-                    title: model.title
-                    iconName: "trash"
-                    menuName: "spaceTrashMenu:" + model.title
-                    onClicked: view.screen.openPage(model.id)
-                    onMenuRequested: view.screen.trashMenu(model.id)
-                }
-            }
-
-            Repeater {
-                model: Spaces.deckTrash
-
-                delegate: SpaceListRow {
-                    required property var model
-
-                    objectName: "spaceDeckTrashRow:" + title
-                    Layout.fillWidth: true
-                    title: model.title
-                    iconName: "trash"
-                    menuName: "spaceDeckTrashMenu:" + model.title
-                    onClicked: view.screen.openDeck(model.id)
-                    onMenuRequested: view.screen.deckTrashMenu(model.id)
+                        objectName: "spaceDeckTrashRow:" + title
+                        Layout.fillWidth: true
+                        title: model.title
+                        iconName: "trash"
+                        menuName: "spaceDeckTrashMenu:" + model.title
+                        onClicked: view.screen.openDeck(model.id)
+                        onMenuRequested: view.screen.deckTrashMenu(model.id)
+                    }
                 }
             }
         }
