@@ -46,6 +46,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28368
 #   https://github.com/pingdotgg/t3code/pull/28464
 #   https://github.com/pingdotgg/t3code/pull/29635
+#   https://github.com/pingdotgg/t3code/pull/36057
 
 Feature: The desktop app runs its own MC
   Started on its own, the Qt desktop app starts an MC on this machine and connects to
@@ -346,6 +347,14 @@ Feature: The desktop app runs its own MC
       When the desktop app shuts down the local MC
       Then the AppImage mount stays alive while the MC finishes shutting down
 
+
+    # Upstream #36057: quitting a Linux AppImage unmounted its squashfs while Chromium helper
+    # zygotes were still alive, causing SIGBUS crashes on exit.
+    @backlog @desktop @priority-low
+    Scenario: Quitting a Linux AppImage stops browser helper processes before the image unmounts
+      Given the desktop app runs from a Linux AppImage
+      When the user quits the desktop app
+      Then browser helper child processes are terminated before the AppImage unmounts
 
   Rule: Start-up failures say what went wrong
 

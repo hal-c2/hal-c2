@@ -33,6 +33,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34811
 #   https://github.com/pingdotgg/t3code/pull/34815
 #   https://github.com/pingdotgg/t3code/pull/34950
+#   https://github.com/pingdotgg/t3code/pull/36103
+#   https://github.com/pingdotgg/t3code/pull/34149
 Feature: Scheduled tasks
   A scheduled task sends a prompt on a schedule, either into a thread it is bound
   to or as the first message of a new thread each time. It is a flow — a schedule
@@ -511,3 +513,20 @@ Feature: Scheduled tasks
       | action |
       | lists the task |
       | changes its title |
+
+  # Upstream #36103: a fresh-session scheduled run reused the thread's conversation session record,
+  # making later user messages resume the scheduled run's session instead of the user's thread.
+  @backlog @mc
+  Scenario: A fresh-session scheduled run does not take over the thread conversation session
+    Given a thread with an existing conversation session has a scheduled task configured to run in a fresh session
+    When the scheduled task executes in a fresh session on that thread
+    And the user later sends a follow-up message in the thread
+    Then the user's follow-up continues the thread's original conversation session rather than the scheduled run's session
+
+  # Upstream #34149: a thread-bound scheduled run queued while the thread was busy ran with the
+  # provider and model captured at trigger time instead of the thread's current model when dequeued.
+  @backlog @mc
+  Scenario: A queued thread-bound scheduled run follows the thread's current model when it starts
+    Given a thread-bound scheduled task has no explicit model override and queues a delivery while the thread is busy
+    When the user switches the thread's model before the queued delivery starts
+    Then the scheduled delivery runs on the thread's current provider and model

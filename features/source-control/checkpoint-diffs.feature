@@ -22,6 +22,7 @@
 #   packages/qml/HalC2/Bricks/DiffPanel.qml
 #   apps/desktop-qt/tests/native/features/PanelSteps.cpp
 #   https://github.com/pingdotgg/t3code/pull/35075
+#   https://github.com/pingdotgg/t3code/pull/36079
 
 @priority-high
 Feature: What each turn changed
@@ -252,3 +253,11 @@ Feature: What each turn changed
     Given the agent commits a new file and pushes it
     When the agent fetches a remote branch containing that commit in the same turn
     Then the turn diff still includes the new file
+
+  # Upstream #36079: when a turn diff hit the 10 MB server patch limit, the UI showed the partial
+  # diff without telling the user that changes had been cut off.
+  @backlog @desktop @mobile
+  Scenario: A turn diff cut off at the size limit tells the user changes are incomplete
+    Given a turn produced changes whose patch exceeds the 10 MB diff size limit
+    When the user opens that turn's diff
+    Then the diff panel displays a notice stating that the diff was truncated and some changes are not shown

@@ -35,6 +35,8 @@
 # relays its clients to it. A machine joins the cluster to be reached; one it cannot join is
 # paired by each client directly.
 #   https://github.com/pingdotgg/t3code/pull/34870
+#   https://github.com/pingdotgg/t3code/pull/36132
+#   https://github.com/pingdotgg/t3code/pull/30371
 
 Feature: Linking an MC to environments outside its cluster
   An MC can pair with another MC it is not clustered with and keep that link. Its
@@ -486,3 +488,21 @@ Feature: Linking an MC to environments outside its cluster
     Given an agent has access to a linked environment
     When it requests an unknown thread without naming the environment
     Then the error suggests checking the linked environments
+
+  # Dropped with linked environments above: HAL-C2 connects machines through clustering
+  # rather than peer links, so PeerLinks secret resolution races do not exist.
+  # Upstream #36132: unlinking a peer mid-resolve reported a lost credential instead of unknown_link.
+  @dropped @mc
+  Scenario: A peer link forgotten mid-resolve reports that it is not linked
+    Given a delegated task is resolving a peer link while the link is unlinked
+    Then resolution reports that the machine is not linked rather than a lost credential
+
+  # Dropped with linked environments above: HAL-C2 has no Labs toggle or link tools for
+  # linked environments because MCs join only by clustering.
+  # Upstream #30371: orchestration instructions told agents to point users to Settings > Labs when
+  # linked environments are turned off.
+  @dropped @mc
+  Scenario: Agents point to Settings Labs when linked environment tools are hidden
+    Given linked environments are disabled in Labs
+    When a user asks an agent to delegate work to another machine
+    Then the agent points the user to Settings > Labs to enable linked environments

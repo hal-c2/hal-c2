@@ -128,6 +128,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35144
 #   https://github.com/pingdotgg/t3code/pull/35448
 #   https://github.com/pingdotgg/t3code/pull/35539
+#   https://github.com/pingdotgg/t3code/pull/32693
 
 Feature: Viewing and editing files
   The user can read any text file in a project, preview media, and make small edits that
@@ -1340,6 +1341,15 @@ Feature: Viewing and editing files
       Given a saved notebook error contains terminal colour codes
       When the user previews the notebook
       Then the traceback keeps its line breaks without showing the colour codes
+
+    # Upstream #32693: PDFs, DOCX, XLSX, and binary media previews reloaded on every unrelated
+    # agent workspace event, resetting scroll position and active page or sheet.
+    @backlog @desktop
+    Scenario: Open document previews keep their page and scroll position across unrelated agent work
+      Given the user has a multi-page PDF open in the file viewer scrolled to page 4
+      When an agent edits other files in the workspace without changing that PDF
+      Then the PDF preview stays on page 4 without reloading
+      But when the PDF file itself changes on disk the preview reloads
 
   Rule: Editing
 

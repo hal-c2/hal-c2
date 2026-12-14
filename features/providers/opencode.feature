@@ -96,6 +96,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35084
 #   https://github.com/pingdotgg/t3code/pull/35384
 #   https://github.com/pingdotgg/t3code/pull/35432
+#   https://github.com/pingdotgg/t3code/pull/34959
+#   https://github.com/pingdotgg/t3code/pull/34961
+#   https://github.com/pingdotgg/t3code/pull/30263
 
 @plugin-opencode @mc
 Feature: OpenCode
@@ -1626,3 +1629,27 @@ Feature: OpenCode
     Given an OpenCode background agent finishes after the foreground run has settled
     When OpenCode follows up in the parent session
     Then a new run shows the follow-up once in the parent thread
+
+  # Upstream #34959: an OpenCode server launched via a wrapper script had a different child PID
+  # than the wrapper, so a restarted MC failed to stop the orphaned OpenCode server.
+  @backlog @mc
+  Scenario: A restarted MC stops an orphaned OpenCode server launched through a wrapper
+    Given OpenCode was launched through a wrapper executable and survived an MC crash
+    When the MC restarts and cleans up previous OpenCode servers
+    Then the orphaned OpenCode server process is stopped cleanly
+
+  # Upstream #34961: resuming an OpenCode Task subagent reused turn ordinal 1 and collided with
+  # the subagent's first turn.
+  @backlog @mc
+  Scenario: Resuming an OpenCode Task subagent keeps monotonic turn ordinals
+    Given an OpenCode Task subagent completed its first turn
+    When the parent resumes that same Task subagent for another turn, including after an MC restart
+    Then the resumed turn gets the next monotonic turn ordinal without colliding with turn 1
+
+  # Upstream #30263: OpenCode 2 reported an empty model list while plugins were still activating,
+  # leaving the model picker empty until a manual refresh.
+  @backlog @mc
+  Scenario: OpenCode 2 model discovery waits for plugin activation before settling
+    Given OpenCode 2 starts and initially returns no models while plugins are activating
+    When the MC loads models for OpenCode
+    Then the MC retries briefly until plugin activation finishes and populates the available models

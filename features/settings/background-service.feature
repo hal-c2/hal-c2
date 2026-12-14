@@ -35,6 +35,7 @@
 #   apps/tui/src/host/sections/backgroundActivity.ts (custom intervals)
 #   https://github.com/pingdotgg/t3code/pull/29923
 #   https://github.com/pingdotgg/t3code/pull/34886
+#   https://github.com/pingdotgg/t3code/pull/35976
 
 Feature: Background activity and the background service
   The MC does periodic work such as fetching git and checking providers only
@@ -568,6 +569,14 @@ Feature: Background activity and the background service
       When the user installs the background service
       Then the service is installed and starts the MC
   # Upstream #34524: Windows hosts can install and run the background service via Task Scheduler so remote Update reaches them.
+    # Upstream #35976: updating service.env split or corrupted quoted multiline values (such as
+    # PEM keys or certificates) when rewriting the file line by line.
+    @backlog @mc @priority-low
+    Scenario: Updating service.env preserves quoted multiline environment values intact
+      Given service.env contains a quoted multiline variable alongside another setting
+      When the MC updates another key in service.env
+      Then the quoted multiline value is preserved intact without corrupting its newlines or quotes
+
   Rule: Running the background service on Windows
 
     @backlog @mc

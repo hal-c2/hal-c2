@@ -58,6 +58,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34794
 #   https://github.com/pingdotgg/t3code/pull/34843
 #   https://github.com/pingdotgg/t3code/pull/34999
+#   https://github.com/pingdotgg/t3code/pull/28722
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -929,3 +930,11 @@ Feature: Cursor
     Given a Cursor turn reports token counts and the model's context limit
     When the user checks the thread's usage
     Then the user sees the token totals and how much of the context window is in use
+
+  # Upstream #28722: Cursor runs and text generation omitted the model catalog's default model
+  # parameters unless the user explicitly changed them.
+  @backlog @mc
+  Scenario: Cursor runs and text generation send the catalog default model parameters
+    Given a Cursor model in the catalog declares default model parameters
+    When a user starts a Cursor turn or text generation without overriding those parameters
+    Then the MC sends the catalog's default parameters to Cursor

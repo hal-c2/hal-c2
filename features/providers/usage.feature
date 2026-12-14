@@ -50,6 +50,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35179
 #   https://github.com/pingdotgg/t3code/pull/35423
 #   https://github.com/pingdotgg/t3code/pull/35497
+#   https://github.com/pingdotgg/t3code/pull/36237
 
 Feature: Usage
   Usage adds up token use and estimated API-equivalent cost from the provider CLIs' own
@@ -775,3 +776,11 @@ Feature: Usage
     Given the MC refreshed prices for a missing model and still found no rate
     When another scan finds the same model before the next daily refresh
     Then it reuses the table without requesting it again
+
+  # Upstream #36237: Cursor account usage history fetched only personal usage events and missed
+  # usage billed under a Cursor team membership.
+  @backlog @mc @plugin-cursor
+  Scenario: Cursor account usage history includes team usage alongside personal usage
+    Given Cursor is signed in with Cursor account usage enabled and the user belongs to a Cursor team
+    When the MC syncs Cursor account usage history
+    Then team usage events are discovered and merged with personal usage events without duplicating entries

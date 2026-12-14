@@ -87,6 +87,10 @@
 #   https://github.com/pingdotgg/t3code/pull/34204
 #   https://github.com/pingdotgg/t3code/pull/18588
 #   https://github.com/pingdotgg/t3code/pull/25978
+#   https://github.com/pingdotgg/t3code/pull/36096
+#   https://github.com/pingdotgg/t3code/pull/36215
+#   https://github.com/pingdotgg/t3code/pull/30600
+#   https://github.com/pingdotgg/t3code/pull/36241
 
 Feature: Agents drive the preview browser
   An agent can open, read and operate the thread's browser tabs through its preview tools. The
@@ -1125,6 +1129,45 @@ Feature: Agents drive the preview browser
       Given the desktop and MC share a filesystem
       When an agent uploads a 55 MB local file to the preview
       Then the page receives the complete file
+
+    # Upstream #36096: preview drag jumped straight from press to release without intermediate
+    # pointer move steps, so HTML5 and pointer drag targets never activated.
+    @backlog @mc @desktop
+    Scenario: An agent preview drag moves the pointer across intermediate steps before releasing
+      Given the preview shows a drag-and-drop board requiring pointer movement over the drop target
+      When an agent drags an item from the source column to the destination column
+      Then the browser receives intermediate pointer move events along the path before releasing
+      And the drop target accepts the dragged item
+
+    # Upstream #36215: a slow video encoder during an agent preview recording let frames queue up
+    # or stalled the page instead of dropping superseded frames.
+    @backlog @mc @priority-low
+    Scenario: Agent preview recordings drop superseded frames when the encoder falls behind
+      Given an agent is recording a preview tab whose encoder falls behind the page frame rate
+      When new frames arrive while earlier frames are still waiting to encode
+      Then superseded frames are dropped instead of stalling the page or growing frame memory without bound
+
+    # Upstream #30600: scrolling a target element into view before preview click, hover, or drag
+    # failed if virtualized rendering or layout replaced the DOM node during scroll.
+    @backlog @mc @desktop
+    Scenario Outline: Preview <action> survives a target replaced while scrolling it into view
+      Given the preview shows a page where scrolling the target selector into view replaces its DOM element
+      When an agent runs preview <action> on that selector
+      Then the action re-resolves the target after scrolling and succeeds
+
+      Examples:
+        | action |
+        | click  |
+        | hover  |
+        | drag   |
+
+    # Upstream #36241: a single timed-out preview command evicted the shared headless server
+    # browser, breaking unrelated open preview tabs in other threads.
+    @backlog @mc
+    Scenario: A timed-out preview call does not evict the shared server browser
+      Given two threads have open tabs on the shared headless server browser
+      When a preview command on the first thread's tab times out
+      Then only that command fails and the shared server browser stays alive for the other thread's tab
 
   Rule: The desktop hosts the agent's browser
 

@@ -49,6 +49,7 @@
 #   docs/internals/glossary.md
 #   https://github.com/pingdotgg/t3code/pull/34912
 #   https://github.com/pingdotgg/t3code/pull/35013
+#   https://github.com/pingdotgg/t3code/pull/35948
 Feature: Runs and turns
   Sending a message to an idle thread starts a run. The engine records the
   message, the run, its attempt and its root node, starts the provider turn, and
@@ -985,3 +986,12 @@ Feature: Runs and turns
     When storage recovers
     Then the thread shows "Turn failed to start" once
     And the next queued message can run
+
+  # Upstream #35948: stopping a turn polled until the provider went idle and could finish before
+  # the attempt settled, letting an abort overwrite a concurrent failure such as a usage limit.
+  @backlog @mc
+  Scenario: Stopping a turn waits for the attempt to settle without overwriting a concurrent failure
+    Given a thread has a running turn that hits a usage-limit failure as the user clicks Stop
+    When the stop request finishes
+    Then the MC waits for both the provider turn and the run attempt to settle
+    And the recorded outcome keeps the usage-limit failure instead of overwriting it as cancelled

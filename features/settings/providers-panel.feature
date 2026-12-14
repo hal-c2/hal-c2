@@ -52,6 +52,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30115
 #   https://github.com/pingdotgg/t3code/pull/34858
 #   https://github.com/pingdotgg/t3code/pull/35100
+#   https://github.com/pingdotgg/t3code/pull/32537
 
 Feature: Providers settings panel
   The Providers page lists the agent providers configured on one environment. The user adds
@@ -209,6 +210,15 @@ Feature: Providers settings panel
   # Instance ids are derived as "<driver>_<label slug>" (AddProviderInstanceDialog.tsx
   # deriveInstanceId); Claude's driver is "claudeAgent". The MC side of instances, and the
   # same id rules, are in providers/provider-instances.feature.
+    # Upstream #32537: only the text label inside a provider row selected that provider, leaving
+    # blank space across the rest of the row unclickable.
+    @backlog @desktop @priority-low
+    Scenario: Clicking anywhere on a provider row selects it without toggling its switch
+      Given the Providers settings list shows several providers
+      When the user clicks empty space inside a provider row
+      Then that provider is selected and its details open
+      But clicking the provider's enable switch toggles it without stealing row selection
+
   Rule: Adding a provider instance
 
     @desktop

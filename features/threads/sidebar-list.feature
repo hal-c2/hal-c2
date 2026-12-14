@@ -76,6 +76,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35426
 #   https://github.com/pingdotgg/t3code/pull/35522
 #   https://github.com/pingdotgg/t3code/pull/35499
+#   https://github.com/pingdotgg/t3code/pull/33042
+#   https://github.com/pingdotgg/t3code/pull/25063
 
 Feature: The thread list
   The thread list shows every thread the user can act on, grouped by how much attention
@@ -1325,3 +1327,19 @@ Feature: The thread list
     Given a draft is open beside four listed threads
     When the user opens a listed thread
     Then only the newly opened thread is redrawn in the list
+
+  # Upstream #33042: imported threads that had never run a turn sat in the Working shelf
+  # labelled Waiting instead of staying settled.
+  @backlog @shared
+  Scenario: Imported threads that never ran do not sit in the Working shelf as Waiting
+    Given a thread was imported from an external session and has never run a turn in HAL-C2
+    When the user views the sidebar thread list
+    Then the imported thread does not appear in the Working shelf as Waiting
+
+  # Upstream #25063: after a branch or worktree was deleted, its stale checkout label remained on
+  # the thread row in the sidebar until restart.
+  @backlog @desktop @mobile
+  Scenario: Deleting a branch or worktree clears its stale checkout label from the sidebar
+    Given a thread row in the sidebar displays a checkout label for its worktree or branch
+    When that branch or worktree is deleted and live Git status confirms it is gone
+    Then the stale checkout label is cleared from the sidebar row

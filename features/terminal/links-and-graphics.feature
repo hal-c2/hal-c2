@@ -30,6 +30,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30603
 #   https://github.com/pingdotgg/t3code/pull/30526
 #   https://github.com/pingdotgg/t3code/pull/35404
+#   https://github.com/pingdotgg/t3code/pull/36025
 
 Feature: Links and rendering inside terminals
   A terminal shows the program's colours faithfully and turns web addresses and file paths in
@@ -395,6 +396,16 @@ Feature: Links and rendering inside terminals
       Given a web address wraps so that its start has scrolled above the top of the screen
       Then the part still on screen is not a link
       And nothing is opened for a half-seen address
+
+    # Upstream #36025: OSC 8 hyperlinks using file:// URIs were misclassified or conflicted
+    # with literal relative file paths starting with "file:".
+    @backlog @desktop @priority-low
+    Scenario: OSC 8 file links open the target file while literal paths starting with file colon stay relative
+      Given terminal output emits an OSC 8 hyperlink to "file:///tmp/report.txt"
+      And another line prints a literal relative path "file:notes.txt"
+      When the user activates each link
+      Then the OSC 8 file URI opens "/tmp/report.txt"
+      And the literal "file:notes.txt" resolves as a relative path in the workspace
 
   Rule: The web terminal renders like a native terminal
 

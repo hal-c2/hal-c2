@@ -40,6 +40,7 @@
 #   apps/server/src/terminal/OutputProtocol.ts (output window and pause)
 #   Cross-domain: tui/keymap.feature owns the terminal client's terminal chords.
 #   https://github.com/pingdotgg/t3code/pull/35210
+#   https://github.com/pingdotgg/t3code/pull/36018
 
 Feature: Terminal input and output
   What the user types reaches the shell, and what the shell prints reaches every client
@@ -780,3 +781,11 @@ Feature: Terminal input and output
       When the user presses Ctrl+Shift+C by physical key in the terminal
       Then the selected text is on the clipboard
       And no escape sequence is sent to the shell
+
+    # Upstream #36018: pasting text starting with a leading U+FEFF (BOM) when bracketed paste
+    # was off stripped or swallowed the leading character.
+    @backlog @shared @priority-low
+    Scenario: Pasting text starting with U+FEFF without bracketed paste preserves the leading character
+      Given a terminal session where bracketed paste mode is off
+      When the user pastes text beginning with a leading U+FEFF character
+      Then the leading U+FEFF character is preserved in the pasted input sent to the shell

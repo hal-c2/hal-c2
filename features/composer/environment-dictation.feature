@@ -19,6 +19,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35467
 #   https://github.com/pingdotgg/t3code/pull/35489
 #   https://github.com/pingdotgg/t3code/pull/32682
+#   https://github.com/pingdotgg/t3code/pull/33624
 
 @priority-low @plugin-dictation
 Feature: Dictating to an environment
@@ -324,3 +325,11 @@ Feature: Dictating to an environment
     Given voice cleanup names an ACP registry agent without text generation
     When the user asks to clean up a transcript
     Then the configured text generation model cleans it up
+
+  # Upstream #33624: when the MC stopped or closed the speech worker pipe mid-dictation,
+  # native backends could still invoke audio callbacks against destroyed state and segfault.
+  @backlog @mc @priority-low
+  Scenario: The speech worker exits cleanly when the MC disconnects during dictation
+    Given environment dictation is active on a speech worker
+    When the MC closes its control pipe while audio is still streaming
+    Then the speech worker stops cleanly without crashing or dumping core

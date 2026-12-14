@@ -74,6 +74,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34917
 #   https://github.com/pingdotgg/t3code/pull/35366
 #   https://github.com/pingdotgg/t3code/pull/35470
+#   https://github.com/pingdotgg/t3code/pull/35327
 
 Feature: Updating the server, the desktop app and providers
   The app and the MC can live on different machines and update separately.
@@ -1174,6 +1175,14 @@ Feature: Updating the server, the desktop app and providers
       Given two prereleases end in "9007199254740992" and "9007199254740993"
       When the updater compares them
       Then it ranks the second release higher
+
+    # Upstream #35327: after "Update everything" relaunched the desktop while a remote MC was
+    # still restarting, the client backed off slowly instead of reconnecting as soon as it came back.
+    @backlog @desktop
+    Scenario: An environment updated alongside the desktop reconnects promptly once ready
+      Given the user ran "Update everything" across the desktop app and a paired remote MC
+      When the desktop relaunches while the remote MC is still finishing its restart
+      Then the desktop reconnects as soon as the remote MC is ready instead of waiting out long backoff delays
 
   Rule: Updating providers
 

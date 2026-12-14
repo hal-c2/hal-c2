@@ -59,6 +59,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34780
 #   https://github.com/pingdotgg/t3code/pull/35427
 #   https://github.com/pingdotgg/t3code/pull/34146
+#   https://github.com/pingdotgg/t3code/pull/36189
+#   https://github.com/pingdotgg/t3code/pull/35341
 
 Feature: Subscription limits
   Provider plugins that can read a subscription's remaining allowance report it as
@@ -779,6 +781,22 @@ Feature: Subscription limits
     Given the CLIProxyAPI hub reports that all accounts are cooling down for an hour
     When a turn hits that limit
     Then the thread offers to resume in an hour using the hub's reset
+
+  # Upstream #36189: Codex usage limit probes dropped responses arriving after 3 seconds even
+  # though the overall probe deadline is 20 seconds.
+  @backlog @mc @plugin-codex
+  Scenario: Codex usage limits wait past three seconds within the probe deadline
+    Given the Codex app-server takes 6 seconds to answer a rate-limits request
+    When HAL-C2 refreshes Codex usage limits
+    Then HAL-C2 waits within the 20-second deadline and displays the returned Codex usage limits
+
+  # Upstream #35341: Claude accounts with a $0 monthly extra-usage cap rendered either a blank
+  # tile or a misleading 100% full meter instead of clearly indicating a $0 cap.
+  @backlog @desktop @mobile @plugin-claude @priority-low
+  Scenario: A Claude account with a zero dollar monthly extra-usage cap shows a dashed cap tile
+    Given a Claude account has extra usage enabled with a monthly cap of $0
+    When the user views the account in Usage limits
+    Then the monthly extra-usage slot shows a dashed "$0 cap" tile rather than a blank cell or a 100% full bar
 
   # Upstream #26164: new threads fall back when the default model's usage pool is exhausted
   @backlog

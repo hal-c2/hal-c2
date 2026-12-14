@@ -21,6 +21,7 @@
 #   apps/server/src/vcs/GitVcsDriverCore.ts (pushCurrentBranch: base-branch upstream, aliases, chosen remote)
 #   https://github.com/pingdotgg/t3code/pull/22098
 #   https://github.com/pingdotgg/t3code/pull/35014
+#   https://github.com/pingdotgg/t3code/pull/35386
 
 Feature: Pushing, pulling and guarding the default branch
   Pushing publishes the branch to its upstream, pulling only fast-forwards, and anything
@@ -338,3 +339,11 @@ Feature: Pushing, pulling and guarding the default branch
     Given "topic" matches its upstream but the configured push remote lacks the branch
     When the user pushes and creates a pull request
     Then the new pull request uses the newly published branch on the push remote as its head
+
+  # Upstream #35386: non-fast-forward push rejection detection matched only English Git output,
+  # so users running Git in another locale saw a raw error instead of the pull-and-rebase explanation.
+  @backlog @mc
+  Scenario: A rejected non-fast-forward push explains itself even under a translated Git locale
+    Given Git runs with a non-English locale and "feature/tax" is behind its remote branch
+    When the user pushes "feature/tax" and the remote rejects the non-fast-forward update
+    Then the MC recognizes the rejection and shows the pull-and-rebase explanation

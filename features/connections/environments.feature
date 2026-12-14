@@ -40,6 +40,7 @@
 #   https://github.com/pingdotgg/t3code/pull/15467
 #   https://github.com/pingdotgg/t3code/pull/22962
 #   https://github.com/pingdotgg/t3code/pull/34745
+#   https://github.com/pingdotgg/t3code/pull/35971
 
 Feature: Managing environments on a client
   A client keeps a list of the environments it has paired with. Each shows its machine, label
@@ -528,3 +529,19 @@ Feature: Managing environments on a client
     Given the desktop cannot decrypt the saved catalog or back it up
     When the user saves a connection
     Then the save fails and the original catalog remains intact
+
+  # Upstream #35971: WSL distro validation rejected valid names starting or ending with a dot
+  # or hyphen, hiding those distros from the picker.
+  @backlog @desktop @priority-low
+  Scenario Outline: WSL distro names starting or ending with a dot or hyphen are accepted while dot segments stay rejected
+    Given Windows reports the WSL distro "<name>"
+    When the app reads the available WSL distros
+    Then "<name>" is <outcome>
+
+    Examples:
+      | name     | outcome  |
+      | .ubuntu  | offered  |
+      | -alpine  | offered  |
+      | debian.  | offered  |
+      | .        | rejected |
+      | ..       | rejected |
