@@ -62,7 +62,7 @@ export default defineConfig({
       "packages/qml/HalC2/Bricks/js/spaceLinks.js",
       "packages/qml/HalC2/Bricks/js/nodeGraph.js",
       // Exported Lottie animation, kept as the tool wrote it.
-      "apps/desktop-ljos/examples/dashboard/cat-playing.json",
+      "apps/desktop/examples/dashboard/cat-playing.json",
       "*.icon/**",
     ],
     sortPackageJson: {},

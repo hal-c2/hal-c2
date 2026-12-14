@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36608
+#   https://github.com/pingdotgg/t3code/pull/36604
+#   https://github.com/pingdotgg/t3code/pull/36242
+#   https://github.com/pingdotgg/t3code/pull/32122
+#   https://github.com/pingdotgg/t3code/pull/31788
+#   https://github.com/pingdotgg/t3code/pull/37025
+#   https://github.com/pingdotgg/t3code/pull/31090
+#   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
 #   https://github.com/pingdotgg/t3code/pull/23192
@@ -12,6 +20,7 @@
 #   https://github.com/pingdotgg/t3code/pull/20278
 #   https://github.com/pingdotgg/t3code/pull/30174
 #   https://github.com/pingdotgg/t3code/pull/30652
+#   https://github.com/pingdotgg/t3code/pull/32880
 #   apps/server-ex/lib/hal_c2/agent_sessions.ex (agentSessions.scan, agentSessions.import)
 #   apps/server/src/project/AgentSessionScanner.ts and its import service
 #   apps/server/src/project/AgentSessionImporter.ts (modified or moved threads), AgentSessionJson.ts (streaming selection and limits)
@@ -21,6 +30,7 @@
 #     AgentSessionImportProjectChangedError)
 #   Entities written: thread (historyOrigin v1_import, settled), provider-thread with the
 #     native session reference, messages
+#   https://github.com/pingdotgg/t3code/pull/34809
 Feature: Importing history from agents already used on this machine
   Claude Code and Codex keep a transcript per session. The MC finds the folders
   those sessions ran in, offers them as projects, and imports a project's recent
@@ -584,3 +594,86 @@ Feature: Importing history from agents already used on this machine
     And Windows gives the two files ids that differ only past 2^53
     When the MC scans for sessions
     Then the replacement is imported
+
+  # Upstream #32880: a Codex chat started with no project lives in Codex's scratch folder, and
+  # moving it into a project in Codex still left it out of the import.
+  @backlog @mc @plugin-codex
+  Scenario: A Codex chat moved into a project from its scratch folder is imported into that project
+    Given a Codex chat was started with no project in Codex's scratch folder
+    And the user later moved it into the project rooted at "~/code/shop" in Codex
+    When the MC scans for sessions
+    Then the chat is offered for import into the project at "~/code/shop"
+  # Upstream #27215: each scan read every transcript again, so once enough were imported, older
+  # transcripts fell behind the scan's budget and were never offered.
+  @backlog @mc
+  Scenario: Transcripts already imported do not use up the scan's budget
+    Given enough transcripts were imported that reading them all again exceeds the scan's budget
+    And an older transcript was never imported
+    When the MC scans for sessions again
+    Then the transcripts already imported are not read again
+    And the older transcript is offered
+  # Upstream #34809: re-importing a continued native transcript marked the new revision as imported
+  # without appending its new messages to the thread.
+  @backlog @mc @priority-high
+  Scenario: Re-import does not mark a continued transcript as imported without bringing in its new messages
+    Given a native session was previously imported into a HAL-C2 thread
+    And the user later added more turns to that native transcript outside HAL-C2
+    When the MC scans for sessions to re-import
+    Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An import retry cannot certify incomplete history
+    Given a native session import saved its messages but failed before recording completion
+    When the session gains messages and the user retries the import
+    Then the changed session is skipped and remains unconfirmed
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An unchanged partial import can finish without duplicate history
+    Given an import saved its messages but failed before recording completion
+    When the user retries with identical message counts, roles and text
+    Then the session is marked imported and each message appears once
+
+  # Upstream #36608: repeated imports reach older worktree history.
+  @backlog @mc @shared
+  Scenario: Repeated imports reach older worktree sessions
+    Given the newest native sessions were imported from worktrees of the project
+    When the user imports another batch for the project
+    Then older sessions are reached and the earlier imports keep their worktree directories
+
+  # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
+  @backlog @mc @shared @priority-high
+  Scenario: Import keeps sessions from linked worktrees in their own checkout
+    Given the welcome count includes a session from a linked worktree
+    When the user imports the repository's sessions and continues that thread
+    Then the agent resumes in the linked worktree where the session ran
+
+  # Upstream #37025: count only newly imported agent threads.
+  @backlog @mc @shared @priority-high
+  Scenario: An import counts only newly created threads
+    Given one session was imported before and another has an existing thread needing repair
+    When the user imports both alongside one new session
+    Then the import reports one new thread
+
+  # Upstream #31788: preserve Git remote headers after comments.
+  @backlog @mc
+  Scenario: A trailing backslash in a Git comment leaves the next remote intact
+    Given a Git configuration lists another remote before a comment ending in a backslash
+    When the import scan reads the origin section immediately after that comment
+    Then it associates the checkout with origin
+
+  # Upstream #32122: session import no longer counts unused sessions as failures.
+  @backlog @mc @shared @priority-high
+  Scenario: Unused sessions take no import slots
+    Given a hundred recent transcripts contain only metadata and an older one contains a conversation
+    When the user imports the project's sessions
+    Then the conversation imports with no skipped or failed sessions
+
+  # Upstream #31090: imported Codex desktop sessions beginning with an injected
+  # external_codex_apps_open_page context block used that markup as the thread title.
+  @backlog @mc @priority-low
+  Scenario: Imported Codex session titles skip leading injected page-context blocks
+    Given a Codex desktop session begins with an injected page-context record before the user's real prompt
+    When the MC derives a title while importing that session
+    Then it skips the injected page-context preamble and derives the title from the user's actual prompt

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34490
 #   https://github.com/pingdotgg/t3code/pull/25696
 #   https://github.com/pingdotgg/t3code/pull/24614
 #   https://github.com/pingdotgg/t3code/pull/22291
@@ -511,3 +512,11 @@ Feature: What the engine projects for clients
   Scenario: Methods the MC does not serve are refused by name
     When a client calls "orchestration.getThreadProjection"
     Then it fails with "orchestration.getThreadProjection is not served by this MC yet"
+
+  # Upstream #34490: a todo list is never closed when its run ends, so every old todo list kept
+  # its run's work in each window of a long thread, and the thread opened slowly.
+  @backlog @mc
+  Scenario: Old todo lists do not pull finished runs into a thread's window
+    Given a long thread whose finished runs each left a todo list
+    When a client opens the thread's newest window
+    Then the window carries the work of the running turn only, not the finished runs

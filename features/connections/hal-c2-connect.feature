@@ -1,4 +1,18 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26542
+#   https://github.com/pingdotgg/t3code/pull/33967
+#   https://github.com/pingdotgg/t3code/pull/23620
+#   https://github.com/pingdotgg/t3code/pull/29764
+#   https://github.com/pingdotgg/t3code/pull/32183
+#   https://github.com/pingdotgg/t3code/pull/33822
+#   https://github.com/pingdotgg/t3code/pull/30718
+#   https://github.com/pingdotgg/t3code/pull/30940
+#   https://github.com/pingdotgg/t3code/pull/29760
+#   https://github.com/pingdotgg/t3code/pull/25198
+#   https://github.com/pingdotgg/t3code/pull/32937
+#   https://github.com/pingdotgg/t3code/pull/25218
+#   https://github.com/pingdotgg/t3code/pull/34167
+#   https://github.com/pingdotgg/t3code/pull/27426
 #   https://github.com/pingdotgg/t3code/pull/27660 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/30324 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/27442 (dropped)
@@ -86,6 +100,14 @@
 #   https://github.com/pingdotgg/t3code/pull/29794
 #   https://github.com/pingdotgg/t3code/pull/24485
 #   https://github.com/pingdotgg/t3code/pull/24946
+#   https://github.com/pingdotgg/t3code/pull/33628
+#   https://github.com/pingdotgg/t3code/pull/34866
+#   https://github.com/pingdotgg/t3code/pull/27887 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/36419 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/36465 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/29788 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/24247 (dropped)
+#   https://github.com/pingdotgg/t3code/pull/27479 (dropped)
 
 # HAL-C2 Connect was removed: the MC is reached over the LAN or a tailnet, and
 # machines share one sidebar through the cluster (connections/cluster.feature).
@@ -1073,6 +1095,7 @@ Feature: HAL-C2 Connect
     And it offers the relay's trace id to copy
 
   # Upstream #17743: unlinking warns when the relay still holds the environment's record.
+  # Upstream #25198: the warning became an error toast naming why the relay delete failed. Dropped to follow upstream.
   # Dropped with HAL-C2 Connect.
   @dropped @mc
   Scenario: Unlinking warns when the relay keeps the environment's record
@@ -1126,6 +1149,7 @@ Feature: HAL-C2 Connect
 
   # Upstream #28105: the HTTP/2 fallback is remembered across restarts for 24 hours.
   # Dropped with HAL-C2 Connect.
+  # Upstream #34167: Connect remembers the HTTP/2 fallback. Dropped with HAL-C2 Connect.
   @dropped @mc
   Scenario: The relay tunnel remembers its HTTP/2 fallback for a day across restarts
     Given the MC's relay tunnel fell back to HTTP/2 an hour ago
@@ -1284,3 +1308,164 @@ Feature: HAL-C2 Connect
     Given the environment's tunnel client reports ready connections
     And the relay has answered that the environment is unreachable for two minutes
     Then the tunnel client is replaced
+
+  # Upstream #32937: Copy MCP URL prefers the environment's Connect address. Dropped with HAL-C2 Connect.
+  @dropped @shared
+  Scenario: Copying an environment's MCP address gives its Connect address
+    Given the relay knows a Connect address for the environment
+    When the user copies the environment's MCP address
+    Then the Connect address is copied, not the LAN address the client is using
+  # Upstream #33628: quitting restarted the managed relay client instead of stopping it.
+  # Dropped: HAL-C2 Connect is not supported yet.
+  @dropped @mc
+  Scenario: Quitting stops the relay client for good
+    Given the relay client is running
+    When the app quits
+    Then the relay client is stopped and not started again
+  # Upstream #25218: link proofs are dated by the relay's clock, so a device with a wrong clock
+  # can still link. Dropped with HAL-C2 Connect.
+  @dropped @mc
+  Scenario: An environment link proof is dated by the relay's clock
+    Given the MC's clock is ten minutes off
+    When the MC links its environment through the relay
+    Then the link proof is accepted
+  # Upstream #27426: antivirus scanning on Windows slowed the first launch of a newly downloaded relay
+  # binary. Dropped: HAL-C2 Connect is not supported yet.
+  @dropped @mc
+  Scenario: Installing the relay client survives a slow first launch under Windows antivirus
+    Given HAL-C2 runs on Windows where antivirus scans a freshly downloaded relay binary on first run
+    When the MC downloads and checks the relay client
+    Then the first-launch verification waits long enough for the scan to finish instead of failing the install
+  # Upstream #34866: T3 Connect checked public DNS (DoH) when an address failed local DNS
+  # resolution to tell the user whether the host exists publicly. Dropped because HAL-C2 Connect
+  # was removed.
+  @dropped @mc
+  Scenario: An unresolved HAL-C2 Connect address says whether it exists in public DNS
+    Given connecting to the HAL-C2 Connect address fails local DNS resolution
+    Then the error checks public DNS and reports whether the host exists there
+
+  # Upstream #23620: Connect sign-in can retry a failed Clerk load.
+  # Dropped because HAL-C2 does not use T3 Connect or Clerk.
+  @dropped @shared
+  Scenario: Connect sign-in can retry a failed Clerk load
+    Given the sign-in script failed to load at startup
+    When the user retries after the network recovers
+    Then Connect sign-in becomes available without restarting
+
+  # Upstream #33967: Connect status distinguishes publishing from remote access.
+  # Dropped because HAL-C2 has no T3 Connect relay.
+  @dropped @mc
+  Scenario: Connect status distinguishes publishing from remote access
+    Given the machine has a publish-only link
+    When the user checks Connect status
+    Then the status explains that other devices cannot connect through that link
+
+  # Upstream #26542: guest message limits count each line break once.
+  # Dropped because guest messaging requires the dropped hosted sharing service.
+  @dropped @mc @shared
+  Scenario: Guest message limits count each line break once
+    Given a multiline guest message fits the character limit with single line breaks
+    When the browser submits it with CRLF endings
+    Then the message is accepted and stored with LF endings
+
+  # Upstream #32183: slow APNs requests no longer delay other devices.
+  # HAL-C2 does not use the hosted push relay.
+  @dropped @mc @mobile
+  Scenario: A slow Apple push leaves other devices independent
+    Given the relay has notifications for two devices
+    When Apple delays delivery to the first device
+    Then the relay proceeds with the second device
+
+  # Upstream #29764: guests of a forked thread can expand the commands it inherited.
+  # HAL-C2 does not offer hosted guest links.
+  @dropped @mc
+  Scenario: A guest can inspect commands inherited by a shared fork
+    Given the shared fork includes a command from its source thread
+    When a guest expands the inherited command
+    Then the guest sees its output
+
+  # HAL-C2 has no Connect relay to hold webhooks.
+  # Upstream #33822: t3 connect unlink with T3 stopped also clears the webhook hold setting.
+  @dropped @mc
+  Scenario: Unlinking offline clears the relay's webhook hold preference
+    Given holding webhooks offline is enabled and the server is stopped
+    When the user unlinks the environment from the command line
+    Then the stored preference is off
+
+  # Upstream #27887: clients connecting through T3 Connect were labelled "T3 Connect connect".
+  # Dropped: HAL-C2 has no T3 Connect relay; remote access uses LAN pairing, Tailscale, SSH or clustering.
+  @dropped @mc
+  Scenario: Relay-authenticated clients are labelled without duplicating the service name
+    Given a client signs in through the cloud relay
+    When the user lists authorized clients
+    Then the client is labelled cleanly without duplicating the word "connect"
+
+  # Upstream #36419: hosts linked to a T3 Connect account can require explicit approval before
+  # a new device on that account gets access to the machine.
+  # Dropped: HAL-C2 has no T3 Connect relay or account-wide automatic host access; devices pair per environment.
+  @dropped @mc @desktop @mobile
+  Scenario: A relay-linked host can require approval before new devices connect
+    Given a machine linked to the cloud relay has approval for new devices turned on
+    When another device signed in to the same account tries to connect
+    Then the machine holds access until the user approves that device
+
+  # Upstream #36465: server startup stopped orphaned cloudflared relay clients left behind by a
+  # crashed server before starting replacements.
+  # Dropped: HAL-C2 has no cloudflared relay client or T3 Connect service.
+  @dropped @mc
+  Scenario: Server startup stops an orphaned relay tunnel left by a crashed server
+    Given an earlier server crashed and left its cloud relay tunnel process running
+    When the server starts again
+    Then the orphaned relay tunnel process is stopped before a replacement tunnel starts
+
+  # Upstream #29788: machines newly linked to a T3 Connect account did not appear on signed-in
+  # clients until signing out and back in.
+  # Dropped: HAL-C2 has no T3 Connect account discovery; environments are added directly or by cluster.
+  @dropped @desktop @mobile
+  Scenario: Newly linked cloud relay machines appear on signed-in clients without signing in again
+    Given a client is already signed in to the cloud relay account
+    When a new machine is linked to that account and the user returns to the app
+    Then the new machine appears in the connection list without signing out and back in
+
+  # Upstream #24247: a T3 Connect tunnel stayed routed to a dead local port after a port mismatch
+  # instead of recovering automatically.
+  # Dropped: HAL-C2 has no T3 Connect relay tunnel.
+  @dropped @mc
+  Scenario: A cloud relay tunnel routed to a dead local port recovers to the listening port
+    Given the cloud relay ingress points at a local port where the server is not listening
+    When the server detects the dead local port route
+    Then it re-registers its active local port so relay requests succeed again
+
+  # Upstream #27479: the Windows desktop offered T3 Connect routes for its own WSL backend as if
+  # it were a remote machine.
+  # Dropped: HAL-C2 has no T3 Connect routes.
+  @dropped @desktop
+  Scenario: The desktop does not offer cloud relay routes for its own local WSL backend
+    Given the Windows desktop has a local WSL backend linked to the cloud relay
+    When the user views cloud relay connection rows in settings or onboarding
+    Then the desktop's own WSL backend is omitted from the offered relay routes
+
+  # Dropped: HAL-C2 Connect guest links are not part of HAL-C2.
+  # Upstream #30718: guest messages already placed by "Load earlier turns" returned as stale
+  # "Sent" footer bubbles after reconnecting.
+  @dropped @desktop
+  Scenario: Guest messages placed by loading earlier history stay out of the guest footer after reconnect
+    Given a guest viewer loaded earlier turns containing a previously sent guest message
+    When the guest session reconnects
+    Then that message does not reappear as a stale "Sent" bubble in the footer
+
+  # Dropped: HAL-C2 Connect built-in relay is not part of HAL-C2.
+  # Upstream #30940: built-in relay connection spans exported environment.label (the computer name).
+  @dropped @shared
+  Scenario: Built-in relay connection spans omit the machine's label
+    When a client records a built-in relay connection-attempt telemetry span
+    Then the span retains the environment ID and target metadata but omits "environment.label"
+
+  # Upstream #29760: documents attached by a guest on a shared thread had their text extracted
+  # into sidecar files for the agent, and cleaned up on rollback. Dropped with guest links.
+  @dropped @mc
+  Scenario: Documents attached by a guest have their text extracted for the agent
+    Given a guest attaches a document to a shared thread
+    When the owner sends that message to an agent
+    Then the document's extracted text sidecar is created for the agent
+    And if sending fails and rolls back, the sidecar is removed with the attachment
