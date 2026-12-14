@@ -115,6 +115,10 @@ pub struct ThemeStore {
     window_liquid_glass: bool,
     #[qml(notify, readonly)]
     frameless: bool,
+    /// `window.menuBar`: the app menu bar in the window, where the system
+    /// has no menu bar of its own (AppMenuBar). Off by default.
+    #[qml(notify, readonly)]
+    window_menu_bar: bool,
 }
 
 impl Default for ThemeStore {
@@ -157,6 +161,7 @@ impl Default for ThemeStore {
             window_blur: false,
             window_liquid_glass: false,
             frameless: true,
+            window_menu_bar: false,
         }
     }
 }
@@ -230,6 +235,7 @@ struct ThemeFile {
     window_blur: bool,
     window_liquid_glass: bool,
     frameless: bool,
+    window_menu_bar: bool,
     last_content: Option<Vec<u8>>,
     last_error: String,
 }
@@ -528,6 +534,7 @@ fn parse_file(root: &serde_json::Map<String, Json>) -> ThemeFile {
         window_blur: flag("blur", false),
         window_liquid_glass: flag("liquidGlass", false),
         frameless: flag("frameless", true),
+        window_menu_bar: flag("menuBar", false),
         last_content: None,
         last_error: String::new(),
     }
@@ -844,6 +851,7 @@ fn show(engine: &Engine) {
             see_through && file.window_liquid_glass,
         );
         let _ = cx.set(ThemeStore::FRAMELESS, !file.loaded || file.frameless);
+        let _ = cx.set(ThemeStore::WINDOW_MENU_BAR, file.window_menu_bar);
         let _ = cx.notify(ThemeStore::PALETTE.index);
     });
     // ShellRuntime::applyWindowTheme: what the window and the application

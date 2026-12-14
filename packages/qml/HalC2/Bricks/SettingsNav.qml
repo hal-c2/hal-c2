@@ -14,7 +14,7 @@ Rectangle {
     id: nav
 
     // The section showing, from the shell's route.
-    readonly property var route: Shell.state.route ?? null
+    readonly property var route: Shell.state.settingsRoute ?? null
     readonly property string currentSection: Pages.current(route !== null && route.kind === "settings" ? route.section : "")
     readonly property string query: search.text.trim()
     // A query set from elsewhere (settings.search); the field follows each asking.
@@ -56,6 +56,9 @@ Rectangle {
     }
     readonly property color foreground: Theme.palette.color("sidebarForeground", "#e4e4e7")
     readonly property color muted: Theme.palette.color("sidebarMutedForeground", "#8b8b93")
+    readonly property color selectedBackground: Theme.palette.color("selectedContentBackground", Theme.palette.color("accent", "#346bf1"))
+    readonly property color unemphasizedSelectedBackground: Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowSelected", "#2a2a30"))
+    readonly property color selectedForeground: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
 
     implicitWidth: 260
     color: Theme.palette.color("sidebar", "#0a0a0a")
@@ -104,6 +107,8 @@ Rectangle {
     // strip the traffic lights sit in is then the window's drag handle, and
     // the sections start under it.
     property real topInset: 0
+    // The way back to the thread; a window of their own closes instead.
+    property bool backButton: true
 
     Item {
         objectName: "settingsNavTitleBand"
@@ -131,6 +136,7 @@ Rectangle {
             spacing: 8
 
             ShellButton {
+                visible: nav.backButton
                 subtle: true
                 text: "←"
                 Accessible.name: qsTr("Back")
@@ -216,11 +222,17 @@ Rectangle {
 
                 readonly property bool isResult: modelData.result
                 readonly property bool current: !isResult && nav.currentSection === modelData.to
+                readonly property bool emphasized: current && row.Window.active
                 // The list's keyboard cursor, drawn while the list holds focus.
                 readonly property bool cursor: ListView.isCurrentItem && ListView.view.activeFocus
 
                 width: ListView.view.width
-                implicitHeight: isResult ? 48 : 36
+                // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                implicitHeight: isResult ? 48 : Theme.control.md
+                topPadding: 4
+                bottomPadding: 4
+                leftPadding: 16
+                rightPadding: 16
                 Accessible.name: isResult ? modelData.title : modelData.label
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
@@ -234,25 +246,23 @@ Rectangle {
                 })
 
                 background: Rectangle {
+                    objectName: "settingsRowBackground"
                     anchors.fill: parent
                     anchors.leftMargin: Theme.space.sm
                     anchors.rightMargin: Theme.space.sm
-                    radius: Theme.radiusSm
-                    color: row.current ? Theme.palette.color("sidebarRowSelected", "#2a2a30") : row.hovered || row.visualFocus || row.cursor ? Theme.palette.color("sidebarRowHover", "#1c1c21") : "transparent"
+                    radius: 6
+                    color: row.current ? (row.Window.active ? nav.selectedBackground : nav.unemphasizedSelectedBackground) : row.hovered || row.visualFocus || row.cursor ? Theme.palette.color("sidebarRowHover", "#1c1c21") : "transparent"
                     border.color: Theme.palette.color("focus", "#3b82f6")
                     border.width: row.cursor ? 1 : 0
                 }
 
                 contentItem: ColumnLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 16
                     spacing: 1
 
                     Text {
                         Layout.fillWidth: true
                         text: row.isResult ? row.modelData.title : row.modelData.label
-                        color: nav.foreground
+                        color: row.emphasized ? nav.selectedForeground : nav.foreground
                         font.pixelSize: Theme.type.body.size
                         elide: Text.ElideRight
                     }
@@ -261,7 +271,7 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: row.isResult
                         text: row.isResult ? row.modelData.sectionLabel : ""
-                        color: nav.muted
+                        color: row.emphasized ? nav.selectedForeground : nav.muted
                         font.pixelSize: Theme.type.caption.size
                         elide: Text.ElideRight
                     }

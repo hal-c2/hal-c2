@@ -1427,6 +1427,7 @@ navigation/layout.feature: The right panel's tabs and width survive a restart
 navigation/layout.feature: The sidebar cannot be narrower than its minimum or wider than the window allows
 navigation/layout.feature: The sidebar shortcut hides and shows the sidebar
 navigation/layout.feature: The sidebar snaps rather than animating its width
+navigation/layout.feature: The sidebar's More menu holds the app's pages and settings
 navigation/layout.feature: The sidebar's rows follow the window's width [1000, one-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [1100, two-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [1280, two-line rows]

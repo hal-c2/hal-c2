@@ -29,6 +29,15 @@
 //!
 //! What another controller reads of the route while Navigation may be
 //! running is [`shown`].
+//!
+//! Settings show in the window's centre, or, on a Mac, in a window of their
+//! own (`SettingsWindow`): the shell says which with `settings.windowed
+//! {on}`, and the `settingsWindow` device preference set to false keeps them
+//! in the window anyway. Their own window leaves `route` on what the main
+//! window shows, reopens on the pane it was left on (the `settingsPane`
+//! device preference), and is raised by opening settings again. Wherever
+//! they show, `settingsRoute` is the settings route, and `{kind: "none"}`
+//! while they are closed: what the settings pages and their controllers read.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -41,6 +50,7 @@ use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::drafts::{self, DraftController};
 use crate::controllers::mc_plugin;
+use crate::controllers::settings::Settings;
 use crate::controllers::sidebar::Sidebar;
 use crate::json::Json;
 use crate::keybindings::command_label;
@@ -56,6 +66,10 @@ pub const OPEN_SETTINGS: &str = "settings.open";
 pub const OPEN_USAGE: &str = "usage.open";
 pub const OPEN_PULL_REQUESTS: &str = "pullRequests.open";
 const THREADS_TAB: &str = "threads";
+/// The device preferences: false keeps settings in the window on a Mac, and
+/// the pane their own window was left on.
+const WINDOW_PREFERENCE: &str = "settingsWindow";
+const PANE_PREFERENCE: &str = "settingsPane";
 /// Enough to walk back through a session, not a history log.
 const BACK_STACK_LIMIT: usize = 50;
 
@@ -173,6 +187,14 @@ pub struct Navigation {
     /// True in split tablet layout: choosing another thread beside the list
     /// swaps the thread in place instead of stacking threads on `back_stack`.
     replace_threads: bool,
+    /// The shell shows settings in a window of their own.
+    windowed: bool,
+    /// The section their own window shows, none while it is closed.
+    window: Option<String>,
+    /// The logical project the window's settings were opened for.
+    window_project: String,
+    /// Bumped to bring the open window to the front.
+    window_raise: u64,
 }
 
 impl Controller for Navigation {
@@ -209,6 +231,10 @@ impl Controller for Navigation {
             tab_environments: Vec::new(),
             page_commands: Vec::new(),
             replace_threads: false,
+            windowed: false,
+            window: None,
+            window_project: String::new(),
+            window_raise: 0,
         }
     }
 
@@ -255,6 +281,12 @@ impl Controller for Navigation {
             me.run_after(engine, |c, e| c.follow_pages(e));
         });
         self.follow_pages(engine);
+        // The `settingsWindow` preference moves settings shown.
+        let me = self.me.clone();
+        Settings::of(engine).on_device_changed(move |engine| {
+            me.run_after(engine, |c, e| c.place_settings(e));
+        });
+        self.place_settings(engine);
         self.thread_seen = self.shows_listed_thread(engine);
         // With the route checked, a window with no thread lands on a draft.
         Bridge::of(engine).defer(engine, |engine| {
@@ -263,6 +295,12 @@ impl Controller for Navigation {
     }
 
     fn handle(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {
+        // The shell says so as it is made, before the route is checked.
+        if action == "settings.windowed" {
+            let on = payload.get("on").and_then(Json::as_bool).unwrap_or(false);
+            self.set_windowed(engine, on);
+            return true;
+        }
         if !self.active {
             return false;
         }
@@ -295,13 +333,21 @@ impl Controller for Navigation {
                 }
             }
             "settings.open" => {
-                if !matches!(self.route, Route::Settings(_)) {
+                // Their own window comes to the front if it is open already.
+                if self.window.is_some() || !matches!(self.route, Route::Settings(_)) {
                     self.open(engine, Route::Settings(String::new()));
                 }
             }
-            "settings.back" => self.back(engine),
+            "settings.back" => {
+                if self.window.is_some() {
+                    self.close_window(engine);
+                } else {
+                    self.back(engine);
+                }
+            }
+            "settings.windowClosed" => self.close_window(engine),
             "settings.search" => {
-                if !matches!(self.route, Route::Settings(_)) {
+                if !self.settings_shown() {
                     self.open(engine, Route::Settings(String::new()));
                 }
                 self.search = text("query");
@@ -455,9 +501,86 @@ impl Navigation {
     }
 
     fn back_from(&mut self, engine: &Engine, section: &str) {
-        if self.route == Route::Settings(section.into()) {
+        if self.window.as_deref() == Some(section) {
+            self.close_window(engine);
+        } else if self.route == Route::Settings(section.into()) {
             self.back(engine);
         }
+    }
+
+    /// Whether settings show, in the window or in their own.
+    fn settings_shown(&self) -> bool {
+        self.window.is_some() || matches!(self.route, Route::Settings(_))
+    }
+
+    /// Whether settings open in a window of their own.
+    fn in_own_window(&self, engine: &Engine) -> bool {
+        self.windowed
+            && Settings::of(engine).device_value(WINDOW_PREFERENCE) != Some(Json::Bool(false))
+    }
+
+    /// The shell shows settings in their own window, or no longer does.
+    fn set_windowed(&mut self, engine: &Engine, on: bool) {
+        if on == self.windowed {
+            return;
+        }
+        self.windowed = on;
+        self.place_settings(engine);
+    }
+
+    /// Settings shown move to where they show now ([`Self::in_own_window`]):
+    /// after the shell says so, or the `settingsWindow` preference changes.
+    fn place_settings(&mut self, engine: &Engine) {
+        if !self.active {
+            return;
+        }
+        if self.in_own_window(engine) {
+            if let Route::Settings(section) = self.route.clone() {
+                let project = std::mem::take(&mut self.project_key);
+                // The window's history holds no settings once they have a
+                // window of their own: back would only raise it.
+                let settings = |r: &Route| matches!(r, Route::Settings(_));
+                self.back_stack.retain(|r| !settings(r));
+                self.back(engine);
+                self.forward_stack.clear();
+                self.show_window(engine, section, project);
+            }
+        } else if let Some(section) = self.window.take() {
+            let project = std::mem::take(&mut self.window_project);
+            self.go_with(engine, Route::Settings(section), false, project);
+        }
+    }
+
+    /// Shows settings at `section` in their own window, or raises it. Settings
+    /// opened with no section open where the window was left.
+    fn show_window(&mut self, engine: &Engine, section: String, project_key: String) {
+        let section = match (&self.window, section.is_empty()) {
+            (Some(open), true) => open.clone(),
+            (None, true) => Settings::of(engine)
+                .device_value(PANE_PREFERENCE)
+                .and_then(|pane| pane.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            (_, false) => section,
+        };
+        if self.window.as_ref() != Some(&section) {
+            self.target.clear();
+            Settings::of(engine).write_device(engine, PANE_PREFERENCE, json!(section));
+        }
+        if !project_key.is_empty() || self.window.as_ref() != Some(&section) {
+            self.window_project = project_key;
+        }
+        self.window = Some(section);
+        self.window_raise += 1;
+        self.publish(engine);
+    }
+
+    fn close_window(&mut self, engine: &Engine) {
+        if self.window.take().is_none() {
+            return;
+        }
+        self.window_project.clear();
+        self.search.clear();
+        self.publish(engine);
     }
 
     fn go(&mut self, engine: &Engine, route: Route, replace: bool) {
@@ -468,6 +591,12 @@ impl Navigation {
         // A key from before the thread moved (a link, a notification, the
         // back stack) opens it where it lives now.
         let route = route.located(engine);
+        if let Route::Settings(section) = &route
+            && self.in_own_window(engine)
+        {
+            self.show_window(engine, section.clone(), project_key);
+            return;
+        }
         // Whatever the user opens shows in the threads (settings show over
         // any tab).
         if !replace && !matches!(route, Route::Settings(_)) && self.tab != THREADS_TAB {
@@ -482,7 +611,7 @@ impl Navigation {
             return;
         }
         self.target.clear();
-        if !matches!(route, Route::Settings(_)) {
+        if !matches!(route, Route::Settings(_)) && self.window.is_none() {
             self.search.clear();
         }
         let settings_to_settings = matches!(
@@ -724,9 +853,36 @@ impl Navigation {
         if let (Some(state), Json::Object(extra)) = (state.as_object_mut(), extra) {
             state.extend(extra);
         }
+        let settings = match &self.window {
+            Some(section) => {
+                let mut settings = Route::Settings(section.clone()).json();
+                let project = &self.window_project;
+                let extra = json!({
+                    "projectKey": if project.is_empty() { Json::Null } else { json!(project) },
+                    "title": "Settings",
+                    "window": true,
+                    "raise": self.window_raise,
+                    "target": self.target,
+                    "targetSeq": self.target_seq,
+                    "search": self.search,
+                    "searchSeq": self.search_seq,
+                });
+                if let (Some(settings), Json::Object(extra)) = (settings.as_object_mut(), extra) {
+                    settings.extend(extra);
+                }
+                settings
+            }
+            None if matches!(self.route, Route::Settings(_)) => state.clone(),
+            None => json!({"kind": "none"}),
+        };
         self.bridge.publish(engine, "route", state);
+        self.bridge.publish(engine, SETTINGS_ROUTE, settings);
     }
 }
+
+/// The settings route, wherever settings show; `{kind: "none"}` while they
+/// are closed.
+pub const SETTINGS_ROUTE: &str = "settingsRoute";
 
 /// The route the window shows, as last published: what a controller reads
 /// without borrowing Navigation (which may be the one running).
@@ -735,6 +891,13 @@ pub fn shown(engine: &Engine) -> Route {
         .published(engine, "route")
         .and_then(|route| Route::from_json(&route))
         .unwrap_or_default()
+}
+
+/// The settings route shown, wherever settings show, as last published.
+pub fn settings_shown(engine: &Engine) -> Option<Route> {
+    Bridge::of(engine)
+        .published(engine, SETTINGS_ROUTE)
+        .and_then(|route| Route::from_json(&route))
 }
 
 /// Runs `f` with the published route whenever the window's route changes,

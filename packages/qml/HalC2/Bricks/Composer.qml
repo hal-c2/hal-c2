@@ -1348,6 +1348,12 @@ Rectangle {
                             // ShellWindow reads it for the keymap's composerFocus.
                             readonly property bool composerInput: true
 
+                            // Edit ▸ Paste in the app's menus (AppMenuBar):
+                            // the composer's, which attaches copied files.
+                            function menuPaste() {
+                                composer.paste(false);
+                            }
+
                             // A resting composer comes back when the user turns to it.
                             onActiveFocusChanged: if (activeFocus) composer.scrollCollapsed = false
                             onPressed: composer.scrollCollapsed = false
