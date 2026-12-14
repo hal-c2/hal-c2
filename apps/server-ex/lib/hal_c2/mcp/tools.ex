@@ -726,6 +726,41 @@ defmodule HalC2.Mcp.Tools do
       else: {:ok, requested}
   end
 
+  @doc """
+  The access mode on a new thread's provider (`selection`): one asked for (`requested`)
+  that it does not offer is refused with those it does; an inherited one it lacks becomes
+  the broadest it offers that is no broader. `mode` is already no broader than the caller's.
+  """
+  def offered(mode, requested, selection) do
+    instance = (selection || %{})["instanceId"]
+
+    modes =
+      Enum.find_value(HalC2.Environment.providers(), &(&1["instanceId"] == instance && &1))
+      |> case do
+        %{"supportedRuntimeModes" => [_ | _] = modes} -> modes
+        _ -> nil
+      end
+
+    rank = &rank(&1)
+
+    cond do
+      modes == nil or mode in modes or mode == nil ->
+        {:ok, mode}
+
+      requested not in [nil, "inherit"] ->
+        {:error, "runtime_mode_unsupported",
+         "Provider #{instance} does not offer runtime mode #{mode}; it offers #{Enum.join(modes, ", ")}."}
+
+      narrower =
+          modes |> Enum.filter(&(rank.(&1) <= rank.(mode))) |> Enum.max_by(rank, fn -> nil end) ->
+        {:ok, narrower}
+
+      true ->
+        {:error, "runtime_mode_unsupported",
+         "Provider #{instance} offers no runtime mode as narrow as #{mode}; it offers #{Enum.join(modes, ", ")}."}
+    end
+  end
+
   defp rank(mode), do: Map.get(@runtime_ranks, mode, 3)
 
   defp own_task(me, id) do

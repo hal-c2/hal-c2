@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35902
+#   https://github.com/pingdotgg/t3code/pull/32343
+#   https://github.com/pingdotgg/t3code/pull/36862
+#   https://github.com/pingdotgg/t3code/pull/29822
 #   https://github.com/pingdotgg/t3code/pull/21276
 #   https://github.com/pingdotgg/t3code/pull/27850
 #   https://github.com/pingdotgg/t3code/pull/18388
@@ -24,6 +28,12 @@
 #   https://github.com/pingdotgg/t3code/pull/21894
 #   https://github.com/pingdotgg/t3code/pull/30929
 #   https://github.com/pingdotgg/t3code/pull/29044
+#   https://github.com/pingdotgg/t3code/pull/31286
+#   https://github.com/pingdotgg/t3code/pull/33570
+#   https://github.com/pingdotgg/t3code/pull/33223
+#   https://github.com/pingdotgg/t3code/pull/32994
+#   https://github.com/pingdotgg/t3code/pull/27671
+#   https://github.com/pingdotgg/t3code/pull/33218
 # Workspace files are specified in features/source-control/ and the files domain. This file
 # covers browsing and previewing them on a phone.
 
@@ -842,3 +852,87 @@ Feature: Browsing a thread's files on a phone
     Given the user opened a file preview from a thread
     When the user moves to another screen
     Then the preview closes
+
+  # Upstream #31286: selecting text in a file preview only worked within one line.
+  @backlog @mobile
+  Scenario: A long press on a preview line selects text across the whole file
+    Given the user is previewing "src/cart.ts" at line 40
+    When the user long-presses line 40
+    Then the whole file opens as one selectable text scrolled to line 40
+    And the user can select text across several lines and copy it
+    When the user goes back
+    Then the preview shows line 40 again
+
+  # Upstream #33570: Android's PDF preview had no double-tap zoom and a slight drag missed a link.
+  @backlog @mobile @priority-low
+  Scenario: A PDF preview on Android zooms on double-tap and forgives a shaky link tap
+    Given the user is previewing "manual.pdf" on Android
+    When the user double-taps the page
+    Then the page zooms in where the user tapped
+    When the user double-taps it again
+    Then the page zooms back out
+    When the user taps a link and their finger moves a little
+    Then the link still opens
+  # Upstream #33223: on Android the Files sheet moved instead of scrolling the tree.
+  @backlog @mobile @priority-low
+  Scenario: The files sheet scrolls its tree on Android
+    Given the files sheet shows a tree longer than the screen
+    When the user drags up inside the tree
+    Then the tree scrolls and the sheet stays where it is
+
+  # Upstream #32994: a file preview that could not be found did not say which path was checked.
+  @backlog @mobile @priority-low
+  Scenario: A missing file's preview names the path it checked
+    When the user opens a link to "src/missing.ts", which does not exist
+    Then the preview says the file was not found at the path it checked
+  # Upstream #27671: flicking an HTML file preview on iOS stopped abruptly when the finger lifted
+  # instead of coasting with normal deceleration momentum.
+  @backlog @mobile @priority-low
+  Scenario: HTML file previews on iOS keep normal flick scroll momentum
+    Given the user opens a long HTML file preview on iOS
+    When the user flicks to scroll down
+    Then the preview coasts smoothly with normal iOS scroll deceleration instead of stopping dead
+
+  # Upstream #35902: Files search no longer carries into another workspace.
+  @backlog @mobile
+  Scenario: Files search belongs to one workspace
+    When the user searches Files and switches to another machine or working directory
+    Then the new workspace opens with an empty query and unfiltered files
+
+  # Upstream #32343: an HTML preview can play video inline on iPhone.
+  @backlog @mobile @priority-low
+  Scenario: An HTML preview can play video inline on iPhone
+    Given a local HTML page requests inline video playback
+    When the user plays it in the iPhone file preview
+    Then the page's own playback controls remain available
+
+  # Upstream #33218: iOS Source view for files without a Preview mode did not allow selecting a span of text across lines.
+  @backlog @mobile
+  Scenario: A user can select a span of text in a file's Source view on iOS
+    Given the user opens a source code, JSON or YAML file in Source view on iOS
+    When the user long-presses and drags across lines of text
+    Then the user can select and copy part of the file's text across lines
+
+  # Upstream #36862: opening a slow-loading chat image on iOS pushed a blank Quick Look page that
+  # broke paging and dismissal and swallowed the first tap after closing.
+  @backlog @mobile
+  Scenario: The iOS image viewer still pages and dismisses cleanly after a slow open
+    Given a message contains multiple images on iOS and downloading the tapped image takes longer than 250 ms
+    When the user taps an image thumbnail to open the image viewer
+    Then a loading indicator appears over the thumbnail until the file is ready on disk
+    And once opened, the image viewer pages cleanly across sibling images and dismisses reliably
+    And tapping a thumbnail immediately after closing the viewer opens it again without losing the tap
+
+  # Upstream #29822: mobile's workspace file viewer only offered Markdown preview for .md and .mdx,
+  # missing .markdown, .mdown and .mkd.
+  @backlog @mobile @priority-low
+  Scenario Outline: Mobile offers Markdown preview for alternate Markdown file extensions
+    Given the workspace contains "<file>"
+    When the user opens "<file>" in the mobile file viewer
+    Then Markdown Preview mode is offered while Source remains the default mode
+
+    Examples:
+      | file            |
+      | notes.markdown  |
+      | guide.mdown     |
+      | readme.mkd      |

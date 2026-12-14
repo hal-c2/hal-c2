@@ -65,3 +65,7 @@ function smoothPath(points) {
     }
     return path;
 }
+
+function seriesColor(entry) {
+    return entry ? entry.color : "transparent";
+}

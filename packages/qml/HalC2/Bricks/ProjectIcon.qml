@@ -14,9 +14,15 @@ Item {
     property var icon: null
     property string name: ""
     property real size: 16
+    // Default tint when the project has no custom icon colour of its own.
+    // Sidebars pass the theme's accent so icons follow platform convention.
+    property color defaultTint: Theme.palette.color("inkTertiary", "#8b919e")
+    // True while sitting on an emphasized selection fill so accent-tinted
+    // symbols invert to selectedText instead of blending into the selection.
+    property bool emphasized: false
     readonly property string fallbackText: name.trim().charAt(0).toUpperCase()
     readonly property string kind: icon?.kind ?? (fallbackText.length > 0 ? "monogram" : "")
-    readonly property color tint: icon?.tint ?? Theme.palette.color("inkTertiary", "#8b919e")
+    readonly property color tint: icon?.tint ?? defaultTint
     // The raised surface in the project's colour, so the colour carries
     // at the sidebar's 14px.
     readonly property color monogramBackground: Qt.tint(Theme.palette.color("surfaceRaised", "#1c1f26"), Qt.alpha(tint, 0.22))
@@ -93,7 +99,7 @@ Item {
         visible: root.kind === "lucide"
         name: root.icon?.name ?? ""
         size: root.size * 0.875
-        color: root.tint
+        color: root.emphasized && !root.icon?.tint ? Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff")) : root.tint
     }
     Image {
         id: image

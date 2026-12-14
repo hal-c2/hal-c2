@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28261
 #   packages/client-runtime/src/load-balancing.ts (chooseLoadBalancedEnvironment)
 #   apps/web/src/components/settings/LoadBalancingSettings.tsx
 #   apps/web/src/components/settings/LoadBalancingSettings.test.ts (older weights snap to four preferences, closed summary)
@@ -188,3 +189,10 @@ Feature: Load balancing new threads across machines
     Then "laptop" and "server" are listed
     And "build-box" is not
     And load balancing is not offered when only one machine is left switched on
+
+  # Upstream #28261: inside a Linux container, load balancing read the host's CPU and memory instead of cgroup v2 limits.
+  @backlog @mc
+  Scenario: Load balancing reads container cgroup limits rather than the host's totals
+    Given an MC runs inside a Linux container with cgroup v2 CPU and memory limits smaller than the host's
+    When the MC reports its host resources for load balancing
+    Then it reports the container's cgroup limits rather than the host machine's totals

@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36588
+#   https://github.com/pingdotgg/t3code/pull/36273
+#   https://github.com/pingdotgg/t3code/pull/24578
 #   https://github.com/pingdotgg/t3code/pull/23182
 #   https://github.com/pingdotgg/t3code/pull/30569
 #   https://github.com/pingdotgg/t3code/pull/29167
@@ -14,6 +17,15 @@
 #   packages/contracts/src/rpc.ts (projects.searchEntries, projects.searchContents)
 #   packages/contracts/src/keybindings.ts (filePicker.toggle, projectSearch.toggle)
 #   apps/desktop-qt/src/native/CommandPaletteController.cpp (files and content modes)
+#   https://github.com/pingdotgg/t3code/pull/30448
+#   https://github.com/pingdotgg/t3code/pull/30467
+#   https://github.com/pingdotgg/t3code/pull/26126
+#   https://github.com/pingdotgg/t3code/pull/35020
+#   https://github.com/pingdotgg/t3code/pull/35059
+#   https://github.com/pingdotgg/t3code/pull/35239
+#   https://github.com/pingdotgg/t3code/pull/35460
+#   https://github.com/pingdotgg/t3code/pull/35673
+#   https://github.com/pingdotgg/t3code/pull/35672
 
 Feature: Searching project files
   The user finds files by name and finds text across a project's files.
@@ -21,6 +33,28 @@ Feature: Searching project files
   Background:
     Given a connected environment with the project "shop"
     And "shop" holds "src/cart.ts", "src/lib/cart-total.ts", "docs/shopping-cart.md" and "assets/logo.png"
+
+  # Upstream #36588: find files in newline-named nested worktrees.
+  @backlog @mc @shared
+  Scenario: Exact paths reach nested worktrees with newlines in their names
+    Given an ignored nested worktree has a newline in its directory name
+    When the user looks up a file by its exact project path
+    Then the file can be attached or opened from a thread link
+
+  # Upstream #24578: workspace search finds symbolic links by their own names.
+  @backlog @mc @shared
+  Scenario: Workspace search finds symbolic links by their own names
+    Given the project has file and directory aliases matching "link" and an ignored alias
+    When the user searches for "link" in Files or with @
+    Then each visible alias appears once with its target's kind
+    And the search does not descend through directory aliases
+
+  # Upstream #36273: a large file being indexed leaves other threads accessible.
+  @backlog @mc @shared
+  Scenario: A large file being indexed leaves other threads accessible
+    Given the file watcher is reading a large changed file
+    When the user starts a file search and opens another thread
+    Then the thread opens before the watcher finishes
 
   Rule: Finding files by name
 
@@ -130,6 +164,36 @@ Feature: Searching project files
       Given 500 files match "a"
       When the user goes to a file and types "a"
       Then 200 files are listed
+
+    # Upstream #26126: a project at the home folder read nearly every file under it, which on
+    # Windows downloaded online-only OneDrive files.
+    @backlog @mc @priority-high
+    Scenario: A project at the home folder does not read every file under it
+      Given the project's folder is the user's home folder
+      When the user searches its files by name
+      Then the MC does not read the contents of the files under the home folder
+      And files kept only online are not downloaded
+    # Upstream #35239: file search treated a literal "{" in a query as a glob brace pattern,
+    # returning no matches for filenames containing braces.
+    @backlog @mc
+    Scenario: File search finds filenames containing literal curly braces
+      Given "shop" contains "src/foo{bar}.ts"
+      When a client searches files in "shop" for "foo{bar}.ts"
+      Then the matches include "src/foo{bar}.ts"
+
+    # Upstream #35673: workspace search only honored .gitignore, exposing untracked files ignored via .git/info/exclude or global excludes and letting them crowd out visible pages.
+    @backlog @mc
+    Scenario: Workspace file listing and search honor local and global git ignore rules
+      Given a repository ignores untracked files through ".git/info/exclude", "core.excludesFile", or the global git ignore file
+      When a client lists files, searches filenames, or searches file contents
+      Then those ignored untracked files are excluded and do not crowd out visible results when paging
+
+    # Upstream #35672: on POSIX hosts, workspace search rewrote literal backslashes in filenames to forward slashes, making such files unopenable.
+    @backlog @mc
+    Scenario: Workspace file listing and search preserve literal backslashes in POSIX filenames
+      Given a repository on Linux or macOS contains a file or directory whose name includes a literal backslash
+      When a client lists files, searches filenames, or searches file contents
+      Then the returned path keeps the literal backslash instead of rewriting it to a forward slash
 
   Rule: Finding text across files
 
@@ -309,3 +373,40 @@ Feature: Searching project files
     Scenario: The terminal client searches project contents
       When the user searches the project contents for "total"
       Then "src/cart.ts" is listed with its matching line
+
+    # Upstream #30448: the Enter confirming an IME candidate opened the highlighted result.
+    @backlog @desktop @priority-low
+    Scenario: Keys of an IME composition stay in the content search
+      Given the content search lists matches
+      When the user confirms an IME candidate with Enter and browses candidates with the arrow keys
+      Then no result opens and the highlighted match stays put
+
+    # Upstream #30467: an Escape ending an IME composition sent the search back to the command palette.
+    @backlog @desktop @priority-low
+    Scenario Outline: An Escape that ends an IME composition leaves the <search> open
+      Given the user is composing text with an IME in the <search>
+      When the user presses Escape to end the composition
+      Then the <search> is still open
+
+      Examples:
+        | search         |
+        | file picker    |
+        | content search |
+    # Upstream #35020: pasting more than 256 characters into content search sent an invalid RPC
+    # and displayed a raw schema error instead of an inline limit message.
+    @backlog @desktop @priority-low
+    Scenario: Content search over 256 characters tells the user the limit without sending a request
+      When the user enters a content search query longer than 256 characters
+      Then the search panel shows "Search is limited to 256 characters."
+      And no content search request is sent to the MC
+    # Upstream #35059: reading a changed file synchronously in the search watcher froze the
+    # server when a file stalled; watcher reads are now async with bounded concurrency and drop
+    # stale results if a newer change lands before a slow read finishes.
+    # Upstream #35460: after #35291 reverted #35059's worker threads, file index refreshes and
+    # scan progress polls run off the main thread with shared in-flight scans and safe destroy.
+    @mc @backlog
+    Scenario: A slow file read in the search watcher does not stall other requests
+      Given a changed file in "shop" hangs while being read
+      When the search watcher refreshes that file and a client sends another request to the MC
+      Then the MC answers the other request without waiting for the stalled read
+      And a later save of that file replaces the stalled read's index entry

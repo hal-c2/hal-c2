@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35968
+#   https://github.com/pingdotgg/t3code/pull/35966
+#   https://github.com/pingdotgg/t3code/pull/35958
+#   https://github.com/pingdotgg/t3code/pull/34128
+#   https://github.com/pingdotgg/t3code/pull/35691
+#   https://github.com/pingdotgg/t3code/pull/25924
+#   https://github.com/pingdotgg/t3code/pull/36359
+#   https://github.com/pingdotgg/t3code/pull/31906
+#   https://github.com/pingdotgg/t3code/pull/34524
 #   https://github.com/pingdotgg/t3code/pull/29244
 #   https://github.com/pingdotgg/t3code/pull/23541 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/19486
@@ -24,6 +33,11 @@
 #   apps/tui/src/host/clientActivity.ts (what the terminal client reports)
 #   apps/web/src/lib/backgroundActivityReporter.ts (renewal cadence, scopes, interaction)
 #   apps/tui/src/host/sections/backgroundActivity.ts (custom intervals)
+#   https://github.com/pingdotgg/t3code/pull/29923
+#   https://github.com/pingdotgg/t3code/pull/34886
+#   https://github.com/pingdotgg/t3code/pull/35976
+#   https://github.com/pingdotgg/t3code/pull/25237
+#   https://github.com/pingdotgg/t3code/pull/30487 (dropped)
 
 Feature: Background activity and the background service
   The MC does periodic work such as fetching git and checking providers only
@@ -39,7 +53,42 @@ Feature: Background activity and the background service
     When the user installs the update
     Then the user is told which launcher ran, which version the update needs, and how to install it
 
+  # Upstream #25924: pause service restart when disk is full.
+  @backlog @mc
+  Scenario: A service waits for space before restarting
+    Given the MC home or database filesystem has less than 64 MiB free
+    When the service starts or its MC exits
+    Then the service checks space every 30 seconds without repeatedly launching the MC
+    And it starts the MC once both locations have enough space
+
   Rule: Background activity follows the user's profile
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc
+    Scenario: An MC crash releases its hold on idle sleep
+      Given an agent is keeping the computer awake
+      When the MC exits unexpectedly
+      Then the computer can sleep again
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc @shared
+    Scenario: The user can allow idle sleep during agent work
+      When the user disables keeping the computer awake during agent work
+      Then the MC lets the computer sleep even during a turn
+      And enabling it again keeps the machine awake during active work
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc
+    Scenario: Idle sleep returns after the last active run
+      Given the last active agent finishes or starts waiting for an answer or approval
+      When 60 seconds pass without another active run
+      Then the MC releases its hold on idle sleep
+
+    # Upstream #34128: keep the computer awake while agents work.
+    @backlog @mc @shared
+    Scenario: Agent work prevents idle sleep by default
+      When an agent begins preparing a turn with the default settings
+      Then the MC keeps the computer awake through startup and execution
 
     @mc
     Scenario Outline: Each profile sets how often background work runs
@@ -253,6 +302,33 @@ Feature: Background activity and the background service
 
   Rule: The background service keeps the MC running
 
+    # Upstream #35968: refuse a Linux service for a T3 home systemd cannot load.
+    @backlog @mc
+    Scenario: Installation rejects an executable path systemd cannot load
+      Given the home puts a quote or backslash in the Linux service executable path
+      When the user installs the background service
+      Then the installer explains the invalid path before writing runtime or service state
+
+    # Upstream #35966: launcher repoints the unit the systemd manager loads.
+    @backlog @mc
+    Scenario: An update repairs the unit systemd actually loads
+      Given the Linux service and the user manager have different configuration directories
+      When the service updates its runtime
+      Then the unit loaded by the manager points to the updated executable
+
+    # Upstream #35958: service launcher keeps a T3 home that ends in a space.
+    @backlog @mc @priority-low
+    Scenario: The service keeps a trailing space in its home
+      When the background service starts with a home whose name ends in a space
+      Then it reads service state from that exact home
+
+    # Upstream #35691: t3 status no longer suggests --no-lan under a T3CODE_HOST override.
+    @backlog @mc @priority-low
+    Scenario: Service status respects an explicit listen address
+      Given a host override decides where the service listens
+      When the user checks service status
+      Then the advice omits the suggestion to disable the old LAN default
+
     @mc
     Scenario: The service starts the MC again after an update restart
       Given the MC runs under its service
@@ -278,6 +354,13 @@ Feature: Background activity and the background service
         | is disabled                              |
         | is stopped                               |
         | is waiting for a restart                 |
+
+    # Upstream #36359: a repaired service can start again after systemd throttled it.
+    @backlog @mc
+    Scenario: A repaired service can start again after systemd throttled it
+      Given the MC hit systemd's start limit and the user repaired the cause
+      When the user reinstalls the service before the limit expires
+      Then the service starts without a manual reset
 
     @mc
     Scenario: Reinstalling repairs a broken service
@@ -472,3 +555,62 @@ Feature: Background activity and the background service
       Given the machine cannot run a background service
       When the user sets up the service
       Then setup prints the command that runs the MC in a terminal with the chosen routes
+
+    # Upstream #31906: service hints lost the custom home passed on the command line.
+    @backlog @mc
+    Scenario: Service instructions keep the selected home
+      Given the user requests service status for a custom HAL-C2 home
+      When the command suggests installing the service
+      Then the suggested command selects that same home
+
+    # Upstream #29923: on a Linux host with no login session, such as a container or a remote
+    # workspace, installing the service stopped at once.
+    @backlog @mc
+    Scenario: The service installs on a Linux host without a login session
+      Given a Linux host whose user has no login session but a running user service manager
+      When the user installs the background service
+      Then the service is installed and starts the MC
+
+    # Upstream #30487: the npm launcher forwarded SIGTERM and waited forever when a stalled runtime
+    # could not exit, so launchd killed only the launcher and left the runtime behind.
+    # Dropped: HAL-C2 ships a native release with no Node npm launcher wrapper.
+    @dropped @mc
+    Scenario: The npm launcher forces a stalled runtime to stop after a stop signal
+      Given the npm launcher receives a stop signal while the runtime is stalled shutting down
+      When the runtime does not exit within the shutdown grace period
+      Then the launcher escalates to force-stop the runtime before exiting
+
+  # Upstream #34524: Windows hosts can install and run the background service via Task Scheduler so remote Update reaches them.
+    # Upstream #35976: updating service.env split or corrupted quoted multiline values (such as
+    # PEM keys or certificates) when rewriting the file line by line.
+    @backlog @mc @priority-low
+    Scenario: Updating service.env preserves quoted multiline environment values intact
+      Given service.env contains a quoted multiline variable alongside another setting
+      When the MC updates another key in service.env
+      Then the quoted multiline value is preserved intact without corrupting its newlines or quotes
+
+
+    # Upstream #25237: after another server claimed the home directory, the background service launcher stayed idle forever even after the other server exited.
+    @backlog @mc
+    Scenario: The background service restarts once another server releases the home directory
+      Given the background service yielded because another server owned the HAL-C2 home
+      When that other server exits and releases ownership
+      Then the background service launcher detects ownership has cleared and restarts the active MC runtime
+      And any pending update keeps its database backup while yielding and resumes once ownership clears
+
+  Rule: Running the background service on Windows
+
+    @backlog @mc
+    Scenario: A Windows host runs the background service and supports remote updates
+      Given HAL-C2 runs on Windows
+      When the user installs the background service
+      Then a per-account logon scheduled task runs the headless MC launcher without duplicate instances
+      And the running MC reports that it is managed as a background service so remote Update and Update all can update and restart it
+    # Upstream #34886: systemd and launchd appended indefinitely to boot-service.log; the launcher
+    # now discovers the log path from the installed service definition and truncates it in place once
+    # it exceeds 10 MiB.
+    @backlog @mc @priority-low
+    Scenario: The boot service log is emptied in place once it passes 10 MiB
+      Given the installed background service writes its output to a log file over 10 MiB
+      When the service launcher starts or checks the log size
+      Then the log file is truncated in place so it does not grow without bound

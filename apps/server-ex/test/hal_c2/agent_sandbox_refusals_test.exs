@@ -33,7 +33,6 @@ defmodule HalC2.AgentSandboxRefusalsTest do
     start_supervised!(HalC2.Settings)
 
     thread_id = "thread-#{System.unique_integer([:positive])}"
-    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
 
     {:ok, _} =
       Orchestration.dispatch(%{
@@ -61,11 +60,16 @@ defmodule HalC2.AgentSandboxRefusalsTest do
 
     assert ask(socket, "127.0.0.1:1") =~ "HTTP/1.1 502"
 
-    # A looping agent asks again and again: the turn shows the host once.
-    for _ <- 1..3, do: assert(ask(socket, "Example.com:443") =~ "HTTP/1.1 403")
-    assert ask(socket, "example.com:8443") =~ "HTTP/1.1 403"
+    # A looping agent asks again and again: the turn shows the host once. The thread
+    # shows a refusal before the agent reads its 403, so the notices keep the order
+    # the agent asked in.
+    for _ <- 1..3 do
+      assert ask(socket, "Example.com:443") =~ "HTTP/1.1 403"
+      assert [%{"sandboxHost" => "example.com"}] = notices(thread_id)
+    end
 
-    [notice, other] = await_notices(thread_id, 2)
+    assert ask(socket, "example.com:8443") =~ "HTTP/1.1 403"
+    [notice, other] = notices(thread_id)
     assert notice["sandboxHost"] == "example.com"
     assert notice["runId"] == "run-1"
     assert notice["actions"] == ["allowHost"]
@@ -260,20 +264,6 @@ defmodule HalC2.AgentSandboxRefusalsTest do
     |> StreamState.list("turn-item")
     |> Enum.filter(&Map.has_key?(&1, "sandboxHost"))
     |> Enum.sort_by(& &1["ordinal"])
-  end
-
-  defp await_notices(thread_id, count) do
-    case notices(thread_id) do
-      notices when length(notices) >= count ->
-        notices
-
-      _ ->
-        receive do
-          {:hal_c2_stream, ^thread_id, _} -> await_notices(thread_id, count)
-        after
-          5_000 -> flunk("the thread showed #{inspect(notices(thread_id))}")
-        end
-    end
   end
 
   # What the listener at `path` answers a CONNECT to `target`, read until it closes.

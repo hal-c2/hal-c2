@@ -25,6 +25,7 @@ PanelTabDrag 1.0 PanelTabDrag.qml
 PanelBodySlot 1.0 PanelBodySlot.qml
 PanelBodies 1.0 PanelBodies.qml
 SettingsNav 1.0 SettingsNav.qml
+SettingsWindow 1.0 SettingsWindow.qml
 ShellErrorOverlay 1.0 ShellErrorOverlay.qml
 ConnectionNotice 1.0 ConnectionNotice.qml
 UsageModelPrices 1.0 UsageModelPrices.qml
@@ -42,6 +43,7 @@ ShellSwitch 1.0 ShellSwitch.qml
 ShellSpinBox 1.0 ShellSpinBox.qml
 ShellCheckBox 1.0 ShellCheckBox.qml
 ShellWindow 1.0 ShellWindow.qml
+AppMenuBar 1.0 AppMenuBar.qml
 ShellMenuItem 1.0 ShellMenuItem.qml
 ShellMenu 1.0 ShellMenu.qml
 ShellMenuSeparator 1.0 ShellMenuSeparator.qml

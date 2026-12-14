@@ -79,7 +79,8 @@ defmodule HalC2.Diagnostics do
   end
 
   @doc "`server.signalProcess`: only a process under this MC, and only the one that was seen."
-  def signal(%{"pid" => pid, "startTimeMs" => started, "signal" => signal}) do
+  def signal(%{"pid" => pid, "startTimeMs" => started, "signal" => signal})
+      when is_integer(pid) and pid > 0 and is_integer(started) and started >= 0 do
     result = %{"pid" => pid, "signal" => signal}
     # The contract's two signals only: the name reaches `kill` as its flag.
     name =
@@ -107,6 +108,8 @@ defmodule HalC2.Diagnostics do
         {:ok, Map.merge(result, %{"signaled" => false, "message" => some(message)})}
     end
   end
+
+  def signal(_input), do: {:error, "server.signalProcess needs a pid, startTimeMs and signal"}
 
   @doc "`server.getTraceDiagnostics`: the trace files while tracing is on (`HalC2.Traces`)."
   def traces(_input \\ %{}) do
@@ -164,9 +167,16 @@ defmodule HalC2.Diagnostics do
   def history(%{"windowMs" => window, "bucketMs" => bucket}),
     do: {:ok, GenServer.call(__MODULE__, {:history, :process, window, bucket})}
 
+  def history(_input), do: missing_window("server.getProcessResourceHistory")
+
   @doc "`server.getResourceTelemetryHistory`."
   def telemetry_history(%{"windowMs" => window, "bucketMs" => bucket}),
     do: {:ok, GenServer.call(__MODULE__, {:history, :telemetry, window, bucket})}
+
+  def telemetry_history(_input), do: missing_window("server.getResourceTelemetryHistory")
+
+  # A history request without its window is refused, as a bad request, not crashed on.
+  defp missing_window(method), do: {:error, "#{method} needs a windowMs and a bucketMs"}
 
   @doc "`server.retryResourceTelemetry`: samples now."
   def retry(_input \\ %{}),

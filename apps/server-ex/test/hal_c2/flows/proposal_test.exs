@@ -153,56 +153,38 @@ defmodule HalC2.Flows.ProposalTest do
     assert run["nodes"][flow.rejected]["status"] == "skipped"
   end
 
-  # A process waiting on the proposal as the run's own wait does, looking again each
-  # `recheck` ms; tells the test what it got.
-  defp waiter(flow, run_id, recheck) do
-    parent = self()
-
-    spawn(fn ->
-      receive do: (:go -> :ok)
-      :ok = Streams.watch(Flows.stream_id(flow.flow), self())
-      send(parent, {:decided, self(), Run.decided(flow.flow, run_id, flow.proposal, recheck)})
-    end)
-  end
-
-  # Regression guard: the wait looked again with local calls, so the process waiting on
-  # a proposal stayed on the module's code as it was when the wait began, however long
-  # it waited, and held back release upgrades (`{:old_processes, M}`).
-  test "a wait on a proposal calls in by name as it wakes and as the flow changes" do
+  # Regression (#2202): a run waiting on a proposal kept frames of `Run` and
+  # `Nodes.Proposal` on its process's stack, so a release upgrade that changed either
+  # module a second time refused (`{:old_processes, M}`) for as long as it waited.
+  test "a run waiting on a proposal holds no process on the code it waits in" do
     flow = branching()
     run_id = waiting(flow)
+    [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
+    assert Map.has_key?(:sys.get_state(live).parked, run_id)
+    [{pid, _}] = Registry.lookup(Flows.Registry, {:run, flow.flow, run_id})
+    settled(pid)
 
-    # A global trace pattern sees only calls made by module name, which are what move a
-    # process to new code.
-    :erlang.trace_pattern({Run, :decided, 4}, true, [:global])
-    on_exit(fn -> :erlang.trace_pattern({Run, :decided, 4}, false, [:global]) end)
-
-    # One wakes every few ms; the other only as the flow's stream changes.
-    waking = waiter(flow, run_id, 10)
-    watching = waiter(flow, run_id, :timer.minutes(10))
-
-    for pid <- [waking, watching] do
-      :erlang.trace(pid, true, [:call])
-      send(pid, :go)
+    for module <- [Run, Flows.Nodes.Proposal] do
+      {^module, binary, file} = :code.get_object_code(module)
+      {:module, ^module} = :code.load_binary(module, file, binary)
+      assert for(p <- Process.list(), :erlang.check_process_code(p, module), do: p) == []
+      assert :code.soft_purge(module)
     end
 
-    call = fn pid -> assert_receive {:trace, ^pid, :call, {Run, :decided, _}}, @wait end
-    for _ <- 1..3, do: call.(waking)
-    # Once as it starts, and once for the note a watch starts with (`{:live, seq}`), so
-    # the call after the patch below is the patch's.
-    for _ <- 1..2, do: call.(watching)
-    refute_received {:decided, _, _}
-
+    # The keys it took stay its own, and the decision wakes it on the new code.
     assert {:ok, %{}} = decide(flow, run_id, "approved")
-
-    # The decision's patch wakes the watching one, which calls in again to read it.
-    call.(watching)
-    assert_receive {:decided, ^waking, {:ok, "approved"}}, @wait
-    assert_receive {:decided, ^watching, {:ok, "approved"}}, @wait
-
     run = ended(flow.flow, run_id)
     assert run["status"] == "completed"
     assert run["nodes"][flow.approved]["status"] == "completed"
+  end
+
+  # Once `pid` waits for a message, past what it did as its receipt changed.
+  defp settled(pid, tries \\ 10_000) do
+    cond do
+      Process.info(pid, :status) == {:status, :waiting} -> :ok
+      tries == 0 -> flunk("the run's process did not settle")
+      true -> settled(pid, :erlang.yield() && tries - 1)
+    end
   end
 
   # Regression guard for the one wait a restart keeps: the flows' processes stop with

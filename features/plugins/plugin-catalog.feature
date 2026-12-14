@@ -6,6 +6,7 @@
 #   apps/web/src/components/settings/AcpRegistrySearchStep.tsx (search, Add, Added)
 #   packages/contracts/src/rpc.ts (server.searchAcpRegistry, server.prepareAcpRegistryAgent, server.uninstallAcpRegistryManagedBinary)
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (the package an install unpacks: one folder, its plugin.json, relative paths)
+#   apps/server-ex/lib/hal_c2/plugins/zip.ex (plugins.install: a zip upload or address, refused unless it is one package)
 #   Roadmap (maintainer, 2026-10-08): MC plugins install from a zip, and from a HAL-C2 plugin registry.
 
 Feature: Plugin catalog
@@ -182,21 +183,21 @@ Feature: Plugin catalog
 
   Rule: A plugin is installed on an MC from a zip of its package
 
-    @backlog @mc @desktop @mobile @tui
+    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A plugin is installed from a zip file
       Given a zip file of the package "gitea"
       When the user installs it on an environment
       Then "gitea" is listed on that environment as disabled
       And turning it on asks for its permissions like any plugin
 
-    @backlog @mc @desktop @mobile @tui
+    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A plugin is installed from the address of its zip
       Given the package "gitea" is served as a zip at an address
       When the user installs that address on an environment
       Then the user is warned that the plugin is not signed
       And "gitea" is listed on that environment as disabled only after the user confirms
 
-    @backlog @mc
+    @mc
     Scenario Outline: A zip that is not one package is refused
       Given a zip file <problem>
       When the user installs it on an environment
@@ -210,7 +211,7 @@ Feature: Plugin catalog
         | with a file outside its package folder   |
         | whose plugin.json does not parse         |
 
-    @backlog @mc
+    @mc
     Scenario: Installing a zip of a plugin the MC has updates it and keeps its settings
       Given "gitea" version 1.0 is installed with custom settings
       When the user installs a zip of "gitea" version 1.1 on that environment

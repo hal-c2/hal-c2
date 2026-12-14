@@ -9,6 +9,16 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   defp git(context, args), do: World.git!(context.cwd, args)
 
+  # Checks out a new `branch` the remote holds too, as a branch with a pull request on
+  # the host has been pushed (`HalC2.PullRequests.Head`), without tracking it.
+  # Pushed for real: a status refresh fetches, and a fetch that prunes (`fetch.prune`)
+  # drops a remote-tracking ref origin does not hold.
+  defp published(context, branch) do
+    git(context, ["checkout", "-q", "-b", branch])
+    git(context, ["push", "-q", "origin", "HEAD:refs/heads/#{branch}"])
+    git(context, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
+  end
+
   defp status(context) do
     assert {:ok, status} = context.reply
     status
@@ -261,7 +271,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "{string} has an open draft pull request on GitHub", %{args: [branch]} = context do
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
 
     World.cli_rules(context, [
       %{"args" => ["pr list", "--head #{branch}"], "stdout" => [pr(42, branch, "OPEN", true)]}
@@ -372,7 +382,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   step "a client in front is showing a thread in {string} on {string}",
        %{args: [title, branch]} = context do
     assert World.project(context, title).root == context.cwd
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
     context = context |> fetch_interval(30) |> show(true)
     Map.put(context, :asked_at, asked(context, branch))
   end
@@ -715,7 +725,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   # --- the turn-end pull request check ---------------------------------------------------
 
   step "the status has no pull request for {string}", %{args: [branch]} = context do
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
     assert context.vcs.remote["pr"] == nil
     context
   end
@@ -752,7 +762,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   step "the status of {string} carries the pull request of {string}",
        %{args: [title, branch]} = context do
     assert World.project(context, title).root == context.cwd
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
 
     context =
       World.cli_rules(context, [
@@ -1051,7 +1061,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "the checked out branch {string} has a tag also named {string}",
        %{args: [branch, tag]} = context do
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
     World.commit!(context.cwd, %{"release.ts" => "1\n"}, "Release work")
     git(context, ["tag", tag])
 
@@ -1120,7 +1130,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   # --- a late answer for the branch that was left -----------------------------------------------------
 
   step "a pull request lookup for {string} is still waiting", %{args: [branch]} = context do
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
 
     context =
       World.cli_rules(context, [
@@ -1141,7 +1151,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "the user checks out {string} and the lookup for {string} then answers",
        %{args: [branch, _previous]} = context do
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
 
     context =
       World.cli_rules(context, [
@@ -1174,7 +1184,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   # --- what the user does asks the host again ---------------------------------------------------
 
   step "status showed no pull request for {string} a moment ago", %{args: [branch]} = context do
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
     World.commit!(context.cwd, %{"tax.ts" => "1\n"}, "Add tax")
     context = context |> shared_answers() |> show(true)
     assert context.vcs.remote["pr"] == nil
@@ -1279,7 +1289,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   step "background work is paused for {string} by the user's background activity settings",
        %{args: [title]} = context do
     assert World.project(context, title).root == context.cwd
-    git(context, ["checkout", "-q", "-b", "feature/tax"])
+    published(context, "feature/tax")
 
     context =
       World.cli_rules(context, [
@@ -1311,7 +1321,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "the host is slow to answer the pull request lookup for {string}",
        %{args: [branch]} = context do
-    git(context, ["checkout", "-q", "-b", branch])
+    published(context, branch)
     context = context |> shared_answers() |> show(true)
 
     World.cli_rules(context, [
@@ -1371,5 +1381,242 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     assert head == git(context, ~w(rev-parse origin/main))
     refute head == context.head_before
     context
+  end
+
+  # --- which pull request is the branch's (`HalC2.PullRequests.Head`) ------------------------
+
+  defp fork_pr(number, branch, owner),
+    do:
+      Map.merge(pr(number, branch, "OPEN", false), %{
+        "url" => "https://github.com/acme/shop/pull/#{number}",
+        "isCrossRepository" => true,
+        "headRepositoryOwner" => %{"login" => owner},
+        "headRepository" => %{"name" => "shop"}
+      })
+
+  defp head_prs(context, branch, prs),
+    do: World.cli_rules(context, [%{"args" => ["pr list", "--head #{branch}"], "stdout" => prs}])
+
+  # The thread "work" on `branch`, after a discovery sweep.
+  defp discovered(context, branch) do
+    Mc.ensure({HalC2.PullRequests.Discovery, interval: nil})
+
+    context =
+      World.command(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => World.thread_id(context, "work"),
+        "branch" => branch
+      })
+
+    assert {:ok, _} = context.reply
+    HalC2.Streams.flush_shell(World.thread_id(context, "work"))
+    :ok = HalC2.PullRequests.Discovery.sweep()
+    HalC2.Streams.flush_shell(World.thread_id(context, "work"))
+    discovery_idle()
+    World.thread(context, "work")
+  end
+
+  step "{string} is pushed to {string} in the user's repository",
+       %{args: [branch, remote]} = context do
+    git(context, ["checkout", "-q", "-b", branch])
+    git(context, ["push", "-q", "-u", remote, "HEAD"])
+    context
+  end
+
+  step "an open pull request on the host comes from a {string} branch of someone else's fork",
+       %{args: [branch]} = context do
+    head_prs(context, branch, [fork_pr(77, branch, "someone")])
+  end
+
+  step "{string} was cut from {string} and still tracks it",
+       %{args: [branch, upstream]} = context do
+    git(context, ["checkout", "-q", "-b", branch, "--track", upstream])
+    context
+  end
+
+  step "an old pull request once merged {string} into another branch",
+       %{args: [branch]} = context do
+    head_prs(context, branch, [
+      Map.put(pr(5, branch, "MERGED", false), "baseRefName", "release")
+    ])
+  end
+
+  step "the thread is not settled because of that old pull request", context do
+    branch = git(context, ~w(branch --show-current))
+    thread = discovered(context, branch)
+    assert thread["branchPullRequest"] == nil
+    assert World.row(context, "work")["settledOverride"] in [nil, "active"]
+    context
+  end
+
+  step ~r/^the remotes (?<remotes>.+) hold a branch "(?<branch>[^"]+)"$/,
+       %{args: [remotes, branch]} = context do
+    for remote <- Regex.scan(~r/"([^"]+)"/, remotes, capture: :all_but_first) |> List.flatten() do
+      if remote == "origin",
+        do: git(context, ["push", "-q", "origin", "HEAD:refs/heads/#{branch}"]),
+        else: git(context, ["remote", "add", remote, "git@github.com:me/shop.git"])
+
+      git(context, ["update-ref", "refs/remotes/#{remote}/#{branch}", "HEAD"])
+    end
+
+    context
+  end
+
+  # One from the repository's own branch, one from the user's fork "me/shop".
+  step "a pull request is open on the host for {string}", %{args: [branch]} = context do
+    head_prs(context, branch, [pr(42, branch, "OPEN", false), fork_pr(43, branch, "me")])
+  end
+
+  step "the status carries that pull request, found through {string}",
+       %{args: [remote]} = context do
+    number = if remote == "origin", do: 42, else: 43
+    assert %{"number" => ^number} = status(context)["pr"]
+    context
+  end
+
+  step "{string} was pushed to the remote {string} without setting an upstream",
+       %{args: [branch, remote]} = context do
+    git(context, ["remote", "add", remote, "git@github.com:me/shop.git"])
+    git(context, ["checkout", "-q", "-b", branch])
+    git(context, ["update-ref", "refs/remotes/#{remote}/#{branch}", "HEAD"])
+    context
+  end
+
+  step "an open pull request on {string} comes from {string} on that fork",
+       %{args: ["origin", branch]} = context do
+    head_prs(context, branch, [pr(42, branch, "OPEN", false), fork_pr(43, branch, "me")])
+    |> Map.put(:expected_pr, 43)
+  end
+
+  step "the status carries that pull request", context do
+    number = context[:expected_pr] || 42
+    assert %{"number" => ^number, "state" => "open"} = status(context)["pr"]
+    context
+  end
+
+  step "the pull request is not linked to the thread until the user links it", context do
+    branch = git(context, ~w(branch --show-current))
+    assert discovered(context, branch)["branchPullRequest"] == nil
+    context
+  end
+
+  step "the only remote of {string} is named {string}", %{args: [title, remote]} = context do
+    assert World.project(context, title).root == context.cwd
+    git(context, ["remote", "rename", "origin", remote])
+    Map.put(context, :remote, remote)
+  end
+
+  step "an open pull request on {string} comes from {string}",
+       %{args: [remote, branch]} = context do
+    git(context, ["checkout", "-q", "-b", branch])
+    git(context, ["push", "-q", "-u", remote, "HEAD"])
+    head_prs(context, branch, [pr(42, branch, "OPEN", false)])
+  end
+
+  step "committing, pushing and opening a pull request from {string} uses it instead of opening another",
+       %{args: [branch]} = context do
+    assert git(context, ~w(branch --show-current)) == branch
+    File.write!(Path.join(context.cwd, "tax.ts"), "export const tax = 2\n")
+    {events, context} = World.git_action(context, context.cwd, "commit_push_pr")
+    assert %{"status" => "opened_existing", "number" => 42} = List.last(events)["result"]["pr"]
+    assert World.cli_calls(context, "pr create") == []
+    context
+  end
+
+  # --- the last pull request found, while the host cannot be reached ------------------------
+
+  defp refresh(context) do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "status showed an open pull request for {string}", %{args: [branch]} = context do
+    context = shared_answers(context)
+    published(context, branch)
+    context = context |> head_prs(branch, [pr(42, branch, "OPEN", false)]) |> refresh()
+    assert %{"number" => 42} = status(context)["pr"]
+    context
+  end
+
+  step "status showed an open pull request for {string} on the remote {string}",
+       %{args: [branch, "origin"]} = context do
+    context = shared_answers(context)
+    git(context, ["checkout", "-q", "-b", branch])
+    git(context, ["push", "-q", "-u", "origin", "HEAD"])
+    context = context |> head_prs(branch, [pr(42, branch, "OPEN", false)]) |> refresh()
+    assert %{"number" => 42} = status(context)["pr"]
+    context
+  end
+
+  step ~r/^the host now (refuses or )?cannot be reached$/, context do
+    branch = git(context, ~w(branch --show-current))
+    offline = %{"stderr" => "error connecting to api.github.com\n", "exit" => 1}
+
+    World.cli_rules(context, [
+      Map.put(offline, "args", ["pr list", "--head #{branch}"]),
+      Map.merge(offline, %{"args" => ["api graphql"], "stdin" => ["PullRequestListOpen"]})
+    ])
+  end
+
+  step "the background status poll of {string} found the open pull request for {string} in the repository's open list",
+       %{args: [title, branch]} = context do
+    assert World.project(context, title).root == context.cwd
+    context = shared_answers(context)
+    published(context, branch)
+
+    context =
+      World.cli_rules(context, %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestListOpen"],
+        "pulls" => [pr(42, branch, "OPEN", false)]
+      })
+
+    context = context |> fetch_interval(30) |> show(true)
+    assert %{"number" => 42} = fetch_now(context)
+    # Matched from the open list: the branch alone was never asked.
+    assert asked(context, branch) == 0
+    Map.put(context, :pr_branch, branch)
+  end
+
+  step "the status's automatic fetch runs after what the host said has gone stale", context do
+    lists = length(World.cli_calls(context, "api graphql"))
+    # The open list is believed for 30 seconds.
+    pass(context, 30_000)
+    pr = fetch_now(context)
+    assert length(World.cli_calls(context, "api graphql")) > lists
+    Map.put(context, :reply, {:ok, %{"pr" => pr}})
+  end
+
+  step "status is read for {string} again", %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    refresh(context)
+  end
+
+  step "a change in {string} is committed and status is read again",
+       %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    File.write!(Path.join(context.cwd, "tax.ts"), "export const tax = 3\n")
+
+    {events, context} =
+      World.git_action(context, context.cwd, "commit", %{"commitMessage" => "Tax"})
+
+    assert %{"kind" => "action_finished"} = List.last(events)
+    refresh(context)
+  end
+
+  step "the user refreshes pull requests by hand and status is read again", context do
+    {{:ok, _}, context} = World.call(context, "pullRequests.invalidate", %{})
+    refresh(context)
+  end
+
+  step "the status still carries that pull request", context do
+    assert %{"number" => 42, "state" => "open"} = status(context)["pr"]
+    context
+  end
+
+  step "the branch's remote is changed to a different repository and status is read again",
+       context do
+    git(context, ["remote", "set-url", "origin", "git@github.com:acme/elsewhere.git"])
+    refresh(context)
   end
 end

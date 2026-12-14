@@ -100,6 +100,14 @@ defmodule HalC2.Steps.Plugins.Memory do
     Enum.reduce(2..turns//1, context, fn _, context -> ended_turn(context, title, nil) end)
   end
 
+  # Past the 500 turns the plugin reads back: none of them took in anything, so only the
+  # length of the history makes the thread propose.
+  step "a Codex thread {string} in {string} that ran {int} turns while the memory plugin was off, none taking in outside content",
+       %{args: [title, project, turns]} = context do
+    context = create(context, title, project, "codex")
+    Enum.reduce(1..turns//1, context, fn _, context -> ended_turn(context, title, nil) end)
+  end
+
   # A thread the agent in `parent` delegated (`delegate_task`, or a provider's own
   # subagent): its lineage names `parent`, and its first turn starts.
   step "the agent in {string} delegated a Codex thread {string}",
@@ -247,6 +255,13 @@ defmodule HalC2.Steps.Plugins.Memory do
        %{args: [tool]} = context do
     assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
     assert message =~ "(it called #{tool})"
+    context
+  end
+
+  step "the agent is told its change waits for the user because it ran more turns than the memory plugin reads back",
+       context do
+    assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
+    assert message =~ "(it ran more turns than the memory plugin reads back)"
     context
   end
 

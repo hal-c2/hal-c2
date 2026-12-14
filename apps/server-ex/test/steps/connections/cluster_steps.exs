@@ -581,6 +581,67 @@ defmodule HalC2.Steps.Connections.Cluster do
     context
   end
 
+  step "a machine holding the second's certificate connects to the first as the third",
+       context do
+    %{a: a, b: b, c: c} = context.machines
+    # The first's warnings go to a process there, which hands over the refusal once it
+    # is logged; the peer is not distributed, so it cannot send them here.
+    code = """
+    tap =
+      spawn(fn ->
+        receive do
+          {:await, from, claimed} ->
+            # `error_logger` hands the line over as a report of its format and args.
+            refused = fn refused ->
+              receive do
+                {:logged, :error, text} ->
+                  if text =~ "disallowed node" and text =~ claimed,
+                    do: true,
+                    else: refused.(refused)
+              after
+                5_000 -> false
+              end
+            end
+
+            send(from, {:refused, refused.(refused)})
+        end
+      end)
+
+    Process.register(tap, :pin_log_tap)
+    config = %{config: %{pid: tap}, level: :warning}
+    :ok = :logger.add_handler(:pin_log, HalC2.Test.LogTap, config)
+    """
+
+    :peer.call(a.peer, Code, :eval_string, [code])
+    Map.put(context, :connected, impostor(context, b, HalC2.Cluster.mc_name(c.id), a))
+  end
+
+  step "the first refuses it", context do
+    %{a: a, c: c} = context.machines
+    refute context.connected
+    refute HalC2.Cluster.mc_name(c.id) in :peer.call(a.peer, Elixir.Node, :list, [])
+    context
+  end
+
+  step "the first logs that it refused a machine claiming to be the third", context do
+    claimed = Atom.to_string(HalC2.Cluster.mc_name(context.machines.c.id))
+
+    code = """
+    send(:pin_log_tap, {:await, self(), claimed})
+
+    receive do
+      {:refused, refused} -> refused
+    end
+    """
+
+    binding = [claimed: claimed]
+
+    assert {true, _} =
+             :peer.call(context.machines.a.peer, Code, :eval_string, [code, binding], 10_000)
+
+    context
+  end
+
   # --- finding members ----------------------------------------------------------------
 
   step "both restart", context do
@@ -1571,6 +1632,71 @@ defmodule HalC2.Steps.Connections.Cluster do
     {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:hal_c2], 30_000)
     id = :peer.call(peer, HalC2.Environment, :id, [])
     put_in(context.machines[name], Map.merge(machine, %{peer: peer, id: id}))
+  end
+
+  # Whether a bare VM that took `holder`'s certificate and key, named `name`, reaches
+  # `other`. It runs no MC: only distribution, with `holder`'s identity and no checks
+  # of its own.
+  defp impostor(context, holder, name, other) do
+    dir = HalC2.Cluster.dir(:peer.call(holder.peer, HalC2.Paths, :data_dir, []))
+    optfile = Path.join(Mc.tmp_dir(context.mc, "impostor"), "ssl_dist.conf")
+
+    opts = [
+      certfile: to_charlist(Path.join(dir, "mc.pem")),
+      keyfile: to_charlist(Path.join(dir, "mc.key")),
+      verify: :verify_none,
+      versions: [:"tlsv1.3"]
+    ]
+
+    File.write!(optfile, :io_lib.format(~c"~p.~n", [[server: opts, client: opts]]))
+    flags = ~w(-proto_dist inet_tls -ssl_dist_optfile #{optfile} -setcookie hal_c2)
+
+    peer =
+      case :peer.start_link(%{
+             connection: :standard_io,
+             args: Enum.map(flags, &to_charlist/1) ++ code_path_args()
+           }) do
+        {:ok, peer} -> peer
+        {:ok, peer, _} -> peer
+      end
+
+    {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
+    {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:ssl])
+    {:ok, ip} = :inet.parse_address(to_charlist(loopback_address()))
+    {:ok, other_ip} = :inet.parse_address(to_charlist(other.address))
+
+    code = """
+    test = self()
+
+    spawn(fn ->
+      :ets.new(HalC2.Cluster, [:named_table, :public])
+      send(test, :table)
+      Process.sleep(:infinity)
+    end)
+
+    receive do
+      :table -> :ok
+    end
+
+    Application.put_env(:kernel, :epmd_module, HalC2.Cluster.Epmd)
+    Application.put_env(:kernel, :inet_dist_use_interface, ip)
+    HalC2.Cluster.Epmd.put_listen_port(0)
+    {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
+    HalC2.Cluster.Epmd.put(HalC2.Cluster.host(other_id), other_ip, port)
+    Node.connect(HalC2.Cluster.mc_name(other_id))
+    """
+
+    binding = [
+      name: name,
+      ip: ip,
+      other_ip: other_ip,
+      other_id: other.id,
+      port: context.cluster_port
+    ]
+
+    {connected, _} = :peer.call(peer, Code, :eval_string, [code, binding], 30_000)
+    :peer.stop(peer)
+    connected
   end
 
   defp stop(context, name) do

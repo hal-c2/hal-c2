@@ -68,4 +68,50 @@ defmodule HalC2.TracesTest do
     HalC2.Traces.finished("provider.turn", %{}, System.system_time(:millisecond))
     refute_received {:hal_c2_span, _, _}
   end
+
+  # Found by review on #2392: the fast path matched three spellings of the scheme only.
+  test "a bearer token is redacted from a span whatever the case of its scheme" do
+    :ok = HalC2.Traces.subscribe("provider.turn")
+
+    HalC2.Traces.finished(
+      "provider.turn",
+      %{"header" => "Authorization: bEARER abc.def"},
+      System.system_time(:millisecond),
+      %{"_tag" => "Failure", "cause" => "refused: bEARER abc.def"}
+    )
+
+    assert_receive {:hal_c2_span, "provider.turn", _}
+    refute File.read!(HalC2.Traces.path()) =~ "abc.def"
+  end
+
+  # Found by review on #2392: a record written before records were redacted was returned as
+  # it was in the file.
+  test "trace diagnostics redact the records already in the file" do
+    path = HalC2.Traces.path()
+    File.mkdir_p!(Path.dirname(path))
+    now = System.system_time(:nanosecond)
+
+    record = %{
+      "name" => "GET /ws?wsTicket=s3cret-ticket",
+      "traceId" => "t",
+      "spanId" => "s",
+      "durationMs" => 1,
+      "startTimeUnixNano" => now - 1_000_000,
+      "endTimeUnixNano" => now,
+      "exit" => %{"_tag" => "Failure", "cause" => "Authorization: Bearer s3cret-bearer"},
+      "events" => [
+        %{
+          "name" => "fetched /api/assets/s3cret-asset",
+          "attributes" => %{"effect.logLevel" => "Error"}
+        }
+      ]
+    }
+
+    File.write!(path, JSON.encode!(record) <> "\n")
+    diagnostics = HalC2.Traces.diagnostics()
+
+    refute inspect(diagnostics, limit: :infinity) =~ "s3cret"
+    assert diagnostics["recordCount"] == 1
+    assert [%{"cause" => "Authorization: Bearer [REDACTED]"}] = diagnostics["latestFailures"]
+  end
 end

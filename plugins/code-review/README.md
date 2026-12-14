@@ -17,7 +17,7 @@ API: copy the folder into an MC's `plugins` folder to install it.
   in a thread of its own and publishes; `checkout.ex` makes the checkout of a pull
   request's head the agent works in.
 - `ui/`: one QML file per part, each self-contained. `ReviewsPage.qml` is the
-  **Reviews** tab, `ReviewHeader.qml` and `ReviewRowMark.qml` are how a review
+  **Reviews** tab, `ReviewHeader.qml` and `ReviewRowMark.ljos` are how a review
   thread looks, and `ReviewSettings.qml` replaces the generated settings page.
 - `assets/`: the icon and the screenshots `plugin.json` names.
 

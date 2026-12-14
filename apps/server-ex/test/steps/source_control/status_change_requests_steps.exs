@@ -73,6 +73,8 @@ defmodule HalC2.Steps.SourceControl.StatusChangeRequests do
 
   step "the current branch has an open change request there", context do
     World.git!(context.cwd, ["checkout", "-q", "-b", @branch])
+    # Pushed: an unpublished branch has no change request to ask for.
+    World.git!(context.cwd, ["update-ref", "refs/remotes/origin/#{@branch}", "HEAD"])
     context |> World.fake_cli(["gh", "glab", "az", "tea"]) |> open_change_request(context.host)
   end
 
@@ -214,5 +216,64 @@ defmodule HalC2.Steps.SourceControl.StatusChangeRequests do
   defp assert_asked(_context, "Bitbucket") do
     assert_received {:bitbucket_request, "/2.0/repositories/acme/shop/pullrequests", query}
     assert query =~ ~s(source.branch.name = "#{@branch}")
+  end
+
+  # --- a fork's same-named branch on Azure DevOps -------------------------------------------
+
+  defp azure_pr(number, branch, repository, extra \\ %{}) do
+    Map.merge(
+      %{
+        "pullRequestId" => number,
+        "title" => @title,
+        "sourceRefName" => "refs/heads/#{branch}",
+        "targetRefName" => "refs/heads/main",
+        "status" => "active",
+        "isDraft" => false,
+        "creationDate" => "2026-09-20T10:00:00Z",
+        "repository" => %{"webUrl" => "https://dev.azure.com/acme/acme/_git/#{repository}"}
+      },
+      extra
+    )
+  end
+
+  step "{string} has an open pull request in {string}", %{args: [branch, repository]} = context do
+    World.git!(context.cwd, ["checkout", "-q", "-b", branch])
+    World.git!(context.cwd, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
+
+    context
+    |> World.fake_cli(["gh", "glab", "az", "tea"])
+    |> Map.put(:own_pr, azure_pr(5, branch, repository))
+  end
+
+  # Azure lists the newest first: the fork's comes before the branch's own.
+  step "a fork has a newer open pull request from its own {string} branch",
+       %{args: [branch]} = context do
+    fork =
+      azure_pr(9, branch, "shop-fork", %{
+        "creationDate" => "2026-09-21T10:00:00Z",
+        "forkSource" => %{"name" => "refs/heads/#{branch}"}
+      })
+
+    World.cli_rules(context, [
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr list", "--source-branch #{branch}"],
+        "stdout" => [fork, context.own_pr]
+      }
+    ])
+  end
+
+  step "the status carries the pull request from {string}", %{args: [repository]} = context do
+    assert {:ok, status} = context.reply
+
+    assert %{"number" => 5, "state" => "open", "url" => url} = status["pr"]
+    assert url == "https://dev.azure.com/acme/acme/_git/#{repository}/pullrequest/5"
+    context
+  end
+
+  # The client offers to create one only for a branch whose status carries none.
+  step "creating a pull request for {string} is not offered", %{args: [branch]} = context do
+    assert {:ok, %{"pr" => %{"headRef" => ^branch}}} = context.reply
+    context
   end
 end

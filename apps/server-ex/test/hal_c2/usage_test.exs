@@ -358,6 +358,151 @@ defmodule HalC2.UsageTest do
     assert output_tokens(summary()) == 7
   end
 
+  test "Codex requests of the same size each count when the running total moves", ctx do
+    # Equal consecutive requests used to be dropped as a re-emission; the running total
+    # tells a new request (it moves) from a repeated report (it does not), even a
+    # repeat of a run's first count written a moment later.
+    count = fn output, total, second ->
+      usage = %{"input_tokens" => 100, "cached_input_tokens" => 40, "output_tokens" => output}
+
+      %{
+        "type" => "event_msg",
+        "timestamp" => "2026-08-01T10:00:0#{second}Z",
+        "payload" => %{
+          "type" => "token_count",
+          "info" => %{
+            "last_token_usage" => usage,
+            "total_token_usage" => %{usage | "output_tokens" => total}
+          }
+        }
+      }
+    end
+
+    meta = %{"type" => "session_meta", "payload" => %{"id" => "same"}}
+    context = %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.6-sol"}}
+    counts = [count.(12, 12, 0), count.(12, 12, 1), count.(12, 24, 2), count.(12, 24, 3)]
+    lines = [meta, context | counts ++ [count.(12, 36, 4)]]
+
+    File.write!(
+      Path.join(ctx.codex, "r.jsonl"),
+      Enum.map_join(lines, &(JSON.encode!(&1) <> "\n"))
+    )
+
+    start(ctx.home, ctx.settings)
+
+    assert output_tokens(summary()) == 36
+  end
+
+  test "a compressed rollout and one with an over-long line count like plain ones", ctx do
+    Application.put_env(:hal_c2, :usage_max_line_bytes, 600)
+    on_exit(fn -> Application.delete_env(:hal_c2, :usage_max_line_bytes) end)
+
+    packed = Path.join(ctx.codex, "packed.jsonl.zst")
+    File.write!(packed, IO.iodata_to_binary(:zstd.compress(codex_lines("packed", [5]))))
+
+    long =
+      JSON.encode!(%{
+        "type" => "response_item",
+        "payload" => %{"output" => String.duplicate("x", 2000)}
+      })
+
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      claude_line(1, 7) <> long <> "\n" <> claude_line(2, 9)
+    )
+
+    start(ctx.home, ctx.settings)
+
+    summary = summary()
+    assert output_tokens(summary) == 5 + 7 + 9
+    assert Enum.all?(summary["sources"], &(&1["malformedRecords"] == 0))
+  end
+
+  test "a transcript unreadable on its first read leaves the scan incomplete, not failed",
+       ctx do
+    File.write!(Path.join(ctx.codex, "r.jsonl"), codex_lines("s", [9]))
+    # Not zstd at all, as a rollout cut short or corrupted on disk reads.
+    File.write!(Path.join(ctx.codex, "broken.jsonl.zst"), "not zstd")
+    start(ctx.home, ctx.settings)
+
+    summary = summary()
+    assert output_tokens(summary) == 9
+
+    # Reported as unread, not also as a transcript without usage.
+    assert [
+             %{
+               "status" => "partial",
+               "scannedFiles" => 1,
+               "skippedFiles" => 0,
+               "message" => message
+             }
+           ] =
+             Enum.filter(summary["sources"], &(&1["fingerprint"]["provider"] == "codex"))
+
+    assert message =~ "1 transcript could not be read"
+  end
+
+  test "an over-long line is counted malformed when its usage marker straddles a chunk",
+       ctx do
+    Application.put_env(:hal_c2, :usage_max_line_bytes, 600)
+    on_exit(fn -> Application.delete_env(:hal_c2, :usage_max_line_bytes) end)
+
+    # Reads are 64 KiB; the marker starts four bytes before the boundary.
+    prefix = ~s({"payload":{"output":")
+    suffix = ~s(","type":"token_count"}})
+    filler = 65_536 - 4 - byte_size(prefix) - byte_size(~s(","type":))
+    line = prefix <> String.duplicate("x", filler) <> suffix
+    path = Path.join(ctx.codex, "split.jsonl")
+    File.write!(path, line <> "\n")
+
+    assert :binary.match(line, ~s("token_count")) == {65_536 - 4, 13}
+    assert %{malformed: 1, records: []} = HalC2.Usage.Transcripts.read(path, "codex")
+  end
+
+  test "the host id is kept in the home and an operator's id wins", ctx do
+    previous = System.get_env("HAL_C2_HOST_ID")
+    System.delete_env("HAL_C2_HOST_ID")
+
+    on_exit(fn ->
+      if previous, do: System.put_env("HAL_C2_HOST_ID", previous)
+    end)
+
+    {:ok, host} = :net.gethostname()
+    assert HalC2.Usage.host_id() == to_string(host)
+    path = Path.join(HalC2.Paths.data_dir(), "usage-host-id")
+    assert File.read!(path) == "#{host}\n"
+
+    File.write!(path, "kept\n")
+    assert HalC2.Usage.host_id() == "kept"
+    System.put_env("HAL_C2_HOST_ID", " operator ")
+    assert HalC2.Usage.host_id() == "operator"
+    _ = ctx
+  end
+
+  test "a record that could not be understood keeps a transcript incomplete as it grows",
+       ctx do
+    path = Path.join(ctx.claude, "g.jsonl")
+    File.write!(path, claude_line(1, 40) <> ~s({"type":"assistant","message":{"usage":{) <> "\n")
+    start(ctx.home, ctx.settings)
+    first = summary()
+    assert output_tokens(first) == 40
+    assert [%{"status" => "partial", "malformedRecords" => 1}] = claude_sources(first)
+
+    :erlang.trace_pattern({HalC2.Usage.Transcripts, :read, 3}, true, [])
+    :erlang.trace(Process.whereis(HalC2.Usage), true, [:call, :set_on_spawn])
+    on_exit(fn -> :erlang.trace_pattern({HalC2.Usage.Transcripts, :read, 3}, false, []) end)
+
+    File.write!(path, claude_line(2, 3), [:append])
+    second = summary()
+    assert_received {:trace, _, :call, {_, :read, [_, "claude", {offset, _, _, _}]}}
+    assert offset > 0
+    assert output_tokens(second) == 43
+    assert [%{"status" => "partial", "malformedRecords" => 1}] = claude_sources(second)
+  end
+
+  defp claude_sources(summary),
+    do: Enum.filter(summary["sources"], &(&1["fingerprint"]["provider"] == "claude"))
+
   defp real(path) do
     {out, 0} = System.cmd("realpath", [path])
     String.trim(out)
