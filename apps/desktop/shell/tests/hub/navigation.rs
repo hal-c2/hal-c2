@@ -8,6 +8,7 @@ use std::path::Path;
 use hal_c2_shell::Launch;
 use hal_c2_shell::commands::Commands;
 use hal_c2_shell::controllers::navigation::{self, Navigation, Route};
+use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::controllers::threads;
 use hal_c2_shell::json::Json;
 use hal_c2_shell::store;
@@ -666,4 +667,44 @@ fn settings_stay_in_the_window_off_a_mac_or_when_the_user_says_so() {
     hub.dispatch("settings.windowed", json!({"on": true}));
     assert_eq!(kind(&hub), "thread", "and back to their own window");
     assert_eq!(settings_route(&hub)["section"], navigation::CLUSTER_SECTION);
+}
+
+#[test]
+fn the_preference_keeps_settings_shown_in_the_window_when_the_shell_turns_windowing_on() {
+    let config = state();
+    std::fs::write(
+        config.path().join("preferences.json"),
+        r#"{"settingsWindow": false}"#,
+    )
+    .unwrap();
+    let hub = hub_with(
+        Launch {
+            config_dir: Some(config.path().to_owned()),
+            ..plain()
+        },
+        &[("t1", "First")],
+    );
+    open(&hub, "env-1:t1");
+    hub.dispatch("cluster.open", json!({}));
+    hub.dispatch("settings.windowed", json!({"on": true}));
+    assert_eq!(kind(&hub), "settings", "the preference keeps them here");
+    assert_eq!(route(&hub)["section"], navigation::CLUSTER_SECTION);
+    assert_eq!(settings_route(&hub)["window"], Json::Null);
+
+    // Turning the preference on moves them into their own window, and off
+    // brings them back.
+    let settings = Settings::of(&hub.engine);
+    assert!(settings.write_device(&hub.engine, "settingsWindow", json!(true)));
+    hub.advance(0);
+    assert_eq!(kind(&hub), "thread", "the window goes back to its thread");
+    assert_eq!(settings_route(&hub)["window"], true);
+    assert_eq!(settings_route(&hub)["section"], navigation::CLUSTER_SECTION);
+    assert!(settings.write_device(&hub.engine, "settingsWindow", json!(false)));
+    hub.advance(0);
+    assert_eq!(kind(&hub), "settings");
+    assert_eq!(route(&hub)["section"], navigation::CLUSTER_SECTION);
+    assert_eq!(settings_route(&hub)["window"], Json::Null);
+    hub.dispatch("settings.back", json!({}));
+    assert_eq!(kind(&hub), "thread");
+    assert_eq!(settings_route(&hub)["kind"], "none");
 }

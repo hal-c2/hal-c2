@@ -281,6 +281,12 @@ impl Controller for Navigation {
             me.run_after(engine, |c, e| c.follow_pages(e));
         });
         self.follow_pages(engine);
+        // The `settingsWindow` preference moves settings shown.
+        let me = self.me.clone();
+        Settings::of(engine).on_device_changed(move |engine| {
+            me.run_after(engine, |c, e| c.place_settings(e));
+        });
+        self.place_settings(engine);
         self.thread_seen = self.shows_listed_thread(engine);
         // With the route checked, a window with no thread lands on a draft.
         Bridge::of(engine).defer(engine, |engine| {
@@ -500,19 +506,28 @@ impl Navigation {
             && Settings::of(engine).device_value(WINDOW_PREFERENCE) != Some(Json::Bool(false))
     }
 
-    /// The shell shows settings in their own window, or no longer does:
-    /// settings shown move to where they show now.
+    /// The shell shows settings in their own window, or no longer does.
     fn set_windowed(&mut self, engine: &Engine, on: bool) {
         if on == self.windowed {
             return;
         }
         self.windowed = on;
+        self.place_settings(engine);
+    }
+
+    /// Settings shown move to where they show now ([`Self::in_own_window`]):
+    /// after the shell says so, or the `settingsWindow` preference changes.
+    fn place_settings(&mut self, engine: &Engine) {
         if !self.active {
             return;
         }
-        if on {
+        if self.in_own_window(engine) {
             if let Route::Settings(section) = self.route.clone() {
                 let project = std::mem::take(&mut self.project_key);
+                // The window's history holds no settings once they have a
+                // window of their own: back would only raise it.
+                let settings = |r: &Route| matches!(r, Route::Settings(_));
+                self.back_stack.retain(|r| !settings(r));
                 self.back(engine);
                 self.forward_stack.clear();
                 self.show_window(engine, section, project);

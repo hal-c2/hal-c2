@@ -112,6 +112,10 @@ impl Resolved {
 struct State {
     active: bool,
     open: bool,
+    /// The settings section and open state last followed, none before the
+    /// first: what else the settings route carries (a search, a raise)
+    /// changes nothing here.
+    route: Option<(String, bool)>,
     project_key: String,
     environment_id: String,
     /// The picked project's member keys when it was last found, so a
@@ -263,7 +267,15 @@ impl SettingsScope {
         // Bare /settings shows General.
         let open = route.get("kind").and_then(Json::as_str) == Some("settings")
             && SCOPED_SECTIONS.contains(&section);
-        self.0.state.borrow_mut().open = open;
+        {
+            let mut s = self.0.state.borrow_mut();
+            let followed = Some((section.to_owned(), open));
+            if s.route == followed {
+                return;
+            }
+            s.route = followed;
+            s.open = open;
+        }
         self.update(engine);
     }
 
