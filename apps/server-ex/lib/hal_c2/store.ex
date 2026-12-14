@@ -1038,7 +1038,8 @@ defmodule HalC2.Store do
   # none are left: an open cut short leaves the rest for the next one, never a row that
   # search can no longer find. The partial index holds only those rows, so a filled store
   # answers at once. An older MC's upsert changes `text` and leaves `folded` as it was, so
-  # the trigger clears it for the next open to fill again.
+  # the trigger clears it for the next open to fill again. This MC's writes replace the row
+  # (`index_message/3`), so the trigger never sees them.
   @fold_batch 1_000
   defp add_folded(db) do
     {:ok, stmt} =
@@ -1427,10 +1428,13 @@ defmodule HalC2.Store do
   defp index_message(db, key, {id, :deleted}),
     do: exec(db, "DELETE FROM messages WHERE stream = ?1 AND id = ?2", [key, id])
 
+  # A REPLACE, not an upsert: it writes every column anyway, and as it updates nothing the
+  # `messages_refold` trigger skips it, which would clear the fold of a text changed only in
+  # case or accents. An older MC's upsert still updates, so the trigger still sees its writes.
   defp index_message(db, key, {id, role, text, created_at, typed?}) do
     exec(
       db,
-      "INSERT INTO messages (stream, id, role, text, created_at, typed, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(stream, id) DO UPDATE SET role = excluded.role, text = excluded.text, created_at = excluded.created_at, typed = excluded.typed, folded = excluded.folded",
+      "INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
       [key, id, role, text, created_at, if(typed?, do: 1, else: 0), HalC2.TextFold.fold(text)]
     )
   end

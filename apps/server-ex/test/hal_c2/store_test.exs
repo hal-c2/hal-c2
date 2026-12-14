@@ -445,14 +445,36 @@ defmodule HalC2.StoreTest do
     _ = :sys.get_state(Store)
     :ok = stop_supervised(Store)
 
-    # An older MC's upsert names neither `typed` nor `folded`.
+    # An older MC's upsert names neither `typed` nor `folded`: the trigger clears the fold.
     {:ok, db} = Sqlite3.open(path)
-    :ok = Sqlite3.execute(db, "UPDATE messages SET text = 'Thé fermé'")
+
+    :ok =
+      Sqlite3.execute(db, """
+      INSERT INTO messages (stream, id, role, text, created_at)
+        SELECT key, 'm1', 'user', 'Thé fermé', '2026-01-01T09:00:00Z' FROM streams WHERE true
+      ON CONFLICT(stream, id) DO UPDATE SET
+        role = excluded.role, text = excluded.text, created_at = excluded.created_at
+      """)
+
     :ok = Sqlite3.close(db)
+    assert unfolded(path) == 1
     start_supervised!({Store, path: path})
+    assert unfolded(path) == 0
 
     assert Store.search_messages(path, ["%cafe%"], 10) == []
     assert [{"t1", "user", "Thé fermé", _}] = Store.search_messages(path, ["%the%"], 10)
+  end
+
+  test "a text re-indexed with only its case or accents changed is found at once", %{
+    path: path
+  } do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    Store.index_messages("t1", [{"m1", "user", "Café ouvert", "2026-01-01T09:00:00Z", true}])
+    Store.index_messages("t1", [{"m1", "user", "CAFÉ OUVERT", "2026-01-01T09:00:00Z", true}])
+    _ = :sys.get_state(Store)
+
+    assert [{"t1", "user", "CAFÉ OUVERT", _}] = Store.search_messages(path, ["%cafe%"], 10)
+    assert unfolded(path) == 0
   end
 
   defp unfolded(path) do
