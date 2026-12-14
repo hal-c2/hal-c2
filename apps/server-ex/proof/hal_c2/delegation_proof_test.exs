@@ -70,8 +70,8 @@ defmodule HalC2.DelegationProofTest do
         "wakes the caller for results that landed while a wake was already with it; with one task no delivery is left pending that way, and its caller finished/3 is covered",
       "HalC2.Orchestration.Delegation.stop_tasks/1" =>
         "the disposal stop_wakes does, for every run of the thread; the model has the cancel of what it returns",
-      "HalC2.Orchestration.Delegation.stop_wakes/2" =>
-        "stopping the caller's turn disposes its tasks' deliveries and cancels a queued wake; disposal is in the model through cancel, and a suppressed wake can only wake less",
+      "HalC2.Orchestration.Delegation.stop_wakes/3" =>
+        "stopping the caller's turn disposes its tasks' deliveries and cancels a queued wake, and the user's Stop on a wake those of the cohort it woke for; disposal is in the model through cancel, and a suppressed wake can only wake less",
       "HalC2.Orchestration.Delegation.accept_delivery/1" =>
         "the provider reads the message that woke the parent; the model ends at the message",
       "HalC2.Orchestration.Delegation.request_opened/2" =>

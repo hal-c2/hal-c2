@@ -153,6 +153,55 @@ defmodule HalC2.ProjectEnvironmentTest do
     end
   end
 
+  # #2367: a turn's start loads once for the provider's variables and its connectors.
+  describe "once" do
+    defp counting_mise(dir, out) do
+      count = Path.join(dir, "mise-runs")
+      path = Path.join(dir, "fake-mise")
+      File.write!(path, "#!/bin/sh\necho run >> '#{count}'\nprintf '%s' '#{out}'\n")
+      File.chmod!(path, 0o755)
+      commands = Application.get_env(:hal_c2, :project_environment_commands, %{})
+      Application.put_env(:hal_c2, :project_environment_commands, Map.put(commands, "mise", path))
+      fn -> count |> File.read!() |> String.split("\n", trim: true) |> length() end
+    end
+
+    test "loads a directory once while it runs, and again after", %{dir: dir} do
+      runs = counting_mise(dir, ~s({"A":"1"}))
+      root = checkout(dir, %{"mise.toml" => "", "sub/x" => ""})
+      auto = %{"projectEnvironment" => "auto"}
+
+      ProjectEnvironment.once(fn ->
+        assert ProjectEnvironment.load(auto, root) == {[{"A", "1"}], []}
+        # The same directory spelled another way, and a nested `once`, share the load.
+        assert ProjectEnvironment.load(auto, Path.join(root, "sub/..")) == {[{"A", "1"}], []}
+        ProjectEnvironment.once(fn -> ProjectEnvironment.load(auto, root) end)
+        assert runs.() == 1
+
+        # Another directory is loaded on its own.
+        ProjectEnvironment.load(auto, Path.join(root, "sub"))
+        assert runs.() == 2
+      end)
+
+      ProjectEnvironment.load(auto, root)
+      assert runs.() == 3
+    end
+
+    test "leaves nothing in the process, even when it raises", %{dir: dir} do
+      counting_mise(dir, ~s({"A":"1"}))
+      root = checkout(dir, %{"mise.toml" => ""})
+      before = Process.get()
+
+      assert_raise RuntimeError, fn ->
+        ProjectEnvironment.once(fn ->
+          ProjectEnvironment.load(%{"projectEnvironment" => "auto"}, root)
+          raise "stop"
+        end)
+      end
+
+      assert Process.get() == before
+    end
+  end
+
   describe "auto with stand-in managers" do
     test "mise runs only where a mise config applies, in the working directory", %{dir: dir} do
       fake(dir, "mise", ~s({"FROM_MISE":"1"}))

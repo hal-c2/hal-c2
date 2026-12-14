@@ -1,10 +1,17 @@
 // @effect-diagnostics globalDate:off -- Tests exercise local calendar and elapsed-time snooze input.
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { localSnoozeDate, localSnoozeTime, resolveCustomSnooze } from "./threadSettled.ts";
 
 const now = new Date(2026, 8, 14, 14, 30);
+const originalTz = process.env.TZ;
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  if (originalTz === undefined) {
+    delete process.env.TZ;
+  } else {
+    process.env.TZ = originalTz;
+  }
+});
 
 describe("custom snooze", () => {
   it("converts local date and time to an absolute wake time", () => {
@@ -42,7 +49,7 @@ describe("custom snooze", () => {
   });
 
   it("rejects nonexistent local times at the spring DST transition", () => {
-    vi.stubEnv("TZ", "America/Los_Angeles");
+    process.env.TZ = "America/Los_Angeles";
     expect(
       resolveCustomSnooze(
         { mode: "date", date: "2027-03-14", time: "02:30" },
@@ -52,7 +59,7 @@ describe("custom snooze", () => {
   });
 
   it("treats duration days as 24 hours across DST", () => {
-    vi.stubEnv("TZ", "America/Los_Angeles");
+    process.env.TZ = "America/Los_Angeles";
     const before = new Date(2027, 2, 13, 12);
     const wake = resolveCustomSnooze({ mode: "duration", amount: "1", unit: "days" }, before);
     expect(wake).toBe(new Date(2027, 2, 14, 13).toISOString());

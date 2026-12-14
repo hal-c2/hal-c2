@@ -1,5 +1,7 @@
-import QtQuick
-import QtQuick.Layouts
+pragma Scripts: JavaScript
+import Ljos.Ui
+import Ljos.Core
+import Ljos.Layout
 import HalC2.Shell
 import HalC2.Bricks
 
@@ -9,10 +11,10 @@ import HalC2.Bricks
 Rectangle {
     id: header
 
-    property var plugin
-    property var thread
-    property var threads: ({})
-    readonly property var run: thread !== null ? (threads[thread.id] ?? null) : null
+    property unknown plugin
+    property unknown thread
+    property unknown threads: ({})
+    readonly property unknown run: thread !== null ? (threads[thread.id] ?? null) : null
     readonly property string status: run?.status ?? ""
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
@@ -73,7 +75,7 @@ Rectangle {
     objectName: "maintenanceHeader"
     visible: run !== null
     implicitHeight: run !== null ? column.implicitHeight + 16 : 0
-    color: Theme.palette.color("surface", "#18181b")
+    fill: Theme.palette.color("surface", "#18181b")
     onStatusChanged: refusal = ""
     onThreadChanged: follow()
     Component.onCompleted: follow()
@@ -83,10 +85,10 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: 1
-        color: Theme.palette.color("border", "#27272a")
+        fill: Theme.palette.color("border", "#27272a")
     }
 
-    ColumnLayout {
+    Column {
         id: column
 
         anchors.left: parent.left
@@ -96,21 +98,23 @@ Rectangle {
         anchors.rightMargin: 12
         spacing: 4
 
-        RowLayout {
+        Row {
             Layout.fillWidth: true
             spacing: 8
 
             Text {
+                Layout.alignment: Align.VCenter
                 objectName: "maintenanceHeaderTitle"
                 Layout.fillWidth: true
                 text: header.run ? qsTr("Maintenance of %1").arg(header.run.repository) : ""
                 color: header.foreground
                 elide: Text.ElideRight
-                font.pixelSize: Theme.type.body.size
+                font.size: Theme.type.body.size
                 font.weight: Font.Medium
             }
 
             ShellButton {
+                Layout.alignment: Align.VCenter
                 objectName: "maintenanceHeaderPublish"
                 visible: header.status === "waiting" || header.status === "kept" || header.status === "publishing"
                 primary: true
@@ -120,6 +124,7 @@ Rectangle {
             }
 
             ShellButton {
+                Layout.alignment: Align.VCenter
                 objectName: "maintenanceHeaderCancel"
                 subtle: true
                 visible: header.status === "running"
@@ -128,6 +133,7 @@ Rectangle {
             }
 
             ShellButton {
+                Layout.alignment: Align.VCenter
                 subtle: true
                 visible: (header.run?.prUrl ?? "").length > 0
                 text: qsTr("Open on GitHub")
@@ -138,6 +144,8 @@ Rectangle {
         Text {
             objectName: "maintenanceHeaderStatus"
             Layout.fillWidth: true
+            // A status line: a screen reader says it when the run moves on.
+            Accessible.role: Accessible.StatusBar
             text: {
                 const run = header.run;
                 if (run === null)
@@ -147,7 +155,7 @@ Rectangle {
             }
             color: header.muted
             elide: Text.ElideRight
-            font.pixelSize: Theme.type.meta.size
+            font.size: Theme.type.meta.size
         }
 
         Text {
@@ -156,8 +164,8 @@ Rectangle {
             visible: text.length > 0
             text: header.refusal || header.run?.publishError || (header.status === "failed" ? header.run?.error ?? "" : "")
             color: header.errorColor
-            wrapMode: Text.Wrap
-            font.pixelSize: Theme.type.meta.size
+            wrap: Text.Wrap
+            font.size: Theme.type.meta.size
         }
     }
 }

@@ -88,7 +88,8 @@ defmodule HalC2.Settings do
                      defaultProjectScripts enableAgentBrowserAccess enableAgentDeviceAccess
                      textGenerationModelSelection sourceControlWriterModelSelection
                      sourceControlWritingStyle threadTitleInstructions pullRequestMergeMethod sidebarAutoSettleOnMerge
-                     sidebarAutoSettleAfterDays continueThreadsAfterServerUpdate
+                     sidebarAutoSettleAfterDays sidebarAutoSettleKeepPullRequests
+                     continueThreadsAfterServerUpdate
                      responseStreamingMode projectEnvironment projectEnvironmentFile
                      disabledMcpConnectors agentSandbox agentSandboxAllowedHosts)
 

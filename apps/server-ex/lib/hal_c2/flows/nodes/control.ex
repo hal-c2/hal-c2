@@ -123,7 +123,8 @@ defmodule HalC2.Flows.Nodes.ForEach do
   # thread command) is its own per item. The thread an item starts is kept by item
   # (`ctx.item_thread`), so one item's thread does not take the place of another's.
   defp item_ctx(ctx, n) do
-    item = %{ctx | node_id: "#{ctx.node_id}:#{n}", trigger: nil}
+    # An item's process cannot park: its for each waits on it.
+    item = Map.put(%{ctx | node_id: "#{ctx.node_id}:#{n}", trigger: nil}, :park, nil)
 
     case ctx[:item_thread] do
       nil -> item
@@ -246,6 +247,11 @@ defmodule HalC2.Flows.Nodes.Lock do
     end
   end
 
+  # How long a waiting run sits in `await/3` before it calls in again by name. A run can
+  # wait as long as another holds the key, so it wakes now and then to move to this
+  # module's newest code, or it would hold back the next release upgrade.
+  @wake 5_000
+
   @impl true
   def run(inputs, config, ctx) do
     with key when is_binary(key) <- config["key"],
@@ -255,7 +261,7 @@ defmodule HalC2.Flows.Nodes.Lock do
           {:error, "The lock's key came out empty."}
 
         key ->
-          with :ok <- hold(key, ctx.waiting),
+          with :ok <- hold(key, ctx.waiting, @wake, ctx[:park]),
                do: {:ok, %{"value" => inputs["value"], "key" => key}}
       end
     else
@@ -268,19 +274,17 @@ defmodule HalC2.Flows.Nodes.Lock do
   defp no_key,
     do: "The lock needs a key that says what runs share it by, such as issue-{{number}}."
 
-  # How long a waiting run sits in `await/3` before it calls in again by name. A run can
-  # wait as long as another holds the key, so it wakes now and then to move to this
-  # module's newest code, or it would hold back the next release upgrade.
-  @wake 5_000
-
   @doc """
   Takes `key` for the calling process, waiting while another holds it; `waiting` is
   called once, as it starts to wait. A process holding it already holds it still.
   Answers `{:error, message}`, holding nothing more, when waiting would never end: the
   key's holder waits, through others perhaps, on a key the caller holds.
-  `wake` is how often, in ms, a wait moves to new code (see `await/3`).
+  `wake` is how often, in ms, a wait moves to new code (see `await/3`). `park`, when
+  given, is called with the monitor on the key's holder instead of waiting here: the
+  run's own process parks with no stack (`HalC2.Flows.Run`), and walks on, taking the
+  key, once that holder goes. Should it answer, the wait goes on here.
   """
-  def hold(key, waiting \\ fn -> :ok end, wake \\ @wake) do
+  def hold(key, waiting \\ fn -> :ok end, wake \\ @wake, park \\ nil) do
     case Registry.register(HalC2.Flows.Locks, key, nil) do
       {:ok, _} ->
         Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
@@ -294,6 +298,7 @@ defmodule HalC2.Flows.Nodes.Lock do
           nil ->
             ref = Process.monitor(holder)
             waiting.()
+            if park, do: park.(ref)
             __MODULE__.await(key, ref, wake)
 
           keys ->

@@ -56,7 +56,7 @@ fn strip_shown(world: &mut World) -> Outcome<bool> {
 }
 
 /// The family (the head of Ljós's CSS-like list) and pixel size of an item's font.
-fn font_of(brick: Brick, world: &World, name: &str) -> Outcome<(String, i64)> {
+pub(crate) fn font_of(brick: Brick, world: &World, name: &str) -> Outcome<(String, i64)> {
     let item = brick.item(world, name)?;
     Ok(match brick.read(world, item, "font") {
         JsValue::Font(f) => (

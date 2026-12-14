@@ -104,7 +104,7 @@ pub fn report_warnings(engine: &Engine, say: impl Fn(&str) + 'static) {
 }
 
 /// The window's setup: the side streams on the shell's frames, the MC
-/// connection, the controllers, then Main.qml's ShellLoader (the user's
+/// connection, the controllers, then Main.ljos's ShellLoader (the user's
 /// shell or the built-in one), whose root it returns. `shown` runs once
 /// the shell is active (the desktop binary's scripted steps).
 pub fn set_up<M: Send + 'static>(

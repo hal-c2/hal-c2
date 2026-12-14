@@ -100,8 +100,28 @@ Rectangle {
         if (list.currentItem) list.currentItem.forceActiveFocus();
     }
 
+    // macOS: its top lies under the title bar (DefaultLayout.titleBand). The
+    // strip the traffic lights sit in is then the window's drag handle, and
+    // the sections start under it.
+    property real topInset: 0
+
+    Item {
+        objectName: "settingsNavTitleBand"
+        width: parent.width
+        height: nav.topInset
+        visible: nav.topInset > 0
+
+        DragHandler {
+            target: null
+            grabPermissions: PointerHandler.CanTakeOverFromAnything
+            onActiveChanged: if (active)
+                nav.Window.window.startSystemMove()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
+        anchors.topMargin: nav.topInset
         spacing: 0
 
         RowLayout {

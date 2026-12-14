@@ -283,10 +283,11 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
   def retry_launch(_stage, _stream_id), do: :ok
 
+  # The waiting run is the scenario's run (`context.running`), as a stop names it.
   step "a launched thread's first run is preparing its worktree", context do
     context = launch_in_worktree(context, nil, "Hello")
-    assert [%{"status" => "preparing"}] = await_run(context, "preparing")
-    context
+    assert [%{"status" => "preparing", "id" => run_id}] = await_run(context, "preparing")
+    Map.put(context, :running, run_id)
   end
 
   step "the first run is preparing", context do
@@ -371,9 +372,14 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
   step "the user cancels the setup before the agent starts", context do
     thread_id = World.thread_id(context, "new")
-    HalC2.WorktreeSetup.subscribe(thread_id, self())
+    current = HalC2.WorktreeSetup.subscribe(thread_id, self())
     open_gate(context, :checkout, "0")
-    snapshot = await_setup(thread_id, &(&1["setupScript"] != nil))
+    script? = &(&1["setupScript"] != nil)
+
+    # The script may already be running, as an earlier step saw.
+    snapshot =
+      if current && script?.(current), do: current, else: await_setup(thread_id, script?)
+
     assert File.dir?(snapshot["worktreePath"])
     {reply, context} = World.call(context, "worktreeSetup.cancel", %{"threadId" => thread_id})
     assert {:ok, %{"cancelled" => true}} = reply
@@ -524,6 +530,272 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  # --- how preparation stands --------------------------------------------------------
+
+  # The MC's own setup reports the worktree phase at once, so the item is read as the
+  # launch made it.
+  step "nothing has been reported yet", context do
+    Map.put(context, :as_launched, true)
+  end
+
+  step "the worktree phase is reported", context do
+    prepared(context, "prepared-run.progress", %{"phase" => "worktree"})
+  end
+
+  step "the setup script phase is reported", context do
+    prepared(context, "prepared-run.progress", %{"phase" => "setup"})
+  end
+
+  step "the run is released", context do
+    prepared(context, "prepared-run.release", %{})
+  end
+
+  step "the preparation fails", context do
+    failure = %{
+      "class" => "provider_error",
+      "message" => "The sandbox image could not be pulled.",
+      "code" => nil,
+      "retryable" => false
+    }
+
+    prepared(context, "prepared-run.fail", %{"failure" => failure})
+  end
+
+  step "the user stops the run while it waits", context do
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "new"),
+        "runId" => context[:running] || hd(World.runs(context, "new"))["id"]
+      })
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "the setup script would have finished", context do
+    open_gate(context, :setup, "0")
+    context
+  end
+
+  # The stop's own receipt: the cancel's clean-up has closed the terminal by then.
+  step "the setup ends as cancelled without an error", context do
+    thread_id = World.thread_id(context, "new")
+    snapshot = await_setup(thread_id, &(&1["phase"] != "running"))
+    assert {snapshot["phase"], snapshot["error"]} == {"cancelled", nil}
+    [run] = World.runs(context, "new")
+    assert run["status"] == "interrupted"
+    context
+  end
+
+  step "the run's workspace preparation item is titled {string} and is {word}",
+       %{args: [title, status]} = context do
+    [run] = World.runs(context, "new")
+    id = "turn-item:workspace-preparation:#{run["id"]}"
+
+    item =
+      if context[:as_launched],
+        do: Enum.find_value(World.events(context, "new"), &(&1.entity == id && &1.patch["s"])),
+        else: preparation_item(context, run)
+
+    assert {item["title"], item["status"]} == {title, status}
+    if status != "running", do: assert(item["completedAt"])
+    context
+  end
+
+  # The project's blocking setup script exits with the code the message names.
+  step "the preparation fails with {string}", %{args: [message]} = context do
+    [_, code] = Regex.run(~r/exited with (\d+)\./, message)
+    open_gate(context, :checkout, "0")
+    open_gate(context, :setup, code)
+    assert [%{"status" => "failed"}] = await_run(context, "failed")
+    Map.put(context, :failure_message, message)
+  end
+
+  step "the run records an error titled {string} with that message",
+       %{args: [title]} = context do
+    assert [%{"title" => ^title, "status" => "failed", "failure" => failure}] = errors(context)
+    assert failure["message"] == context.failure_message
+    Map.put(context, :failure, failure)
+  end
+
+  step "the failure is marked as not worth retrying", context do
+    assert context.failure["retryable"] == false
+    context
+  end
+
+  step "a client reports workspace progress for that run", context do
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "prepared-run.progress",
+        "threadId" => World.thread_id(context, context.thread),
+        "runId" => context.started_run,
+        "phase" => "worktree"
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "it fails saying the run is not awaiting workspace preparation", context do
+    assert {:error, message, _} = context.reply
+    assert message == "Run #{context.started_run} is not awaiting workspace preparation."
+    [run] = World.runs(context, context.thread)
+    assert run["status"] == "completed"
+    context
+  end
+
+  # --- stopping before the agent -------------------------------------------------------
+
+  step "the run is interrupted without the provider being asked", context do
+    assert {:ok, _} = context.reply
+    assert [%{"status" => "interrupted", "completedAt" => ended}] = World.runs(context, "new")
+    assert ended
+    assert World.state(context, "new") |> HalC2.StreamState.list("provider-turn") == []
+    assert World.codex_methods(context) -- ["initialize", "initialized"] == []
+    context
+  end
+
+  step "the run records {string}", %{args: [message]} = context do
+    [run] = World.runs(context, "new")
+
+    assert %{"type" => "run_interrupt_result", "status" => "interrupted", "message" => ^message} =
+             World.state(context, "new")
+             |> HalC2.StreamState.get("turn-item")
+             |> Map.fetch!("turn-item:run:#{run["id"]}:signal:interrupt-result")
+
+    context
+  end
+
+  # --- the setup terminal ------------------------------------------------------------
+
+  step "a launched thread's setup script is running in its setup terminal", context do
+    context = launch_in_worktree(context, nil, "Hello")
+    thread_id = World.thread_id(context, "new")
+    HalC2.WorktreeSetup.subscribe(thread_id, self())
+    open_gate(context, :checkout, "0")
+    await_setup(thread_id, &("setting up" in script_tail(&1)))
+    :ok = HalC2.Terminal.save(thread_id)
+    assert "setup" in HalC2.Terminal.running(thread_id)
+
+    assert {"setup", history} =
+             List.keyfind(HalC2.Terminal.saved_scrollback(thread_id), "setup", 0)
+
+    assert history =~ "setting up"
+    context
+  end
+
+  step "the setup terminal is closed and its history is deleted", context do
+    thread_id = World.thread_id(context, "new")
+    refute "setup" in HalC2.Terminal.running(thread_id)
+    refute List.keyfind(HalC2.Terminal.saved_scrollback(thread_id), "setup", 0)
+    context
+  end
+
+  step "the thread records no branch and no worktree", context do
+    assert %{"worktreePath" => nil, "branch" => nil} = World.thread(context, "new")
+    context
+  end
+
+  # --- retrying ------------------------------------------------------------------------
+
+  step "a run failed with {string}", %{args: [title]} = context do
+    context = launch_in_worktree(context, nil, "Hello")
+    open_gate(context, :checkout, "0")
+    open_gate(context, :setup, "1")
+    assert [%{"status" => "failed"} = run] = await_run(context, "failed")
+    assert [%{"title" => ^title}] = errors(context)
+    %{"worktreePath" => path} = World.thread(context, "new")
+    assert File.dir?(path)
+    Map.merge(context, %{failed_run: run["id"], worktree_path: path})
+  end
+
+  # The user corrected the script: it goes well this time.
+  step "the user chooses Retry", context do
+    open_gate(context, :setup, "0")
+
+    {reply, context} =
+      World.call(context, "worktreeSetup.retry", %{"threadId" => World.thread_id(context, "new")})
+
+    assert {:ok, %{"retried" => true}} = reply
+    context
+  end
+
+  step "the preparation runs again for the same run, reusing a worktree the failed attempt created",
+       context do
+    assert [%{"id" => run_id}] = runs_when(context, "new", ["completed"])
+    assert run_id == context.failed_run
+    assert World.thread(context, "new")["worktreePath"] == context.worktree_path
+    assert World.provider_prompts(context, "codex") == ["Hello"]
+    assert errors(context) == []
+    context
+  end
+
+  # --- a slow checkout -----------------------------------------------------------------
+
+  # Every deadline git could be given has passed before the hook is done: a checkout
+  # given one is cut short at once. It goes back as it was when the hook finishes.
+  step "the project's post-checkout hook takes six minutes", context do
+    previous = Application.get_env(:hal_c2, :worktree_timeout)
+    Application.put_env(:hal_c2, :worktree_timeout, 0)
+    ExUnit.Callbacks.on_exit(fn -> restore_app_env(:worktree_timeout, previous) end)
+    Map.put(context, :deadline_was, previous)
+  end
+
+  step "the hook finishes", context do
+    restore_app_env(:worktree_timeout, context.deadline_was)
+    open_gate(context, :checkout, "0")
+    open_gate(context, :setup, "0")
+    context
+  end
+
+  step "the worktree is ready and the run starts", context do
+    [run] = runs_when(context, "new", ["completed"])
+    assert preparation_item(context, run)["title"] == "Workspace ready"
+    assert File.dir?(World.thread(context, "new")["worktreePath"])
+    assert World.provider_prompts(context, "codex") == ["Hello"]
+    context
+  end
+
+  # Another launch, whose hook says who it and its git are and then waits for good.
+  step "cancelling the setup before then still stops git and its hook", context do
+    %{root: root} = World.project(context, nil)
+    dir = Mc.tmp_dir(context.mc, "slow-hook")
+    fifo = Path.join(dir, "pids")
+    {_, 0} = System.cmd("mkfifo", [fifo])
+
+    File.write!(Path.join([root, ".git", "hooks", "post-checkout"]), """
+    #!/bin/sh
+    echo "$$ $PPID" > '#{fifo}'
+    i=0
+    while [ -d '#{dir}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
+    """)
+
+    reader =
+      Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, args: [fifo]])
+
+    input =
+      input(context, nil, %{
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => "main"},
+        "initialMessage" => message("Again")
+      })
+
+    {reply, context} = World.call(context, "orchestration.launchThread", input)
+    assert {:ok, %{"threadId" => thread_id}} = reply
+
+    pids =
+      receive do
+        {^reader, {:data, data}} -> data |> String.split() |> Enum.map(&String.to_integer/1)
+      after
+        10_000 -> flunk("the hook never started")
+      end
+
+    assert Enum.all?(pids, &alive?/1)
+    {reply, context} = World.call(context, "worktreeSetup.cancel", %{"threadId" => thread_id})
+    assert {:ok, %{"cancelled" => true}} = reply
+    assert Enum.filter(pids, &alive?/1) == []
+    context
+  end
+
   # --- after a restart ---------------------------------------------------------------
 
   step "no setup progress is reported for that thread", context do
@@ -606,7 +878,9 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     gates = %{checkout: Path.join(dir, "checkout"), setup: Path.join(dir, "setup")}
 
     for {name, gate} <- gates do
+      # The setup script says something first, so its terminal has history.
       File.write!(Path.join(dir, "#{name}.sh"), """
+      #{if name == :setup, do: "echo 'setting up'", else: ""}
       i=0
       while [ ! -f #{sh(gate)} ] && [ -d #{sh(dir)} ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
       exit $(cat #{sh(gate)} 2>/dev/null || echo 1)
@@ -659,6 +933,25 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     after
       10_000 -> flunk("the worktree setup never got there")
     end
+  end
+
+  # A process that has not ended: there and not a zombie.
+  defp alive?(pid) do
+    case File.read("/proc/#{pid}/stat") do
+      {:ok, stat} -> not String.match?(stat, ~r/\) Z /)
+      {:error, _} -> false
+    end
+  end
+
+  defp script_tail(snapshot) do
+    Enum.find_value(snapshot["stages"] || [], [], &(&1["id"] == "setup-script" && &1["tail"])) ||
+      []
+  end
+
+  defp errors(context) do
+    World.state(context, "new")
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.filter(&(&1["type"] == "error"))
   end
 
   defp preparation_item(context, run) do

@@ -1,6 +1,6 @@
 //! `Runtime` (src/runtime.rs), desktop-qt's ShellRuntime, over the
-//! `ShellLoader` each window's root is: the user's `<config>/shell.qml` in
-//! place of the built-in shell, the fallback when it does not load,
+//! `ShellLoader` each window's root is: the user's `<config>/shell.ljos` or
+//! `shell.qml` in place of the built-in shell, the fallback when it does not load,
 //! `<config>/qml` on the import path, and every window's shell made again
 //! in its own scope. A save applied while the app runs is Ljós's user QML
 //! (`App::user_qml`), which features/desktop/user-shell.feature drives.
@@ -22,14 +22,14 @@ use tempfile::TempDir;
 use crate::Hub;
 use crate::common::compile_roots;
 
-/// Each window's root, as qml/Main.qml is, with `Builtin.qml` for the
+/// Each window's root, as qml/Main.ljos is, with `Builtin.qml` for the
 /// built-in shell.
-const MAIN_QML: &str =
+const ROOT: &str =
     "import Ljos.Blocks\nShellLoader { source: \"shell.qml\"; fallback: \"Builtin.qml\" }\n";
 
 const BUILT_IN: &str = "import QtQuick\nWindow { objectName: \"built-in\" }\n";
 
-/// A shell whose QML is `app/` (its root `app/Main.qml`, the built-in
+/// A shell whose QML is `app/` (its root `app/Main.ljos`, the built-in
 /// shell `app/Builtin.qml`) and whose config dir is `config/`, both in a
 /// new temporary directory, not yet open.
 fn hub() -> (Hub, TempDir) {
@@ -37,7 +37,7 @@ fn hub() -> (Hub, TempDir) {
     for sub in ["app", "config", "state"] {
         std::fs::create_dir(dir.path().join(sub)).unwrap();
     }
-    write(&dir.path().join("app/Main.qml"), MAIN_QML);
+    write(&dir.path().join("app/Main.ljos"), ROOT);
     write(&dir.path().join("app/Builtin.qml"), BUILT_IN);
     let hub = Hub::with(Launch {
         config_dir: Some(dir.path().join("config")),
@@ -122,6 +122,76 @@ fn the_users_shell_qml_replaces_the_built_in_shell() {
     assert_eq!(read(&hub, "usingUserShell"), "true");
     assert_eq!(read(&hub, "lastError"), "");
     assert_eq!(generation(&hub), 1);
+}
+
+/// A user shell in Ljós's API (DIALECT §4.23 in ljos-ui).
+const LJOS_SHELL: &str = "import Ljos.Ui\nWindow { objectName: \"mine in ljos\" }\n";
+
+/// The loader's source: the name of the user's shell it was given.
+fn source(hub: &Hub, loader: ObjectId) -> String {
+    match hub.engine.read_by_name(loader, "source") {
+        Value::Url(url) => url.as_str().to_owned(),
+        other => hub.engine.to_js_string(&other).to_string(),
+    }
+}
+
+#[test]
+fn a_shell_ljos_is_the_one_the_loader_is_given_before_a_shell_qml() {
+    let (hub, dir) = hub();
+    write(
+        &dir.path().join("config/shell.qml"),
+        "import QtQuick\nWindow { objectName: \"mine\" }\n",
+    );
+    write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
+    let loader = open(&hub, &dir);
+    assert!(
+        source(&hub, loader).ends_with("shell.ljos"),
+        "{}",
+        source(&hub, loader)
+    );
+    assert_eq!(
+        read(&hub, "userShellPath"),
+        dir.path().join("config/shell.ljos").to_string_lossy()
+    );
+
+    // Without it, the `shell.qml` is the user's shell again.
+    std::fs::remove_file(dir.path().join("config/shell.ljos")).unwrap();
+    compile(&hub, &dir);
+    runtime::reload(&hub.engine);
+    assert!(
+        source(&hub, loader).ends_with("shell.qml"),
+        "{}",
+        source(&hub, loader)
+    );
+    assert_eq!(shown(&hub), "mine");
+    assert_eq!(
+        read(&hub, "userShellPath"),
+        dir.path().join("config/shell.qml").to_string_lossy()
+    );
+}
+
+#[test]
+#[ignore = "the pinned Ljós compiles no .ljos file: hal-c2/hal-c2#2400"]
+fn the_users_shell_ljos_replaces_the_built_in_shell() {
+    let (hub, dir) = hub();
+    write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
+    open(&hub, &dir);
+    assert_eq!(shown(&hub), "mine in ljos");
+    assert_eq!(read(&hub, "usingUserShell"), "true");
+    assert_eq!(read(&hub, "lastError"), "");
+
+    // Written beside a `shell.qml` while the app runs, a reload shows it.
+    let (hub, dir) = self::hub();
+    write(
+        &dir.path().join("config/shell.qml"),
+        "import QtQuick\nWindow { objectName: \"mine\" }\n",
+    );
+    open(&hub, &dir);
+    assert_eq!(shown(&hub), "mine");
+    write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
+    compile(&hub, &dir);
+    runtime::reload(&hub.engine);
+    assert_eq!(shown(&hub), "mine in ljos");
 }
 
 #[test]
@@ -505,7 +575,7 @@ fn closing_the_hosts_view_only_hides_it() {
     assert!(runtime::root_of(engine, "two").is_some());
 }
 
-/// The root of each window, qml/Main.qml, no longer compiles: no loader,
+/// The root of each window, qml/Main.ljos, no longer compiles: no loader,
 /// so no shell, can be made for a window.
 const BROKEN_MAIN: &str = "import Ljos.Blocks\nShellLoader { Nonsense {} }\n";
 
@@ -515,7 +585,7 @@ fn a_window_no_shell_can_be_made_for_is_closed_and_not_saved() {
     let (hub, dir) = hub();
     open(&hub, &dir);
     controller::set_window_opener(&hub.engine, runtime::open_window);
-    write(&dir.path().join("app/Main.qml"), BROKEN_MAIN);
+    write(&dir.path().join("app/Main.ljos"), BROKEN_MAIN);
     compile(&hub, &dir);
 
     controller::open_window(&hub.engine, Some("two"));
@@ -546,7 +616,7 @@ fn a_saved_window_no_shell_can_be_made_for_at_restore_keeps_its_saved_state() {
         r#"{"open":["main","two"]}"#,
     )
     .unwrap();
-    write(&dir.path().join("app/Main.qml"), MAIN_QML);
+    write(&dir.path().join("app/Main.ljos"), ROOT);
     write(&dir.path().join("app/Builtin.qml"), BUILT_IN);
     let hub = Hub::with(Launch {
         config_dir: Some(dir.path().join("config")),
@@ -557,7 +627,7 @@ fn a_saved_window_no_shell_can_be_made_for_at_restore_keeps_its_saved_state() {
     open(&hub, &dir);
     controller::set_window_opener(&hub.engine, runtime::open_window);
     // The windows' root broke after the first window started.
-    write(&dir.path().join("app/Main.qml"), BROKEN_MAIN);
+    write(&dir.path().join("app/Main.ljos"), BROKEN_MAIN);
     compile(&hub, &dir);
 
     controller::restore_windows(&hub.engine);
@@ -581,7 +651,7 @@ fn a_saved_window_no_shell_can_be_made_for_at_restore_keeps_its_saved_state() {
 
     // Once the first window shows another shell, it comes back as it was
     // saved.
-    write(&dir.path().join("app/Main.qml"), MAIN_QML);
+    write(&dir.path().join("app/Main.ljos"), ROOT);
     compile(&hub, &dir);
     runtime::reload(&hub.engine);
     hub.advance(1);

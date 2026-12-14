@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 
@@ -420,8 +420,8 @@ Item {
             // Centred on the title's line, one or two lines alike.
             Layout.alignment: Qt.AlignTop
             Layout.topMargin: Math.round((row.height - lines.implicitHeight) / 2 + (Theme.type.body.lineHeight - size) / 2)
-            Layout.preferredWidth: size
-            Layout.preferredHeight: size
+            implicitWidth: size
+            implicitHeight: size
             // DIRECTION's 14px mark.
             size: Theme.icon.sm + Theme.space.xxs
             icon: row.projectIcon
@@ -497,7 +497,9 @@ Item {
             }
         }
 
-        PluginMark {}
+        PluginMark {
+            Layout.alignment: Qt.AlignVCenter
+        }
 
         ShellIcon {
             objectName: "unsentDraftMark"
@@ -517,7 +519,7 @@ Item {
         Item {
             objectName: "statusSlot"
             // The discard action takes a third place beside the two.
-            Layout.preferredWidth: row.slot === "age" ? Math.min(Math.ceil(ageText.implicitWidth), row.restingSlotWidth)
+            implicitWidth: row.slot === "age" ? Math.min(Math.ceil(ageText.implicitWidth), row.restingSlotWidth)
                 : row.slot === "actions" && row.unsentDraft ? row.slotWidth + Theme.icon.lg + Theme.space.xs : row.slotWidth
             Layout.fillHeight: true
 
@@ -662,8 +664,8 @@ Item {
     // only for such threads.
     component PluginMark: Loader {
         Layout.alignment: Qt.AlignVCenter
-        Layout.preferredWidth: visible ? item.implicitWidth : 0
-        Layout.preferredHeight: visible ? item.implicitHeight : 0
+        implicitWidth: visible ? item.implicitWidth : 0
+        implicitHeight: visible ? item.implicitHeight : 0
         active: !!row.item.plugin
         // Whether the plugin drew a mark; not item.visible, which is false
         // while this Loader is hidden.

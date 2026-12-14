@@ -15,7 +15,7 @@ defmodule HalC2.MachineFiles.MountTest do
     {:error, reason} ->
       @moduletag skip:
                    "needs /dev/fuse, fusermount3 and the helper " <>
-                     "(vp run build:machine-files): #{reason}"
+                     "(mise run build:machine-files): #{reason}"
   end
 
   defmodule QuietWire do

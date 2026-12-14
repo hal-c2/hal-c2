@@ -1,4 +1,6 @@
-import QtQuick
+pragma Scripts: JavaScript
+import Ljos.Ui
+import Ljos.Core
 import HalC2.Bricks
 
 // Beside a review thread's row in the thread list: where its review is, and the
@@ -7,10 +9,10 @@ import HalC2.Bricks
 ShellBadge {
     id: mark
 
-    property var plugin
-    property var thread
-    property var threads: ({})
-    readonly property var review: thread !== null ? (threads[thread.id] ?? null) : null
+    property unknown plugin
+    property unknown thread
+    property unknown threads: ({})
+    readonly property unknown review: thread !== null ? (threads[thread.id] ?? null) : null
     readonly property string status: review?.status ?? ""
     readonly property string verdict: review?.verdict ?? ""
     readonly property bool sandboxed: review?.sandboxed === true

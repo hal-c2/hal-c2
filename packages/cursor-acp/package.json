@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vp test run"
+    "test": "bun test"
   },
   "dependencies": {
     "@cursor/sdk": "1.2.0"

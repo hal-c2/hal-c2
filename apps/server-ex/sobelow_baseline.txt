@@ -230,8 +230,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigr
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/catalog.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/catalog.ex | cache_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/thread_runtime.ex | real
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/agent_sessions.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/agent_sessions.ex | dot_git
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/attachments.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/attachments.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/attachments/app_icon.ex | entry
@@ -393,7 +391,6 @@ Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/thread_archi
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/thread_archive.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/thread_archive.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/thread_archive.ex | to
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/traces.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/upgrade.ex | previous
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/upgrade/release.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/upgrade/source.ex | archive
