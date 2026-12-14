@@ -4928,11 +4928,14 @@ defmodule HalC2.Test.Mc.Host do
 
   @doc """
   Points the homes the MC reads a provider's or gh's sign-in from (`CODEX_HOME`,
-  `GH_CONFIG_DIR`) at the scenario's `~`, so a scenario never reads the machine's
-  real `~/.codex` or `~/.config/gh`. `$HOME` itself stays until `home/1`.
+  `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `GH_CONFIG_DIR`) at the scenario's `~`,
+  so a scenario never reads or writes the machine's real `~/.codex`, `~/.claude`,
+  `~/.pi/agent` or `~/.config/gh`. `$HOME` itself stays until `home/1`.
   """
   def provider_homes(context) do
     put_test_env("CODEX_HOME", path(context, "/home/sam/.codex"))
+    put_test_env("CLAUDE_CONFIG_DIR", path(context, "/home/sam/.claude"))
+    put_test_env("PI_CODING_AGENT_DIR", path(context, "/home/sam/.pi/agent"))
     put_test_env("GH_CONFIG_DIR", path(context, "/home/sam/.config/gh"))
   end
 
