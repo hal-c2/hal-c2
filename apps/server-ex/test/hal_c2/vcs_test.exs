@@ -163,6 +163,30 @@ defmodule HalC2.VcsTest do
     assert %{remote: %{"pr" => %{"number" => 42}}} = :sys.get_state(pid)
   end
 
+  test "a watcher upgraded from unstamped reads keeps running and keeps its pull request",
+       %{repo: repo} do
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    %{local: local, remote: remote} = :sys.get_state(pid)
+
+    HalC2.Vcs.Watch.publish(
+      repo,
+      local,
+      Map.put(remote, "pr", %{"number" => 42}),
+      HalC2.Vcs.Watch.stamp()
+    )
+
+    :ok = :sys.suspend(pid)
+    :sys.replace_state(pid, &Map.delete(&1, :pr_read))
+    :ok = :sys.change_code(pid, HalC2.Vcs.Watch, nil, nil)
+    :ok = :sys.resume(pid)
+
+    GenServer.cast(pid, {:publish, local, Map.put(remote, "pr", nil)})
+    GenServer.cast(pid, {:pr_found, "main", Map.put(remote, "pr", nil)})
+    assert %{remote: %{"pr" => %{"number" => 42}}} = :sys.get_state(pid)
+    assert Process.alive?(pid)
+  end
+
   test "ahead and behind, after a fetch", %{repo: repo, other: other} do
     File.write!(Path.join(other, "b.txt"), "b\n")
     git!(other, ~w(add b.txt))

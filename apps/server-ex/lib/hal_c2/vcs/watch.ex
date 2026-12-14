@@ -183,6 +183,17 @@ defmodule HalC2.Vcs.Watch do
     end
   end
 
+  # Casts queued across a hot upgrade, from before reads were stamped: their read began
+  # before the upgrade, so before any read this code stamps.
+  def handle_cast({:pr_found, branch, found}, state),
+    do: handle_cast({:pr_found, branch, found, state.pr_read}, state)
+
+  def handle_cast({:publish, local, remote}, state),
+    do: handle_cast({:publish, local, remote, state.pr_read}, state)
+
+  @impl true
+  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :pr_read, stamp())}
+
   @impl true
   def handle_info(:fetch, state) do
     scope = %{"type" => "vcs-status", "cwd" => state.cwd}
