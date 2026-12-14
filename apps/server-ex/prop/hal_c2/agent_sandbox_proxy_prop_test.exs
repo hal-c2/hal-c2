@@ -241,8 +241,9 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   # -- The commands -----------------------------------------------------------------
 
-  # A refusal on a thread's listener goes to `HalC2.AgentSandbox.Refusals`, which with no
-  # thread streams running here records nothing: what the listener answers is the same.
+  # A refusal on a thread's listener goes to `HalC2.AgentSandbox.Refusals` before its 403,
+  # which with no thread streams running here records nothing: what the listener answers
+  # is the same. That the thread shows it first is `HalC2.AgentSandboxRefusalsTest`'s.
   # A turn starting asks for the listener from a process that then ends.
   def listen(key) do
     wanted = wanted(key)
