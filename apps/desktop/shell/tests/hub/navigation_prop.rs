@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use hal_c2_shell::Launch;
 use hal_c2_shell::commands::Commands;
 use hal_c2_shell::controller;
-use hal_c2_shell::controllers::navigation::Navigation;
+use hal_c2_shell::controllers::navigation::{self, Navigation};
+use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::json::Json;
 use proptest::prelude::*;
 use serde_json::json;
@@ -64,6 +65,8 @@ struct World {
     hub: Option<Hub>,
     state: tempfile::TempDir,
     data: tempfile::TempDir,
+    /// The device preferences (`preferences.json`).
+    config: tempfile::TempDir,
     /// The MC's threads: title by thread index, while listed.
     listed: BTreeMap<usize, String>,
     rev: u32,
@@ -75,10 +78,12 @@ impl World {
     fn new() -> World {
         let state = tempfile::tempdir_in(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))).unwrap();
         let data = tempfile::tempdir_in(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))).unwrap();
+        let config = tempfile::tempdir_in(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))).unwrap();
         let mut world = World {
             hub: None,
             state,
             data,
+            config,
             listed: (0..THREADS.len())
                 .map(|t| (t, format!("Thread {t}")))
                 .collect(),
@@ -100,6 +105,7 @@ impl World {
             mc_origin: Some(ORIGIN.into()),
             state_dir: Some(self.state.path().to_owned()),
             data_dir: Some(self.data.path().to_owned()),
+            config_dir: Some(self.config.path().to_owned()),
             ..Launch::default()
         });
         hub.mc.set_ready(&hub.engine, true);
@@ -440,6 +446,310 @@ proptest! {
                 Json::Bool(!model.back.is_empty()),
                 "canGoBack mismatch: {shown}"
             );
+        }
+    }
+}
+
+/// Settings in a window of their own (a Mac's), as the shell turns it on and
+/// off and the `settingsWindow` preference allows it, interleaved with the
+/// window's own navigation and restarts.
+#[derive(Clone, Debug)]
+enum WindowOp {
+    Open(usize),
+    /// `settings.navigate` to a section.
+    Section(usize),
+    /// `settings.open`: no section, so the pane last left, or a raise.
+    SettingsOpen,
+    Usage,
+    Back,
+    Forward,
+    /// `settings.back`, Escape in settings.
+    SettingsBack,
+    /// The user closed the settings window.
+    WindowClosed,
+    /// The shell's `settings.windowed`.
+    Windowed(bool),
+    /// The `settingsWindow` device preference.
+    Preference(bool),
+    Restart,
+}
+
+fn window_op() -> impl Strategy<Value = WindowOp> {
+    prop_oneof![
+        3 => (0..THREADS.len()).prop_map(WindowOp::Open),
+        3 => (0..SECTIONS.len()).prop_map(WindowOp::Section),
+        3 => Just(WindowOp::SettingsOpen),
+        1 => Just(WindowOp::Usage),
+        3 => Just(WindowOp::Back),
+        2 => Just(WindowOp::Forward),
+        2 => Just(WindowOp::SettingsBack),
+        2 => Just(WindowOp::WindowClosed),
+        3 => any::<bool>().prop_map(WindowOp::Windowed),
+        3 => any::<bool>().prop_map(WindowOp::Preference),
+        1 => Just(WindowOp::Restart),
+    ]
+}
+
+/// What the main window shows; a settings route by its section, empty for
+/// none.
+#[derive(Clone, Debug, PartialEq)]
+enum Place {
+    Thread(usize),
+    Settings(String),
+    Usage,
+    Draft,
+}
+
+#[derive(Debug)]
+struct WindowModel {
+    at: Place,
+    back: Vec<Place>,
+    forward: Vec<Place>,
+    /// The shell shows settings in their own window.
+    windowed: bool,
+    /// The `settingsWindow` preference, true while unset.
+    preference: bool,
+    /// The section the settings window shows, none while it is closed.
+    window: Option<String>,
+    /// The `settingsPane` preference: the pane the window was left on.
+    pane: Option<String>,
+    raise: u64,
+}
+
+impl WindowModel {
+    fn new() -> Self {
+        Self {
+            at: Place::Draft,
+            back: Vec::new(),
+            forward: Vec::new(),
+            windowed: false,
+            preference: true,
+            window: None,
+            pane: None,
+            raise: 0,
+        }
+    }
+
+    fn own(&self) -> bool {
+        self.windowed && self.preference
+    }
+
+    fn show_window(&mut self, section: String) {
+        let section = if section.is_empty() {
+            self.window
+                .clone()
+                .or_else(|| self.pane.clone())
+                .unwrap_or_default()
+        } else {
+            section
+        };
+        if self.window.as_ref() != Some(&section) {
+            self.pane = Some(section.clone());
+        }
+        self.window = Some(section);
+        self.raise += 1;
+    }
+
+    fn go(&mut self, next: Place) {
+        if let Place::Settings(section) = &next
+            && self.own()
+        {
+            self.show_window(section.clone());
+            return;
+        }
+        if next == self.at {
+            return;
+        }
+        let settings_to_settings =
+            matches!((&next, &self.at), (Place::Settings(_), Place::Settings(_)));
+        self.forward.clear();
+        if !settings_to_settings {
+            self.back.retain(|r| r != &self.at);
+            self.back.push(self.at.clone());
+        }
+        self.at = next;
+    }
+
+    fn take_other(stack: &mut Vec<Place>, current: &Place) -> Option<Place> {
+        while let Some(next) = stack.pop() {
+            if &next != current {
+                return Some(next);
+            }
+        }
+        None
+    }
+
+    fn back(&mut self) {
+        let from = self.at.clone();
+        match Self::take_other(&mut self.back, &self.at).unwrap_or(Place::Draft) {
+            Place::Settings(section) if self.own() => self.show_window(section),
+            to => self.at = to,
+        }
+        if self.at != from {
+            self.forward.push(from);
+        }
+    }
+
+    fn forward(&mut self) {
+        let mut rest = std::mem::take(&mut self.forward);
+        if let Some(to) = Self::take_other(&mut rest, &self.at) {
+            self.go(to);
+            self.forward = rest;
+        }
+    }
+
+    fn close(&mut self) {
+        self.window = None;
+    }
+
+    /// Settings shown move to where they show now.
+    fn place(&mut self) {
+        if self.own() {
+            if let Place::Settings(section) = self.at.clone() {
+                self.back.retain(|r| !matches!(r, Place::Settings(_)));
+                self.back();
+                self.forward.clear();
+                self.show_window(section);
+            }
+        } else if let Some(section) = self.window.take() {
+            self.go(Place::Settings(section));
+        }
+    }
+
+    fn step(&mut self, world: &mut World, op: WindowOp) {
+        let hub = || world.hub.as_ref().unwrap();
+        match op {
+            WindowOp::Open(t) => {
+                hub().dispatch("thread.open", json!({"key": World::key(t)}));
+                self.go(Place::Thread(t));
+            }
+            WindowOp::Section(s) => {
+                hub().dispatch("settings.navigate", json!({"to": SECTIONS[s]}));
+                self.go(Place::Settings(SECTIONS[s].into()));
+            }
+            WindowOp::SettingsOpen => {
+                hub().dispatch("settings.open", json!({}));
+                if self.window.is_some() || !matches!(self.at, Place::Settings(_)) {
+                    self.go(Place::Settings(String::new()));
+                }
+            }
+            WindowOp::Usage => {
+                hub().dispatch("usage.open", json!({}));
+                self.go(Place::Usage);
+            }
+            WindowOp::Back => {
+                world.command("navigation.back");
+                self.back();
+            }
+            WindowOp::Forward => {
+                world.command("navigation.forward");
+                self.forward();
+            }
+            WindowOp::SettingsBack => {
+                hub().dispatch("settings.back", json!({}));
+                if self.window.is_some() {
+                    self.close();
+                } else {
+                    self.back();
+                }
+            }
+            WindowOp::WindowClosed => {
+                hub().dispatch("settings.windowClosed", json!({}));
+                self.close();
+            }
+            WindowOp::Windowed(on) => {
+                hub().dispatch("settings.windowed", json!({"on": on}));
+                if on != self.windowed {
+                    self.windowed = on;
+                    self.place();
+                }
+            }
+            WindowOp::Preference(on) => {
+                let engine = &hub().engine;
+                assert!(Settings::of(engine).write_device(engine, "settingsWindow", json!(on)));
+                hub().advance(0);
+                self.preference = on;
+                self.place();
+            }
+            WindowOp::Restart => {
+                drop(world.hub.take());
+                world.start();
+                // The shell says how it shows settings again.
+                if self.windowed {
+                    world
+                        .hub()
+                        .dispatch("settings.windowed", json!({"on": true}));
+                }
+                self.back.clear();
+                self.forward.clear();
+                self.window = None;
+                self.raise = 0;
+                self.place();
+            }
+        }
+    }
+
+    fn check(&self, world: &World) {
+        let hub = world.hub();
+        let shown = route(hub);
+        let section = |s: &str| if s.is_empty() { Json::Null } else { json!(s) };
+        match &self.at {
+            Place::Thread(t) => {
+                assert_eq!(shown["kind"], "thread", "{shown} / {self:?}");
+                assert_eq!(shown["threadKey"], World::key(*t).as_str(), "{shown}");
+            }
+            Place::Settings(s) => {
+                assert_eq!(shown["kind"], "settings", "{shown} / {self:?}");
+                assert_eq!(shown["section"], section(s), "{shown} / {self:?}");
+            }
+            Place::Usage => assert_eq!(shown["kind"], "usage", "{shown} / {self:?}"),
+            Place::Draft => assert_eq!(shown["kind"], "draft", "{shown} / {self:?}"),
+        }
+        assert_eq!(
+            shown["canGoBack"],
+            Json::Bool(!self.back.is_empty()),
+            "{shown} / {self:?}"
+        );
+        // Their own window only while the shell and the preference allow it.
+        assert!(self.window.is_none() || self.own(), "{self:?}");
+        let settings = hub.published(navigation::SETTINGS_ROUTE);
+        match (&self.window, &self.at) {
+            (Some(s), _) => {
+                assert_eq!(settings["kind"], "settings", "{settings} / {self:?}");
+                assert_eq!(settings["window"], true, "{settings} / {self:?}");
+                assert_eq!(settings["section"], section(s), "{settings} / {self:?}");
+                assert_eq!(settings["raise"], self.raise, "{settings} / {self:?}");
+            }
+            (None, Place::Settings(s)) => {
+                assert_eq!(settings["kind"], "settings", "{settings} / {self:?}");
+                assert_eq!(settings["window"], Json::Null, "{settings} / {self:?}");
+                assert_eq!(settings["section"], section(s), "{settings} / {self:?}");
+            }
+            (None, _) => assert_eq!(settings["kind"], "none", "{settings} / {self:?}"),
+        }
+        // The pane the window reopens on.
+        let pane = Settings::of(&hub.engine).device_value("settingsPane");
+        assert_eq!(pane, self.pane.as_deref().map(|p| json!(p)), "{self:?}");
+    }
+}
+
+proptest! {
+    // PROPTEST_CASES runs it longer.
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var("PROPTEST_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(48),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn settings_show_in_their_own_window_only_where_the_shell_and_the_user_allow(
+        ops in proptest::collection::vec(window_op(), 1..40)
+    ) {
+        let mut world = World::new();
+        let mut model = WindowModel::new();
+        model.check(&world);
+        for op in ops {
+            model.step(&mut world, op);
+            model.check(&world);
         }
     }
 }

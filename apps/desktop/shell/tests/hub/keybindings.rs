@@ -383,6 +383,24 @@ fn the_menu_accelerators_come_after_every_binding() {
 }
 
 #[test]
+fn the_menu_bar_gets_each_commands_key_and_where_it_runs() {
+    let (hub, keymap) = linux(on_thread("main", None));
+    let menu = keymap.menu();
+    // Ctrl+D is the diff outside a terminal and a split inside one: each
+    // menu item carries it only where it runs its own command.
+    assert_eq!(menu["diff.toggle"]["chrome"], "Ctrl+D");
+    assert_eq!(menu["diff.toggle"]["terminal"], "");
+    assert_eq!(menu["terminal.split"]["terminal"], "Ctrl+D");
+    assert_eq!(menu["terminal.split"]["chrome"], "");
+    // A menu accelerator, until a binding takes its key.
+    assert_eq!(menu["settings.open"]["chrome"], "Ctrl+,");
+    push(&hub, json!([{"key": "mod+,", "command": "thread.next"}]));
+    let menu = keymap.menu();
+    assert_eq!(menu["settings.open"]["chrome"], "");
+    assert_eq!(menu["thread.next"]["chrome"], "Ctrl+,");
+}
+
+#[test]
 fn a_pushed_rule_applies_at_once_and_is_confirmed_once_in_two_seconds() {
     let (hub, keymap) = hub();
     assert_eq!(keymap.shortcut_label(&hub.engine, "thread.undo"), "Ctrl+Z");

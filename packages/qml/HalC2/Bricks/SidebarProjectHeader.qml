@@ -21,7 +21,8 @@ Item {
     signal dragMoved(real windowY)
     signal dragEnded(bool dropped)
 
-    implicitHeight: Theme.control.lg
+    // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+    implicitHeight: Theme.control.md
     Accessible.role: Accessible.Button
     Accessible.name: project.displayName ?? ""
     Accessible.onPressAction: header.toggled()
@@ -30,7 +31,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: Theme.radiusMd
+        radius: 6
         color: hover.hovered ? Theme.palette.color("sidebarRowHover", "#1c1c21") : "transparent"
         border.width: header.focused ? 1 : 0
         border.color: Theme.palette.color("focus", "#3b82f6")
@@ -103,6 +104,7 @@ Item {
             size: Theme.icon.sm + Theme.space.xxs
             icon: header.projectIcon
             name: header.project.displayName ?? ""
+            defaultTint: Theme.palette.color("accent", "#346bf1")
         }
 
         Text {

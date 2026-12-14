@@ -112,6 +112,10 @@ impl Resolved {
 struct State {
     active: bool,
     open: bool,
+    /// The settings section and open state last followed, none before the
+    /// first: what else the settings route carries (a search, a raise)
+    /// changes nothing here.
+    route: Option<(String, bool)>,
     project_key: String,
     environment_id: String,
     /// The picked project's member keys when it was last found, so a
@@ -244,12 +248,14 @@ impl SettingsScope {
         }
         let bridge = Bridge::of(engine);
         let me = Rc::downgrade(&self.0);
-        navigation::on_route_changed(engine, bridge, move |engine, route| {
+        bridge.watch(engine, navigation::SETTINGS_ROUTE, move |engine, route| {
             if let Some(inner) = me.upgrade() {
                 SettingsScope(inner).follow_route(engine, route);
             }
         });
-        let route = bridge.published(engine, "route").unwrap_or(Json::Null);
+        let route = bridge
+            .published(engine, navigation::SETTINGS_ROUTE)
+            .unwrap_or(Json::Null);
         self.follow_route(engine, &route);
     }
 
@@ -261,7 +267,15 @@ impl SettingsScope {
         // Bare /settings shows General.
         let open = route.get("kind").and_then(Json::as_str) == Some("settings")
             && SCOPED_SECTIONS.contains(&section);
-        self.0.state.borrow_mut().open = open;
+        {
+            let mut s = self.0.state.borrow_mut();
+            let followed = Some((section.to_owned(), open));
+            if s.route == followed {
+                return;
+            }
+            s.route = followed;
+            s.open = open;
+        }
         self.update(engine);
     }
 

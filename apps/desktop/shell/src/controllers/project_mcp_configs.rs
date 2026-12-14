@@ -21,6 +21,7 @@ use serde_json::json;
 
 use crate::bridge::Bridge;
 use crate::controller::{Controller, Init, Me};
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::settings::Settings;
 use crate::json::Json;
 use crate::mc::Mc;
@@ -66,17 +67,18 @@ impl Controller for ProjectMcpConfigs {
         }
         self.active = true;
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = opened(route);
-            me.run(engine, |s, engine| {
-                if open != s.open {
-                    s.open = open;
-                    if open {
-                        s.read(engine);
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = opened(route);
+                me.run(engine, |s, engine| {
+                    if open != s.open {
+                        s.open = open;
+                        if open {
+                            s.read(engine);
+                        }
                     }
-                }
+                });
             });
-        });
         let me = self.me.clone();
         Settings::of(engine).on_settings_changed(move |engine| {
             me.run(engine, |s, engine| {
@@ -87,7 +89,7 @@ impl Controller for ProjectMcpConfigs {
         });
         self.open = self
             .bridge
-            .published(engine, "route")
+            .published(engine, SETTINGS_ROUTE)
             .is_some_and(|r| opened(&r));
         if self.open {
             self.read(engine);

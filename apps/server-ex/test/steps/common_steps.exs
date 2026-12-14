@@ -730,7 +730,7 @@ defmodule HalC2.Steps.Common do
     |> World.git!(~w(worktree list --porcelain))
     |> String.split("\n")
     |> Enum.flat_map(fn
-      "worktree " <> path -> [path]
+      "worktree " <> path -> [HalC2.Paths.canonical(path)]
       _ -> []
     end)
   end

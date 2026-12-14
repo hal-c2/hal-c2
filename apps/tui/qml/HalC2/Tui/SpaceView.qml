@@ -50,7 +50,7 @@ Rectangle {
         delegate: Rectangle {
             flexShrink: 0
             height: 1
-            color: modelData.selected ? Theme.colors.selectedBg : Theme.colors.bg
+            color: modelData.selected || modelData.highlighted ? Theme.colors.selectedBg : Theme.colors.bg
             onMouseDown: Shell.dispatch("space.select", { key: modelData.key })
             Text {
                 wrapMode: "none"

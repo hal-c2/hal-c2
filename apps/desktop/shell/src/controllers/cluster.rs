@@ -23,6 +23,7 @@ use crate::bridge::Bridge;
 use crate::controller::{Controller, Init, Me};
 use crate::controllers::drafts;
 use crate::controllers::navigation::CLUSTER_SECTION;
+use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::settings::Map;
 use crate::json::Json;
 use crate::mc::{Mc, McError};
@@ -76,27 +77,31 @@ impl Controller for Cluster {
         self.active = true;
         self.publish(engine);
         // Opening the page (Navigation takes cluster.open) reads it afresh.
-        let route = self.bridge.published(engine, "route").unwrap_or(Json::Null);
+        let route = self
+            .bridge
+            .published(engine, SETTINGS_ROUTE)
+            .unwrap_or(Json::Null);
         self.open = settings_page::shows(&route, &[CLUSTER_SECTION]);
         if self.open {
             self.refresh(engine);
         }
         let me = self.me.clone();
-        self.bridge.watch(engine, "route", move |engine, route| {
-            let open = settings_page::shows(route, &[CLUSTER_SECTION]);
-            me.run(engine, |c, engine| {
-                if open == c.open {
-                    return;
-                }
-                c.open = open;
-                if !open {
-                    return;
-                }
-                c.state.insert("notice".into(), Json::Null);
-                c.publish(engine);
-                c.refresh(engine);
+        self.bridge
+            .watch(engine, SETTINGS_ROUTE, move |engine, route| {
+                let open = settings_page::shows(route, &[CLUSTER_SECTION]);
+                me.run(engine, |c, engine| {
+                    if open == c.open {
+                        return;
+                    }
+                    c.open = open;
+                    if !open {
+                        return;
+                    }
+                    c.state.insert("notice".into(), Json::Null);
+                    c.publish(engine);
+                    c.refresh(engine);
+                });
             });
-        });
     }
 
     fn handle(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {

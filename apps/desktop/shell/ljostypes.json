@@ -647,6 +647,18 @@
               "notify": "fontSizeTerminalChanged"
             },
             {
+              "name": "windowMenuBar",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "windowMenuBarChanged"
+            },
+            {
               "name": "windowOpacity",
               "type": "real",
               "kind": "value",
@@ -1072,9 +1084,9 @@
               "readonly": true,
               "final": true,
               "required": false,
-              "constant": true,
+              "constant": false,
               "group": false,
-              "notify": null
+              "notify": "userShellPathChanged"
             },
             {
               "name": "usingUserShell",
@@ -3208,6 +3220,18 @@
               "notify": "savingChanged"
             },
             {
+              "name": "menu",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "menuChanged"
+            },
+            {
               "name": "modelPickerOpen",
               "type": "bool",
               "kind": "value",
@@ -3745,6 +3769,30 @@
               "constant": false,
               "group": false,
               "notify": "viewersChanged"
+            },
+            {
+              "name": "revealBlockId",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "revealBlockIdChanged"
+            },
+            {
+              "name": "revealSeq",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "revealSeqChanged"
             }
           ],
           "signals": [],

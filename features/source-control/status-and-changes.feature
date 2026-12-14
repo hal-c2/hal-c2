@@ -350,15 +350,40 @@ Feature: Repository status and working tree changes
     Then "notes" becomes a git repository
 
   # Legacy: apps/server/src/git/GitManager.ts (lookupStatusPr, resolveLastKnownPr)
-  @mc @backlog
+  @mc
   Scenario: A pull request already shown stays when the host cannot be reached
     Given status showed an open pull request for "feature/tax"
     And the host now refuses or cannot be reached
     When status is read for "shop" again
     Then the status still carries that pull request
 
+  # A git action and a hand refresh ask the host again; they do not make the pull request
+  # already shown untrue, so it stays while the host cannot answer.
+  @mc
+  Scenario: A pull request already shown stays after a git action while the host cannot be reached
+    Given status showed an open pull request for "feature/tax"
+    And the host now cannot be reached
+    When a change in "shop" is committed and status is read again
+    Then the status still carries that pull request
+
+  @mc
+  Scenario: A pull request already shown stays after a hand refresh while the host cannot be reached
+    Given status showed an open pull request for "feature/tax"
+    And the host now cannot be reached
+    When the user refreshes pull requests by hand and status is read again
+    Then the status still carries that pull request
+
+  # The background poll matches a branch's own pull request from the repository's open list
+  # rather than asking for the branch alone, and that match is remembered too.
+  @mc
+  Scenario: A pull request the background poll found stays when the host cannot be reached
+    Given the background status poll of "shop" found the open pull request for "feature/tax" in the repository's open list
+    And the host now refuses or cannot be reached
+    When the status's automatic fetch runs after what the host said has gone stale
+    Then the status still carries that pull request
+
   # Legacy: apps/server/src/git/GitManager.ts (resolveLastKnownPr: remote identity)
-  @mc @backlog
+  @mc
   Scenario: A branch moved to another remote does not keep the old pull request
     Given status showed an open pull request for "feature/tax" on the remote "origin"
     And the host now cannot be reached
@@ -457,7 +482,7 @@ Feature: Repository status and working tree changes
     Then the status asked the host about "feature/tax" again
 
   # Legacy: apps/server/src/git/GitManager.ts (isUnpublishedBranch)
-  @mc @backlog
+  @mc
   Scenario: A branch that was never pushed makes no call to the host
     Given "feature/new" exists only on this machine and has no upstream
     When status is read for "shop" on "feature/new"
@@ -465,7 +490,7 @@ Feature: Repository status and working tree changes
     And the host is not asked about the branch
 
   # Legacy: apps/server/src/git/GitManager.ts (resolveLookupHeadContext)
-  @mc @backlog
+  @mc
   Scenario: A branch cut from the default branch is not given the default branch's pull requests
     Given "feature/tax" was cut from "origin/main" and still tracks it
     And an old pull request once merged "main" into another branch
@@ -474,7 +499,7 @@ Feature: Repository status and working tree changes
     And the thread is not settled because of that old pull request
 
   # Legacy: apps/server/src/git/GitManager.ts (resolveLookupHeadContext, findRemoteTrackingRemote)
-  @mc @backlog
+  @mc
   Scenario Outline: A branch cut from the default branch and pushed under its own name is looked up by that name
     Given "feature/tax" was cut from "origin/main" and still tracks it
     And the remotes <remotes> hold a branch "feature/tax"
@@ -489,14 +514,14 @@ Feature: Repository status and working tree changes
       | "fork"               | fork   |
 
   # Legacy: apps/server/src/git/GitManager.ts (matchesBranchHeadContext, GITHUB_HEAD_BRANCH_PROBE_LIMIT)
-  @mc @backlog
+  @mc
   Scenario: Another fork's branch of the same name is not taken as the branch's pull request
     Given "patch-1" is pushed to "origin" in the user's repository
     And an open pull request on the host comes from a "patch-1" branch of someone else's fork
     When status is read for "shop" on "patch-1"
     Then the status carries no pull request
 
-  @mc @backlog
+  @mc
   Scenario: A branch pushed to the user's fork without an upstream finds its pull request
     Given "fix/loader" was pushed to the remote "fork" without setting an upstream
     And an open pull request on "origin" comes from "fix/loader" on that fork
@@ -506,7 +531,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #20412: with no "origin", the branch's remote was taken for a fork, so its pull
   # request was not found and "Commit, push & PR" tried to open a second one.
-  @backlog @mc
+  @mc
   Scenario: A branch on a repository's only remote finds its pull request without an origin
     Given the only remote of "shop" is named "github"
     And an open pull request on "github" comes from "fix-tax"
@@ -516,7 +541,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #29817: on Azure DevOps a fork's newer pull request from a same-named branch took
   # the only result asked for, so the branch showed no pull request and offered to open one.
-  @backlog @mc
+  @mc
   Scenario: On Azure DevOps a fork's same-named branch does not hide the branch's own pull request
     Given "shop" has its primary remote on Azure DevOps
     And "feature" has an open pull request in "shop"

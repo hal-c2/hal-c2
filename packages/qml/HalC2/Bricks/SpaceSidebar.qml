@@ -15,7 +15,11 @@ Rectangle {
 
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
-    readonly property color selectedFill: Theme.palette.color("sidebarRowSelected", "#27272a")
+    // HIG: sidebar icons use the theme accent colour.
+    readonly property color iconColor: Theme.palette.color("accent", "#346bf1")
+    readonly property bool windowActive: sidebar.Window.active
+    readonly property color selectedFill: windowActive ? Theme.palette.color("selectedContentBackground", iconColor) : Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowSelected", "#27272a"))
+    readonly property color selectedInk: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
     readonly property color hoverFill: Theme.palette.color("sidebarRowHover", "#1f1f23")
     // What the name field is for: "", "create" (a new Space), "rename" (this
     // one), "page" (a new page, inside `parentPageId` when it is set) or "deck"
@@ -327,12 +331,14 @@ Rectangle {
                     required property string title
                     required property string snippet
                     required property string matchedIn
+                    required property string blockId
                     readonly property bool selected: pageId === Spaces.pageId && Spaces.deckId === ""
+                    readonly property bool emphasized: selected && sidebar.windowActive
 
                     objectName: "spaceSearchHit:" + title
                     width: ListView.view.width
                     implicitHeight: hitContent.implicitHeight + 12
-                    radius: Theme.radiusSm
+                    radius: 6
                     color: selected ? sidebar.selectedFill : hitMouse.containsMouse || activeFocus ? sidebar.hoverFill : "transparent"
                     activeFocusOnTab: true
                     Keys.onReturnPressed: hitMouse.clicked(null)
@@ -349,7 +355,10 @@ Rectangle {
                         Accessible.name: qsTr("Open %1").arg(hitRow.title)
                         Accessible.onPressAction: clicked(null)
                         onClicked: {
-                            Shell.dispatch("space.selectPage", { pageId: hitRow.pageId });
+                            const payload = { pageId: hitRow.pageId };
+                            if (hitRow.blockId !== "")
+                                payload.blockId = hitRow.blockId;
+                            Shell.dispatch("space.selectPage", payload);
                             sidebar.pageChosen();
                         }
                     }
@@ -371,14 +380,14 @@ Rectangle {
                                 Layout.fillWidth: true
                                 text: hitRow.title
                                 elide: Text.ElideRight
-                                color: sidebar.foreground
+                                color: hitRow.emphasized ? sidebar.selectedInk : sidebar.foreground
                                 font.pixelSize: Theme.type.body.size
                                 font.weight: Font.Medium
                             }
 
                             Text {
                                 text: hitRow.matchedIn === "title" ? qsTr("title") : hitRow.matchedIn === "both" ? qsTr("title+body") : qsTr("body")
-                                color: sidebar.muted
+                                color: hitRow.emphasized ? sidebar.selectedInk : sidebar.muted
                                 font.pixelSize: Theme.type.caption.size
                             }
                         }
@@ -390,7 +399,7 @@ Rectangle {
                             wrapMode: Text.Wrap
                             maximumLineCount: 2
                             elide: Text.ElideRight
-                            color: sidebar.muted
+                            color: hitRow.emphasized ? sidebar.selectedInk : sidebar.muted
                             font.pixelSize: Theme.type.caption.size
                         }
                     }
@@ -423,11 +432,13 @@ Rectangle {
                     required property string parentPageId
                     required property bool fromThread
                     readonly property bool selected: model.id === Spaces.pageId && Spaces.deckId === ""
+                    readonly property bool emphasized: selected && sidebar.windowActive
 
                     objectName: "spacePage:" + title
                     width: ListView.view.width
-                    height: 30
-                    radius: Theme.radiusSm
+                    // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                    height: Theme.control.md
+                    radius: 6
                     color: selected ? sidebar.selectedFill : rowMouse.containsMouse ? sidebar.hoverFill : "transparent"
 
                     MouseArea {
@@ -457,14 +468,14 @@ Rectangle {
                         ShellIcon {
                             name: row.fromThread ? "message-square" : "file-text"
                             size: 14
-                            color: sidebar.muted
+                            color: row.emphasized ? sidebar.selectedInk : sidebar.iconColor
                         }
 
                         Text {
                             Layout.fillWidth: true
                             text: row.title
                             elide: Text.ElideRight
-                            color: sidebar.foreground
+                            color: row.emphasized ? sidebar.selectedInk : sidebar.foreground
                             font.pixelSize: Theme.type.body.size
                             font.weight: row.selected ? Font.Medium : Font.Normal
                         }
@@ -473,6 +484,7 @@ Rectangle {
                             objectName: "spacePageMenu:" + row.title
                             subtle: true
                             iconName: "ellipsis"
+                            iconTint: row.emphasized ? sidebar.selectedInk : sidebar.muted
                             implicitHeight: 24
                             implicitWidth: 24
                             Accessible.name: qsTr("Page actions")
@@ -568,11 +580,13 @@ Rectangle {
                     required property string pageId
                     readonly property bool section: kind === "project"
                     readonly property bool selected: kind === "file" && pageId !== "" && pageId === Spaces.pageId && Spaces.fileSpaceId !== "" && Spaces.deckId === ""
+                    readonly property bool emphasized: selected && sidebar.windowActive
 
                     objectName: section ? "spaceProject:" + projectId : "spaceProject" + (kind === "file" ? "File:" : "Folder:") + projectId + ":" + path
                     width: ListView.view.width
-                    height: section ? 28 : 26
-                    radius: Theme.radiusSm
+                    // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                    height: Theme.control.md
+                    radius: 6
                     color: selected ? sidebar.selectedFill : entryMouse.containsMouse ? sidebar.hoverFill : "transparent"
                     border.width: activeFocus ? 1 : 0
                     border.color: Theme.palette.color("focus", "#3b82f6")
@@ -625,16 +639,17 @@ Rectangle {
                         ShellIcon {
                             name: entry.section ? (entry.expanded ? "chevron-down" : "chevron-right") : entry.kind === "folder" ? (entry.expanded ? "folder-open" : "folder") : "file-text"
                             size: entry.section ? 12 : 14
-                            color: sidebar.muted
+                            color: entry.emphasized ? sidebar.selectedInk : (entry.section ? sidebar.muted : sidebar.iconColor)
                         }
 
                         Text {
                             Layout.fillWidth: true
                             text: entry.name
                             elide: entry.section ? Text.ElideRight : Text.ElideMiddle
-                            color: entry.section || entry.kind === "folder" ? sidebar.muted : sidebar.foreground
-                            font.pixelSize: entry.section ? Theme.type.meta.size : Theme.type.body.size
-                            font.weight: entry.selected || entry.section ? Font.Medium : Font.Normal
+                            color: entry.emphasized ? sidebar.selectedInk : (entry.section || entry.kind === "folder" ? sidebar.muted : sidebar.foreground)
+                            font.pixelSize: entry.section ? Theme.type.caption.size : Theme.type.body.size
+                            font.weight: entry.selected ? Font.Medium : (entry.section ? Theme.type.caption.weight : Font.Normal)
+                            font.capitalization: Font.MixedCase
                         }
                     }
                 }
@@ -653,7 +668,9 @@ Rectangle {
                     Layout.fillWidth: true
                     text: qsTr("Decks")
                     color: sidebar.muted
-                    font.pixelSize: Theme.type.meta.size
+                    font.pixelSize: Theme.type.caption.size
+                    font.weight: Theme.type.caption.weight
+                    font.capitalization: Font.MixedCase
                 }
 
                 ShellButton {
@@ -688,11 +705,13 @@ Rectangle {
                     required property var model
                     required property string title
                     readonly property bool selected: model.id === Spaces.deckId
+                    readonly property bool emphasized: selected && sidebar.windowActive
 
                     objectName: "spaceDeckRow:" + title
                     width: ListView.view.width
-                    height: 30
-                    radius: Theme.radiusSm
+                    // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                    height: Theme.control.md
+                    radius: 6
                     color: selected ? sidebar.selectedFill : deckMouse.containsMouse ? sidebar.hoverFill : "transparent"
 
                     MouseArea {
@@ -722,14 +741,14 @@ Rectangle {
                         ShellIcon {
                             name: "monitor"
                             size: 14
-                            color: sidebar.muted
+                            color: deckRow.emphasized ? sidebar.selectedInk : sidebar.iconColor
                         }
 
                         Text {
                             Layout.fillWidth: true
                             text: deckRow.title
                             elide: Text.ElideRight
-                            color: sidebar.foreground
+                            color: deckRow.emphasized ? sidebar.selectedInk : sidebar.foreground
                             font.pixelSize: Theme.type.body.size
                             font.weight: deckRow.selected ? Font.Medium : Font.Normal
                         }
@@ -738,6 +757,7 @@ Rectangle {
                             objectName: "spaceDeckMenu:" + deckRow.title
                             subtle: true
                             iconName: "ellipsis"
+                            iconTint: deckRow.emphasized ? sidebar.selectedInk : sidebar.muted
                             implicitHeight: 24
                             implicitWidth: 24
                             Accessible.name: qsTr("Deck actions")

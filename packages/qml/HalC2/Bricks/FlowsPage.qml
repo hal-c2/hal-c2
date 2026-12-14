@@ -85,8 +85,8 @@ Rectangle {
             id: listPane
 
             Layout.fillHeight: true
-            Layout.preferredWidth: page.narrow && page.openFlowId.length > 0 ? 0 : 260
-            visible: Layout.preferredWidth > 0
+            implicitWidth: 260
+            visible: !(page.narrow && page.openFlowId.length > 0)
             color: Theme.palette.color("surface", "#0f0f11")
 
             ColumnLayout {

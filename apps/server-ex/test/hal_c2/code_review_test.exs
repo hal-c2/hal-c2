@@ -58,6 +58,11 @@ defmodule HalC2.CodeReviewTest do
     bin = Path.join(dir, "bin")
     File.mkdir_p!(bin)
     File.ln_s!(Path.join(@support, "fake_gh.py"), Path.join(bin, "gh"))
+    # What a path read as shell text would run, for a test whose name holds `$(pwn)`:
+    # it says so in `pwned`.
+    pwn = Path.join(bin, "pwn")
+    File.write!(pwn, "#!/bin/sh\ntouch \"${0%/*}/../pwned\"\n")
+    File.chmod!(pwn, 0o755)
     ssh = Path.join(dir, "fake-ssh")
 
     # Serves `git@github.com:acme/api.git` from `remotes/`; while `fetch.hold` exists a
@@ -65,11 +70,12 @@ defmodule HalC2.CodeReviewTest do
     File.write!(ssh, """
     #!/bin/sh
     for last; do :; done
-    if [ -e '#{dir}/fetch.hold' ]; then
-      echo $$ > '#{dir}/fetch.held.tmp' && mv '#{dir}/fetch.held.tmp' '#{dir}/fetch.held'
-      while [ -e '#{dir}/fetch.hold' ]; do sleep 0.05; done
+    dir=${0%/*}
+    if [ -e "$dir/fetch.hold" ]; then
+      echo $$ > "$dir/fetch.held.tmp" && mv "$dir/fetch.held.tmp" "$dir/fetch.held"
+      while [ -e "$dir/fetch.hold" ]; do sleep 0.05; done
     fi
-    cd '#{dir}/remotes' && exec sh -c "$last"
+    cd "$dir/remotes" && exec sh -c "$last"
     """)
 
     File.chmod!(ssh, 0o755)
@@ -77,7 +83,7 @@ defmodule HalC2.CodeReviewTest do
     System.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
     System.put_env("FAKE_GH_RULES", Path.join(dir, "rules.json"))
     System.put_env("FAKE_GH_LOG", Path.join(dir, "gh.log"))
-    System.put_env("GIT_SSH_COMMAND", ssh)
+    System.put_env("GIT_SSH_COMMAND", sh(ssh))
     # The plugin fetches GitHub over HTTPS, which the fake remote answers over SSH.
     System.put_env(%{
       "GIT_CONFIG_COUNT" => "1",
@@ -186,7 +192,8 @@ defmodule HalC2.CodeReviewTest do
 
     rules!(context,
       head: 1,
-      list: "touch '#{context.dir}/list.held'; while [ -e '#{hold}' ]; do sleep 0.05; done"
+      list:
+        "touch #{sh(Path.join(context.dir, "list.held"))}; while [ -e #{sh(hold)} ]; do sleep 0.05; done"
     )
 
     send(@server, :poll)
@@ -203,7 +210,10 @@ defmodule HalC2.CodeReviewTest do
     hold = Path.join(context.dir, "trust.hold")
     File.write!(hold, "")
     on_exit(fn -> File.rm(hold) end)
-    held = "touch '#{context.dir}/trust.held'; while [ -e '#{hold}' ]; do sleep 0.05; done"
+
+    held =
+      "touch #{sh(Path.join(context.dir, "trust.held"))}; while [ -e #{sh(hold)} ]; do sleep 0.05; done"
+
     rules!(context, Keyword.put(opts, :trust, held))
     send(@server, :poll)
     await_file(Path.join(context.dir, "trust.held"))
@@ -847,13 +857,13 @@ defmodule HalC2.CodeReviewTest do
     File.write!(ssh, """
     #!/bin/sh
     for url in https://github.com/acme/lib.git https://github.com/acme/inner.git; do
-      echo "$url $(git config --get-urlmatch http.sslVerify "$url")" >> '#{log}'
+      echo "$url $(git config --get-urlmatch http.sslVerify "$url")" >> #{sh(log)}
     done
-    exec '#{System.get_env("GIT_SSH_COMMAND")}' "$@"
+    exec #{System.get_env("GIT_SSH_COMMAND")} "$@"
     """)
 
     File.chmod!(ssh, 0o755)
-    System.put_env("GIT_SSH_COMMAND", ssh)
+    System.put_env("GIT_SSH_COMMAND", sh(ssh))
     included = Path.join(context.dir, "unchecked.gitconfig")
     File.write!(included, "[http \"https://github.com/acme/\"]\n\tsslVerify = false\n")
 
@@ -1072,10 +1082,10 @@ defmodule HalC2.CodeReviewTest do
     #!/bin/sh
     case "$*" in
       *"init -q --bare "*/hal-c2-submodules)
-        touch '#{held}'
-        while [ -e '#{hold}' ]; do sleep 0.05; done ;;
+        touch #{sh(held)}
+        while [ -e #{sh(hold)} ]; do sleep 0.05; done ;;
     esac
-    exec '#{real}' "$@"
+    exec #{sh(real)} "$@"
     """)
 
     File.write!(hold, "")
@@ -1201,10 +1211,10 @@ defmodule HalC2.CodeReviewTest do
     #!/bin/sh
     case "$*" in
       *" submodule update "*)
-        touch '#{held}'
-        while [ -e '#{hold}' ]; do sleep 0.05; done ;;
+        touch #{sh(held)}
+        while [ -e #{sh(hold)} ]; do sleep 0.05; done ;;
     esac
-    exec '#{real}' "$@"
+    exec #{sh(real)} "$@"
     """)
 
     File.write!(hold, "")
@@ -1340,10 +1350,10 @@ defmodule HalC2.CodeReviewTest do
     #!/bin/sh
     case "$*" in
       *"refs/pull/5/head"*)
-        env -u GIT_DIR '#{real}' -C '#{active}' -c fetch.unpackLimit=1 fetch -q '#{bare}' \\
+        env -u GIT_DIR #{sh(real)} -C #{sh(active)} -c fetch.unpackLimit=1 fetch -q #{sh(bare)} \\
           +refs/heads/agent:refs/agent ;;
     esac
-    exec '#{real}' "$@"
+    exec #{sh(real)} "$@"
     """)
 
     File.chmod!(fake, 0o755)
@@ -1394,9 +1404,9 @@ defmodule HalC2.CodeReviewTest do
     File.write!(fake, """
     #!/bin/sh
     case "$*" in
-      *"worktree add "*) '#{real}' "$@"; echo initializing > '#{lock}'; exit 1 ;;
+      *"worktree add "*) #{sh(real)} "$@"; echo initializing > #{sh(lock)}; exit 1 ;;
     esac
-    exec '#{real}' "$@"
+    exec #{sh(real)} "$@"
     """)
 
     File.chmod!(fake, 0o755)
@@ -1423,8 +1433,8 @@ defmodule HalC2.CodeReviewTest do
 
     File.write!(wrapper, """
     #!/bin/sh
-    echo ran >> '#{log}'
-    exec '#{System.get_env("GIT_SSH_COMMAND")}' "$@"
+    echo ran >> #{sh(log)}
+    exec #{System.get_env("GIT_SSH_COMMAND")} "$@"
     """)
 
     File.chmod!(wrapper, 0o755)
@@ -2091,6 +2101,19 @@ defmodule HalC2.CodeReviewTest do
 
     assert message =~ "the first report is final"
     assert %{"verdict" => "approve", "summary" => "Looks right."} = review()
+  end
+
+  # ExUnit keeps `'`, `$(...)` and backquotes in the test's directory, which holds the
+  # project, the MC's home and the plugin's checkouts.
+  test "a review whose paths hold ' $(pwn) and `pwn` runs and runs nothing its paths name",
+       context do
+    assert context.dir =~ "'-$(pwn)-and-`pwn`"
+    review = start_review()
+    report = %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []}
+    {:ok, _} = HalC2.Plugins.call_tool("code_review_report", report, review["threadId"])
+    settle()
+    assert %{"verdict" => "approve", "summary" => "Looks right."} = review()
+    refute File.exists?(Path.join(context.dir, "pwned"))
   end
 
   test "a review that changed since the user looked at it is not published", context do
@@ -4469,7 +4492,7 @@ defmodule HalC2.CodeReviewTest do
 
     rules!(context,
       head: 1,
-      post: "touch '#{held}'; while [ -e '#{hold}' ]; do sleep 0.05; done"
+      post: "touch #{sh(held)}; while [ -e #{sh(hold)} ]; do sleep 0.05; done"
     )
 
     report_findings()
@@ -4503,7 +4526,7 @@ defmodule HalC2.CodeReviewTest do
     fetch = Path.join(context.dir, "fetch.hold")
     hold = Path.join(context.dir, "detail.hold")
     on_exit(fn -> Enum.each([fetch, hold], &File.rm/1) end)
-    rules!(context, head: 1, detail: "while [ -e '#{hold}' ]; do sleep 0.05; done")
+    rules!(context, head: 1, detail: "while [ -e #{sh(hold)} ]; do sleep 0.05; done")
     # Held at the fetch first, so the launch reads the pull request only once claimed.
     File.write!(fetch, "")
     {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
@@ -4532,7 +4555,7 @@ defmodule HalC2.CodeReviewTest do
 
     rules!(context,
       head: 1,
-      detail: "while [ -e '#{hold}' ]; do sleep 0.05; done"
+      detail: "while [ -e #{sh(hold)} ]; do sleep 0.05; done"
     )
 
     # Held at the fetch first, so the launch reads the pull request only once claimed.
@@ -5199,7 +5222,7 @@ defmodule HalC2.CodeReviewTest do
 
     rules!(context,
       head: 1,
-      post: "touch '#{held}'; while [ -e '#{hold}' ]; do sleep 0.05; done"
+      post: "touch #{sh(held)}; while [ -e #{sh(hold)} ]; do sleep 0.05; done"
     )
 
     review = start_review()
@@ -6617,6 +6640,9 @@ defmodule HalC2.CodeReviewTest do
     {out, 0} = System.cmd("git", config ++ args, cd: dir, stderr_to_stdout: true)
     String.trim(out)
   end
+
+  # `value` as one word of shell text, for the fake programs these tests write.
+  defp sh(value), do: "'" <> String.replace(value, "'", ~S('\'')) <> "'"
 
   defp env(vars) do
     previous = Map.new(vars, &{&1, System.get_env(&1)})

@@ -463,6 +463,7 @@ impl Composer {
 
         let mut terminal_contexts = Vec::new();
         let mut review_comments = Vec::new();
+        let mut thread_contexts = Vec::new();
         let mut citations = Vec::new();
         for excerpt in &kept.excerpts {
             if !excerpt.citation.is_empty() {
@@ -486,6 +487,15 @@ impl Composer {
                     "lineStart": excerpt.line_start,
                     "lineEnd": excerpt.line_end,
                     "text": excerpt.text,
+                }));
+                continue;
+            }
+            if !excerpt.thread.is_empty() {
+                thread_contexts.push(json!({
+                    "id": excerpt.id,
+                    "label": field(&excerpt.thread, "title"),
+                    "threadId": field(&excerpt.thread, "threadId"),
+                    "environmentId": field(&excerpt.thread, "environmentId"),
                 }));
                 continue;
             }
@@ -610,11 +620,13 @@ impl Composer {
                 option["bars"] = bars;
             }
         }
-        let follow_up = if setting(engine, "followUpBehavior").as_str() == Some("queue") {
-            "queue"
-        } else {
-            "steer"
-        };
+        let can_steer = self.can_steer(engine);
+        let follow_up =
+            if !can_steer || setting(engine, "followUpBehavior").as_str() == Some("queue") {
+                "queue"
+            } else {
+                "steer"
+            };
         let send_shortcut = setting(engine, "sendShortcut");
         let editing = kept::read(engine, |d| {
             d.queued_edits.get(&target).map(|edit| edit.run_id.clone())
@@ -643,6 +655,7 @@ impl Composer {
             "canSend": !(busy || offline || no_provider || needs_pick) && (has_content || show_plan_follow_up),
             "sendDisabledReason": disabled_reason,
             "isRunning": is_running,
+            // A provider that cannot take a steer is offered no other way.
             "followUpBehavior": follow_up,
             "effortDisplay": if setting(engine, "effortDisplay").as_str() == Some("bars") { "bars" } else { "label" },
             "enterIntents": model::enter_intents(
@@ -675,6 +688,9 @@ impl Composer {
             "usageLimits": self.usage_limits.get(&target).cloned().unwrap_or(Json::Null),
             "editingQueuedRunId": editing.map_or(Json::Null, Json::String),
         });
+        // Set apart from the literal: `json!` has a recursion limit this object already fills.
+        state["threadContexts"] = json!(thread_contexts);
+        state["canSteer"] = json!(can_steer);
         if self.on_page() {
             self.page_composer_state(engine, &target, &mut state);
         }
@@ -809,11 +825,42 @@ impl Composer {
                 kept::draft(engine, target).trim() == format!("/{}", trigger.query),
             ),
             "skill" => model::skill_items(instance, trigger),
-            "path" if self.paths.target == target && self.paths.query == trigger.query => {
-                model::path_items(&self.paths.entries)
+            "path" => {
+                let mut items = if self.paths.target == target && self.paths.query == trigger.query
+                {
+                    model::path_items(&self.paths.entries)
+                } else {
+                    Vec::new()
+                };
+                // Threads can be carried as context from the same menu.
+                let threads: Vec<(String, String, String)> = store::with(engine, |s| {
+                    s.threads()
+                        .iter()
+                        .filter(|t| {
+                            t.archived_at.is_none()
+                                && !t.title.is_empty()
+                                && format!("{}:{}", t.environment_id, t.id) != target
+                        })
+                        .map(|t| (t.environment_id.clone(), t.id.clone(), t.title.clone()))
+                        .collect()
+                });
+                items.extend(model::thread_items(&threads, &trigger.query));
+                items
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the open thread's provider can take a message into its
+    /// running turn; no session known reads as able.
+    pub(super) fn can_steer(&self, engine: &Engine) -> bool {
+        self.timeline
+            .and_then(|obj| {
+                crate::thread_view::timeline_model::TimelineModel::read(engine, obj, |t| {
+                    t.can_steer()
+                })
+            })
+            .unwrap_or(true)
     }
 
     /// The draft's instance with the skills and commands of the folder it
