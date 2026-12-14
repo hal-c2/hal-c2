@@ -352,6 +352,52 @@ defmodule HalC2.GitTest do
              System.cmd("timeout", ["10", "tail", "--pid=#{pid}", "-s", "0.05", "-f", "/dev/null"])
   end
 
+  # A network git that names no key still stops its children: a caller killed mid-fetch
+  # takes git and its ssh along, not git alone (hal-c2/hal-c2#2319). The remote is
+  # an ssh that records its pid and its parent's and then hangs.
+  test "a caller killed mid-fetch that named no key leaves no git or ssh running",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "repo")
+    File.mkdir_p!(repo)
+    {_, 0} = System.cmd("git", ["init", "--quiet", repo])
+
+    ssh = Path.join(dir, "ssh")
+    pids = Path.join(dir, "pids")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    echo "$$ $PPID" > #{sh(pids)}.tmp
+    mv #{sh(pids)}.tmp #{sh(pids)}
+    exec sleep 60
+    """)
+
+    File.chmod!(ssh, 0o755)
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        HalC2.Git.run(repo, ["fetch", "ssh://remote.invalid/repo"],
+          env: [
+            {"GIT_SSH_COMMAND", ssh},
+            {"GIT_CONFIG_GLOBAL", "/dev/null"},
+            {"GIT_CONFIG_NOSYSTEM", "1"}
+          ]
+        )
+      end)
+
+    {_, 0} =
+      System.cmd("timeout", ["10", "sh", "-c", "until [ -s #{sh(pids)} ]; do sleep 0.05; done"])
+
+    spawned = pids |> File.read!() |> String.split()
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}, 5_000
+
+    # Waits on each one's exit; `timeout` fails it (124) if it lives on.
+    for pid <- spawned do
+      wait = ["10", "tail", "--pid=#{pid}", "-s", "0.05", "-f", "/dev/null"]
+      assert {_, 0} = System.cmd("timeout", wait)
+    end
+  end
+
   # Exile stops its process with `:kill_timeout` when git is gone but its exit status
   # never arrives; a worktree setup's fetch took the setup down with it.
   test "git's Exile process stopping abnormally is an error, not the caller's exit",

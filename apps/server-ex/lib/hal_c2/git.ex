@@ -14,6 +14,11 @@ defmodule HalC2.Git do
   # `HalC2.Credo.WaitsInChangingCode`'s way; a helper past it is killed.
   @helper_wait 60_000
 
+  # A git that talks to a remote starts ssh, `git-remote-https` and credential helpers,
+  # which can hang on the network long after the caller is gone: such a run always
+  # stops its children, under a key of its own when the caller names none.
+  @network ~w(fetch pull push clone ls-remote)
+
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
   @doc """
@@ -32,8 +37,9 @@ defmodule HalC2.Git do
   when given, so multiple steps on one directory tree can share a single budget: past
   it git and what it started are killed
   and the run fails saying so) and `:stop_children` (a key: a git that does not
-  finish takes the programs it started with it before this returns; see
-  `stop_children/1`). Fails only when
+  finish, or whose caller dies, takes the programs it started with it before this
+  returns; see `stop_children/1`. A `fetch`, `pull`, `push`, `clone` or `ls-remote`
+  does so under a key of its own when none is given). Fails only when
   git cannot be started, will not exit, or runs past its timeout or its write
   bound, saying which.
   `Application.get_env(:hal_c2, :git_command)` stands in for `git`.
@@ -100,7 +106,7 @@ defmodule HalC2.Git do
       within(opts[:timeout] || :infinity, fn -> stream("git", argv, cwd, opts) end)
     end
 
-    key = opts[:stop_children]
+    key = opts[:stop_children] || network_key(args)
     # What git writes on disk is bounded as its output is: a watcher measures the
     # watched file or directory as git runs and kills its group past the bound, and
     # the growth is measured once more when it ends, for a git that finished
@@ -157,6 +163,10 @@ defmodule HalC2.Git do
       end
     end
   end
+
+  # `run/3`'s `:stop_children` for a network git whose caller named none.
+  defp network_key(args),
+    do: if(command_name(args) in @network, do: {__MODULE__, make_ref()})
 
   # The subcommand of `args` as a failure names it, past the `-c name=value`
   # pairs a caller may put first (a fetch's credential helper, say).
