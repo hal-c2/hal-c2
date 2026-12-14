@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35768
 #   https://github.com/pingdotgg/t3code/pull/33214
 #   https://github.com/pingdotgg/t3code/pull/33389
+#   https://github.com/pingdotgg/t3code/pull/27853
 #   https://github.com/pingdotgg/t3code/pull/29595
 #   https://github.com/pingdotgg/t3code/pull/23848
 #   https://github.com/pingdotgg/t3code/pull/25052
@@ -1274,3 +1275,11 @@ Feature: Threads that work on or link pull requests
     Given a local branch already owns the prefix intended for a fork pull request
     When the user opens the pull request in a worktree
     Then the worktree uses a free branch name and preserves the existing branch
+
+  # Upstream #27853: PR checkout respects restricted fetch mappings.
+  @backlog @mc @shared
+  Scenario: Checking out a pull request preserves restricted fetch rules
+    Given a GitHub remote fetches only selected branches excluding the pull request branch
+    When the user checks out that pull request
+    Then the new local branch tracks its remote branch
+    And only that branch is added to the existing fetch mappings

@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/30884
+#   https://github.com/pingdotgg/t3code/pull/26944
 #   https://github.com/pingdotgg/t3code/pull/26737
 #   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
@@ -468,3 +469,11 @@ Feature: Linking an MC to environments outside its cluster
   Scenario: Failed discovery explains each linked address
     When the MC cannot discover a linked environment at any suggested address
     Then the user sees which failure occurred at each address
+
+  # Upstream #26944: end obsolete link cards after a matching retry succeeds.
+  # MCs join by clustering and have no link requests.
+  @dropped @mc @shared
+  Scenario: A successful link retry resolves older matching requests
+    Given a thread is waiting to link a machine by name
+    When a second request for the same machine and access succeeds
+    Then the earlier request stops asking for input

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36608
+#   https://github.com/pingdotgg/t3code/pull/36604
 #   https://github.com/pingdotgg/t3code/pull/27215
 #   https://github.com/pingdotgg/t3code/pull/23219
 #   https://github.com/pingdotgg/t3code/pull/23690
@@ -613,3 +615,24 @@ Feature: Importing history from agents already used on this machine
     And the user later added more turns to that native transcript outside HAL-C2
     When the MC scans for sessions to re-import
     Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An import retry cannot certify incomplete history
+    Given a native session import saved its messages but failed before recording completion
+    When the session gains messages and the user retries the import
+    Then the changed session is skipped and remains unconfirmed
+
+  # Upstream #36604: partial import retries no longer certify missing messages.
+  @backlog @mc @shared @priority-high
+  Scenario: An unchanged partial import can finish without duplicate history
+    Given an import saved its messages but failed before recording completion
+    When the user retries with identical message counts, roles and text
+    Then the session is marked imported and each message appears once
+
+  # Upstream #36608: repeated imports reach older worktree history.
+  @backlog @mc @shared
+  Scenario: Repeated imports reach older worktree sessions
+    Given the newest native sessions were imported from worktrees of the project
+    When the user imports another batch for the project
+    Then older sessions are reached and the earlier imports keep their worktree directories

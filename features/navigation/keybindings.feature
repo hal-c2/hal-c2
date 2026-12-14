@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/26433
+#   https://github.com/pingdotgg/t3code/pull/28319
 #   https://github.com/pingdotgg/t3code/pull/23519
 #   https://github.com/pingdotgg/t3code/pull/19055
 #   https://github.com/pingdotgg/t3code/pull/19928
@@ -60,6 +61,12 @@ Feature: Keybindings
     Given a thread shortcut also moves the insertion point on macOS
     When the user invokes it while composing
     Then the app switches threads
+
+  # Upstream #28319: PageUp and PageDown shortcut labels no longer read Pageup and Pagedown.
+  @backlog @shared @priority-low
+  Scenario: Page keys keep their standard names
+    When the user reads shortcuts bound to PageUp and PageDown
+    Then the key names read "PageUp" and "PageDown"
 
   Rule: Every default binding runs its command in its context
 

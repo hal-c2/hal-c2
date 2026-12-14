@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36704
 #   https://github.com/pingdotgg/t3code/pull/26495
 #   https://github.com/pingdotgg/t3code/pull/27722
 #   https://github.com/pingdotgg/t3code/pull/23967
@@ -650,3 +651,10 @@ Feature: Creating threads
       | state    |
       | removed  |
       | archived |
+
+  # Upstream #36704: a timed-out Git check no longer turns off threads without a project until restart.
+  @backlog @mc @shared @priority-high
+  Scenario: A temporary Git timeout does not disable projectless threads
+    Given checking whether the MC home belongs to a repository timed out
+    When Git recovers and confirms the home is outside a repository
+    Then the user can start a thread without a project without restarting the MC

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36584
 #   https://github.com/pingdotgg/t3code/pull/32666
 #   https://github.com/pingdotgg/t3code/pull/22161
 #   https://github.com/pingdotgg/t3code/pull/24928
@@ -631,3 +632,10 @@ Feature: Using a terminal on a phone
     Given the shell has changed its title or rung the bell more than 64 times
     When the shell prints more output and the user closes the terminal
     Then the output is shown and the terminal closes without the app freezing
+
+  # Upstream #36584: launch terminal commands after the measured resize.
+  @backlog @mobile
+  Scenario: A launch command waits for the current terminal size
+    When the phone opens a terminal with a command that depends on its width
+    Then the command waits for the latest resize on that attachment to succeed
+    And an earlier or failed resize cannot start it

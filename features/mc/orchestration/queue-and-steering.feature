@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36677
 #   https://github.com/pingdotgg/t3code/pull/34581
 #   https://github.com/pingdotgg/t3code/pull/27141
 #   https://github.com/pingdotgg/t3code/pull/27221
@@ -741,3 +742,11 @@ Feature: Queueing, steering and restarting
     When the user steers "t1" with "use pnpm"
     Then "use pnpm" is delivered to the turn as soon as it starts
     And it does not wait for the turn to end
+
+  # Upstream #36677: Resume keeps unaccepted replacement images.
+  @backlog @mc @shared @priority-high
+  Scenario: Resume sends an unaccepted replacement with its images
+    Given the user restarted a turn with replacement text and an image and stopped it before acceptance
+    When the user resumes the turn
+    Then the provider receives the replacement text and image as the current request
+    And later resumes do not resend accepted input

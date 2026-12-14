@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36590
 #   https://github.com/pingdotgg/t3code/pull/34346
 #   https://github.com/pingdotgg/t3code/pull/21258
 #   https://github.com/pingdotgg/t3code/pull/17132
@@ -371,3 +372,10 @@ Feature: Exploring project files
     Given a project has many expanded folders saved in the Files tree
     When the Files tree remounts
     Then every saved expanded folder is restored without overflowing or losing state
+
+  # Upstream #36590: recreated folders no longer show deleted files.
+  @backlog @shared
+  Scenario: A recreated folder shows only its new contents
+    Given the user viewed a folder that was deleted and recreated under the same name
+    When an old listing arrives after the replacement appears
+    Then opening the folder shows only the replacement's files

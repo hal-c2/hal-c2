@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27109
 #   https://github.com/pingdotgg/t3code/pull/22352
 #   https://github.com/pingdotgg/t3code/pull/10439 (find in thread)
 #   https://github.com/pingdotgg/t3code/pull/14658
@@ -292,3 +293,9 @@ Feature: Searching threads
     Given a turn has an empty assistant text reply alongside an inline HTML render or MCP app
     When the user searches the thread for "empty response"
     Then that turn is not matched as "(empty response)"
+
+  # Upstream #27109: picking a sidebar search result scrolls the list to that thread.
+  @backlog @shared @priority-high
+  Scenario: Selecting a search result brings the thread into view
+    When the user chooses a sidebar search result for a thread outside the visible list
+    Then the search clears and the list scrolls to the opened thread

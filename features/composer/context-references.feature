@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25445
 #   https://github.com/pingdotgg/t3code/pull/34181
 #   https://github.com/pingdotgg/t3code/pull/32702
 #   https://github.com/pingdotgg/t3code/pull/34479
@@ -1280,3 +1281,10 @@ Feature: Referencing files, skills, commands and context
     And pull request 11 updated at "2026-04-01T10:00:00Z"
     When the user types "#"
     Then pull request 11 is offered before pull request 10
+
+  # Upstream #25445: manual compaction counts history beyond the loaded page.
+  @backlog @shared @priority-high
+  Scenario: Manual compaction counts earlier pages
+    Given a thread has user messages only before the loaded page of history
+    When the user asks which commands are available
+    Then the user can compact the conversation

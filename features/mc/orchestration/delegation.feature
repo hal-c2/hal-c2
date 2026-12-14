@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24475
 #   https://github.com/pingdotgg/t3code/pull/32573
 #   https://github.com/pingdotgg/t3code/pull/33426
 #   https://github.com/pingdotgg/t3code/pull/33420
@@ -1621,3 +1622,17 @@ Feature: Delegating tasks to subagents
     When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
     Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
     And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
+
+  # Upstream #24475: task_status says starting until the child's provider starts.
+  @backlog @mc @priority-high
+  Scenario: A delegated task distinguishes startup from running
+    Given a child has finished preparing but its provider has yet to start the turn
+    Then delegate_task and task_status report "starting"
+    When the provider starts the turn
+    Then task_status reports "running"
+
+  # Upstream #24475: task_status says starting until the child's provider starts.
+  @backlog @mc @priority-high
+  Scenario: Workspace preparation counts as active delegated work
+    When a child is preparing its worktree for a delegated task
+    Then task_status reports "running" while that work is under way

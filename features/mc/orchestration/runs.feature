@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/31038
+#   https://github.com/pingdotgg/t3code/pull/36635
+#   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -923,3 +925,24 @@ Feature: Runs and turns
     Given the user chooses Force stop on a turn with another message queued
     When the follow-up starts on the same session before cleanup finishes
     Then the follow-up keeps running on that session
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @mc @shared @priority-high
+  Scenario: Resume explains when the provider cannot continue natively
+    Given a stopped thread has no unsent request and its provider lacks native resume
+    When the user chooses Resume
+    Then the user sees why resume is unavailable and no message is added
+
+  # Upstream #36526: resume stopped provider threads natively.
+  @backlog @mc @shared @priority-high
+  Scenario: Resume uses the original unsent request
+    Given a provider never accepted the request before the user stopped the turn
+    When the user chooses Resume
+    Then the composer retains the original request and the provider receives it
+
+  # Upstream #36635: a locked database no longer leaves a thread stuck in "starting".
+  @backlog @mc @shared @priority-high
+  Scenario: A temporary database lock cannot strand a turn in startup
+    Given a database lock prevented recording the outcome of a failed turn start
+    When the lock clears
+    Then the MC can retry or report failure and the thread leaves "starting"

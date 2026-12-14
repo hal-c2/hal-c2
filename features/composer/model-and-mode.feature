@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35658
+#   https://github.com/pingdotgg/t3code/pull/36621
 #   https://github.com/pingdotgg/t3code/pull/27859
 #   https://github.com/pingdotgg/t3code/pull/25511
 #   https://github.com/pingdotgg/t3code/pull/28044
@@ -1176,3 +1177,10 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user sends the first message
     Then the choice uses fresh load readings and the chosen machine's context
     And the selected models and worktree base are preserved
+
+  # Upstream #36621: model picks no longer inherit another model’s traits.
+  @backlog @shared @priority-high
+  Scenario: A newly chosen model starts with its own traits
+    Given the current model uses high effort and another model has no remembered traits
+    When the user switches to that other model
+    Then the composer uses the new model's defaults

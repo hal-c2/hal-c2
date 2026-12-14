@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36695
+#   https://github.com/pingdotgg/t3code/pull/24047
 #   https://github.com/pingdotgg/t3code/pull/33581
 #   https://github.com/pingdotgg/t3code/pull/22107
 #   https://github.com/pingdotgg/t3code/pull/18716
@@ -115,6 +117,14 @@ Feature: Pushing, pulling and guarding the default branch
       | "acme/shop" only         | feature/tax        |
       | "forker/shop" only       | forker:feature/tax |
       | both of them             | forker:feature/tax |
+
+  # Upstream #36695: publish Create PR branches to split push URLs.
+  # This would change the base-only case of hal-c2#1887 above.
+  @backlog @mc @shared @priority-high
+  Scenario: Create PR publishes to a separate push address
+    Given the branch is level with its upstream in the fetch repository but absent from the push repository
+    When the user creates a pull request
+    Then the branch is published to the push repository before the pull request opens
 
   @mc
   Scenario: Pushing an up to date branch does nothing
@@ -314,3 +324,17 @@ Feature: Pushing, pulling and guarding the default branch
     Given a repository uses slow checkout filters such as Git LFS that take longer than 30 seconds
     When the MC runs an automatic pull or refreshes a pull request branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
+
+  # Upstream #24047: honor the configured push remote on tracked branches.
+  @backlog @mc @shared @priority-high
+  Scenario: A tracked branch honours its configured push remote
+    Given "topic" tracks "origin/topic" but Git is configured to push to "fork"
+    When the user pushes "topic"
+    Then the commits go to "fork/topic" and the branch still tracks "origin/topic"
+
+  # Upstream #24047: honor the configured push remote on tracked branches.
+  @backlog @mc @shared @priority-high
+  Scenario: Push and create PR checks the configured destination
+    Given "topic" matches its upstream but the configured push remote lacks the branch
+    When the user pushes and creates a pull request
+    Then the new pull request uses the newly published branch on the push remote as its head

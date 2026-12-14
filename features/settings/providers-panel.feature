@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35612
 #   https://github.com/pingdotgg/t3code/pull/29627
 #   https://github.com/pingdotgg/t3code/pull/26823
 #   https://github.com/pingdotgg/t3code/pull/23183
@@ -57,6 +58,13 @@ Feature: Providers settings panel
 
   Background:
     Given the user has opened the Providers settings for the environment "Laptop"
+
+  # Upstream #35612: re-picking the current model in Settings keeps its traits.
+  @backlog @shared @priority-high
+  Scenario: Choosing the current model again keeps its traits
+    Given the user set the default model's effort to High in Settings
+    When the user chooses the same model again
+    Then its effort remains High
 
   Rule: Choosing the environment and refreshing
 

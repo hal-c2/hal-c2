@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35769
 #   https://github.com/pingdotgg/t3code/pull/35718
+#   https://github.com/pingdotgg/t3code/pull/25472
 #   https://github.com/pingdotgg/t3code/pull/32927
 #   https://github.com/pingdotgg/t3code/pull/32934
 #   https://github.com/pingdotgg/t3code/pull/27778
@@ -973,3 +974,10 @@ Feature: Worktrees and setup scripts
     Given a thread's worktree and branch are gone and its only remote is "upstream"
     When the user restores the worktree
     Then the branch starts at its pushed tip on "upstream"
+
+  # Upstream #25472: setup scripts complete with shell line editors.
+  @backlog @mc @shared @priority-high
+  Scenario: A Bash line editor lets worktree setup finish
+    Given the worktree uses Bash with a multiline command editor enabled
+    When its multiline setup script succeeds
+    Then setup reports success and the waiting agent starts

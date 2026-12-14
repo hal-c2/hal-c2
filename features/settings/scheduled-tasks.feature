@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/27220
 #   https://github.com/pingdotgg/t3code/pull/31379
 #   https://github.com/pingdotgg/t3code/pull/29476
 #   https://github.com/pingdotgg/t3code/pull/24149
@@ -57,6 +58,12 @@ Feature: Scheduled tasks
 
   Background:
     Given an MC with a project "api"
+
+  # Upstream #27220: scheduled-task edits made in quick succession are no longer lost.
+  @backlog @mobile @priority-high
+  Scenario: Saving immediately preserves consecutive phone edits
+    When the user changes a scheduled task's prompt and schedule in quick succession and saves immediately on the phone
+    Then reopening the task shows both changes
 
   Rule: The MC runs tasks on their schedule
 

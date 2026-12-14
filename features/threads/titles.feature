@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36637
 #   https://github.com/pingdotgg/t3code/pull/33418
 #   https://github.com/pingdotgg/t3code/pull/27287
 #   https://github.com/pingdotgg/t3code/pull/23171
@@ -298,3 +299,10 @@ Feature: Thread titles
     Then an error toast or mobile alert reports the failure reason
     When bulk title regeneration fails for 2 of 2 selected threads on desktop
     Then a single summary toast reports "Failed to regenerate 2 of 2 thread titles"
+
+  # Upstream #36637: regenerate titles on fresh run forks.
+  @backlog @mc @shared
+  Scenario: A new fork can regenerate its title from inherited conversation
+    Given a fork has inherited messages and no follow-up yet
+    When the user regenerates its title
+    Then the title uses the conversation up to the fork point

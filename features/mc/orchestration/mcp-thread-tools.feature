@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/33428
+#   https://github.com/pingdotgg/t3code/pull/27814
+#   https://github.com/pingdotgg/t3code/pull/36610
 #   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
@@ -930,3 +932,16 @@ Feature: Agents working with threads through MCP tools
     When an agent reads a long thread without a position
     Then the newest items arrive in chronological order within a 30,000-character target, always including at least one item
     And the agent can page backwards from the earliest returned position
+
+  # Upstream #36610: thread reads wait for pending background work.
+  @backlog @mc @priority-high
+  Scenario: Reading a thread waits for required background work
+    Given the root turn ended successfully with a background subagent holding completion
+    When an agent reads the thread
+    Then the read reports waiting just as the thread list does
+
+  # Upstream #27814: t3_thread_list clamps an oversized limit instead of failing.
+  @backlog @mc @priority-high
+  Scenario: An oversized thread list request uses the largest page
+    When an agent lists threads with a limit of 500
+    Then the request succeeds with a limit of 100 and more threads can be read on subsequent pages

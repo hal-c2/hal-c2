@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29143
 #   https://github.com/pingdotgg/t3code/pull/24482
 #   https://github.com/pingdotgg/t3code/pull/25532
 #   https://github.com/pingdotgg/t3code/pull/33126
@@ -1732,3 +1733,22 @@ Feature: Writing to an agent from a phone
     Given the user has a multi-line draft in the Android composer with the caret near the top
     When the user drags to scroll through the draft
     Then the text scrolls without moving the caret into the scrolled viewport
+
+  # Upstream #29143: drop duplicate attachments, as on web.
+  @backlog @mobile @priority-high
+  Scenario: Selecting the same attachment twice counts it once
+    When the user adds photos or files with matching names, types and sizes in one selection or across selections
+    Then only one copy is attached and counts towards the limit
+
+  # Upstream #29143: drop duplicate attachments, as on web.
+  @backlog @mobile @priority-high
+  Scenario: A failed send restores every original attachment
+    Given a phone draft already includes duplicate attachments
+    When sending fails
+    Then the restored draft keeps all attachments including duplicates
+
+  # Upstream #29143: drop duplicate attachments, as on web.
+  @backlog @mobile @priority-high
+  Scenario: Duplicate review and question attachments count once
+    When the user attaches the same file twice to a review comment or a question answer
+    Then only one copy counts towards the attachment limit

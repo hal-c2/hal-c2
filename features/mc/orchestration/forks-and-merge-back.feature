@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36657
 #   https://github.com/pingdotgg/t3code/pull/27729
 #   https://github.com/pingdotgg/t3code/pull/29572
 #   https://github.com/pingdotgg/t3code/pull/24014
@@ -364,3 +365,10 @@ Feature: Forking a thread and merging work back
     When the user deletes the source thread
     Then the referenced files remain intact so the live fork can still render them
     And once the last live fork referencing them is also deleted, the files are cleaned up
+
+  # Upstream #36657: retained forks keep inherited shell item counts after source deletion.
+  @backlog @mc @shared
+  Scenario: Deleting a source preserves inherited item counts
+    Given a fork and its nested fork retain the source conversation
+    When the user deletes the source and lists threads
+    Then each fork's item count still matches its visible history

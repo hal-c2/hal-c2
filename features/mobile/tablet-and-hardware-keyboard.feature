@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/29496
+#   https://github.com/pingdotgg/t3code/pull/26923
 #   https://github.com/pingdotgg/t3code/pull/27894
 #   https://github.com/pingdotgg/t3code/pull/24985
 #   https://github.com/pingdotgg/t3code/pull/28825
@@ -818,3 +819,10 @@ Feature: Tablet layout and hardware keyboards
   Scenario: Reading a thread on a touch tablet leaves the keyboard closed
     When the user opens a thread on a touch tablet in landscape
     Then the on-screen keyboard stays closed until the user chooses to type
+
+  # Upstream #26923: keep the thread column out of the iPhone Duo fold.
+  @backlog @mobile @priority-low
+  Scenario: A thread stays clear of a wide fold
+    Given the phone is bent like a book with a wide crease
+    When the user reads a thread with the thread list shown or hidden
+    Then the conversation and composer stay entirely on one side of the crease

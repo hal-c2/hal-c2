@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35680
+#   https://github.com/pingdotgg/t3code/pull/30290
+#   https://github.com/pingdotgg/t3code/pull/24042
 #   https://github.com/pingdotgg/t3code/pull/21652
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/32833
@@ -1639,3 +1641,15 @@ Feature: Tool calls and file changes
   Scenario: MCP downloads keep whole characters
     When an MCP app offers a filename of 199 ASCII letters followed by an emoji
     Then the suggested download name ends after the 199 letters
+
+  # Upstream #24042: PASS and FAIL badges stay readable in dark command output.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Command badges stay readable on dark themes
+    When command output shows PASS and FAIL on coloured backgrounds
+    Then the fallback text colour gives at least 3:1 contrast against each background
+
+  # Upstream #30290: file changes with an empty list keep their file name.
+  @backlog @mc @shared @priority-high
+  Scenario: An empty change list keeps the reported filename
+    Given the provider reports a file change for "report.md" with an empty list of changes
+    Then the work log and handoff history both name "report.md"

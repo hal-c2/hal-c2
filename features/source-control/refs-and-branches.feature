@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/commit/7bf2a43c09855965bf740f2f204809a2075bc807
+#   https://github.com/pingdotgg/t3code/pull/36626
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -547,3 +548,10 @@ Feature: Picking, switching and creating branches
     When the user switches to "upstream/feature"
     Then the switch is refused with HEAD still attached to the original branch
     And local changes and the existing branch are untouched
+
+  # Upstream #36626: cached refs include a newly checked-out external branch.
+  @backlog @mc
+  Scenario: A branch checked out elsewhere appears as current
+    Given the list of branches was cached before a new branch was created and checked out outside HAL-C2
+    When an agent lists worktrees
+    Then the new branch appears as current

@@ -3,6 +3,9 @@
 #   https://github.com/pingdotgg/t3code/pull/35914
 #   https://github.com/pingdotgg/t3code/pull/35859
 #   https://github.com/pingdotgg/t3code/pull/33243
+#   https://github.com/pingdotgg/t3code/pull/36712
+#   https://github.com/pingdotgg/t3code/pull/28103
+#   https://github.com/pingdotgg/t3code/pull/24006
 #   https://github.com/pingdotgg/t3code/pull/32190
 #   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
@@ -2043,3 +2046,21 @@ Feature: Formatted messages
   Scenario: Copying a whole warning preserves its Markdown
     When the user copies a complete warning from a reply
     Then the copied Markdown includes the quoted [!WARNING] marker and its body
+
+  # Upstream #24006: one-letter link schemes no longer become file links on Windows.
+  @backlog @desktop @priority-high
+  Scenario: A one-letter link scheme cannot open a local Windows file
+    When a Windows user reads a Markdown link to "d:alert(1)"
+    Then the link is not offered as a file on drive D
+
+  # Upstream #28103: preserve literal ampersands in citation Markdown paths.
+  @backlog @plugin-codex @shared @priority-high
+  Scenario: Copied Codex citations preserve literal ampersands
+    When the user copies a Codex citation for "a&copy;.txt" as Markdown and opens the copied link
+    Then it points to "a&copy;.txt" with the original line number
+
+  # Upstream #36712: copied inline code keeps meaningful edge spaces.
+  @backlog @shared
+  Scenario: Copying inline code preserves meaningful spaces
+    When the user copies inline code as Markdown with a space on each side of its text
+    Then rendering the copied Markdown keeps both spaces inside the code

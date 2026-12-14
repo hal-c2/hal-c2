@@ -1,6 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35755
 #   https://github.com/pingdotgg/t3code/pull/23420
+#   https://github.com/pingdotgg/t3code/pull/36578
 #   https://github.com/pingdotgg/t3code/pull/30889
 #   https://github.com/pingdotgg/t3code/pull/34597
 #   https://github.com/pingdotgg/t3code/pull/27310
@@ -291,6 +292,7 @@ Feature: Follow-ups while the agent is working
     Then the user sees an "error" toast "Could not save the edited queued message." saying "run already started"
     And the composer holds "fix all typos"
 
+  # Upstream #36578: Recovery keeps the whole edit when the composer was empty.
   @desktop
   Scenario: An edit whose message starts running is kept when the draft was empty
     Given "fix typo" is queued
@@ -300,6 +302,7 @@ Feature: Follow-ups while the agent is working
     Then the user sees an "info" toast "Queued message is no longer queued" saying "Your unsaved edit was kept in the composer."
     And the composer holds "fix all typos"
 
+  # Upstream #36578: Recovery protects an occupied composer.
   @desktop
   Scenario: An edit whose message starts running is dropped when the draft had text
     Given "fix typo" is queued
@@ -754,6 +757,20 @@ Feature: Follow-ups while the agent is working
     When the user stops a turn with a queued follow-up
     Then Resume becomes available in place of Stop but ignores presses for 500 milliseconds
     And a press after that interval resumes the queue
+
+  # Upstream #36578: recovered queued edits keep their mentions and context.
+  @backlog @shared @priority-high
+  Scenario: Recovering a queued edit keeps the whole request
+    Given the user is editing a queued message and the thread draft is empty
+    When the queued message starts or is cancelled elsewhere
+    Then the draft recovers the edit with its mentions, context, replies and attachments
+    And the thread keeps its chosen model and mode
+
+  # Upstream #36578: recovered queued edits keep their mentions and context.
+  @backlog @shared @priority-high
+  Scenario: Recovered edits respect upload ownership
+    When a recovered queued edit contains a file uploaded to another environment
+    Then the file must be uploaded again or reattached before sending
 
   # Blocked on Claude's goals: the MC drives Codex's ("/goal drives Codex's own goal",
   # providers/codex.feature), but "Claude's goal shows as a work state"

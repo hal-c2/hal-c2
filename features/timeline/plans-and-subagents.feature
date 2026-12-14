@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35333
 #   https://github.com/pingdotgg/t3code/pull/25325
 #   https://github.com/pingdotgg/t3code/pull/22064
 #   https://github.com/pingdotgg/t3code/pull/31888
@@ -1491,3 +1492,10 @@ Feature: Plans and subagents
     Given a Claude workflow has more members than it runs at once
     When the user looks at the workflow's members
     Then the members still waiting show as queued, with no running timer
+
+  # Upstream #35333: subagent hover cards show reasoning effort again.
+  @backlog @mc @shared
+  Scenario: Finished delegated tasks retain reasoning effort
+    Given a delegated task finished before the user opened the thread
+    When the user inspects the subagent's lineage
+    Then its model appears with the effort chosen for that task

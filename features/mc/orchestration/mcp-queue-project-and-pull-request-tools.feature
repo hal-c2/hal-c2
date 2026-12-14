@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29149
 #   https://github.com/pingdotgg/t3code/pull/27588
 #   https://github.com/pingdotgg/t3code/pull/18143
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -453,3 +454,9 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Given the agent of "caller" clones a repository that takes five minutes to transfer
     Then the clone keeps running until git finishes
     And a clone that does time out fails saying it timed out
+
+  # Upstream #29149: a null model selection options value is treated as omitted.
+  @backlog @mc @priority-high
+  Scenario: A project model accepts null options
+    When an agent updates the project's default model with null options
+    Then the update succeeds as if the options were omitted

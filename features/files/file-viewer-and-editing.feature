@@ -1,5 +1,12 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/29409
+#   https://github.com/pingdotgg/t3code/pull/36703
+#   https://github.com/pingdotgg/t3code/pull/36685
+#   https://github.com/pingdotgg/t3code/pull/36689
+#   https://github.com/pingdotgg/t3code/pull/36664
+#   https://github.com/pingdotgg/t3code/pull/36613
+#   https://github.com/pingdotgg/t3code/pull/36595
+#   https://github.com/pingdotgg/t3code/pull/36602
 #   https://github.com/pingdotgg/t3code/pull/27353
 #   https://github.com/pingdotgg/t3code/pull/34360
 #   https://github.com/pingdotgg/t3code/pull/34578
@@ -126,6 +133,49 @@ Feature: Viewing and editing files
   Background:
     Given a connected environment with the project "shop"
     And "shop" holds the text file "src/app.ts"
+
+  # Upstream #36602: preserve saved notebook traceback frame boundaries.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Notebook tracebacks keep separate frames
+    When the user previews a saved notebook error whose frames lack trailing newlines
+    Then each frame starts on its own line without extra blank lines between terminated frames
+
+  # Upstream #36595: preserve literal entities in EPUB CDATA.
+  @backlog @desktop @mobile @priority-low
+  Scenario: EPUB examples preserve literal entities
+    When the user previews an EPUB that shows "&amp;" inside CDATA
+    Then the example reads "&amp;" exactly as written
+
+  # Upstream #36613: open colon-number project folders correctly in VS Code.
+  @backlog @mc @desktop @priority-low
+  Scenario: VS Code opens a folder whose name ends in a colon and digits
+    When the user opens the existing project folder "build:2026" in VS Code
+    Then a new window opens the entire folder "build:2026"
+
+  # Upstream #36664: saved files show external edits after a failed reload.
+  @backlog @desktop @mobile @priority-high
+  Scenario: A failed reload after saving does not hide later changes
+    Given a file was saved but reloading it failed
+    When another editor changes the file and the next reload succeeds
+    Then the external changes appear unless the user has newer unsaved edits
+
+  # Upstream #36689: show repeated table rows and cells in ODT previews.
+  @backlog @desktop @mobile @priority-low
+  Scenario: ODT tables show repeated rows and cells
+    When the user previews an ODT table with repeated rows and cells
+    Then the table reads as if each row and cell had been written out
+
+  # Upstream #36685: ODS time cells without display text show their value.
+  @backlog @desktop @mobile @priority-low
+  Scenario: ODS time cells display their stored value
+    When the user previews a sheet containing only time cells without display text
+    Then the sheet shows the stored times
+
+  # Upstream #36703: notebook previews strip ANSI colors from saved tracebacks.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Notebook errors omit terminal colour codes
+    When the user previews a saved IPython traceback with ANSI colours
+    Then the error text is readable without the escape sequences
 
   Rule: Reading
 

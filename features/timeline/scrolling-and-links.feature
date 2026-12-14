@@ -2,6 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27209
 #   https://github.com/pingdotgg/t3code/pull/33036
 #   https://github.com/pingdotgg/t3code/pull/32334
+#   https://github.com/pingdotgg/t3code/pull/24045
 #   https://github.com/pingdotgg/t3code/pull/23486
 #   https://github.com/pingdotgg/t3code/pull/32830
 #   https://github.com/pingdotgg/t3code/pull/30709
@@ -1026,3 +1027,10 @@ Feature: Moving through a thread and following links
     Given the user focuses the conversation by clicking empty space or using F6
     When the user presses an arrow or page key
     Then the conversation scrolls in the requested direction
+
+  # Upstream #24045: horizontal table scrolling preserves timeline follow.
+  @backlog @shared @priority-high
+  Scenario: Scrolling across a wide table keeps following the reply
+    Given the timeline is following a streaming reply
+    When the user scrolls horizontally across a table with a slight upward drift
+    Then the timeline keeps following new text

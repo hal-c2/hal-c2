@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28095
+#   https://github.com/pingdotgg/t3code/pull/36576
 #   https://github.com/pingdotgg/t3code/pull/27941
 #   https://github.com/pingdotgg/t3code/pull/32932
 #   https://github.com/pingdotgg/t3code/pull/27100
@@ -923,6 +925,7 @@ Feature: Browsing pull requests
     Then pull requests labelled "bug" are listed
     And only the word "tax" is searched for
 
+  # Upstream #28095: Unrecognised review and checks values remain search text.
   @backlog @desktop
   Scenario Outline: A qualifier the search cannot apply stays as words
     Given the user is on the pull requests page
@@ -934,6 +937,8 @@ Feature: Browsing pull requests
       | typed          |
       | draft:maybe    |
       | review:unknown |
+      | review:constructor |
+      | checks:__proto__ |
       | status:        |
       | -author:octo   |
       | -draft:true    |
@@ -2579,3 +2584,10 @@ Feature: Browsing pull requests
       | query       |
       | author=4089 |
       | labels=4089 |
+
+  # Upstream #36576: preserve .git in Azure DevOps repository names.
+  @backlog @mc @shared
+  Scenario: Azure DevOps keeps a literal .git in a repository name
+    Given an Azure DevOps project contains both "Tool.git" and "Tool"
+    When the user lists pull requests for "Tool.git"
+    Then only pull requests for "Tool.git" appear
