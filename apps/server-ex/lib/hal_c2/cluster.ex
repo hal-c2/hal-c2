@@ -6,8 +6,9 @@ defmodule HalC2.Cluster do
   Each MC has its own self-signed certificate (`<data>/cluster/mc.pem`), made on
   first start and never changed, for `<environment id>.hal-c2`; the MC is
   `hal_c2@<environment id>.hal-c2`. A handshake succeeds only when the peer's
-  certificate is a member's (`verify_peer/3` checks its fingerprint against the pins
-  taken from `members.json`), so no CA is needed and a change of membership applies
+  certificate is a member's and names that member (`verify_peer/3` checks its
+  fingerprint against the pins taken from `members.json`, each bound to its member's
+  id), so no CA is needed and a change of membership applies
   from the next handshake.
 
   Members on different HAL-C2 versions connect and join like any others: the cookie is
@@ -42,6 +43,8 @@ defmodule HalC2.Cluster do
   whenever they change here (`share_settings/0`). Only members are told them and only
   a member's are taken up, so a removed machine stops sharing with the rest at once.
   """
+
+  require Logger
 
   use GenServer
 
@@ -433,11 +436,23 @@ defmodule HalC2.Cluster do
 
   @doc false
   # The distribution handshake's `verify_fun` (see `ssl_dist_conf/1`): a certificate
-  # passes only if a member's fingerprint is pinned for it. Members' certificates are
-  # self-signed, so the path check reports them as a self-signed or unknown issuer.
+  # passes only if it names exactly the member whose fingerprint is pinned for it, so a
+  # member's key cannot stand in for another member. Which MC name a connection may
+  # then claim is narrowed to the certificate's host by `net_kernel`'s allowed list
+  # (`Distribution.allow/1`). Members' certificates are self-signed, so the path check
+  # reports them as a self-signed or unknown issuer.
   def verify_peer(cert, {:bad_cert, reason}, state)
       when reason in [:selfsigned_peer, :unknown_ca],
       do: check_pin(cert, state)
+
+  def verify_peer(cert, {:bad_cert, :hostname_check_failed}, _state) do
+    Logger.warning(
+      "cluster: refused a certificate pinned for #{inspect(pinned_ids(cert))} " <>
+        "presented in place of another member"
+    )
+
+    {:fail, :hostname_check_failed}
+  end
 
   def verify_peer(_cert, {:bad_cert, reason}, _state), do: {:fail, reason}
   def verify_peer(_cert, {:extension, _}, state), do: {:unknown, state}
@@ -445,11 +460,42 @@ defmodule HalC2.Cluster do
   def verify_peer(cert, :valid_peer, state), do: check_pin(cert, state)
 
   defp check_pin(cert, state) do
-    if :ets.member(@table, {:pin, fingerprint(cert)}),
-      do: {:valid, state},
-      else: {:fail, :not_a_member}
+    case pinned_ids(cert) do
+      [] ->
+        {:fail, :not_a_member}
+
+      ids ->
+        if Enum.any?(ids, &(cert_hosts(cert) == [host(&1)])) do
+          {:valid, state}
+        else
+          Logger.warning(
+            "cluster: refused a certificate naming #{inspect(cert_hosts(cert))}: " <>
+              "its key is pinned for #{inspect(ids)}"
+          )
+
+          {:fail, :not_its_member}
+        end
+    end
   rescue
     ArgumentError -> {:fail, :not_a_member}
+  end
+
+  defp pinned_ids(cert) do
+    for {{:pin, _fp, id}, true} <- :ets.match_object(@table, {{:pin, fingerprint(cert), :_}, :_}),
+        do: id
+  rescue
+    ArgumentError -> []
+  end
+
+  # The hosts a certificate is issued to: its DNS names, or its common name without any.
+  defp cert_hosts(cert) do
+    case X509.Certificate.extension(cert, :subject_alt_name) do
+      {:Extension, _, _, names} ->
+        for {:dNSName, name} <- names, do: to_string(name)
+
+      nil ->
+        cert |> X509.Certificate.subject() |> X509.RDNSequence.get_attr(:commonName)
+    end
   end
 
   @doc "The SHA-256 of a certificate's DER, as members record it."
@@ -779,8 +825,16 @@ defmodule HalC2.Cluster do
   defp commit(state) do
     save(state.dir, state.members)
     members = for {id, entry} <- state.members, member?(entry), into: %{}, do: {id, entry}
-    pins = for {_id, entry} <- members, do: {{:pin, entry["fingerprint"]}, true}
-    stale = :ets.match_object(@table, {{:pin, :_}, :_}) -- pins
+    # Each pin is bound to the member it was issued to. The member table already pairs
+    # every id with its fingerprint, so pins stored before they were bound migrate here
+    # on the first commit after an upgrade, with no change to how MCs join.
+    pins = for {id, entry} <- members, do: {{:pin, entry["fingerprint"], id}, true}
+
+    stale =
+      :ets.match_object(@table, {{:pin, :_}, :_}) ++
+        :ets.match_object(@table, {{:pin, :_, :_}, :_})
+
+    stale = stale -- pins
     :ets.insert(@table, pins)
     for pin <- stale, do: :ets.delete_object(@table, pin)
 
@@ -791,6 +845,7 @@ defmodule HalC2.Cluster do
     # Its projects and threads leave the sidebar with it.
     for {id, entry} <- state.members, not member?(entry), do: HalC2.Shell.forget(id)
 
+    if state.off == nil, do: state.transport.allow(Map.keys(members))
     state
   end
 

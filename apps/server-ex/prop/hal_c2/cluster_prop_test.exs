@@ -45,7 +45,20 @@ defmodule HalC2.ClusterPropTest do
   @moduletag :capture_log
 
   @ids ["m1", "m2", "m3", "Bad_id"]
-  @fingerprints for c <- ~w(a b c), do: String.duplicate(c, 64)
+  # Real certificates, each issued to one of the machines as `HalC2.Cluster` makes them,
+  # so a member can be admitted with a certificate issued to another: it holds that
+  # machine's key.
+  @certs (for id <- ~w(m1 m2 m3) do
+            host = Cluster.host(id)
+            key = X509.PrivateKey.new_ec(:secp256r1)
+
+            X509.Certificate.self_signed(key, "/CN=#{host}",
+              extensions: [subject_alt_name: X509.Certificate.Extension.subject_alt_name([host])]
+            )
+            |> X509.Certificate.to_der()
+            |> then(&{id, &1})
+          end)
+  @fingerprints for {_id, der} <- @certs, do: Cluster.fingerprint(X509.Certificate.from_der!(der))
 
   property "the cluster's members are the ones its table says, wherever they are read",
     numtests: HalC2.Prop.numtests(100),
@@ -87,6 +100,7 @@ defmodule HalC2.ClusterPropTest do
       {3, {:call, __MODULE__, :switch, [oneof([any_id | known]), boolean()]}},
       {4, {:call, __MODULE__, :gossip, [gossip_entries(state)]}},
       {3, {:call, __MODULE__, :nodeup, [oneof(["stranger" | @ids])]}},
+      {3, {:call, __MODULE__, :present, [oneof(Enum.map(@certs, &elem(&1, 0))), oneof(@ids)]}},
       {2, {:call, __MODULE__, :peers, []}},
       {2, {:call, __MODULE__, :status, []}},
       {2, {:call, __MODULE__, :tick, []}},
@@ -307,6 +321,19 @@ defmodule HalC2.ClusterPropTest do
       observed?(state, state, seen)
   end
 
+  # A machine presents the certificate issued to `holder` and claims to be `claimed`. It
+  # is admitted as `claimed` only if that is a member pinned to this very certificate
+  # and the certificate is issued to it; a member admitted with a key issued to someone
+  # else is admitted as no one.
+  def postcondition(state, {:call, _, :present, [holder, claimed]}, {result, seen}) do
+    fp = fingerprint_of(holder)
+    pinned = for {id, %{member: true, fp: ^fp}} <- state.members, do: id
+
+    result.server == holder in pinned and
+      result.admitted == (holder == claimed and claimed in pinned) and
+      observed?(state, state, seen)
+  end
+
   def postcondition(state, {:call, _, :peers, []}, {result, seen}) do
     expected = for {id, %{member: true} = m} <- state.members, do: {id, m.addresses}
     Enum.sort(result) == Enum.sort(expected) and observed?(state, state, seen)
@@ -347,10 +374,16 @@ defmodule HalC2.ClusterPropTest do
     do: observed?(state, next_state(state, result, call), seen)
 
   # What holds after every command: the pins are exactly the members' certificates and
-  # this machine's, only members stay connected, and whatever table went out to a
-  # member is the one the model has, never one from before the change.
+  # this machine's, each bound to its member, every member may connect under its own
+  # name, only members stay connected, and whatever table went out to a member is the
+  # one the model has, never one from before the change.
   defp observed?(state, next, seen) do
-    pins = for {_, %{member: true, fp: fp}} <- next.members, into: MapSet.new([seen.fp]), do: fp
+    pins =
+      for {id, %{member: true, fp: fp}} <- next.members,
+          into: MapSet.new([{seen.fp, state.own}]),
+          do: {fp, id}
+
+    members = for {id, %{member: true}} <- next.members, do: id
     connected = MapSet.new(next.connected, &Cluster.mc_name/1)
     tables = for {_mc, {:merge, table}} <- seen.sent, do: view(state, table)
     changed? = next.members != state.members
@@ -359,6 +392,7 @@ defmodule HalC2.ClusterPropTest do
       for {mc, {:merge, _}} <- seen.sent, into: MapSet.new(), do: mc
 
     seen.pins == pins and MapSet.new(seen.connected) == connected and
+      Enum.all?(members, &(&1 in seen.allowed)) and
       Enum.all?(tables, &(&1 == next.members)) and
       (not changed? or MapSet.subset?(connected, told))
   end
@@ -443,6 +477,29 @@ defmodule HalC2.ClusterPropTest do
     observe(:ok)
   end
 
+  # The handshake as both ends run it, with `HalC2.Cluster.verify_peer/3` as the
+  # `verify_fun`. Accepting, `ssl` reports a pinned self-signed certificate as
+  # `:valid_peer`, then `net_kernel` admits the claimed name only if the certificate is
+  # issued to its host and it is on the allowed list. Connecting to `claimed`, `ssl`
+  # checks the certificate against the name it dialled first and reports a mismatch.
+  def present(holder, claimed) do
+    cert = cert_of(holder)
+    passes? = &match?({:valid, _}, Cluster.verify_peer(cert, &1, nil))
+    server = passes?.(:valid_peer)
+    named? = holder == claimed
+
+    client =
+      passes?.(if named?, do: :valid_peer, else: {:bad_cert, :hostname_check_failed})
+
+    admitted = server and client and named? and claimed in ClusterTransport.allowed()
+    observe(%{server: server, admitted: admitted})
+  end
+
+  defp cert_of(holder),
+    do: @certs |> List.keyfind!(holder, 0) |> elem(1) |> X509.Certificate.from_der!()
+
+  defp fingerprint_of(holder), do: Cluster.fingerprint(cert_of(holder))
+
   def peers, do: observe(Cluster.peers())
   def status, do: observe(Cluster.status())
 
@@ -459,7 +516,10 @@ defmodule HalC2.ClusterPropTest do
   # Syncs with the cluster process, so everything it sent is in the mailbox.
   defp observe(result) do
     fp = GenServer.call(Cluster, :fingerprint)
-    pins = for {{:pin, fp}, true} <- :ets.match_object(Cluster, {{:pin, :_}, :_}), do: fp
+
+    pins =
+      for {{:pin, fp, id}, true} <- :ets.match_object(Cluster, {{:pin, :_, :_}, :_}),
+          do: {fp, id}
 
     own = :sys.get_state(Cluster).members[HalC2.Environment.id()]
 
@@ -468,6 +528,7 @@ defmodule HalC2.ClusterPropTest do
        sent: drain(),
        pins: MapSet.new(pins),
        connected: ClusterTransport.connected(),
+       allowed: ClusterTransport.allowed(),
        fp: fp,
        own_updated: own["updatedAt"]
      }}
