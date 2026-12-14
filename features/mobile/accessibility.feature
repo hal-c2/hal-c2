@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34658
+#   https://github.com/pingdotgg/t3code/pull/34670
+#   https://github.com/pingdotgg/t3code/pull/34636
 #   https://github.com/pingdotgg/t3code/pull/21757
 #   https://github.com/pingdotgg/t3code/pull/27249
 #   https://github.com/pingdotgg/t3code/pull/23348
@@ -21,6 +24,8 @@
 #   apps/mobile/src/features/settings/appearance/
 #   apps/mobile/src/components/VideoAttachmentTile.tsx, MediaActionsMenu.tsx (Play, media actions)
 #   apps/mobile/modules/hal-c2-composer-editor/ios/HalC2ComposerEditorView.swift (references as accessibility buttons)
+#   https://github.com/pingdotgg/t3code/pull/27335
+#   https://github.com/pingdotgg/t3code/pull/34431
 # Desktop and TUI accessibility are specified with their domains. This file covers screen
 # readers, text size and motion on phones and tablets.
 
@@ -263,3 +268,38 @@ Feature: Accessibility on phones and tablets
     Then a screen reader reads it as on
     When the user turns it off
     Then a screen reader reads it as off
+
+  # Upstream #27335: the labels under the swipe actions were cut off or ran together at larger
+  # Android text sizes.
+  @backlog @mobile @priority-low
+  Scenario: Swipe action labels stay whole at larger text sizes
+    Given the phone's text size is set above the default
+    When the user swipes a thread
+    Then each action's label is shown whole without running into the next
+  # Upstream #34431: VoiceOver and TalkBack did not announce when the open thread changed state.
+  @backlog @mobile
+  Scenario: Screen readers announce state changes of the open thread and stay quiet for background work
+    Given the user has a thread open on the phone with a screen reader active
+    When the thread starts working, asks for approval or input, finishes, fails, or stops
+    Then the screen reader announces each state change
+    And background task or subagent updates do not interrupt with extra announcements
+
+  # Upstream #34670: iOS composer text follows the system text size.
+  @backlog @mobile @priority-low
+  Scenario: The iOS composer follows the system text size
+    When the user increases the iOS text size while drafting a message
+    Then the draft text grows along with the conversation
+
+  # Upstream #34658: VoiceOver names the iOS message box.
+  @backlog @mobile
+  Scenario: VoiceOver identifies what the composer is asking for
+    When the user reaches the composer with VoiceOver while declining an approval
+    Then VoiceOver announces that the user can send feedback to decline the request
+
+  # Upstream #34636: mobile thread row accessibility labels omitted the row's visible status and
+  # relative timestamp, leaving screen-reader users unable to hear them.
+  @backlog @mobile
+  Scenario: Screen readers hear a thread row's status and relative time
+    Given the user navigates the thread list on the phone with a screen reader active
+    When the screen reader focuses a thread row
+    Then it announces the thread's status and relative time alongside its title and provider

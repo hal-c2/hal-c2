@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34207
+#   https://github.com/pingdotgg/t3code/pull/35682
+#   https://github.com/pingdotgg/t3code/pull/29629
 #   https://github.com/pingdotgg/t3code/pull/24276
 #   https://github.com/pingdotgg/t3code/pull/24682
 #   https://github.com/pingdotgg/t3code/pull/24602
@@ -23,6 +26,7 @@
 # features/source-control/ and features/timeline/. This file covers reading and commenting
 # on a diff on a small screen.
 #   https://github.com/pingdotgg/t3code/pull/22926
+#   https://github.com/pingdotgg/t3code/pull/34887
 
 Feature: Reviewing changes on a phone
   A phone shows one changed file at a time in a readable width, remembers what the user has
@@ -862,3 +866,40 @@ Feature: Reviewing changes on a phone
     And the user is asked how to continue and chooses a new branch
     Then a new branch is made from the commits
     And the push goes on from that branch
+
+  # Upstream #34887: on Android, the pull request review, inline comment and comment edit bottom
+  # sheets did not scroll their content when the keyboard or long text pushed Submit review below
+  # the viewport.
+  @backlog @mobile @priority-low
+  Scenario: Android pull request review and comment sheets scroll so Submit stays reachable
+    Given the user opens a pull request review, inline comment or comment edit sheet on Android
+    When the keyboard opens or the comment text grows tall
+    Then the sheet content scrolls so the submit action stays reachable
+
+  # Upstream #35682: refreshing a review diff keeps unfolded files open.
+  @backlog @mobile
+  Scenario: An unfolded file stays open across diff refreshes
+    Given the user unfolded a file in review
+    When another file changes and the diff refreshes
+    Then the first file remains unfolded
+
+  # Upstream #35682: refreshing a review diff keeps unfolded files open.
+  @backlog @mobile
+  Scenario: Two changes at one path have independent review states
+    Given a file replaced by a symlink appears as a deletion and an addition
+    When the user unfolds and marks the deletion viewed
+    Then the addition stays folded and unviewed
+
+  # Upstream #34207: Android sheets scroll without per-feature platform checks.
+  @backlog @mobile @priority-low
+  Scenario: Android users can reach every linked pull request
+    When the user scrolls a long Git overview on Android
+    Then even the last linked pull request is reachable
+
+  # Upstream #29629: review comment cards on mobile called trim() on the diff excerpt, stripping
+  # trailing blank context lines and trailing whitespace on the last selected line.
+  @backlog @mobile @priority-low
+  Scenario: Mobile review comment cards preserve a trailing blank line in their diff excerpt
+    Given a sent message carries an inline review comment whose selected diff ends on a blank line or trailing whitespace
+    When mobile renders the review comment card or its plain-text fallback
+    Then the trailing blank line and trailing whitespace are kept instead of stripped

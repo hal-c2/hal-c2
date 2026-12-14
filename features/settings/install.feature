@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35854
+#   https://github.com/pingdotgg/t3code/pull/13794
+#   https://github.com/pingdotgg/t3code/pull/21592
+#   https://github.com/pingdotgg/t3code/pull/33150
+#   https://github.com/pingdotgg/t3code/pull/33153
 #   https://github.com/pingdotgg/t3code/pull/28351
 #   https://github.com/pingdotgg/t3code/pull/29241
 #   https://github.com/pingdotgg/t3code/pull/17351
@@ -14,6 +19,7 @@
 #   scripts/install.sh, scripts/install.ps1 (checksum, channels, platform checks, shim, progress)
 #   scripts/install.test.ts (download progress and failure behaviour)
 #   packages/shared/src/cliRelease.ts (platform keys, channel of a version, mirror variable)
+#   https://github.com/pingdotgg/t3code/pull/33885
 
 Feature: Installing and uninstalling
   The user installs the server with one command, tries it without installing,
@@ -45,6 +51,7 @@ Feature: Installing and uninstalling
   # Dropped: a release runs under the operating system's service manager
   # (background-service.feature) and a checkout under a mise daemon. There is no web app
   # to open and no npm package to run.
+  # Upstream #33150: npx t3 offers once to install the t3 command; dropped with the npm package.
   @dropped @mc
   Scenario Outline: The user starts the server
     When the user runs "<command>"
@@ -286,6 +293,8 @@ Feature: Installing and uninstalling
   # Upstream #17351: the t3 command warns instead of installing behind another t3
   # Upstream #27286: Install is also disabled up front while another t3 blocks it, and Remove stays
   # offered for the app's own shadowed link; dropped with the rest of the bundled command.
+  # Upstream #33153: a fresh desktop install sets up t3 on first launch; dropped with the rest of
+  # the bundled command.
   @dropped @desktop
   Scenario: The desktop app will not put its command behind another one on the PATH
     Given another "t3" comes earlier on the PATH than the folder the app would link into
@@ -302,9 +311,48 @@ Feature: Installing and uninstalling
     When the user grants Full Disk Access to the hal-c2 executable the service runs
     Then the agent can work in the project
 
+  # Upstream #21592: calendar commands failed with no prompt because the app declared no Calendar use.
+  @backlog @mc @priority-low
+  Scenario: A command that reads the calendar on macOS asks for Calendar access
+    Given the background service runs on macOS
+    When an agent runs a command that reads the user's calendar
+    Then macOS asks the user to give HAL-C2 Calendar access
+
   # Upstream #28351: Electron's Linux download ships its files world-writable and the .deb kept
   # those modes, so any local user could replace the app the next person launched.
   @backlog @desktop @priority-high
   Scenario: The desktop's Linux packages install no file another local user can change
     When the desktop app is installed from its Linux package
     Then no installed file or folder of the app can be written by other users or its group
+
+  # Upstream #35854: name the archive when its download fails.
+  @backlog @mc @priority-low
+  Scenario: A failed installer identifies the missing archive
+    When the release archive download fails in a noninteractive install
+    Then the error names the archive that could not be downloaded
+
+  # Blocked with the install script above.
+  # Upstream #13794: Launching through PATH finds Cursor helpers in the installation.
+  @backlog @blocked @mc @plugin-cursor @priority-high
+  Scenario: Launching through PATH finds Cursor helpers in the installation
+    Given the project contains a namesake of an installed Cursor helper
+    When the user starts the installed command through PATH from that project
+    Then the MC uses the helper from its installation
+
+  # Blocked with the install script above.
+  # Upstream #13794: Updating an installation leaves a customized launcher alone.
+  @backlog @blocked @mc @priority-high
+  Scenario: Updating an installation leaves a customized launcher alone
+    Given the user replaced the installed command with a custom script
+    When the user runs the command line update
+    Then the custom script remains unchanged
+
+  # Dropped with the desktop's bundled command above: HAL-C2's Ljós desktop does not bundle
+  # a Node server CLI AppImage shim or manage a Node compile cache.
+  # Upstream #33885: the Electron AppImage t3 shim exported APPIMAGE and pruned versioned v*
+  # compile-cache folders so repeated AppImage launches stopped growing the CLI compile cache.
+  @dropped @desktop
+  Scenario: The Electron AppImage CLI shim skips and prunes per-mount Node compile caches
+    Given the Electron desktop AppImage installs a bundled CLI shim
+    When the shim launches the bundled Node CLI across AppImage mounts
+    Then it skips writing a new per-mount Node compile cache and prunes stale versioned caches
