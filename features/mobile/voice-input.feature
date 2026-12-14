@@ -9,6 +9,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26734
 #   https://github.com/pingdotgg/t3code/pull/31030
 #   https://github.com/pingdotgg/t3code/pull/31300
+#   https://github.com/pingdotgg/t3code/pull/34073
 #   apps/mobile/src/features/voice-input/ (on-device dictation states, errors, draft safety)
 #   packages/client-runtime/src/voice-input/controller.ts, transcription.ts (where the transcript goes, spacing)
 # Composer drafting is specified in features/composer/. Dictating on the phone itself or to a cloud
@@ -19,6 +20,7 @@
 # Dictation is the dictation plugin's (@plugin-dictation,
 # features/plugins/dictation.feature): with it off or absent the composer
 # offers no microphone, and the core works without it.
+#   https://github.com/pingdotgg/t3code/pull/32682
 
 @priority-low @plugin-dictation
 Feature: Dictating a message
@@ -400,3 +402,23 @@ Feature: Dictating a message
       | does                                         |
       | swipes "Studio Buds" left and chooses Forget |
       | uses the Forget accessibility action         |
+
+  # Upstream #34073: Voice settings listed each environment twice, once to transcribe on and
+  # again as a cloud route; now the user picks the environment once, then its method.
+  @backlog @mobile
+  Scenario: The user picks where to transcribe once, then that environment's method
+    Given the phone is connected to "Build box"
+    When the user opens the voice settings
+    Then "This device" and "Build box" are each listed once, with their address or "Not connected"
+    When the user chooses "Build box"
+    Then its method offers its local model or a cloud provider
+    And the method in use is marked
+  # Upstream #32682: mobile voice input still refuses an off-screen draft whose text differs when
+  # the transcript arrives, but accepts a draft edited and undone back to its starting text, and
+  # Retry snapshots the current draft text for the new attempt.
+  @backlog @mobile
+  Scenario: Mobile dictation accepts an undone draft edit and snapshots the current draft on retry
+    Given the user starts dictating into a mobile composer draft
+    When the draft text is changed and then reverted to its starting text before transcription finishes
+    Then the transcript is inserted into the draft
+    And if a failed dictation attempt is retried after editing the draft, the retry uses the edited draft as its baseline

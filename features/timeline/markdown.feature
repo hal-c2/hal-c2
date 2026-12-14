@@ -1,4 +1,28 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35932
+#   https://github.com/pingdotgg/t3code/pull/35914
+#   https://github.com/pingdotgg/t3code/pull/35859
+#   https://github.com/pingdotgg/t3code/pull/33243
+#   https://github.com/pingdotgg/t3code/pull/36712
+#   https://github.com/pingdotgg/t3code/pull/28103
+#   https://github.com/pingdotgg/t3code/pull/24006
+#   https://github.com/pingdotgg/t3code/pull/24637
+#   https://github.com/pingdotgg/t3code/pull/36304
+#   https://github.com/pingdotgg/t3code/pull/36298
+#   https://github.com/pingdotgg/t3code/pull/36936
+#   https://github.com/pingdotgg/t3code/pull/36915
+#   https://github.com/pingdotgg/t3code/pull/36876
+#   https://github.com/pingdotgg/t3code/pull/36867
+#   https://github.com/pingdotgg/t3code/pull/36830
+#   https://github.com/pingdotgg/t3code/pull/33794
+#   https://github.com/pingdotgg/t3code/pull/36922
+#   https://github.com/pingdotgg/t3code/pull/36977
+#   https://github.com/pingdotgg/t3code/pull/30966
+#   https://github.com/pingdotgg/t3code/pull/28644
+#   https://github.com/pingdotgg/t3code/pull/36779
+#   https://github.com/pingdotgg/t3code/pull/36758
+#   https://github.com/pingdotgg/t3code/pull/32190
+#   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
 #   https://github.com/pingdotgg/t3code/pull/29755
 #   https://github.com/pingdotgg/t3code/pull/23954
@@ -98,6 +122,26 @@
 #   https://github.com/pingdotgg/t3code/pull/28637
 #   https://github.com/pingdotgg/t3code/pull/30762
 #   https://github.com/pingdotgg/t3code/pull/30606
+#   https://github.com/pingdotgg/t3code/pull/26630
+#   https://github.com/pingdotgg/t3code/pull/33643
+#   https://github.com/pingdotgg/t3code/pull/33943
+#   https://github.com/pingdotgg/t3code/pull/34006
+#   https://github.com/pingdotgg/t3code/pull/33820
+#   https://github.com/pingdotgg/t3code/commit/a11ad7424d60f6224aef2652727c3e8adc9a4e86
+#   https://github.com/pingdotgg/t3code/pull/23203
+#   https://github.com/pingdotgg/t3code/pull/22239
+#   https://github.com/pingdotgg/t3code/pull/24433
+#   https://github.com/pingdotgg/t3code/pull/27781
+#   https://github.com/pingdotgg/t3code/pull/34527
+#   https://github.com/pingdotgg/t3code/pull/34759
+#   https://github.com/pingdotgg/t3code/pull/34831
+#   https://github.com/pingdotgg/t3code/pull/35036
+#   https://github.com/pingdotgg/t3code/pull/35031
+#   https://github.com/pingdotgg/t3code/pull/35267
+#   https://github.com/pingdotgg/t3code/pull/35552
+#   https://github.com/pingdotgg/t3code/pull/35535
+#   https://github.com/pingdotgg/t3code/pull/29511
+#   https://github.com/pingdotgg/t3code/pull/36461
 
 Feature: Formatted messages
   Messages are written in Markdown. The timeline shows headings, lists, quotes, code and
@@ -237,11 +281,12 @@ Feature: Formatted messages
     And the user chooses "Copy" from the reply's right-click menu
     Then the clipboard holds "apps/server-ex"
   # Upstream #26639: a double-click on inline code selected only up to a hyphen.
+  # Upstream #36936: reversed #26639 so a double-click selects a word within inline code.
   @shared @backlog
-  Scenario: A double-click on inline code selects all of it
-    Given the agent answers "Run `migration-gate` again."
-    When the user double-clicks "migration" in the reply
-    Then "migration-gate" is selected
+  Scenario: A double-click inside inline code selects one word
+    Given the agent answers "Run `git status` again."
+    When the user double-clicks "status" in the reply
+    Then only "status" is selected
     And a double-click on "again" still selects only that word
 
 
@@ -384,6 +429,7 @@ Feature: Formatted messages
 
   # The same renderer draws diagrams in pages and the file viewer
   # (features/space/markdown.feature).
+  # Upstream #32190: the phone draws Mermaid and math fences as the web does, and opens a tapped diagram full screen.
   # https://github.com/hal-c2/hal-c2/issues/843
   @shared @backlog-mobile @priority-low
   Scenario: A Mermaid diagram in a reply is drawn
@@ -1068,9 +1114,8 @@ Feature: Formatted messages
       |         | as plain text          |
       | klingon | as plain text          |
 
-    # OpenTUI's tree-sitter ships no Python, Elixir or QML grammar, so the terminal
-    # client shows these plain until it carries them.
-    @backlog-tui
+    # OpenTUI's tree-sitter ships no Python, Elixir or QML grammar; the terminal client
+    # carries them in apps/tui/grammars.
     Examples:
       | fence | colouring          |
       | py    | coloured as Python |
@@ -1524,9 +1569,16 @@ Feature: Formatted messages
     When the user chooses "Copy image" from the media's menu
     Then the menu item is not available
 
+  # Upstream #24637: a host video blocked by file access explains how to recover.
+  @backlog @shared
+  Scenario: A host video blocked by file access explains how to recover
+    Given the user lacks file access to a video in a reply
+    When the user tries to play it
+    Then the reply explains the missing access and how to obtain it without offering a futile retry
+
   @desktop @backlog
   Scenario: A video that cannot be played offers a retry and its original
-    Given the agent's reply embeds a video whose file cannot be played
+    Given the agent's reply embeds an accessible video that temporarily fails to play
     When the user reads the reply
     Then the video is replaced by "Video unavailable" with its name
     And it offers "Retry video" and a way to open the original
@@ -1820,3 +1872,333 @@ Feature: Formatted messages
     Given a reply links "shots/after.png" on the environment "server"
     And the file is not there
     Then the media says it was not found on "server" at its full path
+
+  # Upstream #26630: plain scrolling zoomed the image viewer, so a zoomed image could not be panned.
+  @backlog @desktop
+  Scenario Outline: Scrolling pans an opened image while Ctrl-scroll zooms it
+    Given the user opened <image> from a reply in the image viewer and zoomed in
+    When the user scrolls with the wheel or trackpad, in any direction
+    Then the view pans and the zoom stays the same
+    When the user scrolls while holding Ctrl, or pinches
+    Then the view zooms
+
+    Examples:
+      | image             |
+      | an image          |
+      | a Mermaid diagram |
+  # Upstream #33643: a relative file link written with Windows backslashes did not open the file.
+  @backlog @shared @priority-low
+  Scenario: A relative file link with backslashes opens the file
+    Given the agent's reply links "src\app\main.ts"
+    When the user opens the link
+    Then "src/app/main.ts" in the thread's workspace opens
+
+  # Upstream #33943: agents cite paths relative to a package, so chat links often opened the
+  # "file could not be accessed" page. A missing relative link now opens the one workspace file it
+  # ends, and agents are asked to link the files they cite by absolute path.
+  @backlog @shared
+  Scenario Outline: A relative file link that misses opens the one file it names
+    Given the thread's workspace has <files>
+    When the user opens the link "<link>"
+    Then <result>
+
+    Examples:
+      | files                                      | link                          | result                                     |
+      | only "packages/core/src/state/prs.ts"      | core/src/state/prs.ts         | "packages/core/src/state/prs.ts" opens     |
+      | only one "http.ts", in "apps/server/src"   | http.ts:42                    | "apps/server/src/http.ts" opens at line 42 |
+      | an "index.ts" in two packages              | index.ts                      | the link opens as written                  |
+
+  # Upstream #34006: a line range such as "http.ts:42-64" was plain code, not a file link.
+  @backlog @shared
+  Scenario Outline: A file link with a line range opens at its first line
+    When the agent's reply cites "<citation>"
+    Then it is a file link labelled "L42–64"
+    And opening it opens "http.ts" at line 42
+
+    Examples:
+      | citation          |
+      | http.ts:42-64     |
+      | http.ts#L42-L64   |
+
+  # Upstream #33820: a sent message renumbered a list typed as 3 and 5 to read 3 and 4.
+  @backlog @shared
+  Scenario: A sent message keeps the numbers the user typed on list items
+    When the user sends a message with the list items "3. foo" and "5. bar"
+    Then the sent message shows them numbered 3 and 5
+    And an agent's reply with "1." on every item still reads 1, 2, 3
+
+  # Upstream a11ad7424d60f6224aef2652727c3e8adc9a4e86: a link to a macOS app bundle showed the
+  # app's icon and offered to open the app, on the machine the user sits at.
+  @backlog @desktop @priority-low
+  Scenario: A link to a Mac app shows its icon and opens the app
+    Given the desktop runs on a Mac against the MC on the same machine
+    When the agent's reply links "/Applications/Calculator.app"
+    Then the link shows Calculator's icon
+    And opening it opens Calculator
+  # Upstream #23203: inline `I/W217:220` became a "W217 · L220" file chip that opened a missing
+  # file and lost the spreadsheet notation.
+  @backlog @shared
+  Scenario Outline: Inline code that only looks like a path with a line stays code
+    When the agent's reply has the inline code "<code>"
+    Then it is shown as <shown>
+
+    Examples:
+      | code           | shown                   |
+      | I/W217:220     | inline code             |
+      | bin/run:12     | inline code             |
+      | ./bin/run:12   | a file chip for line 12 |
+      | src/app.ts:12  | a file chip for line 12 |
+      | docs/README:12 | a file chip for line 12 |
+
+  # Upstream #22239: Claude's explanatory styles wrap notes in "★ Insight" box-drawing fences,
+  # which wrapped through the chat text.
+  @backlog @shared @plugin-claude @priority-low
+  Scenario: A Claude insight is shown as a titled callout
+    When the agent's reply has a note fenced as "★ Insight"
+    Then the note is shown as a callout titled "Insight", without the fence lines
+    And the stored reply is unchanged
+    But an insight inside a code block or a user's message stays as written
+  # Upstream #24433: a selection from a command into the prose around it was copied with code
+  # fences, which then landed in the terminal it was pasted into.
+  @backlog @shared
+  Scenario: Copying a command together with the prose around it adds no code fences
+    Given a reply holds a shell command in a code block between two sentences
+    When the user selects from the command into the next sentence and copies it
+    Then the clipboard holds the command and the sentence without code fences
+  # Upstream #23573: single-digit numbered list markers clipped on the left when using a wide or monospace interface font.
+  @backlog @desktop @priority-low
+  Scenario: Single-digit numbered list markers do not clip in wide interface fonts
+    Given the user uses a wide or monospace interface font
+    When an assistant reply contains a numbered list starting at 1
+    Then the leading digit of each single-digit list marker is fully visible without clipping
+  # Upstream #27781: external link labels containing inline code, bold or emphasis overflowed table
+  # cells and narrow layouts instead of wrapping.
+  @backlog @shared @priority-low
+  Scenario: Formatted link labels wrap inside table cells
+    Given an agent reply contains a Markdown table cell with a link whose label is inline code or bold text wider than the column
+    When the reply is rendered
+    Then the link label wraps inside its cell without overflowing into the neighbouring column
+
+  # Upstream #34527: the syntax-highlight cache keyed blocks by length and a 32-bit hash, so two
+  # same-length code blocks whose hashes collided rendered the first block's code twice.
+  @backlog @desktop @priority-low
+  Scenario: Two code blocks of the same length with colliding hashes each render their own code
+    Given an agent reply contains two fenced code blocks of the same language and length whose short hashes collide
+    When the reply is rendered
+    Then each code block displays its own source text
+
+  # Upstream #34759: bracketed filenames such as Next.js "[id].tsx" lost their disambiguating
+  # folder labels when Markdown links were built from them.
+  @backlog @shared @priority-low
+  Scenario: Links to bracketed filenames keep their folder labels
+    Given an agent reply links to "apps/web/routes/[id].tsx" and "apps/admin/routes/[id].tsx"
+    When the reply is rendered
+    Then each link keeps enough of its folder path to tell the two "[id].tsx" files apart
+
+  # Upstream #34831: file links relative to a nested git worktree under a gitignored directory
+  # failed to resolve because the worktree was omitted from the file index.
+  @backlog @shared
+  Scenario: A file link inside a gitignored nested git worktree resolves and opens
+    Given the project has a gitignored nested git worktree at ".worktrees/fix/src/app.ts"
+    And the thread runs in ".worktrees/fix"
+    When the user clicks a file link to "src/app.ts" in an agent reply
+    Then ".worktrees/fix/src/app.ts" opens in the file preview
+  # Upstream #35036: when an agent cited a file from another project in the same environment, the
+  # file link failed to open; links now fall back to a unique match in another project while still
+  # preferring a thread-local file (including a gitignored bare basename) when it exists locally.
+  @backlog @desktop @mobile
+  Scenario: A file link citing another project's file opens it unless the file exists locally
+    Given project "app-a" does not contain "rules/categories.ts" while project "app-b" uniquely contains it
+    When the agent in a thread of "app-a" cites "rules/categories.ts" and the user clicks the link
+    Then the file from "app-b" opens
+    But if the agent cites a bare filename such as "notes.md" that exists in "app-a" (even if gitignored), clicking it opens "app-a"'s file instead of another project's
+  # Upstream #35031: a relative Markdown image in a remote thread fell back to reading a
+  # matching file on the desktop machine when the remote workspace path was missing or matched
+  # a local path.
+  @backlog @desktop
+  Scenario: A relative image in a remote thread never falls back to a file on the desktop
+    Given the user opens a thread on a remote environment whose workspace path also exists locally
+    When the agent's reply embeds the relative image "docs/diagram.png"
+    Then the image is fetched from the remote environment rather than read from the desktop's disk
+    And if the remote workspace path is unknown the image shows as unavailable instead of loading a local file
+
+  # Upstream #35267: bare URLs followed directly by CJK or full-width punctuation swallowed the
+  # punctuation and broke surrounding emphasis like **http://localhost:18780**（已重启）。.
+  @backlog @desktop
+  Scenario: Bare URLs end before Chinese and Japanese punctuation
+    Given an agent message contains "**http://localhost:18780**（已重启）。"
+    When the message is rendered in the timeline
+    Then "http://localhost:18780" is linked in bold without absorbing "（已重启）。"
+    And an explicit Markdown link or percent-encoded URL keeps its full address
+
+  # Upstream #35552: mobile inline-code file-link detection only matched ASCII path characters,
+  # leaving non-ASCII file paths like `src/數學.ts:2` as plain inline code instead of file pills.
+  @backlog @mobile
+  Scenario: Mobile turns inline-code file paths with non-ASCII names into clickable file pills
+    Given an agent message contains inline code for "src/數學.ts:2" and "數學/math.ts:2"
+    When the user views the message on the phone
+    Then both inline-code paths render as file pills and tapping them opens the file at line 2
+
+  # Upstream #35535: on mobile, block HTML tags like <p>, <div>, <details>, and <summary> inside
+  # a Markdown table cell emitted blank lines that broke the GFM table row into paragraphs.
+  @backlog @mobile
+  Scenario: Block HTML tags inside a Markdown table cell stay inside the row on mobile
+    Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
+    When the table is rendered on the phone
+    Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #33243: tall iOS code blocks with long lines show their code.
+  @backlog @mobile @priority-high
+  Scenario: Long unwrapped code remains readable on iOS
+    When the user opens a reply with hundreds of wide lines of JSON on iOS
+    Then the code is visible before the user turns wrapping on
+
+  # Upstream #35859: preserve single tildes in sent user messages.
+  @backlog @shared @priority-high
+  Scenario: Single tildes survive in sent paths
+    When the user sends "compare ~/one with ~/two"
+    Then both paths keep their literal tildes in the message and in thread search
+
+  # Upstream #35914: copying an image with a spaced path keeps it an image.
+  @backlog @shared @priority-low
+  Scenario: Copied Markdown preserves images with spaces in their paths
+    When the user copies an image whose source is "my photos/a.png" as Markdown
+    Then pasting the Markdown renders the same image
+
+  # Upstream #35932: copying an alert callout keeps its alert Markdown.
+  @backlog @shared @priority-low
+  Scenario: Copying a whole warning preserves its Markdown
+    When the user copies a complete warning from a reply
+    Then the copied Markdown includes the quoted [!WARNING] marker and its body
+
+  # Upstream #24006: one-letter link schemes no longer become file links on Windows.
+  @backlog @desktop @priority-high
+  Scenario: A one-letter link scheme cannot open a local Windows file
+    When a Windows user reads a Markdown link to "d:alert(1)"
+    Then the link is not offered as a file on drive D
+
+  # Upstream #28103: preserve literal ampersands in citation Markdown paths.
+  @backlog @plugin-codex @shared @priority-high
+  Scenario: Copied Codex citations preserve literal ampersands
+    When the user copies a Codex citation for "a&copy;.txt" as Markdown and opens the copied link
+    Then it points to "a&copy;.txt" with the original line number
+
+  # Upstream #36712: copied inline code keeps meaningful edge spaces.
+  @backlog @shared
+  Scenario: Copying inline code preserves meaningful spaces
+    When the user copies inline code as Markdown with a space on each side of its text
+    Then rendering the copied Markdown keeps both spaces inside the code
+
+  # Upstream #36298: a hosted thread address nested in a link stays literal.
+  # Dropped because HAL-C2 has no hosted web thread routes.
+  @dropped @shared
+  Scenario: A hosted thread address nested in a link stays literal
+    Given a web link includes a hosted thread URL in its query
+    When the user follows the link
+    Then the complete outer address opens unchanged
+
+  # Upstream #36304: reference links resolve across folded text and artifacts.
+  @backlog @shared @priority-high
+  Scenario: Reference links resolve across folded text and artifacts
+    Given a reply defines a reference after a fold and an artifact
+    When the user expands the reply
+    Then links before and inside the fold open the defined destination
+
+  # Upstream #33794: completed Markdown blocks no longer render twice.
+  @backlog @shared
+  Scenario: Streaming a paragraph leaves completed paragraphs alone
+    When a reply streams 30 complete paragraphs one at a time
+    Then the client renders the paragraphs 30 times in total
+
+  # Upstream #36830: copied email links keep their destination.
+  @backlog @shared
+  Scenario: Copying a labelled email link retains the address and subject
+    When the user copies a link labelled "Support" addressed to "support@example.com" with subject "Help"
+    Then pasting into the composer gives "[Support](mailto:support@example.com?subject=Help)"
+
+  # Upstream #36867: copied literal Markdown sends as shown.
+  @backlog @shared
+  Scenario: Copied literal Markdown stays literal when sent again
+    Given a reply shows literal asterisks around a word and literal link notation
+    When the user copies that prose into the composer and sends it
+    Then the new message shows the same punctuation without adding emphasis or links
+
+  # Upstream #36876: Arabic and Hebrew folds in chat read right to left.
+  @backlog @shared
+  Scenario: Folded right-to-left passages keep their reading direction
+    When the user expands a folded Arabic passage in a reply
+    Then both its summary and its contents read from right to left
+
+  # Upstream #36915: copying from a later list item keeps its numbers.
+  @backlog @shared
+  Scenario: Copying from partway through a numbered list keeps the visible numbers
+    When the user copies items 2 and 3 of a reply through the following paragraph
+    Then pasting into the composer numbers the items 2 and 3
+
+  # Upstream #29511: assistant math equations containing a bare unescaped % fell back to raw TeX even with math rendering enabled.
+  @backlog @desktop
+  Scenario: Math rendering typesets equations that fail only because of an unescaped percent sign
+    Given math rendering is enabled in appearance settings
+    And an assistant message contains a math equation with a bare "%" character
+    When the message is rendered in the timeline
+    Then the equation typesets by escaping the bare percent sign instead of falling back to raw TeX
+
+  # Upstream #36461: long-pressing a blockquote on iOS lifted a transparent preview directly over
+  # adjacent thread text instead of painting an opaque card surface.
+  @backlog @mobile
+  Scenario: Long-pressing a blockquote on iOS keeps its preview legible over the thread
+    Given an assistant reply on iOS contains a multi-line blockquote beside surrounding paragraphs
+    When the user long-presses the blockquote to open its copy menu
+    Then the lifted blockquote preview renders on an opaque surface and does not overlap surrounding thread text unreadably
+
+  # Upstream #36922: artifact template cards stayed left-to-right even when their display name was
+  # written in Arabic or Hebrew.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Arabic and Hebrew artifact template cards lay out right to left
+    Given an assistant reply contains a Codex artifact template card whose display name is in Arabic or Hebrew
+    When the card is rendered in the timeline
+    Then the card lays out right to left according to its own display name
+    And a card with an English display name stays left to right even inside a right-to-left reply
+
+  # Upstream #36977: Windows Markdown link and image destinations containing an ampersand lost the
+  # path separator before the next segment when character references were decoded.
+  @backlog @shared
+  Scenario: Windows Markdown link and image destinations keep path separators beside ampersands
+    Given an assistant reply contains a Markdown link or image pointing to "C:\R&D folder\.t3\shot.png"
+    When the Markdown destination is parsed
+    Then the Windows path separators are preserved intact while valid Markdown character references decode once
+
+  # Upstream #30966: paragraph-mode response streaming treated a line starting with inline
+  # triple-backtick code as an unclosed code fence and froze updates until turn completion.
+  @backlog @mc @shared @priority-high
+  Scenario: Streamed replies keep updating after a line that starts with inline triple-backtick code
+    Given response streaming is set to paragraph mode
+    When an assistant streams a paragraph whose line starts with inline triple-backtick code followed by more paragraphs
+    Then that line is not treated as an opening code fence
+    And subsequent paragraphs continue streaming incrementally as they arrive
+
+  # Upstream #28644: link extraction truncated bare file link destinations at the first ")", so
+  # same-named files inside folders with parentheses (such as Next.js route groups) lost their
+  # disambiguating parent folder labels and missed folder text in thread search.
+  @backlog @shared @priority-low
+  Scenario: File links with parentheses in their paths keep disambiguating parent folder labels
+    Given a message links both "app/(a)/page.tsx" and "app/(b)/page.tsx"
+    When the message is rendered in the timeline and indexed for search
+    Then the two file chips keep their parent folder labels "(a)/page.tsx" and "(b)/page.tsx" and remain searchable by folder name
+
+  # Upstream #36779: bare URLs followed by Arabic punctuation (comma, semicolon, question mark or
+  # full stop) absorbed the punctuation and closing bold markers into the link target.
+  @backlog @shared @priority-low
+  Scenario: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
+    Given an assistant message contains a bare URL immediately followed by an Arabic comma, semicolon, question mark or full stop
+    When the message is rendered in the timeline
+    Then the link target stops before the Arabic punctuation and any surrounding bold formatting stays intact
+
+  # Upstream #36758: relative Codex citations containing filename punctuation like "%", "#" or "?"
+  # (e.g. "reports/100% #1? draft.md") rendered as ordinary links and failed to open the local file.
+  @backlog @shared
+  Scenario: Relative Codex citations with filename punctuation open the local file
+    Given a workspace contains the file "reports/100% #1? draft.md"
+    And a message includes a relative Codex citation to "reports/100% #1? draft.md"
+    When the user clicks the citation
+    Then the local file opens in the file viewer showing its contents instead of failing as an ordinary link

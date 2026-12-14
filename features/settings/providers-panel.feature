@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35612
+#   https://github.com/pingdotgg/t3code/pull/36906
+#   https://github.com/pingdotgg/t3code/pull/35176
 #   https://github.com/pingdotgg/t3code/pull/29627
 #   https://github.com/pingdotgg/t3code/pull/26823
 #   https://github.com/pingdotgg/t3code/pull/23183
@@ -46,6 +49,10 @@
 #   https://github.com/pingdotgg/t3code/pull/29894
 #   https://github.com/pingdotgg/t3code/pull/28928
 #   https://github.com/pingdotgg/t3code/pull/29480
+#   https://github.com/pingdotgg/t3code/pull/30115
+#   https://github.com/pingdotgg/t3code/pull/34858
+#   https://github.com/pingdotgg/t3code/pull/35100
+#   https://github.com/pingdotgg/t3code/pull/32537
 
 Feature: Providers settings panel
   The Providers page lists the agent providers configured on one environment. The user adds
@@ -54,6 +61,13 @@ Feature: Providers settings panel
 
   Background:
     Given the user has opened the Providers settings for the environment "Laptop"
+
+  # Upstream #35612: re-picking the current model in Settings keeps its traits.
+  @backlog @shared @priority-high
+  Scenario: Choosing the current model again keeps its traits
+    Given the user set the default model's effort to High in Settings
+    When the user chooses the same model again
+    Then its effort remains High
 
   Rule: Choosing the environment and refreshing
 
@@ -196,6 +210,15 @@ Feature: Providers settings panel
   # Instance ids are derived as "<driver>_<label slug>" (AddProviderInstanceDialog.tsx
   # deriveInstanceId); Claude's driver is "claudeAgent". The MC side of instances, and the
   # same id rules, are in providers/provider-instances.feature.
+    # Upstream #32537: only the text label inside a provider row selected that provider, leaving
+    # blank space across the rest of the row unclickable.
+    @backlog @desktop @priority-low
+    Scenario: Clicking anywhere on a provider row selects it without toggling its switch
+      Given the Providers settings list shows several providers
+      When the user clicks empty space inside a provider row
+      Then that provider is selected and its details open
+      But clicking the provider's enable switch toggles it without stealing row selection
+
   Rule: Adding a provider instance
 
     @desktop
@@ -832,6 +855,23 @@ Feature: Providers settings panel
       When the user hides it again
       Then it is scrambled again
 
+    # Upstream #35100: typing an invalid provider field value such as "300k" for Claude's
+    # auto-compact window saved into the instance config and caused the MC to mark Claude offline.
+    @backlog @desktop @priority-high
+    Scenario: An invalid provider setting value is refused at its field instead of taking the provider offline
+      Given the user is editing a Claude provider instance
+      When the user enters an invalid value such as "300k" for the auto-compact window
+      Then the field rejects the value and leaves the saved provider configuration unchanged
+      And Claude stays available instead of failing config validation
+
+    # Upstream #30115: a variable row the user was still typing vanished when another client saved a variable.
+    @backlog @shared
+    Scenario: A variable being typed survives another client's change to the instance
+      Given the user is typing a new environment variable "API_URL" on the instance
+      When another client saves the variable "TOKEN" on the same instance
+      Then the row "API_URL" still holds what the user typed
+      And "TOKEN" is listed
+
   # Antigravity is the one provider whose runtime the MC installs itself; the
   # MC's side is in providers/provider-setup.feature.
   @priority-low
@@ -1291,6 +1331,14 @@ Feature: Providers settings panel
       When the user opens the version details of "Codex"
       Then no update or warning is shown
 
+    # Upstream #34858: toggling a provider or saving provider settings waited behind an in-flight
+    # update of another provider.
+    @backlog @mc @desktop
+    Scenario: Toggling a provider or saving its settings does not wait for another provider's update
+      Given "Codex" is currently running a provider update
+      When the user disables "Claude" or saves a setting on "Claude"
+      Then the change saves immediately without waiting for the "Codex" update to finish
+
   Rule: The models list
 
     @desktop
@@ -1362,6 +1410,26 @@ Feature: Providers settings panel
       And it is explained that custom models are always shown in the picker
 
   Rule: Custom models
+
+    # Upstream #36906: successive custom model saves keep earlier edits.
+    @backlog @shared @priority-high
+    Scenario: Successive custom model saves retain earlier edits
+      Given the user renamed a custom model and the settings update has not arrived yet
+      When the user saves another custom model on the same provider
+      Then both the new name and the added model are saved
+
+    # Upstream #35176: retain custom model drafts until saved.
+    @backlog @shared
+    Scenario: A cancelled save cannot dismiss a replacement model draft
+      Given the user cancelled a pending addition and began entering another model
+      When the earlier save finishes
+      Then the new draft remains open and unchanged
+
+    # Upstream #35176: retain custom model drafts until saved.
+    @backlog @shared
+    Scenario: A custom model draft survives a failed save
+      When the user adds "my-model" and saving fails
+      Then the draft still contains "my-model" ready to retry
 
     @desktop
     Scenario: Adding a custom model with its own options

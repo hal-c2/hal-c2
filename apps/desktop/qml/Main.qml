@@ -1,6 +1,7 @@
 import Ljos.Blocks
 
-// Each window's root: the user's layout, `<config>/shell.qml`, when there is
+// Each window's root: the user's layout, `<config>/shell.ljos` or
+// `shell.qml` (the runtime gives the loader the one there is), when there is
 // one that loads, else the built-in one: the Liquid Glass shell on macOS
 // (Bricks/GlassShell.qml), and elsewhere the one desktop-qt loads by default
 // (Bricks/DefaultShell.qml). The window shows the shell's Window, and a save

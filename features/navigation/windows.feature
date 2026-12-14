@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25833
 #   https://github.com/pingdotgg/t3code/pull/21200
 #   https://github.com/pingdotgg/t3code/pull/28223
 #   https://github.com/pingdotgg/t3code/pull/31794
@@ -27,6 +28,10 @@
 #   packages/qml/HalC2/Bricks/Workspace.qml (frameless drag and maximize)
 #   apps/desktop-qt/tests/tst_WindowControls.qml (the header asks the system to move the window)
 #   apps/desktop-qt/src/ThemeStore.cpp (the theme's window frame and opacity)
+#   https://github.com/pingdotgg/t3code/pull/28638
+#   https://github.com/pingdotgg/t3code/pull/10895
+#   https://github.com/pingdotgg/t3code/pull/18442
+#   https://github.com/pingdotgg/t3code/pull/34697
 
 Feature: Windows, zoom and quitting
   The desktop app draws its own window frame, can open more than one window, zooms its
@@ -364,6 +369,28 @@ Feature: Windows, zoom and quitting
       Then only the window in front closes
       And the others stay open
 
+    # Upstream #28638: a window saved a pixel past a screen's edge, as Windows does with a
+    # maximized one, was moved to the default position on restart.
+    @backlog @desktop @priority-low
+    Scenario: A window saved just past a screen's edge opens where it was
+      Given the first window was left one pixel past the edge of a connected screen
+      When the user restarts the app
+      Then the first window opens where it was left
+    # Upstream #10895: on Linux the app's windows showed as a second dock entry beside its
+    # installed launcher.
+    @backlog @desktop @priority-low
+    Scenario: On Linux the app's windows group under its installed launcher
+      Given the user is on Linux with the desktop app installed
+      When the user opens the app from its launcher
+      Then its windows show under the launcher's dock entry, not a second one
+    # Upstream #25833: a window maximized on a secondary monitor reopened on the wrong monitor.
+    @backlog @desktop
+    Scenario: A maximized window reopens on the display it was last used on
+      Given the user moved the desktop window to a second display and maximized it there
+      When the user quits and reopens the desktop app
+      Then the window reopens maximized on that second display
+
+
   Rule: Zoom
 
     @desktop
@@ -623,3 +650,35 @@ Feature: Windows, zoom and quitting
       Given the user opens "env-a:t1" from the sidebar
       When the MC updates the thread "t1" with the title "Renamed"
       Then the window is titled "Renamed"
+
+    # Upstream #18442: the title flashed a fixed app name and only ever named the app, so window
+    # switchers and time trackers never saw what was being worked on.
+    @backlog @desktop @priority-low
+    Scenario: The window title names the thread, its project and the app
+      Given the user opens "env-a:t1" from the sidebar
+      Then the window title names "First", "proj-1" and the app's edition
+      And no other app name is shown first
+    # Upstream #34697: a Screen reader window title setting (off by default, placed in a Screen
+    # reader section beside Screen reader announcements) leads the desktop window title with
+    # active thread status, then thread title, then project.
+    @backlog @desktop
+    Scenario Outline: Screen reader window title leads with status, thread and project
+      Given "Screen reader window title" is turned on in settings
+      And the user opens "env-a:t1" in "proj-1"
+      When the thread's status is <status>
+      Then the window is titled "<title>"
+
+      Examples:
+        | status           | title                              |
+        | working          | Working: First - proj-1            |
+        | needs approval   | Needs approval: First - proj-1     |
+        | needs your input | Needs your input: First - proj-1   |
+        | idle             | First - proj-1                     |
+
+    # Upstream #34697: with Screen reader window title off (the default), the window title keeps
+    # its usual format so time trackers are unaffected.
+    @backlog @desktop @priority-low
+    Scenario: Screen reader window title is off by default
+      Given the user never turned on "Screen reader window title"
+      And the user opens "env-a:t1" in "proj-1" while it is working
+      Then the window title does not lead with "Working:"

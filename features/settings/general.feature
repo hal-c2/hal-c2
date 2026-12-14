@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33131
+#   https://github.com/pingdotgg/t3code/pull/31313
+#   https://github.com/pingdotgg/t3code/pull/33161
+#   https://github.com/pingdotgg/t3code/pull/33162
+#   https://github.com/pingdotgg/t3code/pull/33163
+#   https://github.com/pingdotgg/t3code/pull/33164
+#   https://github.com/pingdotgg/t3code/pull/33165
+#   https://github.com/pingdotgg/t3code/pull/33166
 #   https://github.com/pingdotgg/t3code/pull/24148
 #   https://github.com/pingdotgg/t3code/pull/32325
 #   https://github.com/pingdotgg/t3code/pull/24788
@@ -607,6 +615,33 @@ Feature: General settings
         | plan mode                | Build and Plan modes, the plan commands and Shift+Tab return   |
         | context window indicator | the composer shows context use as a circular indicator         |
         | sidebar                  | the sidebar shows a thread tree per project                    |
+
+    # Upstream #33131: plan mode, the context window indicator and the legacy sidebar left Labs for good.
+    # Plan threads an agent starts still show their plan cards, and the user's next message builds.
+    # Dropped: HAL-C2 keeps these opt-ins under the folded legacy features (the scenarios above).
+    @dropped @desktop @mobile
+    Scenario: Plan mode, the context window indicator and the per-project sidebar cannot be turned back on
+      When the user unfolds the legacy features
+      Then plan mode, the context window indicator and the per-project sidebar are not offered
+      And every message the user sends runs in build mode
+      And the thread details still show how much of the context window is used
+
+  # Upstream #31313: switch the interface language live from Settings > General > Display (Spanish and Simplified Chinese).
+  # Upstream #33161: adds Brazilian Portuguese translation.
+  # Upstream #33162: adds French translation.
+  # Upstream #33163: adds German translation.
+  # Upstream #33164: adds Japanese translation.
+  # Upstream #33165: adds Korean translation.
+  # Upstream #33166: adds Russian translation.
+  Rule: Language
+
+    @backlog @desktop
+    Scenario: Switching the interface language updates the UI live and persists
+      Given the user opens Settings > General > Display
+      Then Language offers System default, English, Español, 中文（简体）, Português (Brasil), Français, Deutsch, 日本語, 한국어 and Русский
+      When the user chooses "Español"
+      Then the interface switches to Spanish without reloading
+      And the chosen language stays selected after reopening the app
 
   Rule: Resetting rows
 

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25130
 #   https://github.com/pingdotgg/t3code/pull/23223
 #   https://github.com/pingdotgg/t3code/pull/27472
 #   https://github.com/pingdotgg/t3code/pull/25375
@@ -38,6 +39,13 @@ Feature: Custom themes
   Background:
     Given the Theme editor plugin is running
     And the user is in Settings → Appearance
+
+  # Upstream #25130: Esc closes the theme editor, not Settings.
+  @backlog @desktop @priority-low
+  Scenario: Escape closes the theme editor and leaves Settings open
+    Given the user is editing a theme name in Settings
+    When the user presses Escape
+    Then the theme editor closes and Settings stays open
 
   @priority-low
   Rule: Creating and editing
@@ -130,6 +138,7 @@ Feature: Custom themes
       Then the editor shows the color used there and how many places use it
       And the keyboard is back in the theme editor
 
+    # Upstream #25130: Escape cancels inspection without leaving Settings.
     @desktop
     Scenario: Escape cancels picking a color
       Given the user is inspecting the app for a color

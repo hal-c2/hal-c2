@@ -3,7 +3,8 @@
 //! `HalC2.Shell`), as one import path. build.rs compiles them into the pack
 //! a release runs; a `dev-qml` build compiles them at start-up instead
 //! (`App::qml_dirs`), with the user's (`<config>/qml` and
-//! `<config>/shell.qml`) when there is a config dir, and so do the tests.
+//! `<config>/shell.ljos` or `shell.qml`) when there is a config dir, and so
+//! do the tests.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,8 @@ use ljos::dev::Compiled;
 /// macOS and `HalC2/Bricks/DefaultShell.qml` elsewhere.
 pub const DEFAULT_SHELL: &str = "Main";
 
-/// The key of `<config>/shell.qml` among the directories' files.
+/// The key of `<config>/shell.ljos` or `shell.qml` among the directories'
+/// files: a file's key is its name without either extension.
 pub const USER_SHELL: &str = "shell";
 
 /// The import path: the user's modules, the bricks' root, this app's, any
@@ -30,7 +32,8 @@ pub struct Roots {
     pub extra: Vec<PathBuf>,
     /// The config dir. Its `qml` comes first, so the user's modules and
     /// brick overrides win (desktop-qt prepends it to the import path), and
-    /// its `shell.qml`, with the files beside it, is [`USER_SHELL`].
+    /// its shell (`runtime::USER_SHELLS`), with the files beside it, is
+    /// [`USER_SHELL`].
     pub user: Option<PathBuf>,
 }
 
@@ -69,8 +72,8 @@ impl Roots {
 
     /// The directories, in order, each once. `<config>/qml` only while it is
     /// there, as desktop-qt looks on each load, and the config dir only
-    /// while it has a `shell.qml`, so that its plugins are not compiled for
-    /// nothing.
+    /// while it has a shell (`shell.ljos` or `shell.qml`), so that its
+    /// plugins are not compiled for nothing.
     pub fn dirs(&self) -> Result<Vec<PathBuf>, String> {
         let canonical = |p: &Path| {
             p.canonicalize()
@@ -86,7 +89,7 @@ impl Roots {
         for root in &self.extra {
             dirs.push(canonical(root)?);
         }
-        if let Some(user) = user.filter(|u| u.join("shell.qml").is_file()) {
+        if let Some(user) = user.filter(|u| crate::runtime::user_shell(u).is_some()) {
             dirs.push(canonical(user)?);
         }
         let mut once = Vec::new();
@@ -125,7 +128,7 @@ mod tests {
         };
         let (bricks, shell, phone, user) =
             (made("bricks"), made("shell"), made("phone"), made("user"));
-        std::fs::write(user.join("shell.qml"), "").unwrap();
+        std::fs::write(user.join("shell.ljos"), "").unwrap();
         let roots = Roots {
             bricks: bricks.clone(),
             shell: shell.clone(),

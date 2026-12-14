@@ -37,11 +37,19 @@ pub fn install(engine: &Engine) {
 }
 
 /// The address a file `key` has beside the pack's QML: the pack's address
-/// of a QML file named as it is, with its own extension.
+/// of a component file named as it is (`.qml` or `.ljos`), with its own
+/// extension.
 fn url(pack: &impl ComponentSource, key: &str) -> String {
     let (stem, ext) = key.rsplit_once('.').unwrap_or((key, ""));
-    let qml = pack.url(stem);
-    let base = qml.strip_suffix(".qml").unwrap_or(&qml);
+    beside(&pack.url(stem), ext)
+}
+
+/// `component`, a component file's address, with `ext` for its extension.
+fn beside(component: &str, ext: &str) -> String {
+    let base = [".qml", ".ljos"]
+        .iter()
+        .find_map(|e| component.strip_suffix(e))
+        .unwrap_or(component);
     format!("{base}.{ext}")
 }
 
@@ -75,5 +83,18 @@ mod tests {
             crate::pack().url("HalC2/Bricks/TerminalSplits"),
             ljos::MapSource::new().url("HalC2/Bricks/TerminalSplits")
         );
+    }
+
+    #[test]
+    fn a_file_beside_a_ljos_brick_keeps_its_own_extension() {
+        for component in [
+            "file:///HalC2/Bricks/icons/antigravity.qml",
+            "file:///HalC2/Bricks/icons/antigravity.ljos",
+        ] {
+            assert_eq!(
+                beside(component, "png"),
+                "file:///HalC2/Bricks/icons/antigravity.png"
+            );
+        }
     }
 }

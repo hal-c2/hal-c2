@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35333
+#   https://github.com/pingdotgg/t3code/pull/36334
+#   https://github.com/pingdotgg/t3code/pull/29637
+#   https://github.com/pingdotgg/t3code/pull/25325
 #   https://github.com/pingdotgg/t3code/pull/22064
 #   https://github.com/pingdotgg/t3code/pull/31888
 #   https://github.com/pingdotgg/t3code/pull/28446
@@ -85,6 +89,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28592
 #   https://github.com/pingdotgg/t3code/pull/30391
 #   https://github.com/pingdotgg/t3code/pull/28995
+#   https://github.com/pingdotgg/t3code/pull/34177
 
 Feature: Plans and subagents
   An agent in plan mode proposes a plan the user can refine or implement. An agent can
@@ -1481,3 +1486,40 @@ Feature: Plans and subagents
     When the user expands the previous agents or asks to see more
     Then the lineage grows
     And the workspace selector and git actions stay available
+
+  # Upstream #34177: a collapsed turn that compacted more than once showed every divider stacked
+  # under "Worked for", like one line shown twice.
+  @backlog @shared
+  Scenario: A collapsed turn that compacted twice shows one compaction marker
+    Given a finished turn compacted the context twice
+    When the turn is collapsed
+    Then the turn shows one "Context compacted" marker
+    And expanding it shows both where they happened
+  # Upstream #25325: workflow members waiting for a free slot showed as running, with a timer.
+  @backlog @shared @plugin-claude
+  Scenario: A Claude workflow member waiting for a slot shows as queued
+    Given a Claude workflow has more members than it runs at once
+    When the user looks at the workflow's members
+    Then the members still waiting show as queued, with no running timer
+
+  # Upstream #35333: subagent hover cards show reasoning effort again.
+  @backlog @mc @shared
+  Scenario: Finished delegated tasks retain reasoning effort
+    Given a delegated task finished before the user opened the thread
+    When the user inspects the subagent's lineage
+    Then its model appears with the effort chosen for that task
+
+  # Upstream #36334: a parent waiting for foreground subagents says so.
+  @backlog @shared @priority-high
+  Scenario: A parent waiting for foreground subagents says so
+    Given the parent's only remaining activity is waiting for foreground subagents
+    When the user reads the running thread
+    Then the activity names the wait for subagents instead of showing Thinking
+
+  # Upstream #29637: one-line subagent result previews in the timeline kept stray punctuation from
+  # Markdown images ("!screenshot") and links whose URLs contained parentheses ("docs)").
+  @backlog @shared @priority-low
+  Scenario: Subagent timeline previews strip Markdown image markers and links with parenthesised URLs
+    Given a subagent's result contains a Markdown image or a Markdown link whose URL contains parentheses
+    When the timeline shows the one-line subagent preview
+    Then it strips the leading image "!" marker and the full parenthesised link URL without leaving stray ")" characters

@@ -487,19 +487,30 @@ fn with_qml(app: App, options: &Options) -> Result<App, String> {
     // A picture is of the shell as built: only a run follows the user's
     // files, and a picture taken here would pass as the user's shell.
     let picture = options.screenshot.is_some() || options.render.is_some() || options.audit.on;
-    if let Some(config) = options.launch.config_dir.as_deref()
-        && picture
-        && config.join(hal_c2_shell::runtime::USER_SHELL).is_file()
+    if let Some(shell) = options
+        .launch
+        .config_dir
+        .as_deref()
+        .filter(|_| picture)
+        .and_then(hal_c2_shell::runtime::user_shell)
     {
         if options.audit.on {
+            // The pinned Ljós compiles no `.ljos` (#2400), so a dev-qml
+            // build would not audit one either.
+            if shell.extension().is_some_and(|e| e == "ljos") {
+                return Err(format!(
+                    "auditing {} needs a Ljós that compiles .ljos files, which this build's does not (#2400)",
+                    shell.display()
+                ));
+            }
             return Err(format!(
                 "auditing {} needs the QML compiled from files: build with --features dev-qml",
-                config.join(hal_c2_shell::runtime::USER_SHELL).display()
+                shell.display()
             ));
         }
         eprintln!(
             "hal-c2-ljos: the picture is of the built-in shell, not {}",
-            config.join(hal_c2_shell::runtime::USER_SHELL).display()
+            shell.display()
         );
     }
     Ok(app.source(hal_c2_shell::pack()).root(ROOT))

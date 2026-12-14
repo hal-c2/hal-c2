@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36590
+#   https://github.com/pingdotgg/t3code/pull/29996
+#   https://github.com/pingdotgg/t3code/pull/34346
 #   https://github.com/pingdotgg/t3code/pull/21258
 #   https://github.com/pingdotgg/t3code/pull/17132
 #   https://github.com/pingdotgg/t3code/pull/17378
@@ -25,6 +28,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23398
 #   https://github.com/pingdotgg/t3code/pull/28521
 #   https://github.com/pingdotgg/t3code/pull/29650
+#   https://github.com/pingdotgg/t3code/pull/35067
 
 Feature: Exploring project files
   The user can walk a project's files from any client without leaving the thread.
@@ -354,3 +358,35 @@ Feature: Exploring project files
       | folder       |
       | exports\2026 |
       | ..\archive   |
+
+  # Upstream #34346: Ctrl+F in the files panel did nothing, and opening the panel left the
+  # keyboard on the button that opened it.
+  @backlog @desktop
+  Scenario: Ctrl+F in the files panel searches the files
+    Given the user opened the files panel
+    When the user presses Ctrl+F
+    Then the keyboard is in the panel's file search
+  # Upstream #35067: restoring hundreds of saved expanded folders recursively could overflow or
+  # lose expanded state on remount.
+  @backlog @desktop @priority-low
+  Scenario: Files tree restores many saved expanded folders cleanly on remount
+    Given a project has many expanded folders saved in the Files tree
+    When the Files tree remounts
+    Then every saved expanded folder is restored without overflowing or losing state
+
+  # Upstream #36590: recreated folders no longer show deleted files.
+  @backlog @shared
+  Scenario: A recreated folder shows only its new contents
+    Given the user viewed a folder that was deleted and recreated under the same name
+    When an old listing arrives after the replacement appears
+    Then opening the folder shows only the replacement's files
+
+  # Upstream #29996: opening or refreshing a folder with tens of thousands of siblings froze the
+  # Files panel because incremental sorted insertions shifted existing siblings on each entry.
+  @backlog @desktop @priority-low
+  Scenario: Opening or refreshing a very large folder stays responsive in the Files panel
+    Given a project folder contains tens of thousands of sibling entries
+    And the user has expanded folders, a selected file or an active file search
+    When the user opens or refreshes that large folder in the Files panel
+    Then the tree reconciles in a batch rebuild without freezing the panel
+    And expanded folders, the selected file and active search are preserved
