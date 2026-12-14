@@ -4,6 +4,7 @@ defmodule HalC2.Flows.ControlTest do
   alias HalC2.{Flows, ScheduledTasks, StreamState, Streams}
   alias HalC2.Flows.Nodes.{Filter, ForEach, Lock}
   alias HalC2.Flows.{Live, Run}
+  alias HalC2.Test.CallTrace
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -137,8 +138,7 @@ defmodule HalC2.Flows.ControlTest do
 
       # A global trace pattern sees only calls made by module name, which are what move
       # a process to new code.
-      :erlang.trace_pattern({Lock, :await, 3}, true, [:global])
-      on_exit(fn -> :erlang.trace_pattern({Lock, :await, 3}, false, [:global]) end)
+      CallTrace.calls({Lock, :await, 3}, [[:_, :_, :_]])
 
       waiter =
         spawn(fn ->
@@ -150,7 +150,6 @@ defmodule HalC2.Flows.ControlTest do
 
       on_exit(fn -> Process.exit(waiter, :kill) end)
 
-      :erlang.trace(waiter, true, [:call])
       send(waiter, :go)
 
       assert_receive :waiting, @wait
@@ -167,7 +166,6 @@ defmodule HalC2.Flows.ControlTest do
       assert {:monitors, []} = monitors.()
       refute_received :waiting
 
-      :erlang.trace(waiter, false, [:call])
       send(waiter, :done)
     end
 
