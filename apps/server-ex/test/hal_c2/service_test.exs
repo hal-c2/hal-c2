@@ -135,6 +135,60 @@ defmodule HalC2.ServiceTest do
 
   # systemd reads a single quote as a quote in Environment= and ExecStart=, as it
   # does a double one, so a value with only an apostrophe in it is quoted too.
+  describe "a home given as a flag" do
+    setup do
+      previous = System.get_env("HAL_C2_MC_HOME")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("HAL_C2_MC_HOME", previous),
+          else: System.delete_env("HAL_C2_MC_HOME")
+      end)
+    end
+
+    # A flag wins over the variables, so the unit keeps the flag and none of them.
+    test "goes on the unit's command, which then sets no home variable", %{tmp_dir: dir} do
+      flagged = Path.join(dir, "flagged")
+      System.put_env("HAL_C2_MC_HOME", Path.join(dir, "from-env"))
+
+      assert {:ok, "Background service installed." <> _} =
+               Service.command(["install", "--home-dir", flagged])
+
+      assert %{"current" => true, "unitPath" => path} = Service.status({:mc, flagged})
+      unit = File.read!(path)
+      assert [exec] = SystemdUnit.values(unit, "ExecStart")
+      assert Enum.take(SystemdUnit.exec(exec), -2) == ["--home-dir", flagged]
+
+      refute Enum.any?(SystemdUnit.values(unit, "Environment"), fn raw ->
+               elem(SystemdUnit.env(raw), 0) in ["HAL_C2_MC_HOME", "HAL_C2_HOME"]
+             end)
+
+      assert {:ok, "Background service: installed\n" <> _} =
+               Service.command(["status", "--home-dir", flagged])
+
+      assert {:ok, "Background service: installed, needs an update" <> _} =
+               Service.command(["status"])
+    end
+
+    test "is kept in a LaunchAgent too", %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :service_platform, {:unix, :darwin})
+      Application.put_env(:hal_c2, :launchctl_command, Path.join([dir, "bin", "launchctl"]))
+      on_exit(fn -> Application.delete_env(:hal_c2, :launchctl_command) end)
+      flagged = Path.join(dir, "flagged")
+
+      assert {:ok, _} = Service.command(["install", "--base-dir", flagged])
+      assert %{"unitPath" => path} = Service.status({:root, flagged})
+      assert File.read!(path) =~ "<string>--base-dir</string>\n    <string>#{flagged}</string>"
+    end
+
+    test "that cannot be read is refused with the usage", %{tmp_dir: dir} do
+      assert {:error, "Give --home-dir or --base-dir, not both.\nusage: " <> _} =
+               Service.command(["install", "--home-dir", dir, "--base-dir", dir])
+
+      assert {:error, "usage: " <> _} = Service.command(["install", "--home-dir", dir, "extra"])
+    end
+  end
+
   describe "unit_value/2" do
     test "a value with an apostrophe reads back as written" do
       for value <- ["/home/o'brien/hal-c2", "it's", "'", "a'b'c"] do

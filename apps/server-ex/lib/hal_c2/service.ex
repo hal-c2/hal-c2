@@ -3,9 +3,10 @@ defmodule HalC2.Service do
   The MC as a background service for the operator's user (`mix hal_c2.service`):
   a systemd user unit on Linux, a LaunchAgent on macOS. The unit runs the release's
   `bin/hal-c2-service` (or
-  `mix hal_c2.server` from a checkout). It names a home only when the user chose one
-  (`HAL_C2_MC_HOME`, or a `HAL_C2_HOME` that is not an old home); otherwise the
-  service uses the XDG directories (`HalC2.Paths`). A unit written before, by
+  `mix hal_c2.server` from a checkout). It names a home only when the user chose one:
+  with the `--home-dir` or `--base-dir` the command was given (`HalC2.Paths.home_flags/1`),
+  which the unit passes on to the MC, else with `HAL_C2_MC_HOME`, or a `HAL_C2_HOME` that is
+  not an old home; otherwise the service uses the XDG directories (`HalC2.Paths`). A unit written before, by
   T3 Code or before the rename (`t3code.service`, `com.t3tools.t3code.service`,
   `io.github.halc2.halc2.service`) and with `T3CODE_HOME` or an old home in it, is
   still found by its path; `status` and `uninstall` see it, and installing again
@@ -78,17 +79,39 @@ defmodule HalC2.Service do
     end
   end
 
-  @doc "`install`, `status`, `restart` or `uninstall` as `{:ok, text}` or `{:error, message}`."
-  def command(["install"]) do
-    with {:ok, result} <- install() do
+  @doc """
+  `install`, `status`, `restart` or `uninstall`, each with an optional `--home-dir` or
+  `--base-dir` naming the service's home, as `{:ok, text}` or `{:error, message}`.
+  """
+  def command(args) do
+    case HalC2.Paths.home_flags(args) do
+      {:ok, home, [name]} when name in ~w(install status restart uninstall) ->
+        # The flag's home is the one every path below resolves in.
+        if home, do: Application.put_env(:hal_c2, :home, home)
+        run_command(name, home)
+
+      {:error, message} ->
+        {:error, message <> "\n" <> usage()}
+
+      _ ->
+        {:error, usage()}
+    end
+  end
+
+  defp usage,
+    do:
+      "usage: hal-c2-service install | status | restart | uninstall [--home-dir <dir> | --base-dir <dir>]"
+
+  defp run_command("install", home) do
+    with {:ok, result} <- install(home) do
       verb = if result["previouslyInstalled"], do: "updated", else: "installed"
       {:ok, "Background service #{verb}. Logs: #{result["logPath"]}"}
     end
   end
 
-  def command(["status"]), do: {:ok, format_status(status())}
+  defp run_command("status", home), do: {:ok, format_status(status(home))}
 
-  def command(["restart"]) do
+  defp run_command("restart", _home) do
     case restart() do
       {:ok, true} -> {:ok, "Background service restarted."}
       {:ok, false} -> {:ok, "Background service: not installed"}
@@ -96,11 +119,9 @@ defmodule HalC2.Service do
     end
   end
 
-  def command(["uninstall"]) do
+  defp run_command("uninstall", _home) do
     with :ok <- uninstall(), do: {:ok, "Background service removed."}
   end
-
-  def command(_), do: {:error, "usage: hal-c2-service install | status | restart | uninstall"}
 
   @doc "What `mix hal_c2.service status` prints for a `status/0`."
   def format_status(status) do
@@ -161,9 +182,10 @@ defmodule HalC2.Service do
   `%{"supported", "installed", "current", "problems", "unitPath", "logPath"}`: whether
   this platform has a service manager, whether the unit exists, what keeps it from
   running (`problem_message/1`), and whether it is the one this MC would write
-  with nothing in its way.
+  with nothing in its way. `home` is the `--home-dir` or `--base-dir` home the unit
+  would pass on (`install/1`).
   """
-  def status do
+  def status(home \\ nil) do
     case manager() do
       nil ->
         %{
@@ -184,7 +206,7 @@ defmodule HalC2.Service do
           "installed" => installed != [],
           "current" =>
             problems == [] and installed == [{name(manager), path}] and
-              File.read(path) == {:ok, render(manager)},
+              File.read(path) == {:ok, render(manager, home)},
           "problems" => problems,
           "unitPath" => if(installed == [], do: path, else: installed |> hd() |> elem(1)),
           "logPath" => log_path()
@@ -193,14 +215,16 @@ defmodule HalC2.Service do
   end
 
   @doc """
-  Writes the unit and starts it now and at every boot (Linux) or login (macOS).
-  `{:ok, %{"previouslyInstalled" => boolean, ...status}}` or `{:error, message}`.
+  Writes the unit and starts it now and at every boot (Linux) or login (macOS). A
+  `home` from `--home-dir` or `--base-dir` (`HalC2.Paths.home_flags/1`) is passed on
+  as that flag. `{:ok, %{"previouslyInstalled" => boolean, ...status}}` or
+  `{:error, message}`.
   """
-  def install do
+  def install(home \\ nil) do
     with {:ok, manager} <- manager_or_unsupported(),
          # A service systemd could not keep running is refused before anything changes.
          :ok <- prerequisites(manager) do
-      before = status()
+      before = status(home)
       path = unit_path(manager)
 
       # A unit from before the rename is replaced by this one.
@@ -208,14 +232,14 @@ defmodule HalC2.Service do
         with :ok <- remove(manager, Enum.reject(installed(manager), &(elem(&1, 1) == path))) do
           File.mkdir_p!(Path.dirname(path))
           File.mkdir_p!(Path.dirname(log_path()))
-          File.write!(path, render(manager))
+          File.write!(path, render(manager, home))
           run_all(activate(manager, path))
         end
 
       case result do
         :ok ->
           clear_restart_pending()
-          {:ok, Map.put(status(), "previouslyInstalled", before["installed"])}
+          {:ok, Map.put(status(home), "previouslyInstalled", before["installed"])}
 
         error ->
           error
@@ -556,16 +580,25 @@ defmodule HalC2.Service do
     String.trim(out)
   end
 
-  # The command the service runs; units cannot rely on the user's shell or PATH.
-  defp program do
-    case System.get_env("RELEASE_ROOT") do
-      nil -> {[System.find_executable("mix") || "mix", "hal_c2.server"], File.cwd!()}
-      root -> {[Path.join([root, "bin", "hal-c2-service"])], user_home()}
-    end
+  # The command the service runs; units cannot rely on the user's shell or PATH. A
+  # flag's home goes on it as that flag.
+  defp program(home) do
+    {argv, cwd} =
+      case System.get_env("RELEASE_ROOT") do
+        nil -> {[System.find_executable("mix") || "mix", "hal_c2.server"], File.cwd!()}
+        root -> {[Path.join([root, "bin", "hal-c2-service"])], user_home()}
+      end
+
+    {argv ++ HalC2.Paths.home_args(home), cwd}
   end
 
-  defp render(:systemd) do
-    {argv, cwd} = program()
+  # The home variables the unit sets: none when a flag names the home, since the flag
+  # wins over them.
+  defp unit_home(nil), do: chosen_home()
+  defp unit_home(_home), do: []
+
+  defp render(:systemd, home) do
+    {argv, cwd} = program(home)
     log = unit_value(log_path(), :path)
 
     Enum.join(
@@ -578,7 +611,7 @@ defmodule HalC2.Service do
         "[Service]",
         "Type=simple",
         "WorkingDirectory=#{unit_value(cwd, :path)}",
-        for({name, dir} <- chosen_home(), do: "Environment=#{name}=#{unit_value(dir, :env)}"),
+        for({name, dir} <- unit_home(home), do: "Environment=#{name}=#{unit_value(dir, :env)}"),
         "Environment=PATH=#{unit_value(System.get_env("PATH", ""), :env)}",
         "Environment=HAL_C2_WAIT_FOR_HOME=1",
         "ExecStart=#{Enum.map_join(argv, " ", &unit_value(&1, :exec))}",
@@ -598,8 +631,8 @@ defmodule HalC2.Service do
     )
   end
 
-  defp render(:launchd) do
-    {argv, cwd} = program()
+  defp render(:launchd, home) do
+    {argv, cwd} = program(home)
 
     x =
       &(&1
@@ -610,7 +643,7 @@ defmodule HalC2.Service do
     log = x.(log_path())
 
     env =
-      [{"PATH", System.get_env("PATH", "")}, {"HAL_C2_WAIT_FOR_HOME", "1"} | chosen_home()]
+      [{"PATH", System.get_env("PATH", "")}, {"HAL_C2_WAIT_FOR_HOME", "1"} | unit_home(home)]
       |> Enum.map_join("\n", fn {k, v} ->
         "    <key>#{k}</key>\n    <string>#{x.(v)}</string>"
       end)

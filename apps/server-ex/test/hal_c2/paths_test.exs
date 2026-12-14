@@ -100,4 +100,40 @@ defmodule HalC2.PathsTest do
                Path.join([dir, "dotfiles", "x"])
     end
   end
+
+  describe "home_flags/1 and home_args/1" do
+    # `--home-dir` is a root as HAL_C2_MC_HOME is, `--base-dir` one as HAL_C2_HOME is.
+    test "read either flag, in either form, and give back the rest", %{tmp_dir: dir} do
+      assert Paths.home_flags(["install", "--home-dir", dir]) == {:ok, {:mc, dir}, ["install"]}
+      assert Paths.home_flags(["--base-dir=" <> dir]) == {:ok, {:root, dir}, []}
+      assert Paths.home_flags(["status"]) == {:ok, nil, ["status"]}
+
+      for home <- [{:mc, dir}, {:root, dir}] do
+        assert {:ok, ^home, []} = Paths.home_flags(Paths.home_args(home))
+      end
+
+      assert Paths.home_args(nil) == []
+      assert Paths.home_args(:dev) == []
+    end
+
+    test "resolve a relative directory from the current one" do
+      assert {:ok, {:mc, dir}, []} = Paths.home_flags(["--home-dir", "scratch/mc"])
+      assert dir == Path.join(File.cwd!(), "scratch/mc")
+    end
+
+    test "refuse both flags, a missing directory, an old home and an unknown flag",
+         %{tmp_dir: dir} do
+      assert {:error, "Give --home-dir or --base-dir, not both."} =
+               Paths.home_flags(["--home-dir", dir, "--base-dir", dir])
+
+      assert {:error, "--home-dir needs a directory."} = Paths.home_flags(["--home-dir"])
+      assert {:error, "--base-dir needs a directory."} = Paths.home_flags(["--base-dir", " "])
+
+      old = Path.join(Paths.user_home(), ".t3")
+      assert {:error, "--base-dir " <> rest} = Paths.home_flags(["--base-dir", old])
+      assert rest =~ "old home"
+
+      assert {:error, "Unknown argument --home."} = Paths.home_flags(["--home", dir])
+    end
+  end
 end

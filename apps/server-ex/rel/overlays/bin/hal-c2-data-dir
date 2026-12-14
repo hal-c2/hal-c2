@@ -1,10 +1,63 @@
 # Sourced, not run: sets hal_c2_data to the MC's data directory for rel/env.sh.eex
 # and the single-file MC (rel/hal-c2-mc.sh, which inlines this file).
 #
+# --home-dir <dir> or --base-dir <dir> among the arguments (`--flag=<dir>` too) set
+# HAL_C2_MC_HOME or HAL_C2_HOME for the MC and win over both, as
+# `HalC2.Paths.home_flags/1` reads them: the release script sources this with the
+# command line it was given (`bin/hal_c2 start --home-dir <dir>`), so the MC it
+# starts and the data directory below agree.
+#
 # The MC finds its own directories (lib/hal_c2/paths.ex): HAL_C2_MC_HOME, else
 # HAL_C2_HOME, else the XDG directories. A root must be absolute and not an old home
 # (~/.t3, ~/.hal-c2, or for HAL_C2_MC_HOME a directory inside one); the MC
 # migrates from an old home instead of using it.
+
+# A function, so its shifts leave the caller's arguments alone.
+hal_c2_home_flags() {
+  hal_c2_flag=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --home-dir | --base-dir)
+        hal_c2_name="$1" hal_c2_dir="${2-}"
+        shift
+        if [ $# -gt 0 ]; then shift; fi
+        ;;
+      --home-dir=* | --base-dir=*)
+        hal_c2_name="${1%%=*}" hal_c2_dir="${1#*=}"
+        shift
+        ;;
+      *)
+        shift
+        continue
+        ;;
+    esac
+    if [ -n "$hal_c2_flag" ] && [ "$hal_c2_flag" != "$hal_c2_name" ]; then
+      echo "Give --home-dir or --base-dir, not both." >&2
+      exit 64
+    fi
+    hal_c2_flag="$hal_c2_name"
+    case "$hal_c2_dir" in
+      "") echo "$hal_c2_name needs a directory." >&2 && exit 64 ;;
+      /*) ;;
+      *) hal_c2_dir="$PWD/$hal_c2_dir" ;;
+    esac
+    hal_c2_dir="${hal_c2_dir%/}"
+    case "$hal_c2_name:$hal_c2_dir" in
+      *":$HOME/.t3" | *":$HOME/.hal-c2" | "--home-dir:$HOME/.t3/"* | "--home-dir:$HOME/.hal-c2/"*)
+        echo "$hal_c2_name $hal_c2_dir is an old home (~/.t3 or ~/.hal-c2), which HAL-C2 only copies from. Choose another directory." >&2
+        exit 64
+        ;;
+    esac
+    if [ "$hal_c2_name" = --home-dir ]; then
+      export HAL_C2_MC_HOME="$hal_c2_dir"
+    else
+      export HAL_C2_HOME="$hal_c2_dir"
+      unset HAL_C2_MC_HOME
+    fi
+  done
+}
+hal_c2_home_flags "$@"
+
 hal_c2_mc_root="${HAL_C2_MC_HOME:-}"
 hal_c2_mc_root="${hal_c2_mc_root%/}"
 case "$hal_c2_mc_root" in

@@ -27,6 +27,10 @@ next start it copies your data once, as described in
 directories. Run `<mc> install` to rewrite it for the current release.
 A new service uses the [usual directories](./install.md#where-hal-c2-keeps-its-files)
 and names `HAL_C2_MC_HOME` or `HAL_C2_HOME` only if one was set when you installed the service.
+To keep the service's files somewhere else, install it with
+[`--home-dir` or `--base-dir`](./install.md#where-hal-c2-keeps-its-files)
+(`<mc> install --home-dir <dir>`); the service starts with that flag. Give `status`
+the same flag, or it reports the service as needing a repair.
 
 An MC moves to a newer version from the client's update notice, which installs it
 and restarts the service when it has to. Agents keep working through a restart and

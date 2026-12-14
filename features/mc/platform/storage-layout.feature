@@ -12,6 +12,7 @@
 #   apps/server-ex/config/config.exs (the hal-c2-dev profile for a dev MC)
 #   apps/server-ex/config/runtime.exs (HAL_C2_MC_HOME, HAL_C2_HOME)
 #   apps/server-ex/rel/env.sh.eex (the release's home)
+#   apps/server-ex/lib/mix/tasks/hal_c2.server.ex, apps/server-ex/rel/overlays/bin/hal-c2-data-dir (--home-dir, --base-dir)
 #   apps/server-ex/README.md (Run, Release: where the MC keeps its state)
 #   apps/server-ex/lib/hal_c2/subprocess/orphans.ex (the pids of its programs)
 #   apps/desktop-qt/src/StoragePaths.cpp, apps/desktop-qt/src/main.cpp (--home-dir, --dev, shell config dir, web profile, --base-dir for the hosted server)
@@ -160,7 +161,9 @@ Feature: Where HAL-C2 keeps its files
       Then every kind lives under the worktree's ".hal-c2" directory
       And nothing is written under "/srv/hal-c2"
 
-    @backlog @mc
+    # The MC's --home-dir keeps its files under the root as HAL_C2_MC_HOME does, and its
+    # --base-dir as HAL_C2_HOME does, one "elixir" level down. A flag wins over both.
+    @mc
     Scenario Outline: A root named on the command line outranks the worktree and HAL_C2_HOME
       Given HAL_C2_HOME is "/srv/hal-c2" in the developer's shell
       When a developer starts <what> from a linked git worktree with <flag> "/tmp/sandbox"
@@ -219,13 +222,15 @@ Feature: Where HAL-C2 keeps its files
         | root                                         | path                          |
         | the server is started from a linked worktree | the worktree's ".hal-c2/data" |
 
-      # A dev MC ignores HAL_C2_HOME (only a release reads it), and --base-dir is the
-      # TypeScript server's.
+      Examples:
+        | root                                          | path                |
+        | the server is given --base-dir "/tmp/sandbox" | "/tmp/sandbox/data" |
+
+      # A dev MC ignores HAL_C2_HOME (only a release reads it).
       @backlog
       Examples: Not yet on the MC
-        | root                                          | path                |
-        | HAL_C2_HOME is "/srv/hal-c2"                  | "/srv/hal-c2/data"  |
-        | the server is given --base-dir "/tmp/sandbox" | "/tmp/sandbox/data" |
+        | root                         | path               |
+        | HAL_C2_HOME is "/srv/hal-c2" | "/srv/hal-c2/data" |
 
     @mc
     Scenario Outline: Pairing finds a running server in either profile
