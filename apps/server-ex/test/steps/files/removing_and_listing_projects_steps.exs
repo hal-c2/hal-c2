@@ -315,6 +315,17 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     context
   end
 
+  step "the MC is started again", context do
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "{string} has no settings overrides", %{args: [project]} = context do
+    Mc.ensure(HalC2.Settings)
+    id = World.project(context, project).id
+    refute Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"] || %{}, id)
+    context
+  end
+
   defp auto_pull(context, project, on) do
     Mc.ensure(HalC2.Settings)
     Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
