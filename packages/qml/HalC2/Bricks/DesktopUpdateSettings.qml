@@ -7,7 +7,7 @@ import HalC2.Shell
 // (DesktopUpdateController's `desktopUpdate`): where the update stands, a
 // check, and the switch between the Stable and Nightly tracks, which this
 // device keeps. Hidden where the app cannot update itself at all.
-ColumnLayout {
+Item {
     id: updates
 
     readonly property var update: Shell.state.desktopUpdate ?? null
@@ -18,58 +18,74 @@ ColumnLayout {
     objectName: "desktopUpdateSettings"
     Layout.fillWidth: true
     visible: update !== null && update.shown === true
-    spacing: Theme.space.sm
+    implicitWidth: content.implicitWidth
+    implicitHeight: content.implicitHeight
 
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.space.md
+    ColumnLayout {
+        id: content
 
-        ColumnLayout {
+        width: parent.width
+        spacing: Theme.space.sm
+
+        RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.space.xxs
+            spacing: Theme.space.md
 
-            Label {
-                text: qsTr("Version %1").arg(updates.update?.currentVersion ?? "")
-                color: updates.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-            }
-
-            Label {
-                objectName: "desktopUpdateStatus"
+            Item {
                 Layout.fillWidth: true
-                text: updates.update?.state?.message || (updates.update?.label ?? "")
-                color: updates.muted
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
+                implicitWidth: versionCol.implicitWidth
+                implicitHeight: versionCol.implicitHeight
+
+                ColumnLayout {
+                    id: versionCol
+
+                    width: parent.width
+                    spacing: Theme.space.xxs
+
+                    Label {
+                        text: qsTr("Version %1").arg(updates.update?.currentVersion ?? "")
+                        color: updates.foreground
+                        font.pixelSize: Theme.type.body.size
+                        font.weight: Font.Medium
+                    }
+
+                    Label {
+                        objectName: "desktopUpdateStatus"
+                        Layout.fillWidth: true
+                        text: updates.update?.state?.message || (updates.update?.label ?? "")
+                        color: updates.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            ShellButton {
+                objectName: "desktopUpdateCheck"
+                text: qsTr("Check for Updates")
+                enabled: updates.update?.canCheck === true && updates.update?.state?.enabled === true
+                onClicked: Shell.dispatch("desktopUpdate.check")
             }
         }
 
-        ShellButton {
-            objectName: "desktopUpdateCheck"
-            text: qsTr("Check for Updates")
-            enabled: updates.update?.canCheck === true && updates.update?.state?.enabled === true
-            onClicked: Shell.dispatch("desktopUpdate.check")
+        ShellSwitch {
+            objectName: "desktopUpdateNightly"
+            text: qsTr("Nightly builds")
+            checked: updates.update?.track === "Nightly"
+            enabled: updates.update?.canChangeTrack === true
+            onToggled: Shell.dispatch("desktopUpdate.setTrack", {
+                channel: checked ? "nightly" : "latest"
+            })
         }
-    }
 
-    ShellSwitch {
-        objectName: "desktopUpdateNightly"
-        text: qsTr("Nightly builds")
-        checked: updates.update?.track === "Nightly"
-        enabled: updates.update?.canChangeTrack === true
-        onToggled: Shell.dispatch("desktopUpdate.setTrack", {
-            channel: checked ? "nightly" : "latest"
-        })
-    }
-
-    Label {
-        objectName: "desktopUpdateWarning"
-        Layout.fillWidth: true
-        visible: (updates.update?.warning ?? null) !== null
-        text: updates.update?.warning ? updates.update.warning.title + ". " + updates.update.warning.description : ""
-        color: updates.warning
-        font.pixelSize: Theme.type.meta.size
-        wrapMode: Text.Wrap
+        Label {
+            objectName: "desktopUpdateWarning"
+            Layout.fillWidth: true
+            visible: (updates.update?.warning ?? null) !== null
+            text: updates.update?.warning ? updates.update.warning.title + ". " + updates.update.warning.description : ""
+            color: updates.warning
+            font.pixelSize: Theme.type.meta.size
+            wrapMode: Text.Wrap
+        }
     }
 }
