@@ -16,7 +16,7 @@ writes before completing their lifecycle boundary.
 MC history is capped at 5,000 lines and 8 MiB of UTF-8 text per terminal, so a long unterminated
 line cannot bypass retention. Eviction removes the oldest output; live output is not truncated.
 Client buffers have a separate 512 KiB cap
-([`terminals.rs`](../../apps/desktop-ljos/shell/src/controllers/terminals.rs)). Measure
+([`terminals.rs`](../../apps/desktop/shell/src/controllers/terminals.rs)). Measure
 throughput with full scrollback when changing this path.
 
 A client that falls behind is held back per subscription at the socket, not at the PTY: a
@@ -36,7 +36,7 @@ and catches up from a snapshot when it is shown again
 ## Renderer ownership
 
 The phone and the desktop use the same `libghostty-vt` for terminal behavior, through Ljós Hof's
-`hof_vt` ([`terminal/mod.rs`](../../apps/desktop-ljos/shell/src/terminal/mod.rs)), which owns
+`hof_vt` ([`terminal/mod.rs`](../../apps/desktop/shell/src/terminal/mod.rs)), which owns
 drawing and input integration. The canonical upstream pin is
 [`native/libghostty-vt/VERSION`](../../native/libghostty-vt/VERSION); rebuild the native
 artifacts when it changes.

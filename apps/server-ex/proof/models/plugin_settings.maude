@@ -2,7 +2,7 @@ sload model-checker
 
 --- A plugin's settings (plugins.saveSettings), one key of them, saved from two clients
 --- that each show the MC's listing with their own saves laid over it, as the Snap Shot
---- capture controller does (plugin_settings.rs in apps/desktop-ljos, desktop-qt's
+--- capture controller does (plugin_settings.rs in apps/desktop, desktop-qt's
 --- SnapShotPendingSettings). The MC answers a save from the caller's request and lists the
 --- change to every client from its subscriptions, so a client hears the two in either
 --- order; listings reach a client in the order the MC sent them. Requests from the two

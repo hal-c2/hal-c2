@@ -8,7 +8,7 @@ import {
 
 // What a group of the agent's tool calls did, in one sentence, and whether one
 // of them failed (port of packages/client-runtime/src/work-log/presentation.ts
-// summarizeToolGroup; the desktop's is apps/desktop-ljos/shell/src/thread_view/summary.rs).
+// summarizeToolGroup; the desktop's is apps/desktop/shell/src/thread_view/summary.rs).
 // Calls are the MC's turn items as the client gets them.
 
 export type TurnItemRecord = Readonly<Record<string, unknown>>;
