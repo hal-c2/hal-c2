@@ -2917,7 +2917,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 [[package]]
 name = "hof_vt"
 version = "0.1.0"
-source = "git+https://github.com/hal-c2/ljos-hof?rev=578804918b1f6b1dd631401cc941374891e68260#578804918b1f6b1dd631401cc941374891e68260"
+source = "git+https://github.com/hal-c2/ljos-hof?rev=444511cb776ef00b236489dbf1e336642ea08296#444511cb776ef00b236489dbf1e336642ea08296"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
