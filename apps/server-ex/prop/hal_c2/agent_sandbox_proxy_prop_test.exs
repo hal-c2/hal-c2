@@ -8,6 +8,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   recorded, and the MC restarts (the proxy and the runtimes end, the agents that
   outlived it still connected to its sockets). Durable agents start under a runtime,
   are taken over by a runtime after a restart, and end; a listener's acceptor fails.
+  Threads run turns that want a sandbox (`Proxy.reseat/3`), each on a real durable
+  program that records the sandbox it started in, and those programs end.
 
   After every step:
 
@@ -25,7 +27,11 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     otherwise; a host let through that cannot be reached is a 502;
   - an SSH connection (git's, through `ssh -o ProxyCommand`) let through is relayed both
     ways, the client's greeting sent along with its CONNECT included (#1995);
-  - a thread's session sandbox is the last one recorded, and none after a restart.
+  - a thread's session sandbox is the last one recorded; after a restart, the one its
+    running program started in, and none for a thread with no program. A refusal on a
+    thread's listener, told to the thread before its 403, leaves it as it was;
+  - a turn restarts a running session only when the sandbox it wants is not the one
+    the session started in, before a restart or after it (hal-c2/hal-c2#1999).
 
   Linux only: the listeners are Unix sockets there.
   """
@@ -34,6 +40,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   use PropCheck.StateM
 
   alias HalC2.AgentSandbox.Proxy
+  alias HalC2.Subprocess.Durable
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -68,9 +75,11 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   # A listener's key is {allowlist (a sorted list of patterns), thread or nil}.
   # `endpoints`: key => the endpoint it was first given; `runtimes`: a runtime's pid =>
   # the keys it listened on; `durables`: a durable agent's folder => the key it goes out
-  # through; `sessions`: thread => the key last recorded.
+  # through; `sessions`: thread => the key last recorded; `programs`: thread => the
+  # sandbox key its running session's program started in.
 
-  def initial_state, do: %{endpoints: %{}, runtimes: %{}, durables: %{}, sessions: %{}}
+  def initial_state,
+    do: %{endpoints: %{}, runtimes: %{}, durables: %{}, sessions: %{}, programs: %{}}
 
   def command(state) do
     open = open(state) |> MapSet.to_list()
@@ -81,6 +90,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
         {3, {:call, __MODULE__, :listen, [key()]}},
         {3, {:call, __MODULE__, :start_runtime, [key()]}},
         {2, {:call, __MODULE__, :put_session, [oneof(@threads), oneof(["k1", "k2", :off])]}},
+        {3, {:call, __MODULE__, :turn, [oneof(@threads), oneof(["k1", "k2", :off])]}},
         {1, {:call, __MODULE__, :session, [oneof(@threads)]}},
         {1, {:call, __MODULE__, :restart, [runtimes]}}
       ] ++
@@ -109,6 +119,10 @@ defmodule HalC2.AgentSandboxProxyPropTest do
             {1, {:call, __MODULE__, :end_durable, [oneof(Map.keys(state.durables))]}},
             {1, {:call, __MODULE__, :adopt, [oneof(Map.keys(state.durables))]}}
           ]
+        ) ++
+        if(state.programs == %{},
+          do: [],
+          else: [{1, {:call, __MODULE__, :end_program, [oneof(Map.keys(state.programs))]}}]
         )
     )
   end
@@ -135,6 +149,13 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   def precondition(state, {:call, _, :restart, [runtimes]}),
     do: Enum.sort(runtimes) == Enum.sort(Map.keys(state.runtimes))
+
+  def precondition(state, {:call, _, :end_program, [thread]}),
+    do: Map.has_key?(state.programs, thread)
+
+  # Only a turn records the sandbox of a thread whose session is running.
+  def precondition(state, {:call, _, :put_session, [thread, _key]}),
+    do: not Map.has_key?(state.programs, thread)
 
   def precondition(_state, _call), do: true
 
@@ -163,7 +184,15 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     do: %{state | durables: Map.delete(state.durables, dir)}
 
   def next_state(state, _result, {:call, _, :restart, _}),
-    do: %{state | sessions: %{}, runtimes: %{}}
+    do: %{state | sessions: state.programs, runtimes: %{}}
+
+  def next_state(state, _result, {:call, _, :turn, [thread, wanted]}),
+    do:
+      %{state | programs: Map.put(state.programs, thread, wanted)}
+      |> put_in([:sessions, thread], wanted)
+
+  def next_state(state, _result, {:call, _, :end_program, [thread]}),
+    do: %{state | programs: Map.delete(state.programs, thread)}
 
   def next_state(state, _result, {:call, _, :put_session, [thread, key]}),
     do: put_in(state.sessions[thread], key)
@@ -215,6 +244,15 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   defp step?(_state, {:call, _, :launch_durable, _}, dir), do: File.dir?(dir)
   defp step?(_state, {:call, _, :adopt, _}, pid), do: is_pid(pid)
+
+  # A turn on a thread with no running session starts one: nothing to restart.
+  defp step?(state, {:call, _, :turn, [thread, wanted]}, restarted?) do
+    case state.programs do
+      %{^thread => started} -> restarted? == (started != wanted)
+      _ -> is_boolean(restarted?)
+    end
+  end
+
   defp step?(_state, _call, result), do: result == :ok
 
   # The same endpoint as the key had before, or a fresh one no other key has.
@@ -314,6 +352,42 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   def put_session(thread, key), do: Proxy.put_session(thread, key)
   def session(thread), do: Proxy.session(thread)
 
+  # A turn of `thread` that wants the sandbox `wanted`, as `HalC2.Orchestration` starts
+  # one: its running session restarts if `Proxy.reseat/3` releases it, and a thread with
+  # none starts a durable program recording `wanted`. Whether it restarted.
+  def turn(thread, wanted) do
+    :ok =
+      Proxy.reseat(thread, wanted, fn ->
+        if Map.has_key?(programs(), thread) do
+          end_program(thread)
+          Process.put({__MODULE__, :restarted}, true)
+        end
+
+        :ok
+      end)
+
+    unless Map.has_key?(programs(), thread) do
+      {:ok, program} =
+        Durable.launch(thread, ["sleep", "300"],
+          agent_sandbox: if(wanted == :off, do: "off", else: wanted),
+          scope: false
+        )
+
+      Process.put({__MODULE__, :programs}, Map.put(programs(), thread, program.dir))
+    end
+
+    Process.delete({__MODULE__, :restarted}) == true
+  end
+
+  def end_program(thread) do
+    {dir, rest} = Map.pop(programs(), thread)
+    Durable.kill_dir(dir)
+    Process.put({__MODULE__, :programs}, rest)
+    :ok
+  end
+
+  defp programs, do: Process.get({__MODULE__, :programs}, %{})
+
   # The MC restarting: its runtimes end with it, the durable agents run on.
   def restart(runtimes) do
     for pid <- runtimes, do: Process.exit(pid, :kill)
@@ -325,7 +399,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   # listener the runtime asked for, recorded as a sandboxed launch does.
   def launch_durable(_pid, {allowlist, thread}) do
     dir =
-      Path.join(HalC2.Subprocess.Durable.root(), "d#{System.unique_integer([:positive])}")
+      Path.join(Durable.root(), "d#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(dir)
     :ok = Proxy.used_by(dir, Enum.map(allowlist, &pattern/1), thread)
@@ -458,6 +532,9 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   end
 
   defp end_case do
+    for {_thread, dir} <- Process.delete({__MODULE__, :programs}) || %{},
+        do: Durable.kill_dir(dir)
+
     HalC2.Prop.stop_services()
     if pid = Process.delete({__MODULE__, :host}), do: Process.exit(pid, :kill)
     if pid = Process.delete({__MODULE__, :forge}), do: Process.exit(pid, :kill)
