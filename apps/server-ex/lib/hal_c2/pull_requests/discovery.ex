@@ -452,15 +452,20 @@ defmodule HalC2.PullRequests.Discovery do
   defp summary_ref(linked),
     do: linked |> Links.legacy_key() |> Map.take(~w(host repository number))
 
+  # The host's summary of `linked`: nil when it said nothing, `{:error, _}` when it could
+  # not be read (`HalC2.PullRequests.summaries/1`).
+  defp summary(_summaries, nil), do: nil
+  defp summary(summaries, linked), do: summaries[summary_ref(linked)]
+
   # A finished branch pull request a thread in the project folder keeps while its branch
   # shows none: one of the branch it is on now, not one the folder moved off.
-  defp kept?(summaries, kept, branch),
-    do:
-      terminal?(summaries, kept) and
-        summaries[summary_ref(kept)]["headBranch"] in [nil, branch]
+  defp kept?(summaries, kept, branch) do
+    summary = summary(summaries, kept)
+    terminal?(summary) and summary["headBranch"] in [nil, branch]
+  end
 
-  defp terminal?(summaries, linked),
-    do: linked != nil and summaries[summary_ref(linked)]["state"] in ["merged", "closed"]
+  defp terminal?(%{"state" => state}), do: state in ["merged", "closed"]
+  defp terminal?(_summary), do: false
 
   defp reference(nil), do: nil
   defp reference(found), do: Map.delete(found, "state")
@@ -474,13 +479,24 @@ defmodule HalC2.PullRequests.Discovery do
   defp plan(%{detected: {:ok, found}} = p, state, summaries) do
     reference = reference(found)
 
+    # A thread whose pull request's summary could not be read shows what it showed and
+    # is asked about again next sweep: only the host's answer lets it go.
+    {unread, rows} =
+      Enum.split_with(
+        p.group,
+        &match?({:error, _}, summary(summaries, kept_candidate(&1, found)))
+      )
+
+    state = %{state | asked: Map.drop(state.asked, Enum.map(unread, & &1["id"]))}
+    state = Enum.reduce(unread, state, &fail(&2, &1))
+
     {current, changed} =
-      p.group
+      rows
       |> Enum.map(fn row ->
         kept = kept_candidate(row, found)
         replaced = replaced_candidate(row, found)
         branch_pr = reference || if(kept?(summaries, kept, row["branch"]), do: kept)
-        {row, branch_pr, if(terminal?(summaries, replaced), do: reference)}
+        {row, branch_pr, if(terminal?(summary(summaries, replaced)), do: reference)}
       end)
       |> Enum.split_with(fn {row, branch_pr, replacement} ->
         same?(row["branchPullRequest"], branch_pr) and replacement == nil

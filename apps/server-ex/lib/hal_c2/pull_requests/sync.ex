@@ -299,8 +299,9 @@ defmodule HalC2.PullRequests.Sync do
         {:ok, {due, summaries}}, acc ->
           Enum.reduce(due, acc, fn {key, entries}, acc ->
             case summaries[refs[key]] do
-              nil -> acc
-              summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
+              %{} = summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
+              # Not answered, or the read failed: left for the next sweep.
+              _ -> acc
             end
           end)
       end)

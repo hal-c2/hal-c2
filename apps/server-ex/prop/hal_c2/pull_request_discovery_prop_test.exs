@@ -5,8 +5,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   worktrees of their own (whose checkouts can be removed) and one in the project folder,
   on branches whose pull requests open and merge, forks opening pull requests from
   branches of the same names, merged pull requests a branch look-up stops finding, threads
-  switching branch, the MC restarting, and the minute sweep. A pull request's summary
-  names its head branch, or (for some) leaves it out. The model checks what the sweep
+  switching branch, the MC restarting, summary reads failing and coming back, and the
+  minute sweep. A pull request's summary names its head branch, or (for some) leaves it
+  out. The model checks what the sweep
   promises (`features/mc/orchestration/pull-request-links.feature`):
 
   - a sweep reads the repository's open pull requests once, however many threads and
@@ -22,6 +23,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     longer finds while the summary names its branch as the head, and lets it go when the
     summary leaves the head out or the thread is on another branch; a thread in a worktree
     keeps nothing its look-up does not find;
+  - while summaries cannot be read, a thread in the project folder keeps the pull
+    request it showed, though its branch no longer finds it, and lets one of a branch it
+    left go once they can be read again;
   - once the MC has restarted, every thread shows exactly what its branch answers.
   """
 
@@ -165,6 +169,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
 
   # The summaries `gh` answers: every pull request of the repository, its head branch
   # left out where the world says it is unknown (GitHub's reading then has none).
+  # While the world is failing, `gh` answers no summary read: it fails.
   defp summaries do
     {world, _, home} = :persistent_term.get({__MODULE__, :world})
 
@@ -189,9 +194,12 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
          }}
       end
 
-    rules = [
-      %{"args" => ["api graphql"], "stdin" => ["PullRequestSummaries"], "summaries" => nodes}
-    ]
+    rules =
+      if :ets.member(world, :failing),
+        do: [],
+        else: [
+          %{"args" => ["api graphql"], "stdin" => ["PullRequestSummaries"], "summaries" => nodes}
+        ]
 
     File.write!(Path.join(home, "rules.json"), JSON.encode!(rules))
   end
@@ -204,8 +212,10 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # that switched since the last sweep; changed: whether a thread switched since the last
   # sweep; quiet: sweeps since anything changed; forks: branch => a fork's open pull
   # request from a branch of that name; gone: worktree threads whose checkout was
-  # removed; restarted: whether the MC restarted since the last sweep; last: what the
-  # last sweep returned (known only as the commands run).
+  # removed; restarted: whether the MC restarted since the last sweep; failing: whether
+  # summary reads fail; stale: project-folder threads that switched branch since the last
+  # sweep that could read summaries, and so may still show their old branch's pull
+  # request; last: what the last sweep returned (known only as the commands run).
   def initial_state,
     do: %{
       world: %{},
@@ -219,6 +229,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       quiet: 0,
       gone: MapSet.new(),
       restarted: false,
+      failing: false,
+      stale: MapSet.new(),
       last: nil
     }
 
@@ -236,7 +248,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       [
         {4, {:call, __MODULE__, :sweep, []}},
         {1, {:call, __MODULE__, :switch, [oneof(@threads), oneof(@branches)]}},
-        {1, {:call, __MODULE__, :restart, []}}
+        {1, {:call, __MODULE__, :restart, []}},
+        {1, {:call, __MODULE__, :fail_summaries, [not state.failing]}}
       ] ++
         if(free != [],
           do: [
@@ -302,6 +315,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   def next_state(state, _result, {:call, _, :restart, []}),
     do: %{state | restarted: true, quiet: 0}
 
+  def next_state(state, _result, {:call, _, :fail_summaries, [failing]}),
+    do: %{state | failing: failing, quiet: 0}
+
   def next_state(state, _result, {:call, _, :switch, [thread, branch]}) do
     if state.on[thread] == branch,
       do: state,
@@ -310,6 +326,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         | on: Map.put(state.on, thread, branch),
           moved: MapSet.put(state.moved, thread),
           switched: MapSet.put(state.switched, thread),
+          stale: if(thread in @worktrees, do: state.stale, else: MapSet.put(state.stale, thread)),
           changed: true,
           quiet: 0
       }
@@ -322,6 +339,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         quiet: state.quiet + 1,
         switched: MapSet.new(),
         restarted: false,
+        stale: if(state.failing, do: state.stale, else: MapSet.new()),
         last: result
     }
 
@@ -332,7 +350,14 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     # A switched thread's own look-up may confirm what it found with one more read.
     reads? = if state.changed, do: result.open_reads in 1..2, else: result.open_reads == 1
     alone? = Enum.all?(asked, &(not Map.has_key?(open, &1)))
-    quiet? = state.quiet < 2 or asked == []
+
+    # A project-folder thread whose kept pull request could not be confirmed is asked
+    # about again each sweep while summaries fail.
+    quiet? =
+      state.quiet < 2 or
+        Enum.all?(asked, fn b ->
+          state.failing and Enum.any?(@threads -- @worktrees, &(state.on[&1] == b))
+        end)
 
     recorded? =
       Enum.all?(@threads, fn t ->
@@ -350,7 +375,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
 
     ours? =
       Enum.all?(@threads, fn t ->
-        result.records[t] in [nil, number(state.world[state.on[t]])]
+        result.records[t] in [nil, number(state.world[state.on[t]])] or
+          (state.failing and MapSet.member?(state.stale, t))
       end)
 
     # What each thread that has not switched showed after the last sweep (nothing before
@@ -368,6 +394,16 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         end
       end)
 
+    # A failed summary read drops nothing a project-folder thread showed.
+    held? =
+      not state.failing or
+        Enum.all?(@threads -- @worktrees, fn t ->
+          case still.(t) do
+            {:ok, shown} when shown != nil -> result.records[t] != nil
+            _ -> true
+          end
+        end)
+
     exact? =
       not state.restarted or
         Enum.all?(@threads, fn t ->
@@ -378,7 +414,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         end)
 
     reads? and alone? and quiet? and recorded? and not_forks? and where? and ours? and kept? and
-      exact?
+      held? and exact?
   end
 
   def postcondition(_state, _call, _result), do: true
@@ -410,13 +446,19 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     end
   end
 
-  # What a thread showing `shown` shows once its branch is asked about afresh.
+  # What a thread showing `shown` shows once its branch is asked about afresh: its
+  # branch's own pull request when the look-up finds one, else what it keeps; while
+  # summaries fail, a thread in the project folder keeps what it showed.
   defp expected(state, t, shown) do
     branch = state.on[t]
+    forgotten? = MapSet.member?(state.forgotten, branch)
 
-    if MapSet.member?(state.forgotten, branch),
-      do: kept(state, t, shown),
-      else: number(state.world[branch])
+    cond do
+      not forgotten? and state.world[branch] != nil -> number(state.world[branch])
+      state.failing and t not in @worktrees -> shown
+      forgotten? -> kept(state, t, shown)
+      true -> nil
+    end
   end
 
   # --- commands -------------------------------------------------------------------
@@ -452,6 +494,14 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     {_, _, home} = :persistent_term.get({__MODULE__, :world})
     settle()
     File.rm_rf!(Path.join(worktree(home, thread), ".git"))
+  end
+
+  # Summary reads start failing (the host unreachable), or come back.
+  def fail_summaries(failing) do
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
+    settle()
+    if failing, do: :ets.insert(world, {:failing, true}), else: :ets.delete(world, :failing)
+    summaries()
   end
 
   # The MC restarts: discovery forgets which branches it has had answered, and no

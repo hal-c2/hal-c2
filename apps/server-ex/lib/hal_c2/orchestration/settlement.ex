@@ -184,10 +184,13 @@ defmodule HalC2.Orchestration.Settlement do
           branch_pull_request(row, checkout, [])
 
         ref ->
+          # Not answered, or the read failed (`{:error, _}`): nothing to settle from.
           with %{} = summary <- summaries[ref] do
             summary
             |> Map.take(~w(state mergedAt closedAt))
             |> reused_branch(row, checkout, settings, now)
+          else
+            _ -> nil
           end
       end
 
