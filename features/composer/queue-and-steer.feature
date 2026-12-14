@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35755
+#   https://github.com/pingdotgg/t3code/pull/23420
 #   https://github.com/pingdotgg/t3code/pull/30889
 #   https://github.com/pingdotgg/t3code/pull/34597
 #   https://github.com/pingdotgg/t3code/pull/27310
@@ -738,6 +740,20 @@ Feature: Follow-ups while the agent is working
     When the user steers the running turn and cuts off that streaming reply
     Then the cut-off Claude reply is marked as interrupted
 
+
+  # Upstream #23420: requeued steers no longer look delivered.
+  @backlog @mc @shared @priority-high
+  Scenario: A steer returned to the queue no longer looks delivered
+    Given a steer is waiting in the queue again
+    When the user opens the thread or forks its history
+    Then the conversation omits that message until it starts
+
+  # Upstream #35755: Resume replaces Stop without a lingering Stopped button.
+  @backlog @desktop @mobile @priority-high
+  Scenario: Resume replaces Stop immediately and ignores repeat presses
+    When the user stops a turn with a queued follow-up
+    Then Resume becomes available in place of Stop but ignores presses for 500 milliseconds
+    And a press after that interval resumes the queue
 
   # Blocked on Claude's goals: the MC drives Codex's ("/goal drives Codex's own goal",
   # providers/codex.feature), but "Claude's goal shows as a work state"

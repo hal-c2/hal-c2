@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30884
 #   https://github.com/pingdotgg/t3code/pull/26737
 #   https://github.com/pingdotgg/t3code/pull/28060
 #   None in the tree: HalC2.Links, its websocket connection, the hal_c2.link task, the
@@ -460,3 +461,10 @@ Feature: Linking an MC to environments outside its cluster
     Given a settled parent thread older than the newest 25 has a task delegated to a linked environment
     When a client requests a trimmed shell snapshot
     Then the parent thread stays in the snapshot so the remote task remains nested under it
+
+  # Upstream #30884: linking says why each address failed discovery.
+  # Dropped because MCs join by clustering only.
+  @dropped @mc @shared
+  Scenario: Failed discovery explains each linked address
+    When the MC cannot discover a linked environment at any suggested address
+    Then the user sees which failure occurred at each address

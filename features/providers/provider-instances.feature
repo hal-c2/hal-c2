@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/25513
 #   https://github.com/pingdotgg/t3code/pull/31337
 #   https://github.com/pingdotgg/t3code/pull/25204
 #   https://github.com/pingdotgg/t3code/pull/24898
@@ -640,3 +641,10 @@ Feature: Provider instances
       | constructor |
       | toString    |
       | valueOf     |
+
+  # Upstream #25513: a dismissed provider banner stays dismissed when you switch threads.
+  @backlog @shared
+  Scenario: Dismissing a provider error lasts across threads
+    Given the user dismissed an error for a provider
+    When the user visits a healthy thread and returns to that provider in another thread
+    Then the same error stays dismissed for this session

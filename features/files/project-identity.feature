@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35764
+#   https://github.com/pingdotgg/t3code/pull/35767
+#   https://github.com/pingdotgg/t3code/pull/25244
 #   https://github.com/pingdotgg/t3code/pull/20372
 #   https://github.com/pingdotgg/t3code/pull/17149
 #   https://github.com/pingdotgg/t3code/pull/12810
@@ -27,6 +30,26 @@ Feature: Project and environment identity
 
   Background:
     Given a connected environment "laptop" with the project "shop"
+
+  # Upstream #25244: preserve grouped renames to repository names.
+  @backlog @mc @shared
+  Scenario: An explicit repository name survives grouping
+    Given all checkouts of "org/shop" are named "shop"
+    When the user renames the group to "shop" and reopens it
+    Then the group is still called "shop"
+
+  # Upstream #35767: keep repository identity for roots whose name ends in a space.
+  @backlog @mc @priority-low
+  Scenario: Repository roots retain trailing spaces
+    When the MC identifies a repository whose root name ends in a space
+    Then the identity belongs to that exact directory
+
+  # Upstream #35764: gh default remote lookup ignores an inherited GIT_DIR.
+  @backlog @mc
+  Scenario: GitHub default remote lookup uses the project checkout
+    Given the MC inherited GIT_DIR for another checkout
+    When the MC identifies the project's default GitHub remote
+    Then only the project's own remote selection applies
 
   Rule: Project icons
 

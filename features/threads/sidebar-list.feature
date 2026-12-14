@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33873
 #   https://github.com/pingdotgg/t3code/pull/26195
 #   https://github.com/pingdotgg/t3code/pull/27327
 #   https://github.com/pingdotgg/t3code/pull/26112
@@ -1287,3 +1288,17 @@ Feature: The thread list
     Given a collapsed project folder in the sidebar shows a hidden-thread count
     When the user moves keyboard focus to that folder's "New thread" button
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
+
+  # Upstream #33873: last user message sort ignores agent-posted messages.
+  @backlog @mc @shared @priority-high
+  Scenario: Agent messages do not move threads in last user message order
+    Given threads are ordered by the user's last message
+    When an agent posts a wake in an older thread under the user role
+    Then the older thread keeps its place
+
+  # Upstream #33873: last user message sort ignores agent-posted messages.
+  @backlog @mc @shared
+  Scenario: A thread with only agent notices sorts by creation time
+    Given the user has never written in a thread that received agent notices
+    When the user orders threads by last user message
+    Then that thread sorts by when it was created

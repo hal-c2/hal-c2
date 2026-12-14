@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29409
 #   https://github.com/pingdotgg/t3code/pull/27353
 #   https://github.com/pingdotgg/t3code/pull/34360
 #   https://github.com/pingdotgg/t3code/pull/34578
@@ -127,6 +128,13 @@ Feature: Viewing and editing files
     And "shop" holds the text file "src/app.ts"
 
   Rule: Reading
+
+    # Upstream #29409: reopened files show host edits instead of the first read.
+    @backlog @mc @shared @priority-high
+    Scenario: A reopened file reflects host edits
+      Given the user closed a file and an agent edited it on the host
+      When the user reopens the file
+      Then the viewer shows the new text
 
     @mc
     Scenario: Reading a text file returns its contents

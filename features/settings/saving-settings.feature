@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35890
 #   https://github.com/pingdotgg/t3code/pull/25131
 #   https://github.com/pingdotgg/t3code/pull/18406
 #   https://github.com/pingdotgg/t3code/pull/19312
@@ -17,6 +18,13 @@ Feature: Saving settings from the desktop
 
   Background:
     Given the desktop's MC "mc-a" serves the environment "env-a"
+
+  # Upstream #35890: an unreadable settings file is no longer overwritten by a bounds save.
+  @backlog @desktop @priority-high
+  Scenario: Saving window bounds preserves unreadable settings
+    Given the desktop could not read an existing settings file
+    When the window changes size
+    Then the file is left untouched
 
   Rule: The desktop keeps the MC's settings document
 

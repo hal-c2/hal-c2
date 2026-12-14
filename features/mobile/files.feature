@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35902
 #   https://github.com/pingdotgg/t3code/pull/21276
 #   https://github.com/pingdotgg/t3code/pull/27850
 #   https://github.com/pingdotgg/t3code/pull/18388
@@ -887,3 +888,9 @@ Feature: Browsing a thread's files on a phone
     Given the user opens a long HTML file preview on iOS
     When the user flicks to scroll down
     Then the preview coasts smoothly with normal iOS scroll deceleration instead of stopping dead
+
+  # Upstream #35902: Files search no longer carries into another workspace.
+  @backlog @mobile
+  Scenario: Files search belongs to one workspace
+    When the user searches Files and switches to another machine or working directory
+    Then the new workspace opens with an empty query and unfiltered files

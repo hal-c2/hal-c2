@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35912
+#   https://github.com/pingdotgg/t3code/pull/35886
+#   https://github.com/pingdotgg/t3code/pull/35885
 #   https://github.com/pingdotgg/t3code/pull/31149
 #   https://github.com/pingdotgg/t3code/pull/25911
 #   https://github.com/pingdotgg/t3code/pull/34461
@@ -1971,6 +1974,26 @@ Feature: Codex
     Then "Update Codex" is offered beside "Change account"
     And updating verifies the package checksum and keeps the previous install if the checksum does not match
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
+
+  # Upstream #35885: accept hook event names newer than the pinned protocol.
+  @backlog @shared @priority-high
+  Scenario: New Codex hook names preserve stop reasons
+    When a Codex hook with an unfamiliar event name stops a run
+    Then the user sees the hook's stop reason
+
+  # Upstream #35886: Codex question answers keep their native question id.
+  @backlog @shared @priority-high
+  Scenario: Codex receives answers under its exact question identifiers
+    Given Codex asks a question with the identifier " choice "
+    When the user submits an answer
+    Then Codex receives the answer under " choice " including the spaces
+
+  # Upstream #35912: Codex shadow home shares the instance environment CODEX_HOME.
+  @backlog @shared @priority-high
+  Scenario: A Codex shadow home uses its instance's session directory
+    Given a Codex instance specifies CODEX_HOME and uses a shadow home
+    When the user runs a turn and checks usage
+    Then the session and usage for that turn come from the configured CODEX_HOME
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 

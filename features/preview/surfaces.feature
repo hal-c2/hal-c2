@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35947
+#   https://github.com/pingdotgg/t3code/pull/25381
+#   https://github.com/pingdotgg/t3code/pull/31051
+#   https://github.com/pingdotgg/t3code/pull/29452
+#   https://github.com/pingdotgg/t3code/pull/23141
 #   https://github.com/pingdotgg/t3code/pull/23537
 #   https://github.com/pingdotgg/t3code/pull/34315
 #   https://github.com/pingdotgg/t3code/pull/24829
@@ -678,6 +683,39 @@ Feature: In-app preview browser
       Then the server on port 3000 is suggested once, with the configured address
 
   Rule: The desktop shows the page beside the thread
+
+    # Upstream #35947: zoom shortcuts work while a desktop browser page has focus.
+    @backlog @desktop
+    Scenario: A focused page gets first use of zoom shortcuts
+      When the user invokes zoom in, zoom out or reset while the page has focus
+      Then the preview changes zoom only if the page did not handle the shortcut
+
+    # Upstream #25381: remote viewers recover from stalled first captures.
+    @backlog @mc @desktop
+    Scenario: A stalled first capture cannot block later frames
+      When the first still for a remote viewer has not arrived after two seconds
+      Then the preview can capture another frame and ignores the late still
+
+    # Upstream #31051: one preview viewer or recording stopping no longer freezes the others.
+    @backlog @mc @desktop
+    Scenario: Stopping one preview stream leaves others live
+      Given a recording and remote viewers share a desktop tab
+      When one viewer leaves or the recording ends
+      Then the other viewers keep receiving live frames
+
+    # Upstream #29452: update browser tab titles without navigation.
+    @backlog @mc @desktop
+    Scenario: A live title change reaches connected clients
+      Given a desktop browser tab is open remotely
+      When the page changes its title without navigating
+      Then the remote tab and recent pages show the new title
+
+    # Upstream #23141: clicking inside the in-app browser closes open host menus.
+    @backlog @desktop @priority-low
+    Scenario: Working in the preview dismisses app menus
+      Given an app menu is open
+      When the user clicks inside a browser page
+      Then the app menu closes
 
     # The desktop draws pages with QtWebEngine (BrowserPanel), one per MC tab.
     # The phone and the TUI have no in-app browser: they open pages in the system's browser.
@@ -2655,6 +2693,14 @@ Feature: In-app preview browser
       Then the server marks the tab headless and streams the loaded page to the Browser pane
 
   Rule: Only the desktop draws pages
+
+    # Upstream #25381: remote viewers recover from stalled first captures.
+    # Dropped because the phone opens pages in the system browser.
+    @dropped @mobile
+    Scenario: A phone can retry a preview stuck connecting
+      Given the remote preview reports connecting without sending a frame
+      When 15 seconds pass since the phone started connecting
+      Then the user sees the failure and can reconnect
 
     # The phone and the TUI have no in-app browser; a page they open goes to
     # the system's browser.

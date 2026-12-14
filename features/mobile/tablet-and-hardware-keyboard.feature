@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29496
 #   https://github.com/pingdotgg/t3code/pull/27894
 #   https://github.com/pingdotgg/t3code/pull/24985
 #   https://github.com/pingdotgg/t3code/pull/28825
@@ -811,3 +812,9 @@ Feature: Tablet layout and hardware keyboards
     When the user switches the sidebar to another tab and back to Chats
     And a new thread is created
     Then the new thread appears in the Chats sidebar list
+
+  # Upstream #29496: opening a thread on a touch tablet no longer focuses the composer.
+  @backlog @mobile
+  Scenario: Reading a thread on a touch tablet leaves the keyboard closed
+    When the user opens a thread on a touch tablet in landscape
+    Then the on-screen keyboard stays closed until the user chooses to type

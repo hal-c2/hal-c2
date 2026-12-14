@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35932
+#   https://github.com/pingdotgg/t3code/pull/35914
+#   https://github.com/pingdotgg/t3code/pull/35859
+#   https://github.com/pingdotgg/t3code/pull/33243
 #   https://github.com/pingdotgg/t3code/pull/32190
 #   https://github.com/pingdotgg/t3code/pull/23573
 #   https://github.com/pingdotgg/t3code/pull/29741
@@ -2015,3 +2019,27 @@ Feature: Formatted messages
     Given an agent message contains a Markdown table whose cells include "<p>", "<div>", "<details>" and "<summary>"
     When the table is rendered on the phone
     Then every row stays intact inside the single table with line breaks inside the cell instead of splitting into paragraphs below
+
+  # Upstream #33243: tall iOS code blocks with long lines show their code.
+  @backlog @mobile @priority-high
+  Scenario: Long unwrapped code remains readable on iOS
+    When the user opens a reply with hundreds of wide lines of JSON on iOS
+    Then the code is visible before the user turns wrapping on
+
+  # Upstream #35859: preserve single tildes in sent user messages.
+  @backlog @shared @priority-high
+  Scenario: Single tildes survive in sent paths
+    When the user sends "compare ~/one with ~/two"
+    Then both paths keep their literal tildes in the message and in thread search
+
+  # Upstream #35914: copying an image with a spaced path keeps it an image.
+  @backlog @shared @priority-low
+  Scenario: Copied Markdown preserves images with spaces in their paths
+    When the user copies an image whose source is "my photos/a.png" as Markdown
+    Then pasting the Markdown renders the same image
+
+  # Upstream #35932: copying an alert callout keeps its alert Markdown.
+  @backlog @shared @priority-low
+  Scenario: Copying a whole warning preserves its Markdown
+    When the user copies a complete warning from a reply
+    Then the copied Markdown includes the quoted [!WARNING] marker and its body

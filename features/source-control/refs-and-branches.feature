@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/commit/7bf2a43c09855965bf740f2f204809a2075bc807
 #   https://github.com/pingdotgg/t3code/pull/27274
 #   https://github.com/pingdotgg/t3code/pull/24060
 #   https://github.com/pingdotgg/t3code/pull/23764
@@ -538,3 +539,11 @@ Feature: Picking, switching and creating branches
     Then the switch fails and no untracked local "feature" branch is left behind
     When the lock clears and the user selects "origin/feature" again
     Then local branch "feature" is checked out tracking "origin/feature"
+
+  # Upstream 7bf2a43c09855965bf740f2f204809a2075bc807: refuse remote switches that would silently detach HEAD.
+  @backlog @mc @shared @priority-high
+  Scenario: Switching to a remote branch cannot silently detach HEAD
+    Given the local branch "feature" does not track "upstream/feature"
+    When the user switches to "upstream/feature"
+    Then the switch is refused with HEAD still attached to the original branch
+    And local changes and the existing branch are untouched

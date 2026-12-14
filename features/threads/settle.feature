@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33214
 #   https://github.com/pingdotgg/t3code/pull/32400
 #   https://github.com/pingdotgg/t3code/pull/32401
 #   https://github.com/pingdotgg/t3code/pull/33095
@@ -156,9 +157,10 @@ Feature: Settling threads
   # Upstream #26395: a watch on a pull request that has already merged is no longer work the
   # thread waits on, so the thread settles when its turn ends instead of on the next sweep.
   # A closed pull request still holds it, because the agent is woken for the close.
+  # Upstream #33214: an open pull request only holds the thread for pending checks.
   @backlog @mc @priority-high
-  Scenario Outline: A watched pull request holds a finished thread only until it merges
-    Given the agent in "Ship checkout" is watching its pull request
+  Scenario Outline: A watch with pending checks releases the thread on merge
+    Given the agent in "Ship checkout" is watching its pull request with checks pending
     And the pull request <state>
     When the agent's turn ends
     Then "Ship checkout" <result>

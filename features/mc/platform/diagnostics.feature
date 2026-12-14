@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33782
 #   https://github.com/pingdotgg/t3code/pull/34488
 #   https://github.com/pingdotgg/t3code/pull/28192
 #   https://github.com/pingdotgg/t3code/pull/23274
@@ -588,3 +589,17 @@ Feature: MC diagnostics
       | server-child.log.4e0 |
       | server-child.log.0x4 |
       | server-child.log.+4  |
+
+  # Upstream #33782: triage follows the draft when you switch machines.
+  @backlog @mc @shared
+  Scenario: A triage draft follows its destination
+    When the user moves an unsent triage draft to another machine
+    Then the destination prepares its own context and playbook
+    And the draft links the new playbook while preserving edits made during the move
+
+  # Upstream #33782: triage follows the draft when you switch machines.
+  @backlog @mc @shared @priority-high
+  Scenario: A failed triage move keeps the original draft
+    Given the destination cannot prepare triage
+    When the user moves a triage draft there
+    Then the draft stays on the original machine and the user sees the reason

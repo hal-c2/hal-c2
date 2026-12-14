@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35919
+#   https://github.com/pingdotgg/t3code/pull/35780
+#   https://github.com/pingdotgg/t3code/pull/35770
+#   https://github.com/pingdotgg/t3code/pull/35766
 #   https://github.com/pingdotgg/t3code/pull/34460
 #   https://github.com/pingdotgg/t3code/pull/33423
 #   https://github.com/pingdotgg/t3code/pull/27103
@@ -743,6 +747,7 @@ Feature: Repository status and working tree changes
     When status is read for "shop"
     Then the status reports the Jujutsu driver with its bookmark and working copy changes
 
+  # Upstream #35770: Changes totals no longer lock the index during a status read.
   @mc @priority-high
   Scenario: Reading status never takes the git index lock
     Given the MC keeps the status of "shop" fresh in the background
@@ -797,3 +802,24 @@ Feature: Repository status and working tree changes
     When the MC runs git commands for a project checkout
     Then inherited Git repository override variables are cleared so commands operate on the project's own repository
     And command-specific Git environment variables passed explicitly still apply
+
+  # Upstream #35766: remote status keeps a local upstream named without a slash.
+  @backlog @mc @shared
+  Scenario: Status counts divergence from a local upstream
+    Given the current branch tracks the local branch "main"
+    When the user checks sync status
+    Then the upstream is "main" with its ahead and behind counts
+
+  # Upstream #35780: branches whose names start with a parenthesis are no longer reported as detached.
+  @backlog @mc @shared @priority-low
+  Scenario: A leading parenthesis is part of a branch name
+    When the user checks status on branch "(fix)login"
+    Then the branch is shown as "(fix)login" with HEAD attached
+
+  # Upstream #35919: refresh sync status after agent merges.
+  @backlog @mc @shared
+  Scenario: Sync status reflects an agent merge before the forge responds
+    Given an agent merged the upstream branch and an older pull request lookup is pending
+    When the turn ends
+    Then the latest local ahead and behind counts appear immediately
+    And the late lookup cannot replace them with stale counts

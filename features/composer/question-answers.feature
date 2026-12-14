@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35897
+#   https://github.com/pingdotgg/t3code/pull/35574
 #   https://github.com/pingdotgg/t3code/pull/23617
 #   https://github.com/pingdotgg/t3code/pull/23626
 #   https://github.com/pingdotgg/t3code/pull/24331
@@ -433,3 +435,17 @@ Feature: Answering the agent's questions from the composer
     And the user adds a review comment on "src/auth.ts" lines 10 to 14 to the answer
     When the user submits the answer
     Then the agent receives the file path, line range, comment text and diff lines of that review comment
+
+  # Upstream #35574: a question answer restored with undo is no longer sent twice.
+  @backlog @shared @priority-high
+  Scenario: Undo restores an answer without leaving a second copy
+    Given the user types an answer and chooses an option instead
+    When the user restores the text with Undo and submits it
+    Then the thread draft no longer contains that answer
+
+  # Upstream #35897: answer history no longer shows provider context from review comments.
+  @backlog @shared @priority-high
+  Scenario: Answer history distinguishes review context from typed text
+    Given the user submits a review comment with an answer containing literal XML
+    When the user reads the answer in history
+    Then the typed XML remains and the provider's context envelope is hidden

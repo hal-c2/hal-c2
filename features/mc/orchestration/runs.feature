@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31038
 #   https://github.com/pingdotgg/t3code/pull/33152
 #   https://github.com/pingdotgg/t3code/pull/33269
 #   https://github.com/pingdotgg/t3code/pull/27252
@@ -915,3 +916,10 @@ Feature: Runs and turns
     When reading its recovery state fails transiently
     Then recovery retries and resumes the run if a retry succeeds
     And if retries are exhausted, the run settles as failed with an error item instead of staying "starting"
+
+  # Upstream #31038: Force stop no longer tears down a queued follow-up that started during cleanup.
+  @backlog @mc @priority-high
+  Scenario: Force stop spares a follow-up that has already started
+    Given the user chooses Force stop on a turn with another message queued
+    When the follow-up starts on the same session before cleanup finishes
+    Then the follow-up keeps running on that session

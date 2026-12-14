@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33428
 #   https://github.com/pingdotgg/t3code/pull/34489
 #   https://github.com/pingdotgg/t3code/pull/29163
 #   https://github.com/pingdotgg/t3code/pull/31815
@@ -922,3 +923,10 @@ Feature: Agents working with threads through MCP tools
     When the search returns matching threads
     Then the result includes "currentThreadId" set to "t1" beside the matches
     And when called outside a thread context "currentThreadId" is null
+
+  # Upstream #33428: t3_thread_read returns the newest items and fits in agent context.
+  @backlog @mc @priority-high
+  Scenario: An agent reads recent history first
+    When an agent reads a long thread without a position
+    Then the newest items arrive in chronological order within a 30,000-character target, always including at least one item
+    And the agent can page backwards from the earliest returned position

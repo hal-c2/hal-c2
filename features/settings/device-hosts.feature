@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35928
+#   https://github.com/pingdotgg/t3code/pull/35774
 #   https://github.com/pingdotgg/t3code/pull/26706
 #   https://github.com/pingdotgg/t3code/pull/25259
 #   https://github.com/pingdotgg/t3code/pull/17440
@@ -67,6 +69,20 @@ Feature: Device hosts
       And it names no error type and shows no stack trace
 
   Rule: Managing SSH device hosts from settings
+
+    # Upstream #35928: interrupted SSH device bootstrap no longer leaks its forward.
+    # Dropped because clustered MCs host devices without SSH tunnels.
+    @dropped @mc
+    Scenario: Interrupted SSH device setup releases its tunnel
+      When an SSH device connection is interrupted as it becomes ready
+      Then the tunnel closes and a retry opens a new connection
+
+    # Upstream #35774: IPv4-mapped loopback SSH device targets count as this machine.
+    # Dropped because SSH device hosts have moved to clustered MCs.
+    @dropped @mc
+    Scenario: Mapped loopback device targets count as local
+      When an SSH device target resolves to "::ffff:127.0.0.1"
+      Then it is treated as this machine
 
     @dropped @desktop
     Scenario: Adding a device host saves it on every selected environment

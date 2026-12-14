@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35783
 #   https://github.com/pingdotgg/t3code/pull/33157
 #   https://github.com/pingdotgg/t3code/pull/27748
 #   https://github.com/pingdotgg/t3code/pull/32186
@@ -978,3 +979,10 @@ Feature: The HAL-C2 MCP server agents receive
     Given a thread's MCP token has been idle for 24 hours
     When the host wall clock steps backward
     Then the token is still rejected as expired until a new turn refreshes it
+
+  # Upstream #35783: secret field gets an eye toggle to show what you typed.
+  @backlog @mobile @priority-high
+  Scenario: A phone user can check a secret before saving
+    When the user types a secret requested by the agent on a phone
+    Then the text starts hidden
+    And the user can reveal and hide it again without losing the text

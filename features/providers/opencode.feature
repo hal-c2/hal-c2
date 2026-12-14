@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35893
 #   https://github.com/pingdotgg/t3code/pull/34169
 #   https://github.com/pingdotgg/t3code/pull/27839
 #   https://github.com/pingdotgg/t3code/pull/31074
@@ -1563,3 +1564,10 @@ Feature: OpenCode
     When the MC reads OpenCode's catalog and starts a thread on that model
     Then the catalog marks "high" as the model's default variant
     And the unsupported saved "medium" variant is dropped instead of failing the turn
+
+  # Upstream #35893: /goal clear with no goal set finishes as a no-op.
+  @backlog @shared
+  Scenario: Clearing or pausing an absent OpenCode goal succeeds
+    Given OpenCode has no goal set
+    When the user sends "/goal clear" or "/goal pause"
+    Then the turn completes with no change
