@@ -43,6 +43,95 @@ defmodule HalC2.TerminalTest do
     end
   end
 
+  describe "without the terminal services" do
+    @describetag :tmp_dir
+
+    # A thread deleted while no terminal runs (or on an MC with none started) still
+    # loses its saved output: closing used to need the registry, and the cleanup
+    # effect skipped the close without it.
+    test "closing a thread's terminals deletes their saved output", %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      refute Process.whereis(HalC2.Terminal.Registry)
+
+      Terminal.put_scrollback("thread-1", "a", "one")
+      Terminal.put_scrollback("thread-1", "b", "two")
+      Terminal.put_scrollback("thread-2", "a", "kept")
+
+      assert {:ok, nil} = Terminal.close(%{"threadId" => "thread-1", "deleteHistory" => true})
+      assert Terminal.saved_scrollback("thread-1") == []
+      assert Terminal.saved_scrollback("thread-2") == [{"a", "kept"}]
+    end
+
+    # The archive and delete cleanups used to count a log that stayed as removed.
+    test "saved output that cannot be removed is an error, and the rest still goes",
+         %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+
+      Terminal.put_scrollback("thread-1", "a", "one")
+      stuck = terminals_dir("terminal_#{enc("thread-1")}_#{enc("b")}.log")
+      File.mkdir_p!(Path.join(stuck, "inside"))
+
+      assert {:error, message} =
+               Terminal.close(%{"threadId" => "thread-1", "deleteHistory" => true})
+
+      assert message =~ "terminal b could not be removed"
+      assert File.dir?(stuck)
+      refute File.exists?(terminals_dir("terminal_#{enc("thread-1")}_#{enc("a")}.log"))
+    end
+
+    # The older layout's `<thread>.log` is the default terminal's. Its name replaces
+    # what is outside `[a-zA-Z0-9._-]` with `_`, so it goes with the thread only when
+    # no other id can have it. Cleanup used to keep the logs of `thread:<uuid>` ids.
+    test "the older layout's log goes with the thread only when its name is the thread's",
+         %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      File.mkdir_p!(terminals_dir(""))
+      uuid = "3b45b26e-8bda-401b-a0fd-470ca2bffaf3"
+
+      owned = %{
+        "thread-1" => "thread-1.log",
+        uuid => "#{uuid}.log",
+        "thread:#{uuid}" => "thread_#{uuid}.log",
+        "mcp:#{uuid}" => "mcp_#{uuid}.log",
+        "mcp:#{uuid}:fork" => "mcp_#{uuid}_fork.log"
+      }
+
+      # Other ids share these names: `thread/x`, or a launch key of `a/b`.
+      shared = %{
+        "thread:x" => "thread_x.log",
+        "thread:mcp:#{uuid}:launch:a:b" => "thread_mcp_#{uuid}_launch_a_b.log"
+      }
+
+      for {id, name} <- Map.merge(owned, shared) do
+        File.write!(terminals_dir(name), "old")
+        assert {:ok, nil} = Terminal.close(%{"threadId" => id, "deleteHistory" => true})
+      end
+
+      for {_, name} <- owned, do: refute(File.exists?(terminals_dir(name)), name)
+      for {_, name} <- shared, do: assert(File.exists?(terminals_dir(name)), name)
+    end
+
+    # A thread id too long for the older layout's file name: removing that log failed
+    # with `enametoolong` after the saved output had gone, so every cleanup retried.
+    test "a thread id too long for the older layout's log still closes cleanly",
+         %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      long = String.duplicate("a", 300)
+
+      Terminal.put_scrollback(long, "term-1", "long thread")
+
+      assert {:ok, nil} = Terminal.close(%{"threadId" => long, "deleteHistory" => true})
+      assert Terminal.saved_scrollback(long) == []
+    end
+  end
+
+  defp terminals_dir(name), do: Path.join([HalC2.Paths.state_dir(), "terminals", name])
+  defp enc(id), do: Base.url_encode64(id, padding: false)
+
   describe "sessions" do
     @describetag :tmp_dir
 
@@ -90,6 +179,27 @@ defmodule HalC2.TerminalTest do
       Terminal.close(%{"threadId" => "thread-1", "deleteHistory" => true})
       assert Terminal.saved_scrollback("thread-1") == []
       assert Terminal.saved_scrollback(long) == [{"term-1", "long thread\n"}]
+    end
+
+    # A read used to adopt the older layout's log by its name alone, so `thread:x`
+    # took the scrollback of whichever of `thread_x`, `thread/x`, ... wrote it.
+    test "opening a terminal adopts the older layout's log only when it is the thread's",
+         %{input: input} do
+      File.mkdir_p!(terminals_dir(""))
+      uuid = "3b45b26e-8bda-401b-a0fd-470ca2bffaf3"
+      File.write!(terminals_dir("thread_#{uuid}.log"), "mine\n")
+      File.write!(terminals_dir("thread_x.log"), "theirs\n")
+
+      assert {:ok, %{"history" => history}} =
+               Terminal.open(%{input | "threadId" => "thread:#{uuid}"})
+
+      assert history =~ "mine"
+      refute File.exists?(terminals_dir("thread_#{uuid}.log"))
+      assert Terminal.saved_scrollback("thread:#{uuid}") |> Enum.any?(&(elem(&1, 1) =~ "mine"))
+
+      assert {:ok, %{"history" => history}} = Terminal.open(%{input | "threadId" => "thread:x"})
+      refute history =~ "theirs"
+      assert File.read!(terminals_dir("thread_x.log")) == "theirs\n"
     end
 
     test "a replay window cut inside a character starts on a character boundary" do

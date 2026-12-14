@@ -145,10 +145,17 @@ defmodule HalC2.Terminal do
   def close(%{"threadId" => thread_id} = input) do
     delete = input["deleteHistory"] == true
 
+    # Without the terminal services nothing runs, but saved output can still go.
     pids =
-      case input["terminalId"] do
-        nil -> Registry.select(@registry, [{{{thread_id, :_}, :"$1", :_}, [], [:"$1"]}])
-        terminal_id -> List.wrap(lookup(thread_id, terminal_id))
+      cond do
+        Process.whereis(@registry) == nil ->
+          []
+
+        input["terminalId"] == nil ->
+          Registry.select(@registry, [{{{thread_id, :_}, :"$1", :_}, [], [:"$1"]}])
+
+        true ->
+          List.wrap(lookup(thread_id, input["terminalId"]))
       end
 
     Enum.each(pids, &close_and_wait(&1, delete))
@@ -158,17 +165,19 @@ defmodule HalC2.Terminal do
     if pids == [] and is_binary(input["terminalId"]),
       do: Hub.closed(thread_id, input["terminalId"], [])
 
-    # Scrollback of terminals that are not running is on disk only.
+    # Scrollback of terminals that are not running is on disk only. Every file is
+    # tried; the first that could not be removed is the answer.
     if delete do
       input["terminalId"]
       |> case do
-        nil -> saved_ids(thread_id)
+        nil -> Enum.uniq(saved_ids(thread_id) ++ [@default_terminal_id])
         terminal_id -> [terminal_id]
       end
-      |> Enum.each(&delete_history(thread_id, &1))
+      |> Enum.map(&delete_history(thread_id, &1))
+      |> Enum.find({:ok, nil}, &match?({:error, _}, &1))
+    else
+      {:ok, nil}
     end
-
-    {:ok, nil}
   end
 
   # Returns once the terminal is gone and unregistered, so a `terminal.open` that
@@ -1155,11 +1164,39 @@ defmodule HalC2.Terminal do
 
   # An older layout kept one log per thread, which is the default terminal's history.
   defp adopt_thread_log(thread_id, @default_terminal_id, path) do
-    safe_thread_id = String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_")
-    File.rename(Path.join(Path.dirname(path), "#{safe_thread_id}.log"), path) == :ok
+    case legacy_log(thread_id) do
+      nil -> false
+      legacy -> File.rename(legacy, path) == :ok
+    end
   end
 
   defp adopt_thread_log(_thread_id, _terminal_id, _path), do: false
+
+  @uuid "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+  @word "[a-zA-Z0-9.-]+"
+  @owns_legacy_log ~r/\A(?:#{@word}|(?:#{@word}[^a-zA-Z0-9.-])?#{@uuid}(?:[^a-zA-Z0-9.-]#{@word})?)\z/
+
+  # The older layout's `terminals/<name>.log`, when it can only be this thread's. That
+  # layout wrote no `.id` beside its logs, and the name is the thread id with every
+  # character outside `[a-zA-Z0-9._-]` made `_`, so ids that differ only where the name
+  # has `_` share it. Reading adopts the log, and cleanup removes it, only when the
+  # name is the thread's alone, which takes one of two shapes of id:
+  # - no `_` and nothing the naming replaced (a bare UUID, `thread-1`): the name is
+  #   the id itself, and every other id maps to another name;
+  # - a UUID with at most one word before and after it, each set off by one character
+  #   (`thread:<uuid>`, `mcp:<uuid>`, `mcp:<uuid>:fork`): another id with that name
+  #   differs only in those separators, so it carries the same 128-bit UUID, and
+  #   nothing mints a second id from one UUID with other separators.
+  # Any other log may be another thread's, and stays where it is. Ids that put a
+  # caller's text beside a parent's UUID (`thread:mcp:<parent>:launch:<key>`) are of
+  # that kind; only the MC mints them, and it never wrote this layout. A name too
+  # long for a file was never written either, and asking the disk for it fails.
+  defp legacy_log(thread_id) do
+    name = String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_") <> ".log"
+
+    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_file_name,
+      do: terminals_path(name)
+  end
 
   @doc """
   A thread's saved scrollback as `[{terminal_id, text}]`, read from disk so it works
@@ -1186,11 +1223,39 @@ defmodule HalC2.Terminal do
     File.write!(path, text)
   end
 
+  # A file that is already gone is removed. The `.id` beside a hashed log goes only
+  # after the log, so a log that stays is still listed and its removal tried again.
   defp delete_history(thread_id, terminal_id) do
     path = history_path(thread_id, terminal_id)
-    File.rm(path)
-    if hashed_history?(path), do: File.rm(id_path(path))
+
+    with :ok <- remove(path),
+         :ok <- if(hashed_history?(path), do: remove(id_path(path)), else: :ok),
+         :ok <- remove_legacy_log(thread_id, terminal_id) do
+      {:ok, nil}
+    else
+      {:error, reason} ->
+        {:error,
+         "The saved output of terminal #{terminal_id} could not be removed: #{:file.format_error(reason)}."}
+    end
   end
+
+  defp remove(path) do
+    case File.rm(path) do
+      {:error, :enoent} -> :ok
+      other -> other
+    end
+  end
+
+  # The default terminal's log from the older layout, unless a read adopted it, when
+  # it can only be this thread's (see `legacy_log/1`).
+  defp remove_legacy_log(thread_id, @default_terminal_id) do
+    case legacy_log(thread_id) do
+      nil -> :ok
+      legacy -> remove(legacy)
+    end
+  end
+
+  defp remove_legacy_log(_thread_id, _terminal_id), do: :ok
 
   # The ids of a thread's terminals with scrollback on disk.
   defp saved_ids(thread_id) do
