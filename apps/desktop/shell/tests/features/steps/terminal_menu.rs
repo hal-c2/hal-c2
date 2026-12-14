@@ -605,25 +605,21 @@ pub fn register(steps: &mut Steps) {
             let brick = brick::shown(world)?;
             let terminal = brick.item(world, "HalC2Terminal")?;
             let font = move |w: &World| match brick.read(w, terminal, "font") {
-                // Ljós reads a family as a CSS-like list, and the shell appends the
-                // generic `monospace` to one this machine lacks (`fixed_width`):
-                // the family asked for is the list's head.
-                ljos::prelude::Value::Font(f) => (
-                    f.family
-                        .split(',')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned(),
-                    f.pixel_size.to_string(),
-                ),
+                ljos::prelude::Value::Font(f) => (f.family.to_string(), f.pixel_size.to_string()),
                 _ => (String::new(), String::new()),
             };
+            // The shell gives a terminal the generic `monospace` for a family
+            // this machine lacks (`fixed_width`): Ljós's own stand-in for one
+            // is proportional.
+            let courier = ljos::font_families()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Courier"));
+            let wanted = if courier { "Courier" } else { "monospace" };
             world.wait_for_with(
-                move |w| font(w) == ("Courier".to_owned(), "15".to_owned()),
+                move |w| font(w) == (wanted.to_owned(), "15".to_owned()),
                 move |w| {
                     let (family, size) = font(w);
-                    format!("the terminal in Courier at 15; it is in {family} at {size}")
+                    format!("the terminal in {wanted} at 15; it is in {family} at {size}")
                 },
             )
         },

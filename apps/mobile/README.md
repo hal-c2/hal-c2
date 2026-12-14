@@ -40,8 +40,9 @@ in `Cargo.toml` and follows desktop's when it moves. The phone's QML,
 
 As on the desktop, the app runs the QML its `build.rs` compiled into it
 (its pack: packages/qml's bricks and `HalC2.Mobile`, and `qml/`), with the
-user's `<config>/qml` and `<config>/shell.qml` laid over it; `qml/Main.qml`
-is a ShellLoader of `shell.qml`, else the built-in `MobileShell`. A build
+user's `<config>/qml` and `<config>/shell.ljos` or `shell.qml` laid over
+it; `qml/Main.qml` is a ShellLoader of the one there is, else the built-in
+`MobileShell`. A build
 with `--features dev-qml` compiles the checkout's directories at
 start-up instead and does not follow saves. The bricks' fonts, icons and
 models beside their QML are desktop's assets list's, as before; the

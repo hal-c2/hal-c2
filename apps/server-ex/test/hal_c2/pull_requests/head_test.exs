@@ -1,0 +1,67 @@
+defmodule HalC2.PullRequests.HeadTest do
+  use ExUnit.Case, async: true
+
+  alias HalC2.PullRequests.Head
+
+  @moduletag :tmp_dir
+
+  # A checkout with origin "acme/shop" on main, its remote-tracking refs written directly.
+  defp checkout(dir) do
+    git = fn args -> {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true) end
+    git.(~w(init -q -b main))
+    git.(~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m init))
+    git.(~w(remote add origin git@github.com:acme/shop.git))
+    git.(~w(update-ref refs/remotes/origin/main HEAD))
+    git.(~w(symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main))
+    git
+  end
+
+  test "a branch no remote holds and that tracks nothing is unpublished", %{tmp_dir: dir} do
+    git = checkout(dir)
+    git.(~w(checkout -q -b feature/new))
+    assert Head.context(dir, "feature/new") == :unpublished
+  end
+
+  test "a branch tracking the default branch it was cut from has no head of its own",
+       %{tmp_dir: dir} do
+    git = checkout(dir)
+    git.(~w(checkout -q -b feature/tax --track origin/main))
+    assert Head.context(dir, "feature/tax") == :cut_from_default
+
+    # Pushed under its own name to a fork only: looked up there, as a fork's.
+    git.(~w(remote add fork git@github.com:me/shop.git))
+    git.(~w(update-ref refs/remotes/fork/feature/tax HEAD))
+
+    assert %{head: "feature/tax", remote: "fork", repository: "me/shop", cross?: true} =
+             Head.context(dir, "feature/tax")
+
+    # On origin too: origin is preferred.
+    git.(~w(update-ref refs/remotes/origin/feature/tax HEAD))
+    assert %{remote: "origin", cross?: false} = Head.context(dir, "feature/tax")
+  end
+
+  test "a branch tracking another name is looked up by that name", %{tmp_dir: dir} do
+    git = checkout(dir)
+    git.(~w(checkout -q -b local-tax))
+    git.(~w(config branch.local-tax.remote origin))
+    git.(~w(config branch.local-tax.merge refs/heads/feature/tax))
+
+    assert %{head: "feature/tax", remote: "origin", cross?: false} =
+             Head.context(dir, "local-tax")
+  end
+
+  test "a fork's pull request is the branch's only when the branch is on that fork" do
+    own = %{head: "patch-1", remote: "origin", repository: "acme/shop", cross?: false}
+    fork = %{head: "patch-1", remote: "fork", repository: "me/shop", cross?: true}
+    theirs = %{"headRef" => "patch-1", "crossRepository" => true, "headOwner" => "someone"}
+    mine = %{"headRef" => "patch-1", "crossRepository" => true, "headOwner" => "Me"}
+    same_repo = %{"headRef" => "patch-1", "crossRepository" => false}
+
+    refute Head.matches?(theirs, own)
+    refute Head.matches?(theirs, fork)
+    assert Head.matches?(mine, fork)
+    assert Head.matches?(same_repo, own)
+    refute Head.matches?(same_repo, fork)
+    refute Head.matches?(%{same_repo | "headRef" => "patch-2"}, own)
+  end
+end

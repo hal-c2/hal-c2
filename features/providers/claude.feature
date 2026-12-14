@@ -1545,7 +1545,7 @@ Feature: Claude
 
   # Upstream #25061: a gateway's relative cooldown was counted from when the waiting wake result was
   # replayed, so the reset moved later by however long it waited.
-  @backlog @priority-low
+  @priority-low
   Scenario: A gateway cooldown in a wake result counts from when the result arrived
     Given a Claude wake result saying "(reset after 4m 6s)" arrived at 13:00
     When its continuation starts at 13:10

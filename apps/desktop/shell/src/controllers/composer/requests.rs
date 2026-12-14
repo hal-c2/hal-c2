@@ -46,6 +46,16 @@ static ULTRATHINK: LazyLock<Option<Regex>> =
 static SLASH_COMMAND: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^/[^\s/]+(?:\s|$)").ok());
 
+/// The link `select_suggestion` puts in the text for the thread carried as
+/// context `id`, and the space before it.
+fn thread_link(id: &str) -> Regex {
+    let pattern = format!(
+        r" ?\[@[^\]]*\]\(hal-c2-context://v1/thread/thread_{}\)",
+        regex::escape(id)
+    );
+    Regex::new(&pattern).unwrap_or_else(|_| Regex::new("$^").expect("a valid pattern"))
+}
+
 fn matches(regex: &LazyLock<Option<Regex>>, text: &str) -> bool {
     regex.as_ref().is_some_and(|r| r.is_match(text))
 }
@@ -126,10 +136,27 @@ impl Composer {
                 }
                 let removed = kept::edit_draft(engine, &target, |kept| {
                     let before = kept.excerpts.len();
+                    let thread = kept
+                        .excerpts
+                        .iter()
+                        .any(|e| e.id == id && !e.thread.is_empty());
                     kept.excerpts.retain(|e| e.id != id);
-                    kept.excerpts.len() != before
+                    (kept.excerpts.len() != before).then_some(thread)
                 });
-                if removed {
+                // A carried thread's link is in the text where it was
+                // chosen: taking its chip off takes the link out too, or
+                // the send carries a link with no record behind it.
+                if removed == Some(true) {
+                    let text = kept::draft(engine, &target);
+                    let stripped = thread_link(&id).replace_all(&text, "").into_owned();
+                    if stripped != text {
+                        let cursor = kept::draft_of(engine, &target)
+                            .cursor
+                            .min(model::utf16_len(&stripped) as i64);
+                        self.set_text(engine, &target, &stripped, cursor, &Json::Null);
+                    }
+                }
+                if removed.is_some() {
                     self.publish(engine);
                 }
             }
@@ -1290,7 +1317,44 @@ impl Composer {
         let Some(chosen) = offered.into_iter().find(|item| item.id == id) else {
             return false;
         };
-        let replacement = chosen.replacement;
+        let mut replacement = chosen.replacement;
+        if chosen.kind == "thread" {
+            // The draft carries the thread as context; the text names it
+            // with the record's link. Choosing it again reuses the same
+            // reference.
+            let named = id.strip_prefix("thread:").unwrap_or(id);
+            let (environment_id, thread_id) = named.split_once(':').unwrap_or((named, ""));
+            let held = kept::draft_of(engine, target)
+                .excerpts
+                .into_iter()
+                .find(|e| {
+                    field(&e.thread, "environmentId") == environment_id
+                        && field(&e.thread, "threadId") == thread_id
+                });
+            let excerpt_id = match held {
+                Some(held) => held.id,
+                None => {
+                    let excerpt_id = uuid();
+                    let mut thread = Obj::new();
+                    thread.insert("environmentId".into(), json!(environment_id));
+                    thread.insert("threadId".into(), json!(thread_id));
+                    thread.insert("title".into(), json!(chosen.label));
+                    kept::edit_draft(engine, target, |kept| {
+                        kept.excerpts.push(kept::Excerpt {
+                            id: excerpt_id.clone(),
+                            thread,
+                            ..kept::Excerpt::default()
+                        });
+                    });
+                    excerpt_id
+                }
+            };
+            let label = chosen.label.replace(['[', ']'], " ");
+            replacement = format!(
+                "[@{}](hal-c2-context://v1/thread/thread_{excerpt_id}) ",
+                label.trim()
+            );
+        }
         let length = model::utf16_len(&text);
         let mut end = trigger.end;
         if replacement.ends_with(' ') && end < length && model::slice(&text, end, end + 1) == " " {

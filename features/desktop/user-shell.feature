@@ -1,5 +1,6 @@
 # Sources:
-#   apps/desktop/qml/Main.qml (a ShellLoader: the user's shell.qml, else DefaultShell built ahead)
+#   apps/desktop/qml/Main.qml (a ShellLoader: the user's shell.ljos or shell.qml, else DefaultShell built ahead)
+#   ljos-ui docs/DIALECT.md §4.23 (`.ljos` is Ljós's API, `.qml` Qt's QML; a run reads the `.ljos` of the two)
 #   apps/desktop/shell/src/runtime.rs (the user's shell, its error and its fallback, from the ShellLoader)
 #   apps/desktop/shell/src/main.rs (the shell's QML built ahead, the user's files over it while it runs)
 #   apps/desktop/shell/build.rs, src/assets.rs (the fonts, pictures and models beside the QML, built in)
@@ -7,7 +8,8 @@
 #   Shared domain: navigation/layout.feature has the user's shell layout on every desktop.
 
 Feature: The desktop's shell layout follows the user's file while it runs
-  The HAL-C2 home may hold the user's own shell layout (`shell.qml`). The desktop shows it in
+  The HAL-C2 home may hold the user's own shell layout (`shell.qml`, or `shell.ljos` in Ljós's
+  API). The desktop shows it in
   place of the built-in layout, and follows the file while it runs: a saved change is applied to
   the window with what the window holds kept, a change that does not load leaves the layout shown
   and says why, and removing the file gives the window back to the built-in layout, working as it
@@ -53,6 +55,25 @@ Feature: The desktop's shell layout follows the user's file while it runs
       And the sidebar lists the threads of the MC
       And the window was not opened again
       And no script error was logged
+
+  Rule: The user's shell layout may be written in Ljós's API
+
+    # Waits for the desktop's Ljós pin to move to a rev that compiles `.ljos` (#2400). The app
+    # already names `shell.ljos` before `shell.qml` and gives the loader that one.
+    @backlog @desktop @blocked
+    Scenario: A shell layout in Ljós's API is shown in place of the built-in one
+      Given the user's shell layout is written in Ljós's API
+      When the app starts
+      Then the window shows the user's layout
+      And no shell layout error is shown to the user
+
+    # Waits for the same pin (#2400).
+    @backlog @desktop @blocked
+    Scenario: A shell layout in Ljós's API is used before one in QML beside it
+      Given the user has a shell layout in QML
+      And the user's shell layout is written in Ljós's API beside it
+      When the app starts
+      Then the window shows the layout written in Ljós's API
 
   Rule: The built-in layout is built with the app
 

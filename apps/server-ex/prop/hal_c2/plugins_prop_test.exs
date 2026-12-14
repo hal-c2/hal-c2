@@ -350,6 +350,9 @@ defmodule HalC2.PluginsPropTest do
     do:
       oneof([
         "ui/main.qml",
+        "ui/Side.ljos",
+        "ui/side.lts",
+        "ui/side.ts",
         "icon.svg",
         "inner.txt",
         "ui/../icon.svg",
@@ -1074,6 +1077,10 @@ defmodule HalC2.PluginsPropTest do
 
   defp served(id, version, path) when path in ["icon.svg", "ui/../icon.svg"],
     do: {:file, Packages.icon(id, version)}
+
+  # Ljós's API and its TypeScript are served as text, as QML is.
+  defp served(id, version, path) when path in ["ui/Side.ljos", "ui/side.lts", "ui/side.ts"],
+    do: {:file, Packages.part(id, version, Path.extname(path))}
 
   defp served(_id, _version, _path), do: {:tag, "PluginFileNotFound"}
 
@@ -2081,6 +2088,9 @@ defmodule HalC2.PluginsPropTest do
 
     def main(id, version), do: "#{id} #{version} main"
     def icon(id, version), do: "<svg>#{id} #{version}</svg>"
+    # A part in Ljós's API (`.ljos`) or its TypeScript (`.lts`, `.ts`), with a
+    # character no ASCII guess would keep.
+    def part(id, version, ext), do: "// Ljós #{id} #{version} #{ext}"
 
     def write(dir, id, {variant, version, permissions}, marks) do
       File.rm_rf!(dir)
@@ -2088,6 +2098,10 @@ defmodule HalC2.PluginsPropTest do
       File.write!(Path.join(dir, "plugin.json"), manifest(id, variant, version, permissions))
       File.write!(Path.join(dir, "ui/main.qml"), main(id, version))
       File.write!(Path.join(dir, "icon.svg"), icon(id, version))
+
+      for name <- ~w(Side.ljos side.lts side.ts),
+          do: File.write!(Path.join([dir, "ui", name]), part(id, version, Path.extname(name)))
+
       File.ln_s!("ui/main.qml", Path.join(dir, "inner.txt"))
       File.ln_s!("../../outside.txt", Path.join(dir, "link.txt"))
 

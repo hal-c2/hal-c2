@@ -53,7 +53,8 @@ pub struct Attachment {
 /// A terminal selection on the draft; with `citation` a quoted reply
 /// (AssistantCitation in packages/contracts/src/assistantCitations.ts) and
 /// nothing else; with `review` a note on lines of a diff (a
-/// `review-comment` record), `text` being the note.
+/// `review-comment` record), `text` being the note; with `thread` another thread carried as context
+/// ({environmentId, threadId, title}; its link is in the draft's text).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Excerpt {
     pub id: String,
@@ -64,6 +65,7 @@ pub struct Excerpt {
     pub text: String,
     pub citation: Obj,
     pub review: Obj,
+    pub thread: Obj,
 }
 
 impl Default for Excerpt {
@@ -77,6 +79,7 @@ impl Default for Excerpt {
             text: String::new(),
             citation: Obj::new(),
             review: Obj::new(),
+            thread: Obj::new(),
         }
     }
 }
@@ -464,7 +467,7 @@ pub fn terminal_contexts(engine: &Engine, target: &str) -> Vec<Json> {
             .get(target)
             .into_iter()
             .flat_map(|k| &k.excerpts)
-            .filter(|e| e.citation.is_empty() && e.review.is_empty())
+            .filter(|e| e.citation.is_empty() && e.review.is_empty() && e.thread.is_empty())
             .map(|e| {
                 json!({
                     "id": e.id,
@@ -621,6 +624,9 @@ pub fn excerpt_json(excerpt: &Excerpt) -> Json {
     if !excerpt.review.is_empty() {
         kept["review"] = Json::Object(excerpt.review.clone());
     }
+    if !excerpt.thread.is_empty() {
+        kept["thread"] = Json::Object(excerpt.thread.clone());
+    }
     kept
 }
 
@@ -636,6 +642,7 @@ pub fn excerpt_of(kept: &Json) -> Excerpt {
         text: field("text"),
         citation: as_object(&kept["citation"]).clone(),
         review: as_object(&kept["review"]).clone(),
+        thread: as_object(&kept["thread"]).clone(),
     }
 }
 

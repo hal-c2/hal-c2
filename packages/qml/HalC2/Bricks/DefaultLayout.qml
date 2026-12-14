@@ -39,6 +39,19 @@ Item {
     // details' header, or the thread's header.
     readonly property string corner: tabsView.visible ? "tabs" : panelView.visible && panelView.open && !panelSheet ? "panel" : detailsView.visible && !detailsSheet ? "details" : "centre"
     readonly property real windowButtonsInset: windowButtons ? windowButtonsView.width + 2 * windowButtonsView.anchors.rightMargin : 0
+    // macOS: the window's content reaches under its title bar (DefaultShell's
+    // Qt.ExpandedClientAreaHint), which keeps AppKit's traffic lights at its
+    // top left. The strips along the top are then the title band: the
+    // window's drag handle, with whichever lies under the lights (`leading`)
+    // starting clear of them.
+    readonly property real titleBarHeight: framesWindow ? SafeArea.margins.top : 0
+    readonly property bool titleBand: titleBarHeight > 0
+    // TODO(hal-c2/ljos-ui#1352): SafeArea's left margin once Ljós reports
+    // the lights there; until then where they end, with a margin.
+    readonly property real lightsInset: !titleBand ? 0 : SafeArea.margins.left > 0 ? SafeArea.margins.left : 80
+    // What lies under the lights: the tabs, the thread list, the settings
+    // sections, or the centre's header.
+    readonly property string leading: tabsView.visible ? "tabs" : navigation.visible ? "sidebar" : settingsNav.visible ? "settings" : "centre"
 
     // The window has no room for the thread list beside the thread
     // (LayoutController): shown, the list lies over the thread instead.
@@ -104,6 +117,8 @@ Item {
             window: layout.framesWindow ? layout.window : null
             windowControls: false
             trailingInset: layout.windowButtonsInset
+            titleBand: layout.titleBand
+            leadingInset: layout.leading === "tabs" ? layout.lightsInset : 0
         }
 
         RowLayout {
@@ -141,6 +156,9 @@ Item {
                     Layout.minimumWidth: 0
                     showBrand: true
                     window: layout.framesWindow ? layout.window : null
+                    titleBand: layout.titleBand
+                    leadingInset: layout.leading === "sidebar" ? layout.lightsInset : 0
+                    topInset: layout.leading === "sidebar" ? layout.titleBarHeight : 0
 
                     // The right edge: drag to resize, double click for the default
                     // width. From the keyboard it is a Tab stop: the arrows move it,
@@ -205,6 +223,9 @@ Item {
                     Layout.fillHeight: true
                     Layout.fillWidth: true
                     Layout.preferredWidth: status === Loader.Ready ? (item as Item)?.implicitWidth ?? 0 : 0
+                    // Under the thread list, it starts under the title band
+                    // where the list above leaves less than the band's height.
+                    Layout.topMargin: layout.leading === "sidebar" && navigation.columns === 1 ? Math.max(0, layout.titleBarHeight - (sidebarView.visible ? sidebarView.height : 0)) : 0
                     active: sourceComponent !== null
                     visible: active
                 }
@@ -227,6 +248,7 @@ Item {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 256
                 visible: layout.window.settingsActive
+                topInset: layout.leading === "settings" ? layout.titleBarHeight : 0
             }
 
             ColumnLayout {
@@ -245,8 +267,8 @@ Item {
                     id: chromeBand
                     objectName: "chromeBand"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 36
-                    visible: layout.framesWindow && Theme.frameless && !workspaceView.visible && !tabsView.visible && !layout.centreTitleBar
+                    Layout.preferredHeight: Math.max(36, layout.titleBarHeight)
+                    visible: layout.framesWindow && (Theme.frameless || layout.titleBand) && !workspaceView.visible && !tabsView.visible && !layout.centreTitleBar
                     color: Theme.palette.color("canvas", "#0f0f12")
                     Accessible.role: Accessible.TitleBar
                     Accessible.name: qsTr("Title bar")
@@ -284,6 +306,8 @@ Item {
                     window: layout.framesWindow ? layout.window : null
                     windowControls: false
                     trailingInset: layout.corner === "centre" ? layout.windowButtonsInset : 0
+                    titleBand: layout.titleBand
+                    leadingInset: layout.leading === "centre" ? layout.lightsInset : 0
                 }
 
                 Loader {

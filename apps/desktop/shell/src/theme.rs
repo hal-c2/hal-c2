@@ -376,6 +376,16 @@ pub fn application_font_family(engine: &Engine) -> String {
     Derived::of(&file, &base).font_ui
 }
 
+/// The family of the desktop's own font, the one the shell started from:
+/// what text that names no font is drawn in while `fontUi` is "".
+pub fn desktop_font_family(engine: &Engine) -> String {
+    ThemeState::of(engine)
+        .desktop_font
+        .borrow()
+        .as_ref()
+        .map_or(String::new(), |f| f.family.to_string())
+}
+
 /// Makes `fontUi` the application font (desktop-qt's
 /// `ThemeStore::applyInterfaceFont`): the desktop's font in that family.
 /// What inherits its font takes it at once. A host calls it after
@@ -699,56 +709,75 @@ fn file_radius(value: &str) -> Option<f64> {
     v.strip_suffix("px").unwrap_or(v).trim().parse().ok()
 }
 
-/// The theme's CSS font-family list as one family, for a font that falls
-/// back on its own: the first non-generic family `installed` has (case
-/// aside), else the first non-generic one. With `or_system`, a list that
-/// ends in the system's font (`system-ui`) and has nothing installed is
-/// empty instead: the system's own font, as CSS resolves it, not a
-/// stand-in for a family this machine lacks.
+/// The theme's CSS font-family list as the one family Ljós is given: Ljós,
+/// like Qt, reads a `font.family` with commas in it as one family name, so
+/// the list is resolved here, in order, as CSS does. A named family wins
+/// when this machine has it (case aside); a generic one ends the list:
+/// the system's font (`system-ui`, and `-apple-system` or
+/// `BlinkMacSystemFont` on Apple systems, which only Apple's browsers know)
+/// is "" with `or_system`, the desktop's own font, as is `sans-serif`,
+/// which macOS would otherwise answer with Helvetica; any other generic is
+/// itself, for Ljós to resolve. `ui-monospace` and the other `ui-` names
+/// only Apple's browsers know are passed over. A list of families this
+/// machine lacks is its first, which Ljós falls back from.
 fn first_font_family(list: &str, or_system: bool, installed: &[String]) -> String {
-    const GENERIC: [&str; 8] = [
-        "system-ui",
-        "sans-serif",
-        "serif",
-        "monospace",
-        "ui-sans-serif",
-        "ui-monospace",
-        "-apple-system",
-        "BlinkMacSystemFont",
-    ];
-    const SYSTEM: [&str; 5] = [
-        "system-ui",
-        "sans-serif",
-        "ui-sans-serif",
-        "-apple-system",
-        "BlinkMacSystemFont",
-    ];
-    let families: Vec<&str> = list
-        .split(',')
-        .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\''))
-        .collect();
-    let ends_in_system = families.iter().any(|f| SYSTEM.contains(f));
-    let candidates: Vec<&str> = families
-        .into_iter()
-        .filter(|f| !f.is_empty() && !GENERIC.contains(f))
-        .collect();
-    let is_installed = |f: &&&str| installed.iter().any(|i| i.eq_ignore_ascii_case(f));
-    match candidates.iter().find(is_installed) {
-        Some(family) => (*family).to_owned(),
-        None if or_system && ends_in_system => String::new(),
-        None => candidates.first().copied().unwrap_or_default().to_owned(),
-    }
+    resolve_font_list(list, or_system, installed, cfg!(target_vendor = "apple"))
 }
 
-/// A monospace family as the theme names it, followed by the generic
-/// `monospace` when this machine lacks it: Ljós's own stand-in for a missing
-/// family is proportional, which spreads a terminal's cells and unaligns
-/// code (desktop-qt's `fixedWidth`). Ljós reads a family as a CSS-like list.
+fn resolve_font_list(list: &str, or_system: bool, installed: &[String], apple: bool) -> String {
+    let mut first_named = None;
+    for name in list
+        .split(',')
+        .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\''))
+        .filter(|f| !f.is_empty())
+    {
+        let lower = name.to_ascii_lowercase();
+        let generic = match lower.as_str() {
+            "-apple-system" | "blinkmacsystemfont" if apple => "system-ui",
+            "-apple-system" | "blinkmacsystemfont" | "ui-monospace" | "ui-serif" | "ui-rounded" => {
+                continue;
+            }
+            "ui-sans-serif" => "system-ui",
+            g if GENERIC_FAMILIES.contains(&g) => g,
+            _ => {
+                if installed.iter().any(|i| i.eq_ignore_ascii_case(name)) {
+                    return name.to_owned();
+                }
+                first_named.get_or_insert(name);
+                continue;
+            }
+        };
+        return match generic {
+            "system-ui" | "sans-serif" if or_system => String::new(),
+            _ => generic.to_owned(),
+        };
+    }
+    first_named.unwrap_or_default().to_owned()
+}
+
+/// The CSS generic families Ljós resolves by name.
+const GENERIC_FAMILIES: [&str; 6] = [
+    "system-ui",
+    "sans-serif",
+    "serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+];
+
+/// A monospace family as the theme names it, or the generic `monospace`
+/// when this machine lacks it: Ljós's own stand-in for a missing family is
+/// proportional, which spreads a terminal's cells and unaligns code
+/// (desktop-qt's `fixedWidth`). The one name, not a list: Ljós would read
+/// "Family, monospace" as one family it lacks.
 fn fixed_width(family: String, installed: &[String]) -> String {
-    if family.is_empty() || installed.iter().any(|i| i.eq_ignore_ascii_case(&family)) {
+    if family.is_empty()
+        || GENERIC_FAMILIES.contains(&family.as_str())
+        || installed.iter().any(|i| i.eq_ignore_ascii_case(&family))
+    {
         family
     } else {
-        format!("{family}, monospace")
+        "monospace".to_owned()
     }
 }
 
@@ -841,7 +870,7 @@ fn show(engine: &Engine) {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_font_family, fixed_width};
+    use super::{first_font_family, fixed_width, resolve_font_list};
 
     #[test]
     fn a_font_list_is_its_first_installed_family() {
@@ -851,15 +880,38 @@ mod tests {
         assert_eq!(first("\"IBM Plex Sans\"", true), "IBM Plex Sans");
         // Past a family this machine lacks, and whatever the case.
         assert_eq!(first("\"No Such Family\", inter, system-ui", true), "inter");
-        // Nothing installed: the system's font when the list ends in it...
+        // The system's font is "", the desktop's...
         assert_eq!(first("\"No Such Family\", system-ui, sans-serif", true), "");
-        // ...else the first family named, which Ljós falls back from.
-        assert_eq!(
-            first("\"No Such Family\", system-ui", false),
-            "No Such Family"
-        );
-        assert_eq!(first("'No Such Mono', monospace", false), "No Such Mono");
-        assert_eq!(first("monospace", false), "");
+        assert_eq!(first("\"No Such Family\", sans-serif", true), "");
+        // ...and ends the list, as in CSS, before a family installed after it.
+        assert_eq!(first("system-ui, Inter", true), "");
+        // Another generic is itself, for Ljós to resolve.
+        assert_eq!(first("\"No Such Family\", system-ui", false), "system-ui");
+        assert_eq!(first("'No Such Mono', monospace", false), "monospace");
+        assert_eq!(first("monospace", false), "monospace");
+        // Families alone: the first, which Ljós falls back from.
+        assert_eq!(first("\"No Such Family\", Other", true), "No Such Family");
+        assert_eq!(first("", true), "");
+    }
+
+    #[test]
+    fn apple_names_are_the_system_font_only_on_apple_systems() {
+        let installed = ["Segoe UI".to_owned(), "Helvetica Neue".to_owned()];
+        let stack = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif";
+        let glass = "SF Pro Text, -apple-system, Helvetica Neue, system-ui, sans-serif";
+        let resolve = |list, apple| resolve_font_list(list, true, &installed, apple);
+        // macOS: the system's font, not Helvetica Neue or Segoe UI.
+        assert_eq!(resolve(stack, true), "");
+        assert_eq!(resolve(glass, true), "");
+        // Elsewhere -apple-system is passed over, as browsers do.
+        assert_eq!(resolve(stack, false), "Segoe UI");
+        assert_eq!(resolve(glass, false), "Helvetica Neue");
+        assert_eq!(resolve_font_list(stack, true, &[], false), "");
+        // ui-monospace only Apple's browsers know: the next one.
+        let mono = "ui-monospace, \"SF Mono\", Menlo, monospace";
+        let menlo = ["Menlo".to_owned()];
+        assert_eq!(resolve_font_list(mono, false, &menlo, true), "Menlo");
+        assert_eq!(resolve_font_list(mono, false, &[], false), "monospace");
     }
 
     #[test]
@@ -867,7 +919,8 @@ mod tests {
         let installed = ["JetBrains Mono".to_owned()];
         let fixed = |family: &str| fixed_width(family.to_owned(), &installed);
         assert_eq!(fixed("jetbrains mono"), "jetbrains mono");
-        assert_eq!(fixed("No Such Mono"), "No Such Mono, monospace");
+        assert_eq!(fixed("No Such Mono"), "monospace");
+        assert_eq!(fixed("monospace"), "monospace");
         assert_eq!(fixed(""), "");
     }
 }

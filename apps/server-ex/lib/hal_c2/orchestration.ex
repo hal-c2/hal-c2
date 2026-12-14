@@ -286,6 +286,10 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "message.dispatch", "dispatchMode" => %{"type" => "defer_start"}}),
     do: {:error, "Only a thread launch can defer a message's start."}
 
+  # Imported history's messages have `import:` ids, so a new one never overwrites them.
+  def dispatch(%{"type" => "message.dispatch", "messageId" => "import:" <> _ = id}),
+    do: {:error, "Message id '#{id}' uses the reserved imported-session namespace."}
+
   def dispatch(%{"type" => "message.dispatch", "threadId" => thread_id} = command) do
     # The message's id from here on, so what follows its send finds the message.
     command =
