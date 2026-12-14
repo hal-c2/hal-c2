@@ -36,7 +36,11 @@ fn shell_window(world: &mut World, shell: &str) -> Outcome<Brick> {
     } else {
         let dir = examples().join(shell);
         let ljos = dir.join("shell.ljos");
-        let path = if ljos.exists() { ljos } else { dir.join("shell.qml") };
+        let path = if ljos.exists() {
+            ljos
+        } else {
+            dir.join("shell.qml")
+        };
         let text = std::fs::read_to_string(&path)
             .map_err(|e| Failure(format!("no example shell at {}: {e}", path.display())))?;
         if path.extension().is_some_and(|e| e == "ljos") {
