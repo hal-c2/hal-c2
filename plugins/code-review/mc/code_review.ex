@@ -891,11 +891,17 @@ defmodule HalC2Plugins.CodeReview do
 
   # handoff/2 heard that another machine took run `thread_id` of the review, which then
   # shows there, as {:elsewhere, ...} does. `:over` when the user stopped the run while
-  # it was offered: the machine that took it is told to stop it too (`untake/1`).
+  # it was offered: the machine that took it is told to stop it too (`untake/1`), off
+  # the run, as `untake_withdrawn/2` tells it.
   def handle_call({:handed, key, thread_id, other}, _from, state) do
     case left_to(state, key, thread_id, other) do
-      nil -> {:reply, :over, state}
-      state -> {:reply, :ok, state}
+      # The review keeps the withdrawal until that machine answers (`withdrawing/3`).
+      nil ->
+        untake_withdrawn(state, List.wrap(other["node"]))
+        {:reply, :over, state}
+
+      state ->
+        {:reply, :ok, state}
     end
   end
 
@@ -1416,6 +1422,15 @@ defmodule HalC2Plugins.CodeReview do
 
       _ ->
         {:reply, status, state}
+    end
+  end
+
+  # The run of `key` gave up on `node`'s take `ask` (`withdraw/3`): the review keeps
+  # the withdrawal until `node` answers it.
+  def handle_call({:withdrawn, key, node, ask}, _from, state) do
+    case state.reviews[key] do
+      %{} = review -> {:reply, :ok, state |> put(untaking(review, node, ask)) |> changed()}
+      nil -> {:reply, :ok, state}
     end
   end
 
@@ -3013,13 +3028,11 @@ defmodule HalC2Plugins.CodeReview do
     reoffer = review["reoffer"]
 
     case handoff(review, settings) do
-      {:elsewhere, other, took} ->
+      {:elsewhere, other, _node} ->
         # The run before this one is over, as launch/2 has it.
         retire(review)
 
-        # Stopped while it was offered: the machine that took it stops it too.
-        if server({:handed, key, thread_id, other}) == :over and took,
-          do: untake(key, took, Map.take(review, ~w(repository number)), thread_id)
+        server({:handed, key, thread_id, other})
 
       :over ->
         :ok
@@ -3119,8 +3132,11 @@ defmodule HalC2Plugins.CodeReview do
   defp take_ms, do: Application.get_env(:hal_c2, :code_review_take_ms, @take_ms)
 
   # Off the run, which goes on to the next machine: a machine too slow to answer may
-  # still take the review, and is told it was withdrawn.
+  # still take the review, and is told it was withdrawn. The review keeps that
+  # withdrawal until the machine answers it (`{:withdrawn, ...}`), so one the run could
+  # not reach is told again once it is (`untake_withdrawn/2`), Stop or not.
   defp withdraw(key, node, ask) do
+    server({:withdrawn, key, node, ask["ask"]})
     spawn(fn -> untake(key, node, Map.take(ask, ~w(repository number ask)), ask["ask"]) end)
     :ok
   end
@@ -3139,17 +3155,18 @@ defmodule HalC2Plugins.CodeReview do
   # once the take is answered (`{:handed, ...}`), and a run the plugin went down with,
   # or one that could not reach `node`, leaves it to the plugin coming back, a machine
   # connecting or a peer's plugin starting (`untake_withdrawn/2`), however long that
-  # takes (#2723, #2725).
+  # takes (#2723, #2725). A take an earlier machine did not answer is already kept
+  # (`withdraw/3`).
   defp withdrawing(review, state, thread_id) do
     case Enum.find(state.runs, fn {_pid, run} -> run.review["threadId"] == thread_id end) do
-      {_pid, %{offer: node}} when is_binary(node) ->
-        untakes = List.wrap(review["untakes"])
-        entry = %{"node" => node, "ask" => thread_id}
-        Map.put(review, "untakes", Enum.uniq(untakes ++ [entry]))
-
-      _ ->
-        review
+      {_pid, %{offer: node}} when is_binary(node) -> untaking(review, node, thread_id)
+      _ -> review
     end
+  end
+
+  defp untaking(review, node, ask) do
+    entry = %{"node" => node, "ask" => ask}
+    Map.put(review, "untakes", Enum.uniq(List.wrap(review["untakes"]) ++ [entry]))
   end
 
   # Each take a stopped review withdrew from one of `nodes` that has not answered yet.
@@ -5051,7 +5068,8 @@ defmodule HalC2Plugins.CodeReview do
   # `review` as the page shows it, findings included: made safe, with whether its
   # machine is in reach, its headline and the version a publish is checked against.
   defp shown(review, state) do
-    review = review |> safe() |> Map.drop(["root", "replaced", "previous", "reoffer"])
+    review =
+      review |> safe() |> Map.drop(["root", "replaced", "previous", "reoffer", "untakes"])
 
     review =
       if review["elsewhere"],

@@ -901,16 +901,15 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp step(m, {:call, _, :hold_take, [true]}), do: {%{m | take_hold: true}, :ok}
 
   # Let go, the laptop takes the review it held: this machine shows it there, or, the
-  # user having stopped it, tells the laptop, which then has none.
+  # user having stopped it, tells the laptop, which then has none. Its reply is the
+  # laptop's rows once all that is settled.
   defp step(%{handing: {key, stopped}} = m, {:call, _, :hold_take, [false]}) do
     m = %{m | take_hold: false, handing: nil}
-
-    if stopped,
-      do: {%{m | rows: Map.delete(m.rows, key)}, :ok},
-      else: {handed(m, key, m.reviews[key]), :ok}
+    m = if stopped, do: %{m | rows: Map.delete(m.rows, key)}, else: handed(m, key, m.reviews[key])
+    {m, m.rows}
   end
 
-  defp step(m, {:call, _, :hold_take, [false]}), do: {%{m | take_hold: false}, :ok}
+  defp step(m, {:call, _, :hold_take, [false]}), do: {%{m | take_hold: false}, m.rows}
 
   # The user stops the review the laptop is taking: it failed here, stopped.
   defp step(%{handing: {key, false}} = m, {:call, _, :stop, [key]}) do
@@ -1540,18 +1539,34 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     observe(:ok)
   end
 
+  # The reply is the laptop's rows, read once the take it held has written its row and
+  # this machine has settled, telling the laptop of a Stop included.
   def hold_take(false) do
     release_take()
-    observe(:ok)
+    observed = observe(:ok)
+    %{observed | reply: peer_rows()}
   end
 
+  # Back once the take the laptop held has answered.
   defp release_take do
     :ok = :peer.call(laptop().pid, :persistent_term, :put, [:cr_peer_take_hold, false])
 
     case :peer.call(laptop().pid, :erlang, :whereis, [:cr_peer_take]) do
-      pid when is_pid(pid) -> send(pid, :release)
-      _ -> :ok
+      pid when is_pid(pid) ->
+        ref = Process.monitor(pid)
+        send(pid, :release)
+        receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+
+      _ ->
+        :ok
     end
+  end
+
+  # The laptop's rows as the model has them, `{head, status, claimed, held status}`.
+  defp peer_rows do
+    for {key, row} <- :peer.call(laptop().pid, :persistent_term, :get, [:cr_peer_rows, %{}]),
+        into: %{},
+        do: {key, {head(row["sha"]), row["status"], row["claimed"], row["held"]["status"]}}
   end
 
   # The user's Stop of the review of `key`.

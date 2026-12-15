@@ -3763,9 +3763,58 @@ defmodule HalC2.CodeReviewTest do
     assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
                    Wait.ms()
 
+    # The stub answers after it tells this test: the plugin forgets the withdrawal once
+    # the call that told it exits (linked to the plugin), not before.
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
     {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
     settle()
     refute_received {:untaken, _}
+  end
+
+  # #2751: the desk did not answer its take, nor the withdrawal of it, so the run went
+  # on to the laptop, and the user stopped the review while the laptop held its take.
+  # Remembering only the take Stop interrupted, the plugin never told the desk again,
+  # which could still take the review late and run it. Both are told on the next
+  # trigger (here a peer's plugin starting).
+  @tag :laptop
+  test "a review stopped after a machine did not answer its take is withdrawn from that machine too",
+       %{laptop: laptop} = context do
+    desk = start_laptop("hal_c2_desk")
+    test = self()
+    relay = spawn_link(fn -> relay(test) end)
+
+    for {key, value} <- [notify: relay, takes: :unanswered, untakes: false],
+        do: :ok = :erpc.call(desk.node, :persistent_term, :put, [key, value])
+
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    # The desk sorts first: its take and its withdrawal went unanswered.
+    assert_receive {:desk, {:untake_unanswered, %{"ask" => ask}}}, Wait.ms()
+    assert_receive {:take_held, held}, Wait.ms()
+    assert %{"status" => "running", "threadId" => ^ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+
+    :ok = :erpc.call(desk.node, :persistent_term, :put, [:untakes, true])
+    send(@server, :peer_started)
+
+    assert_receive {:desk,
+                    {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}}},
+                   Wait.ms()
+
+    assert_receive {:untaken, %{"ask" => ^ask}}, Wait.ms()
+    send(held, :release)
+  end
+
+  defp relay(to) do
+    receive do
+      message -> send(to, {:desk, message})
+    end
+
+    relay(to)
   end
 
   # The other half of #2583: a machine that comes to open sandboxes tells its peers at
@@ -7047,8 +7096,10 @@ defmodule HalC2.CodeReviewTest do
   # A bare node connected to this one (`@tag :laptop`), with no MC: only a `HalC2.Plugins.Host` whose
   # `peer/3` answers the code-review claims in its `:claims` persistent term, takes a
   # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
-  # refuses it otherwise, answering only once released while its `:take_hold` is true,
-  # tells its `:notify` of a take held and of each `untake`, and has no shared starts.
+  # refuses it otherwise (or does not answer while it is `:unanswered`), answering only
+  # once released while its `:take_hold` is true, tells its `:notify` of a take held and
+  # of each `untake`, which it does not answer while its `:untakes` is false, and has no
+  # shared starts.
   # `prefix` starts its node name. It stops with the test, and the distribution started
   # for it too.
   defp start_laptop(prefix) do
@@ -7107,13 +7158,21 @@ defmodule HalC2.CodeReviewTest do
             true ->
                 persistent_term:put(taken, Ask),
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            unanswered ->
+                error(unanswered);
             false ->
                 Why = <<"Review sandboxes can't run on this machine either.">>,
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {error, Why}}}
         end;
     peer(<<"code-review">>, untake, [Ask]) ->
-        persistent_term:get(notify, self()) ! {untaken, Ask},
-        {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+        case persistent_term:get(untakes, true) of
+            true ->
+                persistent_term:get(notify, self()) ! {untaken, Ask},
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            false ->
+                persistent_term:get(notify, self()) ! {untake_unanswered, Ask},
+                error(unanswered)
+        end;
     peer(<<"code-review">>, started, []) ->
         persistent_term:get(notify, self()) ! started,
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => ok}};
