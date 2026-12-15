@@ -153,6 +153,14 @@ QtObject {
         return true;
     }
 
+    // A stand-in for ShellBridge's, which the url crate parses (bridge.rs's
+    // tests): an http or https address's host after any `user@`, or "".
+    function webLinkHost(url) {
+        const authority = (/^https?:\/\/([^\/\\?#]+)/i.exec(String(url).replace(/[\t\n\r]/g, "")) ?? ["", ""])[1];
+        const host = authority.replace(/^.*@/, "");
+        return /^[^\s:]\S*$/.test(host) ? host : "";
+    }
+
     function localDirectoryPath(url) {
         return String(url).replace(/^file:\/\//, "");
     }

@@ -39,6 +39,8 @@ Item {
     function publish(key, value) { Shell.publish(key, value) }
     function sameState(key) { return Shell.state[key] === Shell.state[key] }
     function openExternal(url) { Shell.openExternal(url) }
+    function openWebLink(url) { return Shell.openWebLink(url) }
+    function webLinkHost(url) { return Shell.webLinkHost(url) }
     function windowCommand(command) { Shell.windowCommand(command) }
     function pasteAttaches(text, length) { return Shell.pasteAttaches(text, length) }
     function clipboardFiles() { return JSON.stringify(Shell.clipboardFiles().map(f => f.name)) }
@@ -216,6 +218,55 @@ fn the_apps_own_links_open_in_the_app_and_web_links_outside() {
         opened.urls(),
         ["https://example.com/a", "mailto:a@example.com"]
     );
+}
+
+// What the brick's confirmation names is the host the browser is handed,
+// and a link that opens nothing says so (#2382, #2384).
+#[test]
+fn a_web_link_names_its_host_and_says_when_it_cannot_open() {
+    let (engine, root) = shell(MAIN, Rc::new(Disconnected::default()));
+    // Takes every address, as a browser would.
+    struct Opens(RecordedUrls);
+    impl ljos::prelude::OpenUrlService for Opens {
+        fn open(&self, url: &str) -> bool {
+            ljos::prelude::OpenUrlService::open(&self.0, url);
+            true
+        }
+    }
+    let opened = RecordedUrls::default();
+    Platform::of(&engine).set_open_url(Rc::new(Opens(opened.clone())));
+    let host = |url: &str| {
+        let value = call(&engine, root, "webLinkHost", &[Value::string(url)]);
+        engine.to_js_string(&value).to_string()
+    };
+    assert_eq!(host("https://\u{430}pple.com/docs"), "xn--pple-43d.com");
+    assert_eq!(host("https://example.com%40evil.test/"), "");
+
+    let open = |url: &str| call(&engine, root, "openWebLink", &[Value::string(url)]).to_boolean();
+    assert!(open("https://\u{430}pple.com/docs"));
+    assert_eq!(opened.urls(), ["https://xn--pple-43d.com/docs"]);
+    assert!(toast_titles(&engine).is_empty());
+
+    assert!(!open("https://example.com:99999/"));
+    assert_eq!(opened.urls().len(), 1, "a refused address is not handed on");
+    assert_eq!(toast_titles(&engine), ["Couldn't open the link"]);
+
+    // Nothing on the device takes it.
+    Platform::of(&engine).set_open_url(Rc::new(RecordedUrls::default()));
+    assert!(!open("https://example.com/docs"));
+    assert_eq!(toast_titles(&engine).len(), 2);
+}
+
+fn toast_titles(engine: &ljos::prelude::Engine) -> Vec<String> {
+    let toasts = Bridge::of(engine)
+        .published(engine, "toasts")
+        .unwrap_or_default();
+    toasts["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| t["title"].as_str().unwrap_or("").to_owned())
+        .collect()
 }
 
 #[test]

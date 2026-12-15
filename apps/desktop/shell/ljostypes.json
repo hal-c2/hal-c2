@@ -178,6 +178,16 @@
               "returnType": "bool"
             },
             {
+              "name": "webLinkHost",
+              "parameters": [
+                {
+                  "name": "url",
+                  "type": "var"
+                }
+              ],
+              "returnType": "string"
+            },
+            {
               "name": "openApp",
               "parameters": [
                 {
