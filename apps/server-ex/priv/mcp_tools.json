@@ -167,7 +167,7 @@
         }
       },
       "required": ["threads"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -610,9 +610,44 @@
   },
   {
     "name": "list_thread_pull_requests",
-    "description": "List the pull requests linked to this thread with their last known host state, and how they chain into stacks (bottom to top). Register every pull request you open for this thread, including each layer of a stack, right after creating it.",
+    "description": "List the pull requests linked to this thread with their last known host state, and how they chain into stacks (bottom to top). Register every pull request you open for this thread, including each layer of a stack, right after creating it. Filter by state (open includes pull requests whose state is not known yet) and page by chain with offset and limit; total counts the chains that match. Every linked pull request is returned when none of these is given.",
     "inputSchema": {
       "type": "object",
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": ["all", "open", "merged", "closed"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     }
   },
@@ -2820,7 +2855,7 @@
           ]
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -2863,7 +2898,7 @@
         }
       },
       "required": ["modelSelection"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -2927,7 +2962,7 @@
         }
       },
       "required": ["sourcePoint"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -2976,7 +3011,7 @@
         }
       },
       "required": ["threadId"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3273,15 +3308,25 @@
         }
       },
       "required": ["title"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
     "name": "hal_c2_thread_list",
-    "description": "List HAL-C2 threads newest first: the calling thread's project, or every project on this MC with allProjects=true (each item names its projectId; the top-level projectId is then null). Filter by durable run status, title, settled state (settled=true lists threads the user or auto-settlement moved out of the active list), or snoozed state (snoozed=true lists only snoozed threads, false only awake ones), and paginate with the returned cursor. Every listed thread can be read with hal_c2_thread_read and organized with hal_c2_thread_organize.",
+    "description": "List HAL-C2 threads newest first: the calling thread's project, another project named by projectId (an unknown one fails with invalid_request), or every project on this MC with allProjects=true (each item names its projectId; the top-level projectId is then null). Filter by durable run status, title, settled state (settled=true lists threads the user or auto-settlement moved out of the active list), or snoozed state (snoozed=true lists only snoozed threads, false only awake ones), and paginate with the returned cursor: pages hold 10 threads unless limit asks for more, up to 100 (a larger limit reads 100). A thread whose turn ended while it waits on background work is listed as waiting. Tasks delegated here from a linked environment are left out. It takes no arguments other than its own; any other fails with invalid_request. Every listed thread can be read with hal_c2_thread_read and organized with hal_c2_thread_organize.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "statuses": {
           "anyOf": [
             {
@@ -3374,8 +3419,7 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "minimum": 1
             },
             {
               "type": "null"
@@ -3383,7 +3427,7 @@
           ]
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3440,7 +3484,7 @@
         }
       },
       "required": ["targetThreadId", "sourcePoint"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3485,12 +3529,12 @@
         }
       },
       "required": ["action"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
     "name": "hal_c2_thread_read",
-    "description": "Read durable state and a paginated timeline from any HAL-C2 thread on this MC, of any project. The default messages view returns user messages, assistant messages, and proposed plans; activity returns all summarized timeline items. Reading an untruncated terminal assistant result from this parent thread's direct app-owned child acknowledges that child's automatic completion delivery. Continue with afterPosition=nextPosition. Recover long item text with itemId and textOffset=nextTextOffset until nextTextOffset is null; offsets count UTF-16 code units.",
+    "description": "Read durable state and a paginated timeline from any HAL-C2 thread on this MC, of any project. The default messages view returns user messages, assistant messages, and proposed plans; activity returns all summarized timeline items. Reading an untruncated terminal assistant result from this parent thread's direct app-owned child acknowledges that child's automatic completion delivery. Without a position it returns the newest items, oldest first: 10 unless limit asks for more (up to 100), each cut to maxCharsPerItem (2,000 characters unless asked for more, up to 50,000), and the whole answer kept within 30,000 UTF-8 bytes, dropping older items (always keeping one, cut further if it must be) to fit. Page backwards with beforePosition=earliestPosition while hasEarlier is true, and forwards with afterPosition=nextPosition while hasMore is true. Recover long item text with itemId and textOffset, counted in UTF-16 code units, while the item is truncated. The first page (no position, no textOffset) previews at most 5 open linked pull requests with their watch state; every page carries pullRequestCount and openPullRequestCount, and list_thread_pull_requests lists them all. It takes no arguments other than its own: there is no cursor, and any other argument fails with invalid_request.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3523,6 +3567,17 @@
             {
               "type": "string",
               "enum": ["messages", "activity"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "beforePosition": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
             },
             {
               "type": "null"
@@ -3575,12 +3630,12 @@
         }
       },
       "required": ["threadId"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
     "name": "hal_c2_thread_search",
-    "description": "Search active thread titles and content with the app's existing bounded search. Returns matches in the calling project from the global top matches; other-project matches are omitted, so this may return fewer than limit. No pagination or exhaustive-result guarantee.",
+    "description": "Search active thread titles and content with the app's existing bounded search. Returns matches in the calling project from the global top matches; other-project matches are omitted, so this may return fewer than limit. No pagination or exhaustive-result guarantee. currentThreadId names the calling thread, so its own matches can be told apart.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3594,7 +3649,7 @@
         }
       },
       "required": ["query"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3632,7 +3687,7 @@
         }
       },
       "required": ["threadId", "message"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3746,7 +3801,7 @@
         }
       },
       "required": ["attachments"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3766,7 +3821,7 @@
           ]
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3839,7 +3894,7 @@
         }
       },
       "required": ["action"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3881,7 +3936,7 @@
         }
       },
       "required": ["threadId"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {

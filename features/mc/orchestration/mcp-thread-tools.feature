@@ -153,7 +153,7 @@ Feature: Agents working with threads through MCP tools
     Then it receives "caller"
 
   # Upstream #17823: agents paging with "cursor" had it dropped and read from the start again.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Reading a thread with an argument the tool does not take is refused
     When the agent of "caller" reads "t2" with a "cursor" argument
     Then the read is refused because "cursor" is not one of its arguments
@@ -556,10 +556,11 @@ Feature: Agents working with threads through MCP tools
     Then the response includes the settlement state of "t2"
     And it says why "t2" can or cannot settle
 
-  # Upstream #17454: thread list and read include the thread's visible pull request links, the
-  # list list_thread_pull_requests returns, without dismissed stack members.
+  # Upstream #17454: thread list includes the thread's visible pull request links, the list
+  # list_thread_pull_requests returns, without dismissed stack members. A read counts them and
+  # previews the open ones (upstream #34895, below).
   @mc
-  Scenario: Listing or reading a thread shows every pull request linked to it
+  Scenario: Listing a thread shows every pull request linked to it, and reading counts them
     Given "t2" is linked to pull request 42 in "demo" and pull request 7 in another repository
     When the agent of "caller" lists or reads "t2"
     Then the response names both pull requests with their host, repository, number and state
@@ -664,7 +665,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #26718: an agent that named its threads under an undeclared "threadIds" lost them,
   # so organizing fell back to the calling thread and the orchestrator archived itself.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Organizing with an argument the tool does not take fails without touching the caller
     When the agent of "caller" asks to archive with "threadIds" ["t2", "t3"] instead of a thread id
     Then it fails as invalid arguments naming "threadIds"
@@ -868,7 +869,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #26721: tools dropped arguments they do not take, so a launch lost its prompt and a
   # thread list its filter, and both said they succeeded.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A tool given an argument it does not take refuses it
     When the agent of "caller" calls <tool> with "<argument>"
     Then it fails as invalid arguments naming "<argument>"
@@ -897,21 +898,21 @@ Feature: Agents working with threads through MCP tools
       | Pi       |
   # Upstream #29109: launching a thread with an unknown projectId failed as a generic internal error
   # instead of an invalid request naming the missing project.
-  @backlog @mc
+  @mc
   Scenario: Launching a thread with an unknown project id fails as an invalid request
     When an agent calls hal_c2_thread_launch with a projectId that does not exist
     Then the call fails with invalid_request saying the project was not found
 
   # Upstream #29187: listing threads with an unknown explicit projectId returned an empty list
   # instead of failing with invalid_request.
-  @backlog @mc
+  @mc
   Scenario: Listing threads with an unknown project id fails as an invalid request
     When an agent calls hal_c2_thread_list with an explicit projectId that does not exist
     Then the call fails with invalid_request saying the project was not found
 
   # Upstream #34674: threads whose foreground turn ended while waiting on background work were
   # reported as idle instead of waiting in thread lists.
-  @backlog @mc
+  @mc
   Scenario: Listing threads counts a thread waiting on background work as waiting
     Given thread "t2" ended its foreground turn while waiting on a background command
     When an agent calls hal_c2_thread_list
@@ -921,7 +922,7 @@ Feature: Agents working with threads through MCP tools
   # pullRequestCount; later pages and text continuations return only pullRequestCount;
   # list_thread_pull_requests still returns every linked PR.
   # Replaces the read half of "Listing or reading a thread shows every pull request linked to it" above.
-  @backlog @mc
+  @mc
   Scenario: Reading a thread lists only open linked pull requests with watch state on the first page
     Given "t2" is linked to an open watched pull request and a merged pull request
     When the agent of "caller" reads the first page of "t2"
@@ -932,7 +933,7 @@ Feature: Agents working with threads through MCP tools
     And list_thread_pull_requests still returns both the open and merged pull requests
   # Upstream #35377: thread search returned the calling thread as an ordinary hit without saying
   # which thread belonged to the caller, causing agents to read their own thread by mistake.
-  @backlog @mc
+  @mc
   Scenario: Thread search identifies the calling thread
     Given an agent in thread "t1" calls the thread search MCP tool
     When the search returns matching threads
@@ -940,21 +941,21 @@ Feature: Agents working with threads through MCP tools
     And when called outside a thread context "currentThreadId" is null
 
   # Upstream #33428: t3_thread_read returns the newest items and fits in agent context.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: An agent reads recent history first
     When an agent reads a long thread without a position
     Then the newest items arrive in chronological order within a 30,000-character target, always including at least one item
     And the agent can page backwards from the earliest returned position
 
   # Upstream #36610: thread reads wait for pending background work.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Reading a thread waits for required background work
     Given the root turn ended successfully with a background subagent holding completion
-    When an agent reads the thread
+    When an agent reads that thread
     Then the read reports waiting just as the thread list does
 
   # Upstream #27814: t3_thread_list clamps an oversized limit instead of failing.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: An oversized thread list request uses the largest page
     When an agent lists threads with a limit of 500
     Then the request succeeds with a limit of 100 and more threads can be read on subsequent pages
@@ -996,7 +997,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #33455: hal_c2_thread_read could return payloads exceeding MCP clients' output caps
   # and still acknowledged a delegated child's final result even when its text was truncated.
-  @backlog @mc
+  @mc
   Scenario: Reading a thread stays within the MCP byte budget and acknowledges child results only when untruncated
     Given a delegated child thread finished with a response larger than 30,000 UTF-8 bytes
     When the parent agent calls hal_c2_thread_read
@@ -1007,7 +1008,7 @@ Feature: Agents working with threads through MCP tools
   # openPullRequestCount, and list_thread_pull_requests supports state filtering and offset/limit
   # pagination returning chains and total.
   # Refines "Reading a thread lists only open linked pull requests with watch state on the first page" above.
-  @backlog @mc
+  @mc
   Scenario: Thread reads cap open pull request previews and list_thread_pull_requests filters and pages
     Given "t2" is linked to 7 open pull requests and 2 merged pull requests
     When an agent reads the first page of "t2"
@@ -1017,14 +1018,14 @@ Feature: Agents working with threads through MCP tools
     Then the response returns the next 3 open pull request chains and total of 7
 
   # Upstream #33858: MCP thread list and read omitted whether a thread was waiting on a thread wait or background task.
-  @backlog @mc
+  @mc
   Scenario: Listing and reading threads via MCP reports when a thread is waiting
     Given a thread is waiting on a thread wait or pending background task
     When an agent calls "hal_c2_thread_list" or "hal_c2_thread_read"
     Then the response reports that the thread is waiting, matching the sidebar's Waiting status
 
   # Upstream #29268: hal_c2_thread_list and hal_c2_thread_read returned large unbounded pages by default, flooding agent context windows.
-  @backlog @mc
+  @mc
   Scenario: MCP thread list and read return compact pages by default
     Given a project has more than ten threads and a thread has long messages
     When an agent calls "hal_c2_thread_list" or "hal_c2_thread_read" without an explicit limit
@@ -1056,7 +1057,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #36961: thread list included threads delegated from a linked environment alongside
   # ordinary user threads.
-  @backlog @mc
+  @mc
   Scenario: Thread list omits tasks delegated from a linked environment
     Given a project contains ordinary threads and a task thread delegated from a linked environment
     When an agent calls "hal_c2_thread_list"

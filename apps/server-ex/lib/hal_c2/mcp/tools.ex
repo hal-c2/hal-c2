@@ -158,39 +158,51 @@ defmodule HalC2.Mcp.Tools do
   defp max_wait(%{max_wait_ms: ms}), do: ms
   defp max_wait(caller), do: HalC2.Mcp.max_wait_ms(caller.instance)
 
+  # A read's defaults keep an agent's context small (upstream #29268), and the whole
+  # answer stays within what MCP clients take (upstream #33455).
+  @read_page 10
+  @read_chars 2_000
+  @read_bytes 30_000
+  # Room for the paging fields added after the items are fitted (`nextPosition`,
+  # `hasMore`, `earliestPosition`, `hasEarlier`).
+  @read_paging 128
+
   @doc false
   def run(name, args, caller)
 
   def run("hal_c2_thread_list", args, %{row: me}) do
-    statuses = args["statuses"]
-    title = args["titleContains"] && String.downcase(args["titleContains"])
+    with {:ok, scope} <- list_scope(args, me) do
+      statuses = args["statuses"]
+      title = args["titleContains"] && String.downcase(args["titleContains"])
 
-    threads =
-      if(args["allProjects"] == true, do: all_threads(), else: project_threads(me["projectId"]))
-      |> Enum.filter(
-        &(statuses in [nil, []] or (&1["activityRunStatus"] || &1["status"]) in statuses)
-      )
-      |> Enum.filter(
-        &(title == nil or String.contains?(String.downcase(&1["title"] || ""), title))
-      )
-      |> Enum.filter(
-        &(args["includeSubagents"] != false or
-            get_in(&1, ["lineage", "relationshipToParent"]) != "subagent")
-      )
-      |> Enum.filter(&(not is_boolean(args["settled"]) or settled?(&1) == args["settled"]))
-      |> Enum.filter(&(not is_boolean(args["snoozed"]) or snoozed?(&1) == args["snoozed"]))
+      threads =
+        if(scope == :all, do: all_threads(), else: project_threads(scope))
+        |> Enum.reject(&linked_task?/1)
+        |> Enum.filter(&(statuses in [nil, []] or status(&1) in statuses))
+        |> Enum.filter(
+          &(title == nil or String.contains?(String.downcase(&1["title"] || ""), title))
+        )
+        |> Enum.filter(
+          &(args["includeSubagents"] != false or
+              get_in(&1, ["lineage", "relationshipToParent"]) != "subagent")
+        )
+        |> Enum.filter(&(not is_boolean(args["settled"]) or settled?(&1) == args["settled"]))
+        |> Enum.filter(&(not is_boolean(args["snoozed"]) or snoozed?(&1) == args["snoozed"]))
 
-    cursor = args["cursor"] || 0
-    page = Enum.slice(threads, cursor, args["limit"] || 50)
+      cursor = args["cursor"] || 0
+      limit = page_limit(args["limit"])
+      page = Enum.slice(threads, cursor, limit)
 
-    {:ok,
-     %{
-       "projectId" => if(args["allProjects"] != true, do: me["projectId"]),
-       "currentThreadId" => me["id"],
-       "threads" => Enum.map(page, &list_item/1),
-       "nextCursor" => if(cursor + length(page) < length(threads), do: cursor + length(page)),
-       "total" => length(threads)
-     }}
+      {:ok,
+       %{
+         "projectId" => if(scope != :all, do: scope),
+         "currentThreadId" => me["id"],
+         "threads" => Enum.map(page, &list_item/1),
+         "limit" => limit,
+         "nextCursor" => if(cursor + length(page) < length(threads), do: cursor + length(page)),
+         "total" => length(threads)
+       }}
+    end
   end
 
   def run("hal_c2_thread_read", args, %{row: me} = caller) do
@@ -198,10 +210,19 @@ defmodule HalC2.Mcp.Tools do
          {:ok, row} <- mc_thread(me, args["threadId"]),
          :here <- on_owner(row, "hal_c2_thread_read", args, caller) do
       view = args["view"] || "messages"
-      after_position = args["afterPosition"] || -1
-      limit = args["limit"] || 50
-      max_chars = args["maxCharsPerItem"] || 20_000
+      limit = args["limit"] || @read_page
+      max_chars = args["maxCharsPerItem"] || @read_chars
       run_limit = args["runLimit"] || 10
+      offset = args["textOffset"] || 0
+
+      # Forwards from `afterPosition`, backwards from `beforePosition`, or the newest
+      # items (upstream #33428).
+      direction =
+        cond do
+          args["afterPosition"] != nil -> {:after, args["afterPosition"]}
+          args["beforePosition"] != nil -> {:before, args["beforePosition"]}
+          true -> {:before, :newest}
+        end
 
       shown? =
         &((view == "activity" or &1["type"] in ["user_message", "assistant_message"]) and
@@ -215,63 +236,72 @@ defmodule HalC2.Mcp.Tools do
       # The pass and the messages it shows are read as one (`HalC2.Streams.read/2`).
       {state, total, page, last_answer_id, messages} =
         HalC2.Streams.read(row["id"], fn state ->
-          state
-          |> StreamState.all("turn-item")
-          |> Enum.reduce({0, [], 0, nil}, fn item, {total, page, taken, answer} ->
-            answer = if item["type"] == "assistant_message", do: item["id"], else: answer
+          {total, page, answer} =
+            state
+            |> StreamState.all("turn-item")
+            |> Enum.reduce({0, {0, :queue.new()}, nil}, fn item, {total, page, answer} ->
+              answer = if item["type"] == "assistant_message", do: item["id"], else: answer
 
-            cond do
-              not shown?.(item) ->
-                {total, page, taken, answer}
+              if shown?.(item),
+                do: {total + 1, take(page, {item, total}, direction, limit), answer},
+                else: {total, page, answer}
+            end)
 
-              total > after_position and taken < limit ->
-                {total + 1, [{item, total} | page], taken + 1, answer}
+          page = page |> elem(1) |> :queue.to_list()
 
-              true ->
-                {total + 1, page, taken, answer}
-            end
-          end)
-          |> then(fn {total, page, _taken, answer} ->
-            page = Enum.reverse(page)
+          messages =
+            for {{"message", id}, message} <-
+                  StreamState.lookup(
+                    state,
+                    for({%{"messageId" => id}, _} when is_binary(id) <- page, do: {"message", id})
+                  ),
+                into: %{},
+                do: {id, message}
 
-            messages =
-              for {{"message", id}, message} <-
-                    StreamState.lookup(
-                      state,
-                      for(
-                        {%{"messageId" => id}, _} when is_binary(id) <- page,
-                        do: {"message", id}
-                      )
-                    ),
-                  into: %{},
-                  do: {id, message}
-
-            {state, total, page, answer, messages}
-          end)
+          {state, total, page, answer, messages}
         end)
+
+      first_page? = direction == {:before, :newest} and offset == 0
+
+      result = %{
+        "thread" =>
+          row |> list_item() |> Map.delete("pullRequests") |> Map.put("totalItems", total),
+        "recentRuns" =>
+          state
+          |> StreamState.list("run")
+          |> Enum.sort_by(&(&1["ordinal"] || 0), :desc)
+          |> Enum.take(run_limit)
+          |> Enum.map(&run_summary/1),
+        "limit" => limit,
+        "runLimit" => run_limit,
+        "maxCharsPerItem" => max_chars
+      }
+
+      result = Map.merge(result, read_pull_requests(row, first_page?))
 
       read =
-        Enum.map(page, fn {item, position} ->
-          timeline_item(item, position, messages, max_chars, args["textOffset"] || 0)
-        end)
+        for {item, position} <- page,
+            do: {item, position, timeline_item(item, position, messages, max_chars, offset)}
 
-      # Reading a finished direct child's answer in full is the caller taking
-      # its result: its automatic delivery is acknowledged, so no wake follows.
-      # The answer is the child's last assistant message, so only a page that
-      # contains it untruncated counts, not an early progress message or the
-      # first page of a long child.
+      read = fit(result, read, direction, offset, messages)
+      items = Enum.map(read, &elem(&1, 2))
 
+      # Reading a finished direct child's answer to its end is the caller taking its
+      # result: its automatic delivery is acknowledged, so no wake follows. The answer
+      # is the child's last assistant message, so only a page that ends it counts, not
+      # an early progress message, the first page of a long child, or one cut to fit
+      # the read's budget (upstream #33455).
       answer_read? =
-        Enum.any?(page, fn {item, position} ->
-          item["id"] == last_answer_id and
-            Enum.any?(
-              read,
-              &(&1["position"] == position and &1["type"] == "assistant_message" and
-                  not &1["truncated"])
-            )
-        end)
+        Enum.any?(
+          read,
+          &match?(
+            {%{"id" => ^last_answer_id}, _,
+             %{"type" => "assistant_message", "truncated" => false}},
+            &1
+          )
+        )
 
-      if (args["textOffset"] || 0) == 0 and answer_read? do
+      if last_answer_id != nil and answer_read? do
         observed =
           me["id"]
           |> stream()
@@ -283,26 +313,29 @@ defmodule HalC2.Mcp.Tools do
         HalC2.Orchestration.Delegation.acknowledge_child_read(me["id"], row["id"], observed)
       end
 
+      {first, last} =
+        case read do
+          [] -> {nil, nil}
+          _ -> {read |> hd() |> elem(1), read |> List.last() |> elem(1)}
+        end
+
       {:ok,
-       %{
-         "thread" => Map.put(list_item(row), "totalItems", total),
-         "recentRuns" =>
-           state
-           |> StreamState.list("run")
-           |> Enum.sort_by(&(&1["ordinal"] || 0), :desc)
-           |> Enum.take(run_limit)
-           |> Enum.map(&run_summary/1),
-         "items" => read,
-         "limit" => limit,
-         "runLimit" => run_limit,
-         "maxCharsPerItem" => max_chars,
-         "nextPosition" =>
-           case List.last(page) do
-             {_, position} -> position
-             nil -> nil
+       Map.merge(result, %{
+         "items" => items,
+         "nextPosition" => last,
+         "hasMore" =>
+           case direction do
+             {:after, after_position} -> total > (last || after_position) + 1
+             _ -> last != nil and total > last + 1
            end,
-         "hasMore" => total > after_position + 1 + length(page)
-       }}
+         "earliestPosition" => first,
+         "hasEarlier" =>
+           case {direction, first} do
+             {{:before, before}, nil} -> before != :newest and before > 0 and total > 0
+             {_, nil} -> false
+             _ -> first > 0
+           end
+       })}
     end
   end
 
@@ -366,10 +399,11 @@ defmodule HalC2.Mcp.Tools do
       {:ok, %{"matches" => matches}} ->
         {:ok,
          %{
+           "currentThreadId" => me && me["id"],
            "matches" =>
              for(
                match <- matches,
-               match["projectId"] == me["projectId"],
+               me == nil or match["projectId"] == me["projectId"],
                do: Map.put(match, "threadLink", link_to(match["threadId"]))
              )
          }}
@@ -812,6 +846,117 @@ defmodule HalC2.Mcp.Tools do
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
   end
 
+  # A list page: compact unless asked for more, and an oversized limit reads the largest
+  # page rather than failing (upstream #27814, #29268).
+  @list_page 10
+  @list_maximum 100
+
+  defp page_limit(nil), do: @list_page
+  defp page_limit(limit), do: min(limit, @list_maximum)
+
+  # The project a list reads: the caller's, one named by `projectId` (an unknown one is
+  # refused, upstream #29187), or every project.
+  defp list_scope(%{"allProjects" => true}, _me), do: {:ok, :all}
+
+  defp list_scope(%{"projectId" => id}, _me) when is_binary(id) do
+    if project_row(id),
+      do: {:ok, id},
+      else: {:error, "invalid_request", "Project #{id} was not found."}
+  end
+
+  defp list_scope(_args, me), do: {:ok, me["projectId"]}
+
+  # A task another environment delegated here is that environment's work, not one of
+  # this MC's threads (upstream #36961): a subagent whose parent is no thread of the
+  # cluster.
+  defp linked_task?(row) do
+    case row["lineage"] do
+      %{"relationshipToParent" => "subagent", "parentThreadId" => parent}
+      when is_binary(parent) ->
+        not Enum.any?(
+          [node() | HalC2.Shell.held_mcs()],
+          &match?({"thread", _}, HalC2.Shell.row(&1, parent))
+        )
+
+      _ ->
+        false
+    end
+  end
+
+  # The page a read keeps as each shown item passes: the first `limit` after a
+  # position, or the last `limit` before one (`:newest` for the end).
+  defp take({taken, queue}, {_, position} = entry, {:after, after_position}, limit) do
+    if position > after_position and taken < limit,
+      do: {taken + 1, :queue.in(entry, queue)},
+      else: {taken, queue}
+  end
+
+  defp take({taken, queue}, {_, position} = entry, {:before, before}, limit) do
+    cond do
+      before != :newest and position >= before -> {taken, queue}
+      taken < limit -> {taken + 1, :queue.in(entry, queue)}
+      true -> {taken, :queue.in(entry, :queue.drop(queue))}
+    end
+  end
+
+  # The read's items cut to `@read_bytes` with the rest of the answer: items farthest
+  # from where the read starts are dropped first (the oldest of the newest, the last
+  # after a position), and the one left is cut further when it alone is too long.
+  defp fit(result, read, direction, offset, messages) do
+    size = byte_size(JSON.encode!(Map.put(result, "items", Enum.map(read, &elem(&1, 2)))))
+    excess = size + @read_paging - @read_bytes
+
+    cond do
+      excess <= 0 ->
+        read
+
+      length(read) > 1 ->
+        read = if match?({:after, _}, direction), do: Enum.drop(read, -1), else: tl(read)
+        fit(result, read, direction, offset, messages)
+
+      true ->
+        [{item, position, %{"text" => text}}] = read
+        units = div(byte_size(:unicode.characters_to_binary(text, :utf8, {:utf16, :big})), 2)
+
+        if units <= 1 do
+          read
+        else
+          shorter = timeline_item(item, position, messages, max(units - excess, 1), offset)
+          fit(result, [{item, position, shorter}], direction, offset, messages)
+        end
+    end
+  end
+
+  # The pull requests a read carries: how many are linked and how many are open, and
+  # on its first page at most five open ones with their watch state (upstream #34895,
+  # #35858); `list_thread_pull_requests` lists them all.
+  @read_pull_requests 5
+
+  defp read_pull_requests(row, first_page?) do
+    links = HalC2.Projection.PullRequests.visible(row["pullRequests"] || [])
+    open = Enum.filter(links, &(get_in(&1, ["snapshot", "state"]) not in ["merged", "closed"]))
+
+    counts = %{"pullRequestCount" => length(links), "openPullRequestCount" => length(open)}
+
+    if first_page? do
+      Map.put(
+        counts,
+        "pullRequests",
+        for link <- Enum.take(open, @read_pull_requests) do
+          watching = HalC2.PullRequests.Wakes.subscribed(link) != []
+
+          pull_request(link)
+          |> Map.merge(%{
+            "watching" => watching,
+            "watchStartedAt" => if(watching, do: link["linkedAt"])
+          })
+        end
+      )
+    else
+      counts
+    end
+  end
+
   @read_maximums %{"limit" => 100, "runLimit" => 50, "maxCharsPerItem" => 50_000}
 
   # A read's size arguments are capped at their maximum rather than failing the read
@@ -837,6 +982,15 @@ defmodule HalC2.Mcp.Tools do
   end
 
   defp snoozed?(row), do: row["snoozedUntil"] != nil
+
+  # A thread's status as lists and reads report it: its run's, or `waiting` while its turn
+  # ended and work it waits on still runs, as the sidebar's Waiting pill has it
+  # (`HalC2.Projection.BackgroundWork.holding/1`; upstream #34674, #33858).
+  defp status(row) do
+    if row["pendingBackgroundTasks"] not in [nil, []],
+      do: "waiting",
+      else: row["activityRunStatus"] || row["status"]
+  end
 
   # Whether the thread is settled: moved out of the active list by the user or
   # by automatic settlement (`thread.settle` records the override either way).
@@ -893,7 +1047,7 @@ defmodule HalC2.Mcp.Tools do
         "threadLink" => thread_link(row["id"], row["title"]),
         "projectId" => row["projectId"],
         "title" => row["title"],
-        "status" => row["activityRunStatus"] || row["status"],
+        "status" => status(row),
         "providerInstanceId" => row["providerInstanceId"],
         "model" => get_in(row, ["modelSelection", "model"]),
         "runtimeMode" => row["runtimeMode"],
@@ -906,15 +1060,9 @@ defmodule HalC2.Mcp.Tools do
         "snoozed" => snoozed?(row),
         "snoozedUntil" => row["snoozedUntil"],
         "pullRequests" =>
-          for(
-            link <- HalC2.Projection.PullRequests.visible(row["pullRequests"] || []),
-            do:
-              link
-              |> HalC2.Projection.PullRequests.normalize()
-              |> Map.merge(%{
-                "url" => link["url"],
-                "state" => get_in(link, ["snapshot", "state"])
-              })
+          Enum.map(
+            HalC2.Projection.PullRequests.visible(row["pullRequests"] || []),
+            &pull_request/1
           ),
         "parentThreadId" => get_in(row, ["lineage", "parentThreadId"]),
         "updatedAt" => row["updatedAt"]
@@ -922,6 +1070,12 @@ defmodule HalC2.Mcp.Tools do
       settlement(row)
     )
   end
+
+  defp pull_request(link),
+    do:
+      link
+      |> HalC2.Projection.PullRequests.normalize()
+      |> Map.merge(%{"url" => link["url"], "state" => get_in(link, ["snapshot", "state"])})
 
   defp run_summary(run),
     do: %{

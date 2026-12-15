@@ -8,13 +8,20 @@ defmodule HalC2.Mcp.Schema do
   `invalid_request` before the tool runs, as the Node server's toolkits
   refused it.
 
+  A tool whose arguments object says `additionalProperties: false` (the
+  thread tools, upstream #26721) refuses an argument it does not take,
+  naming it and the ones it does take: an agent that named its threads
+  `threadIds` or paged with `cursor` would otherwise have them dropped and
+  the call succeed as if they were never given. Only the top-level
+  arguments are held to it; nested objects keep the lenient reading below.
+
   Presence, vocabularies and types are not checked on their own: the
   exported schemas call fields required that this MC's tools default when
   omitted (a missing `threadId` is the caller's own thread, a missing
-  project `title` is the folder's name), the tools ignore fields they do
-  not read and values of a kind they do not use (a numeric `model` narrows
-  nothing), and handlers answer values outside an `enum` with their own
-  errors ("Unknown action shout."). A type (and, between object branches,
+  project `title` is the folder's name), the other tools ignore fields they
+  do not read and values of a kind they do not use (a numeric `model`
+  narrows nothing), and handlers answer values outside an `enum` with their
+  own errors ("Unknown action shout."). A type (and, between object branches,
   a property fixed to one value, such as `type: "interval"`) only picks
   which `anyOf` branch a value is measured against; what is measured must
   fit its bounds.
@@ -192,6 +199,22 @@ defmodule HalC2.Mcp.Schema do
         error -> error
       end
     end)
+  end
+
+  defp additional(%{"additionalProperties" => false}, properties, value, "arguments" = at) do
+    case value |> Map.keys() |> Enum.reject(&Map.has_key?(properties, &1)) |> Enum.sort() do
+      [] ->
+        :ok
+
+      [field | _] ->
+        takes =
+          case properties |> Map.keys() |> Enum.sort() do
+            [] -> "it takes no arguments"
+            names -> "it takes only " <> Enum.join(names, ", ")
+          end
+
+        {:error, "#{at}.#{field} is not an argument of this tool; #{takes}."}
+    end
   end
 
   defp additional(_schema, _properties, _value, _at), do: :ok
