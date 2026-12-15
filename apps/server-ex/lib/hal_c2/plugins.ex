@@ -2549,7 +2549,10 @@ defmodule HalC2.Plugins do
   # modules it gave are loaded, unless they are the code loaded already. It is for a test
   # suite that loads the same package afresh in every test (hal-c2/hal-c2#2679), and is
   # off otherwise, as a source whose compile-time code reads anything besides itself
-  # (`__DIR__`, a file, the environment) would compile differently again.
+  # (`__DIR__`, a file, the environment) would compile differently again. `file` is a
+  # source of a package the host's own scan found, the file `compile_now/1` would compile,
+  # never a client's path.
+  # sobelow_skip ["Traversal.FileModule"]
   defp compile_cached(file) do
     case File.read(file) do
       {:ok, source} ->
