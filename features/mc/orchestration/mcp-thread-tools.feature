@@ -641,7 +641,7 @@ Feature: Agents working with threads through MCP tools
       | calls                               |
       | launches a thread                   |
       | lists threads                       |
-      | reads "t2"                          |
+      | reads the thread "t2"               |
       | searches threads for "tax"          |
       | sends "go on" to "t2"               |
       | runs a scheduled task now           |

@@ -72,7 +72,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
 
   step("it lists threads", context, do: call(context, "hal_c2_thread_list", %{}))
 
-  step "it reads {string}", %{args: [thread]} = context do
+  step "it reads the thread {string}", %{args: [thread]} = context do
     call(context, "hal_c2_thread_read", %{"threadId" => World.thread_id(context, thread)})
   end
 
