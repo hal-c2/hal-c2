@@ -660,7 +660,8 @@ Feature: Codex
 
   # Upstream #25341: one limit showed two stacked notices on the desktop.
   # Upstream #31277: the phone showed the same two notices; it now shows one, aligned.
-  @shared @backlog-mobile @backlog-tui
+  # Client-only: the feature's @mc has no notice to show, so the MC keeps @backlog-mc.
+  @shared @backlog-mc @backlog-mobile @backlog-tui
   Scenario: A ChatGPT sharing limit shows one notice above the composer
     Given a turn stopped at a ChatGPT sharing limit
     Then one usage-limit notice shows above the composer
@@ -668,7 +669,8 @@ Feature: Codex
     And screen readers announce the notice
 
   # Upstream #23361: ChatGPT Business usage limits offer a copyable admin request.
-  @shared @backlog-mobile
+  # Client-only: the feature's @mc has no notice to show, so the MC keeps @backlog-mc.
+  @shared @backlog-mc @backlog-mobile
   Scenario: Copying the request for a workspace admin confirms it
     Given a turn stopped at a ChatGPT Business workspace limit
     When the user chooses "Copy request for admin"
