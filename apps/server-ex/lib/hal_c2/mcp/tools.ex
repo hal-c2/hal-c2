@@ -28,6 +28,15 @@ defmodule HalC2.Mcp.Tools do
   ]
 
   @delegation ~w(delegate_task task_status task_cancel)
+
+  # What an agent outside any thread (`HalC2.Mcp.outside/2`) may call: the tools that
+  # name the threads and projects they act on. The rest act as the calling thread.
+  @outside ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait
+              hal_c2_thread_interrupt hal_c2_thread_search hal_c2_thread_launch
+              hal_c2_environment_read hal_c2_project_list hal_c2_project_read
+              list_scheduled_tasks run_scheduled_task_now orchestrator_capabilities
+              hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
+              hal_c2_space_dead_links)
   @preview HalC2.Mcp.Preview.names()
   @devices HalC2.Mcp.Devices.names()
 
@@ -65,6 +74,23 @@ defmodule HalC2.Mcp.Tools do
         do: "mcp__hal-c2__" <> name
   end
 
+  @doc """
+  The advertised tools as an agent outside any thread sees them: those that act as the
+  calling thread say in their description that they need one.
+  """
+  def list_outside do
+    for tool <- list() do
+      if tool["name"] in @outside,
+        do: tool,
+        else: Map.update!(tool, "description", &(needs_thread(tool["name"]) <> " " <> &1))
+    end
+  end
+
+  defp needs_thread(name),
+    do:
+      "Needs a calling thread: #{name} acts as the thread whose agent calls it, and " <>
+        "an agent outside any thread has none."
+
   @doc "The advertised tools (MCP `tools/list`)."
   def list do
     names =
@@ -95,6 +121,35 @@ defmodule HalC2.Mcp.Tools do
   end
 
   @doc "Runs a tool: `{:ok, result}` or `{:error, code, message}` (`OrchestratorMcpFailure`)."
+  # An agent outside any thread acts as no thread: it reaches the tools that name what
+  # they act on, and each thread in their results carries a link it can open.
+  def call(name, args, %{thread_id: nil} = caller) do
+    known? = Enum.any?(list(), &(&1["name"] == name))
+
+    cond do
+      name == "hal_c2_thread_list" and caller.project_id == nil and
+        not is_binary(args["projectId"]) and args["allProjects"] != true ->
+        {:error, "project_required",
+         "This agent runs outside any thread, so it has no project of its own: name one " <>
+           "with projectId (hal_c2_project_list lists them), or pass allProjects: true " <>
+           "for the threads of every project."}
+
+      name in @outside ->
+        with {:ok, result} <-
+               (case area(name) do
+                  nil -> {:error, "capability_denied", "#{name} is not available on this MC."}
+                  area -> area.run(name, args, Map.put(caller, :row, outside_row(caller)))
+                end),
+             do: {:ok, with_urls(result)}
+
+      known? ->
+        {:error, "thread_required", needs_thread(name)}
+
+      true ->
+        {:error, "capability_denied", "#{name} is not available on this MC."}
+    end
+  end
+
   # Delegated tasks belong to their caller thread (`HalC2.Orchestration.Delegation`).
   def call("delegate_task", args, caller) do
     with {:ok, me} <- caller_row(caller),
@@ -130,14 +185,49 @@ defmodule HalC2.Mcp.Tools do
     do: HalC2.Mcp.Devices.call(name, args, caller)
 
   def call(name, args, caller) do
-    area = if name in @implemented, do: __MODULE__, else: Enum.find(@areas, &(name in &1.tools()))
-
-    if area do
+    if area = area(name) do
       with {:ok, me} <- caller_row(caller), do: area.run(name, args, Map.put(caller, :row, me))
     else
       {:error, "capability_denied", "#{name} is not available on this MC."}
     end
   end
+
+  defp area(name),
+    do: if(name in @implemented, do: __MODULE__, else: Enum.find(@areas, &(name in &1.tools())))
+
+  @doc """
+  The row an agent outside any thread acts as: no thread of its own, its credential's
+  project (or none), and its access ceiling as its modes, so the access checks the
+  tools share hold it to what it was approved for.
+  """
+  def outside_row(caller) do
+    %{
+      "id" => nil,
+      "projectId" => caller.project_id,
+      "runtimeMode" => caller.access,
+      "interactionMode" => "default",
+      "archivedAt" => nil,
+      "providerInstanceId" => nil
+    }
+  end
+
+  @doc "Whether `caller` is an agent outside any thread (`HalC2.Mcp.outside/2`)."
+  def outside?(caller), do: Map.get(caller, :thread_id, :thread) == nil
+
+  @doc """
+  The link that opens thread `id` in a HAL-C2 client, as a plain URL: what an agent
+  outside HAL-C2 can open or hand to its user (`thread_link/2` is the Markdown link the
+  clients draw).
+  """
+  def thread_url(id), do: "hal-c2://thread/#{HalC2.Environment.id()}/#{id}"
+
+  # Each thread in a result, wherever it sits, with the URL that opens it.
+  defp with_urls(%{"threadId" => id} = map) when is_binary(id),
+    do: map |> Map.new(fn {k, v} -> {k, with_urls(v)} end) |> Map.put("threadUrl", thread_url(id))
+
+  defp with_urls(%{} = map), do: Map.new(map, fn {k, v} -> {k, with_urls(v)} end)
+  defp with_urls(list) when is_list(list), do: Enum.map(list, &with_urls/1)
+  defp with_urls(other), do: other
 
   # --- threads ---------------------------------------------------------------------
 
@@ -158,39 +248,51 @@ defmodule HalC2.Mcp.Tools do
   defp max_wait(%{max_wait_ms: ms}), do: ms
   defp max_wait(caller), do: HalC2.Mcp.max_wait_ms(caller.instance)
 
+  # A read's defaults keep an agent's context small (upstream #29268), and the whole
+  # answer stays within what MCP clients take (upstream #33455).
+  @read_page 10
+  @read_chars 2_000
+  @read_bytes 30_000
+  # Room for the paging fields added after the items are fitted (`nextPosition`,
+  # `hasMore`, `earliestPosition`, `hasEarlier`).
+  @read_paging 128
+
   @doc false
   def run(name, args, caller)
 
   def run("hal_c2_thread_list", args, %{row: me}) do
-    statuses = args["statuses"]
-    title = args["titleContains"] && String.downcase(args["titleContains"])
+    with {:ok, scope} <- list_scope(args, me) do
+      statuses = args["statuses"]
+      title = args["titleContains"] && String.downcase(args["titleContains"])
 
-    threads =
-      if(args["allProjects"] == true, do: all_threads(), else: project_threads(me["projectId"]))
-      |> Enum.filter(
-        &(statuses in [nil, []] or (&1["activityRunStatus"] || &1["status"]) in statuses)
-      )
-      |> Enum.filter(
-        &(title == nil or String.contains?(String.downcase(&1["title"] || ""), title))
-      )
-      |> Enum.filter(
-        &(args["includeSubagents"] != false or
-            get_in(&1, ["lineage", "relationshipToParent"]) != "subagent")
-      )
-      |> Enum.filter(&(not is_boolean(args["settled"]) or settled?(&1) == args["settled"]))
-      |> Enum.filter(&(not is_boolean(args["snoozed"]) or snoozed?(&1) == args["snoozed"]))
+      threads =
+        if(scope == :all, do: all_threads(), else: project_threads(scope))
+        |> Enum.reject(&linked_task?/1)
+        |> Enum.filter(&(statuses in [nil, []] or status(&1) in statuses))
+        |> Enum.filter(
+          &(title == nil or String.contains?(String.downcase(&1["title"] || ""), title))
+        )
+        |> Enum.filter(
+          &(args["includeSubagents"] != false or
+              get_in(&1, ["lineage", "relationshipToParent"]) != "subagent")
+        )
+        |> Enum.filter(&(not is_boolean(args["settled"]) or settled?(&1) == args["settled"]))
+        |> Enum.filter(&(not is_boolean(args["snoozed"]) or snoozed?(&1) == args["snoozed"]))
 
-    cursor = args["cursor"] || 0
-    page = Enum.slice(threads, cursor, args["limit"] || 50)
+      cursor = args["cursor"] || 0
+      limit = page_limit(args["limit"])
+      page = Enum.slice(threads, cursor, limit)
 
-    {:ok,
-     %{
-       "projectId" => if(args["allProjects"] != true, do: me["projectId"]),
-       "currentThreadId" => me["id"],
-       "threads" => Enum.map(page, &list_item/1),
-       "nextCursor" => if(cursor + length(page) < length(threads), do: cursor + length(page)),
-       "total" => length(threads)
-     }}
+      {:ok,
+       %{
+         "projectId" => if(scope != :all, do: scope),
+         "currentThreadId" => me["id"],
+         "threads" => Enum.map(page, &list_item/1),
+         "limit" => limit,
+         "nextCursor" => if(cursor + length(page) < length(threads), do: cursor + length(page)),
+         "total" => length(threads)
+       }}
+    end
   end
 
   def run("hal_c2_thread_read", args, %{row: me} = caller) do
@@ -198,10 +300,19 @@ defmodule HalC2.Mcp.Tools do
          {:ok, row} <- mc_thread(me, args["threadId"]),
          :here <- on_owner(row, "hal_c2_thread_read", args, caller) do
       view = args["view"] || "messages"
-      after_position = args["afterPosition"] || -1
-      limit = args["limit"] || 50
-      max_chars = args["maxCharsPerItem"] || 20_000
+      limit = args["limit"] || @read_page
+      max_chars = args["maxCharsPerItem"] || @read_chars
       run_limit = args["runLimit"] || 10
+      offset = args["textOffset"] || 0
+
+      # Forwards from `afterPosition`, backwards from `beforePosition`, or the newest
+      # items (upstream #33428).
+      direction =
+        cond do
+          args["afterPosition"] != nil -> {:after, args["afterPosition"]}
+          args["beforePosition"] != nil -> {:before, args["beforePosition"]}
+          true -> {:before, :newest}
+        end
 
       shown? =
         &((view == "activity" or &1["type"] in ["user_message", "assistant_message"]) and
@@ -215,63 +326,72 @@ defmodule HalC2.Mcp.Tools do
       # The pass and the messages it shows are read as one (`HalC2.Streams.read/2`).
       {state, total, page, last_answer_id, messages} =
         HalC2.Streams.read(row["id"], fn state ->
-          state
-          |> StreamState.all("turn-item")
-          |> Enum.reduce({0, [], 0, nil}, fn item, {total, page, taken, answer} ->
-            answer = if item["type"] == "assistant_message", do: item["id"], else: answer
+          {total, page, answer} =
+            state
+            |> StreamState.all("turn-item")
+            |> Enum.reduce({0, {0, :queue.new()}, nil}, fn item, {total, page, answer} ->
+              answer = if item["type"] == "assistant_message", do: item["id"], else: answer
 
-            cond do
-              not shown?.(item) ->
-                {total, page, taken, answer}
+              if shown?.(item),
+                do: {total + 1, take(page, {item, total}, direction, limit), answer},
+                else: {total, page, answer}
+            end)
 
-              total > after_position and taken < limit ->
-                {total + 1, [{item, total} | page], taken + 1, answer}
+          page = page |> elem(1) |> :queue.to_list()
 
-              true ->
-                {total + 1, page, taken, answer}
-            end
-          end)
-          |> then(fn {total, page, _taken, answer} ->
-            page = Enum.reverse(page)
+          messages =
+            for {{"message", id}, message} <-
+                  StreamState.lookup(
+                    state,
+                    for({%{"messageId" => id}, _} when is_binary(id) <- page, do: {"message", id})
+                  ),
+                into: %{},
+                do: {id, message}
 
-            messages =
-              for {{"message", id}, message} <-
-                    StreamState.lookup(
-                      state,
-                      for(
-                        {%{"messageId" => id}, _} when is_binary(id) <- page,
-                        do: {"message", id}
-                      )
-                    ),
-                  into: %{},
-                  do: {id, message}
-
-            {state, total, page, answer, messages}
-          end)
+          {state, total, page, answer, messages}
         end)
+
+      first_page? = direction == {:before, :newest} and offset == 0
+
+      result = %{
+        "thread" =>
+          row |> list_item() |> Map.delete("pullRequests") |> Map.put("totalItems", total),
+        "recentRuns" =>
+          state
+          |> StreamState.list("run")
+          |> Enum.sort_by(&(&1["ordinal"] || 0), :desc)
+          |> Enum.take(run_limit)
+          |> Enum.map(&run_summary/1),
+        "limit" => limit,
+        "runLimit" => run_limit,
+        "maxCharsPerItem" => max_chars
+      }
+
+      result = Map.merge(result, read_pull_requests(row, first_page?))
 
       read =
-        Enum.map(page, fn {item, position} ->
-          timeline_item(item, position, messages, max_chars, args["textOffset"] || 0)
-        end)
+        for {item, position} <- page,
+            do: {item, position, timeline_item(item, position, messages, max_chars, offset)}
 
-      # Reading a finished direct child's answer in full is the caller taking
-      # its result: its automatic delivery is acknowledged, so no wake follows.
-      # The answer is the child's last assistant message, so only a page that
-      # contains it untruncated counts, not an early progress message or the
-      # first page of a long child.
+      read = fit(result, read, direction, offset, messages)
+      items = Enum.map(read, &elem(&1, 2))
 
+      # Reading a finished direct child's answer to its end is the caller taking its
+      # result: its automatic delivery is acknowledged, so no wake follows. The answer
+      # is the child's last assistant message, so only a page that ends it counts, not
+      # an early progress message, the first page of a long child, or one cut to fit
+      # the read's budget (upstream #33455).
       answer_read? =
-        Enum.any?(page, fn {item, position} ->
-          item["id"] == last_answer_id and
-            Enum.any?(
-              read,
-              &(&1["position"] == position and &1["type"] == "assistant_message" and
-                  not &1["truncated"])
-            )
-        end)
+        Enum.any?(
+          read,
+          &match?(
+            {%{"id" => ^last_answer_id}, _,
+             %{"type" => "assistant_message", "truncated" => false}},
+            &1
+          )
+        )
 
-      if (args["textOffset"] || 0) == 0 and answer_read? do
+      if me["id"] != nil and last_answer_id != nil and answer_read? do
         observed =
           me["id"]
           |> stream()
@@ -283,26 +403,29 @@ defmodule HalC2.Mcp.Tools do
         HalC2.Orchestration.Delegation.acknowledge_child_read(me["id"], row["id"], observed)
       end
 
+      {first, last} =
+        case read do
+          [] -> {nil, nil}
+          _ -> {read |> hd() |> elem(1), read |> List.last() |> elem(1)}
+        end
+
       {:ok,
-       %{
-         "thread" => Map.put(list_item(row), "totalItems", total),
-         "recentRuns" =>
-           state
-           |> StreamState.list("run")
-           |> Enum.sort_by(&(&1["ordinal"] || 0), :desc)
-           |> Enum.take(run_limit)
-           |> Enum.map(&run_summary/1),
-         "items" => read,
-         "limit" => limit,
-         "runLimit" => run_limit,
-         "maxCharsPerItem" => max_chars,
-         "nextPosition" =>
-           case List.last(page) do
-             {_, position} -> position
-             nil -> nil
+       Map.merge(result, %{
+         "items" => items,
+         "nextPosition" => last,
+         "hasMore" =>
+           case direction do
+             {:after, after_position} -> total > (last || after_position) + 1
+             _ -> last != nil and total > last + 1
            end,
-         "hasMore" => total > after_position + 1 + length(page)
-       }}
+         "earliestPosition" => first,
+         "hasEarlier" =>
+           case {direction, first} do
+             {{:before, before}, nil} -> before != :newest and before > 0 and total > 0
+             {_, nil} -> false
+             _ -> first > 0
+           end
+       })}
     end
   end
 
@@ -317,25 +440,39 @@ defmodule HalC2.Mcp.Tools do
     with {:ok, row} <- project_thread(me, args["threadId"]),
          :here <- on_owner(row, "hal_c2_thread_wait", args, caller) do
       timeout = wait_limit(args["timeoutMs"], caller)
-      {run, timed_out} = wait(row["id"], args["runId"], timeout)
+      {run, timed_out, request} = wait(row["id"], args["runId"], timeout)
 
-      result = %{
-        "threadId" => row["id"],
-        "runId" => run && run["id"],
-        "status" => (run && run["status"]) || "idle",
-        "timedOut" => timed_out
-      }
+      result =
+        %{
+          "threadId" => row["id"],
+          "runId" => run && run["id"],
+          "status" => (run && run["status"]) || "idle",
+          "timedOut" => timed_out
+        }
+        |> then(&if(run["failure"], do: Map.put(&1, "failure", run["failure"]), else: &1))
+        |> then(
+          &if(request,
+            do:
+              Map.put(&1, "pendingRequest", %{
+                "requestId" => request["id"],
+                "kind" => request["kind"]
+              }),
+            else: &1
+          )
+        )
 
       # Waiting on a task of the caller's that works on: its completion wakes the caller.
-      if timed_out and HalC2.Orchestration.Delegation.working_task?(me["id"], row["id"]),
-        do: {:ok, Map.put(result, "next", HalC2.Orchestration.Delegation.running_next())},
-        else: {:ok, result}
+      if timed_out and me["id"] != nil and
+           HalC2.Orchestration.Delegation.working_task?(me["id"], row["id"]),
+         do: {:ok, Map.put(result, "next", HalC2.Orchestration.Delegation.running_next())},
+         else: {:ok, result}
     end
   end
 
   def run("hal_c2_thread_interrupt", args, %{row: me} = caller) do
     with {:ok, row} <- project_thread(me, args["threadId"]),
-         :ok <- live(caller) do
+         :ok <- live(caller),
+         :ok <- no_escalation(me, thread(row["id"]) || row) do
       interrupt(row["id"], args, me["id"])
     end
   end
@@ -366,10 +503,11 @@ defmodule HalC2.Mcp.Tools do
       {:ok, %{"matches" => matches}} ->
         {:ok,
          %{
+           "currentThreadId" => me && me["id"],
            "matches" =>
              for(
                match <- matches,
-               match["projectId"] == me["projectId"],
+               me == nil or me["projectId"] == nil or match["projectId"] == me["projectId"],
                do: Map.put(match, "threadLink", link_to(match["threadId"]))
              )
          }}
@@ -537,7 +675,14 @@ defmodule HalC2.Mcp.Tools do
       case HalC2.ScheduledTasks.run_now(%{"id" => id}) do
         {:ok, %{"task" => task}} ->
           {:ok,
-           Map.take(task, ~w(threadId lastRunStatus runCount nextRunAt)) |> Map.put("taskId", id)}
+           Map.take(task, ~w(threadId lastRunStatus runCount nextRunAt))
+           |> Map.put("taskId", id)
+           |> then(
+             &if(is_binary(&1["threadId"]),
+               do: Map.put(&1, "threadLink", link_to(&1["threadId"])),
+               else: &1
+             )
+           )}
 
         {:error, %{"message" => message}} ->
           {:error, "orchestration_error", message}
@@ -591,7 +736,16 @@ defmodule HalC2.Mcp.Tools do
   end
 
   @doc "A thread of the caller's project (the caller itself for nil), as its sidebar row."
+  def project_thread(%{"id" => nil}, nil), do: no_own_thread()
   def project_thread(me, nil), do: {:ok, me}
+
+  # An outside caller with no project of its own reaches any project's threads.
+  def project_thread(%{"id" => nil, "projectId" => nil}, id) do
+    case HalC2.Shell.row(node(), id) do
+      {"thread", %{"deletedAt" => nil} = row} -> {:ok, row}
+      _ -> {:error, "thread_not_found", "The thread was not found."}
+    end
+  end
 
   def project_thread(%{"projectId" => project}, id) do
     case HalC2.Shell.row(node(), id) do
@@ -599,9 +753,15 @@ defmodule HalC2.Mcp.Tools do
         {:ok, row}
 
       _ ->
-        {:error, "thread_not_found", "The thread was not found in the calling project."}
+        {:error, "thread_not_found",
+         "The thread was not found in the calling project." <> did_you_mean(id)}
     end
   end
+
+  defp no_own_thread,
+    do:
+      {:error, "invalid_request",
+       "Name the thread with threadId: this agent runs outside any thread, so it has none of its own."}
 
   # The environment tools act on this MC's preferences, so a credential another
   # environment issued — its stamp names a different environment id — is refused
@@ -626,6 +786,7 @@ defmodule HalC2.Mcp.Tools do
   finds, `hal_c2_thread_read` and `hal_c2_thread_organize` reach. The caller's
   project is only the default the list starts from, as upstream (#26442).
   """
+  def mc_thread(%{"id" => nil}, nil), do: no_own_thread()
   def mc_thread(me, nil), do: {:ok, me}
 
   def mc_thread(_me, id) do
@@ -636,16 +797,27 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  # An agent that names a thread by the bare part of its `mcp:` id is pointed at the
-  # full id, but only when that thread exists.
+  # An agent that names a thread by the bare part of its `mcp:` id, or a delegated
+  # thread's id with its command id's colons unescaped, is pointed at the stored id,
+  # but only when that thread exists (upstream #31908).
   defp did_you_mean(id) when is_binary(id) do
-    case HalC2.Shell.row(node(), "mcp:" <> id) do
-      {"thread", %{"deletedAt" => nil}} -> " Did you mean `mcp:#{id}`?"
-      _ -> ""
+    case Enum.find(suggestions(id), &live_thread?/1) do
+      nil -> ""
+      match -> " Did you mean `#{match}`?"
     end
   end
 
   defp did_you_mean(_id), do: ""
+
+  defp suggestions("thread:delegated-task:" <> rest = id) do
+    escaped = "thread:delegated-task:" <> URI.encode(rest, &URI.char_unreserved?/1)
+    if escaped == id, do: ["mcp:" <> id], else: [escaped, "mcp:" <> id]
+  end
+
+  defp suggestions(id), do: ["mcp:" <> id]
+
+  defp live_thread?(id),
+    do: match?({"thread", %{"deletedAt" => nil}}, HalC2.Shell.row(node(), id))
 
   @doc """
   A thread the caller may change: of its project, with the caller running and the
@@ -666,6 +838,8 @@ defmodule HalC2.Mcp.Tools do
   the caller's provider instance and in the thread's current provider session.
   Delegating checks its own parent run (`HalC2.Orchestration.Delegation`).
   """
+  def live(%{row: %{"id" => nil}}), do: :ok
+
   def live(%{row: me, instance: instance}) do
     state = stream(me["id"])
     runs = StreamState.list(state, "run")
@@ -707,16 +881,23 @@ defmodule HalC2.Mcp.Tools do
   def no_escalation(me, target) do
     cond do
       rank(target["runtimeMode"]) > rank(me["runtimeMode"]) ->
-        {:error, "runtime_mode_escalation_denied",
-         "Thread runtime mode #{target["runtimeMode"]} is broader than the caller's #{me["runtimeMode"]}."}
+        {:error, "runtime_mode_escalation_denied", above_caller(me, target)}
 
       target["interactionMode"] != "plan" and me["interactionMode"] == "plan" ->
-        {:error, "interaction_mode_escalation_denied",
-         "Thread interaction mode #{target["interactionMode"]} is broader than the caller's plan mode."}
+        {:error, "interaction_mode_escalation_denied", above_caller(me, target)}
 
       true ->
         :ok
     end
+  end
+
+  # Names the target and both modes, and the way forward: no approval request is
+  # made, so only a user acting in the target thread can do it (upstream #36934).
+  defp above_caller(me, target) do
+    "Thread \"#{target["id"]}\" runs in #{target["runtimeMode"]}/#{target["interactionMode"]}, " <>
+      "above this caller's #{me["runtimeMode"]}/#{me["interactionMode"]} limit. " <>
+      "This call does not create an approval request. " <>
+      "Have the user act directly in the target thread through an authorized client."
   end
 
   @doc "A requested mode (the caller's own for nil or `inherit`), unless broader than the caller's."
@@ -779,6 +960,9 @@ defmodule HalC2.Mcp.Tools do
 
   defp rank(mode), do: Map.get(@runtime_ranks, mode, 3)
 
+  @doc "Runtime mode `mode`, or `ceiling` where `mode` is broader."
+  def clamp_mode(mode, ceiling), do: if(rank(mode) > rank(ceiling), do: ceiling, else: mode)
+
   defp own_task(me, id) do
     {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
 
@@ -814,6 +998,117 @@ defmodule HalC2.Mcp.Tools do
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
   end
 
+  # A list page: compact unless asked for more, and an oversized limit reads the largest
+  # page rather than failing (upstream #27814, #29268).
+  @list_page 10
+  @list_maximum 100
+
+  defp page_limit(nil), do: @list_page
+  defp page_limit(limit), do: min(limit, @list_maximum)
+
+  # The project a list reads: the caller's, one named by `projectId` (an unknown one is
+  # refused, upstream #29187), or every project.
+  defp list_scope(%{"allProjects" => true}, _me), do: {:ok, :all}
+
+  defp list_scope(%{"projectId" => id}, _me) when is_binary(id) do
+    if project_row(id),
+      do: {:ok, id},
+      else: {:error, "invalid_request", "Project #{id} was not found."}
+  end
+
+  defp list_scope(_args, me), do: {:ok, me["projectId"]}
+
+  # A task another environment delegated here is that environment's work, not one of
+  # this MC's threads (upstream #36961): a subagent whose parent is no thread of the
+  # cluster.
+  defp linked_task?(row) do
+    case row["lineage"] do
+      %{"relationshipToParent" => "subagent", "parentThreadId" => parent}
+      when is_binary(parent) ->
+        not Enum.any?(
+          [node() | HalC2.Shell.held_mcs()],
+          &match?({"thread", _}, HalC2.Shell.row(&1, parent))
+        )
+
+      _ ->
+        false
+    end
+  end
+
+  # The page a read keeps as each shown item passes: the first `limit` after a
+  # position, or the last `limit` before one (`:newest` for the end).
+  defp take({taken, queue}, {_, position} = entry, {:after, after_position}, limit) do
+    if position > after_position and taken < limit,
+      do: {taken + 1, :queue.in(entry, queue)},
+      else: {taken, queue}
+  end
+
+  defp take({taken, queue}, {_, position} = entry, {:before, before}, limit) do
+    cond do
+      before != :newest and position >= before -> {taken, queue}
+      taken < limit -> {taken + 1, :queue.in(entry, queue)}
+      true -> {taken, :queue.in(entry, :queue.drop(queue))}
+    end
+  end
+
+  # The read's items cut to `@read_bytes` with the rest of the answer: items farthest
+  # from where the read starts are dropped first (the oldest of the newest, the last
+  # after a position), and the one left is cut further when it alone is too long.
+  defp fit(result, read, direction, offset, messages) do
+    size = byte_size(JSON.encode!(Map.put(result, "items", Enum.map(read, &elem(&1, 2)))))
+    excess = size + @read_paging - @read_bytes
+
+    cond do
+      excess <= 0 ->
+        read
+
+      length(read) > 1 ->
+        read = if match?({:after, _}, direction), do: Enum.drop(read, -1), else: tl(read)
+        fit(result, read, direction, offset, messages)
+
+      true ->
+        [{item, position, %{"text" => text}}] = read
+        units = div(byte_size(:unicode.characters_to_binary(text, :utf8, {:utf16, :big})), 2)
+
+        if units <= 1 do
+          read
+        else
+          shorter = timeline_item(item, position, messages, max(units - excess, 1), offset)
+          fit(result, [{item, position, shorter}], direction, offset, messages)
+        end
+    end
+  end
+
+  # The pull requests a read carries: how many are linked and how many are open, and
+  # on its first page at most five open ones with their watch state (upstream #34895,
+  # #35858); `list_thread_pull_requests` lists them all.
+  @read_pull_requests 5
+
+  defp read_pull_requests(row, first_page?) do
+    links = HalC2.Projection.PullRequests.visible(row["pullRequests"] || [])
+    open = Enum.filter(links, &(get_in(&1, ["snapshot", "state"]) not in ["merged", "closed"]))
+
+    counts = %{"pullRequestCount" => length(links), "openPullRequestCount" => length(open)}
+
+    if first_page? do
+      Map.put(
+        counts,
+        "pullRequests",
+        for link <- Enum.take(open, @read_pull_requests) do
+          watching = HalC2.PullRequests.Wakes.subscribed(link) != []
+
+          pull_request(link)
+          |> Map.merge(%{
+            "watching" => watching,
+            "watchStartedAt" => if(watching, do: link["linkedAt"])
+          })
+        end
+      )
+    else
+      counts
+    end
+  end
+
   @read_maximums %{"limit" => 100, "runLimit" => 50, "maxCharsPerItem" => 50_000}
 
   # A read's size arguments are capped at their maximum rather than failing the read
@@ -839,6 +1134,15 @@ defmodule HalC2.Mcp.Tools do
   end
 
   defp snoozed?(row), do: row["snoozedUntil"] != nil
+
+  # A thread's status as lists and reads report it: its run's, or `waiting` while its turn
+  # ended and work it waits on still runs, as the sidebar's Waiting pill has it
+  # (`HalC2.Projection.BackgroundWork.holding/1`; upstream #34674, #33858).
+  defp status(row) do
+    if row["pendingBackgroundTasks"] not in [nil, []],
+      do: "waiting",
+      else: row["activityRunStatus"] || row["status"]
+  end
 
   # Whether the thread is settled: moved out of the active list by the user or
   # by automatic settlement (`thread.settle` records the override either way).
@@ -895,7 +1199,7 @@ defmodule HalC2.Mcp.Tools do
         "threadLink" => thread_link(row["id"], row["title"]),
         "projectId" => row["projectId"],
         "title" => row["title"],
-        "status" => row["activityRunStatus"] || row["status"],
+        "status" => status(row),
         "providerInstanceId" => row["providerInstanceId"],
         "model" => get_in(row, ["modelSelection", "model"]),
         "runtimeMode" => row["runtimeMode"],
@@ -908,15 +1212,9 @@ defmodule HalC2.Mcp.Tools do
         "snoozed" => snoozed?(row),
         "snoozedUntil" => row["snoozedUntil"],
         "pullRequests" =>
-          for(
-            link <- HalC2.Projection.PullRequests.visible(row["pullRequests"] || []),
-            do:
-              link
-              |> HalC2.Projection.PullRequests.normalize()
-              |> Map.merge(%{
-                "url" => link["url"],
-                "state" => get_in(link, ["snapshot", "state"])
-              })
+          Enum.map(
+            HalC2.Projection.PullRequests.visible(row["pullRequests"] || []),
+            &pull_request/1
           ),
         "parentThreadId" => get_in(row, ["lineage", "parentThreadId"]),
         "updatedAt" => row["updatedAt"]
@@ -924,6 +1222,12 @@ defmodule HalC2.Mcp.Tools do
       settlement(row)
     )
   end
+
+  defp pull_request(link),
+    do:
+      link
+      |> HalC2.Projection.PullRequests.normalize()
+      |> Map.merge(%{"url" => link["url"], "state" => get_in(link, ["snapshot", "state"])})
 
   defp run_summary(run),
     do: %{
@@ -1038,36 +1342,53 @@ defmodule HalC2.Mcp.Tools do
         _ -> %{"type" => "steer_active", "targetRunId" => active}
       end
 
-    if mode["type"] in ["steer_active", "restart_active"] and active == nil do
-      {:error, "thread_not_sendable", "The thread has no running turn to #{args["mode"]}."}
-    else
-      command = %{
-        "type" => "message.dispatch",
-        "commandId" => "command:mcp:#{sender}:" <> (args["clientRequestId"] || message_id),
-        "threadId" => row["id"],
-        "messageId" => message_id,
-        "senderThreadId" => sender,
-        "text" => args["message"],
-        "attachments" => [],
-        "dispatchMode" => mode,
-        "createdBy" => "agent",
-        "creationSource" => "mcp"
-      }
+    cond do
+      mode["type"] in ["steer_active", "restart_active"] and active == nil ->
+        {:error, "thread_not_sendable",
+         "The thread has no running turn to #{args["mode"]}. " <>
+           "Send with mode \"auto\" or \"queue\" to start a new turn there."}
 
-      with {:ok, _} <- orchestration(Orchestration.dispatch_once(command)) do
-        run = message_run(row["id"], message_id)
+      # A send that starts a turn now needs the thread's checkout: one that cannot be
+      # made again fails here, before anything is sent (upstream #36251). Steering a
+      # live turn needs none.
+      reason = active == nil && unrecoverable_worktree(row["id"]) ->
+        {:error, "thread_not_sendable", reason}
 
-        {:ok,
-         %{
-           "threadId" => row["id"],
-           "threadLink" => thread_link(row["id"], row["title"]),
-           "messageId" => message_id,
-           "runId" => run && run["id"],
-           "status" => (run && run["status"]) || "queued",
-           "delivery" => mode["type"]
-         }
-         |> Map.merge(waiting(row["id"], run))}
-      end
+      true ->
+        command = %{
+          "type" => "message.dispatch",
+          "commandId" => "command:mcp:#{sender}:" <> (args["clientRequestId"] || message_id),
+          "threadId" => row["id"],
+          "messageId" => message_id,
+          "senderThreadId" => sender,
+          "text" => args["message"],
+          "attachments" => [],
+          "dispatchMode" => mode,
+          "createdBy" => "agent",
+          "creationSource" => "mcp"
+        }
+
+        with {:ok, _} <- orchestration(Orchestration.dispatch_once(command)) do
+          run = message_run(row["id"], message_id)
+
+          {:ok,
+           %{
+             "threadId" => row["id"],
+             "threadLink" => thread_link(row["id"], row["title"]),
+             "messageId" => message_id,
+             "runId" => run && run["id"],
+             "status" => (run && run["status"]) || "queued",
+             "delivery" => mode["type"]
+           }
+           |> Map.merge(waiting(row["id"], run))}
+        end
+    end
+  end
+
+  defp unrecoverable_worktree(id) do
+    case Orchestration.restore_worktree(id) do
+      :ok -> nil
+      {:error, %{"message" => reason}} -> reason
     end
   end
 
@@ -1316,8 +1637,11 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  # Ends when the run finishes, the deadline passes, or the run stops on a request only
+  # the user can answer: `{run, timed_out, pending_request}`.
   defp wait_loop(thread_id, run_id, deadline) do
-    runs = StreamState.list(stream(thread_id), "run")
+    state = stream(thread_id)
+    runs = StreamState.list(state, "run")
 
     run =
       if run_id,
@@ -1326,12 +1650,18 @@ defmodule HalC2.Mcp.Tools do
 
     left = deadline - System.monotonic_time(:millisecond)
 
+    request =
+      run && Enum.find(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+
     cond do
       run == nil or run["status"] in @finished ->
-        {run, false}
+        {run, false, nil}
+
+      request != nil ->
+        {run, false, request}
 
       left <= 0 ->
-        {run, true}
+        {run, true, nil}
 
       true ->
         receive do

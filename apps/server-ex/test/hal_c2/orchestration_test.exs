@@ -2225,8 +2225,11 @@ defmodule HalC2.OrchestrationTest do
         })
       )
 
+    # A page of the message stops short of the cut mark naming the file; the read
+    # still says where the whole of it is.
     [message, answer] = read["items"]
-    assert message["text"] =~ "the whole message is in the attached message.txt"
+    assert message["truncated"]
+    refute message["text"] =~ "the whole message is in the attached"
     assert [%{"name" => "message.txt", "path" => path}] = message["files"]
     assert File.read!(path) == long
     refute Map.has_key?(answer, "files")
@@ -6127,7 +6130,8 @@ defmodule HalC2.OrchestrationTest do
       {:ok, _} = send_message(thread_id, "msg-user-2", "hello")
       state = await_statuses(thread_id, ["failed", "completed"])
       [_, run] = runs(state)
-      refute Map.has_key?(run, "appliedModel")
+      # Its own model, the one `turn/start` named, not the one the refused turn opened on.
+      assert run["appliedModel"] == "gpt-5.4"
       refute Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "system_notice"))
     end
 

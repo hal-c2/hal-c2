@@ -120,6 +120,9 @@ defmodule HalC2.TurnsProofTest do
         "creates a thread, then sends its message as dispatch/1 does",
       "HalC2.Orchestration.organize_plugin_thread/3" =>
         "settles a plugin's thread and lists or unlists it: sidebar organization, no turn state",
+      # A send that would start a turn checks it first (HalC2.Mcp.Tools.deliver/3).
+      "HalC2.Orchestration.restore_worktree/1" =>
+        "makes a thread's missing worktree again before a turn runs in it: files on disk, no run changes",
       "HalC2.Orchestration.release_prepared/2" => @preparing,
       "HalC2.Orchestration.progress_prepared/3" => @preparing,
       "HalC2.Orchestration.fail_prepared/5" => @preparing,

@@ -1,0 +1,268 @@
+defmodule HalC2.ThreadCommand do
+  @moduledoc """
+  The thread commands of the command line (`mix hal_c2.thread`, `hal-c2-service thread`),
+  after upstream's `t3 thread`, for scripts and terminals that drive threads:
+
+      thread start MESSAGE [--title TITLE] [--access supervised|auto-accept|full]
+      thread send THREAD MESSAGE
+      thread wait THREAD [--timeout SECONDS]
+
+  `start` launches a thread in the project whose folder holds the current directory and
+  prints its id; `send` queues a message behind any running turn; `wait` waits for the
+  thread's latest run and prints how it ended, exiting 0 with the reply, 1 with the error
+  of a run that failed or was stopped, and 2 when it waits for the user's answer.
+
+  Each command signs in to the running MC for its own length: it asks the MC for an
+  outside MCP credential (`HalC2.Mcp.outside/2`, through `POST /api/mcp/outside` with the
+  MC's access token) bound to the project and to `--access` (Full by default), calls the
+  same thread tools an agent does with it, and revokes it when it ends, however it ends.
+  """
+
+  @usage "usage: thread start MESSAGE [--title TITLE] [--access supervised|auto-accept|full] | " <>
+           "send THREAD MESSAGE | wait THREAD [--timeout SECONDS]"
+
+  @access %{
+    "supervised" => "approval-required",
+    "auto-accept" => "auto-accept-edits",
+    "full" => "full-access"
+  }
+
+  @doc "The release's entry point: prints the outcome and exits with its status."
+  def main(argv) do
+    {:ok, _} = Application.ensure_all_started(:inets)
+
+    case run(argv) do
+      {:ok, lines, status} ->
+        Enum.each(lines, &IO.puts/1)
+        if status != 0, do: System.halt(status)
+
+      {:error, message} ->
+        IO.puts(:stderr, message)
+        System.halt(1)
+    end
+  end
+
+  @doc """
+  Runs `argv` as typed in `cwd`: `{:ok, lines, exit_status}`, or why not. `observe`
+  sees each sign-in: called with `{:signed_in, authorization}` and
+  `{:signed_out, authorization}`.
+  """
+  @spec run([String.t()], String.t(), (term -> any)) ::
+          {:ok, [String.t()], non_neg_integer} | {:error, String.t()}
+  def run(argv, cwd \\ File.cwd!(), observe \\ fn _ -> :ok end) do
+    with {:ok, argv} <- HalC2.Paths.take_home_flags(argv),
+         {:ok, request} <- parse(argv),
+         {:ok, base, token} <- HalC2.Web.local_mc(),
+         {:ok, mcp} <- sign_in(base, token, cwd, request[:access] || "full-access") do
+      observe.({:signed_in, mcp["authorization"]})
+
+      try do
+        perform(request, mcp)
+      after
+        sign_out(base, token, mcp)
+        observe.({:signed_out, mcp["authorization"]})
+      end
+    end
+  end
+
+  defp parse(["start" | args]) do
+    case OptionParser.parse(args, strict: [title: :string, access: :string]) do
+      {opts, [message], []} ->
+        with {:ok, access} <- access(opts[:access]) do
+          {:ok, %{command: :start, message: message, title: opts[:title], access: access}}
+        end
+
+      _ ->
+        {:error, @usage}
+    end
+  end
+
+  defp parse(["send", thread, message]),
+    do: {:ok, %{command: :send, thread: thread, message: message}}
+
+  defp parse(["wait" | args]) do
+    case OptionParser.parse(args, strict: [timeout: :integer]) do
+      {opts, [thread], []} -> {:ok, %{command: :wait, thread: thread, timeout: opts[:timeout]}}
+      _ -> {:error, @usage}
+    end
+  end
+
+  defp parse(_argv), do: {:error, @usage}
+
+  defp access(nil), do: {:ok, nil}
+
+  defp access(name) do
+    case @access[name] do
+      nil -> {:error, "--access is one of supervised, auto-accept or full."}
+      mode -> {:ok, mode}
+    end
+  end
+
+  defp perform(%{command: :start} = request, mcp) do
+    title = request.title || String.slice(request.message, 0, 60)
+
+    with {:ok, result} <-
+           tool(mcp, "hal_c2_thread_launch", %{"title" => title, "message" => request.message}),
+         do: {:ok, [result["threadId"]], 0}
+  end
+
+  defp perform(%{command: :send} = request, mcp) do
+    with {:ok, result} <-
+           tool(mcp, "hal_c2_thread_send", %{
+             "threadId" => request.thread,
+             "message" => request.message,
+             "mode" => "queue"
+           }),
+         do: {:ok, [result["messageId"]], 0}
+  end
+
+  defp perform(%{command: :wait} = request, mcp) do
+    arguments =
+      if request.timeout,
+        do: %{"threadId" => request.thread, "timeoutMs" => request.timeout * 1000},
+        else: %{"threadId" => request.thread, "timeoutMs" => 3_600_000}
+
+    with {:ok, result} <- tool(mcp, "hal_c2_thread_wait", arguments) do
+      cond do
+        result["pendingRequest"] != nil ->
+          {:ok, ["The thread waits for your answer."], 2}
+
+        result["timedOut"] ->
+          {:error, "The thread was still running when the wait ended."}
+
+        result["status"] in ["failed", "interrupted", "cancelled", "rolled_back"] ->
+          {:ok, [result["failure"] || "The run ended: #{ended(result["status"])}."], 1}
+
+        true ->
+          with {:ok, reply} <- reply(mcp, request.thread), do: {:ok, [reply], 0}
+      end
+    end
+  end
+
+  defp ended("failed"), do: "a failure"
+  defp ended("rolled_back"), do: "rolled back"
+  defp ended(status), do: status
+
+  # The thread's last message, when it is the agent's: how many messages there are, then
+  # the last one.
+  defp reply(mcp, thread) do
+    with {:ok, %{"thread" => %{"totalItems" => total}}} <-
+           tool(mcp, "hal_c2_thread_read", %{"threadId" => thread, "limit" => 1}),
+         {:ok, %{"items" => items}} <-
+           tool(mcp, "hal_c2_thread_read", %{
+             "threadId" => thread,
+             "afterPosition" => total - 2,
+             "limit" => 1
+           }) do
+      case items do
+        [%{"type" => "assistant_message", "text" => text}] -> {:ok, text}
+        _ -> {:ok, ""}
+      end
+    end
+  end
+
+  defp sign_in(base, token, cwd, access) do
+    case post(base, token, "/api/mcp/outside", %{"folder" => Path.expand(cwd), "access" => access}) do
+      {:ok, 200, body} ->
+        {:ok, body}
+
+      {:ok, _status, body} ->
+        {:error, body["message"] || "The MC refused to sign the command in."}
+
+      {:error, reason} ->
+        {:error, "The MC at #{base} did not reply: #{inspect(reason)}"}
+    end
+  end
+
+  defp sign_out(base, token, mcp),
+    do: post(base, token, "/api/mcp/outside/revoke", %{"authorization" => mcp["authorization"]})
+
+  # One MCP tool call: `{:ok, structuredContent}`, or the tool's error as the message.
+  defp tool(mcp, name, arguments) do
+    request = %{
+      "jsonrpc" => "2.0",
+      "id" => 1,
+      "method" => "tools/call",
+      "params" => %{"name" => name, "arguments" => arguments}
+    }
+
+    http =
+      {~c"#{mcp["url"]}", [{~c"authorization", ~c"#{mcp["authorization"]}"}],
+       ~c"application/json", JSON.encode!(request)}
+
+    case :httpc.request(:post, http, [timeout: :infinity], body_format: :binary) do
+      {:ok, {{_, 200, _}, _, body}} ->
+        case JSON.decode!(body) do
+          %{"result" => %{"isError" => true, "content" => [%{"text" => text} | _]}} ->
+            case JSON.decode(text) do
+              {:ok, %{"message" => message}} -> {:error, message}
+              _ -> {:error, text}
+            end
+
+          %{"result" => %{"structuredContent" => result}} ->
+            {:ok, result}
+
+          %{"error" => %{"message" => message}} ->
+            {:error, message}
+        end
+
+      {:ok, {{_, status, _}, _, _}} ->
+        {:error, "The MC refused #{name} (HTTP #{status})."}
+
+      {:error, reason} ->
+        {:error, "The MC did not reply to #{name}: #{inspect(reason)}"}
+    end
+  end
+
+  defp post(base, token, path, body) do
+    http =
+      {~c"#{base}#{path}", [{~c"authorization", ~c"Bearer #{token}"}], ~c"application/json",
+       JSON.encode!(body)}
+
+    case :httpc.request(:post, http, [timeout: 10_000], body_format: :binary) do
+      {:ok, {{_, status, _}, _, reply}} ->
+        {:ok, status,
+         case(JSON.decode(reply),
+           do: (
+             {:ok, %{} = map} -> map
+             _ -> %{}
+           )
+         )}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Signs an outside agent in for `folder`'s project at `access`, in the MC: the credential
+  as `%{"url", "authorization", "projectId"}`, or why not. The project is the one whose
+  folder is `folder` or holds it, the deepest when several do.
+  """
+  @spec outside(map) :: {:ok, map} | {:error, String.t()}
+  def outside(%{"folder" => folder, "access" => access}) when is_binary(folder) do
+    folder = Path.expand(folder)
+
+    project =
+      HalC2.Projects.stored()
+      |> Enum.filter(fn project ->
+        root = Path.expand(project["workspaceRoot"] || "/nonexistent")
+        folder == root or String.starts_with?(folder, root <> "/")
+      end)
+      |> Enum.max_by(&String.length(&1["workspaceRoot"]), fn -> nil end)
+
+    cond do
+      access not in HalC2.Mcp.access_ceilings() ->
+        {:error, "The access is one of #{Enum.join(HalC2.Mcp.access_ceilings(), ", ")}."}
+
+      project == nil ->
+        {:error, "No project of this MC holds #{folder}."}
+
+      true ->
+        %{url: url, authorization: authorization} = HalC2.Mcp.outside(project["id"], access)
+        {:ok, %{"url" => url, "authorization" => authorization, "projectId" => project["id"]}}
+    end
+  end
+
+  def outside(_request), do: {:error, "A sign-in names the folder and the access."}
+end

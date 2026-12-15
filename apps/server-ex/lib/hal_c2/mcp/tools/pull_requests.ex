@@ -96,20 +96,42 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     end
   end
 
-  def run("list_thread_pull_requests", _args, %{row: me}) do
-    visible = Enum.reject(links(me["id"]), &(&1["source"] == "stack-dismissed"))
+  # Every linked pull request unless `state` narrows them; `offset` and `limit` page by
+  # chain, so a stack is never split across pages, and `total` counts the chains that
+  # match (upstream #35858).
+  def run("list_thread_pull_requests", args, %{row: me}) do
+    visible =
+      links(me["id"])
+      |> Enum.reject(&(&1["source"] == "stack-dismissed"))
+      |> Enum.filter(&state?(&1, args["state"]))
+
     chains = chains(visible)
+    offset = args["offset"] || 0
+
+    page =
+      if args["limit"],
+        do: Enum.slice(chains, offset, args["limit"]),
+        else: Enum.drop(chains, offset)
 
     {:ok,
      %{
-       "pullRequests" => Enum.map(visible, &entry(&1, chains)),
+       "pullRequests" => for({_kind, layers} <- page, link <- layers, do: entry(link, chains)),
        "chains" =>
          for(
-           {kind, layers} <- chains,
+           {kind, layers} <- page,
            do: %{"kind" => kind, "numbers" => Enum.map(layers, & &1["number"])}
-         )
+         ),
+       "total" => length(chains)
      }}
   end
+
+  # Whether a link is in `state`; one whose state is not known yet counts as open.
+  defp state?(_link, state) when state in [nil, "all"], do: true
+
+  defp state?(link, "open"),
+    do: (link["snapshot"] || %{})["state"] not in ["merged", "closed"]
+
+  defp state?(link, state), do: (link["snapshot"] || %{})["state"] == state
 
   # --- helpers ----------------------------------------------------------------------------
 
