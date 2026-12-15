@@ -231,6 +231,8 @@ export interface TimelineInput {
   readonly emptyHint: string;
   /** The thread's error, as the banner shows it; null when there is none. */
   readonly error?: TimelineError | null;
+  /** The active run acknowledged Stop but never ended its turn: offer Force stop. */
+  readonly stopUnanswered?: { readonly busy: boolean } | null;
   /** Image attachments' links and previews; without it every link reads unavailable. */
   readonly attachments?: AttachmentPreviews["get"];
   /** Sizes inline previews (default: `FALLBACK_CELL_PIXELS`). */
@@ -460,6 +462,34 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
+        ],
+        { marginTop: 1 },
+      ),
+    );
+  }
+
+  const unanswered = showingLatest ? input.stopUnanswered : null;
+  if (unanswered) {
+    items.push(
+      item(
+        "stop-unanswered",
+        "notice",
+        width,
+        [
+          line(styled(chunk("⚠ The agent has not stopped", { fg: palette.warning })), null, null, {
+            action: "timeline.forceStop",
+            payload: null,
+            text: styled(
+              chunk(unanswered.busy ? "Force stopping…" : "Force stop", {
+                fg: unanswered.busy ? palette.dim : palette.warning,
+              }),
+            ),
+          }),
+          line(
+            styled(
+              chunk("  It acknowledged Stop but has not ended the turn.", { fg: palette.dim }),
+            ),
+          ),
         ],
         { marginTop: 1 },
       ),

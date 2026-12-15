@@ -1938,9 +1938,76 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
     assert run(Map.put(context, :run, context.running))["status"] == "running"
 
-    Map.put(context, :on_choose, fn context, "Stop" ->
-      context |> Map.put(:stop, "Stop") |> World.command(stop_command(context))
+    Map.put(context, :on_choose, fn
+      context, "Stop" ->
+        context |> Map.put(:stop, "Stop") |> World.command(stop_command(context))
+
+      context, "Force stop" ->
+        context |> Map.put(:stop, "Force stop") |> World.command(force_stop_command(context))
     end)
+  end
+
+  # --- Force stop (upstream #27252, #36331) ---------------------------------------------
+
+  # A Codex turn whose Stop Codex acknowledged and never ended: past the deadline
+  # (shortened) the run says so, which offers Force stop. The app-server is then
+  # frozen (SIGSTOP), as a kernel throttling it would hold it.
+  step "the user was offered {string} for {string}", %{args: ["Force stop", thread]} = context do
+    World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
+    World.put_app_env(:codex_interrupt_deadline_ms, 200)
+    context = World.running_turn(context, thread)
+    {runtime_pid, runtime} = World.codex_runtime(context, thread)
+    os_pid = HalC2.JsonRpc.Connection.os_pid(runtime.conn)
+    context = World.command(context, stop_command(context))
+    assert {:ok, _} = context.reply
+
+    World.await_run(context, thread, &(&1["id"] == context.running and &1["stopUnansweredAt"]))
+    {_, 0} = System.cmd("kill", ["-STOP", Integer.to_string(os_pid)])
+
+    context
+    |> Map.merge(%{agent_os_pid: os_pid, agent_runtime: runtime_pid})
+    |> Map.put(:on_choose, fn context, "Force stop" ->
+      World.command(context, force_stop_command(context))
+    end)
+  end
+
+  step "the agent of {string} and its processes are killed, even while the kernel throttles them",
+       %{args: [_thread]} = context do
+    assert {:ok, _} = context.reply, "the force stop failed: #{inspect(context.reply)}"
+    refute Process.alive?(context.agent_runtime)
+    # A killed child of an exited Exile port is reaped at once; a zombie counts as dead.
+    status = Path.join(["/proc", Integer.to_string(context.agent_os_pid), "status"])
+
+    refute (case File.read(status) do
+              {:ok, text} -> not (text =~ ~r/^State:\s+Z/m)
+              {:error, _} -> false
+            end)
+
+    context
+  end
+
+  step "the turn ends saying {string}", %{args: [message]} = context do
+    await_status(context, context.running, "interrupted")
+
+    assert Enum.any?(
+             World.entities(context, context.thread, "turn-item"),
+             &(&1["type"] == "run_interrupt_result" and &1["message"] == message)
+           )
+
+    context
+  end
+
+  step "the next message to {string} starts a fresh provider session",
+       %{args: [thread]} = context do
+    World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", nil)
+    context = World.dispatch_message(context, thread, "Next")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    run = World.await_latest_run(context, thread, "completed")
+    assert run["ordinal"] == 2
+    {pid, runtime} = World.codex_runtime(context, thread)
+    assert pid != context.agent_runtime
+    assert HalC2.JsonRpc.Connection.os_pid(runtime.conn) != context.agent_os_pid
+    context
   end
 
   step "the run ends as interrupted", context do
@@ -2041,6 +2108,13 @@ defmodule HalC2.Steps.Orchestration.Runs do
       "threadId" => World.thread_id(context, context.thread),
       "runId" => context.running,
       "stopDelegated" => true
+    }
+
+  defp force_stop_command(context),
+    do: %{
+      "type" => "run.force-stop",
+      "threadId" => World.thread_id(context, context.thread),
+      "runId" => context.running
     }
 
   defp run(context), do: World.state(context, context.thread).entities["run"][context.run]

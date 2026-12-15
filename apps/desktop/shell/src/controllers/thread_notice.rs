@@ -9,14 +9,22 @@
 //!   "Stopping..." until the tasks it stopped end (work started since does
 //!   not count), for up to [`STOP_WAIT_MS`], then Stop is offered again;
 //!   one it refuses is told to the user.
+//! - A stop the provider acknowledged but has not ended the turn for by
+//!   its deadline (the row's `stopUnansweredAt`, upstream #36331) offers
+//!   Force stop, which ends the turn and its agent at once
+//!   (features/providers/codex.feature). The turn is still running until
+//!   then, so this comes first.
 //! - A settled thread says so, and can be un-settled from there, as the
 //!   web's parked-thread banner did (features/threads/settle.feature).
 //!   Sending a message un-settles it too; the MC does that.
 //!
-//! Publishes `threadNotice`: null, or {threadKey, kind ("background" or
-//! "settled"), title, description, actionLabel, busy}.
+//! Publishes `threadNotice`: null, or {threadKey, kind ("stopUnanswered",
+//! "background" or "settled"), title, description, actionLabel, busy}.
 //!
-//! Actions: `threadNotice.stop` stops the open thread's background work,
+//! Actions: `threadNotice.forceStop` force-stops the open thread's
+//! unanswered turn (`run.force-stop`), reading "Force stopping..." while
+//! the MC answers; a refusal is the thread's error.
+//! `threadNotice.stop` stops the open thread's background work,
 //! reading "Stopping..." until that work ends or the wait is over.
 //! `threadNotice.unsettle` un-settles the open thread; while the MC
 //! answers, the notice reads "Un-settling..." for that thread only; a
@@ -61,6 +69,8 @@ pub struct ThreadNotice {
     pending: HashSet<String>,
     /// Threads whose background work is being stopped, by thread key.
     stopping: HashMap<String, Stopping>,
+    /// Threads whose force stop the MC has not answered yet.
+    forcing: HashSet<String>,
 }
 
 fn later(
@@ -88,6 +98,23 @@ fn settled(engine: &Engine, key: &str) -> bool {
             s.capabilities(&thread.environment_id).settlement
                 && thread.settled_override.as_deref() == Some("settled")
         })
+    })
+}
+
+/// The run of the thread whose stop its provider left unanswered past the
+/// deadline, while that run is still the active one.
+fn unanswered_run(engine: &Engine, key: &str) -> Option<String> {
+    if key.is_empty() {
+        return None;
+    }
+    store::with(engine, |s| {
+        let run = s.thread(key)?.active_run_id.clone()?;
+        let unanswered = s
+            .thread_row(key)
+            .and_then(|row| row.get("stopUnansweredAt"))
+            .and_then(Json::as_str)
+            .is_some_and(|at| !at.is_empty());
+        unanswered.then_some(run)
     })
 }
 
@@ -150,6 +177,22 @@ impl ThreadNotice {
             return;
         }
         let key = open_key(engine);
+        if unanswered_run(engine, &key).is_some() {
+            let busy = self.forcing.contains(&key);
+            self.bridge.publish(
+                engine,
+                "threadNotice",
+                json!({
+                    "threadKey": key,
+                    "kind": "stopUnanswered",
+                    "title": "The agent has not stopped",
+                    "description": "It acknowledged Stop but has not ended the turn",
+                    "actionLabel": if busy { "Force stopping..." } else { "Force stop" },
+                    "busy": busy,
+                }),
+            );
+            return;
+        }
         let tasks = background_tasks(engine, &key);
         if !tasks.is_empty() {
             let busy = self.stopping.contains_key(&key);
@@ -237,6 +280,42 @@ impl ThreadNotice {
         self.publish(engine);
     }
 
+    /// Ends the open thread's unanswered turn now (`run.force-stop`): the
+    /// MC kills the turn's agent and records the turn interrupted.
+    fn force_stop(&mut self, engine: &Engine, key: &str) {
+        if self.forcing.contains(key) {
+            return;
+        }
+        let Some(run) = unanswered_run(engine, key) else {
+            return;
+        };
+        let Some(thread) = store::with(engine, |s| s.thread(key)) else {
+            return;
+        };
+        self.forcing.insert(key.to_owned());
+        self.publish(engine);
+        let me = self.me.clone();
+        let key_owned = key.to_owned();
+        self.mc.dispatch_command(
+            &thread.environment_id,
+            json!({"type": "run.force-stop", "threadId": thread.id, "runId": run}),
+            Box::new(move |engine, result| {
+                me.run(engine, |c, e| {
+                    c.forcing.remove(&key_owned);
+                    if let Err(error) = result {
+                        let message = if error.message.is_empty() {
+                            "Failed to force stop the turn.".to_owned()
+                        } else {
+                            error.message.clone()
+                        };
+                        thread_error::report(e, &key_owned, &message);
+                    }
+                    c.publish(e);
+                });
+            }),
+        );
+    }
+
     /// Interrupts the thread, as the web did: with no run named, the MC
     /// stops what its provider session still has running.
     fn stop(&mut self, engine: &Engine, key: &str) {
@@ -295,6 +374,7 @@ impl Controller for ThreadNotice {
             timer: None,
             pending: HashSet::new(),
             stopping: HashMap::new(),
+            forcing: HashSet::new(),
         }
     }
 
@@ -320,6 +400,11 @@ impl Controller for ThreadNotice {
     fn handle(&mut self, engine: &Engine, action: &str, _payload: &Json) -> bool {
         if !self.active {
             return false;
+        }
+        if action == "threadNotice.forceStop" {
+            let key = open_key(engine);
+            self.force_stop(engine, &key);
+            return true;
         }
         if action == "threadNotice.stop" {
             let key = open_key(engine);

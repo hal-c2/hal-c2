@@ -101,6 +101,13 @@ defmodule HalC2.Projection.Shell do
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
     |> Map.merge(if omitted > 0, do: %{"pullRequestsOmitted" => omitted}, else: %{})
+    # A stop the provider has not answered by its deadline offers Force stop
+    # (`run.force-stop`), for as long as the run is still active.
+    |> Map.merge(
+      if (at = get(active_run, "stopUnansweredAt")) != nil,
+        do: %{"stopUnansweredAt" => at},
+        else: %{}
+    )
     |> Map.merge(%{
       "createdBy" => get(thread, "createdBy"),
       "creationSource" => get(thread, "creationSource"),

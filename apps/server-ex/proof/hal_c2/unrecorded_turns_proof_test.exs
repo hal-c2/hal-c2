@@ -90,6 +90,7 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _}" => "interrupt-driven",
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" => "interrupt-driven",
       "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "deadline",
+      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _, :restored}" => "deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_deadline, _}" => "held-deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_ended, _, _}" => "leftover-retry",
       # Codex traffic (`codex_message/2`): its notifications drive these rules. Output
@@ -133,6 +134,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call {:stopping, _}" =>
         "marks a background command the user is stopping, so its end wakes nobody; records nothing",
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
+      "HalC2.Codex.ThreadRuntime handle_call :force_stop" =>
+        "the user's Force stop kills the app-server and ends the turn interrupted, as turns.maude's [exit]; a stop the store failed is the MC's own, which never marks it unanswered, so Force stop is not offered for it",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; records nothing",
       "HalC2.Codex.ThreadRuntime handle_call :release" =>

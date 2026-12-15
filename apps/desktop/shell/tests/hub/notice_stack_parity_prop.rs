@@ -3,7 +3,8 @@
 //! expand and collapse, and changing threads (port of mobile-qt's
 //! tst_NoticeStackProp). One notice is in front at a time, most pressing
 //! first: the thread's error, a usage limit, what its provider says, the
-//! answer to "/usage-limits", background work, then a settled thread.
+//! answer to "/usage-limits", a stop the agent left unanswered, background
+//! work, then a settled thread.
 //! Asking for the others only holds while there are others; going to
 //! another thread, whose controllers show nothing, collapses the stack and
 //! empties it.
@@ -27,7 +28,8 @@ struct Model {
     limit: bool,
     provider: bool,
     usage_limits: bool,
-    /// ThreadNotice's: 0 none, 1 background, 2 settled.
+    /// ThreadNotice's: 0 none, 1 background, 2 settled, 3 a stop left
+    /// unanswered.
     notice: u8,
     expanded: bool,
 }
@@ -50,6 +52,7 @@ impl Model {
         match self.notice {
             1 => order.push("activity"),
             2 => order.push("settled"),
+            3 => order.push("forceStop"),
             _ => {}
         }
         order
@@ -76,7 +79,7 @@ enum Op {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        3 => (0u8..5, any::<bool>(), 0u8..3)
+        3 => (0u8..5, any::<bool>(), 0u8..4)
             .prop_map(|(which, on, notice)| Op::Show { which, on, notice }),
         1 => Just(Op::Expand),
         1 => Just(Op::Collapse),
@@ -158,7 +161,11 @@ proptest! {
                             &hub,
                             "threadNotice",
                             on && notice > 0,
-                            json!({"kind": if notice == 1 { "background" } else { "settled" }}),
+                            json!({"kind": match notice {
+                                1 => "background",
+                                2 => "settled",
+                                _ => "stopUnanswered",
+                            }}),
                         ),
                     }
                 }

@@ -557,6 +557,35 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # The user's Force stop, offered once a stop goes unanswered (`stopUnansweredAt` on the
+  # run, upstream #36331): the turn ends as interrupted without waiting on the provider,
+  # "Force stopped by user". A runtime that can end a turn by force (`force_stop/1`: Codex
+  # kills its own app-server) does; any other is stopped and the run, which then nothing
+  # drives, is abandoned. Agents are not offered it: HAL-C2's tools only stop politely.
+  def dispatch(%{"type" => "run.force-stop", "threadId" => thread_id} = command) do
+    with :ok <- interrupt_policy(thread_id, command["runId"]) do
+      target =
+        HalC2.Streams.transact(thread_id, :thread, fn state ->
+          case stop_target(state, command["runId"]) do
+            %{"status" => status} = run when status in @active_statuses ->
+              request = "turn-item:run:#{run["id"]}:signal:interrupt-request"
+
+              forced =
+                if StreamState.get(state, "turn-item")[request],
+                  do: [upsert(state, "turn-item", request, &Map.put(&1, "forced", true))],
+                  else: interrupt_request(state, Map.put(command, "forced", true))
+
+              {Enum.reject(forced, &is_nil/1), run}
+
+            _ ->
+              {[], nil}
+          end
+        end)
+
+      if target, do: force_stop(thread_id, target), else: {:error, "no running turn"}
+    end
+  end
+
   # Cancelling a delegated result's wake gives up waking the agent for its tasks: they
   # are not woken for again, and their results stay readable from their status.
   def dispatch(%{"type" => "queued-run.cancel", "threadId" => thread_id, "runId" => run_id}) do
@@ -3987,6 +4016,28 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  defp force_stop(thread_id, run) do
+    HalC2.Orchestration.Delegation.stop_wakes(thread_id, run["id"], stop: false)
+    HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run["id"])
+    runtime = active_runtime(thread_id, run["id"])
+
+    forced =
+      if runtime && Code.ensure_loaded?(runtime) && function_exported?(runtime, :force_stop, 1),
+        do: runtime.force_stop(thread_id),
+        else: :gone
+
+    # A runtime with no force of its own, or none left, is stopped, and what it ran
+    # nothing drives any more.
+    if forced != :ok, do: stop_runtimes(thread_id)
+    current = StreamState.get(HalC2.Streams.state(thread_id), "run")[run["id"]]
+
+    if current["status"] in @active_statuses,
+      do: HalC2.Orchestration.TurnWriter.abandon(thread_id, run["id"], "interrupted", nil)
+
+    HalC2.Orchestration.Delegation.child_stopped(thread_id)
+    {:ok, %{"sequence" => sequence(thread_id)}}
+  end
+
   defp interrupt_request(state, command) do
     run = stop_target(state, command["runId"])
     item_id = run && "turn-item:run:#{run["id"]}:signal:interrupt-request"
@@ -4023,6 +4074,7 @@ defmodule HalC2.Orchestration do
               # Whether the stop holds the queue (`stop_holding?/2`).
               "holdQueue" => command["holdQueue"] != false
             }
+            |> Map.merge(if(command["forced"], do: %{"forced" => true}, else: %{}))
           )
         )
       ]

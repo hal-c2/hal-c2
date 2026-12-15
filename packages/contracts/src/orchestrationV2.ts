@@ -513,6 +513,8 @@ export const OrchestrationV2Run = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   /** A run a restart cut off: when it was last seen working, before the MC went down. */
   lastActivityAt: Schema.optional(Schema.DateTimeUtc),
+  /** When the provider left a Stop unanswered past its deadline; the user may Force stop. */
+  stopUnansweredAt: Schema.optional(Schema.DateTimeUtc),
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   /** Links server-generated restart continuations to the interrupted run. */
@@ -1660,6 +1662,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
+  /** The active run's unanswered Stop (`run.stopUnansweredAt`): the thread offers Force stop. */
+  stopUnansweredAt: Schema.optional(Schema.DateTimeUtc),
   /** Start of the activity-owning run; request time while it is preparing. */
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   activityRunStatus: Schema.optional(
@@ -2757,6 +2761,16 @@ export const OrchestrationV2Command = Schema.Union([
     holdQueue: Schema.optional(Schema.Boolean),
     // The user's Stop: also stops the subagents still working on what the thread delegated.
     stopDelegated: Schema.optional(Schema.Boolean),
+  }),
+  /**
+   * The user's Force stop of a run whose Stop went unanswered: the turn ends as
+   * interrupted without waiting on the provider. Not offered to agents.
+   */
+  Schema.Struct({
+    type: Schema.Literal("run.force-stop"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
   }),
   Schema.Struct({
     type: Schema.Literal("queued-message.promote-to-steer"),

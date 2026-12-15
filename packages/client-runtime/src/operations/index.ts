@@ -3,6 +3,7 @@ export {
   createProject,
   deleteProject,
   deleteThread,
+  forceStopThreadRun,
   interruptThreadTurn,
   interruptibleThreadRun,
   respondToThreadApproval,

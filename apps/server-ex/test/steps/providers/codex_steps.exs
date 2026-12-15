@@ -3103,12 +3103,6 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
-  defp turn_starts(context) do
-    for %{"in" => %{"method" => "turn/start", "params" => params}} <-
-          World.provider_log(context, "codex"),
-        do: params
-  end
-
   defp await_turn_starts(context, count) do
     World.await_provider_log(context, "codex", fn _ -> length(turn_starts(context)) >= count end)
     turn_starts(context)
@@ -4049,6 +4043,79 @@ Red"} <- StreamState.get(state, "message")[message],
 
   step "the stop fails with {string}", %{args: [message]} = context do
     assert {:error, ^message} = context.reply
+    context
+  end
+
+  # Upstream #36331. The deadline is shortened from Codex's 10 seconds; the fake Codex
+  # acknowledges `turn/interrupt` and sends nothing more for the turn.
+  step "Codex acknowledges Stop but never reports that the turn ended", context do
+    context = World.fake_providers(context)
+    World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
+    World.put_app_env(:codex_interrupt_deadline_ms, 200)
+    context = start_waiting(context) |> Map.put(:thread, @thread)
+    run = World.latest_run(context, @thread)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => run["id"]
+      })
+
+    World.await_provider_log(
+      context,
+      "codex",
+      &(get_in(&1, ["in", "method"]) == "turn/interrupt")
+    )
+
+    Map.put(context, :stopped_run, run["id"])
+  end
+
+  step "the stop deadline expires", context do
+    run =
+      World.await_run(
+        context,
+        @thread,
+        &(&1["id"] == context.stopped_run and &1["stopUnansweredAt"] != nil)
+      )
+
+    Map.put(context, :unanswered_run, run)
+  end
+
+  step "the thread offers Force stop without reporting the turn as stopped", context do
+    assert context.unanswered_run["status"] in ~w(running waiting)
+    run_id = context.stopped_run
+    :ok = HalC2.Shell.subscribe(self())
+
+    row =
+      World.await_row(
+        World.thread_id(context, @thread),
+        &(&1["activeRunId"] == run_id and is_binary(&1["stopUnansweredAt"]))
+      )
+
+    assert row["status"] in ~w(running waiting)
+
+    refute Enum.any?(
+             World.entities(context, @thread, "turn-item"),
+             &(&1["type"] == "run_interrupt_result")
+           )
+
+    # Force stop ends it as the user's, without Codex.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.force-stop",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => run_id
+      })
+
+    World.await_runs(context, @thread, ["interrupted"])
+
+    assert Enum.any?(
+             World.entities(context, @thread, "turn-item"),
+             &(&1["type"] == "run_interrupt_result" and &1["message"] == "Force stopped by user")
+           )
+
+    assert Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, @thread)) == []
     context
   end
 

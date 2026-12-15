@@ -471,6 +471,13 @@ defmodule HalC2.Steps.Parity.Commands do
     run_becomes(tid, %{"threadId" => tid}, run["id"], "interrupted")
   end
 
+  defp prepare("run.force-stop", context) do
+    tid = main(context)
+    send!(tid, "wait for it")
+    [run] = runs(await_runs(tid, ["running"]))
+    run_becomes(tid, %{"threadId" => tid, "runId" => run["id"]}, run["id"], "interrupted")
+  end
+
   defp prepare("queued-message.promote-to-steer", context) do
     {tid, [active, queued]} = queue(context, 1)
 

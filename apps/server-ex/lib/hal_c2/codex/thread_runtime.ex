@@ -59,6 +59,21 @@ defmodule HalC2.Codex.ThreadRuntime do
   @queued_stop "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
   @leftover_running "The previous turn is still running. Wait for it to finish."
 
+  @doc """
+  The user's Force stop of the thread's turn (`run.force-stop`): the thread's own
+  app-server is killed, with the commands it ran, without waiting on Codex, and the
+  turn ends as interrupted. The runtime goes with it, so the next message starts a
+  fresh session that resumes the conversation. `:ok`, or `:gone` when the thread has no
+  runtime.
+  """
+  @spec force_stop(String.t()) :: :ok | :gone
+  def force_stop(thread_id) do
+    case Registry.lookup(HalC2.Codex.Registry, thread_id) do
+      [{pid, _}] -> Orchestration.session_call(fn -> GenServer.call(pid, :force_stop) end, :gone)
+      _ -> :gone
+    end
+  end
+
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
     case Registry.lookup(HalC2.Codex.Registry, thread_id) do
@@ -359,10 +374,16 @@ defmodule HalC2.Codex.ThreadRuntime do
              max_line: @max_message
            ),
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
-      # A stop that was out when the MC went keeps its deadline.
+      # A stop that was out when the MC went keeps its deadline, and settles the turn
+      # at it: no one is there to be offered Force stop for it.
       if restored.interrupting do
         deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
-        Process.send_after(self(), {:interrupt_deadline, restored.interrupting}, deadline)
+
+        Process.send_after(
+          self(),
+          {:interrupt_deadline, restored.interrupting, :restored},
+          deadline
+        )
       end
 
       # A left-over turn is watched again, so a crash of this runtime still ends it.
@@ -461,6 +482,27 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   def handle_call(:release, _from, state), do: {:reply, :busy, state}
+
+  # `force_stop/1`: the app-server is killed first, so nothing Codex sends after counts,
+  # then what it ran ends as interrupted, as when it exits, and the runtime leaves.
+  def handle_call(:force_stop, _from, state) do
+    Registry.unregister(HalC2.Codex.Registry, state.thread_id)
+
+    if state.conn do
+      Process.unlink(state.conn)
+      Connection.kill(state.conn)
+    end
+
+    state = %{state | conn: nil, native_thread_id: nil} |> leftover_ended("interrupted")
+
+    state =
+      if state.turn,
+        do: end_turn(state, "interrupted", nil, :ended),
+        else: finish_subagents(state, "interrupted")
+
+    state = end_background(state, "interrupted")
+    {:stop, {:shutdown, :released}, :ok, GeneratedImages.forget(state)}
+  end
 
   # Pinned to a run, the interrupt stops only that run's turn: a different
   # turn that began since the caller read the run is not the caller's to stop.
@@ -769,32 +811,39 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:noreply, %{GeneratedImages.forget(state) | conn: nil, native_thread_id: nil}}
   end
 
-  # Codex may go on running the turn: the next one stops it first (`stop_leftover/1`),
-  # and a turn the store failed leaves its provider turn reading as running until then.
-  # TurnWatch watches it until its end records, so a crash here still ends it.
-  def handle_info({:interrupt_deadline, turn_id}, %{turn: %{native_turn_id: turn_id}} = state) do
-    leftover = %{
-      turn: turn_id,
-      thread: state.native_thread_id,
-      provider_turn: state.turn.ids[:provider_turn]
-    }
+  # A stop Codex acknowledged without ending the turn (upstream #36331): the turn is
+  # not reported stopped while Codex may still run it. It stays open, still being
+  # stopped (`interrupting`), and its run says the stop went unanswered
+  # (`stopUnansweredAt`), which offers the user Force stop (`force_stop/1`). Codex
+  # ending it later still ends it as interrupted.
+  def handle_info({:interrupt_deadline, turn_id}, %{turn: %{native_turn_id: turn_id}} = state)
+      when not is_map_key(state, :unrecorded) do
+    run = state.turn.ids.run
+    at = Entities.now()
 
-    if is_binary(leftover.provider_turn),
-      do: TurnWatch.watch_leftover(state.thread_id, leftover.provider_turn)
+    commit_active(state, run, fn stream ->
+      [Orchestration.upsert(stream, "run", run, &Map.put_new(&1, "stopUnansweredAt", at))]
+    end)
 
-    state =
-      case Map.put(state, :leftover, leftover) do
-        %{unrecorded: %{} = unrecorded} = state ->
-          %{state | unrecorded: %{unrecorded | provider_turn: "running"}}
-
-        state ->
-          state
-      end
-
-    {:noreply, end_turn(state, "interrupted", nil)}
+    {:noreply, state}
   end
 
+  # The MC's own stop of a turn the store failed, and a stop that was out across an MC
+  # restart (`:restored`): the turn ends here, interrupted. Codex may go on running it:
+  # the next one stops it first (`stop_leftover/1`), and its provider turn reads as
+  # running until then. TurnWatch watches it until its end records, so a crash here
+  # still ends it.
+  def handle_info({:interrupt_deadline, turn_id}, %{turn: %{native_turn_id: turn_id}} = state),
+    do: {:noreply, settle_unanswered(state, turn_id)}
+
+  def handle_info(
+        {:interrupt_deadline, turn_id, :restored},
+        %{turn: %{native_turn_id: turn_id}} = state
+      ),
+      do: {:noreply, settle_unanswered(state, turn_id)}
+
   def handle_info({:interrupt_deadline, _turn_id}, state), do: {:noreply, state}
+  def handle_info({:interrupt_deadline, _turn_id, :restored}, state), do: {:noreply, state}
 
   # Codex did not end the left-over turn in time: the turn held for it fails, and the
   # left-over turn is stopped again before the next one.
@@ -3352,6 +3401,30 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp stop_leftover(state), do: %{state | leftover: nil}
 
   defp held?(state), do: match?(%{turn: %{}, leftover: %{hold: _}}, state)
+
+  # The turn of a stop Codex left unanswered ends interrupted, left over
+  # (`{:interrupt_deadline, _}`).
+  defp settle_unanswered(state, turn_id) do
+    leftover = %{
+      turn: turn_id,
+      thread: state.native_thread_id,
+      provider_turn: state.turn.ids[:provider_turn]
+    }
+
+    if is_binary(leftover.provider_turn),
+      do: TurnWatch.watch_leftover(state.thread_id, leftover.provider_turn)
+
+    state =
+      case Map.put(state, :leftover, leftover) do
+        %{unrecorded: %{} = unrecorded} = state ->
+          %{state | unrecorded: %{unrecorded | provider_turn: "running"}}
+
+        state ->
+          state
+      end
+
+    end_turn(state, "interrupted", nil)
+  end
 
   # The held run is the runtime's from here, so its crash ends the run (TurnWatch).
   defp hold_for_leftover(state) do

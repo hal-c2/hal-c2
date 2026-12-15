@@ -829,8 +829,6 @@ Feature: Runs and turns
       | stop       |
       | Stop       |
 
-    # The MC has no Force stop yet ("Force stop ends the turn and kills the thread's own agent").
-    @backlog
     Examples:
       | stop       |
       | Force stop |
@@ -846,8 +844,9 @@ Feature: Runs and turns
     And the turn is not marked stopped while the agent may still be running
     And later actions on "t1" are not held behind the Stop
 
-  # Upstream #27252
-  @backlog @mc @shared @priority-high
+  # Upstream #27252. The MC's Force stop (`run.force-stop`) is offered once a stop goes
+  # unanswered, which Codex marks (codex.feature, upstream #36331).
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Force stop ends the turn and kills the thread's own agent
     Given the user was offered "Force stop" for "t1"
     When the user chooses "Force stop"

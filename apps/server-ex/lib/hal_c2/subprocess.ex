@@ -520,6 +520,37 @@ defmodule HalC2.Subprocess do
   def exited(%__MODULE__{proc: %Sandboxed{} = proc}, timeout), do: Sandboxed.exited(proc, timeout)
   def exited(_sub, _timeout), do: :unknown
 
+  @doc """
+  Ends the program now, for the user's Force stop: its scope, with everything it ran, gets
+  SIGKILL first, which a program the kernel throttles or that ignores signals cannot
+  hold off, and it returns once the program is gone.
+  """
+  @spec kill(t) :: {:ok, non_neg_integer} | term
+  def kill(%__MODULE__{durable: %{dir: dir}} = sub) do
+    result = Durable.kill(dir)
+    detach(sub)
+    result
+  end
+
+  def kill(%__MODULE__{proc: %Proc{} = proc, scope: scope}) do
+    if is_binary(scope), do: Scopes.stop(scope, :kill)
+    Proc.kill(proc, :sigkill)
+    Proc.await_exit(proc, 2_000)
+  catch
+    # Gone already: it mailed its exit status first.
+    :exit, _ ->
+      receive do
+        {ref, status} when ref == proc.exit_ref -> status
+      after
+        0 -> {:error, :killed}
+      end
+  end
+
+  def kill(%__MODULE__{scope: scope} = sub) do
+    if is_binary(scope), do: Scopes.stop(scope, :kill)
+    stop(sub, 0)
+  end
+
   @doc "Closes stdin and waits for the program to exit, escalating to signals after `timeout`."
   @spec stop(t, timeout) :: {:ok, non_neg_integer} | term
   def stop(sub, timeout \\ 2_000)
