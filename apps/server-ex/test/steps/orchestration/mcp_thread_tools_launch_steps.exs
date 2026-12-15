@@ -231,6 +231,9 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsLaunch do
       context |> World.fake_providers() |> World.launch_on("asking", "claudeAgent", "ask preview")
 
     request = World.await_request(context, "asking")
+    # The tool finds the thread by its sidebar row, which the shell projects after the
+    # request lands on the thread's stream.
+    World.await_row(World.thread_id(context, "asking"), &(&1["projectId"] != nil))
     Map.put(context, :request, request)
   end
 
