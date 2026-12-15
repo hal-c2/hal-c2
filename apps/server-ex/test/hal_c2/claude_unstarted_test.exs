@@ -55,14 +55,7 @@ defmodule HalC2.ClaudeUnstartedTest do
     context = World.rollback(context, @thread, 1, %{"restoreFiles" => false})
     assert {:ok, _} = context.reply
 
-    head =
-      World.await_value(context, @thread, fn state ->
-        state
-        |> HalC2.StreamState.list("provider-thread")
-        |> Enum.find(&(&1["providerInstanceId"] == "claudeAgent"))
-        |> get_in(["nativeConversationHeadRef", "nativeId"])
-      end)
-
+    head = await_head(context)
     assert is_binary(head)
 
     World.post_message(context, @thread, "try once")
@@ -73,12 +66,63 @@ defmodule HalC2.ClaudeUnstartedTest do
     assert thread["unconfirmedRunId"] == nil
   end
 
+  # A session Claude cannot resume starts a new conversation, which resumes at nothing
+  # (`new_conversation/1`); its process ending before it takes the prompt still puts
+  # the head the turn set aside back.
+  test "a new conversation that exits before taking the prompt keeps the rollback head",
+       %{context: context, command: command, tmp_dir: dir} do
+    World.post_message(context, @thread, "second question")
+    World.await_latest_run(context, @thread, "completed")
+    context = World.rollback(context, @thread, 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    head = await_head(context)
+    assert is_binary(head)
+    session = claude_session(context)
+    release_claude(context)
+
+    # Every resume ends before `initialize`; a new session ends on its first message.
+    claude = Path.join(dir, "claude-no-resume")
+
+    File.write!(claude, """
+    #!/bin/sh
+    for arg in "$@"; do [ "$arg" = --resume ] && exit 1; done
+    FAKE_CLAUDE_EXIT_ON_PROMPT=1 exec #{Enum.map_join(command, " ", &"'#{&1}'")} "$@"
+    """)
+
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, [claude])
+
+    World.post_message(context, @thread, "try once")
+    World.await_latest_run(context, @thread, "failed")
+
+    thread = claude_thread(context)
+    assert get_in(thread, ["nativeConversationHeadRef", "nativeId"]) == head
+    assert get_in(thread, ["nativeThreadRef", "nativeId"]) == session
+    assert thread["unconfirmedRunId"] == nil
+
+    Application.put_env(:hal_c2, :claude_command, command)
+    World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+
+    assert resume_of(context) == session
+    assert resume_at_of(context) == head
+  end
+
   defp claude_thread(context) do
     context
     |> World.thread_id(@thread)
     |> HalC2.Streams.state()
     |> HalC2.StreamState.list("provider-thread")
     |> Enum.find(&(&1["providerInstanceId"] == "claudeAgent"))
+  end
+
+  defp await_head(context) do
+    World.await_value(context, @thread, fn state ->
+      state
+      |> HalC2.StreamState.list("provider-thread")
+      |> Enum.find(&(&1["providerInstanceId"] == "claudeAgent"))
+      |> get_in(["nativeConversationHeadRef", "nativeId"])
+    end)
   end
 
   defp claude_session(context),
@@ -97,16 +141,23 @@ defmodule HalC2.ClaudeUnstartedTest do
     end
   end
 
-  defp resume_of(context) do
-    argv =
-      context
-      |> World.provider_log("claude")
-      |> Enum.flat_map(fn
-        %{"argv" => argv} -> [argv]
-        _ -> []
-      end)
-      |> List.last()
+  defp resume_of(context),
+    do: last_argv(context) |> Enum.drop_while(&(&1 != "--resume")) |> Enum.at(1)
 
-    argv |> Enum.drop_while(&(&1 != "--resume")) |> Enum.at(1)
+  defp resume_at_of(context) do
+    Enum.find_value(last_argv(context), fn
+      "--resume-session-at=" <> head -> head
+      _ -> nil
+    end)
+  end
+
+  defp last_argv(context) do
+    context
+    |> World.provider_log("claude")
+    |> Enum.flat_map(fn
+      %{"argv" => argv} -> [argv]
+      _ -> []
+    end)
+    |> List.last()
   end
 end
