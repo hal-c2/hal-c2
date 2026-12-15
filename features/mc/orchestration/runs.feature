@@ -829,15 +829,13 @@ Feature: Runs and turns
       | stop       |
       | Stop       |
 
-    # The MC has no Force stop yet ("Force stop ends the turn and kills the thread's own agent").
-    @backlog
     Examples:
       | stop       |
       | Force stop |
 
   # Upstream #27252: under kernel memory throttling every provider froze for hours; Stop waited on
   # the provider with no time limit and queued every later action of the thread behind it.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A Stop the agent does not answer within 15 seconds says so and offers Force stop
     Given "t1" has a running turn whose provider does not answer
     When the user presses Stop
@@ -847,7 +845,7 @@ Feature: Runs and turns
     And later actions on "t1" are not held behind the Stop
 
   # Upstream #27252
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Force stop ends the turn and kills the thread's own agent
     Given the user was offered "Force stop" for "t1"
     When the user chooses "Force stop"
@@ -911,7 +909,7 @@ Feature: Runs and turns
     And it does not suggest retrying
   # Upstream #34912: a Stop that arrived while a turn was starting could finish before the
   # provider opened its turn, leaving the newly started turn running orphaned on the provider.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Stopping a thread interrupts a provider turn that opens while the stop is in flight
     Given a thread's run is starting and the user triggers Stop before the provider confirms the turn
     When the provider opens the turn right as or after the stop is recorded
@@ -927,7 +925,7 @@ Feature: Runs and turns
     And if retries are exhausted, the run settles as failed with an error item instead of staying "starting"
 
   # Upstream #31038: Force stop no longer tears down a queued follow-up that started during cleanup.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Force stop spares a follow-up that has already started
     Given the user chooses Force stop on a turn with another message queued
     When the follow-up starts on the same session before cleanup finishes
@@ -991,7 +989,7 @@ Feature: Runs and turns
 
   # Upstream #35948: stopping a turn polled until the provider went idle and could finish before
   # the attempt settled, letting an abort overwrite a concurrent failure such as a usage limit.
-  @backlog @mc
+  @mc
   Scenario: Stopping a turn waits for the attempt to settle without overwriting a concurrent failure
     Given a thread has a running turn that hits a usage-limit failure as the user clicks Stop
     When the stop request finishes

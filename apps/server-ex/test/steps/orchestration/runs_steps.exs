@@ -1938,8 +1938,16 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
     assert run(Map.put(context, :run, context.running))["status"] == "running"
 
-    Map.put(context, :on_choose, fn context, "Stop" ->
-      context |> Map.put(:stop, "Stop") |> World.command(stop_command(context))
+    Map.put(context, :on_choose, fn
+      context, "Stop" ->
+        context |> Map.put(:stop, "Stop") |> World.command(stop_command(context))
+
+      context, "Force stop" ->
+        World.command(context, %{
+          "type" => "run.force-stop",
+          "threadId" => World.thread_id(context, context.thread),
+          "runId" => context.running
+        })
     end)
   end
 
@@ -2035,7 +2043,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
   # --- helpers -----------------------------------------------------------------------
 
   # What the thread's Stop sends for its running run.
-  defp stop_command(context),
+  @doc false
+  def stop_command(context),
     do: %{
       "type" => "run.interrupt",
       "threadId" => World.thread_id(context, context.thread),
@@ -2306,7 +2315,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
     state.entities["turn-item"]["turn-item:codex:cmd-o"]
   end
 
-  defp await_status(context, run_id, status) do
+  @doc false
+  def await_status(context, run_id, status) do
     World.await_state(context, context.thread, &(&1.entities["run"][run_id]["status"] == status))
   end
 

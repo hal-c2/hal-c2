@@ -472,24 +472,28 @@ defmodule HalC2.Codex.ThreadRuntime do
     # Stopping a goal's turn pauses the goal first: Codex would start the next one.
     state = pause_goal(state)
 
-    Connection.call(state.conn, "turn/interrupt", %{
-      "threadId" => state.native_thread_id,
-      "turnId" => turn_id
-    })
+    # Asked, not awaited: an app-server that does not answer (frozen, throttled by the
+    # kernel) must not hold this runtime or the thread's later actions behind the stop
+    # (upstream #27252). Its turn keeps running until Codex ends it; the MC says the
+    # stop went unanswered and offers Force stop (`HalC2.Orchestration.stop_unanswered/2`).
+    Connection.ask(
+      state.conn,
+      "turn/interrupt",
+      %{"threadId" => state.native_thread_id, "turnId" => turn_id},
+      {:interrupt_answered, turn_id}
+    )
 
     # The turn's subagents stop with it, each on its own native thread.
     for {thread, entry} <- Map.get(state, :subagents, %{}),
         not entry.done and entry[:turn_id] != nil do
-      Connection.call(state.conn, "turn/interrupt", %{
-        "threadId" => thread,
-        "turnId" => entry.turn_id
-      })
+      Connection.ask(
+        state.conn,
+        "turn/interrupt",
+        %{"threadId" => thread, "turnId" => entry.turn_id},
+        :subagent_interrupt_answered
+      )
     end
 
-    # A turn Codex does not end within the deadline is settled as interrupted
-    # here; what it sends for the turn afterwards is not the thread's.
-    deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
-    Process.send_after(self(), {:interrupt_deadline, turn_id}, deadline)
     {:reply, :ok, %{state | interrupting: turn_id, stopped: true}}
   end
 
@@ -868,6 +872,19 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   def handle_info({:interrupt_deadline, _turn_id}, state), do: {:noreply, state}
+
+  # Codex answered the stop of `turn_id`: a turn it does not end within the deadline
+  # is settled as interrupted here; what it sends for the turn afterwards is not the
+  # thread's. Only an answered stop gets the deadline, so a turn the agent may still be
+  # running is not marked stopped.
+  def handle_info(
+        {:json_rpc, _conn, {:reply, {:interrupt_answered, turn_id}, _reply}},
+        %{interrupting: turn_id, turn: %{native_turn_id: turn_id}} = state
+      ) do
+    deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
+    Process.send_after(self(), {:interrupt_deadline, turn_id}, deadline)
+    {:noreply, state}
+  end
 
   # Codex did not end the left-over turn in time: the turn held for it fails, and the
   # left-over turn is stopped again before the next one.
@@ -2807,6 +2824,10 @@ defmodule HalC2.Codex.ThreadRuntime do
       if status == "completed" and Map.get(state, :interrupting) == turn["id"],
         do: "interrupted",
         else: status
+
+    # A turn that failed as it was stopped (a usage limit Codex reported before it
+    # acknowledged the stop) failed: the stop does not overwrite the failure (upstream #35948).
+    status = if status == "interrupted" and state.failure, do: "failed", else: status
 
     {state, failure} =
       cond do

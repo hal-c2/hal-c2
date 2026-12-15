@@ -553,7 +553,53 @@ defmodule HalC2.Orchestration do
           do: :ok,
           else: interrupted
 
-      with :ok <- interrupted, do: {:ok, %{"sequence" => sequence(thread_id)}}
+      with :ok <- interrupted do
+        if target_active?, do: watch_stop(thread_id, target)
+        {:ok, %{"sequence" => sequence(thread_id)}}
+      end
+    end
+  end
+
+  # The user's Force stop of a run its agent does not stop for (upstream #27252): the
+  # thread's own agent goes at once, its runtimes killed and its programs with SIGKILL
+  # (`HalC2.Subprocess.kill_thread/2`), which a frozen or throttled process cannot
+  # ignore, and the run ends interrupted, "Force stopped by user". The next message
+  # starts a fresh session. The kill comes before the end, so nothing queued can start
+  # on the session being killed (upstream #31038). The user's alone: HAL-C2's agent
+  # tools never offer it.
+  def dispatch(
+        %{"type" => "run.force-stop", "threadId" => thread_id, "runId" => run_id} = command
+      ) do
+    at = Entities.now()
+
+    stop =
+      command
+      |> Map.take(["threadId", "runId"])
+      |> Map.merge(%{"type" => "run.interrupt", "forcedAt" => at})
+
+    marked =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        case StreamState.get(state, "run")[run_id] do
+          %{"status" => status} when status in @active_statuses ->
+            {Enum.reject(stop_request(state, stop) ++ [force_mark(state, run_id, at)], &is_nil/1),
+             :ok}
+
+          _ ->
+            {[], {:error, "no running turn"}}
+        end
+      end)
+
+    with :ok <- marked do
+      # The run takes this end, whatever its killed runtime would read as (`TurnWatch`).
+      HalC2.Orchestration.TurnWatch.ending(run_id, {"interrupted", nil, at})
+      HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
+      programs = HalC2.Subprocess.programs(thread_id)
+      kill_runtimes(thread_id)
+      HalC2.Subprocess.kill_thread(thread_id, programs)
+      :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil)
+      HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id, stop: false)
+      HalC2.Orchestration.Delegation.child_stopped(thread_id)
+      {:ok, %{"sequence" => sequence(thread_id)}}
     end
   end
 
@@ -1675,6 +1721,25 @@ defmodule HalC2.Orchestration do
         GenServer.stop(pid, :shutdown)
       catch
         :exit, _ -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  # Force stop: each runtime goes without running another line, so nothing it was
+  # waiting on (a call its frozen agent never answers) holds it. Returns once they are.
+  defp kill_runtimes(thread_id) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        {pid, _} <- Registry.lookup(registry, thread_id) do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, _} -> :ok
+      after
+        5_000 -> Process.demonitor(ref, [:flush])
       end
     end
 
@@ -3884,6 +3949,42 @@ defmodule HalC2.Orchestration do
     Enum.reject(requested ++ held, &is_nil/1)
   end
 
+  # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
+  # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
+  # offer Force stop. The run keeps running meanwhile: its agent may still be at work.
+  defp watch_stop(thread_id, run_id) do
+    after_ms = Application.get_env(:hal_c2, :stop_unanswered_ms, 15_000)
+    {:ok, _} = :timer.apply_after(after_ms, __MODULE__, :stop_unanswered, [thread_id, run_id])
+    :ok
+  end
+
+  @doc false
+  # `watch_stop/2`'s deadline: marks the stop of run `run_id` unanswered if the run is
+  # still active.
+  def stop_unanswered(thread_id, run_id) do
+    item_id = "turn-item:run:#{run_id}:signal:interrupt-request"
+
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      run = StreamState.get(state, "run")[run_id]
+      request = StreamState.get(state, "turn-item")[item_id]
+
+      if run["status"] in @active_statuses and request != nil and
+           request["unresponsiveAt"] == nil,
+         do:
+           {[upsert(state, "turn-item", item_id, &Map.put(&1, "unresponsiveAt", Entities.now()))],
+            :ok},
+         else: {[], :ok}
+    end)
+  end
+
+  # A Force stop after a Stop marks the stop's request: its result says so.
+  defp force_mark(state, run_id, at) do
+    upsert(state, "turn-item", "turn-item:run:#{run_id}:signal:interrupt-request", fn
+      nil -> nil
+      request -> Map.put(request, "forcedAt", at)
+    end)
+  end
+
   defp stopped?(_thread_id, nil), do: false
 
   defp stopped?(thread_id, run_id) do
@@ -3996,6 +4097,9 @@ defmodule HalC2.Orchestration do
               # Whether the stop holds the queue (`stop_holding?/2`).
               "holdQueue" => command["holdQueue"] != false
             }
+            |> then(
+              &if(command["forcedAt"], do: Map.put(&1, "forcedAt", command["forcedAt"]), else: &1)
+            )
           )
         )
       ]

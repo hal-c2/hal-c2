@@ -1851,6 +1851,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   defp stopped_by(nil), do: "Stopped by the provider"
+  defp stopped_by(%{"forcedAt" => at}) when is_binary(at), do: "Force stopped by user"
 
   defp stopped_by(%{"stoppedBy" => "agent", "message" => reason})
        when is_binary(reason) and reason != "Interrupt requested",

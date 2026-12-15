@@ -1001,6 +1001,12 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
+  @doc "Kills the programs of `thread_id` (`kill_dir/1`): the user's Force stop."
+  def kill_thread(thread_id) do
+    for dir <- dirs(), match?(%{"thread" => ^thread_id}, meta(dir)), do: kill_dir(dir)
+    :ok
+  end
+
   @doc """
   Tries again to end the scopes of the dirs an earlier stop had to keep, for the reap in
   `HalC2.Subprocess.Orphans`, and returns the dirs whose scope still runs.
