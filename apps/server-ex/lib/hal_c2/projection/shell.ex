@@ -75,7 +75,7 @@ defmodule HalC2.Projection.Shell do
       |> Enum.filter(&(get(&1, "providerInstanceId") == session_instance))
       |> latest_by(&epoch_ms(get(&1, "updatedAt")))
 
-    {row_links, omitted} = thread |> PullRequests.of() |> PullRequests.for_row()
+    {row_links, omitted} = thread |> PullRequests.stored() |> PullRequests.for_row()
 
     local_count = Timeline.local_count(state)
 

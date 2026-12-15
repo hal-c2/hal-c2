@@ -223,6 +223,9 @@ proptest! {
                     let index = usize::from(id != "env-a");
                     let left = format!("0.{}.0", versions[index]);
                     if ok {
+                        // As the controller does when the MC answers: a new
+                        // wait replaces an earlier give-up.
+                        core.gave_up_on.remove(&id);
                         core.reconnecting.insert(id.clone(), left);
                         waiting.insert(id.clone(), versions[index]);
                         gave_up.remove(&id);
