@@ -1413,7 +1413,11 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
         5_000 -> flunk("the first delivery never ran")
       end
 
-    assert {503, headers} = post_once(context, [{"x-github-delivery", "abc"}], "{}")
+    assert {503, headers, _} =
+             Mc.request(context.mc, :post, context.hook,
+               headers: [{"x-github-delivery", "abc"}],
+               body: "{}"
+             )
 
     assert {"retry-after", "60"} in headers
     send(running, :release)
@@ -1505,44 +1509,6 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     response = Mc.request(context.mc, :post, context.hook, headers: headers ++ signed, body: raw)
     settle()
     Map.put(context, :response, response)
-  end
-
-  # One POST to the task's URL, answered as `{status, headers}`. `Mc.request/4`'s
-  # `:httpc` quietly waits out a 503's `retry-after` and sends the request again.
-  defp post_once(context, headers, body) do
-    {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", context.mc.port)
-    {:ok, conn, ref} = Mint.HTTP.request(conn, "POST", context.hook, headers, body)
-    {status, headers} = response(conn, ref, nil, [])
-    {status, headers}
-  end
-
-  # Only this connection's socket messages, so the scenario's other mail (shell
-  # pushes, closed sockets of earlier clients) stays in the mailbox.
-  defp response(conn, ref, status, headers) do
-    socket = Mint.HTTP.get_socket(conn)
-
-    receive do
-      message
-      when is_tuple(message) and tuple_size(message) >= 2 and elem(message, 1) == socket ->
-        {:ok, conn, parts} = Mint.HTTP.stream(conn, message)
-
-        {status, headers, done} =
-          Enum.reduce(parts, {status, headers, false}, fn
-            {:status, ^ref, status}, {_, headers, done} -> {status, headers, done}
-            {:headers, ^ref, more}, {status, headers, done} -> {status, headers ++ more, done}
-            {:done, ^ref}, {status, headers, _} -> {status, headers, true}
-            _, acc -> acc
-          end)
-
-        if done do
-          Mint.HTTP.close(conn)
-          {status, headers}
-        else
-          response(conn, ref, status, headers)
-        end
-    after
-      5_000 -> flunk("the MC did not answer the request")
-    end
   end
 
   # "path op value", as the scenarios write a filter; an `in` filter's values are
