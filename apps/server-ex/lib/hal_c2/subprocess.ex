@@ -31,6 +31,11 @@ defmodule HalC2.Subprocess do
   the helper program in between is the same lines, plus the byte offset they reach
   as `{:subprocess_offset, reader, offset}` after each batch.
 
+  With `:max_line` (bytes), a stdout line longer than that ends the output instead of
+  being dropped: the owner receives the lines before it, then
+  `{:subprocess_too_long, reader, max}`, and the reader stops. Without it a line over
+  8 MiB is dropped.
+
   With `:sandbox`, the program runs in an OpenShell sandbox over an exec stream
   (`HalC2.Subprocess.Sandboxed`), with the same messages.
 
@@ -137,7 +142,7 @@ defmodule HalC2.Subprocess do
     # Refused before launch: a durable program runs detached from the start.
     with :ok <- trackable(),
          {:ok, program} <- Durable.launch(thread_id, cmd, opts) do
-      case attach(program.dir, 0, opts[:stderr_prefix]) do
+      case attach(program.dir, 0, opts[:stderr_prefix], opts[:max_line]) do
         {:ok, sub} ->
           {:ok, %{sub | scope: program.scope}}
 
@@ -151,18 +156,19 @@ defmodule HalC2.Subprocess do
   @doc """
   Connects to the program a previous MC left in `dir`, reading its output from `offset`.
   """
-  @spec adopt(String.t(), non_neg_integer, String.t() | nil) :: {:ok, t} | {:error, term}
-  def adopt(dir, offset, prefix \\ nil) do
+  @spec adopt(String.t(), non_neg_integer, String.t() | nil, pos_integer | nil) ::
+          {:ok, t} | {:error, term}
+  def adopt(dir, offset, prefix \\ nil, max_line \\ nil) do
     if Durable.attachable?(dir) do
       # The agent sandbox's listener it goes out through, if any, stays while we hold it.
       :ok = HalC2.AgentSandbox.Proxy.adopted(dir)
-      attach(dir, offset, prefix)
+      attach(dir, offset, prefix, max_line)
     else
       {:error, :program_gone}
     end
   end
 
-  defp attach(dir, offset, prefix) do
+  defp attach(dir, offset, prefix, max_line) do
     stderr = if prefix, do: :consume, else: :disable
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     args = Durable.attach_args(dir, offset, prefix)
@@ -171,7 +177,10 @@ defmodule HalC2.Subprocess do
          {:ok, proc} <- Proc.start_link(args, stderr: stderr, env: [entry]),
          :ok <- track(proc, mark, nil) do
       owner = self()
-      reader = HalC2.Pump.spawn_link(__MODULE__, durable_reader(proc, owner, offset, dir))
+
+      reader =
+        HalC2.Pump.spawn_link(__MODULE__, durable_reader(proc, owner, offset, dir, max_line))
+
       :ok = Proc.change_pipe_owner(proc, :stdout, reader)
       send(reader, :owned)
 
@@ -220,6 +229,7 @@ defmodule HalC2.Subprocess do
     {prefix, opts} = Keyword.pop(opts, :stderr_prefix)
     {tail?, opts} = Keyword.pop(opts, :stderr_tail, false)
     {scope?, opts} = Keyword.pop(opts, :scope, true)
+    {max_line, opts} = Keyword.pop(opts, :max_line)
     stderr = if prefix || tail?, do: :consume, else: :disable
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
@@ -232,7 +242,7 @@ defmodule HalC2.Subprocess do
          {:ok, proc} <- Proc.start_link(cmd, Keyword.put_new(opts, :stderr, stderr)),
          :ok <- track(proc, mark, scope) do
       owner = self()
-      reader = HalC2.Pump.spawn_link(__MODULE__, stdout_reader(proc, owner, scope))
+      reader = HalC2.Pump.spawn_link(__MODULE__, stdout_reader(proc, owner, scope, max_line))
       :ok = Proc.change_pipe_owner(proc, :stdout, reader)
       send(reader, :owned)
 
@@ -631,14 +641,19 @@ defmodule HalC2.Subprocess do
   def step(reader, {:message, :ack}), do: read(reader)
 
   def step(%{kind: :stdout} = reader, {:called, {:ok, data}}) do
-    {lines, rest} = split_lines(reader.partial, IO.iodata_to_binary(data))
+    {lines, rest} = reader_lines(reader, IO.iodata_to_binary(data))
     reader = %{reader | partial: rest}
 
-    if lines != [] do
-      send(reader.owner, {:subprocess_lines, self(), lines})
-      {:receive, @acked, :infinity, reader}
-    else
-      read(reader)
+    cond do
+      rest == :too_long ->
+        too_long(reader, lines)
+
+      lines != [] ->
+        send(reader.owner, {:subprocess_lines, self(), lines})
+        {:receive, @acked, :infinity, reader}
+
+      true ->
+        read(reader)
     end
   end
 
@@ -646,12 +661,15 @@ defmodule HalC2.Subprocess do
   # has no end while the helper follows it.
   def step(%{kind: :durable, partial: partial, offset: offset} = reader, {:called, {:ok, data}}) do
     data = IO.iodata_to_binary(data)
-    {lines, rest} = split_lines(partial, data)
+    {lines, rest} = reader_lines(reader, data)
     offset = offset + line_bytes(partial) + byte_size(data) - line_bytes(rest)
     {lines, ended} = Enum.split_while(lines, &(not Durable.exit_line?(&1)))
     reader = %{reader | partial: rest, offset: offset, ended: ended != []}
 
     cond do
+      rest == :too_long and not reader.ended ->
+        too_long(reader, lines)
+
       lines != [] ->
         send(reader.owner, {:subprocess_lines, self(), lines})
         send(reader.owner, {:subprocess_offset, self(), offset})
@@ -691,8 +709,11 @@ defmodule HalC2.Subprocess do
   def step(%{kind: :stderr}, :timeout), do: {:done, :ok}
 
   def step(%{kind: :stdout} = reader, {:called, _eof_or_error}) do
-    if is_binary(reader.partial) and reader.partial != "",
-      do: send(reader.owner, {:subprocess_lines, self(), [reader.partial]})
+    case unsplit(reader.partial) do
+      "" -> :ok
+      line when is_binary(line) -> send(reader.owner, {:subprocess_lines, self(), [line]})
+      _skipped -> :ok
+    end
 
     eof(reader)
   end
@@ -722,10 +743,10 @@ defmodule HalC2.Subprocess do
     {:done, :ok}
   end
 
-  defp stdout_reader(proc, owner, scope \\ nil),
-    do: %{kind: :stdout, proc: proc, owner: owner, partial: "", scope: scope}
+  defp stdout_reader(proc, owner, scope \\ nil, max_line \\ nil),
+    do: %{kind: :stdout, proc: proc, owner: owner, partial: "", scope: scope, max_line: max_line}
 
-  defp durable_reader(proc, owner, offset, dir \\ nil),
+  defp durable_reader(proc, owner, offset, dir \\ nil, max_line \\ nil),
     do: %{
       kind: :durable,
       proc: proc,
@@ -733,8 +754,22 @@ defmodule HalC2.Subprocess do
       partial: "",
       offset: offset,
       ended: false,
-      dir: dir
+      dir: dir,
+      max_line: max_line
     }
+
+  # A reader with `:max_line` ends at a line longer than that; one without (or one
+  # started before the option) drops it.
+  defp reader_lines(%{max_line: max} = reader, data) when is_integer(max),
+    do: take_lines(reader.partial, data, max)
+
+  defp reader_lines(reader, data), do: split_lines(reader.partial, data)
+
+  defp too_long(reader, lines) do
+    if lines != [], do: send(reader.owner, {:subprocess_lines, self(), lines})
+    send(reader.owner, {:subprocess_too_long, self(), reader.max_line})
+    {:done, :ok}
+  end
 
   defp stderr_reader(proc, owner, prefix, tail),
     do: %{kind: :stderr, proc: proc, owner: owner, prefix: prefix, partial: "", tail: tail}
@@ -762,7 +797,12 @@ defmodule HalC2.Subprocess do
   # it is skipped, so a reader resumed from a saved offset re-reads (and
   # re-drops) the whole line instead of handing up its tail.
   defp line_bytes({:skip, bytes}), do: bytes
+  defp line_bytes({:parts, _chunks, bytes}), do: bytes
+  defp line_bytes(:too_long), do: 0
   defp line_bytes(partial), do: byte_size(partial)
+
+  defp unsplit({:parts, chunks, _bytes}), do: chunks |> Enum.reverse() |> IO.iodata_to_binary()
+  defp unsplit(partial), do: partial
 
   defp keep_tail(nil, _data), do: nil
 
@@ -877,6 +917,42 @@ defmodule HalC2.Subprocess do
               do: :binary.copy(line)
 
         {lines, grow_line("", tail, max)}
+    end
+  end
+
+  @doc """
+  Splits `partial <> data` into whole lines like `split_lines/3`, but a line longer
+  than `max` bytes ends the split: `{lines_before_it, :too_long}`. An unfinished line
+  is kept as `{:parts, chunks, bytes}`, so one arriving in many reads is joined once
+  rather than copied on each.
+  """
+  def take_lines(partial, data, max) do
+    case :binary.split(data, "\n", [:global]) do
+      [tail] ->
+        {[], grow_parts(partial, tail, max)}
+
+      [head | parts] ->
+        {middle, [tail]} = Enum.split(parts, -1)
+
+        {whole, over} =
+          Enum.split_while(
+            [unsplit(grow_parts(partial, head, :infinity)) | middle],
+            &(byte_size(&1) <= max)
+          )
+
+        lines = for line <- whole, line != "", do: :binary.copy(line)
+        if over == [], do: {lines, grow_parts("", tail, max)}, else: {lines, :too_long}
+    end
+  end
+
+  defp grow_parts(partial, data, max) do
+    bytes = line_bytes(partial) + byte_size(data)
+
+    cond do
+      bytes > max -> :too_long
+      partial == "" -> :binary.copy(data)
+      is_binary(partial) -> {:parts, [:binary.copy(data), partial], bytes}
+      true -> {:parts, [:binary.copy(data) | elem(partial, 1)], bytes}
     end
   end
 

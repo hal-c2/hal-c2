@@ -19,7 +19,8 @@ defmodule HalC2.JsonRpc.Connection do
   keeps every line of its last 4,096 bytes. With `:eof_grace` (ms) and `:program`, a
   program whose output ends and that has not exited that long after is not waited
   on: calls fail at once with `"<program> input stream ended."` (upstream #21323),
-  and the stop that follows ends it.
+  and the stop that follows ends it. With `:max_line` (bytes), a line longer than that
+  ends the connection, `{:shutdown, {:too_long, error}}`, instead of being dropped.
 
   With `:durable` (a thread id) the subprocess outlives the MC. After each batch of
   output the handler then gets `{:json_rpc, conn, {:checkpoint, checkpoint}}` to save
@@ -50,6 +51,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:stderr_prefix, String.t() | nil}
           | {:stderr_tail, boolean | :whole}
           | {:eof_grace, non_neg_integer | nil}
+          | {:max_line, pos_integer | nil}
           | {:program, String.t() | nil}
           | {:durable, String.t() | nil}
           | {:adopt, %{dir: String.t(), offset: non_neg_integer, channel: map}}
@@ -75,10 +77,12 @@ defmodule HalC2.JsonRpc.Connection do
   is read for it and goes back to the mailbox. Any other exit (a timeout) exits again.
   """
   @spec gone(pid, term) :: {:error, term}
+  @stops [:ended, :write_failed, :too_long]
+
   def gone(conn, {reason, {GenServer, :call, _}} = exit) do
     case reason do
       # It stopped while the call waited in its mailbox: the call exits with its reason.
-      {:shutdown, {kind, error}} when kind in [:ended, :write_failed] ->
+      {:shutdown, {kind, error}} when kind in @stops ->
         {:error, error}
 
       reason when reason in [:noproc, :normal] ->
@@ -87,7 +91,7 @@ defmodule HalC2.JsonRpc.Connection do
             send(self(), message)
 
             case why do
-              {:shutdown, {kind, error}} when kind in [:ended, :write_failed] -> {:error, error}
+              {:shutdown, {kind, error}} when kind in @stops -> {:error, error}
               _ -> {:error, :closed}
             end
         after
@@ -188,7 +192,7 @@ defmodule HalC2.JsonRpc.Connection do
   defp subprocess(opts) do
     case opts[:adopt] do
       %{dir: dir, offset: offset} ->
-        Subprocess.adopt(dir, offset, opts[:stderr_prefix])
+        Subprocess.adopt(dir, offset, opts[:stderr_prefix], opts[:max_line])
 
       nil ->
         cmd = Keyword.fetch!(opts, :cmd)
@@ -200,6 +204,7 @@ defmodule HalC2.JsonRpc.Connection do
             :env,
             :stderr_prefix,
             :stderr_tail,
+            :max_line,
             :durable,
             :sandbox,
             :contain
@@ -325,6 +330,18 @@ defmodule HalC2.JsonRpc.Connection do
     end
   catch
     :exit, _ -> {:stop, :normal, state}
+  end
+
+  # A line past `:max_line` cannot be read, nor what follows it, so the connection
+  # ends: its open calls and the owner get why (upstream #19733).
+  def handle_info({:subprocess_too_long, _reader, max}, state) do
+    error = %{
+      "message" =>
+        "#{state.program || "The program"} sent a message too large to read (over #{size_text(max)}).",
+      "ended" => true
+    }
+
+    {:stop, {:shutdown, {:too_long, error}}, %{state | broken: error}}
   end
 
   def handle_info(:write_failed, %{broken: error} = state),
@@ -468,4 +485,7 @@ defmodule HalC2.JsonRpc.Connection do
     do: send(state.handler, {:json_rpc, self(), {:reply, tag, reply}})
 
   defp reply(_state, from, reply), do: GenServer.reply(from, reply)
+
+  defp size_text(bytes) when rem(bytes, 1_048_576) == 0, do: "#{div(bytes, 1_048_576)} MiB"
+  defp size_text(bytes), do: "#{bytes} bytes"
 end

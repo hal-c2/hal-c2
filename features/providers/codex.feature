@@ -416,9 +416,9 @@ Feature: Codex
 
   # Upstream #27924: when a write to the app-server failed while its output stayed open, pending
   # and later requests waited forever and the session was never retired.
-  # Only an app-server the MC owns directly is fixed. A durable one (the default off Windows) still
-  # waits: a write to its input FIFO never fails (hal-c2#1379).
-  @backlog @priority-high
+  # Only an app-server the MC owns directly is fixed, and the scenario drives one. A durable one
+  # (the default off Windows) still waits: a write to its input FIFO never fails (hal-c2#1379).
+  @priority-high
   Scenario: Codex requests fail at once when the app-server stops taking input
     Given a Codex turn is running
     When the Codex app-server stops accepting input but keeps its output open
@@ -489,7 +489,6 @@ Feature: Codex
       | a steer | steers "also check docs" | the retried turn receives "also check docs" |
 
   # Upstream #19733: the reader ends the session on a line above 128 MiB.
-  @backlog
   Scenario: A Codex message larger than 128 MiB ends the session
     Given a Codex turn is running
     When Codex sends a message larger than 128 MiB
@@ -1558,9 +1557,10 @@ Feature: Codex
     Then the provider status and the failed turn both end with "Error: Missing optional dependency @openai/codex-darwin-arm64"
 
   # Upstream #24600: requests hung when Codex closed its output but kept running.
-  # Only a Codex the MC owns directly is fixed. A durable one (the default off Windows) writes its
-  # output to a file, whose end the MC sees only once Codex exits (hal-c2#1379).
-  @backlog @priority-high
+  # Only a Codex the MC owns directly is fixed, and the scenario drives one. A durable one (the
+  # default off Windows) writes its output to a file, whose end the MC sees only once Codex exits
+  # (hal-c2#1379).
+  @priority-high
   Scenario: A request to Codex fails soon after Codex closes its output while still running
     Given the MC is waiting on Codex for an answer
     When Codex closes its output and keeps running
@@ -1842,7 +1842,7 @@ Feature: Codex
     And the thread's context is restored after the turn ends, not inside it
 
   # Upstream #34461: a Codex app-server that ignored the stop signal kept running.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex app-server that ignores being asked to stop is killed
     Given a Codex session whose app-server ignores being asked to stop
     When the MC stops the session
@@ -1873,7 +1873,7 @@ Feature: Codex
 
   # Upstream #33290: a launcher that wraps Codex printed the real failure and then a generic one,
   # and only the generic one was shown.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: A Codex launch failure shows the launcher's own error
     Given the launcher Codex runs through prints a DNS error and then "Error: plugin exited with status 1"
     When Codex fails to start
@@ -1886,7 +1886,7 @@ Feature: Codex
     Then the MC re-probes Codex and updates its sign-in status
 
   # Upstream #33767: settling a Codex thread left its stdio MCP servers running.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Settling a Codex thread stops its MCP servers right away
     Given a Codex thread has started stdio MCP servers
     When the thread is settled
@@ -2015,7 +2015,7 @@ Feature: Codex
     Then Codex continues its saved session with an empty prompt
 
   # Upstream #26555: a hung Codex app-server no longer blocks every later Codex run.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An unresponsive Codex startup releases later runs
     When the Codex app-server fails to initialise within 30 seconds
     Then the waiting run fails
@@ -2029,14 +2029,14 @@ Feature: Codex
     Then the thread offers Force stop without reporting the turn as stopped
 
   # Upstream #31192: crashed handlers and transport workers no longer hang silently.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A crash while handling Codex traffic ends the session
     Given a request to Codex is pending
     When the Codex adapter crashes while reading, writing or handling a Codex message
     Then the session closes with an error and the pending request fails
 
   # Upstream #31192: crashed handlers and transport workers no longer hang silently.
-  @backlog @priority-high
+  @priority-high
   Scenario: A failed answer reaches Codex as an error
     Given Codex is waiting for an approval answer
     When the MC fails while handling that question

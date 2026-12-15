@@ -88,12 +88,13 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         ~w(release-idle keep-turn archive-idle archive-keep),
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:notification, _, _}}" =>
-        ~w(finish halt),
+      # Codex traffic (`codex_message/2`): a notification may end the turn; output that
+      # is not the protocol, or a notification the runtime fails on, closes the
+      # app-server and fails the turn, as the app-server exiting under it does. What
+      # Codex asks is answered and changes no run.
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, _} = _" =>
+        ~w(finish halt exit unwork),
       "HalC2.Codex.ThreadRuntime handle_info {:EXIT, _, _}" => ~w(exit unwork),
-      # Output that is not the protocol at all: the app-server session is closed
-      # and the turn fails, as when the app-server exits under it.
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:invalid, _}}" => ~w(exit unwork),
       "HalC2.Orchestration.TurnWatch.claim/2" => "started",
       "HalC2.Orchestration.TurnWatch.release/1" => "release",
       "HalC2.Orchestration.TurnWatch.driven?/1" => ~w(end-abandoned interrupt-undriven),
@@ -206,12 +207,6 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; changes nothing",
-      # A turn held for a left-over one is between turns for what Codex asks meanwhile.
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>
-        @items,
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"mcpServer/elicitation/request\", _}}" =>
-        @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, _}" =>
         "drops what an app-server it stopped for another instance sent; the model has one",
       "HalC2.Codex.ThreadRuntime handle_info :flush" => @items,

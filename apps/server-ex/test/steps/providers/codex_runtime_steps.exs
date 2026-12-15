@@ -100,6 +100,9 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
   step "the Codex app-server stops accepting input but keeps its output open", context do
     {_, runtime} = World.codex_runtime(context, @thread)
     conn = runtime.conn
+    # An app-server the MC owns directly: a durable one's input is a FIFO whose writes
+    # never fail (hal-c2#1379).
+    assert :sys.get_state(conn).sub.durable == nil
     open = Task.async(fn -> Connection.call(conn, "test/hang", %{}, 30_000) end)
     World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "test/hang"))
     {:ok, _} = Connection.call(conn, "test/deaf", %{})
@@ -124,10 +127,218 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     context
   end
 
+  # --- an app-server that ignores a stop --------------------------------------------------
+
+  # The fake ignores SIGTERM and a closed stdin when a "will-not-exit" file is in its
+  # working directory: only a kill ends it.
+  step "a Codex session whose app-server ignores being asked to stop", context do
+    context = World.fake_providers(context)
+    File.write!(Path.join(World.project(context, "shop").root, "will-not-exit"), "")
+    context = World.launch_on(context, @thread, "codex", "hello")
+    World.await_runs(context, @thread, ["completed"])
+    {_, runtime} = World.codex_runtime(context, @thread)
+    Map.merge(context, %{os_pid: Connection.os_pid(runtime.conn), killed_conn: runtime.conn})
+  end
+
+  step "the MC stops the session", context do
+    gone = Process.monitor(context.killed_conn)
+    started = System.monotonic_time(:millisecond)
+    assert :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    Map.merge(context, %{stopped_at: started, conn_gone: gone})
+  end
+
+  # The connection ends once its program has: so the program is gone by then.
+  step "the app-server is killed two seconds later", context do
+    ref = context.conn_gone
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      10_000 -> flunk("the app-server was still waited on 10 seconds after the stop")
+    end
+
+    elapsed = System.monotonic_time(:millisecond) - context.stopped_at
+    assert elapsed <= 2_500, "killed #{elapsed} ms after the stop"
+    assert HalC2.Subprocess.Orphans.gone?(context.os_pid)
+    context
+  end
+
+  # --- a settled thread's MCP servers ----------------------------------------------------
+
+  step "a Codex thread has started stdio MCP servers", context do
+    context = World.fake_providers(context)
+    root = World.project(context, "shop").root
+    File.write!(Path.join(root, "mcp-server"), "")
+    context = World.launch_on(context, @thread, "codex", "hello")
+    World.await_runs(context, @thread, ["completed"])
+    mcp = root |> Path.join("mcp-server.pid") |> File.read!() |> String.to_integer()
+    refute HalC2.Subprocess.Orphans.gone?(mcp)
+    # The common "the thread is settled" settles it (`HalC2.Steps.Common`).
+    Map.merge(context, %{mcp_server: mcp, settle_here: true, thread: @thread})
+  end
+
+  # The MCP server's stdin is the app-server's: it ends when the app-server does.
+  step "those stdio MCP servers are stopped right away", context do
+    await_os_exit(context.mcp_server, 200)
+    context
+  end
+
+  # --- an app-server that never initializes ---------------------------------------------
+
+  # The fake leaves initialize unanswered with a "hang-initialize" file in its working
+  # directory. The 30 seconds are the MC's default wait; the scenario shortens it.
+  step "the Codex app-server fails to initialise within 30 seconds", context do
+    assert Application.get_env(:hal_c2, :codex_initialize_timeout_ms, 30_000) == 30_000
+    World.put_app_env(:codex_initialize_timeout_ms, 300)
+    context = World.fake_providers(context)
+    hang = Path.join(World.project(context, "shop").root, "hang-initialize")
+    File.write!(hang, "")
+    context |> World.launch_on(@thread, "codex", "hello") |> Map.put(:hang_file, hang)
+  end
+
+  step "the waiting run fails", context do
+    state = World.await_runs(context, @thread, ["failed"], 10_000)
+    errors = state |> StreamState.list("provider-session") |> Enum.map(& &1["lastError"])
+
+    assert "Codex could not start: the app-server did not answer within 300 ms." in errors,
+           inspect(errors)
+
+    context
+  end
+
+  step "the next run starts a fresh app-server with the current settings", context do
+    File.rm!(context.hang_file)
+    # 300 ms is shorter than the fake takes to start, so the healthy run gets the default.
+    World.put_app_env(:codex_initialize_timeout_ms, 30_000)
+
+    started =
+      length(World.provider_log(context, "codex") |> Enum.filter(&Map.has_key?(&1, "argv")))
+
+    context =
+      context
+      |> World.put_settings(%{
+        "providers" => %{"codex" => %{"launchArgs" => "-c model_provider=fresh"}}
+      })
+      |> World.post_message(@thread, "hello")
+
+    World.await_runs(context, @thread, ["failed", "completed"], 10_000)
+    argvs = for %{"argv" => argv} <- World.provider_log(context, "codex"), do: argv
+    assert length(argvs) == started + 1
+    assert ["-c", "model_provider=fresh"] == Enum.take(List.last(argvs), -2)
+    context
+  end
+
+  # --- a runtime that fails on Codex traffic ---------------------------------------------
+
+  # A turn that runs until stopped, on an app-server the MC owns.
+  defp waiting_turn(context) do
+    context = context |> World.fake_providers() |> World.launch_on(@thread, "codex", "wait")
+    World.await_runs(context, @thread, ["running"])
+    {pid, runtime} = World.codex_runtime(context, @thread)
+    Map.merge(context, %{runtime: pid, conn: runtime.conn})
+  end
+
+  step "a request to Codex is pending", context do
+    context = waiting_turn(context)
+    open = Task.async(fn -> Connection.call(context.conn, "test/hang", %{}, 30_000) end)
+    World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "test/hang"))
+    Map.put(context, :open_call, open)
+  end
+
+  # Params HAL-C2 cannot read make its handling of the notification raise.
+  step "the Codex adapter crashes while reading, writing or handling a Codex message",
+       context do
+    World.codex_notify(context, @thread, "thread/started", %{"thread" => ["not", "an", "object"]})
+  end
+
+  step "the session closes with an error and the pending request fails", context do
+    assert {:error, _} = Task.await(context.open_call, 5_000)
+    state = World.await_runs(context, @thread, ["failed"])
+    errors = state |> StreamState.list("provider-session") |> Enum.map(& &1["lastError"])
+
+    assert "HAL-C2 failed to handle a Codex message (thread/started)." in errors,
+           inspect(errors)
+
+    refute Process.alive?(context.conn)
+    context
+  end
+
+  step "Codex is waiting for an approval answer", context do
+    context = waiting_turn(context)
+    Map.put(context, :os_pid, Connection.os_pid(context.conn))
+  end
+
+  # As above, an approval request whose params HAL-C2 cannot read.
+  step "the MC fails while handling that question", context do
+    request = {:request, "approval-bad", "item/commandExecution/requestApproval", ["oops"]}
+    send(context.runtime, {:json_rpc, context.conn, request})
+    context
+  end
+
+  step "Codex receives an error and the session remains usable", context do
+    answer =
+      World.await_provider_log(
+        context,
+        "codex",
+        &match?(%{"in" => %{"id" => "approval-bad", "error" => _}}, &1)
+      )
+
+    assert %{"code" => -32603, "message" => "HAL-C2 failed to handle " <> _} =
+             answer["in"]["error"]
+
+    # The turn runs on, and the next one is served by the same app-server.
+    World.await_runs(context, @thread, ["running"])
+    [run] = World.runs(context, @thread)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => run["id"]
+      })
+
+    context = World.post_message(context, @thread, "hello")
+    World.await_runs(context, @thread, ["interrupted", "completed"])
+    {_, runtime} = World.codex_runtime(context, @thread)
+    assert runtime.conn == context.conn
+    assert Connection.os_pid(runtime.conn) == context.os_pid
+    context
+  end
+
+  # --- a message too large to read -------------------------------------------------------
+
+  step "Codex sends a message larger than 128 MiB", context do
+    {_, runtime} = World.codex_runtime(context, @thread)
+    conn = runtime.conn
+    open = Task.async(fn -> Connection.call(conn, "test/hang", %{}, 60_000) end)
+    World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "test/hang"))
+    Connection.notify(conn, "test/huge", nil)
+    Map.put(context, :open_call, open)
+  end
+
+  step "the turn fails saying Codex sent a message too large to read", context do
+    state = World.await_runs(context, @thread, ["failed"], 30_000)
+    errors = state |> StreamState.list("provider-session") |> Enum.map(& &1["lastError"])
+
+    assert "Codex App Server sent a message too large to read (over 128 MiB)." in errors,
+           inspect(errors)
+
+    context
+  end
+
+  step "requests waiting on Codex fail too", context do
+    assert {:error, %{"message" => message}} = Task.await(context.open_call, 5_000)
+    assert message == "Codex App Server sent a message too large to read (over 128 MiB)."
+    context
+  end
+
   # --- an app-server that closes its output ----------------------------------------------
 
   step "Codex closes its output and keeps running", context do
     {_, runtime} = World.codex_runtime(context, @thread)
+    # An app-server the MC owns directly: a durable one's output is a file, whose end
+    # shows only once it exits (hal-c2#1379).
+    assert :sys.get_state(runtime.conn).sub.durable == nil
     Connection.notify(runtime.conn, "test/mute", nil)
     Map.put(context, :muted_at, System.monotonic_time(:millisecond))
   end
@@ -156,9 +367,12 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     open = Task.async(fn -> Connection.call(conn, "test/hang", %{}, 30_000) end)
     Connection.notify(conn, "test/mute-exit", nil)
 
-    assert Task.await(open, 5_000) ==
-             {:error,
-              %{"message" => "Codex App Server process exited with code 3", "ended" => true}}
+    assert {:error,
+            %{
+              "message" => "Codex App Server process exited with code 3",
+              "exitCode" => 3,
+              "ended" => true
+            }} = Task.await(open, 5_000)
 
     context
   end
@@ -193,6 +407,38 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     state = World.stream(context, @thread)
     errors = state |> StreamState.list("provider-session") |> Enum.map(& &1["lastError"])
     assert Enum.any?(errors, &(is_binary(&1) and String.ends_with?(&1, said))), inspect(errors)
+    context
+  end
+
+  # --- a launcher that fails before Codex starts -----------------------------------------
+
+  @dns_error ~s(dial tcp: lookup llm-gateway.example: no such host)
+
+  step ~s(the launcher Codex runs through prints a DNS error and then "Error: plugin exited with status 1"),
+       context do
+    context = World.fake_providers(context)
+    script = Path.join(context.fakes.dir, "launcher-codex")
+    said = ["Starting provider", @dns_error, "Error: plugin exited with status 1"]
+    lines = Enum.map_join(said, "", &"printf '%s\\n' #{inspect(&1)} >&2\n")
+    File.write!(script, "#!/bin/sh\n" <> lines <> "exit 1\n")
+    File.chmod!(script, 0o755)
+    World.put_app_env(:codex_command, [script])
+    context
+  end
+
+  step "Codex fails to start", context do
+    context = World.launch_on(context, @thread, "codex", "hello")
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  step "the thread's error shows the DNS error ahead of the generic one", context do
+    state = World.stream(context, @thread)
+    errors = state |> StreamState.list("provider-session") |> Enum.map(& &1["lastError"])
+    error = Enum.find(errors, &(is_binary(&1) and &1 =~ @dns_error)) || flunk(inspect(errors))
+    {dns, _} = :binary.match(error, @dns_error)
+    {generic, _} = :binary.match(error, "Error: plugin exited with status 1")
+    assert dns < generic, error
     context
   end
 
@@ -382,6 +628,20 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
 
   # Kills the app-server by the pid its connection started (never found by name), and
   # returns once the thread's runtime has taken in its connection's end.
+  # An OS process is no BEAM process to monitor: looked at every 10 ms, `tries` times.
+  defp await_os_exit(os_pid, tries) do
+    cond do
+      HalC2.Subprocess.Orphans.gone?(os_pid) -> :ok
+      tries == 0 -> flunk("process #{os_pid} is still running")
+      true -> await_os_exit_after(os_pid, tries)
+    end
+  end
+
+  defp await_os_exit_after(os_pid, tries) do
+    Process.sleep(10)
+    await_os_exit(os_pid, tries - 1)
+  end
+
   defp kill_and_await(runtime, conn) do
     ref = Process.monitor(conn)
     os_pid = HalC2.Subprocess.os_pid(:sys.get_state(conn).sub)
