@@ -1930,17 +1930,29 @@ defmodule HalC2.Orchestration do
   # Starting a turn is the provider work an accepted message set going: it is
   # recorded and run as an effect (`HalC2.Orchestration.Effects`), so a stop
   # that arrives before it can cancel it and a restart knows it was in flight.
+  # A start whose every try failed before it reached `begin_turn_now/2` (its read of
+  # the thread's state, as a locked or unreadable store fails it) fails its run
+  # rather than leave it "starting" (upstream #35013); one already ended is left be.
   defp begin_turn(thread_id, turn) do
     HalC2.WorktreeSetup.superseded(thread_id)
 
-    HalC2.Orchestration.Effects.run_now(
-      thread_id,
-      "provider-turn.start",
-      %{"runId" => turn.ids.run},
-      turn
-    )
+    case HalC2.Orchestration.Effects.run_now(
+           thread_id,
+           "provider-turn.start",
+           %{"runId" => turn.ids.run},
+           turn
+         ) do
+      {:error, why} when why != "cancelled" ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+          "class" => "unknown",
+          "code" => "thread_state_unreadable",
+          "message" => "The turn could not start: #{String.slice(why, 0, 3_000)}",
+          "retryable" => true
+        })
 
-    :ok
+      _ ->
+        :ok
+    end
   end
 
   # Every turn starts here, whatever set it going (a message, the queue, a prepared

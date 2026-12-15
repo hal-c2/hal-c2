@@ -46,6 +46,9 @@ defmodule HalC2.OrchestrationPropTest do
   A question no one could answer (Codex asks with no question in it) is shown to no
   one, so the MC dismisses it at once: it is cancelled and the turn does not wait on it.
 
+  A turn that cannot read the thread's state on any try of its start, as a locked
+  store fails it, fails its run, and the queue behind it goes on (#35013).
+
   A thread can hold a proposed plan, which a message to it or to the other thread
   implements (the composer's "Implement it" and "Implement in a new thread"): the plan
   is completed once, and a second message for it is refused, also one sent while Codex
@@ -289,6 +292,7 @@ defmodule HalC2.OrchestrationPropTest do
       {1, {:call, __MODULE__, :interrupt_unknown, [tid]}},
       {2, {:call, __MODULE__, :stop, [tid, oneof([:alone, :with_task, :with_held_up_task])]}},
       {1, {:call, __MODULE__, :resume, [tid]}},
+      {1, {:call, __MODULE__, :send_unreadable, [tid, msg, oneof(@instances)]}},
       {1, {:call, __MODULE__, :release, [tid]}},
       {2, {:call, __MODULE__, :turn, [oneof([:off, :on])]}}
     ]
@@ -743,6 +747,16 @@ defmodule HalC2.OrchestrationPropTest do
       nil -> update(state, tid, &sent(&1, msg, mode, instance))
       _ -> state
     end
+  end
+
+  # A message sent as any queued one, whose turn, if it starts now, cannot read the
+  # thread's state on any try: its run fails and the queue behind it goes on (#35013).
+  defp step(state, result, {:call, m, :send_unreadable, [tid, msg, instance]}) do
+    state = step(state, result, {:call, m, :send, [tid, msg, :queue, instance]})
+
+    if match?(%{msg: ^msg}, state.threads[tid] && running(state.threads[tid])),
+      do: update(state, tid, &(&1 |> end_running(:failed) |> start_next())),
+      else: state
   end
 
   # The project's switch is every thread's: each is project-1's.
@@ -1348,6 +1362,9 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp expected_reply(state, :send, [tid, _msg, mode, instance]),
     do: send_refusal(state, tid, mode, instance) || :ok
+
+  defp expected_reply(state, :send_unreadable, [tid, _msg, instance]),
+    do: send_refusal(state, tid, :queue, instance) || :ok
 
   defp expected_reply(state, :steer_twice, [tid, _msg, instance, how]) do
     cond do
@@ -2009,6 +2026,34 @@ defmodule HalC2.OrchestrationPropTest do
 
   def send(tid, msg, mode, instance),
     do: deliver(tid, message(tid, msg, mode, instance), mode, instance)
+
+  # A queued message whose turn start fails on every try, as a locked store fails its
+  # read of the thread: the first turn the thread starts while it is sent (this
+  # message's, when nothing runs) raises in each try; any other starts as usual.
+  def send_unreadable(tid, msg, instance) do
+    {:ok, claimed} = Agent.start_link(fn -> nil end)
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :unreadable, [tid, claimed]})
+
+    try do
+      send(tid, msg, :queue, instance)
+    after
+      Application.delete_env(:hal_c2, :effects_hook)
+      Agent.stop(claimed)
+    end
+  end
+
+  def unreadable(tid, claimed, :execute, %{
+        "type" => "provider-turn.start",
+        "threadId" => tid,
+        "args" => %{"runId" => run}
+      }) do
+    if Agent.get_and_update(claimed, fn first -> {first || run, first || run} end) == run,
+      do: raise("database is locked")
+
+    :ok
+  end
+
+  def unreadable(_tid, _claimed, _stage, _record), do: :ok
 
   # A plugin's steer meant only for its run (`Plugins.Host.steer/4`) that names none,
   # or names "".

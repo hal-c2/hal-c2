@@ -1905,6 +1905,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               failure["code"] == "goal_unsupported" -> "Goal command not supported"
               failure["code"] == "provider_sign_out_failed" -> "Provider sign-out failed"
               failure["code"] == "worktree_unavailable" -> "Worktree could not be made"
+              failure["code"] == "thread_state_unreadable" -> "Couldn't read thread state"
               true -> "Provider error"
             end,
           "failure" => failure
