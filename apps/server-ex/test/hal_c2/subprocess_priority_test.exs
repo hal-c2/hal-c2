@@ -60,4 +60,87 @@ defmodule HalC2.Subprocess.PriorityTest do
     [outer, inner] = String.split(out, "\n", trim: true)
     assert outer == inner
   end
+
+  # A program the spawner could not exec fails the way Exile's spawner reports
+  # one, so every caller reads the same "could not start".
+  test "a program missing from PATH fails as one that could not be started" do
+    [cmd | args] = Priority.wrap(["hal-c2-no-such-program"])
+
+    assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+    assert out =~ "[spawner] execvp(): failed"
+    assert out =~ "hal-c2-no-such-program"
+  end
+
+  @tag :tmp_dir
+  test "a missing path, a non-executable file and a script whose interpreter is gone fail as one that could not be started",
+       %{tmp_dir: dir} do
+    missing = Path.join(dir, "no-such-program")
+
+    plain = Path.join(dir, "plain-file")
+    File.write!(plain, "not a program\n")
+    File.chmod!(plain, 0o644)
+
+    bad = Path.join(dir, "bad-interpreter")
+    File.write!(bad, "#!/nonexistent/hal-c2-no-interpreter\n")
+    File.chmod!(bad, 0o755)
+
+    gone_env = Path.join(dir, "gone-env")
+    File.write!(gone_env, "#!/nonexistent/hal-c2-no-env sh\n")
+    File.chmod!(gone_env, 0o755)
+
+    for program <- [missing, plain, bad, gone_env] do
+      [cmd | args] = Priority.wrap([program])
+      assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+      assert out =~ "[spawner] execvp(): failed"
+      assert out =~ program
+    end
+  end
+
+  @tag :tmp_dir
+  test "a script whose interpreter is there still starts", %{tmp_dir: dir} do
+    direct = Path.join(dir, "direct-script")
+    File.write!(direct, "#!/bin/sh\necho started\n")
+    File.chmod!(direct, 0o755)
+
+    env = Path.join(dir, "env-script")
+    File.write!(env, "#!/usr/bin/env sh\necho started\n")
+    File.chmod!(env, 0o755)
+
+    spaced = Path.join(dir, "spaced-script")
+    File.write!(spaced, "#! /bin/sh\necho started\n")
+    File.chmod!(spaced, 0o755)
+
+    for program <- [direct, env, spaced] do
+      [cmd | args] = Priority.wrap([program])
+      assert {"started\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+    end
+  end
+
+  @tag :tmp_dir
+  test "a program env cannot run fails at its run, not its start", %{tmp_dir: dir} do
+    script = Path.join(dir, "env-missing")
+    File.write!(script, "#!/usr/bin/env hal-c2-no-such-program\n")
+    File.chmod!(script, 0o755)
+
+    [cmd | args] = Priority.wrap([script])
+    assert {out, 127} = System.cmd(cmd, args, stderr_to_stdout: true)
+    assert out =~ "hal-c2-no-such-program"
+    refute out =~ "[spawner]"
+  end
+
+  # No `exec` runs a builtin: like the spawner, the prelude reports one no PATH
+  # entry carries as a program that could not be started.
+  test "a shell builtin fails as one that could not be started" do
+    [cmd | args] = Priority.wrap([":"])
+
+    assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+    assert out =~ "[spawner] execvp(): failed"
+  end
+
+  # ...while a builtin shadowed by a program on PATH still runs that program.
+  test "a builtin shadowed by a program on PATH still runs" do
+    [cmd | args] = Priority.wrap(["true"])
+
+    assert {"", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+  end
 end

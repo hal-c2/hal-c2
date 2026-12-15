@@ -23,6 +23,8 @@ defmodule HalC2.Claude.Provider do
   # `claude auth status` arrived with Claude Code 2.0; an older CLI cannot
   # report its sign-in, so its word is not held against it.
   @auth_status_floor "2.0.0"
+  # Tests name a `claude` that is not there (config/test.exs), so none runs this machine's.
+  @default_command Application.compile_env(:hal_c2, :claude_default_command, ["claude"])
   @auth_env_keys ~w(
     ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
     CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR
@@ -1233,6 +1235,13 @@ defmodule HalC2.Claude.Provider do
   def expand_home(path), do: Path.expand(path)
 
   @doc """
+  The command an instance with no `binaryPath` runs: `:claude_command` when set,
+  else `claude` on the PATH.
+  """
+  @spec default_command() :: [String.t()]
+  def default_command, do: Application.get_env(:hal_c2, :claude_command) || @default_command
+
+  @doc """
   The `claude` a session spawns. On Windows an npm install puts a launcher script
   (`.cmd`/`.bat`/`.ps1`) on the path, which cannot be spawned directly, so the
   program it points to — `bin/claude.exe`, else `cli.js` under Node — is started
@@ -1380,7 +1389,7 @@ defmodule HalC2.Claude.Provider do
 
   defp command(id) do
     id
-    |> HalC2.Settings.instance_command(Application.get_env(:hal_c2, :claude_command, ["claude"]))
+    |> HalC2.Settings.instance_command(default_command())
     |> resolve_command()
   end
 
