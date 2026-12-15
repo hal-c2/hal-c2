@@ -457,6 +457,21 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
+  Whether a task `parent_id` delegated will still wake it with its result: one that
+  works on and whose delivery was not given up. The run that delegated it ends first,
+  so a task that wakes only a settled parent wakes this one too.
+  """
+  def wake_pending?(parent_id) do
+    parent_id
+    |> stream()
+    |> StreamState.list("subagent")
+    |> Enum.any?(
+      &(&1["origin"] == "app_owned" and &1["status"] not in @terminal and
+          get_in(&1, ["completionDelivery", "state"]) != "disposed")
+    )
+  end
+
+  @doc """
   Settles the task `thread_id` works on, once the child is quiet: no run active or
   queued, and no background work still running (`BackgroundWork.derive/1`: all of
   it, not only what holds the sidebar's Working, since a child's answer may wait on

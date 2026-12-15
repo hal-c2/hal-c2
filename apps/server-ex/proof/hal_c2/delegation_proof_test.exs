@@ -80,6 +80,8 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none, and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
+      "HalC2.Orchestration.Delegation.wake_pending?/1" =>
+        "reads whether a task of the caller will still wake it, so a Codex goal pauses for the wake instead of re-prompting; changes nothing",
       "HalC2.Orchestration.Delegation.owed_work?/1" =>
         "reads whether a background task holds its delegated task, as the model's owed work does; changes nothing",
       "HalC2.Orchestration.Delegation.quiet?/1" =>
