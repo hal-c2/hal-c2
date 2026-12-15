@@ -4,8 +4,8 @@ defmodule HalC2.CodexContextPropTest do
   `additionalContext`: for any tools a credential may reach, any runtime and any
   workers-only note, no entry is longer than Codex keeps whole, the orchestration
   entries in Codex's (sorted) order are the orchestration instructions exactly, the
-  tools entry is there only with something to say, and the runtime entry only with a
-  runtime.
+  tools entry (the browser and device sections and the note) is there only with
+  something to say, and the runtime entry only with a runtime.
   """
 
   use ExUnit.Case, async: true
@@ -28,7 +28,8 @@ defmodule HalC2.CodexContextPropTest do
       orchestration =
         for {"hal_c2_orchestration_" <> _, value} <- Enum.sort(values), do: value
 
-      tools? = "preview" in capabilities or String.trim(extra) != ""
+      tools? =
+        "preview" in capabilities or "device" in capabilities or String.trim(extra) != ""
 
       (length(values) == map_size(entries) and
          Enum.all?(values, fn {_, value} ->
