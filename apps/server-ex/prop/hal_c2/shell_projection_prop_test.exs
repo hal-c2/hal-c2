@@ -80,25 +80,28 @@ defmodule HalC2.ShellProjectionPropTest do
   end
 
   # A row carries at most 20 finished links and no finished tombstone, and
-  # every link it leaves out is counted.
+  # every link it leaves out, a link that is not an object included, is counted.
   defp bounded?(nil, _state), do: true
 
   defp bounded?({"thread", row}, state) do
-    all = HalC2.Projection.PullRequests.of(StreamState.get(state, "thread")[@thread])
+    all = HalC2.Projection.PullRequests.stored(StreamState.get(state, "thread")[@thread])
 
-    if is_list(all) and Enum.all?(all, &is_map/1) do
+    if is_list(all) do
       finished =
         Enum.filter(row["pullRequests"], &(&1["snapshot"]["state"] in ~w(merged closed)))
 
-      unfinished = Enum.reject(all, &(&1["snapshot"]["state"] in ~w(merged closed)))
+      unfinished =
+        all
+        |> Enum.filter(&is_map/1)
+        |> Enum.reject(&(&1["snapshot"]["state"] in ~w(merged closed)))
 
       length(finished) <= 20 and not Enum.any?(finished, &(&1["source"] == "stack-dismissed")) and
         Enum.all?(unfinished, &(&1 in row["pullRequests"])) and
         (row["pullRequestsOmitted"] || 0) == length(all) - length(row["pullRequests"])
     else
-      # A malformed stored value or link: the row carries no links but says it left one
-      # out, so readers that need every link read the thread instead of trusting
-      # an empty row.
+      # A malformed stored value: the row carries no links but says it left one out,
+      # so readers that need every link read the thread instead of trusting an
+      # empty row.
       row["pullRequests"] == [] and (row["pullRequestsOmitted"] || 0) == 1
     end
   end
