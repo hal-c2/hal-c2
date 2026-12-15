@@ -1230,10 +1230,22 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
 
   step "the agent of {string} creates {int} threads and the second cannot be created",
        %{args: [caller, 3]} = context do
-    # The second thread's id is already taken.
-    taken = "thread:mcp:#{World.thread_id(context, caller)}:broken:1"
-    context = World.create_thread(context, "taken", "demo", %{"threadId" => taken})
-    threads = for i <- 1..3, do: %{"prompt" => "say batch #{i}"}
+    # The second thread asks for a model its instance does not offer. (An id the
+    # batch names that already exists is answered with that thread: a repeat with
+    # the same request key is replayed, not refused.)
+    threads =
+      for i <- 1..3 do
+        thread = %{"prompt" => "say batch #{i}"}
+
+        if i == 2,
+          do:
+            Map.put(thread, "target", %{
+              "providerInstanceId" => "codex",
+              "model" => "no-such-model"
+            }),
+          else: thread
+      end
+
     create_threads(context, caller, threads, "broken")
   end
 
@@ -1244,8 +1256,9 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
-  step "the error names thread 2", context do
-    assert {:error, "orchestration_error", "Unable to create thread 2: " <> _} =
+  step "the error is the model the second thread asked for not being offered", context do
+    assert {:error, "model_unavailable",
+            "Model no-such-model is not advertised by provider codex."} =
              context.mcp_result
 
     context

@@ -281,10 +281,19 @@ defmodule HalC2.Steps.Timeline.RunsAndQueue do
   step "the agent is sent {string}", %{args: [text]} = context do
     title = World.current(context)
     World.await_runs(context, title, ["interrupted", "completed"])
-    assert %{"userMessageId" => message_id} = World.run_for(context, title, text)
-    message = StreamState.get(World.stream(context, title), "message")[message_id]
-    assert message["createdBy"] == "agent"
-    assert List.last(World.started_turns(context)) == text
+    # The text is how the message starts: the MC tells a continued agent what to
+    # check before repeating the cut-off turn (upstream #27836).
+    messages = StreamState.get(World.stream(context, title), "message")
+
+    run =
+      Enum.find(World.runs(context, title), fn run ->
+        message = messages[run["userMessageId"]]
+        is_map(message) and String.starts_with?(message["text"] || "", text)
+      end)
+
+    assert %{"userMessageId" => message_id} = run
+    assert messages[message_id]["createdBy"] == "agent"
+    assert String.starts_with?(List.last(World.started_turns(context)) || "", text)
     context
   end
 

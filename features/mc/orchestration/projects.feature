@@ -165,7 +165,7 @@ Feature: Projects on an MC
     Scenario: A project in a checkout carries its repository
       Given the folder "~/code/app" is a checkout whose origin is "git@github.com:Acme/Shop.git"
       When a client creates project "p1" for "~/code/app"
-      Then project "p1" is a checkout of "github.com/acme/shop" named "shop" owned by "acme"
+      Then project "p1" is a checkout of "github.com/acme/shop" named "Shop" owned by "Acme"
 
     @mc
     Scenario: A project outside a repository has none
