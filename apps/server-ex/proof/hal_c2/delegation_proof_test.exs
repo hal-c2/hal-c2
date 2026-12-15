@@ -84,6 +84,8 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a task of the caller will still wake it, so a Codex goal pauses for the wake instead of re-prompting; changes nothing",
       "HalC2.Orchestration.Delegation.owed_work?/1" =>
         "reads whether a background task holds its delegated task, as the model's owed work does; changes nothing",
+      "HalC2.Orchestration.Delegation.delivered_child?/1" =>
+        "reads whether a child's task completed and its result reached the caller, so its provider may archive its own conversation as it unloads; changes no task, run or delivery",
       "HalC2.Orchestration.Delegation.quiet?/1" =>
         "reads whether the child has a run or owed work; changes nothing",
       "HalC2.Orchestration.Delegation.hand_over_pull_requests/1" =>

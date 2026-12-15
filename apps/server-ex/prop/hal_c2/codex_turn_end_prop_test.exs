@@ -46,6 +46,10 @@ defmodule HalC2.CodexTurnEndPropTest do
   and one whose server never answers, which leaves a plain tool row and holds
   nothing else of the turn (every command's `:settle` call is answered).
 
+  Codex may also start web searches it never reports an outcome for (#32177): a
+  turn Codex reports completed cancels them, a failed or interrupted one ends them
+  as it ended.
+
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
   """
@@ -218,6 +222,7 @@ defmodule HalC2.CodexTurnEndPropTest do
       lost: false,
       earlier: [],
       apps: [],
+      searches: [],
       upgraded: false
     }
 
@@ -237,6 +242,7 @@ defmodule HalC2.CodexTurnEndPropTest do
           [
             {3, {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
             {2, {:call, __MODULE__, :app, [length(state.apps) + 1, boolean()]}},
+            {3, {:call, __MODULE__, :search, [length(state.searches) + 1]}},
             {2, {:call, __MODULE__, :end_turn, [:completed]}},
             {2, {:call, __MODULE__, :end_turn, [:failed]}},
             {2, {:call, __MODULE__, :end_turn, [:interrupted]}},
@@ -294,6 +300,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   def precondition(state, {:call, _, :app, [n, _answered]}),
     do: state.phase == :running and n == length(state.apps) + 1
 
+  def precondition(state, {:call, _, :search, [n]}),
+    do: state.phase == :running and n == length(state.searches) + 1
+
   def precondition(state, {:call, _, :end_turn, [_kind]}),
     do: state.phase in [:running, :leftover]
 
@@ -319,6 +328,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   def next_state(state, _result, {:call, _, :app, [_n, answered]}),
     do: %{state | apps: state.apps ++ [answered]}
 
+  def next_state(state, _result, {:call, _, :search, _}),
+    do: %{state | searches: state.searches ++ ["running"]}
+
   def next_state(state, _result, {:call, _, :report, [n, reported]}) do
     subs =
       List.update_at(state.subs, n - 1, fn
@@ -337,21 +349,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   end
 
   def next_state(state, _result, {:call, _, :end_turn, [kind]}) do
-    case kind do
-      :completed ->
-        %{state | phase: :reported, run: "completed"}
-
-      :failed ->
-        %{state | phase: :reported, run: "failed"}
-
-      :interrupted ->
-        %{state | phase: :reported, run: "interrupted", subs: settle(state, "interrupted")}
-
-      # A write the app-server no longer takes, or output it closed while it runs
-      # on, retires it, as its death does.
-      dead when dead in [:stream, :deaf, :mute] ->
-        %{state | phase: :ended, run: "failed", subs: settle(state, "failed")}
-    end
+    state |> turn_ended(kind) |> searches_ended(kind)
   end
 
   # The stream dies after Codex reported the turn's end: the run keeps how
@@ -363,13 +361,13 @@ defmodule HalC2.CodexTurnEndPropTest do
   # runtime stops the turn, which Codex ends as interrupted or keeps running.
   def next_state(state, _result, {:call, _, :fail_write, [how, _scope]}),
     do: %{
-      state
+      searches_ended(state, :unrecorded)
       | phase: :unrecorded,
         held: if(how == :stopped, do: "interrupted", else: "running")
     }
 
   def next_state(state, _result, {:call, _, :fail_end, [kind, _scope]}),
-    do: %{state | phase: :unrecorded, held: Atom.to_string(kind)}
+    do: %{searches_ended(state, :unrecorded) | phase: :unrecorded, held: Atom.to_string(kind)}
 
   # The next message stops the left-over provider turn first. Codex ends it, and the
   # message's turn runs; or acknowledges the stop and goes on, and the message's run
@@ -425,6 +423,37 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def next_state(state, _result, _call), do: state
 
+  # A search Codex never reported the outcome of: a completed turn cancels it, a failed
+  # or interrupted one ends it as it ended. Other ends are another property's (`:any`).
+  defp searches_ended(state, kind) do
+    status =
+      case kind do
+        :completed -> "cancelled"
+        reported when reported in [:failed, :interrupted] -> Atom.to_string(reported)
+        _ -> :any
+      end
+
+    %{state | searches: Enum.map(state.searches, &if(&1 == "running", do: status, else: &1))}
+  end
+
+  defp turn_ended(state, kind) do
+    case kind do
+      :completed ->
+        %{state | phase: :reported, run: "completed"}
+
+      :failed ->
+        %{state | phase: :reported, run: "failed"}
+
+      :interrupted ->
+        %{state | phase: :reported, run: "interrupted", subs: settle(state, "interrupted")}
+
+      # A write the app-server no longer takes, or output it closed while it runs
+      # on, retires it, as its death does.
+      dead when dead in [:stream, :deaf, :mute] ->
+        %{state | phase: :ended, run: "failed", subs: settle(state, "failed")}
+    end
+  end
+
   defp settle(state, status),
     do:
       Enum.map(state.subs, fn
@@ -437,6 +466,8 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     seen.run == expected.run and seen.subs == expected.subs and
       seen.earlier == expected.earlier and seen.apps == expected.apps and
+      length(seen.searches) == length(expected.searches) and
+      Enum.all?(Enum.zip(seen.searches, expected.searches), fn {s, e} -> e in [:any, s] end) and
       seen.follows == expected.follows and seen.strays == 0 and
       seen.open_children == 0 and
       (expected.pt == nil or seen.pt == expected.pt) and
@@ -495,6 +526,18 @@ defmodule HalC2.CodexTurnEndPropTest do
       "item/completed",
       collab(n, "completed", %{"status" => reported, "message" => "result #{n}"})
     )
+
+    settle_runtime()
+    observed()
+  end
+
+  # Codex starts web search `n` and never reports how it went.
+  def search(n) do
+    notify("item/started", %{
+      "threadId" => Process.get(:native_thread),
+      "turnId" => Process.get(:native_turn),
+      "item" => %{"type" => "webSearch", "id" => "search-#{n}", "query" => "otp #{n}"}
+    })
 
     settle_runtime()
     observed()
@@ -857,7 +900,13 @@ defmodule HalC2.CodexTurnEndPropTest do
         |> StreamState.list("turn-item")
         |> Enum.filter(&match?(%{"nativeItemRef" => %{"nativeId" => "mcp-app-" <> _}}, &1))
         |> Enum.sort_by(& &1["ordinal"])
-        |> Enum.map(&Map.has_key?(&1, "mcpApp"))
+        |> Enum.map(&Map.has_key?(&1, "mcpApp")),
+      searches:
+        state
+        |> StreamState.list("turn-item")
+        |> Enum.filter(&match?(%{"nativeItemRef" => %{"nativeId" => "search-" <> _}}, &1))
+        |> Enum.sort_by(& &1["ordinal"])
+        |> Enum.map(& &1["status"])
     }
   end
 

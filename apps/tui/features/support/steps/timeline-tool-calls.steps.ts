@@ -8,6 +8,7 @@ import { findObject, snapshot } from "../world.ts";
 import { project } from "../fakeClient.ts";
 import { clickText, hostState, plain, recorded, settle } from "../threadWorld.ts";
 import { readsDuration } from "./timeline-streaming.steps.ts";
+import { followedRowReads, type CodexWorld } from "./codex-timeline.steps.ts";
 import {
   addCommand,
   addItem,
@@ -394,8 +395,9 @@ step("the user opens the activity group", async (ctx: TurnWorld) => {
   await toggleGroup(ctx);
 });
 
-step("it reads {string}", async (ctx: TurnWorld & { durationShown?: boolean }, text: string) => {
+step("it reads {string}", async (ctx: CodexWorld & { durationShown?: boolean }, text: string) => {
   if (ctx.durationShown) return readsDuration(ctx, text);
+  if (ctx.followedLabel) return followedRowReads(ctx, text);
   expect(groupLine(ctx)).toBe(text);
   expect(await snapshot(ctx)).toContain(text);
 });

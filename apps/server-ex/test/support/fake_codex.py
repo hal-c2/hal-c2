@@ -430,6 +430,8 @@ for line in sys.stdin:
     # archived: resuming or forking it fails until thread/unarchive removes the file.
     elif method in ("thread/resume", "thread/fork") and os.environ.get("FAKE_CODEX_ARCHIVED_FILE") and os.path.exists(os.environ["FAKE_CODEX_ARCHIVED_FILE"]):
         send({"id": mid, "error": {"code": -32600, "message": f"thread {params.get('threadId')} is archived"}})
+    elif method == "thread/archive":
+        send({"id": mid, "result": {}})
     elif method == "thread/unarchive":
         flag = os.environ.get("FAKE_CODEX_ARCHIVED_FILE")
         if flag and os.path.exists(flag):
@@ -470,6 +472,14 @@ for line in sys.stdin:
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
         fake_codex_config.open_thread(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
+        # FAKE_CODEX_MCP_FAILED="NAME: ERROR": the thread's MCP server NAME fails to
+        # start with ERROR, reported as Codex reports its MCP servers' startup.
+        if os.environ.get("FAKE_CODEX_MCP_FAILED"):
+            name, _, error = os.environ["FAKE_CODEX_MCP_FAILED"].partition(": ")
+            send({"method": "mcpServer/startupStatus/updated",
+                  "params": {"name": name, "status": "starting", "error": None}})
+            send({"method": "mcpServer/startupStatus/updated",
+                  "params": {"name": name, "status": "failed", "error": error}})
     elif method == "turn/start":
         # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each.
         if os.environ.get("FAKE_CODEX_INPUT_LOG"):

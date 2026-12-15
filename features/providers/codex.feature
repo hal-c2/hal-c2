@@ -864,7 +864,7 @@ Feature: Codex
       | "example.com:1455/auth/callback?code=abc"              | the address is refused as not the callback |
 
   # Upstream #22541: a patch touching several files listed only the first.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex change to several files lists every file
     When Codex applies one patch that edits "a.ts", adds "b.ts", deletes "e.ts" and renames "c.ts" to "d.ts"
     Then the change in the timeline lists "a.ts", "b.ts", "e.ts" and "d.ts"
@@ -953,7 +953,7 @@ Feature: Codex
     Then the next message carries HAL-C2's runtime and tool instructions again
 
   # Upstream #17265: unfinished Codex compactions settle when their turn ends; failed and stopped labels win.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A compaction Codex never finished ends with its turn
     Given Codex started compacting the thread and never reported the compaction finished
     When the turn <ends>
@@ -966,14 +966,13 @@ Feature: Codex
       | fails                  | Failed  |
 
   # Upstream #27399: a Codex hook that stopped the turn on purpose left only "Stopped by the provider".
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A turn a Codex hook stopped says why
     Given a Codex hook stops the running turn with the reason "Run /handoff before compacting"
     When Codex ends the turn as interrupted
     Then the turn reads as stopped with "Run /handoff before compacting"
 
   # Upstream #27399
-  @backlog
   Scenario: The user's own stop reason wins over a Codex hook's
     Given a Codex hook stopped the running turn with a reason
     When the user stops the turn as well
@@ -1151,7 +1150,6 @@ Feature: Codex
     Then the summaries and any raw reasoning Codex sends are shown as the turn's thinking
 
   # Upstream #31149: each Codex tool call waited for its reasoning summary to finish.
-  @backlog
   Scenario: Codex tool calls do not wait for reasoning summaries
     Given a Codex thread on Codex's built-in OpenAI provider
     When a turn reasons and then calls a tool
@@ -1287,7 +1285,7 @@ Feature: Codex
     Then the reply shows no image
 
   # Upstream #23284: an image a Codex tool returned as a data address was saved but not shown.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An image a Codex tool returns is shown with the tool call
     Given a Codex tool call returns an image as embedded image data
     When the user expands the tool call
@@ -1818,7 +1816,6 @@ Feature: Codex
     And outside a goal the same result waits for the run to end
   # Upstream 5be6bc99c234b0db92ffb0b3ebd8746fd579112b: Codex image generation became a tool row
   # with its prompt, result, failure or cancellation.
-  @backlog
   Scenario: Codex generating an image shows as a tool call
     When Codex generates an image
     Then the thread shows a tool call with the image's prompt
@@ -1909,13 +1906,13 @@ Feature: Codex
     And the real OAuth callback still completes sign-in
 
   # Upstream #34771: Codex MCP servers that failed to start were silent unless the user checked logs.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex MCP server that fails to start shows a notice in the thread
     Given a Codex thread starts a turn with a configured MCP server that fails to start
     Then the thread shows a notice naming the failed MCP server and its error
 
   # Upstream #34862: Codex native subagent rows showed no live progress while the child ran tools.
-  @backlog @shared @priority-low
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A Codex subagent row shows the child's current command while running
     Given Codex spawned a native subagent that is running "cargo test"
     Then the subagent row shows the child's current command progress
@@ -1923,7 +1920,7 @@ Feature: Codex
   # Upstream #34829: finished delegated Codex children were only unloaded on idle and stayed in
   # ChatGPT/Codex Recents forever; idle unload now archives completed app-owned children whose
   # completion has been delivered or acknowledged.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A finished delegated Codex child is archived when unloaded on idle
     Given a delegated Codex child task completed and its result was delivered to its parent
     When the child's provider session goes idle and is unloaded
@@ -1996,13 +1993,13 @@ Feature: Codex
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
 
   # Upstream #35885: accept hook event names newer than the pinned protocol.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: New Codex hook names preserve stop reasons
     When a Codex hook with an unfamiliar event name stops a run
     Then the user sees the hook's stop reason
 
   # Upstream #35886: Codex question answers keep their native question id.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Codex receives answers under its exact question identifiers
     Given Codex asks a question with the identifier " choice "
     When the user submits an answer
@@ -2055,7 +2052,7 @@ Feature: Codex
     Then Codex receives an error and the session remains usable
 
   # Upstream #32177: settle unfinished web searches when turns end.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: An unfinished Codex search settles with its turn
     Given Codex started a web search but never reported its outcome
     When the turn ends
@@ -2076,7 +2073,7 @@ Feature: Codex
 
   # Upstream #35883: Codex image generation items carrying a fileId without an inline result
   # were dropped instead of resolving and displaying the generated image.
-  @backlog @mc
+  @mc
   Scenario: Codex image generation items identified by fileId are preserved and displayed
     Given Codex emits an image generation item carrying a fileId without an inline data payload
     When the MC processes the completed item
@@ -2111,7 +2108,6 @@ Feature: Codex
 
   # Upstream #22617: Codex turn/plan/updated todo_list items stayed marked as running even after
   # their run had finished.
-  @backlog
   Scenario: Codex plan updates do not stay marked as running after the turn ends
     Given a Codex turn emits a plan update
     When the plan update is recorded and the turn finishes

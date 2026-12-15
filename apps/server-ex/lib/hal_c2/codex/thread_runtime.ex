@@ -484,6 +484,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # thread stream cannot touch the new runtime's work.
   def handle_call(:release, _from, %{turn: nil} = state) do
     Registry.unregister(HalC2.Codex.Registry, state.thread_id)
+    archive_delivered_child(state)
     {:stop, {:shutdown, :released}, :ok, state}
   end
 
@@ -1014,7 +1015,14 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     native = params["itemId"] || "request-#{id}"
     {state, request_id} = open_question(flush(state), native, questions)
-    ids = Enum.map(questions, & &1["id"])
+
+    # The thread shows each question under a trimmed id; Codex takes its answer under
+    # its own id exactly, spaces and all (upstream #35886).
+    ids =
+      for {question, raw} <- Enum.zip(questions, params["questions"] || []) do
+        {question["id"], if(is_binary(raw["id"]), do: raw["id"], else: question["id"])}
+      end
+
     {:noreply, %{state | requests: Map.put(state.requests, request_id, {:question, id, ids})}}
   end
 
@@ -1195,10 +1203,16 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Codex takes each answered question's choices as strings; what is not text is left
   # out rather than failing the answer.
   defp codex_answers(answers, question_ids) when is_map(answers) do
+    native_ids =
+      Map.new(question_ids, fn
+        {shown, native} -> {shown, native}
+        id -> {id, id}
+      end)
+
     for {id, value} <- answers,
-        id in question_ids,
+        Map.has_key?(native_ids, id),
         into: %{},
-        do: {id, %{"answers" => choices(value)}}
+        do: {native_ids[id], %{"answers" => choices(value)}}
   end
 
   defp codex_answers(_answers, _question_ids), do: %{}
@@ -1388,7 +1402,9 @@ defmodule HalC2.Codex.ThreadRuntime do
     end)
     |> case do
       :ok ->
-        state = state |> Map.put(:last_turn, native_turn) |> Map.put(:turn, turn)
+        state =
+          state |> Map.put(:last_turn, native_turn) |> Map.put(:turn, turn) |> mcp_notices()
+
         observe_started(state)
         {opened, state} = Map.pop(state, :opened_model)
         {:ok, AppliedModel.record(state, opened)}
@@ -1991,6 +2007,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     case result do
       {:ok, %{"thread" => %{"id" => id}} = reply} ->
+        # Subagents a runtime gone since left showing live progress show none now.
+        if turn.native_thread_id,
+          do: HalC2.Orchestration.NativeSubagent.clear_progress(state.thread_id, "codex")
+
         {:ok, opened(state, id, reply)}
 
       {:error, reason} when turn.native_thread_id != nil ->
@@ -2161,8 +2181,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     # user's own config's included, rather than going ahead without their tools.
     servers = Map.put(servers, "mcp_optional_startup_grace_ms", @mcp_startup_grace_ms)
 
+    # Tool calls stop waiting on the detailed reasoning summary, whose sections then come
+    # whole (upstream #31149); Codex applies it on its built-in OpenAI provider only.
+    features = %{"concurrent_reasoning_summaries" => true}
+
     features =
-      if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
+      if state.workers_only,
+        do: Map.merge(features, %{"multi_agent" => false, "multi_agent_v2" => false}),
+        else: features
 
     {features, toggles} = capabilities_off(features, Map.get(turn, :denied_tools, []))
 
@@ -2555,7 +2581,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     interrupt_unwaited(state, thread, turn_id)
     entry = subagents[thread]
 
-    sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, "interrupted", entry[:final])
+    sub = finish_subagent(entry, "interrupted", entry[:final])
     entry = %{entry | sub: sub, done: true}
 
     %{state | subagents: Map.put(subagents, thread, entry)}
@@ -2612,8 +2638,11 @@ defmodule HalC2.Codex.ThreadRuntime do
             entry
           end
 
-        # The subagent's own work, in its child thread, as on the turn itself.
+        # The subagent's own work, in its child thread, as on the turn itself. Its row
+        # shows the command or tool it is running now (upstream #34862).
         {"item/started", %{"item" => %{"type" => "commandExecution", "id" => native} = item}} ->
+          entry = live_progress(entry, item["command"])
+
           %{
             entry
             | sub:
@@ -2625,6 +2654,10 @@ defmodule HalC2.Codex.ThreadRuntime do
                   %{"input" => item["command"] || "", "output" => ""}
                 )
           }
+
+        {"item/started", %{"item" => %{"type" => type} = item}}
+        when type in ["mcpToolCall", "dynamicToolCall"] ->
+          live_progress(entry, item["title"] || item["tool"] || item["toolName"])
 
         {"item/completed", %{"item" => %{"type" => "commandExecution", "id" => native} = item}} ->
           %{
@@ -2799,7 +2832,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        do: record_usage(state, params, "provider-turn:codex:#{native}")
 
   # An image Codex generates joins its turn's reply, also one it finishes after
-  # the turn ended (`HalC2.Codex.GeneratedImages`).
+  # the turn ended (`HalC2.Codex.GeneratedImages`), and shows as a tool call with its
+  # prompt that ends with the image, its failure or its cancellation (upstream
+  # 5be6bc99): the reply its images make is an item of its own, so it replaces no row.
   defp notification(
          "item/" <> event,
          %{"turnId" => turn_id, "item" => %{"type" => "imageGeneration"} = item} = params,
@@ -2809,17 +2844,39 @@ defmodule HalC2.Codex.ThreadRuntime do
     if params["threadId"] in [nil, state.native_thread_id] do
       case event do
         "started" ->
-          GeneratedImages.started(state, turn_id, item["id"])
+          state
+          |> image_row(turn_id, item)
+          |> GeneratedImages.started(turn_id, item["id"])
 
         "completed" ->
           state
           |> flush()
+          |> image_row(turn_id, item)
           |> hear_image(turn_id, item)
           |> GeneratedImages.completed(turn_id, item)
       end
     else
       state
     end
+  end
+
+  # An MCP server that failed to start says so in the thread (upstream #34771), now
+  # if a turn is under way, else when the next one starts; one that starts later
+  # is forgotten, so failing again says so again.
+  defp notification("mcpServer/startupStatus/updated", %{"name" => name} = params, state)
+       when is_binary(name) do
+    failures = Map.get(state, :mcp_failures, %{})
+
+    failures =
+      if params["status"] == "failed" do
+        error = if is_binary(params["error"]), do: String.trim(params["error"]), else: ""
+        error = if error == "", do: "MCP server #{name} failed to start.", else: error
+        Map.put_new(failures, name, %{error: error, shown: false})
+      else
+        Map.delete(failures, name)
+      end
+
+    state |> Map.put(:mcp_failures, failures) |> mcp_notices()
   end
 
   # Between a goal's turns, Codex's reports of the turn that ended are not the next one's.
@@ -2980,6 +3037,16 @@ defmodule HalC2.Codex.ThreadRuntime do
       else: state |> ensure_item(native, :assistant) |> buffer(native, "text", delta)
   end
 
+  # A new summary section starts its own paragraph; with `concurrent_reasoning_summaries`
+  # each section comes whole, one delta after its part (`config/2`).
+  defp notification(
+         "item/reasoning/summaryPartAdded",
+         %{"itemId" => native, "summaryIndex" => index},
+         state
+       )
+       when is_integer(index) and index > 0,
+       do: state |> ensure_item(native, :reasoning) |> buffer(native, "text", "\n\n")
+
   defp notification("item/reasoning/" <> _, %{"itemId" => native, "delta" => delta}, state),
     do: state |> ensure_item(native, :reasoning) |> buffer(native, "text", delta)
 
@@ -3083,6 +3150,21 @@ defmodule HalC2.Codex.ThreadRuntime do
        when is_binary(own) and id != own,
        do: state
 
+  # A hook that stopped the turn on purpose says why (upstream #27399): the turn, if
+  # Codex then ends it as interrupted, reads as stopped with that reason rather than
+  # "Stopped by the provider". Any event name counts, newer ones too (#35885).
+  defp notification(
+         "hook/completed",
+         %{"turnId" => turn_id, "run" => %{"status" => "stopped"} = run},
+         %{turn: %{native_turn_id: turn_id} = turn} = state
+       )
+       when is_binary(turn_id) do
+    case hook_stop_reason(run) do
+      nil -> state
+      reason -> %{state | turn: Map.put(turn, :stop_reason, reason)}
+    end
+  end
+
   defp notification("turn/completed", %{"turn" => turn}, state) do
     state = if Map.get(state, :context_lost), do: restore_now(state), else: state
 
@@ -3168,6 +3250,41 @@ defmodule HalC2.Codex.ThreadRuntime do
       "retryable" => nil,
       "resetAt" => reset
     }
+  end
+
+  # The MCP servers that failed to start and the thread has not been told of yet, each
+  # a notice in the turn under way.
+  defp mcp_notices(%{turn: %{native_turn_id: turn_id}} = state) when is_binary(turn_id) do
+    Enum.reduce(Map.get(state, :mcp_failures, %{}), state, fn
+      {name, %{shown: false, error: error} = failure}, state ->
+        native = "mcp-startup-failed:#{turn_id}:#{name}"
+
+        state
+        |> ensure_item(native, :notice, %{
+          "title" => "MCP server #{name} failed to start",
+          "message" => error
+        })
+        |> finish_item(native, "completed", & &1)
+        |> Map.update!(:mcp_failures, &Map.put(&1, name, %{failure | shown: true}))
+
+      _, state ->
+        state
+    end)
+  end
+
+  defp mcp_notices(state), do: state
+
+  defp hook_stop_reason(run) do
+    stops =
+      for %{"kind" => "stop", "text" => text} <- List.wrap(run["entries"]),
+          is_binary(text),
+          String.trim(text) != "",
+          do: String.trim(text)
+
+    event = if is_binary(run["eventName"]), do: run["eventName"], else: "unknown"
+    source = if is_binary(run["source"]) and run["source"] != "", do: " (#{run["source"]})"
+
+    if stops != [], do: "#{event} hook#{source}: #{Enum.join(stops, "\n")}"
   end
 
   # Whether a notification is of the turn under way, as the notification clauses that drop
@@ -3515,7 +3632,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     state = hear_unfinished_images(state)
     state = GeneratedImages.turn_ended(state, status, stream)
-    state = close_open_items(state, status)
+    state = state |> settle_searches(status) |> close_open_items(status)
     finish(state, status, failure)
 
     state
@@ -3746,6 +3863,47 @@ defmodule HalC2.Codex.ThreadRuntime do
       :ended ->
         interrupt_unwaited(state, state.native_thread_id, native)
         %{state | turn: nil, overload: nil, items: %{}}
+    end
+  end
+
+  # A web search Codex never reported the outcome of did not fail a turn that
+  # completed: it reads as cancelled (upstream #32177). A failed or interrupted
+  # turn's share its status, as its other open items do.
+  # A delegated child whose result its caller has is archived in Codex as it unloads, so
+  # finished children do not pile up in Codex's own recent conversations (upstream
+  # #34829). Resuming it later unarchives it (`fork_call/3`, `ensure_native_thread/2`).
+  # One whose result has not reached its caller is only unloaded; a failed archive too.
+  defp archive_delivered_child(%{native_thread_id: native, conn: conn} = state)
+       when is_binary(native) and conn != nil do
+    if HalC2.Orchestration.Delegation.delivered_child?(state.thread_id) do
+      try do
+        case Connection.call(conn, "thread/archive", %{"threadId" => native}, 5_000) do
+          {:ok, _} -> :ok
+          other -> Logger.warning("Codex did not archive #{native}: #{inspect(other)}")
+        end
+      catch
+        :exit, reason -> Logger.warning("Codex did not archive #{native}: #{inspect(reason)}")
+      end
+    end
+  end
+
+  defp archive_delivered_child(_state), do: :ok
+
+  defp settle_searches(state, "completed") do
+    searches = for {native, %{kind: :web} = item} <- state.items, into: %{}, do: {native, item}
+    if searches != %{}, do: close_open_items(%{state | items: searches}, "cancelled")
+    settle_images(state)
+  end
+
+  defp settle_searches(state, _status), do: settle_images(state)
+
+  # An image the turn ends still generating reads as cancelled with its prompt; plugins
+  # heard it already (`hear_unfinished_images/1`). One that arrives later reopens it.
+  defp settle_images(state) do
+    for {native, %{image: true, id: id}} <- state.items,
+        match?(%{"status" => "running"}, HalC2.Streams.get(state.thread_id, "turn-item", id)),
+        reduce: state do
+      state -> finish_item(state, native, "cancelled", & &1)
     end
   end
 
@@ -4074,7 +4232,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
-    state = state |> to_background() |> to_persistent() |> close_open_items("completed")
+    state =
+      state
+      |> to_background()
+      |> to_persistent()
+      |> settle_searches("completed")
+      |> close_open_items("completed")
+
     %{ids: ids} = turn = state.turn
     at = Entities.now()
 
@@ -4204,6 +4368,20 @@ defmodule HalC2.Codex.ThreadRuntime do
     :exit, reason -> {:error, reason}
   end
 
+  # What a native subagent is running now, on its row while it runs.
+  defp live_progress(entry, text) when is_binary(text) and text != "" do
+    sub = HalC2.Orchestration.NativeSubagent.progress(entry.sub, text)
+    Map.put(%{entry | sub: sub}, :progress, text)
+  end
+
+  defp live_progress(entry, _text), do: entry
+
+  # A subagent that ends no longer shows what it was running.
+  defp finish_subagent(entry, status, result) do
+    if entry[:progress], do: HalC2.Orchestration.NativeSubagent.progress(entry.sub, nil)
+    HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, result)
+  end
+
   # Ends every subagent still running, each in its own thread; ones that had
   # already ended keep how they ended.
   defp finish_subagents(state, status) do
@@ -4212,7 +4390,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         if entry.done do
           {thread, entry}
         else
-          sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, entry[:final])
+          sub = finish_subagent(entry, status, entry[:final])
           {thread, %{entry | sub: sub, done: true}}
         end
       end
@@ -4668,6 +4846,90 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp hear_image(state, _turn_id, _item), do: state
 
+  # An image's tool row: opened in the turn that generates it, and ended with how the
+  # image ended, also once its turn has (a late image reopens the row it cancelled).
+  defp image_row(state, turn_id, %{"id" => native} = item) do
+    done? = item["status"] != "inProgress" and item["status"] != nil
+
+    case state do
+      %{turn: %{native_turn_id: ^turn_id}} when not done? ->
+        if Map.has_key?(state.items, native) do
+          state
+        else
+          state
+          |> ensure_item(native, :tool, image_fields(item))
+          |> then(&put_in(&1.items[native][:image], true))
+        end
+
+      %{turn: %{native_turn_id: ^turn_id}} ->
+        state = ensure_item(state, native, :tool, image_fields(item))
+        status = if image_failure(item), do: "failed", else: "completed"
+
+        finish_item(state, native, status, &Map.merge(&1, image_fields(item, status)))
+
+      _ ->
+        late_image_row(state, turn_id, item)
+    end
+  end
+
+  defp late_image_row(state, turn_id, %{"id" => native} = item) do
+    case get_in(Map.get(state, :images, %{}), [turn_id, :ids]) do
+      nil ->
+        state
+
+      ids ->
+        status = if image_failure(item), do: "failed", else: "completed"
+        id = HalC2.Orchestration.TurnWriter.item_id(ids, native)
+        at = Entities.now()
+
+        commit(state, fn stream ->
+          [
+            HalC2.StreamState.get(stream, "turn-item")[id] &&
+              Orchestration.upsert(
+                stream,
+                "turn-item",
+                id,
+                &Map.merge(&1, Map.merge(image_fields(item, status), %{"updatedAt" => at}))
+              )
+          ]
+        end)
+
+        state
+    end
+  end
+
+  defp image_fields(item) do
+    input =
+      %{
+        "prompt" => item["revisedPrompt"],
+        "transparent_background" => item["transparentBackground"]
+      }
+      |> Map.reject(fn {_key, value} -> value in [nil, ""] end)
+
+    %{"title" => "Generate image", "toolName" => "image_gen.imagegen", "input" => input}
+  end
+
+  defp image_fields(item, status) do
+    output =
+      %{
+        "status" => status,
+        "savedPath" => item["savedPath"],
+        "fileId" => item["fileId"],
+        "failure" => image_failure(item)
+      }
+      |> Map.reject(fn {_key, value} -> value in [nil, ""] end)
+
+    item |> image_fields() |> Map.merge(%{"status" => status, "output" => output})
+  end
+
+  defp image_failure(%{"failure" => %{"message" => message}}) when is_binary(message), do: message
+
+  defp image_failure(%{"failure" => failure}) when is_binary(failure) and failure != "",
+    do: failure
+
+  defp image_failure(%{"status" => "failed"}), do: "Image generation failed."
+  defp image_failure(_item), do: nil
+
   # The images the turn ends still generating: plugins hear each as the turn's, still
   # `inProgress`, before the turn ends, for it used Codex's image tool whether or not
   # the image ever arrives.
@@ -4852,8 +5114,8 @@ defmodule HalC2.Codex.ThreadRuntime do
               {Map.put(subagents, thread, %{entry | sub: sub}), finished}
             else
               sub =
-                HalC2.Orchestration.NativeSubagent.finish(
-                  sub,
+                finish_subagent(
+                  %{entry | sub: sub},
                   status,
                   agent["message"] || entry[:final]
                 )

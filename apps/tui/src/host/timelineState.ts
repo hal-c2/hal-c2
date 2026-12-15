@@ -59,6 +59,7 @@ import {
   markdownLines,
   plainText,
   styled,
+  wrapChunks,
   type StyledText,
   wrapChunks,
 } from "./styledText.ts";
@@ -90,6 +91,8 @@ export interface TimelineView {
   readonly expandedMessages: ReadonlySet<string>;
   /** Commands opened into their output, by turn item id. */
   readonly openCommands: ReadonlySet<string>;
+  /** Tool calls opened into their output and the images they returned, by turn item id. */
+  readonly openCalls: ReadonlySet<string>;
   /** Collapsed changed-files folders, keyed by checkpoint turn count. */
   readonly collapsedDirs: ReadonlyMap<number, ReadonlySet<string>>;
   /** End of the mounted window; null follows the latest row. */
@@ -107,6 +110,7 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
   expandedFolds: new Set(),
   expandedMessages: new Set(),
   openCommands: new Set(),
+  openCalls: new Set(),
   collapsedDirs: new Map(),
   windowEnd: null,
 };
@@ -1236,10 +1240,26 @@ function workGroupLines(
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const notice = noticeMessage(entry);
+  if (notice !== null) return noticeLines(entry, notice, ctx);
   if (entry.childThreadId)
     return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
-  if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
+  if (entry.diff) {
+    return [
+      line(text, "diff.item", { id: entry.id }),
+      ...changedFileLines(entry.item).map((file) =>
+        line(
+          styled(chunk(`    ${clip(file, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim })),
+          "diff.item",
+          { id: entry.id },
+        ),
+      ),
+    ];
+  }
   const item = entry.item;
+  const images = toolImages(item);
+  if (item && images.length > 0 && typeof item.id === "string")
+    return toolCallLines(item, text, images, ctx);
   if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
   const id = item.id;
   const open = ctx.view.openCommands.has(id);
@@ -1260,6 +1280,106 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       line(styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim }))),
     ),
   ];
+}
+
+/**
+ * The files of one patch over several files, one line each: `+ added`,
+ * `- deleted`, `~ edited`, and a rename as `~ new ← old`. A one-file change
+ * has none; its row names the file.
+ */
+function changedFileLines(item: WorkLogEntry["item"]): string[] {
+  const changes = item?.type === "file_change" && Array.isArray(item.changes) ? item.changes : [];
+  if (changes.length < 2) return [];
+  return changes.flatMap((change: { operation?: unknown; path?: unknown; oldPath?: unknown }) => {
+    if (typeof change?.path !== "string") return [];
+    const mark = change.operation === "add" ? "+" : change.operation === "delete" ? "-" : "~";
+    const from = typeof change.oldPath === "string" ? ` ← ${change.oldPath}` : "";
+    return [`${mark} ${change.path}${from}`];
+  });
+}
+
+type ToolImage = ImageAttachment | { readonly error: string };
+
+/**
+ * The images a tool call returned, which the MC saved as thread attachments: blocks
+ * of a dynamic tool's output, an MCP tool's `images`, or its `attachments`. An image
+ * the MC could not save is named by its error.
+ */
+function toolImages(item: WorkLogEntry["item"]): ToolImage[] {
+  if (item?.type !== "dynamic_tool") return [];
+  const record = item as Record<string, unknown>;
+  const blocks = [record.output, record.images, record.attachments].flatMap((part) =>
+    Array.isArray(part) ? part : [],
+  );
+  return blocks.flatMap((block: Record<string, unknown> | null): ToolImage[] => {
+    if (block?.type !== "image") return [];
+    if (typeof block.id === "string")
+      return [
+        {
+          id: block.id,
+          name: typeof block.name === "string" ? block.name : "image",
+          sizeBytes: typeof block.sizeBytes === "number" ? block.sizeBytes : 0,
+        },
+      ];
+    return typeof block.error === "string" ? [{ error: block.error }] : [];
+  });
+}
+
+/** A tool's text output: the text blocks beside its images. */
+function toolText(item: WorkLogEntry["item"]): string[] {
+  const output = (item as Record<string, unknown> | undefined)?.output;
+  if (!Array.isArray(output)) return [];
+  return output.flatMap((block: Record<string, unknown> | null) =>
+    typeof block?.text === "string" ? block.text.split("\n") : [],
+  );
+}
+
+/** A tool call that returned images opens into its text output and the images, as a message's show. */
+function toolCallLines(
+  item: NonNullable<WorkLogEntry["item"]>,
+  text: StyledText,
+  images: ToolImage[],
+  ctx: RowContext,
+): TimelineLine[] {
+  const id = String(item.id);
+  const head = line(text, "call.toggle", { id });
+  if (!ctx.view.openCalls.has(id)) return [head];
+  const width = Math.max(8, ctx.width - 6);
+  const dim = (row: string) =>
+    line(styled(chunk(`    ${clip(row, width)}`, { fg: ctx.palette.dim })));
+  const indent = (rows: TimelineLine[]) =>
+    rows.map((row) => ({ ...row, text: styled(chunk("    "), ...row.text.chunks) }));
+  return [
+    head,
+    ...toolText(item).map(dim),
+    ...images.flatMap((image) =>
+      "error" in image
+        ? [dim(`Image unavailable: ${image.error}`)]
+        : indent(attachmentLines(image, width, ctx)),
+    ),
+  ];
+}
+
+/** A titled notice's message (an MCP server's error), which its row cannot fit beside the title. */
+function noticeMessage(entry: WorkLogEntry): string | null {
+  const item = entry.item;
+  if (item?.type !== "system_notice" || typeof item.message !== "string") return null;
+  const message = item.message.trim();
+  const title = typeof item.title === "string" ? item.title.trim() : "";
+  return message !== "" && title !== "" && title !== message ? message : null;
+}
+
+/** A titled notice: its title (and the keys it offers), then its whole message under it. */
+function noticeLines(entry: WorkLogEntry, message: string, ctx: RowContext): TimelineLine[] {
+  const detail = entry.detail ?? "";
+  const hints = detail.endsWith(message)
+    ? detail.slice(0, -message.length).replace(/ · $/, "")
+    : "";
+  const head = toolRow(entry, ctx, { label: workLogLabel(entry), preview: hints || null });
+  const body = wrapChunks([chunk(message, { fg: ctx.palette.dim })], ctx.width - 6).map((row) =>
+    line(styled(chunk("    "), ...row)),
+  );
+  return [line(head), ...body];
 }
 
 /** The last lines of an output: what an opened command shows. */
@@ -1315,8 +1435,9 @@ function callShown(
     };
   }
   if (item?.type === "file_change" && typeof item.fileName === "string") {
+    const files = Array.isArray(item.changes) ? item.changes.length : 0;
     return {
-      label: workspaceRelative(item.fileName, ctx.workspaceRoot),
+      label: files > 1 ? `${files} files` : workspaceRelative(item.fileName, ctx.workspaceRoot),
       preview: entry.detail ?? null,
     };
   }

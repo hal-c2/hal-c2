@@ -968,13 +968,14 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "Codex is started with its subagent features left on", context do
-    refute get_in(codex_thread_config(context), ["features"])
+    features = get_in(codex_thread_config(context), ["features"])
+    refute Map.has_key?(features, "multi_agent") or Map.has_key?(features, "multi_agent_v2")
     context
   end
 
   step "Codex is started with its subagent features turned off", context do
-    assert get_in(codex_thread_config(context), ["features"]) ==
-             %{"multi_agent" => false, "multi_agent_v2" => false}
+    assert %{"multi_agent" => false, "multi_agent_v2" => false} =
+             get_in(codex_thread_config(context), ["features"])
 
     context
   end

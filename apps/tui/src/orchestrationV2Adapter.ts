@@ -340,12 +340,21 @@ function itemSummary(item: OrchestrationV2TurnItem): string {
   if (item.type === "reasoning") return reasoningLabel(item);
   // A request the provider is trying again is a retry, not the turn's failure.
   if (item.type === "error" && item.retry) return "Provider retry";
+  // A stop's message says who stopped the turn and why (a hook's reason); its title only "Interrupted".
+  if (
+    (item.type === "run_interrupt_result" || item.type === "run_interrupt_request") &&
+    item.message?.trim()
+  ) {
+    return item.message.trim();
+  }
   if (item.title?.trim()) return item.title.trim();
   switch (item.type) {
     case "command_execution":
       return "Ran command";
     case "file_change":
-      return `Changed ${item.fileName}`;
+      return (item.changes?.length ?? 0) > 1
+        ? `Changed ${item.changes!.length} files`
+        : `Changed ${item.fileName}`;
     case "file_search":
       return isFileRead(item) ? "Read file" : "Searched files";
     case "web_search":
@@ -441,7 +450,12 @@ function itemPayload(
         detail: diff === null ? undefined : diffStatLabel(diff),
         itemType: item.type,
         status,
-        data: { item: { path: item.fileName } },
+        // One patch over several files opens as one review of them all.
+        data: {
+          item: {
+            path: (item.changes?.length ?? 0) > 1 ? `${item.changes!.length} files` : item.fileName,
+          },
+        },
         ...(diff === null ? {} : { diff }),
       };
     }
@@ -623,7 +637,12 @@ function presentActivity(
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
     // The call as the MC sent it, which a settled group's summary reads.
-    payload: { ...itemPayload(item, projection), turnItem: item },
+    // A call its turn ended before it finished (a search left open) reads as cancelled.
+    payload: {
+      ...(item.status === "cancelled" ? { statusLabel: "Cancelled" } : {}),
+      ...itemPayload(item, projection),
+      turnItem: item,
+    },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,

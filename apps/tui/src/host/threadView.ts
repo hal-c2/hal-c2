@@ -1244,6 +1244,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "command.toggle":
         toggleCommand(String(field(payload, "id")));
         return true;
+      case "call.toggle":
+        setView({ openCalls: toggled(view.openCalls, String(field(payload, "id"))) });
+        return true;
       case "timeline.fold.toggle":
         setView({ expandedFolds: toggled(view.expandedFolds, String(field(payload, "id"))) });
         return true;

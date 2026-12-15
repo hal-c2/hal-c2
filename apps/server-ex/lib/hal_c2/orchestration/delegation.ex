@@ -225,6 +225,27 @@ defmodule HalC2.Orchestration.Delegation do
     end)
   end
 
+  @doc """
+  Whether thread `thread_id` is an app-owned delegated child that completed and whose
+  result its caller has (delivered or acknowledged): its provider's own conversation is
+  done with, so a provider that lists conversations may archive it when it unloads
+  (`HalC2.Codex.ThreadRuntime`'s release). One whose result has not reached its caller
+  yet is kept as it is.
+  """
+  def delivered_child?(thread_id) do
+    with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}} <-
+           StreamState.get(stream(thread_id), "thread")[thread_id],
+         %{"origin" => "app_owned", "status" => "completed"} = task <-
+           Enum.find(
+             StreamState.list(stream(parent_id), "subagent"),
+             &(&1["childThreadId"] == thread_id)
+           ) do
+      get_in(task, ["completionDelivery", "state"]) in ["delivered", "acknowledged"]
+    else
+      _ -> false
+    end
+  end
+
   @doc "How long a `mode: \"wait\"` call waits for `timeout_ms`: 1 ms to an hour, 10 minutes by default."
   def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 600_000), 1), 3_600_000)
 
