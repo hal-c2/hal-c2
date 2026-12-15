@@ -594,6 +594,11 @@ defmodule HalC2Plugins.CodeReview do
       # whether a trigger came meanwhile: one is told once at a time, and once more
       # when that call failed and a trigger came while it was under way.
       untaking: %{},
+      # The withdrawals of reviews gone from here (the user discarded one, say) before
+      # the machines that took them answered, by key, as the review kept them
+      # (`"untakes"`, with its `"repository"` and `"number"`), until each machine
+      # answers (`discard/2`, #2755).
+      discarded: loaded.discarded,
       # Whether this machine could open review sandboxes at the last look; a peer
       # hears when it comes to (`started/0`).
       sandboxes: false
@@ -756,7 +761,7 @@ defmodule HalC2Plugins.CodeReview do
       if settings["host"] != old["host"] do
         reviews = Map.reject(state.reviews, fn {_key, review} -> review["status"] == "ready" end)
 
-        %{state | reviews: reviews, looked: System.monotonic_time(), poll_until: nil}
+        %{forget(state, reviews) | looked: System.monotonic_time(), poll_until: nil}
         |> look_again()
       else
         state
@@ -1173,7 +1178,7 @@ defmodule HalC2Plugins.CodeReview do
 
       {review, reviews} ->
         lister = review["threadId"] && state.lister
-        state = %{state | reviews: reviews}
+        state = forget(state, reviews)
         state = if lister, do: list_threads(state), else: state
         {:reply, {:ok, review, lister}, state |> pump() |> changed()}
     end
@@ -1436,8 +1441,11 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:withdrawn, key, node, args}, _from, state) do
     state =
       case state.reviews[key] do
-        %{} = review -> state |> put(untaking(review, node, args["ask"])) |> changed()
-        nil -> state
+        %{} = review ->
+          state |> put(untaking(review, node, args["ask"])) |> changed()
+
+        nil ->
+          state |> discard(untaking(Map.put(args, "key", key), node, args["ask"])) |> changed()
       end
 
     {:reply, :ok, tell_untake(state, key, node, args)}
@@ -1596,17 +1604,12 @@ defmodule HalC2Plugins.CodeReview do
     state = %{state | untaking: untaking}
     entry = %{"node" => node, "ask" => ask}
 
-    case {result, state.reviews[key]} do
-      {:answered, %{"untakes" => [_ | _] = untakes} = review} ->
-        if entry in untakes do
-          left = with [] <- List.delete(untakes, entry), do: nil
-          {:noreply, state |> put(Map.put(review, "untakes", left)) |> changed()}
-        else
-          {:noreply, state}
-        end
-
-      {:answered, _review} ->
+    case {result, keeping(state, key, entry)} do
+      {:answered, nil} ->
         {:noreply, state}
+
+      {:answered, kept} ->
+        {:noreply, state |> untaken(key, kept, entry) |> changed()}
 
       _failed when again ->
         {:noreply, untake_again(state, key, node, ask)}
@@ -2499,9 +2502,8 @@ defmodule HalC2Plugins.CodeReview do
       end
 
     state = %{
-      state
-      | reviews: reviews,
-        problem: found.problem,
+      forget(state, reviews)
+      | problem: found.problem,
         unwatched: found.unwatched,
         checked_at: now(),
         looked: found.at,
@@ -3191,13 +3193,69 @@ defmodule HalC2Plugins.CodeReview do
   # Tells `node` again of the withdrawal of the take `ask`, while the review keeps it
   # and the two are connected.
   defp untake_again(state, key, node, ask) do
-    with %{"untakes" => [_ | _] = untakes} = review <- state.reviews[key],
-         true <- %{"node" => node, "ask" => ask} in untakes and connected?(node) do
-      tell_untake(state, key, node, untake_args(review, ask))
-    else
-      _ -> state
+    case keeping(state, key, %{"node" => node, "ask" => ask}) do
+      {_, review} ->
+        if connected?(node),
+          do: tell_untake(state, key, node, untake_args(review, ask)),
+          else: state
+
+      nil ->
+        state
     end
   end
+
+  # What keeps the withdrawal `entry` of `key`: its review, or what was kept of a
+  # review of it that is gone (`discard/2`).
+  defp keeping(state, key, entry) do
+    Enum.find_value([reviews: state.reviews, discarded: state.discarded], fn {kept, held} ->
+      with %{"untakes" => [_ | _] = untakes} = review <- held[key],
+           true <- entry in untakes,
+           do: {kept, review},
+           else: (_ -> nil)
+    end)
+  end
+
+  # `entry` answered: what kept it forgets it, and what was kept of a review that is
+  # gone goes with its last withdrawal.
+  defp untaken(state, _key, {:reviews, review}, entry) do
+    left = with [] <- List.delete(review["untakes"], entry), do: nil
+    put(state, Map.put(review, "untakes", left))
+  end
+
+  defp untaken(state, key, {:discarded, review}, entry) do
+    case List.delete(review["untakes"], entry) do
+      [] -> %{state | discarded: Map.delete(state.discarded, key)}
+      left -> put_in(state.discarded[key]["untakes"], left)
+    end
+  end
+
+  # `state` with `reviews` for its reviews. One it no longer has, discarded by the
+  # user, or not started and gone with its pull request or the host, keeps what it
+  # still owes the machines that took it (`discard/2`).
+  defp forget(state, reviews) do
+    state.reviews
+    |> Map.drop(Map.keys(reviews))
+    |> Map.values()
+    |> Enum.reduce(%{state | reviews: reviews}, &discard(&2, &1))
+  end
+
+  # A review gone from this machine still owes the machines that took it their
+  # withdrawals (`"untakes"`): they are kept apart from it, told and forgotten as the
+  # review's were, so a machine away when it went still drops what the user stopped.
+  defp discard(state, %{"untakes" => [_ | _] = untakes} = review) do
+    %{"untakes" => kept} =
+      Map.get(state.discarded, review["key"], %{"untakes" => []})
+
+    held = %{
+      "repository" => review["repository"],
+      "number" => review["number"],
+      "untakes" => Enum.uniq(kept ++ untakes)
+    }
+
+    %{state | discarded: Map.put(state.discarded, review["key"], held)}
+  end
+
+  defp discard(state, _review), do: state
 
   defp untake_args(review, ask),
     do: %{"repository" => review["repository"], "number" => review["number"], "ask" => ask}
@@ -3246,7 +3304,8 @@ defmodule HalC2Plugins.CodeReview do
   defp untake_withdrawn(state, nodes) do
     nodes = MapSet.new(nodes, &to_string/1)
 
-    for {key, %{"untakes" => [_ | _] = untakes} = review} <- state.reviews,
+    for {key, %{"untakes" => [_ | _] = untakes} = review} <-
+          Enum.concat(state.reviews, state.discarded),
         %{"node" => node, "ask" => ask} <- untakes,
         node in nodes,
         reduce: state do
@@ -5273,7 +5332,8 @@ defmodule HalC2Plugins.CodeReview do
         machines: machines,
         bindings: bindings,
         trusted_warnings: warnings,
-        trusted_host: saved["trustedHost"]
+        trusted_host: saved["trustedHost"],
+        discarded: discarded(saved["discarded"])
       }
     else
       _ ->
@@ -5285,10 +5345,20 @@ defmodule HalC2Plugins.CodeReview do
           machines: %{},
           bindings: %{},
           trusted_warnings: %{},
-          trusted_host: nil
+          trusted_host: nil,
+          discarded: %{}
         }
     end
   end
+
+  defp discarded(saved) when is_map(saved) do
+    for {key, %{"repository" => repository, "number" => number, "untakes" => [_ | _] = untakes}} <-
+          saved,
+        into: %{},
+        do: {key, %{"repository" => repository, "number" => number, "untakes" => untakes}}
+  end
+
+  defp discarded(_saved), do: %{}
 
   # `%{server => %{login => value}}` as saved, keeping the values `keep?` accepts.
   defp per_server(saved, keep?) when is_map(saved) do
@@ -5313,7 +5383,8 @@ defmodule HalC2Plugins.CodeReview do
         "machines" => state.machines,
         "trustedBindings" => state.bindings,
         "trustedWarnings" => state.trusted_warnings,
-        "trustedHost" => state.settings["host"]
+        "trustedHost" => state.settings["host"],
+        "discarded" => state.discarded
       })
     )
 
