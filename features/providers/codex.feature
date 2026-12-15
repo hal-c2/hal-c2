@@ -1886,7 +1886,7 @@ Feature: Codex
     When Codex fails to start
     Then the thread's error shows the DNS error ahead of the generic one
   # Upstream #34320: changing Codex's auth.json on disk did not trigger a re-probe of Codex sign-in status.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex is re-probed when its auth.json changes
     Given Codex was previously probed as not signed in
     When Codex's "auth.json" changes on disk
@@ -1961,7 +1961,7 @@ Feature: Codex
 
   # Upstream #35004: a signed-out Codex instance with its own CODEX_HOME gave the bare login hint,
   # which signed in the default home instead.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A signed-out Codex instance with its own home names CODEX_HOME in its hint
     Given a Codex instance configured with its own home directory is not signed in
     When the user checks its status

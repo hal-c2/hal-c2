@@ -802,6 +802,10 @@ for line in sys.stdin:
     # fails once while the FAKE_CODEX_CONSUME_FAIL file exists.
     elif method == "account/read":
         kind = os.environ.get("FAKE_CODEX_ACCOUNT", "chatgpt")
+        # "login" signs in only while $CODEX_HOME/auth.json (or ~/.codex's) exists.
+        if kind == "login":
+            home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+            kind = "chatgpt" if os.path.exists(os.path.join(home, "auth.json")) else "none"
         # FAKE_CODEX_PLAN is the planType the account reports (default "pro").
         account = None if kind == "none" else {"type": kind, "email": "me@example.com", "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
         send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})

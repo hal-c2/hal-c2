@@ -152,6 +152,22 @@ defmodule HalC2.ProviderUsageLimits.Codex do
   defp label("monthly"), do: "Monthly"
 
   @doc """
+  What a signed-out Codex CLI tells the user: run `codex login`, with `CODEX_HOME`
+  set to the instance's own home when it has one, since the bare command signs in
+  Codex's default home.
+  """
+  def signed_out(instance) do
+    case HalC2.Codex.Home.login_home(instance) do
+      nil ->
+        "Codex CLI is not authenticated. Run `codex login` and try again."
+
+      home ->
+        "Codex CLI is not authenticated. Run `codex login` with CODEX_HOME set to " <>
+          JSON.encode!(home) <> " and try again."
+    end
+  end
+
+  @doc """
   Reads the signed-in account's limits. An API key account has none (`unsupported`);
   a failed read is `probeFailed` with a short reason clients may show.
   """
@@ -176,7 +192,7 @@ defmodule HalC2.ProviderUsageLimits.Codex do
             "message" =>
               if(managed?,
                 do: HalC2.Codex.ChatGpt.seen(instance, nil),
-                else: "Codex CLI is not authenticated. Run `codex login` and try again."
+                else: signed_out(instance)
               )
           })
 
