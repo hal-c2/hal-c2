@@ -983,8 +983,12 @@ flows/plugin-flows.feature: The user duplicates a plugin's flow from the editor
 flows/plugin-flows.feature: The user resets a plugin's flow from the editor
 flows/plugin-flows.feature: The user resets one node from the editor
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
+mc/orchestration/runs.feature: A Stop the agent does not answer within 15 seconds says so and offers Force stop
 mc/orchestration/runs.feature: A failed turn keeps the output it had already produced
 mc/orchestration/runs.feature: A provider retry is recorded as a retry
+mc/orchestration/runs.feature: Force stop ends the turn and kills the thread's own agent
+mc/orchestration/runs.feature: Stopping a run whose provider turn already finished ends it [Force stop]
+mc/orchestration/runs.feature: Stopping a run whose provider turn already finished ends it [Stop]
 mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
 mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
 mc/platform/openshell.feature: Settings installs OpenShell and shows each step

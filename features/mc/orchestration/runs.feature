@@ -818,7 +818,7 @@ Feature: Runs and turns
 
   # Upstream #28520: a run whose provider turn had already completed stayed running through Stop and
   # Force stop, and every later message stayed queued until the server restarted.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @priority-high
   Scenario Outline: Stopping a run whose provider turn already finished ends it
     Given "t1" has a run still running whose provider turn already completed
     When the user chooses "<stop>"
@@ -835,7 +835,7 @@ Feature: Runs and turns
 
   # Upstream #27252: under kernel memory throttling every provider froze for hours; Stop waited on
   # the provider with no time limit and queued every later action of the thread behind it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @priority-high
   Scenario: A Stop the agent does not answer within 15 seconds says so and offers Force stop
     Given "t1" has a running turn whose provider does not answer
     When the user presses Stop
@@ -845,7 +845,7 @@ Feature: Runs and turns
     And later actions on "t1" are not held behind the Stop
 
   # Upstream #27252
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @priority-high
   Scenario: Force stop ends the turn and kills the thread's own agent
     Given the user was offered "Force stop" for "t1"
     When the user chooses "Force stop"
