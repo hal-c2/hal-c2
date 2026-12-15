@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Runs the k-th of n slices of the MC's test files, in a memory-capped cgroup:
-# `mc-test-chunk.sh <k> <n>`, from apps/server-ex, k counting from 1. With `--list` after
-# them it prints the slice's files instead, one a line.
+# `mc-test-chunk.sh <k> <n>`, from apps/server-ex, k counting from 1.
 #
 # The MC tests job lost its runner mid-suite with no log at all (#2675). A step's log
 # reaches GitHub when the step ends, so the job runs the suite as n steps: the chunks that
@@ -16,10 +15,6 @@ mapfile -t all < <(find test -name '*_test.exs' -not -path 'test/steps/*' | LC_A
 from=$(((k - 1) * ${#all[@]} / n))
 to=$((k * ${#all[@]} / n))
 files=("${all[@]:from:to-from}")
-if [ "${3:-}" = --list ]; then
-  printf '%s\n' "${files[@]}"
-  exit 0
-fi
 
 echo "mc-test-chunk: chunk $k of $n, files $((from + 1))-$to of ${#all[@]}:"
 printf '  %s\n' "${files[@]}"

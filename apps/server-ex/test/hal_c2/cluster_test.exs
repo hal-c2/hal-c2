@@ -2,6 +2,7 @@ defmodule HalC2.ClusterTest do
   # Starts a second BEAM MC with its own store and joins it to this one.
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.PeerEnv
   alias HalC2.Test.WsClient
 
   @moduletag :tmp_dir
@@ -29,11 +30,12 @@ defmodule HalC2.ClusterTest do
         name: :"hal_c2_peer#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
-        args: code_path_args()
+        args: code_path_args(),
+        env: PeerEnv.os_env(Path.join(dir, "b-user"))
       })
 
-    # A peer MC does not read Mix config, so it gets the MC settings directly.
-    for {key, value} <- [start_mc: true, home: Path.join(dir, "b"), port: 0],
+    # A peer MC does not read Mix config, so it gets the tests' settings directly.
+    for {key, value} <- PeerEnv.app_env(start_mc: true, home: Path.join(dir, "b"), port: 0),
         do: :ok = :erpc.call(b, Application, :put_env, [:hal_c2, key, value])
 
     {:ok, _} = :erpc.call(b, Application, :ensure_all_started, [:hal_c2])
@@ -41,6 +43,24 @@ defmodule HalC2.ClusterTest do
   end
 
   defp code_path_args, do: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+
+  # A peer MC boots with the tests' settings, not a user's: it runs no login shell,
+  # no systemd user scope and no durable program, reaches no provider CLI or update
+  # check, and reads none of the developer's sign-ins. The MC tests job lost its
+  # runner in this file's first peer boot once every MC ran the login shell (#2675).
+  test "a peer MC runs with the tests' settings", %{b: b, tmp_dir: dir} do
+    for name <- ["GH_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"],
+        do: assert(:erpc.call(b, System, :get_env, [name]) =~ dir, name)
+
+    for {key, value} <- [
+          login_shell: false,
+          scope_runner: :disabled,
+          durable_programs: false,
+          provider_update_checks: false,
+          text_claude_command: "hal-c2-test-no-claude"
+        ],
+        do: assert(:erpc.call(b, Application, :get_env, [:hal_c2, key]) == value, "#{key}")
+  end
 
   # A plugin that defers to its peers learns that an MC from before `Host.peer/3`
   # named its machine does not run it, rather than counting it as out of reach.
@@ -399,10 +419,11 @@ defmodule HalC2.ClusterTest do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        args: code_path_args() ++ [~c"-setcookie", ~c"#{Node.get_cookie()}"]
+        args: code_path_args() ++ [~c"-setcookie", ~c"#{Node.get_cookie()}"],
+        env: PeerEnv.os_env(Path.join(dir, "c-user"))
       })
 
-    for {key, value} <- [start_mc: true, home: Path.join(dir, "c"), port: 0],
+    for {key, value} <- PeerEnv.app_env(start_mc: true, home: Path.join(dir, "c"), port: 0),
         do: :ok = :peer.call(peer, Application, :put_env, [:hal_c2, key, value])
 
     # A boot on a busy machine takes longer than the call's own 5 seconds.
