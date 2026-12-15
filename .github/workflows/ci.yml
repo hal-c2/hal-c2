@@ -298,13 +298,13 @@ jobs:
     permissions:
       contents: read
       actions: write # the fail-fast step cancels the run
-    # The sum of the steps' own limits: the eight test chunks' 10 each, the build's 15, the
+    # The sum of the steps' own limits: the eight test chunks' 20 each, the build's 15, the
     # three install steps' (fuse3, bubblewrap, ripgrep) 10 each, and 5 for checkout, setup
     # and the helper builds. So a stalled download can't cancel a passing suite (at 15 one
     # was cancelled as it finished, #1494), and a step's own limit always fires first and
     # keeps its log. The slowest recent whole suite took 892 s; each chunk ends by listing
     # its slowest tests and modules.
-    timeout-minutes: 130
+    timeout-minutes: 210
     env:
       MIX_ENV: test
       HAL_C2_TEST_SLOWEST: 10
