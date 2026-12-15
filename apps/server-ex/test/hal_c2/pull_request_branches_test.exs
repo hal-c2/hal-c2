@@ -27,6 +27,39 @@ defmodule HalC2.PullRequestBranchesTest do
     assert {{:ok, nil}, true} = Task.await(reader)
   end
 
+  test "a reader asking past a time does not share a read that began before it" do
+    test = self()
+    clock = :atomics.new(1, signed: true)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    fetch = fn _cwd, _branch ->
+      send(test, {:fetching, self()})
+
+      receive do
+        {:answer, answer} -> answer
+      end
+    end
+
+    start_supervised!({Branches, fetch: fetch})
+    :atomics.put(clock, 1, 1_000)
+    slow = Task.async(fn -> Branches.lookup("/a", "x") end)
+    assert_receive {:fetching, first}
+
+    # The pull request is opened, and a reader asks past it.
+    :atomics.put(clock, 1, 2_000)
+    since = Branches.now()
+    newer = Task.async(fn -> Branches.lookup("/a", "x", fresh: since) end)
+    assert_receive {:fetching, second}
+    send(second, {:answer, {:ok, %{"number" => 2, "state" => "open"}}})
+    assert {{:ok, %{"number" => 2}}, true} = Task.await(newer)
+
+    # The slow read lands last: its caller gets it, and what is held stays the newer one.
+    send(first, {:answer, {:ok, nil}})
+    assert {{:ok, nil}, true} = Task.await(slow)
+    assert {{:ok, %{"number" => 2}}, false} = Branches.lookup("/a", "x", fresh: since)
+  end
+
   test "a change forgets the pull request held for a checkout whose remote host is not gh's" do
     url = "https://github.com/O/R/pull/7"
     fetch = fn _cwd, _branch -> {:ok, %{"number" => 7, "state" => "open", "url" => url}} end
