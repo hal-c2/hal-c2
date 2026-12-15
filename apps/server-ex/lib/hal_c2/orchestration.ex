@@ -2431,8 +2431,10 @@ defmodule HalC2.Orchestration do
       input["threadId"] in [nil, ""] and pending_upload?(input["initialMessage"]) ->
         {:error, "Uploaded attachments need a thread id at launch."}
 
+      # A project whose clone has not landed takes no threads, launched or created.
       true ->
-        do_launch_thread(input, opts)
+        with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
+             do: do_launch_thread(input, opts)
     end
   end
 
@@ -2470,11 +2472,18 @@ defmodule HalC2.Orchestration do
     reuse? = input["reuseExistingThread"] == true
     command = message && first_message(thread_id, input, message)
 
-    # A new worktree's first message is recorded with the thread, as a run preparing
-    # it, so a retry of the launch that finds the thread finds its message too.
+    # The first message is recorded with the thread, so a client never sees the thread
+    # without its run, and a message refused leaves no empty thread behind. A new
+    # worktree's waits as a run preparing it; a retry of the launch that finds the
+    # thread finds its message too. One that opens a plan is sent after the thread,
+    # as `dispatch/1` claims the plan first.
     in_worktree =
-      if command && strategy["type"] == "worktree",
-        do: in_worktree(thread_id, thread, command)
+      cond do
+        command == nil -> nil
+        strategy["type"] == "worktree" -> in_worktree(thread_id, thread, command)
+        command["sourcePlanRef"] == nil -> in_place(thread_id, command)
+        true -> nil
+      end
 
     # A new thread whose first message no turn could take is not made: it would sit
     # empty. A launch repeated after its thread was made is answered as it was.
@@ -2534,6 +2543,15 @@ defmodule HalC2.Orchestration do
        ),
        do: :ok
 
+  # A first message sent in place keeps what it claimed, but for a long text's file the
+  # message does not name (`drop_unnamed/2`); a resend names its first copies.
+  defp release_unused_worktree_claims(
+         {:ok, :in_place, _command, {_uploads, _attachments, folded}},
+         {:ok, _created, {:in_place, command, {:ok, decided}}}
+       )
+       when decided != :sent,
+       do: drop_unnamed(command["threadId"], folded)
+
   # The folded files come from `HalC2.Attachments.path/1`: `safe_id?` ids created by this
   # launch inside the attachments directory.
   # sobelow_skip ["Traversal.FileModule"]
@@ -2565,8 +2583,19 @@ defmodule HalC2.Orchestration do
 
     launched = StreamState.with_changes(state, [{kind, id, patch}])
 
-    {changes, decided} = decide_message(launched, thread_id, command)
-    {Enum.reject([change], &is_nil/1) ++ changes, {:ok, created, {project, command, decided}}}
+    decide =
+      if project == :in_place,
+        do: &decide_dispatch/3,
+        else: &decide_message/3
+
+    case decide.(launched, thread_id, command) do
+      # A thread made for a message it cannot take is not made.
+      {_changes, {:error, _} = refused} when created == :created ->
+        {[], refused}
+
+      {changes, decided} ->
+        {Enum.reject([change], &is_nil/1) ++ changes, {:ok, created, {project, command, decided}}}
+    end
   end
 
   defp reusable?(state, thread, project_id) do
@@ -2578,8 +2607,17 @@ defmodule HalC2.Orchestration do
 
   # The first message is a command of its own (`<commandId>:initial-message`),
   # answered once like any client command.
+  # Without a message id of its own, it takes one from the launch's command, so a retry
+  # of the launch names the message it already sent.
   defp first_message(thread_id, input, message) do
-    Map.merge(message, %{
+    message
+    |> then(
+      &if(is_binary(input["commandId"]) and &1["messageId"] in [nil, ""],
+        do: Map.put(&1, "messageId", "message:launch:#{input["commandId"]}"),
+        else: &1
+      )
+    )
+    |> Map.merge(%{
       "type" => "message.dispatch",
       "commandId" => "#{input["commandId"]}:initial-message",
       "threadId" => thread_id,
@@ -2602,6 +2640,18 @@ defmodule HalC2.Orchestration do
 
         nil ->
           dispatch_once(command)
+
+        # Recorded with the thread rather than dispatched, so its command is answered
+        # from a receipt like one `dispatch_once/1` ran.
+        {:in_place, command, {:ok, _} = decided} ->
+          outcome = dispatched(thread_id, command, decided)
+
+          with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
+            key = "command-receipt:" <> id
+            put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+          end
+
+          outcome
 
         {project, command, {:ok, {:prepared, run_id}}} ->
           :ok = HalC2.WorktreeSetup.start(thread_id, run_id, project, strategy, command["text"])
@@ -2648,6 +2698,26 @@ defmodule HalC2.Orchestration do
         |> Map.put("workspacePreparation", %{"type" => "worktree"})
 
       {:ok, project, command, {uploads, attachments, folded}}
+    end
+  end
+
+  # The first message sent in the thread's own workspace, its attachments claimed as
+  # `dispatch/1` claims them, with what `release_unused_worktree_claims/2` cleans up when
+  # the launch does not record it.
+  defp in_place(_thread_id, %{"messageId" => "import:" <> _ = id}),
+    do: {:error, "Message id '#{id}' uses the reserved imported-session namespace."}
+
+  defp in_place(_thread_id, %{"dispatchMode" => %{"type" => "defer_start"}}),
+    do: {:error, "Only a thread launch can defer a message's start."}
+
+  defp in_place(thread_id, command) do
+    command = Map.put_new_lazy(command, "messageId", fn -> Entities.new_id("message") end)
+    uploads = command["attachments"] || []
+
+    with {:ok, attachments} <- HalC2.Attachments.claim(thread_id, uploads),
+         {:ok, command} <- claimed(thread_id, command, attachments) do
+      folded = (command["attachments"] || []) -- attachments
+      {:ok, :in_place, command, {uploads, attachments, folded}}
     end
   end
 
