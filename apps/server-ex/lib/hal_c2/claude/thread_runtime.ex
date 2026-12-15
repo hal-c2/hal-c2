@@ -561,6 +561,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   # named by ids from this runtime's own state (its work, background commands and
   # subagents), which a replacement runtime never reuses, so its writes to the shared
   # thread stream cannot touch the new runtime's work.
+  #
+  # A runtime holding a wake whose run is queued (`wake/2`) leaves only its session:
+  # stopped, the wake's messages would be gone before its run replays them. The next
+  # turn opens a new session (`:kept`, a new conversation's `leave_conversation`), and
+  # the wake's run replays what Claude said, cut short as at the session's exit.
+  def handle_call(:release, _from, %{turn: nil, wake: %{buffer: [_ | _]} = wake} = state) do
+    state = end_work(state, "interrupted")
+    if state.session, do: GenServer.stop(state.session)
+
+    {:reply, :kept,
+     %{
+       state
+       | session: nil,
+         session_id: nil,
+         permission_mode: nil,
+         wake: %{wake | open: false}
+     }}
+  end
+
   def handle_call(:release, _from, %{turn: nil} = state) do
     Registry.unregister(HalC2.Claude.Registry, state.thread_id)
     {:stop, {:shutdown, :released}, :ok, state}
