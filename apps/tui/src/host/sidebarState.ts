@@ -195,6 +195,8 @@ function sidebarStatus(thread: TuiThreadShell): ShellSidebarThreadStatus {
       return "working";
     case "error":
       return "failed";
+    case "limited":
+      return "limited";
     default:
       return "ready";
   }

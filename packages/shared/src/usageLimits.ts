@@ -20,6 +20,50 @@ import {
 
 import * as DateTime from "effect/DateTime";
 
+/** Where a ChatGPT plan's usage settings are. */
+export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
+/** ChatGPT's code for a personal plan's limit on use in other apps. */
+export const CHATGPT_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded";
+/** A ChatGPT Business admin caps plan use in other apps; only the admin can raise it. */
+export const CHATGPT_WORKSPACE_USAGE_LIMIT_CODE =
+  "subscription_sharing_workplace_individual_usage_limit_exceeded";
+/** OpenAI's partner guidelines fix this wording; the user sends it to their admin themselves. */
+export const CHATGPT_WORKSPACE_ADMIN_REQUEST =
+  "I've reached the limit for using my ChatGPT plan in HAL-C2. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
+
+/** Which ChatGPT plan limit a thread stopped on: each recovers its own way. */
+export type ChatGptLimit = "personal" | "workspace";
+
+/** The ChatGPT limit a thread's `lastErrorCode` names, or null for any other error. */
+export function chatGptLimitOf(code: string | null | undefined): ChatGptLimit | null {
+  if (code === CHATGPT_USAGE_LIMIT_CODE) return "personal";
+  if (code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE) return "workspace";
+  return null;
+}
+
+/**
+ * The one notice a ChatGPT limit shows, as OpenAI's partner guidelines give it
+ * (pingdotgg/t3code#23361, #25341): a personal plan says when to retry and
+ * offers its usage settings, a workspace member is offered a request for the admin.
+ */
+export function chatGptLimitNotice(
+  limit: ChatGptLimit,
+  resetDescription: string,
+): { readonly title: string; readonly description: string; readonly action: string } {
+  return limit === "workspace"
+    ? {
+        title: "ChatGPT usage limit reached",
+        description:
+          "You've reached your workspace's limit for using your ChatGPT plan in other apps.",
+        action: "Copy request for admin",
+      }
+    : {
+        title: "ChatGPT usage limit reached",
+        description: resetDescription,
+        action: "Manage usage",
+      };
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

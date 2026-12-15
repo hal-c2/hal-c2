@@ -4,6 +4,7 @@ import type {
   TimestampFormat,
 } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
+import { CHATGPT_WORKSPACE_ADMIN_REQUEST, chatGptLimitOf } from "@hal-c2/shared/usageLimits";
 
 import {
   approvalKey,
@@ -273,7 +274,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       message,
       key,
       usageLimit:
-        row.lastErrorClass === "usage_limit" ? { resetAt: row.usageLimitResetAt ?? null } : null,
+        row.lastErrorClass === "usage_limit"
+          ? {
+              resetAt: row.usageLimitResetAt ?? null,
+              chatGpt: chatGptLimitOf(row.lastErrorCode),
+            }
+          : null,
       dismissed: dismissedErrors.get(detail.id) === key,
     };
   };
@@ -1241,6 +1247,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.fold.toggle":
         setView({ expandedFolds: toggled(view.expandedFolds, String(field(payload, "id"))) });
         return true;
+      // A ChatGPT Business limit: the request the user sends their workspace admin.
+      case "timeline.error.copyAdminRequest": {
+        if (options.copyToClipboard?.(CHATGPT_WORKSPACE_ADMIN_REQUEST)) {
+          store.setStatus("Request copied · Send it to your workspace admin.", "success");
+        } else {
+          store.setStatus("Could not copy the request. Try again.", "warning");
+        }
+        return true;
+      }
       case "timeline.error.dismiss":
       case "timeline.error.show": {
         const error = threadError();

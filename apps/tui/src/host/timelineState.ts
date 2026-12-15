@@ -48,6 +48,11 @@ import type { AttachmentPreview, AttachmentPreviews } from "./attachmentPreviews
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
+  CHATGPT_USAGE_URL,
+  type ChatGptLimit,
+  chatGptLimitNotice,
+} from "@hal-c2/shared/usageLimits";
+import {
   chunk,
   markdownBlockLines,
   type CodeColouring,
@@ -55,6 +60,7 @@ import {
   plainText,
   styled,
   type StyledText,
+  wrapChunks,
 } from "./styledText.ts";
 
 // The conversation as published under `timeline` (port of MessagesTimeline):
@@ -108,7 +114,11 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
 /** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
 export interface TimelineError {
   readonly message: string;
-  readonly usageLimit: { readonly resetAt: string | null } | null;
+  readonly usageLimit: {
+    readonly resetAt: string | null;
+    /** A ChatGPT plan's limit for other apps (`chatGptLimitOf`), which has its own recovery. */
+    readonly chatGpt?: ChatGptLimit | null;
+  } | null;
   /** The user dismissed this failure (its run and message); another one shows again. */
   readonly dismissed: boolean;
 }
@@ -426,7 +436,46 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
   }
 
   const error = showingLatest ? input.error : null;
-  if (error) {
+  const chatGpt = error && !error.dismissed ? (error.usageLimit?.chatGpt ?? null) : null;
+  if (error && chatGpt) {
+    // A ChatGPT plan's limit: one notice, its plan's recovery inside it.
+    const reset = error.usageLimit?.resetAt;
+    const notice = chatGptLimitNotice(
+      chatGpt,
+      reset
+        ? `retry at ${formatDayAwareTimestamp(reset, ctx.timestampFormat, input.nowMs)}`
+        : "Reset time unavailable; retry manually",
+    );
+    items.push(
+      item(
+        "error",
+        "notice",
+        width,
+        [
+          line(styled(chunk(`⚠ ${notice.title}`, { fg: palette.warning })), null, null, {
+            action: "timeline.error.dismiss",
+            payload: null,
+            text: styled(chunk("✕ dismiss", { fg: palette.dim })),
+          }),
+          ...wrapChunks([chunk(notice.description, { fg: palette.dim })], width - 2).map((chunks) =>
+            line(styled(chunk("  "), ...chunks)),
+          ),
+          // A personal plan's usage settings open as any link does; the admin's request is copied.
+          chatGpt === "personal"
+            ? line(
+                styled(chunk("  "), chunk(`→ ${notice.action}`, { fg: palette.accent })),
+                "link.open",
+                { url: CHATGPT_USAGE_URL },
+              )
+            : line(
+                styled(chunk("  "), chunk(`→ ${notice.action}`, { fg: palette.accent })),
+                "timeline.error.copyAdminRequest",
+              ),
+        ],
+        { marginTop: 1 },
+      ),
+    );
+  } else if (error) {
     const reset = error.usageLimit?.resetAt;
     items.push(
       item(
