@@ -330,8 +330,23 @@ defmodule HalC2.CodeReviewPropTest do
     replay(carried_then_pushed(hold: true))
   end
 
+  # The same with the plugin restarted while the carried run is held at its fetch: the
+  # run queued again still came from the new push, so it carries the review (#2720).
+  # With no review limits, which would hold back the run queued again as a third start.
+  test "a rebase held at its fetch when the plugin restarts carries the review" do
+    replay(
+      [
+        {:save, [{"reviewsPerAuthorPerDay", 0}]},
+        {:save, [{"reviewsPerRepositoryPerDay", 0}]}
+      ] ++ carried_then_pushed(hold: true, crash: true)
+    )
+  end
+
   defp carried_then_pushed(opts) do
-    {hold, release} = if opts[:hold], do: {[{:hold, [true]}], [{:hold, [false]}]}, else: {[], []}
+    crash = if opts[:crash], do: [{:crash, []}], else: []
+
+    {hold, release} =
+      if opts[:hold], do: {[{:hold, [true]}], crash ++ [{:hold, [false]}]}, else: {[], []}
 
     [
       {:save, [{"reviewNewPushes", true}]},
@@ -1376,13 +1391,13 @@ defmodule HalC2.CodeReviewPropTest do
 
   # A run held at its fetch, before it claimed the commit, started no agent: the plugin
   # ended or turned off queues it again as it loads its reviews (#2661), in the order
-  # of their keys.
+  # of their keys, still from a new push if it was (a rebase it may carry).
   defp requeue_held(m) do
     m.held_runs
     |> Enum.sort()
     |> Enum.reduce(%{m | held_runs: []}, fn {key, k}, m ->
       case m.reviews[key] do
-        %{status: :running, run: ^k} = r -> queue(m, key, r.asked)
+        %{status: :running, run: ^k} = r -> queue(m, key, r.asked, r.pushed)
         _ -> m
       end
     end)

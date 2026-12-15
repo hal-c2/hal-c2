@@ -481,7 +481,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     frequency(
       [{2, {:call, __MODULE__, :hold_take, [false]}}] ++
         if(stopped, do: [], else: [{3, {:call, __MODULE__, :stop, [key]}}]) ++
-        if(not m.hold and m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: [])
+        if(crash_while_taken?(m), do: [{1, {:call, __MODULE__, :crash, []}}], else: [])
     )
   end
 
@@ -614,7 +614,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         not stopped and not Enum.any?(m.reviews, &(elem(&1, 1).status == :queued))
 
       {:crash, []} ->
-        not m.hold and m.crashes < 2
+        crash_while_taken?(m)
 
       _ ->
         false
@@ -630,6 +630,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   def precondition(m, {:call, _, :reconnect, []}), do: not m.laptop
   def precondition(m, {:call, _, :crash, []}), do: not m.hold and m.crashes < 2
   def precondition(_m, _call), do: true
+
+  # A crash while the laptop holds a take, of a review not stopped. The take of a
+  # stopped review outlives the run that asked for it with nothing asking again, which
+  # `parked/0` would count as a run held here, so the crash would wait out `@hang_ms`;
+  # nor does the model say what the laptop has once it answers that take.
+  defp crash_while_taken?(%{handing: {_, stopped}} = m),
+    do: not stopped and not m.hold and m.crashes < 2
 
   def next_state(m, _result, call), do: m |> step(call) |> elem(0)
 
