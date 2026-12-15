@@ -2026,7 +2026,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     ]
 
     with {:ok, opts} <- in_sandbox(opts, turn, state),
-         :ok <- startable(opts[:command], opts[:env], turn),
+         :ok <- startable(opts[:command], opts[:env], opts[:cd], turn),
          {:ok, session} <- Session.start_link(opts) do
       spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
 
@@ -2050,20 +2050,24 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Skipped where the command does not run here (a sandboxed review, an agent
   # sandbox) and where the prelude does not wrap (Windows).
   # A bare name is looked for on the PATH the program starts with: the turn's
-  # (the project's environment, the instance's variables) over the MC's.
-  defp startable(_command, _env, %{sandbox: true}), do: :ok
-  defp startable(_command, _env, %{contain: contain}) when contain != nil, do: :ok
+  # (the project's environment, the instance's variables) over the MC's. A relative
+  # path, on PATH or as the command, is from the directory it starts in.
+  defp startable(_command, _env, _cd, %{sandbox: true}), do: :ok
+  defp startable(_command, _env, _cd, %{contain: contain}) when contain != nil, do: :ok
 
-  defp startable([exe | _], env, _turn) when is_binary(exe) do
+  defp startable([exe | _], env, cd, _turn) when is_binary(exe) do
     if elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32,
       do: :ok,
-      else: startable_exe(exe, env)
+      else: startable_exe(exe, env, cd || File.cwd!())
   end
 
-  defp startable(_command, _env, _turn), do: :ok
+  defp startable(_command, _env, _cd, _turn), do: :ok
 
-  defp startable_exe(exe, env) do
-    found = if String.contains?(exe, "/"), do: exe, else: on_path(exe, spawn_path(env))
+  defp startable_exe(exe, env, cd) do
+    found =
+      if String.contains?(exe, "/"),
+        do: Path.expand(exe, cd),
+        else: on_path(exe, spawn_path(env), cd)
 
     case found && File.stat(found) do
       {:ok, %{type: :regular}} -> :ok
@@ -2083,11 +2087,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  defp on_path(exe, path) do
+  defp on_path(exe, path, cd) do
     (path || "/bin:/usr/bin")
     |> String.split(":")
-    |> Enum.map(&if(&1 == "", do: ".", else: &1))
-    |> Enum.map(&Path.join(&1, exe))
+    |> Enum.map(&Path.join(Path.expand(&1, cd), exe))
     |> Enum.find(&match?({:ok, %{type: :regular}}, File.stat(&1)))
   end
 

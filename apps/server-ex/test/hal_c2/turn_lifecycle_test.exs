@@ -140,6 +140,20 @@ defmodule HalC2.TurnLifecycleTest do
     await_statuses(thread_id, ["completed"])
   end
 
+  # A command relative to a directory starts from the turn's, as the spawn does.
+  test "a Claude turn whose binary is relative to the turn's directory starts", %{work: work} do
+    bin = Path.join(work, "rel-bin")
+    File.mkdir_p!(bin)
+    claude = Path.join(bin, "hal-c2-rel-claude")
+    File.write!(claude, "#!/bin/sh\nexec python3 -u #{sh(@fake_claude)} \"$@\"\n")
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, ["./rel-bin/hal-c2-rel-claude"])
+
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+  end
+
   # An interrupt pinned to a run stops that run's turn only: its caller read the
   # run as active, and a newer turn can have taken the thread's session before
   # the interrupt reaches it (#403).
