@@ -913,20 +913,18 @@ Feature: Scheduled tasks
     # only issues carrying a label instead of waking on every comment.
     @mc @priority-low
     Scenario Outline: A webhook filter over a list matches by its elements
-      Given a webhook task with the filter "body.issue.labels[].name <filter>"
+      Given a webhook task with the filter "body.issue.labels[].name <op> <value>"
       When a request arrives whose issue is labelled <labels>
       Then the task <runs>
 
-      # One column for the filter: the runner drops an empty cell, so an `exists` row
-      # with no value would shift its columns.
       Examples:
-        | filter                 | labels                      | runs                 |
-        | equals needs more info | "bug" and "needs more info" | runs                 |
-        | equals needs more info | "bug"                       | filters the delivery |
-        | startsWith needs       | "needs more info"           | runs                 |
-        | notEquals bug          | "bug" and "needs more info" | filters the delivery |
-        | notEquals bug          | "needs more info"           | runs                 |
-        | exists                 | nothing                     | filters the delivery |
+        | op         | value           | labels                      | runs                 |
+        | equals     | needs more info | "bug" and "needs more info" | runs                 |
+        | equals     | needs more info | "bug"                       | filters the delivery |
+        | startsWith | needs           | "needs more info"           | runs                 |
+        | notEquals  | bug             | "bug" and "needs more info" | filters the delivery |
+        | notEquals  | bug             | "needs more info"           | runs                 |
+        | exists     |                 | nothing                     | filters the delivery |
 
     # Upstream #23414: an exists filter over a list of objects threw the objects away before
     # checking, so an issue with labels failed it.
