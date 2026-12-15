@@ -3320,7 +3320,8 @@
         "projectId": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             {
               "type": "null"
@@ -3388,17 +3389,6 @@
           "anyOf": [
             {
               "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "projectId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
             },
             {
               "type": "null"
