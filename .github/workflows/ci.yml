@@ -365,10 +365,12 @@ jobs:
 
       # Not `--slowest`: it turns on `--trace`, which runs one module at a time without timeouts.
       # Its own limit, under the job's: a step that runs out fails with its log kept, where
-      # the job's limit throws the log away (#2675).
+      # the job's limit throws the log away (#2675). In a memory-capped cgroup, so a run
+      # that eats the runner's memory fails here with its log too, instead of starving the
+      # runner (mc-capped.sh).
       - name: Test
         timeout-minutes: 30
-        run: mix test
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test'
         env:
           HAL_C2_TEST_SLOWEST: 25
 
