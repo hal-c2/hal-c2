@@ -25,6 +25,7 @@ defmodule HalC2.Orchestration do
   # How long a restart waits for the run it interrupted to end (`await_restart/3`).
   @restart_end_ms 30_000
   @active_statuses ~w(preparing starting running waiting)
+  @not_interruptible "This run is not interruptible: it has already failed."
 
   # The built-in runtimes' registries, in the order a release visits them. One
   # list for stopping, releasing and checking: a registry missed by the check
@@ -1939,6 +1940,15 @@ defmodule HalC2.Orchestration do
           "retryable" => true
         })
 
+      # An image whose file is gone would reach the provider as nothing.
+      HalC2.Attachments.unreadable?(Map.get(turn, :attachments)) ->
+        HalC2.Orchestration.TurnWriter.abandon(
+          thread_id,
+          turn.ids.run,
+          "failed",
+          HalC2.Orchestration.TurnWriter.start_failure(nil, {:refused, :attachment_unreadable})
+        )
+
       # A sandboxed thread whose driver cannot run there, or whose sandbox is gone.
       reason =
           Map.get(turn, :sandbox) && HalC2.OpenShell.Review.refusal(thread_id, turn.ids.driver) ->
@@ -2128,6 +2138,7 @@ defmodule HalC2.Orchestration do
     turn = refresh_provider_thread(thread_id, turn)
     # What plugins add to a new conversation, or what the one it resumes was given.
     turn = HalC2.Orchestration.RunShape.apply(thread_id, turn)
+    prepare_hook(thread_id)
 
     case restore_worktree(thread_id) do
       :ok ->
@@ -2140,10 +2151,19 @@ defmodule HalC2.Orchestration do
         # which would go on in the conversation it holds. A session that does not stop
         # (busy after all) keeps its work, and the run fails saying so.
         with :ok <- leave_conversation(thread_id, turn),
-             :ok <- reseat(thread_id, turn) do
-          :ok = leave_others(thread_id, turn)
-          :ok = start_turn(thread_id, turn)
+             :ok <- reseat(thread_id, turn),
+             :ok <- leave_others(thread_id, turn),
+             :ok <- open_and_start(thread_id, turn) do
+          :ok
         else
+          {:error, {:open_session, error}} ->
+            HalC2.Orchestration.TurnWriter.abandon(
+              thread_id,
+              turn.ids.run,
+              "failed",
+              open_failure(turn, error)
+            )
+
           {:error, why} ->
             HalC2.Orchestration.TurnWriter.abandon(
               thread_id,
@@ -2174,6 +2194,37 @@ defmodule HalC2.Orchestration do
       )
   end
 
+  # Tests fail a run's preparation here: `{module, function, args}`, called with the
+  # thread.
+  defp prepare_hook(thread_id) do
+    case Application.get_env(:hal_c2, :prepare_hook) do
+      {m, f, a} -> apply(m, f, a ++ [thread_id])
+      nil -> :ok
+    end
+  end
+
+  # The provider's runtime starting the turn: a runtime that could not be started (the
+  # provider's session refused, or crashed opening) is `{:open_session, error}`. One that
+  # stopped on the way exits, as before.
+  defp open_and_start(thread_id, turn) do
+    case start_turn(thread_id, turn) do
+      :ok -> :ok
+      other -> {:error, {:open_session, other}}
+    end
+  rescue
+    error in HalC2.Streams.Unrecorded -> reraise error, __STACKTRACE__
+    error -> {:error, {:open_session, error}}
+  end
+
+  defp open_failure(%{queued: true} = turn, error), do: start_failure(turn, :error, error)
+
+  defp open_failure(turn, _error) do
+    HalC2.Orchestration.TurnWriter.start_failure(
+      HalC2.ThreadMove.provider_name(turn.ids.instance),
+      {:open_session, nil}
+    )
+  end
+
   # A queued message whose provider could not start says why in its timeline
   # (`TurnWriter`'s queued start failure): the user was not there when it was sent.
   defp start_failure(%{queued: true} = turn, kind, reason) do
@@ -2189,8 +2240,15 @@ defmodule HalC2.Orchestration do
     )
   end
 
-  defp start_failure(_turn, _kind, _reason),
+  defp start_failure(_turn, :exit, _reason),
     do: HalC2.Orchestration.TurnWriter.start_failure(nil, :closed)
+
+  defp start_failure(_turn, :error, %HalC2.Streams.Unrecorded{}),
+    do: HalC2.Orchestration.UserFacingErrors.turn_failure(:database)
+
+  # The MC's own error getting the run ready: its text is for the log, not the run.
+  defp start_failure(_turn, _kind, _reason),
+    do: HalC2.Orchestration.UserFacingErrors.turn_failure(:preparation)
 
   # The built-in runtimes keep their conversation for as long as they run; a provider
   # plugin starts a new one for a turn with `new_conversation: true`. The session is
@@ -3638,9 +3696,17 @@ defmodule HalC2.Orchestration do
              do: instance
       end
 
-    if cannot,
-      do: {:error, HalC2.Orchestration.UserFacingErrors.capability_message(cannot, :interrupt)},
-      else: {:error, "no running turn"}
+    cond do
+      cannot ->
+        {:error, HalC2.Orchestration.UserFacingErrors.capability_message(cannot, :interrupt)}
+
+      # A failed run has nothing left to stop, whether or not it reached its provider.
+      run["status"] == "failed" ->
+        {:error, @not_interruptible}
+
+      true ->
+        {:error, "no running turn"}
+    end
   end
 
   defp dispatch_message(thread_id, command) do

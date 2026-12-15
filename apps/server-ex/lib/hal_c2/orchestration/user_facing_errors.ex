@@ -89,6 +89,30 @@ defmodule HalC2.Orchestration.UserFacingErrors do
       else: message
   end
 
+  # What a failed run tells the user when the provider gave no reason of its
+  # own, or refused for a reason the MC knows: what went wrong and what to do.
+  # Ported from upstream T3 Code #16303 and #26782.
+  @turn_failures %{
+    attachment_unreadable: "An attachment could not be read. Attach it again.",
+    previous_turn_active: "The previous turn is still running. Wait for it to finish.",
+    open_session:
+      "The provider session could not be opened. Check that the provider is installed and signed in, then retry the turn.",
+    resume_thread:
+      "The provider conversation could not be resumed. Retry the turn; if it keeps failing, check the provider and server logs.",
+    turn_start:
+      "The provider could not start this turn. Retry the turn; if it keeps failing, check the provider setup and server logs.",
+    event_stream:
+      "The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.",
+    database:
+      "The MC could not write its database. Check free disk space and that its data folder is writable, then retry the turn.",
+    preparation: "Run preparation failed.",
+    internal: "Provider turn failed."
+  }
+
+  @doc "The message a run that failed for `cause` shows."
+  @spec turn_failure(atom) :: String.t()
+  def turn_failure(cause), do: Map.fetch!(@turn_failures, cause)
+
   @doc "The refusal for `capability`, in the provider instance's name."
   @spec capability_message(String.t(), atom) :: String.t()
   def capability_message(instance, capability),

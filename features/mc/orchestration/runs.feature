@@ -256,7 +256,7 @@ Feature: Runs and turns
     Then the run is failed, and its error ends with "It said:\nConfig files in mise.toml are not trusted."
 
   # Upstream #16303: known reasons a provider refused a turn were hidden behind a generic failure.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A turn the provider refuses to start says why
     Given the provider refuses to start the turn of "t1" because <cause>
     Then the run is failed with "<message>"
@@ -525,7 +525,7 @@ Feature: Runs and turns
       | the user stops the turn while it is retrying | Provider retry stopped |
 
   # Upstream #26782: a database that could not be written during a turn read as "Provider turn failed."
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A failed turn says what the user can do about it
     When a turn of "t1" fails because <cause>
     Then the run fails with "<message>"
@@ -536,9 +536,15 @@ Feature: Runs and turns
       | the provider's conversation could not be resumed        | The provider conversation could not be resumed. Retry the turn; if it keeps failing, check the provider and server logs. |
       | the provider could not start the turn                   | The provider could not start this turn. Retry the turn; if it keeps failing, check the provider setup and server logs.   |
       | the provider's event stream closed mid-turn             | The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.  |
-      | the MC cannot tell whether handed-over history arrived  | HAL-C2 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.       |
       | the MC cannot write its database while recording it     | The MC could not write its database. Check free disk space and that its data folder is writable, then retry the turn.    |
       | of an internal error the provider did not explain       | Provider turn failed.                                                                                                    |
+
+    # The MC resends or replaces a handoff it cannot confirm (`HalC2.Orchestration.Handoff`)
+    # rather than fail the run, so no run fails this way yet.
+    @backlog
+    Examples:
+      | cause                                                   | message                                                                                                                  |
+      | the MC cannot tell whether handed-over history arrived  | HAL-C2 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.       |
 
   @mc @priority-high
   Scenario Outline: A failure message never shows credentials
@@ -740,7 +746,7 @@ Feature: Runs and turns
     When the user interrupts the run without a reason
     Then the run records an item titled "Interrupt requested" saying "Interrupt requested"
 
-  @backlog @mc
+  @mc
   Scenario: Interrupting a run that has no provider conversation is refused
     Given "t1" has a run that never reached a provider conversation
     When the user interrupts that run
@@ -794,7 +800,7 @@ Feature: Runs and turns
     Then the run fails with "This provider does not support context compaction."
     And "t1" can take its next message
 
-  @backlog @mc
+  @mc
   Scenario: A run the MC cannot prepare fails with a short message
     Given the MC hits an internal error while getting the run of "t1" ready
     When the user sends "Hi" to "t1"
@@ -999,7 +1005,7 @@ Feature: Runs and turns
 
   # Upstream #23650: when an invalid provider event failed schema decoding, logging the error
   # triggered a second schema validation failure that obscured the original cause.
-  @backlog @mc
+  @mc
   Scenario: An invalid provider event reports its event type and original validation cause cleanly
     Given a provider emits an event that fails schema validation
     When the MC handles that invalid provider event

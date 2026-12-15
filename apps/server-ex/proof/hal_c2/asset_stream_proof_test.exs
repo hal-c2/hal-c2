@@ -29,6 +29,8 @@ defmodule HalC2.AssetStreamProofTest do
       "HalC2.Attachments.copy/2" => @storage,
       "HalC2.Attachments.path/1" => @storage,
       "HalC2.Attachments.read/1" => @storage,
+      "HalC2.Attachments.unreadable?/1" =>
+        "checks that a turn's images still have files before the turn starts; it reads, never changes, the files the model tracks",
       "HalC2.Attachments.valid_id?/1" => @storage,
       "HalC2.Attachments.prompt_text/2" => @storage,
       "HalC2.Attachments.window_notes/1" => @storage,

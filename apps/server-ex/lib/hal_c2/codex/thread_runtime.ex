@@ -27,7 +27,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.Codex.{GeneratedImages, Goals}
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, TurnWatch, Unrecorded}
+  alias HalC2.Orchestration.{AppliedModel, Entities, TurnWatch, Unrecorded, UserFacingErrors}
   alias HalC2.JsonRpc.Connection
   alias HalC2.Subprocess.Durable
 
@@ -55,7 +55,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 60_000)
 
   @queued_stop "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
-  @leftover_running "The previous turn is still running. Wait for it to finish."
+  @leftover_running UserFacingErrors.turn_failure(:previous_turn_active)
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -646,11 +646,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   def handle_info({:json_rpc, conn, _message}, %{conn: current} = state) when conn != current,
     do: {:noreply, state}
 
-  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state) do
-    params = params || %{}
-    if method == "thread/tokenUsage/updated", do: spent(state, params)
-    {:noreply, notification(method, params, state)}
-  end
+  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state),
+    do: {:noreply, notified(method, params || %{}, state)}
 
   # A turn held for a left-over one (`stop_leftover/1`) has not started: what Codex asks
   # meanwhile is the left-over turn's, and is answered as between turns.
@@ -1154,9 +1151,11 @@ defmodule HalC2.Codex.ThreadRuntime do
     turn_begun(begin_turn(state, state.turn))
   rescue
     error in HalC2.Streams.Unrecorded ->
+      Logger.error("the store refused run #{state.turn.ids.run}'s start: #{error.message}")
+
       TurnWatch.unrecorded(state.thread_id, state.turn.ids.run, %{
         at: Entities.now(),
-        failure: "The turn could not be saved: #{error.message}",
+        failure: UserFacingErrors.turn_failure(:database),
         provider_turn: nil,
         leftover: leftover
       })
@@ -1842,9 +1841,18 @@ defmodule HalC2.Codex.ThreadRuntime do
         end
 
       true ->
-        {:error, reason, state}
+        {:error, step_failure(:resume_thread, reason), state}
     end
   end
+
+  # A step of starting a turn that Codex refused, for `TurnWriter.start_failure/2`; an
+  # exited app-server stays what it is.
+  defp step_failure(_step, :closed), do: :closed
+
+  defp step_failure(_step, %{"message" => "Codex App Server process exited" <> _} = exit),
+    do: exit
+
+  defp step_failure(step, reason), do: {step, reason}
 
   defp active_writer?(%{"code" => -32600, "message" => message}) when is_binary(message),
     do: String.contains?(message, "already has an active writer")
@@ -2057,7 +2065,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         end
 
       {:error, reason} ->
-        {:error, reason, state}
+        {:error, step_failure(:turn_start, reason), state}
     end
   end
 
@@ -2861,6 +2869,22 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp notification(_method, _params, state), do: state
+
+  # A notification whose params are not the shape its method has is reported once, by
+  # its method and what was wrong with it, and skipped: the turn goes on, rather than
+  # the runtime crashing on it and the run failing for a reason that hides it
+  # (upstream #23650).
+  defp notified(method, params, state) do
+    if method == "thread/tokenUsage/updated", do: spent(state, params)
+    notification(method, params, state)
+  rescue
+    error in [ArgumentError, BadMapError, FunctionClauseError, KeyError, Protocol.UndefinedError] ->
+      Logger.error(
+        "codex sent an invalid #{inspect(method)} notification: #{Exception.format_banner(:error, error, __STACKTRACE__)}"
+      )
+
+      state
+  end
 
   # Whether a notification is of the turn under way, as the notification clauses that drop
   # the others have it: none is between turns or a goal's turns, nor another turn's item.

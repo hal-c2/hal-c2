@@ -4,7 +4,7 @@
 # creates the file NAME ("edit NAME" reports a change to it; "run command", "indent", "fill", "fail" and "say" are below;
 # steering with "say ..." ends a waiting turn with that answer). "where are we" says which native thread
 # the turn ran on and whether handed-off history or merged work came with the message; "exit before
-# starting" makes the process exit on turn/start, and "refuse to start" refuses it. With FAKE_CODEX_LOG set, every request the MC sends
+# starting" makes the process exit on turn/start, and "refuse to start" refuses it ("... without a reason" with no message). With FAKE_CODEX_LOG set, every request the MC sends
 # is appended to that file as one JSON line, and every answer to our own requests as
 # {"method": "response", "params": {"id": ..., "result": ...}}; while the file FAKE_CODEX_REJECT_STEER
 # names exists, turn/steer is refused, and while FAKE_CODEX_HOLD_STEER's exists it waits. "stream ..." turns pace themselves by gate files
@@ -348,6 +348,9 @@ for line in sys.stdin:
         send({"id": mid, "result": {"data": [{"cwd": cwds, "skills": skills} for cwds in params.get("cwds", [])]}})
     elif method == "feedback/upload":
         send({"id": mid, "result": {"threadId": f"feedback-for-{params['threadId']}"}})
+    # FAKE_CODEX_RESUME_SILENT refuses every resume with no message.
+    elif method == "thread/resume" and os.environ.get("FAKE_CODEX_RESUME_SILENT"):
+        send({"id": mid, "error": {"code": -32603}})
     elif method == "thread/resume" and os.environ.get("FAKE_CODEX_RESUME_ERROR"):
         send({"id": mid, "error": {"code": -32600, "message": os.environ["FAKE_CODEX_RESUME_ERROR"]}})
     # While the file FAKE_CODEX_ARCHIVED_FILE names exists, the native thread is
@@ -412,6 +415,9 @@ for line in sys.stdin:
         rollout_append({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}})
         if "exit before starting" in text:
             sys.exit(1)
+        if "refuse to start without a reason" in text:
+            send({"id": mid, "error": {"code": -32603}})
+            continue
         if "refuse to start" in text:
             send({"id": mid, "error": {"code": -32600, "message": "turn refused"}})
             continue
