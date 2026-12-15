@@ -3128,6 +3128,9 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     World.await_runs(context, "subagent", ["running"])
     {:ok, _} = World.mcp_tool(context, caller, "task_cancel", %{"taskId" => context.task_id})
     await_task(context, &(&1["status"] == "cancelled"))
+    # The cancel ends the task before its child's run is interrupted: the
+    # question the next step asks needs the run settled either way.
+    World.await_runs(context, "subagent", ["interrupted"])
     context
   end
 
