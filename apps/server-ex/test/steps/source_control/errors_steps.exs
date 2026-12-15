@@ -326,9 +326,17 @@ defmodule HalC2.Steps.SourceControl.Errors do
     ])
   end
 
+  # The project is "shop"; its pull requests are on GitHub's `acme/shop`.
   step "the MC reads pull request {int}", %{args: [number]} = context do
-    assert number == context.pr_number
-    Map.put(context, :detail, HalC2.Steps.SourceControl.Shared.pr_detail!(context))
+    {reply, context} =
+      World.call(context, "pullRequests.detail", %{
+        "projectId" => World.project(context).id,
+        "repository" => context.repository,
+        "number" => number
+      })
+
+    assert {:ok, detail} = reply
+    Map.put(context, :detail, detail)
   end
 
   step "the account is confirmed another way and the pull request is read", context do
