@@ -2492,10 +2492,16 @@ defmodule HalC2.Orchestration.Delegation do
       get_in(provider, ["auth", "status"]) != "unauthenticated"
   end
 
+  # A switched-off provider says only that: its project's reason where the project
+  # turned it off, else that the instance is disabled.
+  defp runnable(%{"enabled" => false} = provider, instance) do
+    {:error, "provider_unavailable",
+     "Provider #{instance} cannot run a child task: #{HalC2.Settings.disabled_reason(provider)}"}
+  end
+
   defp runnable(provider, instance) do
     problems =
       [
-        provider["enabled"] == false && "Provider instance is disabled.",
         provider["installed"] == false && "Provider executable is not installed.",
         provider["status"] in ["error", "disabled"] &&
           (provider["message"] || "Provider status is #{provider["status"]}."),
