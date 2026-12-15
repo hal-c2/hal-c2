@@ -5,6 +5,9 @@ import HalC2.Shell
 
 // The open thread stopped on a usage limit (Shell.state.limitRecovery,
 // LimitRecoveryController): when the limit resets, and what to do until then.
+// A ChatGPT plan's limit for other apps is this one notice too, with its
+// plan's own recovery (Manage usage, or Copy request for admin) inside it.
+// Screen readers hear it as it appears.
 Rectangle {
     id: banner
 
@@ -17,6 +20,8 @@ Rectangle {
 
     objectName: "limitRecovery"
     visible: recovery !== null && inFront
+    Accessible.role: Accessible.AlertMessage
+    Accessible.name: recovery ? (recovery.title ?? "") + ". " + (recovery.description ?? "") : ""
     implicitHeight: visible ? column.implicitHeight + 16 : 0
     color: Qt.alpha(warning, 0.1)
 
@@ -52,6 +57,8 @@ Rectangle {
                 text: banner.recovery?.description ?? ""
                 color: Theme.palette.color("textMuted", "#a1a1aa")
                 font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
                 elide: Text.ElideRight
             }
             ShellButton {
@@ -68,6 +75,13 @@ Rectangle {
                 subtle: true
                 text: qsTr("Snooze until reset")
                 onClicked: Shell.dispatch("limitRecovery.snooze", {})
+            }
+            ShellButton {
+                objectName: "limitRecoveryChatGpt"
+                visible: (banner.recovery?.action ?? "").length > 0
+                subtle: true
+                text: banner.recovery?.action ?? ""
+                onClicked: Shell.dispatch("limitRecovery.chatGpt", {})
             }
         }
 

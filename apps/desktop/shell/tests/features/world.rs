@@ -950,6 +950,34 @@ impl World {
         Ok(names)
     }
 
+    /// The node a screen reader is given for the item named `object_name`:
+    /// its role, name and states. Turns the accessibility tree on, as a
+    /// screen reader starting up does.
+    pub fn accessible_node(
+        &mut self,
+        object_name: &str,
+    ) -> Outcome<Option<ljos::testing::AccessibleNode>> {
+        fn walk(
+            node: &ljos::testing::AccessibleNode,
+            object_name: &str,
+        ) -> Option<ljos::testing::AccessibleNode> {
+            if node.object_name == object_name {
+                return Some(node.clone());
+            }
+            node.children
+                .iter()
+                .find_map(|child| walk(child, object_name))
+        }
+        let Some(shell) = &mut self.shell else {
+            return Err(Failure("the app is not running".into()));
+        };
+        shell
+            .window
+            .set_accessibility_active(true)
+            .map_err(|e| Failure(e.to_string()))?;
+        Ok(walk(&shell.window.accessibility_tree(), object_name))
+    }
+
     /// Lets `ms` pass on the shell's clock, the wall clock staying put.
     pub fn advance(&mut self, ms: u64) -> Outcome {
         self.await_answers()?;

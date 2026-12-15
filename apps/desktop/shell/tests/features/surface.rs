@@ -119,3 +119,15 @@ pub fn composer_now(_world: &World) -> Option<crate::brick::Brick> {
 pub fn composer(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
     Ok(None)
 }
+
+/// Opens the thread a scenario's limit stops, as the surface's user does:
+/// false on the desktop, whose steps open it themselves.
+pub fn open_limited_thread(_world: &mut World) -> crate::harness::Outcome<bool> {
+    Ok(false)
+}
+
+/// The surface's own thread screen, its notices above its composer; the
+/// desktop's steps show the ThreadView brick instead.
+pub fn thread_screen(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}

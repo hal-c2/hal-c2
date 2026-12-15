@@ -8,23 +8,54 @@
 //! `{threadKey, title, description ("Resets <when>", or "Reset time
 //! unavailable; retry manually"), canSchedule (the agent said when the limit
 //! resets), scheduled (it resumes at the reset), snoozed (it is snoozed until
-//! the reset), canSnooze (the reset is still ahead), error}`.
+//! the reset), canSnooze (the reset is still ahead), chatGpt, action, error}`.
+//!
+//! A ChatGPT plan's limit for using it in other apps (the row's
+//! `lastErrorCode`, HalC2.Codex.SharingLimit; pingdotgg/t3code#23361,
+//! #25341) is the same one notice, titled as ChatGPT's, with the recovery
+//! OpenAI's partner guidelines give each plan: `chatGpt` is "personal"
+//! (`action` "Manage usage" opens ChatGPT's usage settings) or "workspace"
+//! (`action` "Copy request for admin" copies a request the user sends their
+//! workspace admin), else "".
 //!
 //! Actions: `limitRecovery.resume` and `limitRecovery.snooze` turn each on,
-//! or off again.
+//! or off again; `limitRecovery.chatGpt` does the ChatGPT limit's action.
 
 use chrono::DateTime;
 use ljos::prelude::Engine;
 use serde_json::json;
 
 use crate::bridge::Bridge;
-use crate::controller::{Controller, Init, Me};
+use crate::controller::{self, Controller, Init, Me};
+use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
 use crate::controllers::{navigation, sidebar, threads};
 use crate::json::Json;
 use crate::mc::Mc;
 use crate::sidebar_model::{self, parse_iso};
 use crate::store;
 use std::rc::Rc;
+
+/// ChatGPT's code for a personal plan's limit in other apps.
+pub const CHATGPT_USAGE_LIMIT_CODE: &str = "subscription_sharing_usage_limit_exceeded";
+/// ChatGPT's code for a Business workspace's limit, which only its admin raises.
+pub const CHATGPT_WORKSPACE_USAGE_LIMIT_CODE: &str =
+    "subscription_sharing_workplace_individual_usage_limit_exceeded";
+/// Where a ChatGPT plan's usage settings are.
+pub const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/#settings/Usage";
+/// OpenAI's partner guidelines fix this wording; the user sends it to their admin.
+pub const CHATGPT_WORKSPACE_ADMIN_REQUEST: &str = "I've reached the limit for using my ChatGPT \
+plan in HAL-C2. Could you increase our workspace's usage limits so I can continue?\n\n\
+Go to admin.openai.com → Workspace → Usage limits. Thank you!";
+
+/// Which ChatGPT limit a thread's last error code names: "personal",
+/// "workspace", or "" for any other.
+pub fn chatgpt_limit(code: &str) -> &'static str {
+    match code {
+        CHATGPT_USAGE_LIMIT_CODE => "personal",
+        CHATGPT_WORKSPACE_USAGE_LIMIT_CODE => "workspace",
+        _ => "",
+    }
+}
 
 pub struct LimitRecovery {
     bridge: Bridge,
@@ -41,6 +72,8 @@ struct Reading {
     key: String,
     run_id: String,
     reset_at: String,
+    /// `chatgpt_limit` of the row's `lastErrorCode`.
+    chatgpt: &'static str,
     can_schedule: bool,
     scheduled: bool,
     snoozed: bool,
@@ -81,6 +114,7 @@ fn read(engine: &Engine) -> Reading {
         reading.limited = true;
         reading.run_id = run.run_id.clone();
         reading.reset_at = text(row.get("usageLimitResetAt"));
+        reading.chatgpt = chatgpt_limit(&text(row.get("lastErrorCode")));
         let reset = parse_iso(Some(&reading.reset_at));
         let stopped = parse_iso(Some(
             run.completed_at.as_deref().unwrap_or(&thread.updated_at),
@@ -109,20 +143,32 @@ impl LimitRecovery {
             return;
         }
         // The reset as the timeline's usage-limit row reads it.
-        let description = match parse_iso(Some(&now.reset_at)) {
+        let reset = match parse_iso(Some(&now.reset_at)) {
             Some(reset) => format!(
                 "Resets {}",
                 threads::upcoming(engine, DateTime::from_timestamp_millis(reset))
             ),
             None => "Reset time unavailable; retry manually".to_owned(),
         };
+        let (title, description, action) = match now.chatgpt {
+            "personal" => ("ChatGPT usage limit reached", reset, "Manage usage"),
+            "workspace" => (
+                "ChatGPT usage limit reached",
+                "You've reached your workspace's limit for using your ChatGPT plan in other apps."
+                    .to_owned(),
+                "Copy request for admin",
+            ),
+            _ => ("Usage limit reached", reset, ""),
+        };
         self.bridge.publish(
             engine,
             "limitRecovery",
             json!({
                 "threadKey": now.key,
-                "title": "Usage limit reached",
+                "title": title,
                 "description": description,
+                "chatGpt": now.chatgpt,
+                "action": action,
                 "canSchedule": now.can_schedule,
                 "scheduled": now.scheduled,
                 "snoozed": now.snoozed,
@@ -169,6 +215,10 @@ impl Controller for LimitRecovery {
             return false;
         }
         let now = read(engine);
+        if action == "limitRecovery.chatGpt" {
+            chatgpt_action(engine, now.chatgpt);
+            return true;
+        }
         if !now.limited || !now.can_schedule {
             return true;
         }
@@ -203,5 +253,45 @@ impl Controller for LimitRecovery {
             }),
         );
         true
+    }
+}
+
+fn toast(engine: &Engine, kind: &'static str, title: &'static str, description: &'static str) {
+    Bridge::of(engine).defer(engine, move |engine| {
+        controller::with::<Toasts, _>(engine, move |toasts, engine| {
+            toasts.show(engine, kind, title, description, None, DEFAULT_TIMEOUT_MS);
+        });
+    });
+}
+
+/// What the ChatGPT limit `kind` offers: its usage settings for a personal
+/// plan, a request copied for the admin of a workspace's; each says when it
+/// could not.
+fn chatgpt_action(engine: &Engine, kind: &str) {
+    let bridge = Bridge::of(engine);
+    match kind {
+        "personal" => {
+            if !bridge.try_open_external(engine, CHATGPT_USAGE_URL) {
+                toast(
+                    engine,
+                    "error",
+                    "Could not open ChatGPT",
+                    "Go to chatgpt.com → Settings → Usage.",
+                );
+            }
+        }
+        "workspace" => {
+            if bridge.copy_to_clipboard(engine, CHATGPT_WORKSPACE_ADMIN_REQUEST) {
+                toast(
+                    engine,
+                    "success",
+                    "Request copied",
+                    "Send it to your workspace admin.",
+                );
+            } else {
+                toast(engine, "error", "Could not copy the request", "Try again.");
+            }
+        }
+        _ => {}
     }
 }

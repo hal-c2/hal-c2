@@ -66,6 +66,15 @@ const ERRORED: ThreadStatus = {
   label: "Error",
   rank: 5,
 };
+// Stopped on a usage limit: waiting for the limit, not broken.
+const LIMITED: ThreadStatus = {
+  key: "limited",
+  glyph: "◔",
+  color: "yellow",
+  bold: true,
+  label: "Limited",
+  rank: 5,
+};
 const READY: ThreadStatus = {
   key: "ready",
   glyph: "○",
@@ -99,6 +108,7 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
   WORKING,
   CONNECTING,
   ERRORED,
+  LIMITED,
   READY,
   COMPLETED,
   IDLE,
@@ -122,7 +132,7 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
     case "starting":
       return CONNECTING;
     case "error":
-      return ERRORED;
+      return thread.lastErrorClass === "usage_limit" ? LIMITED : ERRORED;
     case "ready":
       return READY;
     case "stopped":

@@ -49,6 +49,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly autoSettleDisabledAt?: string | null;
     /** Why the latest run failed, its class, and when a usage limit resets. */
     readonly lastErrorClass?: OrchestrationV2ThreadShell["lastErrorClass"];
+    /** The provider's own code for it, such as a ChatGPT plan limit's. */
+    readonly lastErrorCode?: string | null;
     readonly usageLimitResetAt?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
@@ -195,6 +197,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
           },
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
+    ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:

@@ -33,7 +33,7 @@ struct ProviderShown {
     entry: Json,
 }
 
-fn thread_view(world: &mut World) -> Outcome<Brick> {
+pub(crate) fn thread_view(world: &mut World) -> Outcome<Brick> {
     if world.part::<brick::Shown>().0.is_none() {
         Brick::show(
             world,
