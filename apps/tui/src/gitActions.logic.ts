@@ -118,6 +118,25 @@ export function gitActionNeedsCommitMessage(action: GitStackedAction): boolean {
   return COMMIT_BEARING.has(action);
 }
 
+/**
+ * Why "Create a feature branch and continue" cannot run on the default branch, or
+ * null when it can: the MC names a feature branch from the commit it makes, so
+ * there must be changes and an action that commits them (upstream #18716, #29845).
+ */
+export function featureBranchUnavailableReason(input: {
+  readonly action: GitStackedAction;
+  readonly branchName: string;
+  readonly hasWorkingTreeChanges: boolean;
+}): string | null {
+  if (!input.hasWorkingTreeChanges) {
+    return `There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
+  }
+  if (!gitActionNeedsCommitMessage(input.action)) {
+    return `This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
+  }
+  return null;
+}
+
 /** The single most-relevant action for the current branch state. */
 export function resolveGitQuickAction(
   status: VcsStatusResult | null,
