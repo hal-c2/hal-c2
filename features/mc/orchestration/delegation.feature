@@ -721,6 +721,17 @@ Feature: Delegating tasks to subagents
     Given the agent in "parent" delegated a task whose subagent left a command running in the background
     When the agent in "parent" asks for the status of the task by "<name>"
     Then it is the task, and the work state is "waiting_for_children"
+
+    Examples:
+      | name                    |
+      | its id                  |
+      | its id without a prefix |
+      | its subagent's thread   |
+
+  # Hal-c2#2612: task_cancel takes the same names as task_status.
+  @mc
+  Scenario Outline: A task is cancelled by <name> while its subagent's work runs on
+    Given the agent in "parent" delegated a task whose subagent left a command running in the background
     When the agent in "parent" cancels the task by "<name>"
     Then the task is cancelled and its delivery disposed
 
