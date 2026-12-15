@@ -3403,10 +3403,21 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # The state a task was left in before a held wake stopped counting as work: the
   # subagent's turn ended behind a held wake and its report never reached the task.
+  # The turn answers and is then stopped: a turn that completed would release the
+  # held wake (messages no person wrote run once the newest run completes), while
+  # a stopped one leaves it held, its answer still the task's result.
   step "a task whose subagent's turn ended and whose only queued wake is held for the user",
        context do
-    context = delegate(context, "parent", %{"mode" => "async"})
+    context = delegate(context, "parent", %{"mode" => "async", "task" => "say and wait Done"})
     child = World.thread_id(context, "subagent")
+
+    World.await_state(context, "subagent", fn state ->
+      Enum.any?(
+        StreamState.list(state, "message"),
+        &(&1["role"] == "assistant" and &1["text"] =~ "Done")
+      )
+    end)
+
     queue_pr_wake(context)
     wake = held_wake(World.state(context, "subagent"))
 
@@ -3415,13 +3426,20 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     test = self()
     World.put_app_env(:delegation_hook, {__MODULE__, :lose_report, [test, child]})
-    World.send_turn(context, "subagent", "say Done")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => child,
+        "holdQueue" => false
+      })
+
     assert_receive {:report_lost, reporter}, 15_000
     ref = Process.monitor(reporter)
     Process.exit(reporter, :kill)
     assert_receive {:DOWN, ^ref, _, _, _}
     Application.delete_env(:hal_c2, :delegation_hook)
-    World.await_runs(context, "subagent", ["completed", "queued"])
+    World.await_runs(context, "subagent", ["interrupted", "queued"])
     context
   end
 
@@ -3434,7 +3452,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   def lose_report(_test, _child, _stage, _id), do: :ok
 
   step "the task settles with its subagent's last run as its result", context do
-    await_task(context, &(&1["status"] == "completed"))
+    await_task(context, &(&1["status"] == "interrupted"))
     assert task(context)["result"] =~ "Done"
 
     assert %{"status" => "queued", "queueHeld" => true} =
