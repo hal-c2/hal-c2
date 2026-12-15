@@ -3075,7 +3075,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   step "the review of \#{int} keeps both comments", %{args: [number]} = context do
-    review = review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number)
+    review = opened(review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number))
     assert [%{"dismissed" => false}, %{"dismissed" => false}] = review["comments"]
     context
   end
@@ -3161,7 +3161,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {_, context} =
       World.call!(context, "plugins.enable", %{"id" => @id, "acceptPermissions" => accepted})
 
-    review = review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number)
+    review = opened(review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number))
     assert %{"status" => "waiting", "comments" => [_, _]} = review
     context
   end
