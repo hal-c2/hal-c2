@@ -6,6 +6,7 @@
 import type {
   AuthAccessStreamEvent,
   OpenShellOperationState,
+  ProviderAuthState,
   ResourceTelemetrySnapshot,
   ScheduledTask,
   ServerSettings,
@@ -58,6 +59,17 @@ export interface FakeSettingsMc {
   /** Called when a client starts following the access list (send it the snapshot). */
   onAuthAccessSubscribe: (() => void) | null;
   readonly authAccessWatchers: () => number;
+  /**
+   * Serves `subscribeProviderAuth`: returns the unsubscribe. Unset, the MC refuses
+   * it as for an instance that does not sign in here.
+   */
+  providerAuth:
+    | ((
+        instanceId: string,
+        onState: (state: ProviderAuthState) => void,
+        onError?: (message: string) => void,
+      ) => () => void)
+    | null;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -127,6 +139,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     },
     presence: null,
     streams: null,
+    providerAuth: null,
     client: {
       mcCall: async <T>(method: string, payload: unknown, environmentId?: string) => {
         calls.push({ method, payload, environmentId });
@@ -189,6 +202,11 @@ export function fakeSettingsMc(): FakeSettingsMc {
         return () => {
           telemetryWatchers.delete(onSnapshot);
         };
+      },
+      subscribeProviderAuth: (instanceId, onState, onError) => {
+        if (fake.providerAuth) return fake.providerAuth(instanceId, onState, onError);
+        onError?.("This provider does not sign in here.");
+        return () => {};
       },
       subscribeMcStream: (stream, onFrame, onError) =>
         fake.streams?.(stream, onFrame, onError) ?? (() => {}),

@@ -805,7 +805,7 @@ Feature: Codex
     Then Codex on that environment is no longer signed in with it
 
   # Upstream #23160: a signed-out HAL-C2-managed Codex can switch to the Codex CLI's own login from Settings.
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario: A signed-out managed Codex can switch to the Codex CLI's own login
     Given a Codex instance whose ChatGPT account was connected through HAL-C2
     And its account is remembered but no longer signed in
@@ -814,14 +814,14 @@ Feature: Codex
 
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A connected ChatGPT account's email is hidden until the user reveals it
     Given Codex is connected with a ChatGPT account
     Then the account's email is not shown
     When the user asks to show it
     Then the email is shown
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: The first ChatGPT connection explains that plan usage counts against the plan
     Given the user has never connected a ChatGPT account
     When the user connects one

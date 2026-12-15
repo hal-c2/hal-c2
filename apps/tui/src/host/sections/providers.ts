@@ -1,3 +1,5 @@
+import type { ProviderAuthState } from "@hal-c2/contracts";
+
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
@@ -6,6 +8,10 @@ import { changeSettings, errorText, type Machine, readSettings } from "./shared.
 // same fields the desktop and the phone build their forms from). The MC checks a
 // save against that declaration; this page only reads it. A value is saved to
 // `providerInstances.<id>.config`, as the other clients do.
+//
+// A Codex instance also has its account here: a ChatGPT account HAL-C2 signs it
+// in with (the instance's `setupMode` is "managed", `HalC2.Codex.ChatGpt`), or
+// the Codex CLI's own login. The account's email stays hidden until asked for.
 
 interface WireField {
   readonly key?: string;
@@ -30,6 +36,7 @@ interface WireProvider {
   readonly displayName?: string;
   readonly enabled?: boolean;
   readonly instanceSettings?: ReadonlyArray<WireField>;
+  readonly auth?: { readonly status?: string; readonly email?: string };
 }
 
 /** One row of an instance's form. */
@@ -137,6 +144,50 @@ export function providersSection(host: SectionHost): SettingsSection {
   let error: string | null = null;
   let openId: string | null = null;
   let generation = 0;
+  // The open Codex instance's sign-in, followed while its page is open and HAL-C2 signs it in.
+  let auth: ProviderAuthState | null = null;
+  let authOf: string | null = null;
+  let stopAuth: (() => void) | null = null;
+  let emailShown = false;
+
+  const unfollow = () => {
+    stopAuth?.();
+    stopAuth = null;
+    authOf = null;
+    auth = null;
+  };
+  /** Follow the open instance's sign-in when HAL-C2 signs it in, and only then. */
+  const follow = () => {
+    const provider = providers.find((known) => known.instanceId === openId);
+    const wanted = provider !== undefined && managed(provider) ? provider.instanceId : null;
+    if (wanted === authOf) return;
+    unfollow();
+    if (wanted === null) return;
+    authOf = wanted;
+    let phase: string | null = null;
+    stopAuth = client.subscribeProviderAuth(
+      wanted,
+      (state) => {
+        if (authOf !== wanted) return;
+        auth = state;
+        // A sign-in that ended changed the account the provider list reports.
+        const ended = state.phase !== phase && (phase === "waiting" || phase === "verifying");
+        phase = state.phase;
+        if (ended) load();
+        host.refresh();
+      },
+      (message) => {
+        if (authOf !== wanted) return;
+        host.status(`Could not follow ${wanted}'s sign-in: ${message}`, "error");
+      },
+    );
+  };
+
+  /** HAL-C2 signs this Codex in with a ChatGPT account (`setupMode` "managed"). */
+  const managed = (provider: WireProvider) =>
+    provider.driver === "codex" &&
+    object(instanceOf(settings, provider.instanceId, provider.driver).config).setupMode ===
+      "managed";
 
   const load = () => {
     const asked = ++generation;
@@ -149,6 +200,7 @@ export function providersSection(host: SectionHost): SettingsSection {
           settings = document.settings;
           error = null;
           loading = false;
+          follow();
           host.refresh();
         },
         (cause) => {
@@ -211,6 +263,182 @@ export function providersSection(host: SectionHost): SettingsSection {
     return { kind: "row", id: `field-${field.key}`, label: field.label, value: shown, run };
   };
 
+  /** Set the instance's `setupMode`, then `then` once the MC has it. */
+  const setupMode = (provider: WireProvider, mode: "managed" | "existing", then = () => {}) =>
+    host.track(
+      changeSettings(client, LOCAL, (current) => {
+        const instance = instanceOf(current as Json, provider.instanceId, provider.driver);
+        const config = { ...object(instance.config), setupMode: mode };
+        return withInstance(current as Json, provider.instanceId, { ...instance, config });
+      }).then(
+        () => {
+          load();
+          then();
+        },
+        (cause) =>
+          host.status(`Could not save ${provider.instanceId}: ${errorText(cause)}`, "error"),
+      ),
+    );
+
+  /** Start a ChatGPT sign-in: HAL-C2 signs the instance in from now on. */
+  const connect = (provider: WireProvider) => {
+    const start = () =>
+      void host.track(
+        client
+          .mcCall<ProviderAuthState>("provider.auth.start", {
+            instanceId: provider.instanceId,
+            methodId: "chatgpt",
+          })
+          .then(
+            (state) => {
+              if (openId !== provider.instanceId) return;
+              auth = state;
+              host.refresh();
+            },
+            (cause) => host.status(`Could not connect ChatGPT: ${errorText(cause)}`, "error"),
+          ),
+      );
+    if (managed(provider)) start();
+    // The MC signs in only an instance it manages: say so first, then follow it.
+    else
+      void setupMode(provider, "managed", () => {
+        settings = withInstance(settings, provider.instanceId, {
+          ...instanceOf(settings, provider.instanceId, provider.driver),
+          config: {
+            ...object(instanceOf(settings, provider.instanceId, provider.driver).config),
+            setupMode: "managed",
+          },
+        });
+        follow();
+        start();
+      });
+  };
+
+  /** The account rows of a Codex instance's page. */
+  const accountItems = (provider: WireProvider): SectionItem[] => {
+    const items: SectionItem[] = [{ kind: "heading", text: "Account" }];
+    if (!managed(provider)) {
+      items.push({
+        kind: "row",
+        id: "chatgpt-connect",
+        label: "Connect ChatGPT",
+        value: "uses the Codex CLI's own login now",
+        run: () => connect(provider),
+      });
+      return items;
+    }
+    const signedIn = provider.auth?.status === "authenticated";
+    const email =
+      auth?.methods?.find((method) => method.id === "chatgpt")?.accountEmail ??
+      provider.auth?.email ??
+      null;
+    items.push({
+      kind: "row",
+      id: "chatgpt-account",
+      label: "ChatGPT",
+      value: signedIn ? "signed in through HAL-C2" : "signed out",
+      tone: signedIn ? "text" : "warning",
+    });
+    if (email !== null) {
+      items.push({
+        kind: "row",
+        id: "chatgpt-email",
+        label: "Email",
+        value: emailShown ? email : "hidden · Enter shows it",
+        tone: emailShown ? "text" : "dim",
+        run: () => {
+          emailShown = !emailShown;
+          host.refresh();
+        },
+      });
+    }
+    const flow = auth?.flowId ?? null;
+    const link =
+      auth?.interaction?.type === "browser"
+        ? auth.interaction.url
+        : (auth?.authorizationUrl ?? null);
+    if (auth && flow !== null && (auth.phase === "waiting" || auth.phase === "starting")) {
+      if (link) {
+        items.push({ kind: "note", text: "Sign in with OpenAI in a browser:" });
+        items.push({ kind: "note", text: link, tone: "accent", indent: 2 });
+        items.push({
+          kind: "row",
+          id: "chatgpt-copy-link",
+          label: "Copy the sign-in link",
+          run: () => {
+            const copied = host.copyToClipboard(link);
+            host.status(
+              copied ? "Sign-in link copied." : "Could not copy the link.",
+              copied ? "success" : "error",
+            );
+          },
+        });
+      }
+      items.push({
+        kind: "row",
+        id: "chatgpt-cancel",
+        label: "Cancel the sign-in",
+        run: () =>
+          void host.track(
+            client
+              .mcCall("provider.auth.cancel", { instanceId: provider.instanceId, flowId: flow })
+              .catch((cause) => host.status(`Could not cancel: ${errorText(cause)}`, "error")),
+          ),
+      });
+    } else if (auth?.phase === "verifying") {
+      items.push({ kind: "note", text: "Checking the account…", tone: "dim" });
+    } else {
+      if (auth?.message && (auth.phase === "succeeded" || auth.phase === "failed")) {
+        items.push({
+          kind: "note",
+          text: auth.message,
+          tone: auth.phase === "failed" ? "error" : "success",
+        });
+      }
+      if (signedIn) {
+        items.push({
+          kind: "row",
+          id: "chatgpt-disconnect",
+          label: "Disconnect ChatGPT",
+          run: () =>
+            host.confirm(
+              "Sign Codex out of this ChatGPT account?",
+              () =>
+                void host.track(
+                  client
+                    .mcCall("provider.auth.logout", { instanceId: provider.instanceId })
+                    .then(load, (cause) =>
+                      host.status(`Could not disconnect: ${errorText(cause)}`, "error"),
+                    ),
+                ),
+            ),
+        });
+      } else {
+        items.push({
+          kind: "row",
+          id: "chatgpt-connect",
+          label: email === null ? "Connect ChatGPT" : "Reconnect ChatGPT",
+          run: () => connect(provider),
+        });
+        items.push({
+          kind: "row",
+          id: "codex-cli-login",
+          label: "Use the Codex CLI's own login",
+          run: () => {
+            unfollow();
+            void setupMode(provider, "existing", () =>
+              host.status(
+                `${provider.displayName ?? provider.instanceId} uses the Codex CLI's own login.`,
+                "success",
+              ),
+            );
+          },
+        });
+      }
+    }
+    return items;
+  };
+
   return {
     id: "providers",
     commands: () => [
@@ -228,10 +456,13 @@ export function providersSection(host: SectionHost): SettingsSection {
     },
     close: () => {
       generation += 1;
+      openId = null;
+      unfollow();
     },
     back: () => {
       if (openId === null) return false;
       openId = null;
+      unfollow();
       host.refresh();
       return true;
     },
@@ -251,6 +482,8 @@ export function providersSection(host: SectionHost): SettingsSection {
             tone: entry.enabled === false ? "dim" : "text",
             run: () => {
               openId = entry.instanceId;
+              emailShown = false;
+              follow();
               host.refresh();
               host.select("enabled");
             },
@@ -279,6 +512,7 @@ export function providersSection(host: SectionHost): SettingsSection {
           items.push({ kind: "note", indent: 2, text: field.description, tone: "dim" });
         }
       }
+      if (provider.driver === "codex") items.push({ kind: "blank" }, ...accountItems(provider));
       return { title: "providers", items };
     },
   };
