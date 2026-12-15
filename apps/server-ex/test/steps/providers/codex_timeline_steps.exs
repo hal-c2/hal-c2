@@ -571,6 +571,8 @@ defmodule HalC2.Steps.Providers.CodexTimeline do
       context |> image_home() |> World.launch_on("Parent", "codex", "answer from gate")
 
     World.await_running(context, "Parent")
+    # The MCP tools find their caller by its sidebar row, which follows the stream.
+    World.await_row(World.thread_id(context, "Parent"), &(&1["activeRunId"] != nil))
     delivered = delegated_child(context, "hello")
 
     # A second child whose result has not reached the parent yet, as when the parent
