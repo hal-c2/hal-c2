@@ -2029,6 +2029,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     ]
 
     with {:ok, opts} <- in_sandbox(opts, turn, state),
+         :ok <- startable(opts[:command], opts[:env], opts[:cd], turn),
          {:ok, session} <- Session.start_link(opts) do
       spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
 
@@ -2041,6 +2042,59 @@ defmodule HalC2.Claude.ThreadRuntime do
            sandbox_spent: spent
        }}
     end
+  end
+
+  # The `claude` about to be started must be a file the spawner could exec: since
+  # agent programs start through the nice prelude, a missing binary fails only
+  # after the session opens, and the turn that never began reads as one whose
+  # provider exited. Checked here, it fails the turn before its provider turn
+  # begins, as a spawn failure did. Only existence is checked, never whether the
+  # file would run: a wrong guess refuses a turn that would have started.
+  # Skipped where the command does not run here (a sandboxed review, an agent
+  # sandbox) and where the prelude does not wrap (Windows).
+  # A bare name is looked for on the PATH the program starts with: the turn's
+  # (the project's environment, the instance's variables) over the MC's. A relative
+  # path, on PATH or as the command, is from the directory it starts in.
+  defp startable(_command, _env, _cd, %{sandbox: true}), do: :ok
+  defp startable(_command, _env, _cd, %{contain: contain}) when contain != nil, do: :ok
+
+  defp startable([exe | _], env, cd, _turn) when is_binary(exe) do
+    if elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32,
+      do: :ok,
+      else: startable_exe(exe, env, cd || File.cwd!())
+  end
+
+  defp startable(_command, _env, _cd, _turn), do: :ok
+
+  defp startable_exe(exe, env, cd) do
+    found =
+      if String.contains?(exe, "/"),
+        do: Path.expand(exe, cd),
+        else: on_path(exe, spawn_path(env), cd)
+
+    case found && File.stat(found) do
+      {:ok, %{type: :regular}} -> :ok
+      {:ok, _} -> {:error, "#{exe} is not a file"}
+      _ when found == nil -> {:error, "#{exe} was not found on PATH"}
+      _ -> {:error, "#{exe}: no such file or directory"}
+    end
+  end
+
+  # The spawn starts with the MC's environment as `HalC2.Subprocess.Env` cleans it,
+  # then the turn's on top, where `""` unsets a variable.
+  defp spawn_path(env) do
+    case for({"PATH", value} <- Enum.to_list(env || []), do: value) |> List.last() do
+      nil -> HalC2.Subprocess.Env.clean()["PATH"]
+      "" -> nil
+      path -> path
+    end
+  end
+
+  defp on_path(exe, path, cd) do
+    (path || "/bin:/usr/bin")
+    |> String.split(":")
+    |> Enum.map(&Path.join(Path.expand(&1, cd), exe))
+    |> Enum.find(&match?({:ok, %{type: :regular}}, File.stat(&1)))
   end
 
   # A sandboxed review's CLI runs in its sandbox (#1412) with the sandbox's environment

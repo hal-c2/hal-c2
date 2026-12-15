@@ -97,6 +97,63 @@ defmodule HalC2.TurnLifecycleTest do
     await_statuses(thread_id, ["failed", "failed"])
   end
 
+  # A `claude` binary that is not there fails the turn before its provider turn
+  # begins: the run says the provider could not start, not that it exited after
+  # the session opened through the nice prelude.
+  test "a Claude turn whose binary is missing fails before its provider turn begins",
+       %{work: work, dir: dir} do
+    Application.put_env(:hal_c2, :claude_command, [Path.join(dir, "no-such-claude")])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Claude could not start"
+    assert StreamState.list(HalC2.Streams.state(thread_id), "provider-turn") == []
+  end
+
+  # The check looks for a bare `claude` on the PATH the program starts with, which
+  # the turn's environment can change, not on the MC's own.
+  test "a Claude turn whose binary is only on the turn's own PATH starts", %{work: work, dir: dir} do
+    bin = Path.join(dir, "turn-bin")
+    claude = Path.join(bin, "hal-c2-turn-claude")
+    File.mkdir_p!(bin)
+    File.write!(claude, "#!/bin/sh\nexec python3 -u #{sh(@fake_claude)} \"$@\"\n")
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, ["hal-c2-turn-claude"])
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        Map.put(settings, "providerInstances", %{
+          "claudeAgent" => %{
+            "driver" => "claudeAgent",
+            "environment" => [
+              %{"name" => "PATH", "value" => bin <> ":" <> System.get_env("PATH")}
+            ]
+          }
+        }),
+        version
+      )
+
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+  end
+
+  # A command relative to a directory starts from the turn's, as the spawn does.
+  test "a Claude turn whose binary is relative to the turn's directory starts", %{work: work} do
+    bin = Path.join(work, "rel-bin")
+    File.mkdir_p!(bin)
+    claude = Path.join(bin, "hal-c2-rel-claude")
+    File.write!(claude, "#!/bin/sh\nexec python3 -u #{sh(@fake_claude)} \"$@\"\n")
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, ["./rel-bin/hal-c2-rel-claude"])
+
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+  end
+
   # An interrupt pinned to a run stops that run's turn only: its caller read the
   # run as active, and a newer turn can have taken the thread's session before
   # the interrupt reaches it (#403).
