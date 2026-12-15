@@ -97,6 +97,28 @@ defmodule HalC2.Acp.OpencodeRelaunchTest do
     assert %{"status" => "completed"} = call("call-1")
   end
 
+  test "a relaunch that cannot load the session ends its subagents as interrupted", %{
+    fake: fake
+  } do
+    configure(fake, subagent("call-1"))
+    prompt("m1", "go")
+    assert %{"status" => "running"} = call("call-1")
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "threadId" => @tid,
+        "runtimeMode" => "approval-required"
+      })
+
+    # The new process cannot open the child's session and starts a new one, whose
+    # reports never name the child's parent.
+    configure(fake, [], %{"resumeError" => %{"code" => -32603, "message" => "gone"}})
+    prompt("m2", "go on")
+    assert %{"status" => "interrupted", "completedAt" => at} = call("call-1")
+    assert is_binary(at)
+  end
+
   # The `subagent` tool as `opencode acp` 2.2 sends it: opened with no input, the
   # input streamed after, and the child's session in `rawOutput.metadata`.
   defp subagent(call) do
@@ -149,11 +171,12 @@ defmodule HalC2.Acp.OpencodeRelaunchTest do
     ]
   end
 
-  defp configure(fake, steps) do
-    config = %{
-      "version" => "2.2.0",
-      "turns" => [%{"match" => "", "steps" => steps ++ [%{"text" => "Started."}]}]
-    }
+  defp configure(fake, steps, extra \\ %{}) do
+    config =
+      Map.merge(extra, %{
+        "version" => "2.2.0",
+        "turns" => [%{"match" => "", "steps" => steps ++ [%{"text" => "Started."}]}]
+      })
 
     File.write!(Path.join(fake, "config.json"), JSON.encode!(config))
   end

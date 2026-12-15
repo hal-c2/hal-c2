@@ -11,6 +11,7 @@
 #   authRequired       session/new and session/resume fail with -32000
 #   sessionError       session/new fails with this error object
 #   sessionErrorOnce   the same, for the next session/new only (then removed)
+#   resumeError        session/resume and session/load fail with this error object
 #   configOptions      session/new's configOptions (default: one model "fake/one")
 #   modes              session/new's modes
 #   sessionModels      session/new's `models` (currentModelId, availableModels), as Grok reports them
@@ -326,6 +327,8 @@ while True:
         send({"id": mid, "result": result})
     elif method in ("session/new", "session/resume", "session/load") and cfg.get("authRequired"):
         send({"id": mid, "error": {"code": -32000, "message": "Authentication required"}})
+    elif method in ("session/resume", "session/load") and cfg.get("resumeError"):
+        send({"id": mid, "error": cfg["resumeError"]})
     elif method == "session/new" and cfg.get("sessionError"):
         send({"id": mid, "error": cfg["sessionError"]})
     elif method == "session/new" and cfg.get("sessionErrorOnce"):

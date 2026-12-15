@@ -12,14 +12,16 @@ defmodule HalC2.OpencodeChildrenPropTest do
   A report can also come from outside the thread's own children (hal-c2#1316): a grandchild's
   (whose parent is a child), or one naming a child's session under a parent that is not the
   thread's session. A turn can also run in another runtime mode, which relaunches the
-  agent: the new process loads the session the children run in.
+  agent: the new process loads the session the children run in, or fails to and starts a
+  new session.
 
   The promise: once a child's run ends, no call attached to it (the start and every steer
   that joined that run) is still running, each ends as the run did, and a steer that
   failed on its own keeps "failed". A report of a child that is not running ends nothing,
   nor does a report from outside the thread's children, and a steer of an ended child
-  starts a run of its own that the next report ends. A relaunch ends no child: each keeps
-  running until its own report ends it.
+  starts a run of its own that the next report ends. A relaunch that loads the children's
+  session ends no child: each keeps running until its own report ends it. One that starts a
+  new session instead ends every running child as interrupted, since no report would.
 
   Turns run on `test/support/fake_acp_scripted.py`, which sends the `subagent` tool as
   `opencode acp` 2.2 does; the child's updates and reports go to the runtime as its
@@ -122,7 +124,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
          {:call, __MODULE__, :stray,
           [child, oneof(~w(completed failed interrupted)), oneof([:grandchild, :elsewhere])]}},
         {1, {:call, __MODULE__, :says, [child]}},
-        {1, {:call, __MODULE__, :relaunch, [other]}}
+        {1, {:call, __MODULE__, :relaunch, [other, oneof([:loads, :lost])]}}
       ])
     end
   end
@@ -133,7 +135,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
   def precondition(%{children: children, next: next}, {:call, _, :steer, [call, child, _]}),
     do: call == "c#{next}" and Map.has_key?(children, child)
 
-  def precondition(%{mode: mode}, {:call, _, :relaunch, [new_mode]}),
+  def precondition(%{mode: mode}, {:call, _, :relaunch, [new_mode, _]}),
     do: new_mode != mode and new_mode in ~w(full-access approval-required)
 
   def precondition(%{children: children}, {:call, _, _, [child | _]}),
@@ -170,9 +172,19 @@ defmodule HalC2.OpencodeChildrenPropTest do
   def next_state(state, _result, {:call, _, :says, _}), do: state
   def next_state(state, _result, {:call, _, :stray, _}), do: state
 
-  # A relaunch runs a turn but ends no child: each keeps whatever it had.
-  def next_state(state, _result, {:call, _, :relaunch, [mode]}),
+  # A relaunch runs a turn. One that loads the session ends no child: each keeps whatever
+  # it had. One that lost it ends each running child, and its calls, as interrupted.
+  def next_state(state, _result, {:call, _, :relaunch, [mode, :loads]}),
     do: %{state | mode: mode, turns: state.turns + 1}
+
+  def next_state(state, _result, {:call, _, :relaunch, [mode, :lost]}) do
+    children = Map.new(state.children, fn {c, s} -> {c, lost(s)} end)
+    calls = for {call, c, s} <- state.calls, do: {call, c, lost(s)}
+    %{state | mode: mode, turns: state.turns + 1, children: children, calls: calls}
+  end
+
+  defp lost("running"), do: "interrupted"
+  defp lost(status), do: status
 
   defp run(state, call, child, status) do
     %{
@@ -247,8 +259,9 @@ defmodule HalC2.OpencodeChildrenPropTest do
     })
   end
 
-  # A turn in another runtime mode, which relaunches the agent on a new process.
-  def relaunch(mode) do
+  # A turn in another runtime mode, which relaunches the agent on a new process. That
+  # process loads the thread's session (:loads), or cannot and starts a new one (:lost).
+  def relaunch(mode, how) do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "thread.runtime-mode.set",
@@ -256,7 +269,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
         "runtimeMode" => mode
       })
 
-    turn([])
+    lost = %{"resumeError" => %{"code" => -32603, "message" => "Session not found"}}
+    turn([], if(how == :lost, do: lost, else: %{}))
   end
 
   # Something child `child` says, outside any turn of the thread.
@@ -270,11 +284,12 @@ defmodule HalC2.OpencodeChildrenPropTest do
     opencode_child(child, %{"type" => "update", "update" => update})
   end
 
-  defp turn(steps) do
-    config = %{
-      "version" => "2.2.0",
-      "turns" => [%{"match" => "", "steps" => steps ++ [%{"text" => "Started."}]}]
-    }
+  defp turn(steps, extra \\ %{}) do
+    config =
+      Map.merge(extra, %{
+        "version" => "2.2.0",
+        "turns" => [%{"match" => "", "steps" => steps ++ [%{"text" => "Started."}]}]
+      })
 
     File.write!(Path.join(Process.get(:fake_dir), "config.json"), JSON.encode!(config))
 

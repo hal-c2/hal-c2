@@ -1522,6 +1522,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       with :ok <- authenticate(state, driver),
            {:ok, forked} <- fork_first(state, turn),
            {:ok, session_id, state} <- open_session(state, forked) do
+        state = orphaned_subagents(state, session_id)
+
         # A session in place of a lost one is the thread's once it has been handed the
         # thread (`handed_fresh/2`): until then a new runtime finds the lost one again.
         if session_id != turn.native_thread_id and not Map.get(state, :fresh_start, false),
@@ -3548,7 +3550,14 @@ defmodule HalC2.Acp.ThreadRuntime do
               "model" => input["model"]
             })
 
-          %{sub: sub, session: nil, done: false, agent: nil, named: prompt != nil}
+          %{
+            sub: sub,
+            session: nil,
+            parent: state.session_id,
+            done: false,
+            agent: nil,
+            named: prompt != nil
+          }
 
         %{named: false} = entry when prompt != nil ->
           %{
@@ -3606,6 +3615,8 @@ defmodule HalC2.Acp.ThreadRuntime do
             # An agent that streams the subagent's own session names it on the
             # call (Cursor's nested task updates); others name it in the result.
             session: get_in(call, ["_meta", "childSessionId"]),
+            # The session it is a child of, which a relaunch must reopen to keep it.
+            parent: state.session_id,
             done: false,
             named: prompt != nil
           }
@@ -4056,6 +4067,18 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     Enum.reduce(state.subagents, state, fn {id, e}, state ->
       if e.done, do: state, else: end_subagent(state, id, status)
+    end)
+  end
+
+  # A relaunch keeps the running subagents (`launch/4`) for the session they run
+  # in. Those of another session than the one it opened (a load that failed and
+  # fell back to a new session, or a rewind onto a fork) are ended: their ends name
+  # a parent that is no longer the thread's session, so nothing else would.
+  defp orphaned_subagents(state, session_id) do
+    Enum.reduce(state.subagents, state, fn {id, e}, state ->
+      if e.done or Map.get(e, :parent) == session_id,
+        do: state,
+        else: end_subagent(state, id, "interrupted")
     end)
   end
 
