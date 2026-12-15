@@ -110,7 +110,7 @@ Feature: Layout: sidebar, header, right panel and drawer
     # On macOS they are in the More menu only, and settings in the app menu.
     @desktop
     Scenario: Off macOS the sidebar's footer keeps settings and the app's pages
-      When the user looks at the bottom of the sidebar
+      When the user looks at the sidebar's footer
       Then its footer offers Settings, Pull requests, Usage, Space and Flows
       And the footer's Settings button opens settings
 

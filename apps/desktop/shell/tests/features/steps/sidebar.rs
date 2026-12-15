@@ -265,7 +265,7 @@ pub fn register(steps: &mut Steps) {
     );
     // The footer's buttons, off macOS (the tests run on Linux).
     steps.step(
-        "the user looks at the bottom of the sidebar",
+        "the user looks at the sidebar's footer",
         |world, _, _| {
             let brick = Brick::new(
                 world,
