@@ -174,7 +174,9 @@ defmodule HalC2.Steps.Settings.Diagnostics do
   step "the latest failures, most common failures and slowest spans are listed", context do
     assert {:ok, traces} = context.reply
     assert traces["error"] == %{"_tag" => "None"}
-    assert traces["recordCount"] == 5 and traces["failureCount"] == 3
+    # The file also holds the MC's own span for the POST that carried them.
+    assert traces["recordCount"] == 5 + length(own_spans())
+    assert traces["failureCount"] == 3
 
     assert [%{"name" => "provider.start", "cause" => "ProviderUnavailable"}, second, third] =
              traces["latestFailures"]
@@ -196,13 +198,14 @@ defmodule HalC2.Steps.Settings.Diagnostics do
   end
 
   step "the MC records them in its trace file", context do
-    [line] = File.read!(HalC2.Traces.path()) |> String.split("\n", trim: true)
-
-    assert %{"type" => "otlp-span", "name" => "web.thread.render", "durationMs" => 12.0} =
-             JSON.decode!(line)
+    assert [%{"name" => "web.thread.render", "durationMs" => 12.0}] =
+             Enum.filter(trace_records(), &(&1["type"] == "otlp-span"))
 
     {{:ok, traces}, context} = World.call(context, "server.getTraceDiagnostics")
-    assert [%{"name" => "web.thread.render", "count" => 1}] = traces["topSpansByCount"]
+
+    assert %{"count" => 1} =
+             Enum.find(traces["topSpansByCount"], &(&1["name"] == "web.thread.render"))
+
     context
   end
 
@@ -302,6 +305,14 @@ defmodule HalC2.Steps.Settings.Diagnostics do
     refute File.exists?(HalC2.Traces.path())
     context
   end
+
+  defp trace_records do
+    File.read!(HalC2.Traces.path()) |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+  end
+
+  # The MC's own spans for the HTTP requests it served (`HalC2.Traces.attach/0`).
+  defp own_spans,
+    do: Enum.filter(trace_records(), &String.starts_with?(&1["name"], "http.server "))
 
   # A trace file as the MC wrote it: spans, then any `raw` lines.
   defp trace_file(spans, raw \\ []) do

@@ -170,6 +170,17 @@ pub fn register(steps: &mut Steps) {
         world.mc.answer_held();
         world.sync()
     });
+    // The MC carries out what it held, but the connection is gone before its
+    // answers leave: nothing is pumped between the two, so the shell, which
+    // reconnects within milliseconds, cannot be heard from again before the
+    // MC has done the work.
+    steps.step("the MC answers as the connection drops", |world, _, _| {
+        // Every held command has reached the MC.
+        world.sync()?;
+        world.mc.drop_connection();
+        world.mc.answer_held();
+        world.wait_for("the shell to see the drop", |w| !w.client_ready())
+    });
 
     // What the MC received.
     steps.step(

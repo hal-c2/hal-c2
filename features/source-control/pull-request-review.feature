@@ -985,7 +985,9 @@ Feature: Reviewing a pull request
 
   # #1815: the host stands out above the whole address, and it is the host the browser opens,
   # read as a browser reads the address: a "user@" before it is not the host, a backslash ends
-  # it as a slash does, and a space does not.
+  # it as a slash does, and a space does not. #2382: a host with letters outside ASCII shows in
+  # the "xn--" form the browser is handed, so a look-alike (a Cyrillic "а" for the Latin "a")
+  # does not read as the real one.
   @mobile @priority-high
   Scenario Outline: On the phone a tapped link names the host it goes to
     Given a comment on pull request 42 links "the docs" to <address>
@@ -993,15 +995,17 @@ Feature: Reviewing a pull request
     Then the host shown is <host> and the address <address>
 
     Examples:
-      | address                           | host          |
-      | "https://example.com/docs"        | "example.com" |
-      | "https://example.com@evil.test/"  | "evil.test"   |
-      | "https://evil.test\@example.com/" | "evil.test"   |
-      | "https://example.com @evil.test/" | "evil.test"   |
+      | address                           | host               |
+      | "https://example.com/docs"        | "example.com"      |
+      | "https://example.com@evil.test/"  | "evil.test"        |
+      | "https://evil.test\@example.com/" | "evil.test"        |
+      | "https://example.com @evil.test/" | "evil.test"        |
+      | "https://аpple.com/"              | "xn--pple-43d.com" |
 
   # #1815: where a browser refuses the address, Open is not offered, in the confirmation or in the
   # link's menu. Whitespace may sit in the "user@" before the host (the first example above), but
-  # not at the start of the host or inside it, and the host cannot be empty.
+  # not at the start of the host or inside it, and the host cannot be empty. #2384: nor can it
+  # hold a character a host may not, "%40" in place of "@", or a port that is not one.
   @mobile @priority-high
   Scenario Outline: On the phone a tapped link a browser would refuse cannot be opened
     Given a comment on pull request 42 links "the docs" to <address>
@@ -1010,12 +1014,15 @@ Feature: Reviewing a pull request
     And "Open" under the address is disabled
 
     Examples:
-      | address                         |
-      | "https:// example.com/"         |
-      | "https://exa mple.com/"         |
-      | "https://example.com /"         |
-      | "https://example.com: 80/"      |
-      | "https://user@/"                |
+      | address                            |
+      | "https:// example.com/"            |
+      | "https://exa mple.com/"            |
+      | "https://example.com /"            |
+      | "https://example.com: 80/"         |
+      | "https://user@/"                   |
+      | "https://example.com%40evil.test/" |
+      | "https://example.com:99999/"       |
+      | "https://exa^mple.com/"            |
 
   @mobile @priority-high
   Scenario Outline: On the phone a held link a browser would refuse offers no Open link

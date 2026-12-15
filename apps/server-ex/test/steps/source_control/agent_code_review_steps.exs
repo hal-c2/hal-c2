@@ -157,6 +157,14 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     )
   end
 
+  step "reviews of {string} start for every new pull request", %{args: [repo]} = context do
+    save(context, %{"activationByRepository" => %{repo => "automatic"}})
+  end
+
+  step "reviews of {string} start only when asked", %{args: [repo]} = context do
+    save(context, %{"activationByRepository" => %{repo => "selective"}})
+  end
+
   step "{string} watches {string} automatically and skips drafts",
        %{args: [@id, repo]} = context do
     save(context, %{
@@ -1286,6 +1294,24 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     File.write!(ssh, """
     #!/bin/sh
+    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
+    while [ -d '#{dir}' ]; do sleep 0.05; done
+    """)
+
+    File.chmod!(ssh, 0o755)
+    World.put_env("GIT_SSH_COMMAND", ssh)
+    Map.put(context, :held_fetch, dir)
+  end
+
+  # As above for the first fetch only, which waits for as long as the directory lasts:
+  # every later one goes on to the fake GitHub.
+  step "the first fetch of a review's checkout here waits", context do
+    dir = Mc.tmp_dir(context.mc, "held-fetch")
+    ssh = Path.join(dir, "ssh")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    mkdir '#{dir}/first' 2>/dev/null || exec '#{System.fetch_env!("GIT_SSH_COMMAND")}' "$@"
     echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
     while [ -d '#{dir}' ]; do sleep 0.05; done
     """)
@@ -2452,6 +2478,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     Map.put(context, :saved, reply)
   end
 
+  step "the user sets reviews of {string} to start {string}", %{args: [repo, mode]} = context do
+    {reply, context} =
+      World.call(context, "plugins.saveSettings", %{
+        "id" => @id,
+        "settings" => %{"activationByRepository" => %{repo => mode}}
+      })
+
+    Map.put(context, :saved, reply)
+  end
+
   step "{string} looks for pull requests again within a minute", %{args: [@id]} = context do
     # The timer of the next look, once the plugin armed it (a look under way arms it
     # when it ends): set for a minute at the pace saved, and the same timer still once a
@@ -3057,7 +3093,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   step "the review of \#{int} keeps both comments", %{args: [number]} = context do
-    review = review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number)
+    review = opened(review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number))
     assert [%{"dismissed" => false}, %{"dismissed" => false}] = review["comments"]
     context
   end
@@ -3143,7 +3179,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {_, context} =
       World.call!(context, "plugins.enable", %{"id" => @id, "acceptPermissions" => accepted})
 
-    review = review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number)
+    review = opened(review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number))
     assert %{"status" => "waiting", "comments" => [_, _]} = review
     context
   end

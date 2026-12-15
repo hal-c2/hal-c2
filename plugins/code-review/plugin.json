@@ -76,6 +76,13 @@
       "default": "selective"
     },
     {
+      "key": "activationByRepository",
+      "label": "When a review starts per repository",
+      "type": "object",
+      "default": {},
+      "description": "Overrides When a review starts, as {\"owner/name\": \"automatic\" | \"selective\"}."
+    },
+    {
       "key": "reviewRequested",
       "label": "Review when you are asked to review",
       "type": "boolean",

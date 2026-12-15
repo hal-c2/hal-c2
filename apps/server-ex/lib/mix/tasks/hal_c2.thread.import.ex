@@ -15,6 +15,8 @@ defmodule Mix.Tasks.HalC2.Thread.Import do
 
   @impl true
   def run(args) do
+    args = Mix.Tasks.HalC2.Home.take_flags!(args)
+
     case OptionParser.parse(args, strict: [project: :string]) do
       {opts, [file], []} ->
         Mix.Tasks.HalC2.Thread.Export.start_store()

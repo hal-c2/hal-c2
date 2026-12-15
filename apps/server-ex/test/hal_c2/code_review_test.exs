@@ -3507,6 +3507,21 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running", "threadId" => ^thread_id, "sandboxed" => false} = review()
   end
 
+  # Found by `HalC2.CodeReviewPropTest` (#2584): the refusal marked the review to be
+  # sandboxed without saving it, so a restart lost the mark.
+  test "a review refused because it runs here unsandboxed stays to be sandboxed across a restart",
+       context do
+    sandboxed!(context)
+    rules!(context, head: 1)
+    start_review()
+
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "sandbox" => true}
+    assert {:error, _} = take(ask)
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+    assert %{"sandbox" => true} = :sys.get_state(@server).reviews["acme/api#1"]
+  end
+
   # #1835: the machine handing a review over gave up waiting for this one's answer
   # (`untake/1` with its ask) and went on to another.
   describe "a review handed over whose ask the machine handing it withdrew" do
@@ -3591,6 +3606,120 @@ defmodule HalC2.CodeReviewTest do
     assert is_binary(ask)
   end
 
+  # #2583: the laptop's plugin restarted, or it came to open sandboxes, with its node
+  # connected all along: no {:nodeup, ...} comes, but its plugin says it started.
+  @tag :laptop
+  test "a review that failed for want of a sandbox is offered to a machine whose plugin starts",
+       %{laptop: laptop} = context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    row = %{"sha" => context.shas[1], "status" => "queued", "claimed" => false}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
+    :ok = apply(@server, :started, [])
+    await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
+    assert %{"sandbox" => true} = :erpc.call(laptop.node, :persistent_term, :get, [:taken])
+  end
+
+  # ... and one being offered as the laptop's plugin started, which refused it as it
+  # restarted, is offered once more when that offer fails.
+  @tag :laptop
+  test "a review being offered as a machine's plugin starts is offered once more",
+       %{laptop: laptop} = context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], fn failed ->
+        Map.merge(failed, %{
+          "status" => "running",
+          "threadId" => "offer",
+          "unboxed" => nil,
+          "reoffer" => failed
+        })
+      end)
+    end)
+
+    send(@server, :peer_started)
+    row = %{"sha" => context.shas[1], "status" => "queued", "claimed" => false}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
+    assert GenServer.call(@server, {:unoffered, @key, "offer"}) == :ok
+    await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
+  end
+
+  # A review a peer took while it was marked to be offered once more keeps no mark: a
+  # later offer of it that finds no taker is not offered again.
+  @tag :laptop
+  test "a review a peer takes is no longer marked to be offered once more", context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], fn failed ->
+        Map.merge(failed, %{
+          "status" => "running",
+          "threadId" => "offer",
+          "unboxed" => nil,
+          "reoffer" => failed
+        })
+      end)
+    end)
+
+    send(@server, :peer_started)
+    assert @key in :sys.get_state(@server).reoffer_again
+
+    assert GenServer.call(
+             @server,
+             {:handed, @key, "offer", %{"handed" => true, "node" => context.laptop.node}}
+           ) == :ok
+
+    refute @key in :sys.get_state(@server).reoffer_again
+  end
+
+  # #2723: the user stopped a review while the laptop held its take, and the plugin
+  # restarted before that take was answered. Only the run waiting on it would have told
+  # the laptop to drop it, and that run is gone: the plugin coming back tells it.
+  @tag :laptop
+  test "a review stopped while another machine holds its take is untaken there after a restart",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    refute_received {:untaken, _}
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    send(held, :release)
+  end
+
+  # The other half of #2583: a machine that comes to open sandboxes tells its peers at
+  # its next look, once; one that could all along says so at its start.
+  @tag :laptop
+  test "a machine that comes to open review sandboxes tells its peers once",
+       %{laptop: laptop} do
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:notify, self()])
+
+    for ready <- [false, true, true, false], do: send(@server, {:sandboxes, ready})
+    assert_receive :started, Wait.ms()
+    :sys.get_state(@server)
+    refute_received :started
+
+    send(@server, {:sandboxes, true})
+    assert_receive :started, Wait.ms()
+  end
+
   # Offered again when the plugin stopped, it is failed as it was, so it is offered
   # again: failed as an ordinary run cut short, it would never be.
   test "a review offered again while the plugin restarts is failed for want of a sandbox again",
@@ -3620,6 +3749,36 @@ defmodule HalC2.CodeReviewTest do
 
     assert %{"unboxed" => true, "reoffer" => nil, "claimed" => false} =
              :sys.get_state(@server, Wait.ms()).reviews[@key]
+  end
+
+  # #2661: a take the plugin restarted in the middle of, before its run claimed the
+  # commit, started no agent that could report. Failed at that head, it refused every
+  # later take there, and the machine handing it over ran it itself, unsandboxed.
+  test "a take a restart cut short before its claim is taken again, not refused", context do
+    rules!(context, head: 1)
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "ask" => "run-1"}
+    assert take(ask) == {:ok, nil}
+    settle()
+    file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+    saved = file |> File.read!() |> JSON.decode!()
+
+    # As the take saves it while its run fetches the checkout.
+    cut =
+      Map.merge(saved["reviews"][@key], %{
+        "status" => "running",
+        "threadId" => "cut",
+        "claimed" => false,
+        "reviewedSha" => nil,
+        "verdict" => nil,
+        "error" => nil
+      })
+
+    File.write!(file, JSON.encode!(put_in(saved, ["reviews", @key], cut)))
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+
+    refute match?(%{"status" => "failed"}, review())
+    assert take(%{ask | "ask" => "run-2"}) == {:ok, nil}
   end
 
   # The server's read of the other machines' claims, which it sends itself: what it
@@ -4653,6 +4812,42 @@ defmodule HalC2.CodeReviewTest do
     assert {:ok, _} = call("publish", seen())
     assert %{"status" => "published", "publishNote" => nil} = review()
     assert [_] = posts(context)
+  end
+
+  # #2588: GitHub refuses a whole review over one comment on a file whose diff it calls
+  # too large to show, which lost the verdict and summary too.
+  test "a comment on a file GitHub will not diff goes into the review's body", context do
+    rules!(context, head: 1)
+    file = Path.join(context.dir, "rules.json")
+
+    too_large = %{
+      "args" => ["--method POST", "pulls/1/reviews"],
+      "stdin" => [~s("path":"src/limits.ts")],
+      "exit" => 1,
+      "stderr" =>
+        "gh: Unprocessable Entity: Diff entry src/limits.ts diff is too large (HTTP 422)\n"
+    }
+
+    File.write!(file, JSON.encode!([too_large | JSON.decode!(File.read!(file))]))
+    review = start_review()
+
+    arguments = %{
+      "verdict" => "comment",
+      "summary" => "One thing.",
+      "comments" => [%{"path" => "src/limits.ts", "line" => 1, "body" => "One."}]
+    }
+
+    {:ok, _} = HalC2.Plugins.call_tool("code_review_report", arguments, review["threadId"])
+    settle()
+    assert {:ok, _} = call("publish", seen())
+    assert %{"status" => "published", "publishError" => nil} = review()
+
+    assert [refused, posted] = Enum.map(posts(context), &JSON.decode!(JSON.decode!(&1)["stdin"]))
+    assert [%{"path" => "src/limits.ts"}] = refused["comments"]
+    assert posted["comments"] == []
+    assert posted["body"] =~ "One thing."
+    assert posted["body"] =~ "`src/limits.ts:1`:\n\nOne."
+    assert posted["body"] =~ ~r/One\.\n\n<!-- hal-c2-code-review:[^\n]*-->\z/
   end
 
   # From the property model of hal-c2/hal-c2#688: a post waiting behind one GitHub still
@@ -6111,6 +6306,108 @@ defmodule HalC2.CodeReviewTest do
     assert posts(context) == []
   end
 
+  # #2727: a post GitHub answered with a cut-off answer, a 5xx or a timeout waited for
+  # the user for good, though trying again may get past it.
+  test "an automatic post a GitHub hiccup turned away is tried again on a later look",
+       context do
+    hiccup!(context, "gh: unexpected end of JSON input\n")
+    save_settings(%{"publishing" => "automatic"})
+    report_automatic()
+
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "Pull request operation submitReview failed: unexpected end of JSON input"
+    assert [_] = posts(context)
+
+    rules!(context, head: 1)
+    refresh()
+
+    assert %{"status" => "published", "publishError" => nil} = review()
+    assert [_, _] = posts(context)
+  end
+
+  test "an automatic post that reached GitHub though its answer was cut off is not posted again",
+       context do
+    hiccup!(context, "gh: unexpected end of JSON input\n")
+    save_settings(%{"publishing" => "automatic"})
+    report_automatic()
+    assert %{"status" => "waiting", "reviewedSha" => reviewed} = review()
+
+    marker = "<!-- hal-c2-code-review:#{@key}@#{reviewed} -->"
+    landed = %{"author" => %{"login" => "monalisa"}, "body" => "Looks right.\n\n#{marker}"}
+    rules!(context, head: 1, reviews: [landed])
+    refresh()
+
+    assert %{"status" => "published", "publishNote" => note} = review()
+    assert note =~ "already on the pull request"
+    assert [_] = posts(context)
+  end
+
+  test "an automatic post GitHub keeps failing is retried a bounded number of times then waits for the user",
+       context do
+    clock = peer_clock()
+    hiccup!(context, "gh: HTTP 502: Bad Gateway (https://api.github.com/repos/acme/api)\n")
+    save_settings(%{"publishing" => "automatic", "pollMinutes" => 4})
+    report_automatic()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "HTTP 502"
+
+    # The first retry is at the next look, a look within the poll interval spends none.
+    refresh()
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 1
+
+    for expected <- 2..3 do
+      :atomics.add(clock, 1, 4 * 60_000)
+      refresh()
+      assert :sys.get_state(@server).reviews[@key]["publishRetries"] == expected
+    end
+
+    # GitHub answers again, but the retries are spent.
+    rules!(context, head: 1)
+    :atomics.add(clock, 1, 4 * 60_000)
+    refresh()
+    assert %{"status" => "waiting", "publishError" => ^error} = review()
+    assert length(posts(context)) == 4
+
+    assert {:ok, _} = call("publish", seen())
+    assert %{"status" => "published", "publishError" => nil} = review()
+  end
+
+  test "an automatic post GitHub refuses waits for the user", context do
+    hiccup!(context, "gh: Unprocessable Entity (HTTP 422)\n")
+    save_settings(%{"publishing" => "automatic"})
+    report_automatic()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "HTTP 422"
+
+    refresh()
+    assert %{"status" => "waiting", "publishError" => ^error} = review()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 0
+    assert [_] = posts(context)
+  end
+
+  # Every post of a review to pull request #1 fails with `stderr` until the rules are
+  # written again.
+  defp hiccup!(context, stderr) do
+    file = Path.join(context.dir, "rules.json")
+    failing = %{"args" => ["--method POST", "pulls/1/reviews"], "exit" => 1, "stderr" => stderr}
+    File.write!(file, JSON.encode!([failing | JSON.decode!(File.read!(file))]))
+  end
+
+  # A review of #1 the agent reported, posted on its own as the settings say.
+  defp report_automatic do
+    review = start_review()
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+  end
+
   # The clock the plugin reads the time against, which only the test moves.
   defp peer_clock do
     clock = :atomics.new(1, signed: true)
@@ -6684,8 +6981,10 @@ defmodule HalC2.CodeReviewTest do
   # A bare node connected to this one (`@tag :laptop`), with no MC: only a `HalC2.Plugins.Host` whose
   # `peer/3` answers the code-review claims in its `:claims` persistent term, takes a
   # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
-  # refuses it otherwise, and has no shared starts. `prefix` starts its node name. It
-  # stops with the test, and the distribution started for it too.
+  # refuses it otherwise, answering only once released while its `:take_hold` is true,
+  # tells its `:notify` of a take held and of each `untake`, and has no shared starts.
+  # `prefix` starts its node name. It stops with the test, and the distribution started
+  # for it too.
   defp start_laptop(prefix) do
     alive? = Node.alive?()
 
@@ -6734,6 +7033,10 @@ defmodule HalC2.CodeReviewTest do
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => Rows}}
         end;
     peer(<<"code-review">>, take, [Ask]) ->
+        case persistent_term:get(take_hold, false) of
+            true -> persistent_term:get(notify, self()) ! {take_held, self()}, receive release -> ok end;
+            false -> ok
+        end,
         case persistent_term:get(takes, false) of
             true ->
                 persistent_term:put(taken, Ask),
@@ -6742,6 +7045,12 @@ defmodule HalC2.CodeReviewTest do
                 Why = <<"Review sandboxes can't run on this machine either.">>,
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {error, Why}}}
         end;
+    peer(<<"code-review">>, untake, [Ask]) ->
+        persistent_term:get(notify, self()) ! {untaken, Ask},
+        {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+    peer(<<"code-review">>, started, []) ->
+        persistent_term:get(notify, self()) ! started,
+        {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => ok}};
     peer(<<"code-review">>, Function, _) when Function == starts; Function == count_start ->
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => []}};
     peer(_, _, _) ->

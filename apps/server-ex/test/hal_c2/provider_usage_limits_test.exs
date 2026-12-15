@@ -791,6 +791,29 @@ defmodule HalC2.ProviderUsageLimitsTest do
     refute_received {:"$gen_cast", {:provider_account, _}}
   end
 
+  # #2326: two Claude API keys report the same account, so a usage-limit pause set under
+  # one outlived the swap to another.
+  test "plugins hear when another Claude API key takes an instance's place, and never see it" do
+    Process.register(self(), HalC2.Plugins)
+    start()
+    api_key = %{"type" => "apiKey", "label" => "Claude API Key"}
+    account = fn key -> Claude.key(api_key, %{"ANTHROPIC_API_KEY" => key}) end
+    remember = fn key -> Limits.remember_account("claude-work", api_key, account.(key)) end
+
+    remember.("sk-ant-one")
+    remember.("sk-ant-one")
+    :sys.get_state(Limits)
+    refute_received {:"$gen_cast", {:provider_account, "claude-work"}}
+
+    remember.("sk-ant-two")
+    :sys.get_state(Limits)
+    assert_received {:"$gen_cast", {:provider_account, "claude-work"}}
+    refute_received {:"$gen_cast", {:provider_account, _}}
+
+    assert Limits.put(%{"instanceId" => "claude-work", "auth" => %{}})["auth"] == api_key
+    assert Claude.key(%{"type" => "max"}, %{"ANTHROPIC_API_KEY" => "sk-ant-one"}) == nil
+  end
+
   describe "with_command/2" do
     @limits %{"windows" => []}
 

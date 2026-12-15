@@ -1048,8 +1048,8 @@ pub fn register(steps: &mut Steps) {
             })?;
             let glyph = part(world, "stopGlyph")?;
             expect!(
-                brick.flag(world, glyph, "visible"),
-                "Stop does not show its square"
+                brick.flag(world, glyph, "visible") && brick.flag(world, glyph, "filled"),
+                "Stop does not show its filled square"
             );
             Ok(())
         },

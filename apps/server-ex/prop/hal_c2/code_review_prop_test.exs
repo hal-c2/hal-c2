@@ -16,7 +16,7 @@ defmodule HalC2.CodeReviewPropTest do
   checked out and never runs it here), hold checkouts at the fetch and posts at
   GitHub, end a run held at its fetch (it exits, or runs past its start's deadline,
   which a run that began already ignores, or is killed inside its claim's lock), refuse
-  posts, look
+  posts, refuse comments on a file too large to diff (they go into the body), look
   for pull requests, start, retry, stop (once as a run reads the pull request), report,
   dismiss, discard and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
@@ -25,8 +25,9 @@ defmodule HalC2.CodeReviewPropTest do
   reviews run on; a limit a run of the old model hits after
   that only queues it; a queued review the user asks to start now starts next),
   answer a superseded post late, comment the review command and label pull requests,
-  change settings (also while a look reads GitHub), turn the plugin off and on, and
-  crash it. After every step:
+  change settings (also while a look reads GitHub), turn the plugin off and on, hand
+  this machine a running review to be sandboxed (refused, as it runs outside one, and
+  sandboxed from its next run on), and crash it. After every step:
 
   - one review runs per pull request: each run has a thread of its own once it starts
     and none before, and a retry replaces a run rather than adding one;
@@ -51,7 +52,8 @@ defmodule HalC2.CodeReviewPropTest do
   - a new run stops the thread it replaces before its checkout goes, and a report from
     a thread the review moved past, or whose review is published, is refused;
   - turning the plugin off or restarting it calls off the checkouts and posts in flight,
-    and the look for pull requests, and leaves no checkout no review points at;
+    and the look for pull requests, and leaves no checkout no review points at; a
+    restart queues again a run it cut short at its fetch, which started no agent (#2661);
   - a look that finds a pull request closed takes the checkout its last run kept,
     unless the review is queued, running or posting, and a sweep (`sweep/0`) takes
     every checkout no review owns and the folders it leaves empty, never one a run is
@@ -328,8 +330,23 @@ defmodule HalC2.CodeReviewPropTest do
     replay(carried_then_pushed(hold: true))
   end
 
+  # The same with the plugin restarted while the carried run is held at its fetch: the
+  # run queued again still came from the new push, so it carries the review (#2720).
+  # With no review limits, which would hold back the run queued again as a third start.
+  test "a rebase held at its fetch when the plugin restarts carries the review" do
+    replay(
+      [
+        {:save, [{"reviewsPerAuthorPerDay", 0}]},
+        {:save, [{"reviewsPerRepositoryPerDay", 0}]}
+      ] ++ carried_then_pushed(hold: true, crash: true)
+    )
+  end
+
   defp carried_then_pushed(opts) do
-    {hold, release} = if opts[:hold], do: {[{:hold, [true]}], [{:hold, [false]}]}, else: {[], []}
+    crash = if opts[:crash], do: [{:crash, []}], else: []
+
+    {hold, release} =
+      if opts[:hold], do: {[{:hold, [true]}], crash ++ [{:hold, [false]}]}, else: {[], []}
 
     [
       {:save, [{"reviewNewPushes", true}]},
@@ -373,9 +390,51 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
   end
 
+  # #2584 (#2333's fix): a review handed over to be sandboxed while it runs here
+  # outside one is refused, the run going on, and its next run is sandboxed. Found by
+  # this property: the refusal kept that mark unsaved, and a restart lost it.
+  test "a review handed over to be sandboxed while it runs here unsandboxed is refused" do
+    replay([
+      {:start, ["acme/api#1"]},
+      {:take, ["acme/api#1"]},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:retry, ["acme/api#1"]}
+    ])
+
+    replay([
+      {:start, ["acme/api#1"]},
+      {:take, ["acme/api#1"]},
+      {:crash, []},
+      {:retry, ["acme/api#1"]}
+    ])
+  end
+
+  # #2588: GitHub refused the whole review over a comment on a file too large to diff.
+  # The comments go into the body, of a post held at GitHub or refused as well.
+  test "comments on a file GitHub will not diff go into the body of the post" do
+    replay([
+      {:too_large, [true]},
+      {:start, ["acme/api#1"]},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:publish, ["acme/api#1", true]},
+      {:start, ["acme/api#2"]},
+      {:report, [{"acme/api#2", 1}, :findings]},
+      {:gate, [:closed]},
+      {:publish, ["acme/api#2", true]},
+      {:refuse, [true]},
+      {:gate, [:open]}
+    ])
+  end
+
   # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
   test "a run held at its fetch that is stopped ends its fetch" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
+  end
+
+  # #2661: a run the plugin restarted in the middle of, at its fetch, started no agent:
+  # it is queued again and runs, rather than failed with nothing to report.
+  test "a run held at its fetch when the plugin restarts runs again" do
+    replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:crash, []}, {:hold, [false]}])
   end
 
   # A run behind another on its clone's fetch lock holds no fetch: stopping it leaves
@@ -428,6 +487,18 @@ defmodule HalC2.CodeReviewPropTest do
       {:comment, ["acme/api#1"]},
       {:comment, ["acme/api#1"]},
       {:save, [{"activation", "automatic"}]},
+      {:refresh, []}
+    ])
+  end
+
+  # #2732: one repository reviews every new pull request under a selective default,
+  # and the other waits to be asked.
+  test "a repository's own choice of when reviews start overrides the default" do
+    replay([
+      {:save, [{"activationByRepository", %{"acme/web" => "automatic"}}]},
+      {:refresh, []},
+      {:save, [{"activation", "automatic"}]},
+      {:save, [{"activationByRepository", %{"acme/web" => "selective"}}]},
       {:refresh, []}
     ])
   end
@@ -575,6 +646,8 @@ defmodule HalC2.CodeReviewPropTest do
         publishing: "draft",
         concurrency: 2,
         activation: "selective",
+        # Each repository's own choice of when its reviews start, over `activation`.
+        activation_by: %{},
         new_pushes: false,
         # Whether a push that only rebases a reviewed change is reviewed again.
         rebases: false,
@@ -622,6 +695,7 @@ defmodule HalC2.CodeReviewPropTest do
       github: MapSet.new(),
       gate: :open,
       refusing: false,
+      too_large: false,
       hold: false,
       held_runs: [],
       held_pubs: [],
@@ -703,6 +777,7 @@ defmodule HalC2.CodeReviewPropTest do
         {1, {:call, __MODULE__, :sweep, []}}
       ] ++
         if(m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
+        if(running != [], do: [{1, {:call, __MODULE__, :take, [elements(running)]}}], else: []) ++
         if(waiting != [], do: [{1, {:call, __MODULE__, :age, [elements(waiting)]}}], else: []) ++
         if(launched != [],
           do: [
@@ -735,6 +810,7 @@ defmodule HalC2.CodeReviewPropTest do
       {1, {:call, __MODULE__, :codex, [boolean()]}},
       {2, {:call, __MODULE__, :gate, [oneof([:open, :closed])]}},
       {1, {:call, __MODULE__, :refuse, [boolean()]}},
+      {1, {:call, __MODULE__, :too_large, [boolean()]}},
       {2, {:call, __MODULE__, :hold, [boolean()]}},
       {2, {:call, __MODULE__, :hand_login, [oneof([:hubot, :impostor, :nobody])]}},
       {2,
@@ -744,6 +820,14 @@ defmodule HalC2.CodeReviewPropTest do
             {"publishing", oneof(~w(local draft automatic))},
             {"concurrency", oneof([1, 2])},
             {"activation", oneof(~w(automatic selective))},
+            {"activationByRepository",
+             oneof([
+               %{},
+               %{"acme/api" => "automatic"},
+               %{"acme/api" => "selective"},
+               %{"acme/web" => "automatic"},
+               %{"acme/web" => "selective"}
+             ])},
             {"reviewNewPushes", boolean()},
             {"reviewRebases", boolean()},
             {"display", oneof(~w(page threads both))},
@@ -790,6 +874,9 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp allowed?(m, {:call, _, :enable, _}), do: not m.enabled
   defp allowed?(m, {:call, _, :crash, _}), do: m.enabled and m.crashes < 2
+
+  defp allowed?(m, {:call, _, :take, [key]}),
+    do: m.enabled and match?(%{status: :running}, m.reviews[key])
 
   defp allowed?(m, {:call, _, cmd, [{key, k} | _]})
        when cmd in [:report, :turn_finished, :limited],
@@ -976,6 +1063,12 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
+  # Another machine hands over the review of `key` to be sandboxed while it runs here,
+  # which (this MC opening none) is outside a sandbox: refused, the run goes on, and
+  # every later run of it is sandboxed, so fails at its sandbox once checked out.
+  defp step(m, {:call, _, :take, [key]}),
+    do: {put_review(m, key, Map.put(m.reviews[key], :sandbox, true)), :error}
+
   defp step(m, {:call, _, :discard, [key]}) do
     case m.reviews[key] do
       nil -> {m, :error}
@@ -1142,7 +1235,7 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :late_published, _}), do: {m, :ok}
 
   defp step(m, {:call, _, :disable, _}),
-    do: {%{m | enabled: false, held_runs: [], held_pubs: [], waiting_pubs: []}, :ok}
+    do: {requeue_held(%{m | enabled: false, held_pubs: [], waiting_pubs: []}), :ok}
 
   defp step(m, {:call, _, :enable, []}), do: {restart(%{m | enabled: true, crashes: 0}), :ok}
   defp step(m, {:call, _, :crash, []}), do: {restart(%{m | crashes: m.crashes + 1}), nil}
@@ -1170,6 +1263,7 @@ defmodule HalC2.CodeReviewPropTest do
         "publishing" => :publishing,
         "concurrency" => :concurrency,
         "activation" => :activation,
+        "activationByRepository" => :activation_by,
         "reviewNewPushes" => :new_pushes,
         "reviewRebases" => :rebases,
         "display" => :display,
@@ -1262,6 +1356,7 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   defp step(m, {:call, _, :refuse, [refusing]}), do: {%{m | refusing: refusing}, :ok}
+  defp step(m, {:call, _, :too_large, [on]}), do: {%{m | too_large: on}, :ok}
   defp step(m, {:call, _, :hand_login, [holder]}), do: {%{m | holder: holder}, :ok}
   defp step(m, {:call, _, :hold, [true]}), do: {%{m | hold: true}, :ok}
 
@@ -1316,6 +1411,20 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
+
+  # A run held at its fetch, before it claimed the commit, started no agent: the plugin
+  # ended or turned off queues it again as it loads its reviews (#2661), in the order
+  # of their keys, still from a new push if it was (a rebase it may carry).
+  defp requeue_held(m) do
+    m.held_runs
+    |> Enum.sort()
+    |> Enum.reduce(%{m | held_runs: []}, fn {key, k}, m ->
+      case m.reviews[key] do
+        %{status: :running, run: ^k} = r -> queue(m, key, r.asked, r.pushed)
+        _ -> m
+      end
+    end)
+  end
 
   # Whether the review of `key` runs, held at its fetch.
   defp held_start?(m, key) do
@@ -1400,9 +1509,16 @@ defmodule HalC2.CodeReviewPropTest do
 
   # Whether `r` is reviewed for its label: added by someone trusted, as last read.
   defp labeled?(m, key, r) do
-    m.settings.activation == "selective" and m.prs[key].labeled and
+    activation(m, key) == "selective" and m.prs[key].labeled and
       r.trust_label == m.settings.label and
       (m.settings.label == "agent-review" or trusts?(m, r.actor))
+  end
+
+  # When reviews of `key`'s repository start: its own choice, or the one for every
+  # repository.
+  defp activation(m, key) do
+    {repo, _number} = @prs[key]
+    Map.get(m.settings.activation_by, "acme/" <> repo, m.settings.activation)
   end
 
   # Whether hubot's trusted login trusts `actor`: the account it is bound to.
@@ -1448,7 +1564,7 @@ defmodule HalC2.CodeReviewPropTest do
 
     # hubot's command asks once it is trusted, if it came after the review last started.
     asked =
-      read? and m.settings.activation == "selective" and trusts?(m, acting(m)) and
+      read? and activation(m, key) == "selective" and trusts?(m, acting(m)) and
         pr.comment != nil and (known == nil or known.started == nil or pr.comment > known.started)
 
     {facts, asked}
@@ -1517,12 +1633,12 @@ defmodule HalC2.CodeReviewPropTest do
         do: rebind(m),
         else: m
 
-    automatic = m.settings.activation == "automatic"
     reviews = Map.reject(m.reviews, fn {key, r} -> r.status == :ready and not m.prs[key].open end)
 
     m =
       Enum.reduce(@keys, %{m | reviews: reviews}, fn key, m ->
         pr = m.prs[key]
+        automatic = activation(m, key) == "automatic"
         # Who stands behind an open pull request is read with it.
         {facts, asked} =
           if pr.open, do: read(m, key, m.reviews[key], read_label), else: {%{}, false}
@@ -1638,7 +1754,7 @@ defmodule HalC2.CodeReviewPropTest do
                model: m.settings.model,
                run: length(runs),
                launched:
-                 {r.trusted, r.approved, m.settings.here,
+                 {r.trusted, r.approved, m.settings.here and r[:sandbox] != true,
                   m.settings.new_pushes and not m.settings.rebases, r.read},
                started: m.tick,
                stopped: false,
@@ -1794,11 +1910,11 @@ defmodule HalC2.CodeReviewPropTest do
         {put_review(m, key, %{r | status: :published, publish_error: false}), :ok}
 
       m.gate == :closed ->
-        m = %{m | posts: m.posts ++ [sent]}
+        m = %{m | posts: m.posts ++ sent(m, sent)}
         {%{m | held_pubs: m.held_pubs ++ [{key, r.run, r.reviewed, m.refusing}]}, :held}
 
       true ->
-        m = %{m | posts: m.posts ++ [sent]}
+        m = %{m | posts: m.posts ++ sent(m, sent)}
 
         {complete(m, key, r.run, r.reviewed, m.refusing), if(m.refusing, do: :error, else: :ok)}
     end
@@ -1812,13 +1928,19 @@ defmodule HalC2.CodeReviewPropTest do
         if {key, reviewed} in m.github do
           put_review(m, key, %{r | status: :published, publish_error: false})
         else
-          complete(%{m | posts: m.posts ++ [sent]}, key, run, reviewed, m.refusing)
+          complete(%{m | posts: m.posts ++ sent(m, sent)}, key, run, reviewed, m.refusing)
         end
 
       _ ->
         m
     end
   end
+
+  # What GitHub is sent for one post: while it will not diff src/limits.ts, where the
+  # kept line comments are, it refuses the post with them, and they go into the body of
+  # the one sent after (#2588). That one is held or refused as any post is.
+  defp sent(%{too_large: true}, sent) when elem(sent, 2) > 0, do: [sent, put_elem(sent, 2, 0)]
+  defp sent(_m, sent), do: [sent]
 
   # The line a post opens with, after its heading: the findings of a report the user
   # kept, where a report with findings has a high one and an unrated one on lines
@@ -1855,15 +1977,18 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
-  # The plugin starts again from what it saved: a run it was starting failed, a post
-  # it was making waits, and it looks at once.
+  # The plugin starts again from what it saved: a run it was starting failed, unless
+  # held at its fetch (`requeue_held/1`); a post it was making waits, and it looks at
+  # once.
   defp restart(m) do
-    reviews =
-      Map.new(m.reviews, fn {key, r} ->
+    m = requeue_held(m)
+
+    m =
+      Enum.reduce(m.reviews, m, fn {key, r}, m ->
         case r.status do
-          :running -> {key, %{r | status: :failed}}
-          :publishing -> {key, %{r | status: :waiting}}
-          _ -> {key, r}
+          :running -> put_review(m, key, %{r | status: :failed})
+          :publishing -> put_review(m, key, %{r | status: :waiting})
+          _ -> m
         end
       end)
 
@@ -1872,8 +1997,7 @@ defmodule HalC2.CodeReviewPropTest do
     # It keeps the bindings of the logins still trusted.
     look(%{
       m
-      | reviews: reviews,
-        held_runs: [],
+      | held_runs: [],
         held_pubs: [],
         waiting_pubs: [],
         failures: 0,
@@ -2043,6 +2167,16 @@ defmodule HalC2.CodeReviewPropTest do
 
   def discard(key), do: observe(discarding(key))
 
+  # The take another machine's handoff sends this one (`take/1`) of a review that must
+  # be sandboxed. `take/1` itself refuses it here before the plugin's server hears of
+  # it, as this MC can open no sandbox; the server's own refusal of a review it runs
+  # outside one is what this checks.
+  def take(key) do
+    {repo, number} = @prs[key]
+    pr = %{"key" => key, "repository" => "acme/" <> repo, "number" => number, "sandbox" => true}
+    observe(reply(GenServer.call(@server, {:take, pr, "watch"})))
+  end
+
   # A run held at its fetch is ended by the Stop (#1855): it goes, and its held git
   # with it, rather than fetching on to its deadline. Every run the server still tracks
   # once the plugin settled is one held at its fetch or one behind it on the clone's
@@ -2067,7 +2201,7 @@ defmodule HalC2.CodeReviewPropTest do
       receive do
         {:DOWN, ^ref, :process, _, _} -> :ok
       after
-        @settle_ms -> problem("the run of #{key} held at its fetch outlived its Stop")
+        @hang_ms -> problem("the run of #{key} held at its fetch outlived its Stop")
       end
     end
 
@@ -2617,6 +2751,13 @@ defmodule HalC2.CodeReviewPropTest do
 
   def refuse(refusing) do
     put_world(%{Process.get(:cr_world) | refusing: refusing})
+    observe(:ok)
+  end
+
+  # GitHub calls src/limits.ts too large to diff, and refuses any review with a comment
+  # on it at once, held or not (#2588).
+  def too_large(on) do
+    put_world(%{Process.get(:cr_world) | too_large: on})
     observe(:ok)
   end
 
@@ -3267,6 +3408,7 @@ defmodule HalC2.CodeReviewPropTest do
            }}
         ),
       refusing: false,
+      too_large: false,
       holder: :hubot
     })
 
@@ -3398,6 +3540,14 @@ defmodule HalC2.CodeReviewPropTest do
       }
     }
 
+    too_large = %{
+      "args" => ["--method POST", "pulls/"],
+      "stdin" => [~s("path":"src/limits.ts")],
+      "exit" => 1,
+      "stderr" =>
+        "gh: Unprocessable Entity: Diff entry src/limits.ts diff is too large (HTTP 422)\n"
+    }
+
     # The reviews of each pull request GitHub took, read before a post.
     taken = fx_path("taken.jsonl")
 
@@ -3444,6 +3594,7 @@ defmodule HalC2.CodeReviewPropTest do
         trust(world) ++
         activity ++
         [permissions_rule()] ++
+        if(world.too_large, do: [too_large], else: []) ++
         if(world.refusing, do: [refusal], else: []) ++
         [
           %{

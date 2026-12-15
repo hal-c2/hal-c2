@@ -1537,6 +1537,41 @@ defmodule HalC2.OrchestrationTest do
     assert [] = StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
   end
 
+  # hal-c2#2581: link, unlink and the readers before them enumerated the stored value.
+  test "a thread whose stored links are malformed reads them as none and links anew" do
+    thread_id = launch("hello")
+    await_statuses(thread_id, ["completed"])
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"thread", thread_id, %{"s" => %{"pullRequests" => "unreadable"}}}
+      ])
+
+    key = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(key, %{
+            "type" => "thread.pull-request.link",
+            "threadId" => thread_id,
+            "url" => "https://github.com/hal-c2/code/pull/7",
+            "source" => "manual"
+          })
+        )
+    end)
+
+    assert [%{"number" => 7}] =
+             StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
+
+    {:ok, _} =
+      Orchestration.dispatch(
+        Map.merge(key, %{"type" => "thread.pull-request.unlink", "threadId" => thread_id})
+      )
+
+    assert [] = StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
+  end
+
   test "a legacy link to the pull request already linked shows the address it gives" do
     thread_id = launch("hello")
     await_statuses(thread_id, ["completed"])
@@ -3848,6 +3883,37 @@ defmodule HalC2.OrchestrationTest do
       assert [%{"status" => "interrupted"}] = StreamState.list(current(thread_id), "subagent")
     end
 
+    # Grok's background subagent runs in its process, not its session: a new process
+    # loading the same session does not bring it back, and nothing would end it.
+    test "a new process for another mode ends the work the old one ran" do
+      thread_id = launch("work in the background", "grok")
+      _ = await_run(thread_id, "completed")
+      await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 2))
+      %{conn: conn, session_id: session} = :sys.get_state(runtime_pid(thread_id))
+      ref = Process.monitor(conn)
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.runtime-mode.set",
+                 "threadId" => thread_id,
+                 "runtimeMode" => "approval-required"
+               })
+
+      assert {:ok, _} = send_message(thread_id, "msg-user-2", "hello again")
+      _ = await_runs(thread_id, 2)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+      assert %{session_id: ^session} = :sys.get_state(runtime_pid(thread_id))
+
+      assert [%{"status" => "interrupted", "completedAt" => at}] =
+               StreamState.list(current(thread_id), "subagent")
+
+      assert is_binary(at)
+      await_shell_row(thread_id, &(&1["runningBackgroundTasks"] == []))
+
+      assert ["interrupted", "interrupted"] =
+               Enum.map(background_items(thread_id), & &1["status"])
+    end
+
     test "releasing the agent ends the work it ran" do
       thread_id = launch("work in the background", "grok")
       _ = await_run(thread_id, "completed")
@@ -5487,6 +5553,24 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "context-transfer")
     end
 
+    # hal-c2#2581: the fork muted each stored link, and a link that is not an object
+    # crashed it.
+    test "a fork of a thread with an unreadable link copies the links that are objects" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      link = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+
+      {:ok, _} =
+        HalC2.Streams.commit(source_id, :thread, [
+          {"thread", source_id, %{"s" => %{"pullRequests" => [link, "unreadable"]}}}
+        ])
+
+      fork_id = ExUnit.CaptureLog.with_log(fn -> fork(source_id, run["id"]) end) |> elem(0)
+
+      assert [%{"number" => 7, "notify" => []}] =
+               StreamState.get(current(fork_id), "thread")[fork_id]["pullRequests"]
+    end
+
     test "a fork's first turn does not replace the reply it inherited" do
       source_id = launch("say source answer")
       [run] = runs(await_statuses(source_id, ["completed"]))
@@ -5508,6 +5592,21 @@ defmodule HalC2.OrchestrationTest do
 
       assert ["Hello from codex", "Hello from codex"] =
                Enum.filter(replies(state), &(&1 == "Hello from codex"))
+    end
+
+    test "a fork's command item does not replace the one it inherited" do
+      source_id = launch("list the files")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "msg-fork-ls", "list the files")
+      state = await_statuses(fork_id, ["completed", "completed"])
+
+      commands =
+        for i <- StreamState.list(state, "turn-item"), i["type"] == "command_execution", do: i
+
+      assert [_, _] = commands
+      assert Enum.all?(commands, &String.starts_with?(&1["id"], "turn-item:codex:cmd-1-"))
     end
 
     # An MCP app's document is an attachment of its thread, removed with it.

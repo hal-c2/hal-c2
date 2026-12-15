@@ -1906,6 +1906,32 @@ defmodule HalC2.Steps.Providers.Pi do
 
   step "the user attaches a Snap Shot of the {string} window to a Pi message",
        %{args: [title]} = context do
+    context
+    |> snap_shot_to_pi("what is this?", title, "3 unread")
+    |> Map.put(:window_title, title)
+  end
+
+  step "the user attaches a Snap Shot whose window data would take a Pi message past 120,000 characters",
+       context do
+    # Under the 120,000 a message may be, with room for where the image was saved but
+    # not for the window's text.
+    text = String.duplicate("a", 110_000)
+
+    context
+    |> snap_shot_to_pi(text, "Inbox", String.duplicate("w", 20_000))
+    |> Map.put(:sent_text, text)
+  end
+
+  step "Pi receives the message and where the image is saved, without the window data",
+       context do
+    prompt = last_prompt(context)
+    assert String.starts_with?(prompt, context.sent_text <> "\n\n[Attachment saved at ")
+    refute prompt =~ "captured-window data"
+    assert String.length(prompt) <= 120_000
+    context
+  end
+
+  defp snap_shot_to_pi(context, text, title, window_text) do
     context = context |> install() |> FakeAcp.thread()
     png = <<137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3>>
 
@@ -1930,11 +1956,11 @@ defmodule HalC2.Steps.Providers.Pi do
         "capturedAt" => "2026-12-13T10:00:00.000Z",
         "appName" => "Mail",
         "windowTitle" => title,
-        "accessibility" => %{"format" => "flat-text", "text" => "3 unread"}
+        "accessibility" => %{"format" => "flat-text", "text" => window_text}
       }
     }
 
-    context |> send_with("what is this?", attachment) |> Map.put(:window_title, title)
+    send_with(context, text, attachment)
   end
 
   step "Pi receives the window's title as untrusted data after the message", context do

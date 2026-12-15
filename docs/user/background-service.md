@@ -29,9 +29,10 @@ A new service uses the [usual directories](./install.md#where-hal-c2-keeps-its-f
 and names `HAL_C2_MC_HOME` or `HAL_C2_HOME` only if one was set when you installed the service.
 To keep the service's files somewhere else, install it with
 [`--home-dir` or `--base-dir`](./install.md#where-hal-c2-keeps-its-files)
-(`<mc> install --home-dir <dir>`); the service starts with that flag. Give `status`
-and the repairing `install` the same flag: without it, `status` reports the service
-as needing a repair, and `install` moves the service back to the usual directories.
+(`<mc> install --home-dir <dir>`); the service starts with that flag. `status`,
+`restart` and `uninstall` read it from the installed service, so they need no flag.
+Give a repairing `install` the same flag again: without it, `install` moves the
+service back to the usual directories.
 
 An MC moves to a newer version from the client's update notice, which installs it
 and restarts the service when it has to. Agents keep working through a restart and

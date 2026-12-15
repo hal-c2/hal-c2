@@ -20,6 +20,9 @@ Item {
     property string problem: ""
     property var context: null
     property string made: ""
+    // The width the part's file gives its root, kept for a place that
+    // sizes the part by its wish (a row: the status bar).
+    property real ownWidth: 0
 
     function clear() {
         if (part.item !== null)
@@ -28,6 +31,7 @@ Item {
             part.context.destroy();
         part.item = null;
         part.context = null;
+        part.ownWidth = 0;
         part.problem = "";
     }
 
@@ -61,13 +65,21 @@ Item {
             made.thread = Qt.binding(() => part.thread);
         if (made.slotData !== undefined)
             made.slotData = Qt.binding(() => part.slotData);
-        if (part.fill)
+        // Filling, the part is the holder's size; else as wide as the part,
+        // which its place sizes (a column's width), at its own height. A
+        // place that leaves the part its own width (a row) gets the root's:
+        // its implicit width, else the width its file gave it.
+        if (part.fill) {
             made.anchors.fill = holder;
+        } else {
+            part.ownWidth = made.width;
+            made.width = Qt.binding(() => holder.width);
+        }
         part.context = context;
         part.item = made;
     }
 
-    implicitWidth: item !== null ? item.implicitWidth : 0
+    implicitWidth: item === null ? 0 : item.implicitWidth > 0 ? item.implicitWidth : ownWidth
     implicitHeight: item !== null ? item.implicitHeight : 0
     onUrlChanged: load()
     Component.onCompleted: load()

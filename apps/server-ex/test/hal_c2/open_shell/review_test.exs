@@ -212,6 +212,36 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert :ets.lookup(Broker, {:thread, @thread}) == []
   end
 
+  # #2543: two sandboxes made at once, and Podman refused one's overlay mount as busy,
+  # which failed the review for good. Its gateway record goes before the next try.
+  test "a sandbox Podman refused as busy is made again once its record is gone", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.busy(g, 1)
+
+    assert {:ok, %{sandbox: name}} = Review.open(spec(repo))
+    assert Map.keys(FakeOpenShell.sandboxes(g)) == [name]
+    assert Review.binding(@thread)
+    for _ <- 1..2, do: assert_received({:openshell_request, "CreateSandbox", _})
+    refute_received {:openshell_request, "CreateSandbox", _}
+  end
+
+  test "a sandbox Podman keeps refusing as busy fails the review, saying to start it again",
+       %{gateway: g, repo: repo} do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.busy(g, 3)
+
+    assert {:error, message} = Review.open(spec(repo))
+    assert message =~ "device or resource busy"
+    assert message =~ "Starting the review again may get through."
+    for _ <- 1..3, do: assert_received({:openshell_request, "CreateSandbox", _})
+    refute_received {:openshell_request, "CreateSandbox", _}
+    assert FakeOpenShell.sandboxes(g) == %{}
+    assert Review.binding(@thread) == nil
+  end
+
   # A provider by the review's name that this attempt did not make is not taken for its own.
   test "a provider by the review's name from before is not taken for its own on a retry", %{
     gateway: g,

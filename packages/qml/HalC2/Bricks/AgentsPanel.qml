@@ -20,6 +20,7 @@ Rectangle {
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#8b8b93")
     readonly property color errorColor: Theme.palette.color("errorForeground", "#ef4444")
+    // A command's own text; the rest is in the system font.
     readonly property string mono: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
 
     function dotColor(status) {
@@ -88,7 +89,7 @@ Rectangle {
 
             objectName: "agentRow-" + agentId
             width: ListView.view.width
-            height: kind === "command" ? 30 : kind === "background" ? 44 : 58
+            height: Math.max(30, lines.implicitHeight + 12)
             enabled: opens
             hoverEnabled: opens
             Accessible.role: opens ? Accessible.Button : Accessible.StaticText
@@ -103,11 +104,60 @@ Rectangle {
                 border.color: Theme.palette.color("focus", "#3b82f6")
             }
 
+            // The title, then the summary when there is one, then when it
+            // ended and on what model: each line only when it has something.
+            Column {
+                id: lines
+
+                anchors.left: dot.right
+                anchors.leftMargin: 8
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                y: 6
+                spacing: 2
+
+                Text {
+                    id: titleText
+
+                    objectName: "agentTitle"
+                    width: lines.width - elapsedText.width - 8
+                    text: row.title
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: root.foreground
+                    font.pixelSize: row.kind === "command" ? Theme.type.meta.size : Theme.type.body.size
+                    font.family: row.kind === "command" ? root.mono : Application.font.family
+                    font.weight: row.kind === "command" ? Font.Normal : Font.Medium
+                }
+
+                Text {
+                    objectName: "agentSummary"
+                    width: lines.width
+                    visible: (row.kind === "subagent" || row.kind === "background") && text.length > 0
+                    text: row.detail.split("\n")[0].trim()
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: row.status === "failed" ? root.errorColor : root.muted
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                Text {
+                    objectName: "agentMeta"
+                    width: lines.width
+                    visible: row.kind === "subagent" && text.length > 0
+                    text: [row.ended.length > 0 ? row.ended : row.statusLabel, row.modelName].filter(part => part.length > 0).join(" · ")
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: root.muted
+                    font.pixelSize: Theme.type.caption.size
+                }
+            }
+
             Rectangle {
                 id: dot
 
                 x: 8
-                y: 12
+                y: lines.y + Math.round((titleText.height - height) / 2)
                 width: 6
                 height: 6
                 radius: Theme.radiusPill
@@ -115,59 +165,15 @@ Rectangle {
             }
 
             Text {
-                id: titleText
-
-                anchors.left: dot.right
-                anchors.leftMargin: 8
-                anchors.right: elapsedText.left
-                anchors.rightMargin: 8
-                y: 6
-                text: row.title
-                elide: Text.ElideRight
-                maximumLineCount: 1
-                color: root.foreground
-                font.pixelSize: row.kind === "command" ? Theme.type.meta.size : Theme.type.body.size
-                font.family: row.kind === "command" ? root.mono : Application.font.family
-                font.weight: row.kind === "command" ? Font.Normal : Font.Medium
-            }
-
-            Text {
                 id: elapsedText
 
+                objectName: "agentElapsed"
                 anchors.right: parent.right
                 anchors.rightMargin: 8
-                y: 7
+                y: lines.y + Math.round((titleText.height - height) / 2)
                 text: row.elapsed
                 color: root.muted
                 font.pixelSize: Theme.type.caption.size
-                font.family: root.mono
-            }
-
-            Text {
-                anchors.left: titleText.left
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                y: 26
-                visible: row.kind === "subagent" || row.kind === "background"
-                text: row.detail.split("\n")[0]
-                elide: Text.ElideRight
-                maximumLineCount: 1
-                color: row.status === "failed" ? root.errorColor : root.muted
-                font.pixelSize: Theme.type.meta.size
-            }
-
-            Text {
-                anchors.left: titleText.left
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                y: 42
-                visible: row.kind === "subagent"
-                text: [row.ended.length > 0 ? row.ended : row.statusLabel, row.modelName].filter(part => part.length > 0).join(" · ")
-                elide: Text.ElideRight
-                maximumLineCount: 1
-                color: root.muted
-                font.pixelSize: Theme.type.caption.size
-                font.family: root.mono
             }
         }
     }

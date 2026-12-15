@@ -49,6 +49,14 @@ const MORE_MENU: [(&str, &str); 6] = [
     ("settingsMenuItem", "Settings…"),
 ];
 
+const FOOTER: [(&str, &str); 5] = [
+    ("footerSettingsButton", "Settings"),
+    ("footerPullRequestsButton", "Pull requests"),
+    ("footerUsageButton", "Usage"),
+    ("spaceButton", "Space"),
+    ("flowsButton", "Flows"),
+];
+
 /// Shows the sidebar and opens its More menu from its button.
 fn open_more_menu(world: &mut World) -> Outcome<Brick> {
     let brick = Brick::new(
@@ -255,17 +263,44 @@ pub fn register(steps: &mut Steps) {
             more_menu_offers_update(world, false)
         },
     );
-    steps.step("the sidebar has no footer of buttons", |world, _, _| {
-        let brick = brick::shown(world)?;
-        for name in ["spaceButton", "flowsButton"] {
-            expect!(brick.find(world, name)?.is_none(), "the sidebar has {name}");
-        }
-        // The footer row holds only a pending update and plugins' items.
-        let footer = brick.item(world, "sidebarFooterRow")?;
-        expect!(
-            !brick.flag(world, footer, "visible"),
-            "the sidebar's footer is shown with no update or plugin in it"
-        );
+    // The footer's buttons, off macOS. On macOS the More menu alone holds
+    // them, so these steps find the footer hidden there.
+    steps.step("the user looks at the sidebar's footer", |world, _, _| {
+        let brick = Brick::new(
+            world,
+            "import QtQuick\nimport HalC2.Bricks\nSidebar { height: 600 }\n",
+            256.0,
+            600.0,
+        )?;
+        world.part::<Shown>().0 = Some(brick);
         Ok(())
+    });
+    steps.step(
+        "its footer offers Settings, Pull requests, Usage, Space and Flows",
+        |world, _, _| {
+            let brick = brick::shown(world)?;
+            let off_mac = cfg!(not(target_os = "macos"));
+            let footer = brick.item(world, "sidebarFooterRow")?;
+            let shown = brick.flag(world, footer, "visible");
+            expect!(shown == off_mac, "the sidebar's footer is shown: {shown}");
+            for (name, label) in FOOTER {
+                let button = brick.item(world, name)?;
+                let shown = brick.flag(world, button, "visible");
+                let named = brick.text_of(world, button, "toolTip");
+                expect!(
+                    shown == off_mac && named == label,
+                    "{name} reads \"{named}\" (visible {shown}), not \"{label}\""
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step("the user opens settings from the sidebar", |world, _, _| {
+        // From the footer; on macOS, which has none, from the More menu.
+        if cfg!(target_os = "macos") {
+            let brick = open_more_menu(world)?;
+            return brick.click(world, "settingsMenuItem");
+        }
+        brick::shown(world)?.click(world, "footerSettingsButton")
     });
 }

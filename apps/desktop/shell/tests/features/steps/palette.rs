@@ -551,7 +551,15 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user last filtered the pull requests page to their own open pull requests",
         |world, _, _| {
-            let before = world.state("route");
+            // Going back leaves forward open, so compare where the user is,
+            // not the history around it.
+            let place = |mut route: Value| {
+                if let Some(route) = route.as_object_mut() {
+                    route.remove("canGoForward");
+                }
+                route
+            };
+            let before = place(world.state("route"));
             world.dispatch("pullRequests.open", json!({}))?;
             for (name, value) in [("involvement", "authored"), ("state", "open")] {
                 world.dispatch(
@@ -563,7 +571,7 @@ pub fn register(steps: &mut Steps) {
             // And went back to the thread.
             world.with::<Navigation, _>(|n, engine| n.back(engine))?;
             world.sync()?;
-            let route = world.state("route");
+            let route = place(world.state("route"));
             expect!(route == before, "{}", show(&route));
             Ok(())
         },

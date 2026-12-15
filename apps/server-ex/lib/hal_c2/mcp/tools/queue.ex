@@ -217,13 +217,22 @@ defmodule HalC2.Mcp.Tools.Queue do
   end
 
   # A question that is over says how it ended, not that it was never there
-  # (upstream #22850).
+  # (upstream #22850). An approval does too: since restarts keep questions and
+  # expire only approvals, an expired request an agent answers is an approval's.
   defp no_longer(%{"kind" => "user_input", "status" => status}) do
     case status do
       "resolved" -> "The user-input request was already answered."
       "expired" -> "The user-input request is no longer pending (expired)."
       "cancelled" -> "The user-input request is no longer pending (cancelled)."
       _other -> "The pending request was not found."
+    end
+  end
+
+  defp no_longer(%{"status" => status}) when status in ~w(resolved expired cancelled) do
+    case status do
+      "resolved" -> "The approval request was already decided."
+      "expired" -> "The approval request is no longer pending (expired)."
+      "cancelled" -> "The approval request is no longer pending (cancelled)."
     end
   end
 

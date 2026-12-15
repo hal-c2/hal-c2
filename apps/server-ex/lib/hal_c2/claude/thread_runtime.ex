@@ -295,6 +295,9 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   @impl true
   def init(thread_id) do
+    # Its exit, however it ends, is the storage sweep's cue (`HalC2.StorageCleanup`).
+    HalC2.StorageCleanup.watch_session(thread_id)
+
     {:ok,
      %{
        v: @state_version,
@@ -558,6 +561,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   # named by ids from this runtime's own state (its work, background commands and
   # subagents), which a replacement runtime never reuses, so its writes to the shared
   # thread stream cannot touch the new runtime's work.
+  #
+  # A runtime holding a wake whose run is queued (`wake/2`) leaves only its session:
+  # stopped, the wake's messages would be gone before its run replays them. The next
+  # turn opens a new session (`:kept`, a new conversation's `leave_conversation`), and
+  # the wake's run replays what Claude said, cut short as at the session's exit.
+  def handle_call(:release, _from, %{turn: nil, wake: %{buffer: [_ | _]} = wake} = state) do
+    state = end_work(state, "interrupted")
+    if state.session, do: GenServer.stop(state.session)
+
+    {:reply, :kept,
+     %{
+       state
+       | session: nil,
+         session_id: nil,
+         permission_mode: nil,
+         wake: %{wake | open: false}
+     }}
+  end
+
   def handle_call(:release, _from, %{turn: nil} = state) do
     Registry.unregister(HalC2.Claude.Registry, state.thread_id)
     {:stop, {:shutdown, :released}, :ok, state}
@@ -1034,12 +1056,28 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_info({:EXIT, session, _reason}, %{session: session} = state) do
     state =
       cond do
-        state.turn && state.interrupted -> end_turn(state, "interrupted", nil)
+        state.turn && state.interrupted ->
+          end_turn(state, "interrupted", nil)
+
         # The MC ending its CLI on the way down leaves the run and its work for the
         # next boot's recovery (`HalC2.Orchestration.Recovery.stopping?/0`).
-        HalC2.Orchestration.Recovery.stopping?() -> state
-        state.turn -> end_turn(state, "failed", "Claude exited")
-        true -> end_work(state, "failed")
+        HalC2.Orchestration.Recovery.stopping?() ->
+          state
+
+        # The CLI went down before it took the turn's prompt (it cannot be started,
+        # say): the prompt never reached it, so the run leaves the provider thread as
+        # it found it, as a refused turn does (`unsent/2`), and the next run resumes
+        # the conversation.
+        state.turn && prompt_unstarted?(state) ->
+          unsent(state, state.turn)
+          finish(state, "failed", "Claude exited")
+          %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
+
+        state.turn ->
+          end_turn(state, "failed", "Claude exited")
+
+        true ->
+          end_work(state, "failed")
       end
 
     # A wake waiting for its run ends there, cut short.
@@ -1978,7 +2016,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     File.Error -> true
   end
 
-  defp new_conversation(turn), do: %{turn | native_thread_id: nil} |> Map.delete(:head)
+  # A fresh conversation resumes at nothing, but a run the provider never takes puts
+  # the head back (`unsent/2`), so it is kept aside for that.
+  defp new_conversation(turn),
+    do:
+      %{turn | native_thread_id: nil}
+      |> Map.delete(:head)
+      |> Map.put(:unsent_head, turn[:head])
 
   # The trust a turn's launch asks for: a live process keeps its own when the
   # project's cannot be read (`HalC2.Projects.trusted?/2`); a new one, `start_session/2`,
@@ -2026,6 +2070,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     ]
 
     with {:ok, opts} <- in_sandbox(opts, turn, state),
+         :ok <- startable(opts[:command], opts[:env], opts[:cd], turn),
          {:ok, session} <- Session.start_link(opts) do
       spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
 
@@ -2038,6 +2083,59 @@ defmodule HalC2.Claude.ThreadRuntime do
            sandbox_spent: spent
        }}
     end
+  end
+
+  # The `claude` about to be started must be a file the spawner could exec: since
+  # agent programs start through the nice prelude, a missing binary fails only
+  # after the session opens, and the turn that never began reads as one whose
+  # provider exited. Checked here, it fails the turn before its provider turn
+  # begins, as a spawn failure did. Only existence is checked, never whether the
+  # file would run: a wrong guess refuses a turn that would have started.
+  # Skipped where the command does not run here (a sandboxed review, an agent
+  # sandbox) and where the prelude does not wrap (Windows).
+  # A bare name is looked for on the PATH the program starts with: the turn's
+  # (the project's environment, the instance's variables) over the MC's. A relative
+  # path, on PATH or as the command, is from the directory it starts in.
+  defp startable(_command, _env, _cd, %{sandbox: true}), do: :ok
+  defp startable(_command, _env, _cd, %{contain: contain}) when contain != nil, do: :ok
+
+  defp startable([exe | _], env, cd, _turn) when is_binary(exe) do
+    if elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32,
+      do: :ok,
+      else: startable_exe(exe, env, cd || File.cwd!())
+  end
+
+  defp startable(_command, _env, _cd, _turn), do: :ok
+
+  defp startable_exe(exe, env, cd) do
+    found =
+      if String.contains?(exe, "/"),
+        do: Path.expand(exe, cd),
+        else: on_path(exe, spawn_path(env), cd)
+
+    case found && File.stat(found) do
+      {:ok, %{type: :regular}} -> :ok
+      {:ok, _} -> {:error, "#{exe} is not a file"}
+      _ when found == nil -> {:error, "#{exe} was not found on PATH"}
+      _ -> {:error, "#{exe}: no such file or directory"}
+    end
+  end
+
+  # The spawn starts with the MC's environment as `HalC2.Subprocess.Env` cleans it,
+  # then the turn's on top, where `""` unsets a variable.
+  defp spawn_path(env) do
+    case for({"PATH", value} <- Enum.to_list(env || []), do: value) |> List.last() do
+      nil -> HalC2.Subprocess.Env.clean()["PATH"]
+      "" -> nil
+      path -> path
+    end
+  end
+
+  defp on_path(exe, path, cd) do
+    (path || "/bin:/usr/bin")
+    |> String.split(":")
+    |> Enum.map(&Path.join(Path.expand(&1, cd), exe))
+    |> Enum.find(&match?({:ok, %{type: :regular}}, File.stat(&1)))
   end
 
   # A sandboxed review's CLI runs in its sandbox (#1412) with the sandbox's environment
@@ -4279,7 +4377,7 @@ defmodule HalC2.Claude.ThreadRuntime do
                 else: thread
             end)
             |> then(fn thread ->
-              if head = turn[:head],
+              if head = unsent_head(state, turn),
                 do:
                   Map.put(
                     thread,
@@ -4299,6 +4397,16 @@ defmodule HalC2.Claude.ThreadRuntime do
     end)
   end
 
+  # The head an unsent run puts back: the one its turn was to resume at, or the one
+  # set aside when the turn went fresh instead — unless a fresh process remains, whose
+  # new conversation is what the thread resumes now.
+  defp unsent_head(_state, %{head: head}) when is_binary(head), do: head
+
+  defp unsent_head(%{session: session}, turn) when is_pid(session),
+    do: if(Process.alive?(session), do: nil, else: turn[:unsent_head])
+
+  defp unsent_head(_state, turn), do: turn[:unsent_head]
+
   # Whether nothing in the turn could have been answered, its prompt unstarted: Claude
   # neither wrote nor began a message in it, ended no turn of its own, runs no wake,
   # and was sent no steer. An answer's size is otherwise never reported, as only the
@@ -4307,6 +4415,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     not Map.get(turn, :answered, false) and not match?(%{open: true}, wake) and
       Map.get(turn.prompt, :steers, []) == []
   end
+
+  # The turn's prompt went out but Claude never took it, and nothing in the turn
+  # could have been answered: as far as the conversation goes the turn never ran.
+  defp prompt_unstarted?(%{turn: %{prompt: %{started: false}}} = state),
+    do: answerless?(state)
+
+  defp prompt_unstarted?(_state), do: false
 
   defp answered(state), do: put_in(state.turn[:answered], true)
 

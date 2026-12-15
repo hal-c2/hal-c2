@@ -40,7 +40,8 @@ Rectangle {
     // The tab strip's controls, and the width of the closed panel's toggle.
     readonly property int stripHeight: Theme.control.xl
     // The strip's own height: the thread header's, so their hairlines meet.
-    readonly property int headerHeight: Theme.headerHeight
+    // A shell whose header is its toolbar band gives the band's height.
+    property int headerHeight: Theme.headerHeight
 
     // The tab being renamed in place (double-click its title), else "".
     property string editingId: ""

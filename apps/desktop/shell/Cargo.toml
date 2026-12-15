@@ -51,8 +51,10 @@ dylib = ["dep:ljos_dylib"]
 # locale's alphabet (sidebar_model::locale_compare, `localeCompare`). woff:
 # the terminal's bundled symbol font (TerminalSplits' FontLoader) is WOFF2.
 # The browser tabs' QtWebEngine is ljos_webengine below, which
-# browser::register registers.
-ljos = { workspace = true, features = ["shell", "user-qml", "render", "media", "collation", "pdf", "quick3d", "woff"] }
+# browser::register registers. styles-macos: GlassShell's macOS controls and
+# Ljos.Controls.LiquidGlass, on every platform, as Ljós only brings a
+# platform's own style for its target.
+ljos = { workspace = true, features = ["shell", "user-qml", "render", "media", "collation", "pdf", "quick3d", "woff", "styles-macos"] }
 # QtQuick3D for the device tab's 3D body (DeviceBody3D), registered by
 # device::register.
 ljos_quick3d.workspace = true
@@ -153,6 +155,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSButton",
     "NSControl",
     "NSResponder",
+    "NSToolbar",
     "NSView",
     "NSWindow",
 ] }

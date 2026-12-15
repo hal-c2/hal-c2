@@ -836,10 +836,15 @@ pub fn parse_thread_link(link: &str) -> (String, String) {
         }
         Some(String::from_utf8_lossy(&out).into_owned())
     }
-    let Some(path) = link
-        .get(.."hal-c2://threads/".len())
-        .filter(|head| head.eq_ignore_ascii_case("hal-c2://threads/"))
-        .map(|head| &link[head.len()..])
+    // `threads/` is the old spelling: alerts delivered before the
+    // move to `thread/` carry it and must still open.
+    let Some(path) = ["hal-c2://thread/", "hal-c2://threads/"]
+        .into_iter()
+        .find_map(|prefix| {
+            link.get(..prefix.len())
+                .filter(|head| head.eq_ignore_ascii_case(prefix))
+                .map(|head| &link[head.len()..])
+        })
     else {
         return (String::new(), String::new());
     };
@@ -860,7 +865,7 @@ pub fn parse_thread_link(link: &str) -> (String, String) {
     (parts[0].clone(), parts[1].clone())
 }
 
-/// `hal-c2://threads/<environment>/<thread>` for a message's alert
+/// `hal-c2://thread/<environment>/<thread>` for a message's alert
 /// or activity, from its link when that is one and otherwise from
 /// the ids it names; empty when it names no thread.
 pub fn thread_link(item: &Map<String, Json>) -> String {
@@ -892,11 +897,7 @@ pub fn thread_link(item: &Map<String, Json>) -> String {
         }
         out
     }
-    format!(
-        "hal-c2://threads/{}/{}",
-        encode(environment),
-        encode(thread)
-    )
+    format!("hal-c2://thread/{}/{}", encode(environment), encode(thread))
 }
 
 #[cfg(test)]
@@ -937,7 +938,7 @@ mod tests {
         let effects = inbox.deliver(&alert_message(NOW), &device(NOW));
         assert_eq!(
             effects["alert"]["link"],
-            json!("hal-c2://threads/env-a/thread-1")
+            json!("hal-c2://thread/env-a/thread-1")
         );
         // Again: already shown.
         let effects = inbox.deliver(&alert_message(NOW), &device(NOW));
@@ -958,7 +959,7 @@ mod tests {
         let effects = inbox.receive(&body, &device(NOW));
         assert_eq!(
             effects["alert"]["link"],
-            json!("hal-c2://threads/env-a/thread-2")
+            json!("hal-c2://thread/env-a/thread-2")
         );
     }
 
@@ -1008,6 +1009,11 @@ mod tests {
         assert_eq!(inbox.value("endpoint"), Json::Null);
         assert_ne!(inbox.keys().public_key, before);
 
+        // Both spellings name the same thread.
+        assert_eq!(
+            parse_thread_link("hal-c2://thread/env%20a/thread%2F1"),
+            parse_thread_link("hal-c2://threads/env%20a/thread%2F1"),
+        );
         assert_eq!(
             parse_thread_link("hal-c2://threads/env%20a/thread%2F1"),
             ("env a".to_string(), "thread/1".to_string())
@@ -1031,7 +1037,7 @@ mod tests {
             "environmentId": "env-a",
             "threadId": "thread-1",
         }));
-        assert_eq!(thread_link(&item), "hal-c2://threads/env-a/thread-1");
+        assert_eq!(thread_link(&item), "hal-c2://thread/env-a/thread-1");
     }
 
     #[test]

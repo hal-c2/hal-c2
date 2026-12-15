@@ -36,7 +36,8 @@ defmodule HalC2.ProjectCommand do
   @doc "Runs `argv` as typed in `cwd` by a user whose home is `home`: lines to print, or why not."
   @spec run([String.t()], String.t(), String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
   def run(argv, cwd \\ File.cwd!(), home \\ System.user_home!()) do
-    with {:ok, request} <- parse(argv, cwd, home) do
+    with {:ok, argv} <- HalC2.Paths.take_home_flags(argv),
+         {:ok, request} <- parse(argv, cwd, home) do
       case HalC2.Web.local_mc() do
         {:ok, base, token} -> through_mc(base, token, request)
         {:error, _} -> in_store(request)

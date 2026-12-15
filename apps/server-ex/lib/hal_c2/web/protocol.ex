@@ -461,7 +461,8 @@ defmodule HalC2.Web.Protocol do
   defp settled_limit(_), do: nil
 
   @spec encode(map) :: {:text, iodata}
-  def encode(message), do: {:text, JSON.encode_to_iodata!(message)}
+  def encode(message),
+    do: {:text, HalC2.TextJSON.encode_to_iodata!(message, "socket message")}
 
   @doc """
   Merges consecutive patches to the same entity. The result is ordered by each

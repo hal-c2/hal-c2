@@ -832,7 +832,8 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   # Why a provider cannot run a thread now; empty when it can.
   @doc "Why `provider` cannot start a thread right now; empty when it can."
-  def constraints(%{"enabled" => false}), do: ["Provider instance is disabled."]
+  def constraints(%{"enabled" => false} = provider),
+    do: [HalC2.Settings.disabled_reason(provider)]
 
   def constraints(provider) do
     [

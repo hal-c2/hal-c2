@@ -362,6 +362,91 @@ defmodule HalC2.PullRequestSyncTest do
     assert thread(id)["branchPullRequest"] == nil
   end
 
+  # hal-c2#2640: the mark that brings the settled thread back lived only in memory.
+  # A release upgrade from before the retry set (#2634) takes the running process
+  # through `code_change/3`, as the release handler does.
+  test "a discovery upgraded from before its retry set starts one and still sweeps" do
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    :ok = :sys.suspend(Discovery)
+    :sys.replace_state(Discovery, &Map.delete(&1, :retry))
+    :ok = :sys.change_code(Discovery, Discovery, nil, nil)
+    :ok = :sys.resume(Discovery)
+
+    assert :sys.get_state(Discovery).retry == MapSet.new()
+    assert :ok = Discovery.sweep()
+  end
+
+  test "a settled thread discovery could not decide is decided after a restart",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    branch_rules = [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => []}
+    ]
+
+    failing_summaries = %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "stderr" => "error connecting to api.github.com\n",
+      "exit" => 1
+    }
+
+    rules!(dir, branch_rules ++ [failing_summaries])
+    id = thread!("t-settled-restart", %{"branch" => "feature-5"})
+
+    kept = %{
+      "projectId" => "p1",
+      "repository" => "acme/widgets",
+      "number" => 5,
+      "url" => "#{@url}5"
+    }
+
+    expected = %{
+      "workspaceRoot" => root,
+      "branch" => "feature-5",
+      "worktreePath" => nil,
+      "linkedPullRequest" => nil,
+      "branchPullRequest" => nil
+    }
+
+    {:ok, _} = sync_branch(id, expected, kept)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
+    await_row(id, &(&1["settledOverride"] == "settled"))
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => id,
+        "branch" => "feature-6"
+      })
+
+    await_row(id, &(&1["branch"] == "feature-6"))
+    :ok = HalC2.Shell.sync()
+    _ = :sys.get_state(Discovery)
+    _ = :sys.get_state(Discovery)
+    assert thread(id)["branchPullRequest"] == kept
+
+    # The MC restarts before GitHub answers again.
+    :ok = stop_supervised(Discovery)
+    start_supervised!({Discovery, interval: nil})
+
+    rules!(dir, branch_rules ++ [summary_rule("MERGED", "2026-03-01T00:00:00Z")])
+    :atomics.add(clock, 1, 5 * 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert thread(id)["branchPullRequest"] == nil
+    # Decided, so the next start has nothing of it to retry.
+    assert HalC2.Store.metas(HalC2.Store.path(), "pr-discovery-retry:") == %{}
+  end
+
   test "a fresh branch look-up asks the branch alone, not the repository's open list",
        %{dir: dir, root: root} do
     rules!(dir, [
@@ -484,6 +569,36 @@ defmodule HalC2.PullRequestSyncTest do
              Enum.find(pull_requests(id), &(&1["number"] == 1))
 
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  # hal-c2#2581: the row counts an unreadable link as left out, and reading the
+  # thread's every link raised in Sync.
+  test "a thread with an unreadable link still syncs the links its row carries", %{dir: dir} do
+    id = thread!("t-damaged")
+    {:ok, _} = link(id, 1, "manual")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} =
+        HalC2.Streams.commit(id, :thread, [
+          {"thread", id, %{"s" => %{"pullRequests" => thread(id)["pullRequests"] ++ [7]}}}
+        ])
+
+      await_row(id, &(&1["pullRequestsOmitted"] == 1))
+    end)
+
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    pid = start_supervised!({Sync, interval: nil})
+
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+
+    # The cast, then the read it queues.
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert Process.alive?(pid)
   end
 
   test "a left-out link whose stack the host could not read is read again by the next sweep",

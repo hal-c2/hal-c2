@@ -638,6 +638,8 @@ defmodule HalC2.Mcp.Tools do
           "enabled" =>
             if(is_boolean(args["enabled"]), do: args["enabled"], else: task["enabled"]),
           "schedule" => schedule(args["schedule"]) || task["schedule"],
+          # An agent that names a schedule means it, a webhook's included.
+          "replaceWebhook" => schedule(args["schedule"]) != nil,
           "threadId" =>
             case bind do
               nil -> task["threadId"]

@@ -138,6 +138,14 @@ Feature: Inline context in messages
     Then each control's position is given in pixels of the attached image
     And the provider is told a control without a position had none it could trust
 
+  # #2504: a window of many similar controls spent the provider's input on repeats.
+  @mc @priority-low
+  Scenario: A Snap Shot's controls leave out what their window already says
+    Given a message carries a Snap Shot whose controls repeat what their window says
+    When it is sent to "t1"
+    Then a label repeating the name of the control it sits in is left out
+    And a window button is not described as acting on the window, nor any button as pressable
+
   @mc @priority-low
   Scenario: A Snap Shot's window data is left out when it would overflow the provider's input
     Given a message carries a Snap Shot whose window data would take the prompt past the provider's input limit

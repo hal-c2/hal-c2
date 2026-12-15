@@ -9,8 +9,8 @@ defmodule HalC2.PullRequests.Discovery do
   unarchived, and with a fresh answer when it is unsettled or a run ends. Unsettled,
   unarchived threads are swept every minute; at start, settled threads that never found
   theirs get a few sweeps to, and a settled thread discovery could not decide for (its
-  branch or its pull request's summary could not be read) is swept until it can. Only
-  GitHub checkouts are asked, through `gh`.
+  branch or its pull request's summary could not be read) is swept until it can, across
+  restarts too (`HalC2.Store` meta). Only GitHub checkouts are asked, through `gh`.
 
   Each repository is asked once for its open pull requests, which every thread,
   worktree and reader in it shares (`HalC2.PullRequests.Branches`), and branches and
@@ -39,6 +39,7 @@ defmodule HalC2.PullRequests.Discovery do
   @interval 60_000
   @backfill_attempts 5
   @watched ~w(branch worktreePath title archivedAt settledOverride latestRunCompletedAt)
+  @retry_prefix "pr-discovery-retry:"
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -58,7 +59,7 @@ defmodule HalC2.PullRequests.Discovery do
        seen: Map.new(threads(), &{&1["id"], Map.take(&1, @watched)}),
        pending: %{},
        backfill: %{},
-       retry: MapSet.new(),
+       retry: load_retry(),
        asked: %{}
      }}
   end
@@ -98,6 +99,11 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # A process from before the retry set (#2634) had no undecided threads to keep. The
+  # store is not read here: it may be suspended in the same release upgrade.
+  @impl true
+  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :retry, MapSet.new())}
 
   defp sweep_unless_no_auto(state, backfill?) do
     if Application.get_env(:hal_c2, :auto_actions, true),
@@ -139,6 +145,12 @@ defmodule HalC2.PullRequests.Discovery do
 
   # `targets` is nil for every unsettled thread, else `%{thread_id => fresh?}`.
   defp synchronize(state, targets, backfill?) do
+    synchronized = pass(state, targets, backfill?)
+    persist_retry(state.retry, synchronized.retry)
+    synchronized
+  end
+
+  defp pass(state, targets, backfill?) do
     rows = threads()
 
     backfill =
@@ -590,6 +602,31 @@ defmodule HalC2.PullRequests.Discovery do
       left["projectId"] == right["projectId"] and
         String.downcase(left["repository"]) == String.downcase(right["repository"]) and
         left["number"] == right["number"] and left["url"] == right["url"]
+
+  # The rows still undecided are kept in the store: a settled one is otherwise not looked
+  # at again after a restart until it changes.
+  defp load_retry do
+    if Process.whereis(HalC2.Store),
+      do:
+        HalC2.Store.path()
+        |> HalC2.Store.metas(@retry_prefix)
+        |> MapSet.new(fn {@retry_prefix <> id, _} -> id end),
+      else: MapSet.new()
+  end
+
+  defp persist_retry(same, same), do: :ok
+
+  defp persist_retry(before, now) do
+    if Process.whereis(HalC2.Store) do
+      for id <- MapSet.difference(now, before),
+          do: :ok = HalC2.Store.put_meta(@retry_prefix <> id, "1")
+
+      for id <- MapSet.difference(before, now),
+          do: :ok = HalC2.Store.delete_meta(@retry_prefix <> id)
+    end
+
+    :ok
+  end
 
   defp finish(state, row),
     do: %{

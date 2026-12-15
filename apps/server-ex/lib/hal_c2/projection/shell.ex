@@ -4,7 +4,8 @@ defmodule HalC2.Projection.Shell do
 
   `thread_shell/2` returns the row exactly as clients receive it: a JSON-shaped
   map with string keys and `nil` for null, dates as the ISO strings the entities
-  carry, and `updatedAt` from the time of the stream's latest event.
+  carry, and `updatedAt` from the time of the stream's latest event other than an edit to
+  a transcript entry (`HalC2.StreamState`'s `row_updated_at`).
 
   A thread forked from a run counts the source's history in `visibleItemCount`. Pass
   the source thread's state, or a function resolving any thread id to its state for
@@ -75,7 +76,7 @@ defmodule HalC2.Projection.Shell do
       |> Enum.filter(&(get(&1, "providerInstanceId") == session_instance))
       |> latest_by(&epoch_ms(get(&1, "updatedAt")))
 
-    {row_links, omitted} = thread |> PullRequests.of() |> PullRequests.for_row()
+    {row_links, omitted} = thread |> PullRequests.stored() |> PullRequests.for_row()
 
     local_count = Timeline.local_count(state)
 
@@ -149,8 +150,13 @@ defmodule HalC2.Projection.Shell do
       "itemCount" => local_count,
       "visibleItemCount" => visible_count,
       "createdAt" => get(thread, "createdAt"),
+      # Not `updated_at`: a reply streaming into the transcript would rewrite the row on
+      # every delta, and nothing the row shows changes with it.
       "updatedAt" =>
-        if(state.updated_at, do: iso(state.updated_at), else: get(thread, "updatedAt")),
+        if(state.row_updated_at,
+          do: iso(state.row_updated_at),
+          else: get(thread, "updatedAt")
+        ),
       "archivedAt" => get(thread, "archivedAt"),
       "settledOverride" => get(thread, "settledOverride"),
       "settledAt" => get(thread, "settledAt"),

@@ -319,18 +319,13 @@ Item {
         }
     }
 
-    // The host a browser opens for `link`, or "" when it opens none. Read as
-    // ShellBridge::webLink does (WHATWG): a tab or newline anywhere is
-    // dropped, `\` ends the authority as `/` does, and a space does not, so
-    // `https://evil.test\@example.com/` and `https://example.com @evil.test/`
-    // go to evil.test. Whitespace may sit in the userinfo before the last `@`;
-    // the host after it, with its port, must be non-empty and hold none, or the
-    // address is refused (`https:// example.com/`). The menu's Open and the
+    // The host Shell.openWebLink would open `link` at, or "" when it would
+    // refuse it: the shell parses the address (as a browser does) and names
+    // the host as it hands it on, a domain outside ASCII in its `xn--` form,
+    // so a look-alike does not read as the real one. The menu's Open and the
     // confirmation's Open both ask this.
     function webHost(link: string): string {
-        const authority = (/^https?:\/\/([^\/\\?#]+)/i.exec(link.replace(/[\t\n\r]/g, "")) ?? ["", ""])[1];
-        const host = authority.replace(/^.*@/, "");
-        return /^[^\s:]\S*$/.test(host) ? host : "";
+        return Shell.webLinkHost(link);
     }
 
     // The link at (x, y) in the brick, or "".

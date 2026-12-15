@@ -245,8 +245,6 @@ Item {
     }
     implicitWidth: chip.implicitWidth
     implicitHeight: chip.implicitHeight
-    width: implicitWidth
-    height: implicitHeight
 
     // The icon and its word.
     AbstractButton {

@@ -4,6 +4,7 @@
 #   packages/qml/HalC2/Bricks/PluginSlot.qml (a named place plugins contribute to, given slotData)
 #   features/plugins/plugin-contributions.feature (pages, sidebar sections and the other named places)
 #   features/plugins/devices.feature (the first part in this slot)
+#   packages/qml/HalC2/Bricks/PluginPart.qml (an MC plugin's part, sized by its place)
 
 Feature: The thread side-panel slot
   A thread's side panel has a named place, `thread.sidePanel`, that running
@@ -40,3 +41,12 @@ Feature: The thread side-panel slot
     Given "devices" and another running plugin both contribute to "thread.sidePanel"
     When the user opens a thread's side panel
     Then both parts are shown, in the order they declared
+
+  # Proved for now by apps/desktop/shell/tests/hub/plugin_part.rs (the part
+  # takes the panel's width); no desktop step loads an MC plugin into the
+  # slot yet.
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: A part is shown whole in the panel
+    Given "devices" contributes to "thread.sidePanel"
+    When the user opens a thread's side panel
+    Then the user can read the part's content and use its Refresh action, none of it clipped

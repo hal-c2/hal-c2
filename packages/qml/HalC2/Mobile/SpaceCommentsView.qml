@@ -51,7 +51,7 @@ ColumnLayout {
         boundsBehavior: Flickable.StopAtBounds
         model: Spaces.comments
 
-        delegate: ColumnLayout {
+        delegate: Item {
             id: comment
 
             required property var model
@@ -64,51 +64,58 @@ ColumnLayout {
 
             objectName: "spaceCommentRow:" + body
             width: ListView.view.width
-            spacing: 2
+            implicitHeight: commentColumn.implicitHeight
             opacity: resolved ? 0.6 : 1
 
-            Label {
-                objectName: "spaceCommentBlock:" + comment.body
-                Layout.fillWidth: true
-                Layout.leftMargin: 16
-                Layout.rightMargin: 16
-                Layout.topMargin: 10
-                visible: text !== ""
-                text: comment.blockGone ? qsTr("On a block no longer on this page") : comment.blockText
-                elide: Text.ElideRight
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Math.round(12 * Theme.fontScale)
-            }
+            ColumnLayout {
+                id: commentColumn
 
-            Label {
-                Layout.fillWidth: true
-                Layout.leftMargin: 16
-                Layout.rightMargin: 16
-                Layout.topMargin: comment.blockText !== "" || comment.blockGone ? 0 : 10
-                text: comment.body
-                wrapMode: Text.Wrap
-                font.pixelSize: Math.round(15 * Theme.fontScale)
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: 16
-                Layout.rightMargin: 4
-                spacing: 8
+                width: parent.width
+                spacing: 2
 
                 Label {
+                    objectName: "spaceCommentBlock:" + comment.body
                     Layout.fillWidth: true
-                    text: comment.resolved ? qsTr("Resolved") : comment.byAgent ? qsTr("agent") : ""
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 10
+                    visible: text !== ""
+                    text: comment.blockGone ? qsTr("On a block no longer on this page") : comment.blockText
+                    elide: Text.ElideRight
                     color: Theme.palette.color("textMuted", "#a1a1aa")
                     font.pixelSize: Math.round(12 * Theme.fontScale)
                 }
 
-                MobileButton {
-                    objectName: (comment.resolved ? "spaceCommentReopen:" : "spaceCommentResolve:") + comment.body
-                    visible: (Spaces.page ?? {}).trashed !== true
-                    subtle: true
-                    text: comment.resolved ? qsTr("Reopen") : qsTr("Resolve")
-                    onClicked: Shell.dispatch(comment.resolved ? "space.comment.reopen" : "space.comment.resolve", { commentId: comment.model.id })
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: comment.blockText !== "" || comment.blockGone ? 0 : 10
+                    text: comment.body
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(15 * Theme.fontScale)
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 4
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: comment.resolved ? qsTr("Resolved") : comment.byAgent ? qsTr("agent") : ""
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Math.round(12 * Theme.fontScale)
+                    }
+
+                    MobileButton {
+                        objectName: (comment.resolved ? "spaceCommentReopen:" : "spaceCommentResolve:") + comment.body
+                        visible: (Spaces.page ?? {}).trashed !== true
+                        subtle: true
+                        text: comment.resolved ? qsTr("Reopen") : qsTr("Resolve")
+                        onClicked: Shell.dispatch(comment.resolved ? "space.comment.reopen" : "space.comment.resolve", { commentId: comment.model.id })
+                    }
                 }
             }
         }

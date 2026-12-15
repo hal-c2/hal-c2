@@ -1181,6 +1181,64 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context
   end
 
+  # --- a slow check and a pull request created while it ran -------------------------------------
+
+  step "a background status check for {string} started before the pull request was created",
+       context do
+    published(context, "feature/tax")
+    World.commit!(context.cwd, %{"tax.ts" => "1\n"}, "Add tax")
+    context = context |> shared_answers() |> show(true)
+    Application.put_env(:hal_c2, :auto_actions, false)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+
+    # The check asks the host after the watcher's first read, and waits at the gate.
+    gate = Path.join(Mc.tmp_dir(context.mc, "gate"), "slow")
+    {_, 0} = System.cmd("mkfifo", [gate])
+
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["pr list --state all", "--head feature/tax"],
+          "run" => "cat '#{gate}' > /dev/null",
+          "stdout" => []
+        }
+      ])
+
+    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
+    # Opening the gate to write waits until the check is reading it: it is under way.
+    # Raw, so the wait holds this process alone and not the file server every other
+    # file call (the check's own included) goes through.
+    {:ok, gate} = File.open(gate, [:write, :raw])
+    Map.merge(context, %{slow_check: pid, gate: gate})
+  end
+
+  step "the pull request is created and the slow check then finishes", context do
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["pr list --state all", "--head feature/tax"],
+          "stdout" => [pr(7, "feature/tax", "OPEN", false)]
+        }
+      ])
+
+    {events, context} = World.git_action(context, context.cwd, "create_pr")
+    assert List.last(events)["kind"] == "action_finished"
+    # The client reads the status again after its action, as the desktop does.
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    assert {:ok, %{"pr" => %{"number" => 7}}} = reply
+
+    down = Process.monitor(context.slow_check)
+    File.close(context.gate)
+    assert_receive {:DOWN, ^down, :process, _, _}, 10_000
+    context
+  end
+
+  step "the status still carries the new pull request", context do
+    assert %{"number" => 7} = :sys.get_state(watcher(context)).remote["pr"]
+    context
+  end
+
   # --- what the user does asks the host again ---------------------------------------------------
 
   step "status showed no pull request for {string} a moment ago", %{args: [branch]} = context do

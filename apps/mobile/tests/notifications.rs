@@ -464,7 +464,7 @@ fn the_activity_card_comes_from_the_rows_and_expiry_alone_republishes_nothing() 
     assert_eq!(card["title"], json!("Fix bug"), "{card}");
     assert_eq!(card["text"], json!("Working · Proj"), "{card}");
     assert_eq!(card["ongoing"], json!(true), "{card}");
-    assert_eq!(card["link"], json!("hal-c2://threads/env-1/t1"), "{card}");
+    assert_eq!(card["link"], json!("hal-c2://thread/env-1/t1"), "{card}");
 
     // Five minutes on, the same work: only the card's expiry moved, so
     // nothing new goes up.

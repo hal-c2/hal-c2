@@ -56,7 +56,7 @@ defmodule HalC2Plugins.WebPush.Payload do
   defp base(due),
     do: %{
       "title" => due["title"],
-      "link" => "hal-c2://threads/#{due["environmentId"]}/#{due["threadId"]}",
+      "link" => "hal-c2://thread/#{due["environmentId"]}/#{due["threadId"]}",
       "environmentId" => due["environmentId"],
       "threadId" => due["threadId"]
     }

@@ -229,15 +229,18 @@ defmodule HalC2.Orchestration.Delegation do
   def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 600_000), 1), 3_600_000)
 
   @doc """
-  `task_status`: a task of the caller thread `thread_id`. With `acknowledge: true`, the
-  agent's own read, reading an ended task's result acknowledges its delivery, as
-  reading its child's answer does (`acknowledge_child_read/3`): the caller has it, and
-  is not woken for it again (hal-c2#514).
+  `task_status`: a task of the caller thread `thread_id`, named as `task_id/2` takes it.
+  With `acknowledge: true`, the agent's own read, reading an ended task's result
+  acknowledges its delivery, as reading its child's answer does
+  (`acknowledge_child_read/3`): the caller has it, and is not woken for it again
+  (hal-c2#514).
   """
-  def task_status(thread_id, task_id, opts \\ []) do
+  def task_status(thread_id, ref, opts \\ []) do
+    task_id = task_id(thread_id, ref)
+
     case status(thread_id, task_id) do
       nil ->
-        {:error, "task_not_found", "The task was not found for this thread."}
+        not_found(thread_id)
 
       task ->
         delivery = get_in(subagent(thread_id, task_id), ["completionDelivery", "state"])
@@ -267,15 +270,17 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  `task_cancel`: cancels a task that has not ended, what its child has queued, a user's
-  messages too, and interrupts the child; its result, if any, stays. A task whose child
+  `task_cancel`: cancels a task that has not ended (named as `task_id/2` takes it), what
+  its child has queued, a user's messages too, and interrupts the child; its result, if
+  any, stays. A task whose child
   has nothing left to interrupt is cancelled too: nothing would ever end it otherwise.
 
   The child's interrupt stops what the child delegated in turn, as the user's Stop does,
   unless `stop_delegated: false`: a caller that stops the child's tasks itself
   (`Orchestration.stop_plugin_thread/3`) asks for one cascade, not two.
   """
-  def cancel(thread_id, task_id, opts \\ []) do
+  def cancel(thread_id, ref, opts \\ []) do
+    task_id = task_id(thread_id, ref)
     task = subagent(thread_id, task_id)
     result = cancel(thread_id, task_id, task, opts)
     # The Stop's mark (`stop_delegated/1`) is done with once the cancel has gone
@@ -285,8 +290,7 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp cancel(thread_id, task_id, task, opts) do
-    with %{} = task <-
-           task || {:error, "task_not_found", "The task was not found for this thread."},
+    with %{} = task <- task || not_found(thread_id),
          # Settled before the child is interrupted, so the report of the interrupted run
          # finds the task ended and wakes nobody; a task that ended meanwhile is not
          # cancelled.
@@ -1172,23 +1176,54 @@ defmodule HalC2.Orchestration.Delegation do
   Called when the user stops `thread_id`: when it is the child of a task that has not
   ended and has not started a run for it, nothing would end that task, so it is
   cancelled (`cancel/3`), and its caller is not woken for it. A child that ran ends its
-  task from how that run ended, as it always does.
+  task from how that run ended, as it always does. A task that already ended has its
+  state sent again, and answers `:ended`: the Stop had nothing to stop, and is done.
   """
   def child_stopped(thread_id) do
     child = stream(thread_id)
 
+    runs = StreamState.list(child, "run")
+
     with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}} <-
            StreamState.get(child, "thread")[thread_id],
-         true <- Enum.all?(StreamState.list(child, "run"), &(&1["status"] == "queued")),
-         %{"status" => status} = task when status not in @terminal <-
+         %{} = task <-
            Enum.find(
              StreamState.list(stream(parent_id), "subagent"),
              &(&1["childThreadId"] == thread_id and &1["origin"] == "app_owned")
            ) do
-      cancel(parent_id, task["id"])
-    end
+      cond do
+        task["status"] in @terminal and not Enum.any?(runs, &(&1["status"] in @active)) ->
+          resend(parent_id, task["id"])
+          :ended
 
-    :ok
+        task["status"] not in @terminal and Enum.all?(runs, &(&1["status"] == "queued")) ->
+          cancel(parent_id, task["id"])
+          :ok
+
+        true ->
+          :ok
+      end
+    else
+      _ -> :ok
+    end
+  end
+
+  # A Stop on a task that already ended has nothing to change, so it writes the task's
+  # state again: a client still showing it as running catches up (hal-c2#2432).
+  defp resend(parent_id, task_id) do
+    HalC2.Streams.transact(parent_id, :thread, fn state ->
+      entities = [
+        {"subagent", task_id},
+        {"node", task_id},
+        {"turn-item", "turn-item:subagent:" <> task_id}
+      ]
+
+      {for(
+         {kind, id} <- entities,
+         entity = StreamState.fetch(state, kind, id),
+         do: {kind, id, %{"s" => entity}}
+       ), :ok}
+    end)
   end
 
   defp dispose_wakes(_thread_id, []), do: :ok
@@ -1816,6 +1851,20 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp status(thread_id, task_id), do: thread_id |> snapshot(task_id) |> elem(0)
 
+  # A task the caller does not have, with the ids of those it has that have not ended,
+  # so an agent that lost track of its ids finds them again.
+  defp not_found(thread_id) do
+    open =
+      for task <- StreamState.list(stream(thread_id), "subagent"),
+          task["origin"] == "app_owned" and task["status"] not in @terminal,
+          do: task["id"]
+
+    listed =
+      if open == [], do: "", else: " Its tasks that have not ended: #{Enum.join(open, ", ")}."
+
+    {:error, "task_not_found", "The task was not found for this thread." <> listed}
+  end
+
   # A task's status and the request its child is blocked on, read together.
   defp snapshot(thread_id, task_id) do
     with %{} = task <- subagent(thread_id, task_id) do
@@ -2087,6 +2136,31 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp subagent(thread_id, task_id), do: StreamState.get(stream(thread_id), "subagent")[task_id]
+
+  @doc """
+  The id of the task of `thread_id` that `ref` names, as `task_status` and `task_cancel`
+  take it: the id `delegate_task` returned, that id without its `node:subagent:` prefix,
+  or the task's child thread id. An agent whose context was compacted may keep only the
+  bare id, or only the worker's thread (hal-c2#2612). `ref` itself when nothing else
+  matches, so the lookup answers `task_not_found` as before.
+  """
+  def task_id(thread_id, ref) when is_binary(ref) do
+    tasks = StreamState.get(stream(thread_id), "subagent")
+
+    if Map.has_key?(tasks, ref) do
+      ref
+    else
+      Enum.find_value(tasks, ref, fn
+        {id, %{"origin" => "app_owned"} = task} ->
+          if id == "node:subagent:" <> ref or task["childThreadId"] == ref, do: id
+
+        _ ->
+          nil
+      end)
+    end
+  end
+
+  def task_id(_thread_id, ref), do: ref
 
   @doc "Waits for the task to end; a timeout leaves it running and returns its state."
   def wait(thread_id, task_id, timeout),
@@ -2495,10 +2569,16 @@ defmodule HalC2.Orchestration.Delegation do
       get_in(provider, ["auth", "status"]) != "unauthenticated"
   end
 
+  # A switched-off provider says only that: its project's reason where the project
+  # turned it off, else that the instance is disabled.
+  defp runnable(%{"enabled" => false} = provider, instance) do
+    {:error, "provider_unavailable",
+     "Provider #{instance} cannot run a child task: #{HalC2.Settings.disabled_reason(provider)}"}
+  end
+
   defp runnable(provider, instance) do
     problems =
       [
-        provider["enabled"] == false && "Provider instance is disabled.",
         provider["installed"] == false && "Provider executable is not installed.",
         provider["status"] in ["error", "disabled"] &&
           (provider["message"] || "Provider status is #{provider["status"]}."),

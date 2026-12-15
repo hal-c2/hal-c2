@@ -315,6 +315,14 @@ fn only_the_apps_thread_links_open() {
         json!({"url": "hal-c2://thread/env/t"}),
     );
     assert_eq!(route(&engine), Route::Thread("env:t".into()));
+    // The older `threads/` spelling, as push alerts used to write it,
+    // opens the same thread.
+    dispatch(
+        &engine,
+        "link.open",
+        json!({"url": "hal-c2://threads/env/u"}),
+    );
+    assert_eq!(route(&engine), Route::Thread("env:u".into()));
 }
 
 // theme

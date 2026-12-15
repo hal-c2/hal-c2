@@ -214,8 +214,7 @@ Feature: The desktop shell sends a thread's turns to its MC
       And the window shows a new draft in "proj-1"
       And the user sends "Set up the linter"
       And the MC launches 1 thread
-      When the MC drops the connection
-      And the MC answers
+      When the MC answers as the connection drops
       And the shell reconnects to the MC
       And the shell subscribed to the MC's "shell" shape again
       Then the window shows the launched thread in the draft's place

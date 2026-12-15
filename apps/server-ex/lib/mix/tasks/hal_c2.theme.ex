@@ -7,6 +7,8 @@ defmodule Mix.Tasks.HalC2.Theme do
       mix hal_c2.theme clear     # clients keep the theme they have
       mix hal_c2.theme show      # the theme and the published themes
 
+  `--home-dir DIR` or `--base-dir DIR` picks the MC home it acts on.
+
   Connected clients switch when it is set; each set applies once,
   so a theme a user picks afterwards sticks until the next set. It edits the MC's
   settings.json, which a running MC checks every couple of seconds.
@@ -18,9 +20,7 @@ defmodule Mix.Tasks.HalC2.Theme do
 
   @impl true
   def run(args) do
-    Mix.Task.run("app.config")
-
-    case args do
+    case Mix.Tasks.HalC2.Home.take_flags!(args) do
       ["set", id] ->
         done(EnvironmentThemes.set_default(id), ~s(Environment theme set to "#{id}".))
 
@@ -44,7 +44,9 @@ defmodule Mix.Tasks.HalC2.Theme do
         )
 
       _ ->
-        Mix.raise("Usage: mix hal_c2.theme set ID | clear | show")
+        Mix.raise(
+          "Usage: mix hal_c2.theme [--home-dir DIR | --base-dir DIR] set ID | clear | show"
+        )
     end
   end
 

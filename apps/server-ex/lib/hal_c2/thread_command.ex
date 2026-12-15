@@ -50,7 +50,8 @@ defmodule HalC2.ThreadCommand do
   @spec run([String.t()], String.t(), (term -> any)) ::
           {:ok, [String.t()], non_neg_integer} | {:error, String.t()}
   def run(argv, cwd \\ File.cwd!(), observe \\ fn _ -> :ok end) do
-    with {:ok, request} <- parse(argv),
+    with {:ok, argv} <- HalC2.Paths.take_home_flags(argv),
+         {:ok, request} <- parse(argv),
          {:ok, base, token} <- HalC2.Web.local_mc(),
          {:ok, mcp} <- sign_in(base, token, cwd, request[:access] || "full-access") do
       observe.({:signed_in, mcp["authorization"]})

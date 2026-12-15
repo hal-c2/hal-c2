@@ -286,6 +286,35 @@ describe("makeV3Session", () => {
     }),
   );
 
+  it.effect("asks the MC for a webhook task's URL, deliveries and a new token", () =>
+    Effect.gen(function* () {
+      const { socket, calls } = socketAnswering(async (method) =>
+        method === WS_METHODS.scheduledTasksListWebhookDeliveries
+          ? { deliveries: [] }
+          : { path: "/hooks/scheduled-tasks/task-1/token" },
+      );
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const payload = { id: "task-1" };
+
+      const url = yield* session.client[WS_METHODS.scheduledTasksWebhookUrl](payload as never);
+      const rotated = yield* session.client[WS_METHODS.scheduledTasksRotateWebhookToken](
+        payload as never,
+      );
+      const log = yield* session.client[WS_METHODS.scheduledTasksListWebhookDeliveries](
+        payload as never,
+      );
+
+      expect(url).toEqual({ path: "/hooks/scheduled-tasks/task-1/token" });
+      expect(rotated).toEqual({ path: "/hooks/scheduled-tasks/task-1/token" });
+      expect(log).toEqual({ deliveries: [] });
+      expect(calls.map((call) => call.method)).toEqual([
+        WS_METHODS.scheduledTasksWebhookUrl,
+        WS_METHODS.scheduledTasksRotateWebhookToken,
+        WS_METHODS.scheduledTasksListWebhookDeliveries,
+      ]);
+    }),
+  );
+
   it.effect("fails as the contract's error when the MC refuses", () =>
     Effect.gen(function* () {
       const { socket } = socketAnswering(() =>

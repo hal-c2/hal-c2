@@ -119,6 +119,16 @@ defmodule HalC2.Mcp.SchemaTest do
     assert {:error, _} = Schema.validate(schema, bad)
   end
 
+  # The tool replaces a webhook whenever a schedule is named (`replaceWebhook`), so an
+  # agent must be told before it sends one.
+  test "the advertised update_scheduled_task says a schedule deletes a webhook" do
+    %{"description" => description, "inputSchema" => schema} =
+      Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == "update_scheduled_task"))
+
+    assert description =~ "deletes its webhook URL and signing secret"
+    assert schema["properties"]["schedule"]["description"] =~ "replaces the webhook"
+  end
+
   test "every advertised tool schema accepts its empty-arguments shape when nothing is required" do
     for %{"name" => name, "inputSchema" => schema} <- HalC2.Mcp.Tools.list(),
         (schema["required"] || []) == [] do

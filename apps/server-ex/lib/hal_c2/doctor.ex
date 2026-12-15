@@ -52,10 +52,10 @@ defmodule HalC2.Doctor do
   """
   @spec command([String.t()], keyword) :: {:ok, String.t()} | {:error, String.t()}
   def command(args, opts \\ []) do
-    path = Keyword.get_lazy(opts, :path, &Store.home_path/0)
-    lock = Keyword.get(opts, :lock, HomeLock.path(Path.dirname(path)))
-
-    with {:ok, mode} <- mode(args, Keyword.get(opts, :tty?, false)),
+    with {:ok, args} <- HalC2.Paths.take_home_flags(args),
+         {:ok, mode} <- mode(args, Keyword.get(opts, :tty?, false)),
+         path = Keyword.get_lazy(opts, :path, &Store.home_path/0),
+         lock = Keyword.get(opts, :lock, HomeLock.path(Path.dirname(path))),
          true <- File.exists?(path) || {:ok, "No store at #{path}"} do
       # A repair stops this home's background service for as long as it runs.
       pause = if mode == :list, do: & &1.(), else: &HalC2.Service.paused/1

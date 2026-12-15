@@ -231,6 +231,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   @impl true
   def init(thread_id) do
+    # Its exit, however it ends, is the storage sweep's cue (`HalC2.StorageCleanup`).
+    HalC2.StorageCleanup.watch_session(thread_id)
     # The app-server exiting ends the turn it was running (`{:EXIT, conn, _}`).
     Process.flag(:trap_exit, true)
 
