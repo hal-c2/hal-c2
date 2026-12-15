@@ -1716,12 +1716,20 @@ defmodule HalC2.PullRequests do
   @doc """
   Every link of thread row `row`: a row carries a bounded share of its thread's
   finished links (`HalC2.Projection.PullRequests.for_row/1`), and the thread has the
-  rest.
+  rest. Raises when the thread's stored links are malformed: a reader that must see
+  every link cannot answer from the readable share.
   """
   def all_links(%{"pullRequestsOmitted" => omitted} = row) when omitted > 0 do
     case HalC2.StreamState.get(HalC2.Streams.state(row["id"]), "thread")[row["id"]] do
-      nil -> row["pullRequests"] || []
-      thread -> HalC2.Projection.PullRequests.of(thread)
+      nil ->
+        row["pullRequests"] || []
+
+      thread ->
+        links = HalC2.Projection.PullRequests.stored(thread)
+
+        if HalC2.Projection.PullRequests.readable?(links),
+          do: links,
+          else: raise(ArgumentError, "thread #{row["id"]} has malformed pull request links")
     end
   end
 

@@ -1537,6 +1537,41 @@ defmodule HalC2.OrchestrationTest do
     assert [] = StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
   end
 
+  # hal-c2#2581: link, unlink and the readers before them enumerated the stored value.
+  test "a thread whose stored links are malformed reads them as none and links anew" do
+    thread_id = launch("hello")
+    await_statuses(thread_id, ["completed"])
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"thread", thread_id, %{"s" => %{"pullRequests" => "unreadable"}}}
+      ])
+
+    key = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(key, %{
+            "type" => "thread.pull-request.link",
+            "threadId" => thread_id,
+            "url" => "https://github.com/hal-c2/code/pull/7",
+            "source" => "manual"
+          })
+        )
+    end)
+
+    assert [%{"number" => 7}] =
+             StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
+
+    {:ok, _} =
+      Orchestration.dispatch(
+        Map.merge(key, %{"type" => "thread.pull-request.unlink", "threadId" => thread_id})
+      )
+
+    assert [] = StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
+  end
+
   test "a legacy link to the pull request already linked shows the address it gives" do
     thread_id = launch("hello")
     await_statuses(thread_id, ["completed"])
