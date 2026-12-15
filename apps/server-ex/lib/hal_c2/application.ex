@@ -31,6 +31,16 @@ defmodule HalC2.Application do
     )
   end
 
+  # A reclaim Settings asked for (`HalC2.StoreSpace.reclaim/0`) runs here, once the
+  # supervision tree has stopped and closed the store, with the home's lock still held.
+  @impl true
+  def stop(_state) do
+    if Application.get_env(:hal_c2, :start_mc),
+      do: HalC2.StoreSpace.run_requested(HalC2.Store.home_path())
+
+    :ok
+  end
+
   @doc "Installs the log redaction filter and the request tracer; idempotent."
   def observe do
     :ok = HalC2.Redact.install()
@@ -155,6 +165,7 @@ defmodule HalC2.Application do
       HalC2.ProviderUsageLimits,
       HalC2.UsageLimitSources,
       HalC2.StorageCleanup,
+      HalC2.StoreSpace,
       HalC2.Store.Compactor,
       HalC2.Orchestration.IdleSessions,
       {Registry, keys: :unique, name: HalC2.ProviderAuth.Registry},

@@ -52,6 +52,9 @@ defmodule HalC2.Web.Protocol do
       the whole list again whenever one changes
     * `{"type": "backgroundPolicy", "mc": n}`: that MC's background policy
       (`BackgroundPolicySnapshot`), then again whenever it changes
+    * `{"type": "storeSpace", "mc": n}`: that MC's store size and the space it could
+      reclaim (`StoreSpaceStatus`, null for a dev store, `HalC2.StoreSpace`), then
+      again whenever it changes
     * `{"type": "pullRequestRefreshes", "mc": n}`: that MC's pull request
       refresh revision, then each new one (`pullRequests.subscribeRefreshes`)
     * `{"type": "plugins", "mc": n}`: that MC's plugin list (`PluginEntry[]`), then
@@ -145,6 +148,7 @@ defmodule HalC2.Web.Protocol do
       {"t": "worktreeSetup", "id", "event"} (WorktreeSetupStreamEvent)
       {"t": "scheduledTasks", "id", "tasks"} (ScheduledTask[])
       {"t": "backgroundPolicy", "id", "policy"} (BackgroundPolicySnapshot)
+      {"t": "storeSpace", "id", "status"} (StoreSpaceStatus | null)
       {"t": "projectClones", "id", "clones"} (ProjectCloneSnapshot[])
       {"t": "openShell", "id", "operation"} (OpenShellOperationState)
       {"t": "preview", "id", "event"} (PreviewEvent)
@@ -378,6 +382,10 @@ defmodule HalC2.Web.Protocol do
 
   defp decode_shape(%{"type" => "backgroundPolicy", "mc" => mc}, mcs) do
     with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:background_policy, mc}}
+  end
+
+  defp decode_shape(%{"type" => "storeSpace", "mc" => mc}, mcs) do
+    with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:store_space, mc}}
   end
 
   defp decode_shape(%{"type" => "pullRequestRefreshes", "mc" => mc}, mcs) do

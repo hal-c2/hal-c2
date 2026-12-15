@@ -324,7 +324,13 @@ import {
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
-import { ServerSettings, ServerSettingsError, ServerSettingsPatch } from "./settings.ts";
+import {
+  ServerSettings,
+  ServerSettingsError,
+  ServerSettingsPatch,
+  StoreReclaimError,
+  StoreSpaceStatus,
+} from "./settings.ts";
 import {
   ScheduledTaskDeleteInput,
   ScheduledTaskDeleteResult,
@@ -611,6 +617,8 @@ export const WS_METHODS = {
   serverReportHostPowerState: "server.reportHostPowerState",
   serverReportDesktopUpdateStatus: "server.reportDesktopUpdateStatus",
   serverGetBackgroundPolicy: "server.getBackgroundPolicy",
+  serverReclaimStoreSpace: "server.reclaimStoreSpace",
+  serverDismissStoreReclaim: "server.dismissStoreReclaim",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
@@ -1190,6 +1198,20 @@ const WsServerReportDesktopUpdateStatusRpc = Rpc.make(WS_METHODS.serverReportDes
   payload: DesktopUpdateStatusReport,
   success: Schema.Struct({}),
   error: Schema.Union([ServerSelfUpdateError, EnvironmentAuthorizationError]),
+});
+
+// Restarts the MC through its background service, as an update does; the store's
+// status follows on the MC's `storeSpace` watch.
+const WsServerReclaimStoreSpaceRpc = Rpc.make(WS_METHODS.serverReclaimStoreSpace, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({}),
+  error: Schema.Union([StoreReclaimError, EnvironmentAuthorizationError]),
+});
+
+const WsServerDismissStoreReclaimRpc = Rpc.make(WS_METHODS.serverDismissStoreReclaim, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ status: Schema.NullOr(StoreSpaceStatus) }),
+  error: EnvironmentAuthorizationError,
 });
 
 const WsServerGetBackgroundPolicyRpc = Rpc.make(WS_METHODS.serverGetBackgroundPolicy, {
@@ -2701,6 +2723,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerReportHostPowerStateRpc,
   WsServerReportDesktopUpdateStatusRpc,
   WsServerGetBackgroundPolicyRpc,
+  WsServerReclaimStoreSpaceRpc,
+  WsServerDismissStoreReclaimRpc,
   WsClusterStatusRpc,
   WsClusterInviteRpc,
   WsClusterJoinRpc,

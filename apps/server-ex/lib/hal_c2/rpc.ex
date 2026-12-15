@@ -369,6 +369,19 @@ defmodule HalC2.Rpc do
       else: {:error, "storage cleanup is not running on this MC"}
   end
 
+  # Restarts the MC, as an update does; its service starts it again.
+  def handle("server.reclaimStoreSpace", _input) do
+    if Process.whereis(HalC2.StoreSpace),
+      do: HalC2.StoreSpace.reclaim(),
+      else: {:error, "this MC does not report its store's space"}
+  end
+
+  def handle("server.dismissStoreReclaim", _input) do
+    if Process.whereis(HalC2.StoreSpace),
+      do: {:ok, %{"status" => HalC2.StoreSpace.dismiss()}},
+      else: {:error, "this MC does not report its store's space"}
+  end
+
   def handle(method, _payload), do: {:error, "#{method} is not served by this MC yet"}
 
   @scoped_methods ~w(projects.writeFile hal-c2.writeSettings plugins.saveSettings plugins.call)
@@ -538,7 +551,7 @@ defmodule HalC2.Rpc do
       do: ["access:write", "terminal:operate"]
 
   def required_scopes("server." <> method, _payload)
-      when method in ~w(updateServer updateServerWithProgress),
+      when method in ~w(updateServer updateServerWithProgress reclaimStoreSpace),
       do: ["access:write", "terminal:operate"]
 
   # Installs software and the user's services on the MC's machine.
