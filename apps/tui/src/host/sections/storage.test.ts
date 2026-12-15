@@ -4,6 +4,7 @@ import { fakeClient } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import { reclaimRows } from "./storage.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
+import type { StoreSpaceStatus } from "@hal-c2/contracts";
 
 function boot() {
   const fake = fakeClient({
@@ -80,7 +81,7 @@ describe("reclaimRows", () => {
     host: null,
     scopes: null,
   });
-  const status = (free: number, suggest: boolean) => ({
+  const status = (free: number, suggest: boolean): StoreSpaceStatus => ({
     storeBytes: 6 * GIB,
     reclaimableBytes: free * GIB,
     givesSpaceBack: false,

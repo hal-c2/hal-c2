@@ -55,7 +55,10 @@ fn publish(mc: &mut FakeMc, name: &str) {
         .unwrap_or(Value::Null);
     for id in mc.subscribers("storeSpace") {
         let shape = mc.shape_of(id);
-        let of = shape["mc"].as_str().filter(|m| !m.is_empty()).unwrap_or(&mc.name);
+        let of = shape["mc"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .unwrap_or(&mc.name);
         if of == name {
             mc.send(&json!({"t": "storeSpace", "id": id, "status": status}));
         }
@@ -147,7 +150,10 @@ fn wait_rows(world: &mut World, count: usize) -> Outcome {
 }
 
 fn dismiss(world: &mut World, environment: &str) -> Outcome {
-    world.dispatch("storeReclaim.dismiss", json!({"environmentId": environment}))?;
+    world.dispatch(
+        "storeReclaim.dismiss",
+        json!({"environmentId": environment}),
+    )?;
     world.sync_until_with(
         |w| row_of(w, environment).is_none(),
         |w| {
@@ -172,7 +178,12 @@ fn copies(world: &mut World, environment: &str) -> Outcome {
     world.dispatch("storeReclaim.copy", json!({"environmentId": environment}))?;
     world.sync_until_with(
         |w| w.clipboard() == command,
-        |w| format!("{command} to be copied; the clipboard holds {}", w.clipboard()),
+        |w| {
+            format!(
+                "{command} to be copied; the clipboard holds {}",
+                w.clipboard()
+            )
+        },
     )
 }
 
@@ -195,7 +206,11 @@ pub fn register(steps: &mut Steps) {
         &format!("it has {NUMBER} GiB it could reclaim"),
         |world, c, _| {
             let here = here(world);
-            set(world, &here, status(c[0].parse().unwrap_or(0.0), "here", false));
+            set(
+                world,
+                &here,
+                status(c[0].parse().unwrap_or(0.0), "here", false),
+            );
             Ok(())
         },
     );
@@ -228,7 +243,11 @@ pub fn register(steps: &mut Steps) {
         &format!("the machine's MC runs as a service and its store could reclaim {NUMBER} GiB"),
         |world, c, _| {
             let here = here(world);
-            set(world, &here, status(c[0].parse().unwrap_or(0.0), "here", true));
+            set(
+                world,
+                &here,
+                status(c[0].parse().unwrap_or(0.0), "here", true),
+            );
             Ok(())
         },
     );
@@ -299,10 +318,13 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("one notice explains reclaiming space once", |world, _, _| {
-        // One notice: one published list, explained once by its brick.
-        wait_rows(world, 2)
-    });
+    steps.step(
+        "one notice explains reclaiming space once",
+        |world, _, _| {
+            // One notice: one published list, explained once by its brick.
+            wait_rows(world, 2)
+        },
+    );
     steps.step(
         &format!("it lists {Q} with {NUMBER} GiB before {Q} with {NUMBER} GiB"),
         |world, c, _| {
