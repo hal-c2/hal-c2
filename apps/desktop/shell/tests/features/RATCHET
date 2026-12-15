@@ -1992,20 +1992,20 @@ preview/surfaces.feature: Two configured addresses that differ only by their anc
 preview/surfaces.feature: Zooming the app does not zoom the page in a browser tab
 providers/claude.feature: A Claude monitor shows as background work, not as a command
 providers/claude.feature: A Claude monitor stays listed while the next turn runs
+providers/codex.feature: A ChatGPT sharing limit shows one notice above the composer
+providers/codex.feature: A Codex turn refused by a managed access policy explains why instead of saying retry
 providers/codex.feature: A Fast tier set in Codex's own config shows as selected
 providers/codex.feature: A connected ChatGPT account's email is hidden until the user reveals it
 providers/codex.feature: A plan Codex marked finished can still be implemented
-providers/codex.feature: A signed-out managed Codex can switch to the Codex CLI's own login
-providers/codex.feature: Desktop ChatGPT sign-in failure does not point to a missing redirect URL field
-providers/codex.feature: The Ultrafast service tier is offered for a model that lists it
-providers/codex.feature: The first ChatGPT connection explains that plan usage counts against the plan
-providers/codex.feature: A ChatGPT sharing limit shows one notice above the composer
-providers/codex.feature: A Codex turn refused by a managed access policy explains why instead of saying retry
 providers/codex.feature: A proxied Codex limit can use the reset time in the failure
 providers/codex.feature: A sharing limit reported as a disconnect leaves the thread limited, not failed
+providers/codex.feature: A signed-out managed Codex can switch to the Codex CLI's own login
 providers/codex.feature: A turn stopped by a ChatGPT plan limit says how to recover [a ChatGPT Business workspace, Copy request for admin]
 providers/codex.feature: A turn stopped by a ChatGPT plan limit says how to recover [a personal ChatGPT plan, Manage usage]
 providers/codex.feature: Copying the request for a workspace admin confirms it
+providers/codex.feature: Desktop ChatGPT sign-in failure does not point to a missing redirect URL field
+providers/codex.feature: The Ultrafast service tier is offered for a model that lists it
+providers/codex.feature: The first ChatGPT connection explains that plan usage counts against the plan
 providers/models.feature: A hidden model can be shown again
 providers/models.feature: Favourite, hidden and ordered models are remembered on the device
 providers/permission-modes.feature: The permission mode can be changed from the desktop and mobile composers
