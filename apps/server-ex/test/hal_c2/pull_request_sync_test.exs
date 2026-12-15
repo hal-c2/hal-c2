@@ -363,6 +363,21 @@ defmodule HalC2.PullRequestSyncTest do
   end
 
   # hal-c2#2640: the mark that brings the settled thread back lived only in memory.
+  # A release upgrade from before the retry set (#2634) takes the running process
+  # through `code_change/3`, as the release handler does.
+  test "a discovery upgraded from before its retry set starts one and still sweeps" do
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    :ok = :sys.suspend(Discovery)
+    :sys.replace_state(Discovery, &Map.delete(&1, :retry))
+    :ok = :sys.change_code(Discovery, Discovery, nil, nil)
+    :ok = :sys.resume(Discovery)
+
+    assert :sys.get_state(Discovery).retry == MapSet.new()
+    assert :ok = Discovery.sweep()
+  end
+
   test "a settled thread discovery could not decide is decided after a restart",
        %{dir: dir, root: root} do
     clock = :atomics.new(1, [])
