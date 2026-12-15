@@ -466,21 +466,21 @@ Feature: Storage cleanup
     # The three No project scenarios wait on the MC starting threads without a project
     # (threads/creating.feature, "A thread can start without a project"): it has no such
     # threads or folders yet.
-    @backlog @mc @shared
+    @backlog @mc @shared @blocked
     Scenario: Cleanup removes idle No project folders
       Given an empty No project folder has passed the cleanup delay and its thread has settled
       When storage cleanup runs
       Then the folder is removed and the thread history remains
 
     # Upstream #36369: default cleanup protects files in a No project folder.
-    @backlog @mc @shared @priority-high
+    @backlog @mc @shared @priority-high @blocked
     Scenario: Default cleanup protects files in a No project folder
       Given an old No project folder contains a file the user created
       When cleanup runs with uncommitted changes protected
       Then the folder and file remain
 
     # Upstream #36369: cleanup leaves busy No project folders alone.
-    @backlog @mc @shared @priority-high
+    @backlog @mc @shared @priority-high @blocked
     Scenario: Cleanup leaves busy No project folders alone
       Given a No project thread has work running or queued
       When the user runs storage cleanup
