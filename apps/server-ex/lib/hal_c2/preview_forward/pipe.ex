@@ -15,13 +15,24 @@ defmodule HalC2.PreviewForward.Pipe do
   Each end monitors the other: a socket closed or an end gone closes the other
   socket, after the bytes already sent (distribution keeps a pair's messages
   ahead of the `:DOWN`).
+
+  An app that takes none of a write for `@send_timeout` has stopped reading:
+  the write fails and the pipe closes, with a warning.
+  Else a pipe whose other end is gone would wait to flush to it for as long as
+  the app keeps its socket open (#2633).
   """
 
   use GenServer, restart: :temporary
 
+  require Logger
+
   @chunk 65_536
   @window 4
   @dial_timeout 5_000
+  # Long enough for an app paused a while (a debugger, a busy event loop) that
+  # reads again: a write fails only once the app has taken nothing of a chunk
+  # for this long.
+  @send_timeout 120_000
   @writer_tags %{write: true, close: true}
   @socket [:binary, active: false, packet: :raw, buffer: @chunk]
 
@@ -69,7 +80,7 @@ defmodule HalC2.PreviewForward.Pipe do
   # The listener hands the browser's socket over once this end owns it. Its
   # reads are a chunk at most, as the dev server's are.
   def handle_info({:socket, socket}, %{side: :accept, grant: grant} = state) do
-    _ = :inet.setopts(socket, buffer: @chunk)
+    _ = :inet.setopts(socket, [buffer: @chunk] ++ sending())
     state = %{state | socket: socket}
 
     case :erpc.call(node(grant), HalC2.PreviewForward, :dial, [grant, self()], @dial_timeout) do
@@ -106,8 +117,12 @@ defmodule HalC2.PreviewForward.Pipe do
   def handle_info({:tcp_closed, socket}, %{socket: socket} = state),
     do: {:stop, :normal, state}
 
-  def handle_info({:tcp_error, socket, _}, %{socket: socket} = state),
-    do: {:stop, :normal, state}
+  # The writer says so too, when the app stopped reading (`step/2`). What the
+  # app did not take is dropped: closing the socket does not wait on it.
+  def handle_info({:tcp_error, socket, _}, %{socket: socket} = state) do
+    _ = :inet.setopts(socket, linger: {true, 0})
+    {:stop, :normal, state}
+  end
 
   # The other end is gone, after all it sent: the writer writes what is left
   # and says so. Meanwhile what the app writes is read and dropped, so an app
@@ -156,20 +171,40 @@ defmodule HalC2.PreviewForward.Pipe do
   # are written. An app that has closed its end refuses a chunk, which is
   # dropped: the pipe ends when it reads the close, after what the app wrote
   # before it (a pipe that ended on the refusal would drop those bytes, such as
-  # a dev server's last response). It waits as long as the pipe lives; the link
-  # ends it with the pipe.
+  # a dev server's last response). An app that has stopped reading times the
+  # chunk out (`sending/0`), which ends the pipe as a socket error does. It
+  # waits as long as the pipe lives; the link ends it with the pipe.
   def step(writer, :start), do: {:receive, @writer_tags, :infinity, writer}
 
-  def step({socket, peer, _pipe} = writer, {:message, {:write, chunk}}) do
-    _ = :gen_tcp.send(socket, chunk)
-    send(peer, {:preview_forward, :ack})
-    {:receive, @writer_tags, :infinity, writer}
+  def step({socket, peer, pipe} = writer, {:message, {:write, chunk}}) do
+    case :gen_tcp.send(socket, chunk) do
+      {:error, :timeout} ->
+        Logger.warning(
+          "preview forward: closing a connection whose app read nothing for " <>
+            "#{send_timeout()} ms"
+        )
+
+        send(pipe, {:tcp_error, socket, :timeout})
+        {:done, :ok}
+
+      _ ->
+        send(peer, {:preview_forward, :ack})
+        {:receive, @writer_tags, :infinity, writer}
+    end
   end
 
   def step({_socket, _peer, pipe}, {:message, :close}) do
     send(pipe, {:preview_forward, :flushed})
     {:done, :ok}
   end
+
+  # An app's socket: a write it takes none of for the send timeout fails. The
+  # writer says so before the pipe closes the socket, so the pipe says why.
+  defp sending, do: [send_timeout: send_timeout()]
+
+  # Tests shorten it.
+  defp send_timeout,
+    do: Application.get_env(:hal_c2, :preview_forward_send_timeout, @send_timeout)
 
   # `localhost` on this machine: IPv4 first, as most dev servers bind, then
   # IPv6. Tests running two MCs on one machine give the thread's MC a loopback
@@ -182,7 +217,7 @@ defmodule HalC2.PreviewForward.Pipe do
     |> Enum.reduce_while({:error, :econnrefused}, fn ip, _error ->
       family = if tuple_size(ip) == 8, do: [:inet6], else: []
 
-      case :gen_tcp.connect(ip, port, family ++ @socket, @dial_timeout) do
+      case :gen_tcp.connect(ip, port, family ++ @socket ++ sending(), @dial_timeout) do
         {:ok, socket} -> {:halt, {:ok, socket}}
         {:error, reason} -> {:cont, {:error, reason}}
       end

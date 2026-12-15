@@ -8,6 +8,10 @@ defmodule HalC2.Test.DevServer do
       `{:dev_server, :accepted, conn}`; `send(conn, :close)` closes it from the
       server's side, and one the client closed is reported as
       `{:dev_server, :closed, conn}`.
+    * `sink/3` reads nothing until `send(conn, :read)`, which reads all that
+      comes and reports `{:dev_server, :closed, conn}` once the connection
+      closes: an app that stopped reading. Its connections are reported as
+      `{:dev_server, :accepted, conn}`.
     * `websocket/3` answers a page with HTML and a websocket upgrade with an
       echo of each text message. `{:dev_server, :ws_open, conn}` and
       `{:dev_server, :ws_closed, conn}` report each socket, and
@@ -25,7 +29,11 @@ defmodule HalC2.Test.DevServer do
   in its writes after a few KiB.
   """
   def echo(ip, port, owner, opts \\ []),
-    do: unreserved(port, fn -> hold(owner, fn -> echo_listen(ip, port, owner, opts) end) end)
+    do: unreserved(port, fn -> hold(owner, fn -> listen(ip, port, owner, opts, :echo) end) end)
+
+  @doc "A server on `ip` at `port` that reads nothing until told; `opts` as `echo/4`'s."
+  def sink(ip, port, owner, opts \\ []),
+    do: unreserved(port, fn -> hold(owner, fn -> listen(ip, port, owner, opts, :sink) end) end)
 
   @doc "An HTTP server with a websocket echo on `ip` at `port` (0 for a free one)."
   def websocket(ip, port, owner) do
@@ -189,21 +197,35 @@ defmodule HalC2.Test.DevServer do
     end
   end
 
-  defp echo_listen(ip, port, owner, opts) do
+  defp listen(ip, port, owner, opts, serve) do
     {:ok, listen} = :gen_tcp.listen(port, [{:ip, ip} | @socket] ++ opts)
     {:ok, port} = :inet.port(listen)
-    spawn_link(fn -> accept(listen, owner) end)
+    spawn_link(fn -> accept(listen, owner, serve) end)
     port
   end
 
   # Until the server stops, which closes `listen`.
-  defp accept(listen, owner) do
+  defp accept(listen, owner, serve) do
     with {:ok, socket} <- :gen_tcp.accept(listen) do
-      conn = spawn_link(fn -> receive(do: ({:socket, socket} -> echo(socket, owner))) end)
+      conn =
+        spawn_link(fn ->
+          receive(do: ({:socket, socket} -> serve(serve, socket, owner)))
+        end)
+
       :ok = :gen_tcp.controlling_process(socket, conn)
       send(conn, {:socket, socket})
       send(owner, {:dev_server, :accepted, conn})
-      accept(listen, owner)
+      accept(listen, owner, serve)
+    end
+  end
+
+  defp serve(:echo, socket, owner), do: echo(socket, owner)
+  defp serve(:sink, socket, owner), do: receive(do: (:read -> drain(socket, owner)))
+
+  defp drain(socket, owner) do
+    case :gen_tcp.recv(socket, 0) do
+      {:ok, _} -> drain(socket, owner)
+      {:error, _} -> send(owner, {:dev_server, :closed, self()})
     end
   end
 

@@ -201,6 +201,15 @@ Feature: Preview across MCs and devices
       Then the client's MC stops listening on port 3000
       And connections through it are closed rather than left hanging
 
+    # Else the forward holds the connection for as long as the page keeps it open, and a
+    # dev server that stops reading does the same.
+    @mc
+    Scenario: A connection whose page stops reading closes
+      Given the client's MC forwards port 3000 for a thread on the second MC
+      When a page from the forward writes to a websocket of the dev server and stops reading
+      Then the client's MC closes the page's connection once the page has read nothing for a while
+      And the dev server's websocket closes with it
+
     @mc
     Scenario: A dev server on the client's own MC is not forwarded
       When the client opens a browser tab at "http://localhost:3000" for a thread on its own MC
