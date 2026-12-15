@@ -1907,13 +1907,16 @@ Rectangle {
                                     color: primaryAction.sendable ? Theme.palette.color("accentForeground", "#ffffff") : Theme.palette.color("placeholder", "#6e7480")
                                 }
 
-                                Rectangle {
+                                // A filled square, the system's stop symbol on a
+                                // Mac: a rectangle rounded by the theme's radius
+                                // read as a dot.
+                                ShellIcon {
                                     objectName: "stopGlyph"
                                     anchors.centerIn: parent
                                     visible: primaryAction.stopMode
-                                    width: Theme.icon.sm - Theme.space.xxs
-                                    height: width
-                                    radius: Theme.radiusXs
+                                    name: "square"
+                                    filled: true
+                                    size: Theme.icon.sm
                                     color: composer.foreground
                                 }
                             }

@@ -419,6 +419,29 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    // The row's status shows under its title, with or without a summary;
+    // the spacing of a row without one is the hub's (tests/hub/agents_panel.rs).
+    steps.step(&format!("{Q}'s row shows its status"), |world, c, _| {
+        let Some(panel) = world.mc.part::<FakeAgents>().panel else {
+            fail!("the Agents tab has not been opened");
+        };
+        let Some(id) = world.mc.part::<FakeAgents>().ids.get(&c[0]).cloned() else {
+            fail!("no subagent {:?} was started", c[0]);
+        };
+        let row = panel.item(world, &format!("agentRow-{id}"))?;
+        let Some(meta) = panel.find_under(world, row, "agentMeta")? else {
+            fail!("the row has no agentMeta");
+        };
+        let shown = panel.text_of(world, meta, "text");
+        expect!(
+            panel.flag(world, meta, "visible") && shown.split(" · ").any(|part| part == "Working"),
+            "the status line shows {:?} (visible: {}); {}",
+            shown,
+            panel.flag(world, meta, "visible"),
+            describe_agents(world)
+        );
+        Ok(())
+    });
     steps.step("the Agents tab lists, in order:", |world, _, table| {
         shown_in_the_panel(world)?;
         let count = core(world, Agents::count)?;
