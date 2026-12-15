@@ -317,7 +317,7 @@ defmodule HalC2.Orchestration.Delegation do
       # (hal-c2#510).
       case {Orchestration.dispatch(interrupt), running_run(task["childThreadId"])} do
         {{:error, reason}, %{}} ->
-          {:ok, Map.put(status(thread_id, task_id), "interruptFailed", reason)}
+          {:ok, Map.put(status(thread_id, task_id), "interruptFailed", refusal(reason))}
 
         _ ->
           {:ok, status(thread_id, task_id)}
@@ -976,7 +976,7 @@ defmodule HalC2.Orchestration.Delegation do
         {:ok, task_id}
 
       {:error, reason} ->
-        message = if is_binary(reason), do: reason, else: inspect(reason)
+        message = refusal(reason)
         settle(thread["id"], %{"id" => task_id}, "failed", message, "disposed")
         {:error, message}
     end
@@ -2851,4 +2851,9 @@ defmodule HalC2.Orchestration.Delegation do
       nil -> :ok
     end
   end
+
+  # The orchestrator's own reason, as a client would show it (upstream #36083).
+  defp refusal(%{"message" => message}) when is_binary(message), do: message
+  defp refusal(reason) when is_binary(reason), do: reason
+  defp refusal(other), do: inspect(other)
 end

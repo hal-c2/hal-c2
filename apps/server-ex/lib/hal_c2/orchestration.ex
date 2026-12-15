@@ -2164,10 +2164,14 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # A worktree the storage sweep (or the user) removed comes back at the same path
-  # before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). When it cannot, the turn
-  # does not start, and says so without git's own output.
-  defp restore_worktree(thread_id) do
+  @doc """
+  Brings back a thread's worktree the storage sweep (or the user) removed, at the same
+  path, before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). When it cannot, the
+  turn does not start, and the error says so without git's own output. A send that
+  would start a turn checks it first (`HalC2.Mcp.Tools.deliver/3`).
+  """
+  @spec restore_worktree(String.t()) :: :ok | {:error, map}
+  def restore_worktree(thread_id) do
     with {"thread", %{"worktreePath" => path, "branch" => branch} = row}
          when is_binary(path) and is_binary(branch) <- HalC2.Shell.row(node(), thread_id),
          false <- File.exists?(path),

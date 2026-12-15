@@ -368,7 +368,8 @@ defmodule HalC2.Mcp.Tools do
 
   def run("hal_c2_thread_interrupt", args, %{row: me} = caller) do
     with {:ok, row} <- project_thread(me, args["threadId"]),
-         :ok <- live(caller) do
+         :ok <- live(caller),
+         :ok <- no_escalation(me, thread(row["id"]) || row) do
       interrupt(row["id"], args, me["id"])
     end
   end
@@ -631,7 +632,8 @@ defmodule HalC2.Mcp.Tools do
         {:ok, row}
 
       _ ->
-        {:error, "thread_not_found", "The thread was not found in the calling project."}
+        {:error, "thread_not_found",
+         "The thread was not found in the calling project." <> did_you_mean(id)}
     end
   end
 
@@ -668,16 +670,27 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  # An agent that names a thread by the bare part of its `mcp:` id is pointed at the
-  # full id, but only when that thread exists.
+  # An agent that names a thread by the bare part of its `mcp:` id, or a delegated
+  # thread's id with its command id's colons unescaped, is pointed at the stored id,
+  # but only when that thread exists (upstream #31908).
   defp did_you_mean(id) when is_binary(id) do
-    case HalC2.Shell.row(node(), "mcp:" <> id) do
-      {"thread", %{"deletedAt" => nil}} -> " Did you mean `mcp:#{id}`?"
-      _ -> ""
+    case Enum.find(suggestions(id), &live_thread?/1) do
+      nil -> ""
+      match -> " Did you mean `#{match}`?"
     end
   end
 
   defp did_you_mean(_id), do: ""
+
+  defp suggestions("thread:delegated-task:" <> rest = id) do
+    escaped = "thread:delegated-task:" <> URI.encode(rest, &URI.char_unreserved?/1)
+    if escaped == id, do: ["mcp:" <> id], else: [escaped, "mcp:" <> id]
+  end
+
+  defp suggestions(id), do: ["mcp:" <> id]
+
+  defp live_thread?(id),
+    do: match?({"thread", %{"deletedAt" => nil}}, HalC2.Shell.row(node(), id))
 
   @doc """
   A thread the caller may change: of its project, with the caller running and the
@@ -739,16 +752,23 @@ defmodule HalC2.Mcp.Tools do
   def no_escalation(me, target) do
     cond do
       rank(target["runtimeMode"]) > rank(me["runtimeMode"]) ->
-        {:error, "runtime_mode_escalation_denied",
-         "Thread runtime mode #{target["runtimeMode"]} is broader than the caller's #{me["runtimeMode"]}."}
+        {:error, "runtime_mode_escalation_denied", above_caller(me, target)}
 
       target["interactionMode"] != "plan" and me["interactionMode"] == "plan" ->
-        {:error, "interaction_mode_escalation_denied",
-         "Thread interaction mode #{target["interactionMode"]} is broader than the caller's plan mode."}
+        {:error, "interaction_mode_escalation_denied", above_caller(me, target)}
 
       true ->
         :ok
     end
+  end
+
+  # Names the target and both modes, and the way forward: no approval request is
+  # made, so only a user acting in the target thread can do it (upstream #36934).
+  defp above_caller(me, target) do
+    "Thread \"#{target["id"]}\" runs in #{target["runtimeMode"]}/#{target["interactionMode"]}, " <>
+      "above this caller's #{me["runtimeMode"]}/#{me["interactionMode"]} limit. " <>
+      "This call does not create an approval request. " <>
+      "Have the user act directly in the target thread through an authorized client."
   end
 
   @doc "A requested mode (the caller's own for nil or `inherit`), unless broader than the caller's."
@@ -1190,36 +1210,53 @@ defmodule HalC2.Mcp.Tools do
         _ -> %{"type" => "steer_active", "targetRunId" => active}
       end
 
-    if mode["type"] in ["steer_active", "restart_active"] and active == nil do
-      {:error, "thread_not_sendable", "The thread has no running turn to #{args["mode"]}."}
-    else
-      command = %{
-        "type" => "message.dispatch",
-        "commandId" => "command:mcp:#{sender}:" <> (args["clientRequestId"] || message_id),
-        "threadId" => row["id"],
-        "messageId" => message_id,
-        "senderThreadId" => sender,
-        "text" => args["message"],
-        "attachments" => [],
-        "dispatchMode" => mode,
-        "createdBy" => "agent",
-        "creationSource" => "mcp"
-      }
+    cond do
+      mode["type"] in ["steer_active", "restart_active"] and active == nil ->
+        {:error, "thread_not_sendable",
+         "The thread has no running turn to #{args["mode"]}. " <>
+           "Send with mode \"auto\" or \"queue\" to start a new turn there."}
 
-      with {:ok, _} <- orchestration(Orchestration.dispatch_once(command)) do
-        run = message_run(row["id"], message_id)
+      # A send that starts a turn now needs the thread's checkout: one that cannot be
+      # made again fails here, before anything is sent (upstream #36251). Steering a
+      # live turn needs none.
+      reason = active == nil && unrecoverable_worktree(row["id"]) ->
+        {:error, "thread_not_sendable", reason}
 
-        {:ok,
-         %{
-           "threadId" => row["id"],
-           "threadLink" => thread_link(row["id"], row["title"]),
-           "messageId" => message_id,
-           "runId" => run && run["id"],
-           "status" => (run && run["status"]) || "queued",
-           "delivery" => mode["type"]
-         }
-         |> Map.merge(waiting(row["id"], run))}
-      end
+      true ->
+        command = %{
+          "type" => "message.dispatch",
+          "commandId" => "command:mcp:#{sender}:" <> (args["clientRequestId"] || message_id),
+          "threadId" => row["id"],
+          "messageId" => message_id,
+          "senderThreadId" => sender,
+          "text" => args["message"],
+          "attachments" => [],
+          "dispatchMode" => mode,
+          "createdBy" => "agent",
+          "creationSource" => "mcp"
+        }
+
+        with {:ok, _} <- orchestration(Orchestration.dispatch_once(command)) do
+          run = message_run(row["id"], message_id)
+
+          {:ok,
+           %{
+             "threadId" => row["id"],
+             "threadLink" => thread_link(row["id"], row["title"]),
+             "messageId" => message_id,
+             "runId" => run && run["id"],
+             "status" => (run && run["status"]) || "queued",
+             "delivery" => mode["type"]
+           }
+           |> Map.merge(waiting(row["id"], run))}
+        end
+    end
+  end
+
+  defp unrecoverable_worktree(id) do
+    case Orchestration.restore_worktree(id) do
+      :ok -> nil
+      {:error, %{"message" => reason}} -> reason
     end
   end
 
