@@ -298,13 +298,13 @@ jobs:
     permissions:
       contents: read
       actions: write # the fail-fast step cancels the run
-    # The sum of the steps' own limits: the eight test chunks' 10 each, the build's 15, the
-    # three install steps' (fuse3, bubblewrap, ripgrep) 10 each, and 5 for checkout, setup
-    # and the helper builds. So a stalled download can't cancel a passing suite (at 15 one
+    # The sum of the steps' own limits: seven test chunks' 10 each, chunk 2's files' 5 each
+    # but the code review tests' 20, the build's 15, the three install steps' (fuse3,
+    # bubblewrap, ripgrep) 10 each, and 5 for checkout, setup and the helper builds. So a stalled download can't cancel a passing suite (at 15 one
     # was cancelled as it finished, #1494), and a step's own limit always fires first and
     # keeps its log. The slowest recent whole suite took 892 s; each chunk ends by listing
     # its slowest tests and modules.
-    timeout-minutes: 130
+    timeout-minutes: 350
     env:
       MIX_ENV: test
       HAL_C2_TEST_SLOWEST: 10
@@ -383,10 +383,223 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 1 8'
 
-      - name: Test, chunk 2 of 8
+      # Chunk 2 took the runner down (#2675, run 49446405611), and a lost runner keeps no
+      # step's log, only which step was running: for now its files run a step each, so the
+      # step names the file. Back to `mc-test-chunk.sh 2 8` once the file is found.
+      - name: Test, chunk 2, claude_held_notice
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 2 8'
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_held_notice_test.exs'
+
+      - name: Test, chunk 2, claude_never_started
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_never_started_test.exs'
+
+      - name: Test, chunk 2, claude_protocol
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_protocol_test.exs'
+
+      - name: Test, chunk 2, claude_provider
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_provider_test.exs'
+
+      - name: Test, chunk 2, claude_reattach
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_reattach_test.exs'
+
+      - name: Test, chunk 2, claude_session
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_session_test.exs'
+
+      - name: Test, chunk 2, claude_skills
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_skills_test.exs'
+
+      - name: Test, chunk 2, claude_steer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_steer_test.exs'
+
+      - name: Test, chunk 2, claude_subagent
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_subagent_test.exs'
+
+      - name: Test, chunk 2, claude_wake_cooldown
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/claude_wake_cooldown_test.exs'
+
+      - name: Test, chunk 2, cliproxyapi_api
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cliproxyapi_api_test.exs'
+
+      - name: Test, chunk 2, cliproxyapi_proxy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cliproxyapi_proxy_test.exs'
+
+      - name: Test, chunk 2, cliproxyapi_usage_limits
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cliproxyapi_usage_limits_test.exs'
+
+      - name: Test, chunk 2, cluster_authorization
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cluster_authorization_test.exs'
+
+      - name: Test, chunk 2, cluster_discovery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cluster_discovery_test.exs'
+
+      - name: Test, chunk 2, cluster_join
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cluster_join_test.exs'
+
+      - name: Test, chunk 2, cluster_members
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cluster_members_test.exs'
+
+      - name: Test, chunk 2, cluster_server
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cluster_server_test.exs'
+
+      - name: Test, chunk 2, cluster_tailscale
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cluster_tailscale_test.exs'
+
+      - name: Test, chunk 2, cluster
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/cluster_test.exs'
+
+      - name: Test, chunk 2, code_review_checkout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/code_review_checkout_test.exs'
+
+      - name: Test, chunk 2, code_review
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/code_review_test.exs'
+
+      - name: Test, chunk 2, codex_chatgpt
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_chatgpt_test.exs'
+
+      - name: Test, chunk 2, codex_feedback
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_feedback_test.exs'
+
+      - name: Test, chunk 2, codex_generated_images
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_generated_images_test.exs'
+
+      - name: Test, chunk 2, codex_goal_runtime
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_goal_runtime_test.exs'
+
+      - name: Test, chunk 2, codex_goals
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_goals_test.exs'
+
+      - name: Test, chunk 2, codex_home
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_home_test.exs'
+
+      - name: Test, chunk 2, codex_installation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_installation_test.exs'
+
+      - name: Test, chunk 2, codex_mcp_app_read
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_mcp_app_read_test.exs'
+
+      - name: Test, chunk 2, codex_provider_entry
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_provider_entry_test.exs'
+
+      - name: Test, chunk 2, codex_sharing_limit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_sharing_limit_test.exs'
+
+      - name: Test, chunk 2, codex_steer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_steer_test.exs'
+
+      - name: Test, chunk 2, codex_stop_while_opening
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_stop_while_opening_test.exs'
+
+      - name: Test, chunk 2, codex_thread_source
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_thread_source_test.exs'
+
+      - name: Test, chunk 2, codex_tool_images
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_tool_images_test.exs'
+
+      - name: Test, chunk 2, codex_turn_end
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_turn_end_test.exs'
+
+      - name: Test, chunk 2, codex_unrecorded_subagent
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/codex_unrecorded_subagent_test.exs'
+
+      - name: Test, chunk 2, command
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/command_test.exs'
+
+      - name: Test, chunk 2, composer_context
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/composer_context_test.exs'
+
+      - name: Test, chunk 2, credo_waits
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/credo_waits_test.exs'
+
+      - name: Test, chunk 2, delegation_preamble
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/delegation_preamble_test.exs'
+
+      - name: Test, chunk 2, delegation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh mix test test/hal_c2/delegation_test.exs'
 
       - name: Test, chunk 3 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
