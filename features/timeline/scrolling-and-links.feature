@@ -690,7 +690,7 @@ Feature: Moving through a thread and following links
   # Upstream #30709: a thread link written with its address in angle brackets was read as a nested link.
   @backlog @shared @mobile @priority-low
   Scenario: A thread link with its address in angle brackets is one link
-    Given a reply links to thread "t2" as "[Essay](<hal-c2://threads/laptop/t2>)"
+    Given a reply links to thread "t2" as "[Essay](<hal-c2://thread/laptop/t2>)"
     When the user looks at the reply
     Then one link to "t2" is shown, reading its title
 

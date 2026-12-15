@@ -59,7 +59,7 @@ export const PushAlert = Schema.Struct({
   kind: PushAlertKind,
   title: Schema.String,
   body: Schema.String,
-  /** `hal-c2://threads/<environmentId>/<threadId>`; a grouped alert's is its first thread's. */
+  /** `hal-c2://thread/<environmentId>/<threadId>`; a grouped alert's is its first thread's. */
   link: Schema.String,
   environmentId: Schema.String,
   threadId: Schema.String,

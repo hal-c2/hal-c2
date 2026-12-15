@@ -29,7 +29,8 @@
 //! `alerts.setMuted {key, muted}` for one thread (the shell's
 //! AlertController's, as in the C++).
 //!
-//! It also takes `hal-c2://threads/<environment>/<thread>`, the link
+//! It also takes `hal-c2://thread/<environment>/<thread>` (and the older
+//! `threads/` spelling), the link
 //! a tapped notification opens the app with, and shows that thread
 //! once the phone has it; other `hal-c2:` links go to Pairing
 //! ([`open_link`]).
