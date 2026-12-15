@@ -343,7 +343,12 @@ export interface ModelOptionState {
   readonly label: string;
   readonly type: "select" | "boolean";
   readonly value: string | boolean | null;
-  readonly choices: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  /** A choice's `description` is the MC's own words for it ("Even faster, more expensive"). */
+  readonly choices: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly description?: string;
+  }>;
 }
 
 /** Every provider option of the selected model, with the selection's values applied. */
@@ -368,7 +373,11 @@ export function modelOptionStates(
       descriptor.type === "select"
         ? descriptor.options
             .filter((choice) => !(descriptor.promptInjectedValues ?? []).includes(choice.id))
-            .map((choice) => ({ id: choice.id, label: choice.label }))
+            .map((choice) => ({
+              id: choice.id,
+              label: choice.label,
+              ...(choice.description ? { description: choice.description } : {}),
+            }))
         : [],
   }));
 }

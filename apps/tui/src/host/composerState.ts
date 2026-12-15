@@ -1994,7 +1994,11 @@ export function createComposer(options: ComposerOptions): Composer {
         }
         pick({
           title: trait.label.toLowerCase(),
-          options: trait.choices.map((choice) => ({ label: choice.label, value: choice.id })),
+          options: trait.choices.map((choice) => ({
+            label: choice.label,
+            ...(choice.description ? { description: choice.description } : {}),
+            value: choice.id,
+          })),
           index: Math.max(
             0,
             trait.choices.findIndex((choice) => choice.id === trait.value),

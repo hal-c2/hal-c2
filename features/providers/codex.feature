@@ -706,7 +706,7 @@ Feature: Codex
     When Codex's account is read
     Then Codex shows as signed in and its plan is shown by the plan's own name
 
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: The Ultrafast service tier is offered for a model that lists it
     Given the selected Codex model lists the "ultrafast" service tier
     When the user opens the service tier choices
@@ -730,7 +730,7 @@ Feature: Codex
     Then the models no longer list the Ultrafast tier
 
   # Upstream #15623: Codex inheriting Fast from its global config showed the catalog's Standard default.
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A Fast tier set in Codex's own config shows as selected
     Given Codex's global config sets the service tier to fast
     When the user opens the service tier choices for a model that offers Fast
