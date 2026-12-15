@@ -1689,7 +1689,7 @@ defmodule HalC2.Orchestration do
   defp release_runtimes(thread_id), do: release_all(runtime_pids(thread_id))
 
   defp release_all(pids) do
-    kept = for pid <- pids, release(pid) == :busy, do: pid
+    kept = for pid <- pids, release(pid) in [:busy, :kept], do: pid
     if kept == [], do: :ok, else: :busy
   end
 
@@ -1703,6 +1703,8 @@ defmodule HalC2.Orchestration do
   # A runtime replies to its release before it stops: it is gone once this returns,
   # as it was when the release was a supervisor's stop. One that does not answer in
   # time is still there, and may be driving a turn: it is kept, like a busy one.
+  # One that left only its session (`:kept`, a Claude runtime holding a wake for a
+  # queued run) goes on running.
   defp release(pid) do
     ref = Process.monitor(pid)
 
@@ -2065,8 +2067,9 @@ defmodule HalC2.Orchestration do
 
   # The built-in runtimes keep their conversation for as long as they run; a provider
   # plugin starts a new one for a turn with `new_conversation: true`. The session is
-  # idle (the handoff found no background work in it), so it stops; one that is busy
-  # after all keeps its work, and the run fails.
+  # idle (the handoff found no background work in it), so it stops, or leaves only its
+  # session when it holds a wake for a queued run (`:kept`); one that is busy after
+  # all keeps its work, and the run fails.
   defp leave_conversation(thread_id, %{new_conversation: true} = turn) do
     case session_registry(runtime(turn.ids.instance)) do
       nil ->
