@@ -823,7 +823,7 @@ Feature: Storage cleanup
       Then the rule shows as off
       And no rotated log is deleted by age
 
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: Worktree location is a per-machine setting
       When the user opens the storage settings
       Then the worktree location is at the top of the worktrees section, empty for the default

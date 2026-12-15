@@ -887,7 +887,8 @@ Feature: Worktrees and setup scripts
       | no branch named after the prefix      | "<prefix>/<hex>" |
       | a local branch named exactly <prefix> | "<prefix>-<hex>" |
 
-  @backlog @mc @shared
+  # The clients' half is the worktree location field, in settings/storage.feature.
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: The user chooses where new worktrees are created
     Given the worktree location setting holds an absolute path, including on another drive
     When a worktree is created
