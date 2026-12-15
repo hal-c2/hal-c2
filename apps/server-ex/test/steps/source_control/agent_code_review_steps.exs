@@ -157,6 +157,14 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     )
   end
 
+  step "reviews of {string} start for every new pull request", %{args: [repo]} = context do
+    save(context, %{"activationByRepository" => %{repo => "automatic"}})
+  end
+
+  step "reviews of {string} start only when asked", %{args: [repo]} = context do
+    save(context, %{"activationByRepository" => %{repo => "selective"}})
+  end
+
   step "{string} watches {string} automatically and skips drafts",
        %{args: [@id, repo]} = context do
     save(context, %{
@@ -2447,6 +2455,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       World.call(context, "plugins.saveSettings", %{
         "id" => @id,
         "settings" => %{"pollMinutes" => minutes}
+      })
+
+    Map.put(context, :saved, reply)
+  end
+
+  step "the user sets reviews of {string} to start {string}", %{args: [repo, mode]} = context do
+    {reply, context} =
+      World.call(context, "plugins.saveSettings", %{
+        "id" => @id,
+        "settings" => %{"activationByRepository" => %{repo => mode}}
       })
 
     Map.put(context, :saved, reply)

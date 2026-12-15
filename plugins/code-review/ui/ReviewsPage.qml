@@ -301,9 +301,16 @@ Item {
                                 const state = page.byEnvironment[environment];
                                 if (!state)
                                     continue;
-                                const watching = state.watching.length > 0 ? state.watching.join(", ") : qsTr("no repositories");
-                                const mode = state.activation === "automatic" ? qsTr("every new pull request") : qsTr("when asked");
-                                const line = qsTr("Watching %1, %2").arg(watching).arg(mode);
+                                // Repositories grouped by when their reviews start, each one's own choice first.
+                                const byMode = { automatic: [], selective: [] };
+                                for (const repository of state.watching)
+                                    byMode[((state.activationByRepository ?? {})[repository] ?? state.activation) === "automatic" ? "automatic" : "selective"].push(repository);
+                                const modes = [];
+                                if (byMode.automatic.length > 0)
+                                    modes.push(qsTr("%1, every new pull request").arg(byMode.automatic.join(", ")));
+                                if (byMode.selective.length > 0)
+                                    modes.push(qsTr("%1, when asked").arg(byMode.selective.join(", ")));
+                                const line = modes.length > 0 ? qsTr("Watching %1").arg(modes.join("; ")) : qsTr("Watching no repositories, %1").arg(state.activation === "automatic" ? qsTr("every new pull request") : qsTr("when asked"));
                                 parts.push(page.several ? page.environmentLabel(environment) + ": " + line : line);
                             }
                             return parts.join("  ·  ");

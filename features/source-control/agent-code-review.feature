@@ -77,6 +77,26 @@ Feature: Agent code review
       And #12 is listed as ready to review
 
     @mc
+    Scenario: One repository reviews every new pull request while the others wait to be asked
+      Given "code-review" watches "acme/api" selectively
+      And reviews of "acme/api" start for every new pull request
+      When the pull request #12 is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: One repository waits to be asked while the others review every new pull request
+      Given "code-review" watches "acme/api" automatically
+      And reviews of "acme/api" start only when asked
+      When the pull request #12 is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as ready to review
+
+    @mc
+    Scenario: When reviews start for one repository takes only a known choice
+      When the user sets reviews of "acme/api" to start "sometimes"
+      Then the setting is refused saying "activationByRepository: \"acme/api\" → \"sometimes\" needs owner/name and one of automatic, selective."
+
+    @mc
     Scenario: The user starts a review of one pull request
       Given "code-review" watches "acme/api" selectively
       When the user asks for a review of #12
