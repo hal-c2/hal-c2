@@ -865,7 +865,7 @@ Feature: Codex
       | "example.com:1455/auth/callback?code=abc"              | the address is refused as not the callback |
 
   # Upstream #22541: a patch touching several files listed only the first.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex change to several files lists every file
     When Codex applies one patch that edits "a.ts", adds "b.ts", deletes "e.ts" and renames "c.ts" to "d.ts"
     Then the change in the timeline lists "a.ts", "b.ts", "e.ts" and "d.ts"
@@ -954,7 +954,7 @@ Feature: Codex
     Then the next message carries HAL-C2's runtime and tool instructions again
 
   # Upstream #17265: unfinished Codex compactions settle when their turn ends; failed and stopped labels win.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A compaction Codex never finished ends with its turn
     Given Codex started compacting the thread and never reported the compaction finished
     When the turn <ends>
@@ -967,7 +967,7 @@ Feature: Codex
       | fails                  | Failed  |
 
   # Upstream #27399: a Codex hook that stopped the turn on purpose left only "Stopped by the provider".
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A turn a Codex hook stopped says why
     Given a Codex hook stops the running turn with the reason "Run /handoff before compacting"
     When Codex ends the turn as interrupted
@@ -1286,7 +1286,7 @@ Feature: Codex
     Then the reply shows no image
 
   # Upstream #23284: an image a Codex tool returned as a data address was saved but not shown.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An image a Codex tool returns is shown with the tool call
     Given a Codex tool call returns an image as embedded image data
     When the user expands the tool call
@@ -1906,13 +1906,13 @@ Feature: Codex
     And the real OAuth callback still completes sign-in
 
   # Upstream #34771: Codex MCP servers that failed to start were silent unless the user checked logs.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex MCP server that fails to start shows a notice in the thread
     Given a Codex thread starts a turn with a configured MCP server that fails to start
     Then the thread shows a notice naming the failed MCP server and its error
 
   # Upstream #34862: Codex native subagent rows showed no live progress while the child ran tools.
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A Codex subagent row shows the child's current command while running
     Given Codex spawned a native subagent that is running "cargo test"
     Then the subagent row shows the child's current command progress
@@ -1992,13 +1992,13 @@ Feature: Codex
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
 
   # Upstream #35885: accept hook event names newer than the pinned protocol.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: New Codex hook names preserve stop reasons
     When a Codex hook with an unfamiliar event name stops a run
     Then the user sees the hook's stop reason
 
   # Upstream #35886: Codex question answers keep their native question id.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Codex receives answers under its exact question identifiers
     Given Codex asks a question with the identifier " choice "
     When the user submits an answer
@@ -2046,7 +2046,7 @@ Feature: Codex
     Then Codex receives an error and the session remains usable
 
   # Upstream #32177: settle unfinished web searches when turns end.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: An unfinished Codex search settles with its turn
     Given Codex started a web search but never reported its outcome
     When the turn ends
