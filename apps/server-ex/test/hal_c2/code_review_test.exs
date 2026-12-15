@@ -3954,6 +3954,40 @@ defmodule HalC2.CodeReviewTest do
     send(held, :release)
   end
 
+  # #2755: the laptop's take went unanswered after the user stopped and discarded the
+  # review, and after what Stop withdrew was told and forgotten: the run gives the
+  # take up (`withdraw/3`) with the review's row gone. The laptop does not answer
+  # that withdrawal either, so it is kept apart from the review, and the next trigger
+  # (here a peer's plugin starting) tells the laptop again.
+  @tag :laptop
+  test "a take withdrawn after its review was discarded is untaken on the next trigger",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: :unanswered, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    runs = Map.keys(:sys.get_state(@server).runs)
+    {:ok, _} = call("stop", %{"key" => @key})
+    {:ok, _} = call("discard", %{"key" => @key})
+    send(@server, :peer_started)
+    assert_receive {:untaken, %{"ask" => ^ask}}, Wait.ms()
+    settle(runs)
+    assert :sys.get_state(@server).discarded == %{}
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, false])
+    send(held, :release)
+    assert_receive {:untake_unanswered, %{"ask" => ^ask}}, Wait.ms()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+    send(@server, :peer_started)
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+  end
+
   defp relay(to) do
     receive do
       message -> send(to, {:desk, message})
