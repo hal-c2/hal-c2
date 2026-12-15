@@ -111,6 +111,35 @@ defmodule HalC2.TurnLifecycleTest do
     assert StreamState.list(HalC2.Streams.state(thread_id), "provider-turn") == []
   end
 
+  # The check looks for a bare `claude` on the PATH the program starts with, which
+  # the turn's environment can change, not on the MC's own.
+  test "a Claude turn whose binary is only on the turn's own PATH starts", %{work: work, dir: dir} do
+    bin = Path.join(dir, "turn-bin")
+    claude = Path.join(bin, "hal-c2-turn-claude")
+    File.mkdir_p!(bin)
+    File.write!(claude, "#!/bin/sh\nexec python3 -u #{sh(@fake_claude)} \"$@\"\n")
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, ["hal-c2-turn-claude"])
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        Map.put(settings, "providerInstances", %{
+          "claudeAgent" => %{
+            "driver" => "claudeAgent",
+            "environment" => [
+              %{"name" => "PATH", "value" => bin <> ":" <> System.get_env("PATH")}
+            ]
+          }
+        }),
+        version
+      )
+
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+  end
+
   # An interrupt pinned to a run stops that run's turn only: its caller read the
   # run as active, and a newer turn can have taken the thread's session before
   # the interrupt reaches it (#403).

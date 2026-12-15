@@ -2026,7 +2026,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     ]
 
     with {:ok, opts} <- in_sandbox(opts, turn, state),
-         :ok <- startable(opts[:command], turn),
+         :ok <- startable(opts[:command], opts[:env], turn),
          {:ok, session} <- Session.start_link(opts) do
       spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
 
@@ -2049,19 +2049,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   # file would run: a wrong guess refuses a turn that would have started.
   # Skipped where the command does not run here (a sandboxed review, an agent
   # sandbox) and where the prelude does not wrap (Windows).
-  defp startable(_command, %{sandbox: true}), do: :ok
-  defp startable(_command, %{contain: contain}) when contain != nil, do: :ok
+  # A bare name is looked for on the PATH the program starts with: the turn's
+  # (the project's environment, the instance's variables) over the MC's.
+  defp startable(_command, _env, %{sandbox: true}), do: :ok
+  defp startable(_command, _env, %{contain: contain}) when contain != nil, do: :ok
 
-  defp startable([exe | _], _turn) when is_binary(exe) do
+  defp startable([exe | _], env, _turn) when is_binary(exe) do
     if elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32,
       do: :ok,
-      else: startable_exe(exe)
+      else: startable_exe(exe, env)
   end
 
-  defp startable(_command, _turn), do: :ok
+  defp startable(_command, _env, _turn), do: :ok
 
-  defp startable_exe(exe) do
-    found = if String.contains?(exe, "/"), do: exe, else: on_path(exe)
+  defp startable_exe(exe, env) do
+    found = if String.contains?(exe, "/"), do: exe, else: on_path(exe, spawn_path(env))
 
     case found && File.stat(found) do
       {:ok, %{type: :regular}} -> :ok
@@ -2071,8 +2073,18 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  defp on_path(exe) do
-    (System.get_env("PATH") || "/bin:/usr/bin")
+  # The spawn starts with the MC's environment as `HalC2.Subprocess.Env` cleans it,
+  # then the turn's on top, where `""` unsets a variable.
+  defp spawn_path(env) do
+    case for({"PATH", value} <- Enum.to_list(env || []), do: value) |> List.last() do
+      nil -> HalC2.Subprocess.Env.clean()["PATH"]
+      "" -> nil
+      path -> path
+    end
+  end
+
+  defp on_path(exe, path) do
+    (path || "/bin:/usr/bin")
     |> String.split(":")
     |> Enum.map(&if(&1 == "", do: ".", else: &1))
     |> Enum.map(&Path.join(&1, exe))
