@@ -281,6 +281,13 @@ defmodule HalC2.Steps.Orchestration.Commands do
     })
   end
 
+  # Upstream #30560: a user message whose run never reached its provider waits held
+  # for the user to send on, rather than restarting by itself.
+  step "the pending provider work waits held in the queue", context do
+    assert [%{"status" => "queued", "queueHeld" => true}] = World.runs(context, "t1")
+    context
+  end
+
   step "the pending provider work runs once after the restart", context do
     state = World.await_runs(context, "t1", ["completed"])
     assert [_] = HalC2.StreamState.list(state, "provider-turn")
