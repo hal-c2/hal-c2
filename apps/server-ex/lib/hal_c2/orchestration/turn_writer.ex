@@ -1362,6 +1362,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   `leftover:`, `{id, status}`, is how a provider turn an earlier run left running
   ended, which the runtime heard and the store refused (`provider_turn_ended/3`).
+
+  `item:`, `{native, type, fields}`, is a completed turn item the run ends with: what
+  the MC did in its provider's place (a bare `/logout`, `HalC2.Orchestration`).
   """
   def abandon(thread_id, run_id, status, failure, opts \\ []) do
     lock = {{__MODULE__, :abandon, run_id}, self()}
@@ -1424,6 +1427,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               baseline_changes(stream, baselines) ++
                 checkpoint_changes(stream, turn, checkpoint, at) ++
                 open ++
+                ending_item(stream, state.turn.ids, opts[:item], at) ++
                 leftover_ended(stream, opts[:leftover], at) ++
                 ended(
                   stream,
@@ -1471,6 +1475,29 @@ defmodule HalC2.Orchestration.TurnWriter do
         finished(state, status, failure, queue?)
     end
   end
+
+  # What the MC itself did for a run that never reached its provider (`item:`).
+  defp ending_item(stream, ids, {native, type, fields}, at) do
+    id = item_id(ids, native)
+
+    [
+      Orchestration.create(
+        "turn-item",
+        id,
+        Entities.turn_item(
+          ids,
+          id,
+          type,
+          Orchestration.next_ordinal(stream),
+          "completed",
+          at,
+          fields
+        )
+      )
+    ]
+  end
+
+  defp ending_item(_stream, _ids, nil, _at), do: []
 
   defp leftover_ended(stream, {id, status}, at) when is_binary(id) do
     if provider_turn_running?(stream, id) do
@@ -1816,6 +1843,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               failure["code"] == "compact_before_handoff" -> "Nothing to compact yet"
               failure["code"] == "compact_unsupported" -> "Cannot compact this conversation"
               failure["code"] == "goal_unsupported" -> "Goal command not supported"
+              failure["code"] == "provider_sign_out_failed" -> "Provider sign-out failed"
               failure["code"] == "worktree_unavailable" -> "Worktree could not be made"
               true -> "Provider error"
             end,

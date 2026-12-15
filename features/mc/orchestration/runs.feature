@@ -571,39 +571,39 @@ Feature: Runs and turns
     When the provider fails a turn of "t1" with a message longer than 4,096 characters
     Then the failure the thread records is at most 4,096 characters and ends with "…"
 
-  @backlog @mc
+  @mc
   Scenario: A turn cannot start while its provider's sign-in is changing
     Given the user is signing in to or out of the provider of "t1"
     When the user sends "Hi" to "t1"
     Then the run fails with "This provider's sign-in is changing. Try again after it finishes."
 
-  @backlog @mc
+  @mc
   Scenario: A sign-in change holds back every instance that shares the login
     Given two instances of a provider share one saved login
     When the user signs out of the first while a turn is starting on the second
     Then the second's turn fails with "This provider's sign-in is changing. Try again after it finishes."
 
-  @backlog @mc
+  @mc
   Scenario: Signing out of a provider stops the sessions of that instance
     Given "t1" is idle with a provider session
     When the user signs out of the provider instance of "t1"
     Then the provider process for "t1" stops
     And sessions on other instances keep running
 
-  @backlog @mc
+  @mc
   Scenario: A sign-out sent as a message is handled by the MC, not the agent
     Given the provider of "t1" has a sign-out command
     When the user sends that command by itself to "t1"
     Then the provider instance is signed out and the run completes with "Provider signed out"
     And the command is not sent to the agent
 
-  @backlog @mc
+  @mc
   Scenario: A sign-out sent as a message signs out the provider the thread last ran on
     Given "t1" last ran on one provider instance and the user has since picked another
     When the user sends the sign-out command by itself to "t1"
     Then the instance "t1" last ran on is signed out
 
-  @backlog @mc
+  @mc
   Scenario: A sign-out sent as a message that fails says why
     Given the provider of "t1" cannot be signed out
     When the user sends the sign-out command by itself to "t1"

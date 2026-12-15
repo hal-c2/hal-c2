@@ -388,9 +388,6 @@ defmodule HalC2.Acp.ThreadRuntime do
         :ended -> {:reply, :ok, %{unsent_fresh(state, turn) | turn: nil}}
       end
     else
-      :logout ->
-        {:reply, :ok, sign_out(state)}
-
       {:error, message} when is_binary(message) ->
         finish(state, "failed", message)
         {:reply, :ok, %{state | turn: nil}}
@@ -5158,29 +5155,6 @@ defmodule HalC2.Acp.ThreadRuntime do
     do: HalC2.Acp.Antigravity.SessionFiles.release(dir)
 
   defp release_temp(_state), do: :ok
-
-  # `/logout` alone in an Antigravity thread signs its instance out, unless its run
-  # already ended.
-  defp sign_out(state) do
-    if started(state) == :ok, do: logout(state), else: %{state | turn: nil}
-  end
-
-  defp logout(state) do
-    instance = state.turn.ids.driver
-    if state.conn, do: Connection.stop(state.conn)
-    state = released(%{state | conn: nil, session_id: nil, prompt: nil})
-
-    case HalC2.ProviderAuth.logout_from(instance, self()) do
-      {:ok, _} ->
-        state
-        |> ensure_item("logout", :command, %{"input" => "/logout", "output" => ""})
-        |> finish_item("logout", "completed", &Map.put(&1, "output", "Provider signed out"))
-        |> end_turn("completed", nil)
-
-      {:error, %{"detail" => detail}} ->
-        end_turn(state, "failed", detail)
-    end
-  end
 
   # --- Grok's own requests --------------------------------------------------------
 

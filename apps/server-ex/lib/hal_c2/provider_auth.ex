@@ -72,10 +72,46 @@ defmodule HalC2.ProviderAuth do
   end
 
   @doc """
-  Signs an instance out from one of its own thread sessions (`/logout`): its other
-  sessions stop, `session` stays for its caller to close.
+  Whether a bare `/logout` sent to a thread last run on `instance` signs it out here,
+  rather than going to the agent (`HalC2.Orchestration`): Antigravity and Cursor, as
+  upstream, and a Codex instance whose ChatGPT account HAL-C2 connected.
   """
-  def logout_from(instance, session), do: call(instance, {:logout, session, nil})
+  def logout_prompt?(instance) when is_binary(instance),
+    do: codex?(instance) or HalC2.Acp.driver(instance) in ["antigravity", "cursor"]
+
+  def logout_prompt?(_instance), do: false
+
+  @doc """
+  Whether the sign-in of `instance`, or of an instance that shares its saved login
+  (`login_key/1`), is changing: a sign-in or a sign-out runs. A turn does not start
+  on it meanwhile (upstream's `ProviderAdapterRegistry`).
+  """
+  def changing?(instance) do
+    key = login_key(instance)
+
+    Enum.any?(running(), fn {other, server} ->
+      (other == instance or (key != nil and login_key(other) == key)) and
+        GenServer.call(server, :changing?, 5_000)
+    end)
+  catch
+    :exit, _ -> false
+  end
+
+  @doc """
+  The saved login an instance signs in with, or nil for one that does not sign in
+  here: instances with equal keys share it, so a change to one changes all of them.
+  """
+  def login_key(instance) do
+    if HalC2.Acp.agent?(instance) or codex?(instance),
+      do: auth_module(instance).login_key(instance)
+  end
+
+  # The instances with a sign-in process, and their processes.
+  defp running do
+    Registry.select(@registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+  rescue
+    ArgumentError -> []
+  end
 
   @doc """
   Reads a running instance's sign-in methods again (`server.refreshProviders`); the
@@ -218,6 +254,9 @@ defmodule HalC2.ProviderAuth do
   end
 
   def handle_call(:signing_in?, _from, state), do: {:reply, state.flow != nil, state}
+
+  def handle_call(:changing?, _from, state),
+    do: {:reply, state.flow != nil or state.stopping != nil, state}
 
   def handle_call({:start, _method, _owner}, _from, %{stopping: %{}} = state),
     do: {:reply, error(state.instance, "start", @in_progress), state}
