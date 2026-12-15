@@ -370,12 +370,20 @@ defmodule HalC2.Pi.ThreadRuntime do
   # that is gone. `terminate/2` runs after that, with the key free: a turn may start a
   # new runtime meanwhile, so for a moment two run for the thread, and nothing in
   # `terminate/2` may count on having the thread to itself. Pi at work by itself (an
-  # open wake) keeps it too; a settled wake whose run never came does not, and a run
-  # that comes after all shows nothing.
+  # open wake, or streaming or compacting between turns) keeps it too; a settled wake
+  # whose run never came does not, and a run that comes after all shows nothing. Pi is
+  # asked: it may compact unannounced (its start reaches the runtime only with the
+  # next prompt), and a compaction the release stopped would take the next turn's
+  # held prompt with it, and the history that prompt hands over would lose the wait
+  # that keeps it unconfirmed.
   def handle_call(:release, _from, %{turn: nil, wake: wake} = state)
       when wake == nil or not wake.open do
-    Registry.unregister(@registry, state.thread_id)
-    {:stop, {:shutdown, :released}, :ok, state}
+    if state.conn != nil and pi_working(state) == {:ok, true} do
+      {:reply, :busy, state}
+    else
+      Registry.unregister(@registry, state.thread_id)
+      {:stop, {:shutdown, :released}, :ok, state}
+    end
   end
 
   def handle_call(:release, _from, state), do: {:reply, :busy, state}
