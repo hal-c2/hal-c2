@@ -281,6 +281,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "A review that needs a sandbox fails when no machine of the cluster can run it",
         "A review handed over to be sandboxed is refused by a machine that cannot open one",
         "A review handed over too late to be waited for is stopped",
+        "A review handed over is still reviewed when code review restarts before its run begins",
         "A review handed to a machine still running another commit stays shown there",
         "A review that failed for want of a sandbox moves to a machine that can run it once they meet"
       ]
@@ -506,6 +507,16 @@ defmodule HalC2.CodeReviewClaimsProofTest do
     )
 
     refute_reachable(proof, "mended", "unsafe", [])
+  end
+
+  # b took the review from a, which cannot open review sandboxes, and its plugin
+  # restarted before the run claimed the commit: some machine that can open them still
+  # runs it, rather than b failing it there and refusing a's next take (#2661).
+  @tag shard: :handoff
+  test "a review taken by a machine whose plugin restarts before it claims the commit gets done there",
+       %{proof: proof} do
+    assert_ltl(proof, "takeRestarted", "<> [] boxed", fair: ~w(restart turn-finished) ++ @handing)
+    refute_reachable(proof, "takeRestarted", "unsafe", [])
   end
 
   # A take that comes after a stopped waiting for it is stopped, or refused if the

@@ -573,10 +573,16 @@ mod CODE-REVIEW-CLAIMS is
   eq cut(X, C) = C [owise] .
 
   --- load/0: where another machine had the review is read afresh, a post stopped in
-  --- the middle is the user's to try again, and so is a run.
-  op reload : Review -> Review .
-  eq reload(unknown) = unknown .
-  eq reload(rv(St, Cl, Rd, Hd, E, Ho)) = rv(back(St), Cl, Rd, Hd, nobody, Ho) .
+  --- the middle is the user's to try again, and so is a run past its claim. A run cut
+  --- short before its claim started no agent, and is queued again (#2661), unless it
+  --- was being offered again (B, its sandbox failure back): that is failed as it was.
+  op reload : Review Bool -> Review .
+  eq reload(unknown, B) = unknown .
+  eq reload(rv(running, false, Rd, Hd, E, Ho), false) = queued(rv(running, false, Rd, Hd, E, Ho)) .
+  eq reload(rv(St, Cl, Rd, Hd, E, Ho), B) = rv(back(St), Cl, Rd, Hd, nobody, Ho) [owise] .
+  op reoffered : Id Conf -> Bool .
+  eq reoffered(X, sbf(X) C) = true .
+  eq reoffered(X, C) = false [owise] .
   op back : Status -> Status .
   eq back(publishing) = waiting .
   eq back(running) = failed .
@@ -1037,7 +1043,7 @@ mod CODE-REVIEW-CLAIMS is
   --- then a first :poll, and handle_continue :announce tells the connected machines.
   rl [restart] :
     { mc(X, false, N, R) poll(X, Pl) C }
-    => { hello(X, pings(near(X, C), boot(X, mc(X, true, true, reload(R)) poll(X, armed) C))) } .
+    => { hello(X, pings(near(X, C), boot(X, mc(X, true, true, reload(R, reoffered(X, C))) poll(X, armed) C))) } .
   --- ... and started/0 on each, as :peer_started, which only a review that failed for
   --- want of a sandbox, or is offered again, acts on (as wake/2, only in the checks of
   --- reoffer/1).
@@ -1209,6 +1215,16 @@ mod CODE-REVIEW-CLAIMS is
          looks(a, nolook) nosb(a) sbf(a) made(a, h1)
          mc(b, true, true, unknown) poll(b, spent) looks(b, nolook) nosb(b) heals(b)
          link(a, b) gh(h1) periodic(0) free rejoins } .
+
+  --- a, which cannot open review sandboxes, handed the review to b, which can and took
+  --- it; b's plugin goes down once before its run claims the commit, and restarts (#2661).
+  op takeRestarted : -> Sys .
+  eq takeRestarted =
+       { mc(a, true, true, rv(ready, false, nosha, h1, to(b), nohold)) poll(a, spent)
+         looks(a, nolook) nosb(a)
+         mc(b, true, true, rv(running, false, nosha, h1, nobody, nohold)) poll(b, spent)
+         looks(b, nolook) run(b, fetch) stumbles(b)
+         link(a, b) gh(h1) periodic(0) free } .
 
   --- b has the review queued behind another of its reviews, and a shows it there.
   op behind : Nat Nat Nat -> Sys .
