@@ -580,6 +580,24 @@ settings/scheduled-tasks.feature: The last weekday of a task cannot be turned of
 settings/scheduled-tasks.feature: The list follows the settings scope
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
+settings/storage.feature: A machine too old for storage cleanup asks to be updated
+settings/storage.feature: Blanking the temporary files folder goes back to the default
+settings/storage.feature: Delete now runs the cleanup rules at once and says what happened
+settings/storage.feature: Each cleanup result says which machine and folder it was
+settings/storage.feature: Settings for several machines show mixed values
+settings/storage.feature: The rule for idle threads' temporary files reads seven days until changed
+settings/storage.feature: The user chooses the folder for temporary files
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, an untracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, only "node_modules", removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, only an ignored ".env" file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", a repository with unpushed commits in an ignored folder, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", an edited tracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", an untracked file, removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", only an ignored ".env" file, removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["One this MC does not know", only an ignored ".env" file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", a repository with unpushed commits in an ignored folder, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", an untracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", only an ignored ".env" file, removed]
 settings/updates.feature: A desktop app's install that fails is shown and can be tried again
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated

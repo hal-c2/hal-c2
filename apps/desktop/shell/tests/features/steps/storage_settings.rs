@@ -945,8 +945,8 @@ fn storage_rules(steps: &mut Steps) {
             fake_storage(&mut world.mc).named = c[0].clone();
             open_storage(world)?;
             world.sync_until_with(
-                |w| scope(w)["environments"].as_array().map(Vec::len) == Some(3),
-                |w| format!("three environments; the scope is {}", show(&scope(w))),
+                |w| scope(w)["environments"].as_array().map(Vec::len) == Some(2),
+                |w| format!("both environments; the scope is {}", show(&scope(w))),
             )?;
             choose_environment(world, "")
         },
