@@ -115,9 +115,10 @@ defmodule HalC2.ClaudeResumePropTest do
   #   messages it has taken, which the fake numbers its answers by (uuid-N);
   #   pinned: the message a new process would resume at (@broken: one it cannot);
   #   heads: the messages turns Claude answered ended at, which a rewind can go back
-  #   to; n: a counter.
+  #   to; fresh: whether the provider thread holds no conversation yet (a rewind to
+  #   the thread's start makes it fresh again); n: a counter.
   def initial_state,
-    do: %{session: false, resumed: nil, turns: 0, pinned: nil, heads: [], n: 1}
+    do: %{session: false, resumed: nil, turns: 0, pinned: nil, heads: [], fresh: true, n: 1}
 
   def command(%{n: n} = state) do
     # Mostly when it matters: a turn a new process starts at the message a rewind went
@@ -151,24 +152,39 @@ defmodule HalC2.ClaudeResumePropTest do
 
   # A rewind needs a provider thread, which the first turn makes.
   # Claude only resumes at a message, @broken included, in a conversation it has.
+  # A rewind goes back to a message an earlier turn ended at (or the thread's start):
+  # shrinking must not leave one pointing at a message no kept turn ended at.
   def precondition(state, {:call, _, :rewind, [@broken]}), do: state.heads != []
-  def precondition(state, {:call, _, :rewind, _}), do: state.n > 1
+  def precondition(state, {:call, _, :rewind, [nil]}), do: state.n > 1
+  def precondition(state, {:call, _, :rewind, [head]}), do: state.n > 1 and head in state.heads
   # A live process takes the message whatever its command is now.
   def precondition(state, {:call, _, :unstarted, _}), do: not state.session
+  # An overtaken turn starts a new conversation on a fresh thread, which releases the
+  # held runtime first: the two turns then race to the fresh runtime, and the late
+  # stale one may land after the live one. Production cannot reorder them (the first
+  # turn's start was sent first, and the queue starts the next only once it ended),
+  # so the model does not ask for that shape there.
+  def precondition(state, {:call, _, :abandoned, [_n, true]}), do: not state.fresh
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :answered, [_n]}) do
     state = message(unbroken(state))
-    %{state | pinned: nil, heads: Enum.uniq(["uuid-#{state.turns}" | state.heads])}
+
+    %{
+      state
+      | pinned: nil,
+        heads: Enum.uniq(["uuid-#{state.turns}" | state.heads]),
+        fresh: false
+    }
   end
 
   # A new process fails at startup on @broken, and the turn goes on in a new
   # conversation, where the user stops it.
   def next_state(state, _result, {:call, _, :stopped, [_n, :halfway]}),
-    do: %{message(unbroken(state)) | pinned: nil}
+    do: %{message(unbroken(state)) | pinned: nil, fresh: false}
 
   def next_state(state, _result, {:call, _, :stopped, [_n, :silent]}),
-    do: message(unbroken(state))
+    do: %{message(unbroken(state)) | fresh: false}
 
   # Claude never got the message: nothing about the conversation changed.
   def next_state(state, _result, {:call, _, :unstarted, [_n]}), do: %{state | n: state.n + 1}
@@ -180,12 +196,18 @@ defmodule HalC2.ClaudeResumePropTest do
 
   def next_state(state, _result, {:call, _, :abandoned, [_n, true]}) do
     state = message(opened(unbroken(state)))
-    %{state | pinned: nil, heads: Enum.uniq(["uuid-#{state.turns}" | state.heads])}
+
+    %{
+      state
+      | pinned: nil,
+        heads: Enum.uniq(["uuid-#{state.turns}" | state.heads]),
+        fresh: false
+    }
   end
 
   # Back at the thread's start, no earlier turn is left to go back to.
   def next_state(state, _result, {:call, _, :rewind, [nil]}),
-    do: %{state | session: false, pinned: nil, heads: []}
+    do: %{state | session: false, pinned: nil, heads: [], fresh: true}
 
   def next_state(state, _result, {:call, _, :rewind, [head]}),
     do: %{state | session: false, pinned: head}
@@ -329,20 +351,28 @@ defmodule HalC2.ClaudeResumePropTest do
 
     ^run = Task.await(sent, @wait_ms)
     next = next && Task.await(next, @wait_ms)
-    # The runtime took the turn before it answers this.
-    _ = :sys.get_state(pid)
+    # The runtime took the turn before it answers this. A turn that starts a new
+    # conversation releases the held runtime first, so that one is gone and a fresh
+    # one took the turn: sync with whichever holds the thread now.
+    _ = sync_runtime()
     run = await_run(run, &(&1["status"] in ["completed", "failed", "interrupted"]))
     seen = %{status: run["status"], head: head()}
     if next, do: Map.put(seen, :next, reply(next)), else: seen
   end
 
-  # Until the held runtime has `count` turns to start waiting for it. The calls are in
-  # its mailbox, not on the stream, so there is nothing to wake on.
+  # Until `count` turns have reached the held runtime. The calls are in its mailbox,
+  # not on the stream, so there is nothing to wake on. A turn that starts a new
+  # conversation reaches it as a release first (`Orchestration.leave_conversation/2`),
+  # which stops the runtime once it is let go, before the fresh runtime takes the turn.
   defp held(pid, count, deadline \\ System.monotonic_time(:millisecond) + @wait_ms) do
     {:messages, messages} = Process.info(pid, :messages)
 
     cond do
-      Enum.count(messages, &match?({:"$gen_call", _, {:start_turn, _}}, &1)) >= count ->
+      Enum.count(
+        messages,
+        &(match?({:"$gen_call", _, {:start_turn, _}}, &1) or
+              match?({:"$gen_call", _, :release}, &1))
+      ) >= count ->
         :ok
 
       System.monotonic_time(:millisecond) > deadline ->
@@ -437,6 +467,25 @@ defmodule HalC2.ClaudeResumePropTest do
     case Registry.lookup(HalC2.Claude.Registry, @tid) do
       [{pid, _}] -> :sys.get_state(pid)
       [] -> nil
+    end
+  end
+
+  # Until a runtime holds the thread, and it has answered. The sends waited on the
+  # turn itself, so one does once it is there.
+  defp sync_runtime(deadline \\ System.monotonic_time(:millisecond) + @wait_ms) do
+    case Registry.lookup(HalC2.Claude.Registry, @tid) do
+      [{pid, _}] ->
+        :sys.get_state(pid)
+
+      [] ->
+        if System.monotonic_time(:millisecond) > deadline do
+          raise "no Claude runtime holds the thread"
+        else
+          receive do
+          after
+            10 -> sync_runtime(deadline)
+          end
+        end
     end
   end
 
