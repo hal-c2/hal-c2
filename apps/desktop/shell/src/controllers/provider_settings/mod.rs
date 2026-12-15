@@ -20,7 +20,7 @@
 //! account (null | {description, canSignIn, signInLabel, canCancel,
 //! canSignOut, url, userCode, error, methods [{id, name}], terminal (null |
 //! {key, output, offset}), credentials [{name, label, secret}],
-//! acceptsCallback, docsUrl}), urlAuth (null | {message, url}), acp, runtime,
+//! acceptsCallback, docsUrl, canUseCli}), urlAuth (null | {message, url}), acp, runtime,
 //! and the configuration [`instances`] adds.
 //!
 //! Actions: `providerSettings.environment {id}`, `.refresh`, `.enable
@@ -31,7 +31,8 @@
 //! {instanceId, methodId?}`, `.signInTerminal {instanceId, data, columns?,
 //! rows?}`, `.signInCredentials {instanceId, values}`, `.signInCallback
 //! {instanceId, url}`, `.copySignInLink`, `.openSignIn`, `.cancelSignIn`,
-//! `.openDocs`, `.continueUrlAuth`, `.signOut` (asks first); versions:
+//! `.openDocs`, `.continueUrlAuth`, `.signOut` (asks first), `.useCli` (a
+//! managed Codex back on the Codex CLI's own login); versions:
 //! `.update`, `.install` (the recommended version), `.copyUpdateCommand`; and
 //! those of the submodules.
 
@@ -498,6 +499,38 @@ fn installable(provider: &Json) -> String {
 fn signs_in(provider: &Json) -> bool {
     bool_at(at(provider, "setup"), "canAuthenticate")
         || (str_at(provider, "driver") == REGISTRY && bool_at(provider, "installed"))
+}
+
+/// A Codex instance's `setupMode` (HalC2.Codex.ChatGpt.managed?): its own
+/// config's, and the built-in instance's under `providers.codex`. Another
+/// instance never takes the built-in one's.
+fn setup_mode<'a>(settings: &'a Json, instance_id: &str) -> &'a str {
+    let instance = at(at(settings, "providerInstances"), instance_id);
+    match str_at(at(instance, "config"), "setupMode") {
+        "" if instance_id == "codex" => str_at(at(at(settings, "providers"), "codex"), "setupMode"),
+        mode => mode,
+    }
+}
+
+/// `settings` with `instance_id`'s Codex on `mode` (`existing`: the Codex
+/// CLI's own login), where `setup_mode` reads it.
+fn with_setup_mode(settings: Json, instance_id: &str, mode: &str) -> Json {
+    let mut root = settings.as_object().cloned().unwrap_or_default();
+    let mut instances = object_at(&settings, "providerInstances");
+    if let Some(Json::Object(instance)) = instances.get_mut(instance_id) {
+        let mut config = object_at(&Json::Object(instance.clone()), "config");
+        config.insert("setupMode".into(), json!(mode));
+        instance.insert("config".into(), Json::Object(config));
+        root.insert("providerInstances".into(), Json::Object(instances));
+    }
+    if instance_id == "codex" {
+        let mut providers = object_at(&settings, "providers");
+        let mut entry = object_at(&Json::Object(providers.clone()), "codex");
+        entry.insert("setupMode".into(), json!(mode));
+        providers.insert("codex".into(), Json::Object(entry));
+        root.insert("providers".into(), Json::Object(providers));
+    }
+    Json::Object(root)
 }
 
 /// The labels of what a model can do, from its option descriptors.
@@ -967,6 +1000,15 @@ impl Controller for ProviderSettings {
                         SIGN_IN_FAILED,
                     );
                 }
+            }
+            "providerSettings.useCli" => {
+                let id = instance_id.clone();
+                self.save(
+                    engine,
+                    move |settings, _| with_setup_mode(settings, &id, "existing"),
+                    None,
+                    "",
+                );
             }
             "providerSettings.openSignIn" => self.open_sign_in(engine, &instance_id, &auth),
             "providerSettings.continueUrlAuth" => {
@@ -1901,7 +1943,11 @@ impl ProviderSettings {
             }
             .to_owned()
         } else if signed_in {
-            "Signed in.".to_owned()
+            // What the sign-in said, such as what a first ChatGPT connection costs.
+            match str_at(state, "message") {
+                message if phase == "succeeded" && !message.is_empty() => message.to_owned(),
+                _ => "Signed in.".to_owned(),
+            }
         } else if discovering {
             "Discovering sign-in methods…".to_owned()
         } else if external_setup {
@@ -1960,6 +2006,12 @@ impl ProviderSettings {
         if error.is_empty() && phase == "failed" {
             error = str_at(state, "message").to_owned();
         }
+        // A Codex whose ChatGPT account HAL-C2 connected, signed out: it can go
+        // back to the Codex CLI's own login.
+        let managed = driver == "codex"
+            && self
+                .shown_settings()
+                .is_some_and(|settings| setup_mode(&settings, instance_id) == "managed");
         let can_authenticate = setup
             .get("canAuthenticate")
             .is_none_or(|c| c.as_bool().unwrap_or(false));
@@ -1988,6 +2040,7 @@ impl ProviderSettings {
                 empty(interaction)
             },
             "docsUrl": if external_setup { str_at(setup, "documentationUrl") } else { "" },
+            "canUseCli": managed && !busy && !active && !signed_in,
         })
     }
 
