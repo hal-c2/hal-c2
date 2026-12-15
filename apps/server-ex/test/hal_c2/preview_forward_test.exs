@@ -265,7 +265,7 @@ defmodule HalC2.PreviewForwardTest do
 
       HalC2.Test.PeerEnv.start_mc(&:peer.call(peer, &1, &2, &3, :infinity),
         start_mc: true,
-        home: dir,
+        home: Path.join(dir, "peer"),
         port: 0,
         preview_forward_loopback: [@dev]
       )
