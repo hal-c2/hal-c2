@@ -10,7 +10,11 @@
 //! loading toast, and `git.progress` ({stage, elapsed, hookLine}: the stage,
 //! how long the action has run and the last line a hook printed) for the pill,
 //! republished once a second while it runs; anything that would land on the
-//! default branch waits for `git.defaultBranch`. Pull is `vcs.pull`,
+//! default branch waits for `git.defaultBranch`. Moving a push or pull
+//! request off the default branch reads the checkout's branches
+//! (`vcs.listRefs`) before it names the new one and makes it
+//! (`vcs.createRef`); a commit's move is the MC's, which names the branch
+//! from the commit. Pull is `vcs.pull`,
 //! Initialize Git `vcs.init`, and Publish repository
 //! `sourceControl.publishRepository` from the brick's own dialog
 //! (`git.publish` opens it), which walks through the host (with whether it is
@@ -461,6 +465,9 @@ pub struct Git {
     tick: Option<crate::schedule::Schedule>,
     pending: Option<Pending>,
     publishing: Option<Publishing>,
+    /// A push being moved onto a new branch, and the action it then runs.
+    moving: BranchMove,
+    moved: Option<Pending>,
 }
 
 fn toast(
@@ -489,6 +496,115 @@ fn reason(error: &McError) -> String {
     }
 }
 
+/// The name a moved push gets when no commit names it
+/// (AUTO_FEATURE_BRANCH_FALLBACK).
+pub const AUTO_FEATURE_BRANCH: &str = "feature/update";
+
+/// The first of `feature/update`, `feature/update-2`, ... that no local
+/// branch has, compared as git on a case-insensitive filesystem would
+/// (resolveAutoFeatureBranchName).
+pub fn auto_feature_branch_name<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: std::collections::HashSet<String> =
+        existing.into_iter().map(str::to_lowercase).collect();
+    if !taken.contains(AUTO_FEATURE_BRANCH) {
+        return AUTO_FEATURE_BRANCH.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{AUTO_FEATURE_BRANCH}-{n}"))
+        .find(|name| !taken.contains(name))
+        .unwrap_or_default()
+}
+
+/// What a [`BranchMove`] asks of the MC next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MoveStep {
+    /// Read the checkout's local branches (`vcs.listRefs`) under this id.
+    Read(u64),
+    /// Make this branch and switch to it (`vcs.createRef`).
+    Create(u64, String),
+    /// The branch is made: run the action on it.
+    Run(String),
+    /// Tell the user the move failed; nothing was made.
+    Fail(String),
+    /// An answer to a move that is over, or none running.
+    Nothing,
+}
+
+/// A push moved off the default branch onto a new one (#22098): the name is
+/// chosen only from branches read for this move, never from a list read
+/// before it or still on its way, and a list that cannot be read stops the
+/// move before any branch is made. Each move has its own id, so an answer
+/// to one that was dropped (the route moved, the connection went) is
+/// ignored.
+#[derive(Clone, Debug, Default)]
+pub struct BranchMove {
+    id: u64,
+    stage: Stage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Stage {
+    #[default]
+    Idle,
+    Reading,
+    Creating(String),
+}
+
+impl BranchMove {
+    pub fn busy(&self) -> bool {
+        self.stage != Stage::Idle
+    }
+
+    /// Starts a move; [`MoveStep::Nothing`] while one runs.
+    pub fn start(&mut self) -> MoveStep {
+        if self.busy() {
+            return MoveStep::Nothing;
+        }
+        self.id += 1;
+        self.stage = Stage::Reading;
+        MoveStep::Read(self.id)
+    }
+
+    /// The local branches move `id` read, or why they could not be read.
+    pub fn read(&mut self, id: u64, branches: Result<Vec<String>, String>) -> MoveStep {
+        if id != self.id || self.stage != Stage::Reading {
+            return MoveStep::Nothing;
+        }
+        match branches {
+            Err(reason) => {
+                self.stage = Stage::Idle;
+                MoveStep::Fail(reason)
+            }
+            Ok(branches) => {
+                let name = auto_feature_branch_name(branches.iter().map(String::as_str));
+                self.stage = Stage::Creating(name.clone());
+                MoveStep::Create(id, name)
+            }
+        }
+    }
+
+    /// The branch move `id` made, or why it could not.
+    pub fn created(&mut self, id: u64, result: Result<(), String>) -> MoveStep {
+        let Stage::Creating(name) = &self.stage else {
+            return MoveStep::Nothing;
+        };
+        if id != self.id {
+            return MoveStep::Nothing;
+        }
+        let name = name.clone();
+        self.stage = Stage::Idle;
+        match result {
+            Ok(()) => MoveStep::Run(name),
+            Err(reason) => MoveStep::Fail(reason),
+        }
+    }
+
+    /// Drops the running move: what it is still waiting for is ignored.
+    pub fn cancel(&mut self) {
+        self.stage = Stage::Idle;
+    }
+}
+
 impl Controller for Git {
     fn new(init: Init<'_, Self>) -> Self {
         Git {
@@ -507,6 +623,8 @@ impl Controller for Git {
             tick: None,
             pending: None,
             publishing: None,
+            moving: BranchMove::default(),
+            moved: None,
         }
     }
 
@@ -526,6 +644,8 @@ impl Controller for Git {
                 // the route.
                 c.pending = None;
                 c.publishing = None;
+                c.moving.cancel();
+                c.moved = None;
                 c.publish(engine);
             });
         });
@@ -537,6 +657,11 @@ impl Controller for Git {
                 return;
             }
             me.run(engine, |c, engine| {
+                if c.moving.busy() {
+                    c.moving.cancel();
+                    c.moved = None;
+                    c.publish(engine);
+                }
                 if c.action.is_none() {
                     return;
                 }
@@ -610,6 +735,11 @@ impl Controller for Git {
                         false,
                         true,
                     ),
+                    // The MC names a commit's branch from the commit; a push
+                    // with nothing to commit gets one named here.
+                    "featureBranch" if !includes_commit_step(&pending.action) => {
+                        self.move_branch(engine, pending);
+                    }
                     "featureBranch" => self.run(
                         engine,
                         &pending.action,
@@ -639,7 +769,90 @@ impl Controller for Git {
 
 impl Git {
     fn busy(&self) -> bool {
-        self.action.is_some() || self.pulling
+        self.action.is_some() || self.pulling || self.moving.busy()
+    }
+
+    /// Moves `pending` off the default branch onto a new branch, then runs
+    /// it there ([`BranchMove`]).
+    fn move_branch(&mut self, engine: &Engine, pending: Pending) {
+        if self.busy() {
+            return;
+        }
+        let step = self.moving.start();
+        self.moved = Some(pending);
+        self.publish(engine);
+        self.step_move(engine, step);
+    }
+
+    fn step_move(&mut self, engine: &Engine, step: MoveStep) {
+        let Some(place) = workspace::place(engine).filter(|p| !p.cwd().is_empty()) else {
+            self.moving.cancel();
+            self.moved = None;
+            self.publish(engine);
+            return;
+        };
+        let me = self.me.clone();
+        match step {
+            MoveStep::Nothing => {}
+            MoveStep::Read(id) => self.mc.call(
+                &place.environment_id,
+                "vcs.listRefs",
+                json!({"cwd": place.cwd(), "query": AUTO_FEATURE_BRANCH,
+                       "refKind": "local", "limit": 1000}),
+                Box::new(move |engine, result| {
+                    me.run(engine, move |c, engine| {
+                        let branches = result.map_err(|e| reason(&e)).map(|list| {
+                            list.get("refs")
+                                .and_then(Json::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter(|r| r.get("isRemote").and_then(Json::as_bool) != Some(true))
+                                .map(|r| text(r, "name"))
+                                .collect()
+                        });
+                        let next = c.moving.read(id, branches);
+                        c.step_move(engine, next);
+                    });
+                }),
+            ),
+            MoveStep::Create(id, name) => self.mc.call(
+                &place.environment_id,
+                "vcs.createRef",
+                json!({"cwd": place.cwd(), "refName": name, "switchRef": true}),
+                Box::new(move |engine, result| {
+                    me.run(engine, move |c, engine| {
+                        let next = c
+                            .moving
+                            .created(id, result.map(|_| ()).map_err(|e| reason(&e)));
+                        c.step_move(engine, next);
+                    });
+                }),
+            ),
+            MoveStep::Fail(why) => {
+                self.moved = None;
+                toast(engine, "error", "Action failed", &why, None, 0);
+                workspace::refresh_git(engine);
+                self.publish(engine);
+            }
+            MoveStep::Run(name) => {
+                let Some(pending) = self.moved.take() else {
+                    return;
+                };
+                self.sync_branch(
+                    engine,
+                    &json!({"branch": {"status": "created", "name": name}}),
+                );
+                workspace::refresh_git(engine);
+                self.run(
+                    engine,
+                    &pending.action,
+                    &pending.message,
+                    pending.file_paths,
+                    false,
+                    true,
+                );
+            }
+        }
     }
 
     /// The checkout's local and remote status as one (VcsStatusResult); none
@@ -1340,6 +1553,35 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_push_is_named_after_the_branches_it_read() {
+        let mut moving = BranchMove::default();
+        let MoveStep::Read(id) = moving.start() else {
+            panic!("a move starts by reading the branches");
+        };
+        assert!(moving.busy());
+        let read = moving.read(id, Ok(vec!["main".into(), "Feature/Update".into()]));
+        assert_eq!(read, MoveStep::Create(id, "feature/update-2".into()));
+        assert_eq!(
+            moving.created(id, Ok(())),
+            MoveStep::Run("feature/update-2".into())
+        );
+        assert!(!moving.busy());
+    }
+
+    #[test]
+    fn a_move_whose_branches_cannot_be_read_makes_nothing() {
+        let mut moving = BranchMove::default();
+        let MoveStep::Read(id) = moving.start() else {
+            panic!("a move starts by reading the branches");
+        };
+        assert_eq!(
+            moving.read(id, Err("Cannot list refs".into())),
+            MoveStep::Fail("Cannot list refs".into())
+        );
+        assert_eq!(moving.created(id, Ok(())), MoveStep::Nothing);
+    }
 
     fn status(fields: Json) -> Status {
         let mut base = json!({

@@ -145,3 +145,9 @@ timeline/markdown.feature:A link in a reply is a file only when its destination 
 space/search-and-links.feature
 settings/licenses.feature:Each notice names its version*
 settings/licenses.feature:Opening an entry shows its full notice text
+source-control/push-pull-and-default-branch.feature:Moving work onto a new branch never picks a name that is taken
+source-control/push-pull-and-default-branch.feature:A move onto a new branch stops when the branches cannot be read
+source-control/push-pull-and-default-branch.feature:The default-branch confirmation on the terminal client and phone
+source-control/push-pull-and-default-branch.feature:Create PR publishes to a separate push address
+source-control/push-pull-and-default-branch.feature:A tracked branch honours its configured push remote
+source-control/push-pull-and-default-branch.feature:Push and create PR checks the configured destination

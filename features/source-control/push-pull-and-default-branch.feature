@@ -127,7 +127,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #36695: publish Create PR branches to split push URLs.
   # This would change the base-only case of hal-c2#1887 above.
-  @backlog @mc @shared @priority-high
+  @backlog-mc @backlog-desktop @backlog-tui @mc @shared @priority-high
   Scenario: Create PR publishes to a separate push address
     Given the branch is level with its upstream in the fetch repository but absent from the push repository
     When the user creates a pull request
@@ -250,7 +250,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #22098: the phone chose the new branch's name from branches it had not finished
   # reading, so it could pick a name that already existed.
-  @backlog @mobile
+  @mobile
   Scenario: Moving work onto a new branch never picks a name that is taken
     Given the branch "feature/update" exists but the phone has not read its branches yet
     And the user was asked to confirm pushing to "main"
@@ -258,7 +258,7 @@ Feature: Pushing, pulling and guarding the default branch
     Then the work moves to "feature/update-2"
 
   # Upstream #22098: a failed read of the branches stops the move before any branch is made.
-  @backlog @mobile
+  @mobile
   Scenario: A move onto a new branch stops when the branches cannot be read
     Given the branches of the checkout cannot be read
     And the user was asked to confirm pushing to "main"
@@ -274,7 +274,7 @@ Feature: Pushing, pulling and guarding the default branch
     Then moving the work onto a new branch is not offered
     And the confirmation says there are no changes to move
 
-  @tui @mobile @backlog-mobile @priority-high
+  @tui @mobile @priority-high
   Scenario: The default-branch confirmation on the terminal client and phone
     Given the checkout is on the default branch "main"
     When the user runs "Commit & push"
@@ -333,14 +333,14 @@ Feature: Pushing, pulling and guarding the default branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog @mc @shared @priority-high
+  @backlog-mc @backlog-desktop @backlog-tui @mc @shared @priority-high
   Scenario: A tracked branch honours its configured push remote
     Given "topic" tracks "origin/topic" but Git is configured to push to "fork"
     When the user pushes "topic"
     Then the commits go to "fork/topic" and the branch still tracks "origin/topic"
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog @mc @shared @priority-high
+  @backlog-mc @backlog-desktop @backlog-tui @mc @shared @priority-high
   Scenario: Push and create PR checks the configured destination
     Given "topic" matches its upstream but the configured push remote lacks the branch
     When the user pushes and creates a pull request
