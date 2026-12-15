@@ -104,6 +104,12 @@ fn named(hub: &Hub, obj: ObjectId, name: &str) -> ObjectId {
     find(hub, obj, name).unwrap_or_else(|| panic!("no {name} in the shell"))
 }
 
+/// The toolbar's connection chip: the ConnectionNotice in the band's place
+/// for it (`glassConnection`).
+fn band_chip(hub: &Hub, root: ObjectId) -> ObjectId {
+    named(hub, named(hub, root, "glassConnection"), "connectionNotice")
+}
+
 /// `prop` as QML shows it: a colour `#rrggbb` when opaque, `#aarrggbb`
 /// with alpha.
 fn text(hub: &Hub, obj: ObjectId, prop: &str) -> String {
@@ -261,7 +267,8 @@ fn the_inspector_header_shares_the_toolbar_band() {
 
 // The connection's chip is a status in the toolbar, apart from the
 // actions: beside the trailing group, centred in the band, with the
-// header's buttons ending before it and the window's own chip not shown.
+// header's buttons ending before it, and the shell's own notice, so the
+// bricks show none of theirs.
 #[test]
 fn the_connection_chip_sits_apart_in_the_toolbar() {
     let (hub, _dir, root, _window) = glass_shell();
@@ -274,14 +281,18 @@ fn the_connection_chip_sits_apart_in_the_toolbar() {
         json!({"title": "Some requests are slow", "description": "", "requests": requests}),
     );
     hub.advance(0);
-    assert_eq!(text(&hub, root, "connectionNotice"), "false");
+    assert_eq!(
+        number(&hub, root, "shellConnectionNotices"),
+        1.0,
+        "the shell's own notice is on screen, so the bricks stand down"
+    );
 
-    let chip = named(&hub, root, "glassConnection");
+    let chip = band_chip(&hub, root);
     assert_eq!(text(&hub, chip, "visible"), "true");
     let (chip_x, chip_y) = scene(&hub, chip);
     let chip_right = chip_x + number(&hub, chip, "width");
     let band = number(&hub, root, "chromeHeight");
-    let middle = chip_y + number(&hub, chip, "chipHeight") / 2.0;
+    let middle = chip_y + number(&hub, chip, "height") / 2.0;
     assert!((middle - band / 2.0).abs() <= 1.0, "centred in the band");
 
     let trailing = named(&hub, root, "glassTrailing");
@@ -366,8 +377,9 @@ fn the_window_takes_dropped_files_and_folders() {
     assert!(number(&hub, drop, "height") > 0.0);
 }
 
-// In a narrow window, the connection's opened panel keeps to the room
-// before the trailing group, so none of it is cut off.
+// In a narrow window, the connection's opened popover stays inside the
+// window, so none of it is cut off, and the chip stays where it was, before
+// the trailing group.
 #[test]
 fn the_opened_connection_notice_fits_before_the_trailing_group() {
     let (hub, _dir, root, window) = glass_shell();
@@ -381,11 +393,35 @@ fn the_opened_connection_notice_fits_before_the_trailing_group() {
         json!({"title": "Some requests are slow", "description": "", "requests": requests}),
     );
     hub.advance(0);
-    let notice = named(&hub, root, "glassConnection");
+    let notice = band_chip(&hub, root);
+    let closed = (scene(&hub, notice), number(&hub, notice, "width"));
     hub.engine
         .write_by_name(notice, "open", Value::Bool(true))
         .unwrap();
-    hub.advance(0);
+    hub.advance(300);
+    let panel = named(&hub, notice, "connectionNoticePanel");
+    assert!(
+        hub.engine.read_by_name(panel, "opened").to_boolean(),
+        "the popover opens"
+    );
+    let surface = match hub.engine.read_by_name(panel, "background") {
+        Value::Object(surface) => surface,
+        other => panic!("the popover's surface: {other:?}"),
+    };
+    let (left, top) = scene(&hub, surface);
+    let (width, height) = (
+        number(&hub, surface, "width"),
+        number(&hub, surface, "height"),
+    );
+    assert!(
+        left >= 0.0 && top >= 0.0 && left + width <= 760.0 && top + height <= 860.0,
+        "the popover at ({left}, {top}) {width}x{height} is in the window"
+    );
+    assert_eq!(
+        (scene(&hub, notice), number(&hub, notice, "width")),
+        closed,
+        "the chip stays where it was"
+    );
     let content = named(&hub, root, "glassContent");
     let (x, _) = scene(&hub, notice);
     assert!(
@@ -523,9 +559,9 @@ fn the_status_bar_slot_sits_in_the_band() {
     assert_eq!(text(&hub, slot, "visible"), "false", "gone with the plugin");
 }
 
-// The plugin's status keeps its place before the connection's closed
-// chip when the chip's panel opens wider than it: in a narrow window it
-// stays whole inside the content.
+// The plugin's status keeps its place before the connection's chip when
+// the chip's popover opens: in a narrow window it stays whole inside the
+// content.
 #[test]
 fn the_plugin_status_stays_put_when_the_connection_notice_opens() {
     let (hub, _dir, root, window, url) = with_status_part();
@@ -539,7 +575,7 @@ fn the_plugin_status_stays_put_when_the_connection_notice_opens() {
     );
     hub.advance(0);
     let clock = named(&hub, root, "statusClock");
-    let notice = named(&hub, root, "glassConnection");
+    let notice = band_chip(&hub, root);
     let closed = scene(&hub, clock).0;
     assert!(
         right(&hub, clock) <= scene(&hub, notice).0,
@@ -558,8 +594,8 @@ fn the_plugin_status_stays_put_when_the_connection_notice_opens() {
     );
 }
 
-// A computer with a long name: the chip's word elides, so the chip, and the
-// panel it opens, keep to the room before the trailing group.
+// A computer with a long name: the chip's word elides, so the chip keeps to
+// the room before the trailing group, closed and with its popover open.
 #[test]
 fn a_long_computer_name_keeps_the_chip_in_its_room() {
     let (hub, _dir, root, window) = glass_shell();
@@ -580,7 +616,7 @@ fn a_long_computer_name_keeps_the_chip_in_its_room() {
                "detail": "", "canReconnect": true, "canDisconnect": false}),
     );
     hub.advance(0);
-    let notice = named(&hub, root, "glassConnection");
+    let notice = band_chip(&hub, root);
     assert_eq!(
         text(&hub, notice, "source"),
         "computer",
@@ -632,7 +668,7 @@ fn a_long_computer_name_leaves_the_plugin_status_in_the_band() {
                "detail": "", "canReconnect": true, "canDisconnect": false}),
     );
     hub.advance(0);
-    let notice = named(&hub, root, "glassConnection");
+    let notice = band_chip(&hub, root);
     assert_eq!(text(&hub, notice, "source"), "computer");
     let clock = named(&hub, root, "statusClock");
     let (x, y) = scene(&hub, clock);

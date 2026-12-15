@@ -49,6 +49,20 @@ ShellWindow {
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
     readonly property bool inspectorShown: rightPanel.available && rightPanel.open && !root.settingsActive && !root.pluginTab
+    // The inspector is a sheet over the content, its toolbar included.
+    readonly property bool inspectorSheet: root.inspectorOverlay && inspector.visible
+    // Where the window's connection shows while it is not live: where the
+    // user can press it. The toolbar, until an overlay asked for puts it
+    // under the scrim; then the overlay's own band, all through its slide in
+    // (the chip comes into view with it). The sheet keeps its chip, at the
+    // window's edge and narrowing with what is left of the sheet, while it
+    // slides out over the toolbar's place, until the toolbar's chip would
+    // show whole; the chip there shrinks to its icon where a long tab leaves
+    // no room for its word. The list, which never covers the toolbar's chip,
+    // hands it back as it goes.
+    readonly property string noticeAt: root.inspectorSheet && sheetNotice.fits && (root.inspectorShown || inspector.x < root.toolbarNoticeEnd - 0.5) ? "sheet" : root.sidebarOverlay && root.sidebarVisible ? "sidebar" : "toolbar"
+    // Where the toolbar's chip ends: its gap before the trailing group.
+    readonly property real toolbarNoticeEnd: content.x + trailing.x - 12
     readonly property bool overlayActive: !root.settingsActive && ((root.sidebarOverlay && root.sidebarVisible) || (root.inspectorOverlay && root.inspectorShown))
     // The sidebar slides unless the system or the "Reduce motion" setting
     // asks for less motion; the inspector moves as the app's right panel
@@ -100,8 +114,6 @@ ShellWindow {
     // system's frame (`window.frameless: false`) keeps the system's title
     // bar, with the band under it.
     flags: Theme.frameless ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window
-    // The connection's chip is in the toolbar, beside the trailing group.
-    connectionNotice: false
     unifiedToolbar: true
     height: 860
     width: 1360
@@ -274,37 +286,43 @@ ShellWindow {
                 spacing: 0
 
                 TitleBand {
+                    objectName: "glassTitleBand"
                     Layout.fillWidth: true
-                    // Over the rows below, which the chip's panel opens onto.
-                    z: 1
 
                     Workspace {
                         anchors.fill: parent
                         // Clear of the leading group whenever it is over
                         // this column rather than the sidebar's.
                         anchors.leftMargin: Math.max(0, leading.x + leading.width + 8 - content.x)
-                        anchors.rightMargin: trailing.width + 8 + (bandNotice.visible ? bandNotice.chipWidth + 12 : 0) + (statusSlot.visible ? statusSlot.width + 12 : 0)
+                        anchors.rightMargin: trailing.width + 8 + (toolbarNotice.width > 0 ? toolbarNotice.width + 12 : 0) + (statusSlot.visible ? statusSlot.width + 12 : 0)
                         color: "transparent"
                         detailsToggle: Shell.state.panel ? Shell.state.panel.detailsOpen === true : null
                         objectName: "glassWorkspace"
                         visible: ready && !root.pluginTab
                     }
                     // What the connection is up to, apart from the actions:
-                    // a status, not a button of theirs.
-                    ConnectionNotice {
-                        id: bandNotice
+                    // a status, not a button of theirs. Here while no
+                    // overlay's scrim lies over the toolbar (`noticeAt`).
+                    Item {
+                        id: toolbarNotice
 
                         objectName: "glassConnection"
                         anchors.right: trailing.left
                         anchors.rightMargin: 12
-                        atEnd: true
-                        // Opened, it keeps to the room before the trailing group.
-                        maximumWidth: Math.max(0, trailing.x - 12 - 8)
-                        // Closed, it leaves the plugin status its room too:
-                        // the chip's word elides before the status leaves
-                        // the band.
-                        chipMaximumWidth: Math.max(0, maximumWidth - (statusSlot.visible ? statusSlot.width + 12 : 0))
-                        y: Math.round((root.chromeHeight - chipHeight) / 2)
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: bandNotice.implicitHeight
+                        visible: root.noticeAt === "toolbar"
+                        width: bandNotice.visible ? bandNotice.implicitWidth : 0
+
+                        ConnectionNotice {
+                            id: bandNotice
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            // The room before the trailing group, less the
+                            // plugin status: the chip's word elides before
+                            // the status leaves the band.
+                            maximumWidth: Math.max(0, trailing.x - 12 - 8 - (statusSlot.visible ? statusSlot.width + 12 : 0))
+                        }
                     }
                     // The status bar's slot: what plugins show there sits in
                     // the band before the connection's status, rather than in
@@ -314,10 +332,9 @@ ShellWindow {
                         id: statusSlot
 
                         objectName: "statusbarSlot"
-                        // Before the closed chip's footprint, which its
-                        // opened panel, wider, does not move.
+                        // Before the chip, whose popover does not move it.
                         anchors.right: trailing.left
-                        anchors.rightMargin: 12 + (bandNotice.visible ? bandNotice.chipWidth + 12 : 0)
+                        anchors.rightMargin: 12 + (toolbarNotice.width > 0 ? toolbarNotice.width + 12 : 0)
                         anchors.verticalCenter: parent.verticalCenter
                         clip: true
                         height: Math.min(implicitHeight, root.chromeHeight)
@@ -586,10 +603,33 @@ ShellWindow {
                     // The build's stage ("Dev", "Nightly") at the band's
                     // trailing edge, rather than a row of its own.
                     StagePill {
+                        id: stagePill
+
                         anchors.right: parent.right
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !!stage && (!!stage.artwork || !!stage.pill)
+                    }
+                    // The connection while the list lies over the content,
+                    // between the leading group and the stage.
+                    Item {
+                        anchors.right: stagePill.visible ? stagePill.left : parent.right
+                        anchors.rightMargin: stagePill.visible ? 8 : 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: sidebarNotice.implicitHeight
+                        objectName: "glassSidebarNotice"
+                        visible: root.noticeAt === "sidebar"
+                        width: sidebarNotice.visible ? sidebarNotice.implicitWidth : 0
+
+                        ConnectionNotice {
+                            id: sidebarNotice
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            // What the band leaves between the leading group,
+                            // which floats over it at the list's open place,
+                            // and the stage.
+                            maximumWidth: navigation.openWidth - leading.x - leading.width - 8 - (stagePill.visible ? stagePill.width + 20 : 12)
+                        }
                     }
                 }
                 GridLayout {
@@ -739,7 +779,43 @@ ShellWindow {
                 ownToggle: false
                 // As a sheet its width is the sheet's, not the panel's own.
                 resizable: !root.inspectorOverlay
+                // Room for the connection at the tab row's end while the
+                // sheet shows its chip; none while the chip is in the
+                // toolbar or the connection is live.
+                trailingInset: root.noticeAt === "sheet" && sheetChip.width > 0 ? sheetChip.width + 8 : 0
                 width: inspector.openWidth - 1
+            }
+            // The connection while the sheet covers the toolbar's, at the
+            // end of the sheet's tab row; at the window's edge while the
+            // sheet is sliding.
+            Item {
+                id: sheetChip
+
+                anchors.right: parent.right
+                anchors.rightMargin: 8 + Math.max(0, inspector.x + inspector.width - body.width)
+                height: rightPanel.headerHeight
+                objectName: "glassSheetNotice"
+                visible: root.noticeAt === "sheet"
+                width: root.inspectorSheet && sheetNotice.shown && sheetNotice.fits ? sheetNotice.implicitWidth : 0
+                y: rightPanel.y
+
+                ConnectionNotice {
+                    id: sheetNotice
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    // The only place in reach while the sheet's scrim lies
+                    // over the toolbar: the icon alone beside a long tab.
+                    compact: true
+                    // What the tab row leaves: its margin, the shown tab
+                    // whole, the scroll, "Open in centre" and add buttons,
+                    // and the gaps either side of the chip. Never less than
+                    // the icon: in a sheet too narrow for a long tab (a
+                    // zoomed window) the tab gives up the icon's width, as
+                    // the toolbar is out of reach under the scrim. Sliding
+                    // out, no more than what is left of the sheet in the
+                    // window.
+                    maximumWidth: Math.min(Math.max(sheetNotice.minimumWidth, rightPanel.width - Theme.space.sm - rightPanel.activeTabWidth - 2 * Theme.control.md - 2 * rightPanel.stripHeight - 16), root.inspectorShown ? Infinity : body.width - inspector.x - 16)
+                }
             }
             Rectangle {
                 anchors.bottom: parent.bottom

@@ -22,10 +22,12 @@ Window {
     // buttons are then its own to draw (the layout, and the wizard over it). A
     // root whose system frames the window (Android) turns it off.
     property bool framesWindow: true
-    // The window's own ConnectionNotice at its top edge. A root that has the
-    // notice elsewhere turns it off: DefaultLayout then shows it in a strip of
-    // its own, and the phone places it clear of the status bar.
-    property bool connectionNotice: true
+    // The window's connection, while it is not live, shows in one place: a
+    // ConnectionNotice the shell placed itself, while one is on screen, else
+    // the first of the bricks' areas on screen (ConnectionNotice's `rank`).
+    // The notices keep these two themselves.
+    property int shellConnectionNotices: 0
+    property ConnectionNotice connectionPlace: null
     // macOS: a root whose content reaches under the title bar asks for the
     // bar to be a unified toolbar's height, the system's buttons centred in
     // its band (the shell's macos_window). The shell then sets
@@ -230,12 +232,6 @@ Window {
 
     ShellErrorOverlay {
         anchors.fill: parent
-    }
-
-    ConnectionNotice {
-        id: windowNotice
-
-        visible: root.connectionNotice && windowNotice.shown
     }
 
     // One window shortcut per sequence the keymap (Keybindings) binds. A key

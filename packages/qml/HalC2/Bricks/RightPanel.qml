@@ -52,6 +52,10 @@ Rectangle {
     property bool ownToggle: true
     // How much of the tab strip's right end the layout's window buttons cover.
     property real trailingInset: 0
+    // The shown tab's width, padding, icon and close button included, once
+    // it is built: the least a layout that takes room from the strip's end
+    // (`trailingInset`) leaves the tabs, so the shown one fits whole.
+    property real activeTabWidth: 0
 
     // Snaps by default: a width animation relays out the thread on every
     // frame. With Panel animations set, a toggle slides for that long
@@ -193,6 +197,12 @@ Rectangle {
 
                     width: tabRow.implicitWidth + Theme.space.lg
                     height: panel.stripHeight
+                    onActiveChanged: if (active)
+                        panel.activeTabWidth = width
+                    onWidthChanged: if (active)
+                        panel.activeTabWidth = width
+                    Component.onCompleted: if (active)
+                        panel.activeTabWidth = width
                     hoverEnabled: true
                     ToolTip.visible: hovered && titleText.truncated
                     ToolTip.delay: 600
