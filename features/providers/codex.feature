@@ -2121,7 +2121,7 @@ Feature: Codex
 
   # Upstream #36753: when desktop ChatGPT sign-in failed or timed out, the error message told the
   # user to paste a redirect URL below even though the card and reconnect picker have no such field.
-  @backlog @desktop @plugin-codex @priority-low
+  @desktop @backlog-desktop @plugin-codex @priority-low
   Scenario: Desktop ChatGPT sign-in failure does not point to a missing redirect URL field
     Given the user starts ChatGPT sign-in for Codex on the desktop setup card or reconnect picker
     When desktop sign-in fails or times out
