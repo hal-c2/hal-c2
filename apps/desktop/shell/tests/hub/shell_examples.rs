@@ -9,12 +9,14 @@ use std::rc::Rc;
 use hal_c2_shell::Launch;
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::json::Json;
+use hal_c2_shell::keybindings::qt;
 use hal_c2_shell::mc::Disconnected;
 use hal_c2_shell::qml::Roots;
 use hal_c2_shell::runtime::{self, ShellRuntime};
 use ljos::App;
 use ljos::dev::Severity;
 use ljos::item::PointerEvent;
+use ljos::keys::KeyEvent;
 use ljos::prelude::{Engine, ObjectId, Value};
 use ljos::testing::TestWindow;
 use tempfile::TempDir;
@@ -25,6 +27,9 @@ use crate::common::{FakeMc, call, compile_roots, number, text};
 const NOW_MS: f64 = 1_792_929_600_000.0;
 
 const HEIGHT: f64 = 880.0;
+
+/// [`Example::install`]'s name for the built-in shell.
+const DEFAULT: &str = "default";
 
 /// An example's shell in a window `width` wide.
 struct Example {
@@ -39,30 +44,50 @@ struct Example {
 impl Example {
     /// `name`'s files copied into a new config dir, beside the preferences
     /// of a user past onboarding, then the shell compiled and opened.
+    /// [`DEFAULT`] copies none: the built-in shell, DefaultShell.
     fn install(name: &str, width: f64) -> Example {
-        Example::install_on(name, width, None)
+        Example::install_with(name, width, None, |shell| shell, &[])
+    }
+
+    /// [`Example::install`], with `edit` made to its shell file first, as a
+    /// user's copy may differ.
+    fn install_edited(name: &str, width: f64, edit: impl Fn(String) -> String) -> Example {
+        Example::install_with(name, width, None, edit, &[])
     }
 
     /// [`Example::install`] following the cluster through `mc`, which the
     /// test plays, in place of an MC it never reaches.
     fn install_on(name: &str, width: f64, mc: Option<Rc<FakeMc>>) -> Example {
-        Example::install_with(name, width, mc, &[])
+        Example::install_with(name, width, mc, |shell| shell, &[])
     }
 
-    /// [`Example::install_on`] with `files` (name, content) written into the
-    /// config dir beside the example's, such as a theme.json.
+    /// [`Example::install_on`] with `edit` made to its shell file and `files`
+    /// (name, content) written into the config dir beside the example's,
+    /// such as a theme.json.
     fn install_with(
         name: &str,
         width: f64,
         mc: Option<Rc<FakeMc>>,
+        edit: impl Fn(String) -> String,
         files: &[(&str, &str)],
     ) -> Example {
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let config = home.path().join("config");
         std::fs::create_dir(&config).unwrap();
-        for entry in std::fs::read_dir(examples().join(name)).unwrap() {
-            let path = entry.unwrap().path();
-            std::fs::copy(&path, config.join(path.file_name().unwrap())).unwrap();
+        if name != DEFAULT {
+            for entry in std::fs::read_dir(examples().join(name)).unwrap() {
+                let path = entry.unwrap().path();
+                std::fs::copy(&path, config.join(path.file_name().unwrap())).unwrap();
+            }
+            // An example migrated to Ljós has a shell.ljos in place of its
+            // shell.qml.
+            let shell = ["shell.qml", "shell.ljos"]
+                .map(|file| config.join(file))
+                .into_iter()
+                .find(|path| path.exists())
+                .unwrap();
+            let edited = edit(std::fs::read_to_string(&shell).unwrap());
+            std::fs::write(&shell, edited).unwrap();
         }
         for (file, content) in files {
             std::fs::write(config.join(file), content).unwrap();
@@ -133,7 +158,11 @@ impl Example {
             "",
             "{name} loads without an error"
         );
-        assert_eq!(example.runtime("usingUserShell"), "true", "{name} is shown");
+        assert_eq!(
+            example.runtime("usingUserShell"),
+            (name != DEFAULT).to_string(),
+            "{name} is shown"
+        );
         example
     }
 
@@ -464,6 +493,1278 @@ fn the_glass_example_keeps_its_sidebar_beside_an_opaque_centre() {
             );
         }
     }
+}
+
+/// A press target: a MouseArea, a button, anything with `pressed`.
+fn presses(engine: &Engine, item: ObjectId) -> bool {
+    engine.find_property(item, "pressed").is_some()
+}
+
+/// `item` and the items it is in, up to the window's.
+fn lineage(engine: &Engine, item: ObjectId) -> impl Iterator<Item = ObjectId> + '_ {
+    std::iter::successors(Some(item), |&at| parent(engine, at))
+}
+
+/// A press target the user can reach: shown, some of it in the window and
+/// not clipped away by an item it is in, and neither it nor an item it is
+/// in disabled (as the content is under a sheet).
+fn reachable(example: &Example, item: ObjectId) -> bool {
+    presses(&example.engine, item)
+        && example.shown(item)
+        && on_screen(example, item)
+        && lineage(&example.engine, item)
+            .all(|at| example.engine.read_by_name(at, "enabled") != Value::Bool(false))
+}
+
+/// Some of `item` in the window, past the clip of every item it is in: a
+/// place the user can press.
+fn on_screen(example: &Example, item: ObjectId) -> bool {
+    let engine = &example.engine;
+    let rect = |at: ObjectId| {
+        let (x, y) = example.at(at);
+        (
+            x,
+            y,
+            x + example.width(at),
+            y + number(engine, at, "height"),
+        )
+    };
+    let window = number(engine, example.root, "width");
+    let (mut left, mut top, mut right, mut bottom) = rect(item);
+    (left, top, right, bottom) = (
+        left.max(0.0),
+        top.max(0.0),
+        right.min(window),
+        bottom.min(HEIGHT),
+    );
+    for at in lineage(engine, item).skip(1) {
+        if engine.read_by_name(at, "clip") == Value::Bool(true) {
+            let (l, t, r, b) = rect(at);
+            (left, top, right, bottom) = (left.max(l), top.max(t), right.min(r), bottom.min(b));
+        }
+    }
+    right - left > 0.5 && bottom - top > 0.5
+}
+
+/// The press targets the user can reach in the window.
+fn reachable_controls(example: &Example) -> Vec<ObjectId> {
+    let mut found = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(example.engine.children(item));
+        if reachable(example, item) {
+            found.push(item);
+        }
+    }
+    found
+}
+
+/// Where a shell shows the window's connection: an item of its own, or one
+/// of the bricks' places for it, by its rank (ConnectionNotice's `rank`): 0
+/// the thread's header, 1 a title band or the tabs, 2 a page's own header,
+/// 3 the sidebar's footer, 4 Settings' header.
+#[derive(Clone, Copy, Debug)]
+enum Area {
+    Named(&'static str),
+    Brick(f64),
+}
+
+/// An example, the area its chip is in, and the edit installing it makes.
+type PlacedShell = (&'static str, Area, fn(String) -> String);
+
+/// An example, the edit installing it makes, and per state the rank of the
+/// area its chip is in.
+type RankedShell = (&'static str, fn(String) -> String, [f64; 7]);
+
+/// The terminal example as it was before it placed a chip of its own, as a
+/// user's copy may be: the bricks place it.
+fn unplaced(shell: String) -> String {
+    let start = shell
+        .find("                ConnectionNotice {")
+        .expect("the terminal example places a ConnectionNotice");
+    let close = "\n                }\n";
+    let end = start + shell[start..].find(close).unwrap() + close.len();
+    format!("{}{}", &shell[..start], &shell[end..])
+}
+
+fn placed(shell: String) -> String {
+    shell
+}
+
+/// A thread open in a project with a script, editors and changes to commit:
+/// its header full of controls.
+fn open_thread() -> Json {
+    serde_json::json!({
+        "threadKey": "local:t1",
+        "projectTitle": "hal-c2",
+        "projectRoot": "/home/user/hal-c2",
+        "projectTrusted": true,
+        "threadTitle": "The header's controls stay clear",
+        "isDraft": false,
+        "envMode": "local",
+        "envModeLabel": "Local checkout",
+        "currentWorkspaceLabel": "Current checkout",
+        "envModeHint": "",
+        "envModeChangeable": false,
+        "startFromOrigin": false,
+        "branch": "main",
+        "worktreePath": null,
+        "git": {
+            "isRepo": true,
+            "hasWorkingTreeChanges": true,
+            "aheadCount": 1,
+            "behindCount": 0,
+            "hasUpstream": true,
+            "pullRequest": null,
+        },
+        "canOpenPullRequest": false,
+        "preferredEditorId": "vscode",
+        "editors": [
+            {"id": "vscode", "label": "VS Code"},
+            {"id": "file-manager", "label": "Files"},
+        ],
+        "openOverSsh": "",
+        "noSshRoute": "",
+        "revealLabel": "Show in Files",
+        "scripts": [{"id": "test", "name": "Test", "command": "npm test",
+                     "icon": "test", "runOnWorktreeCreate": false}],
+        "preferredScriptId": "test",
+        "environments": [],
+        "environmentShown": false,
+        "activeEnvironmentId": "local",
+        "offline": false,
+        "environmentChangeable": false,
+        "renameRequestId": 0,
+        "branchQuery": "",
+        "branches": [],
+        "branchesTotal": 0,
+        "branchesLoading": false,
+        "branchSwitchPending": false,
+        "branchChangeable": false,
+        "previousWorktree": null,
+    })
+}
+
+/// The window's connection live, as ConnectionHealthController publishes it.
+fn connected(engine: &Engine) {
+    Bridge::of(engine).publish(
+        engine,
+        "connection",
+        serde_json::json!({
+            "phase": "connected",
+            "state": "connected",
+            "status": "Connected",
+            "title": "",
+            "detail": "",
+            "settling": false,
+            "traceId": "",
+            "canRetry": false,
+            "needsPairing": false,
+            "pairing": null,
+            "pairingError": null,
+            "versionWarning": null,
+        }),
+    );
+}
+
+/// The MC slow to answer 20 calls, as SlowRequestsController publishes it.
+fn slow_requests(engine: &Engine) {
+    let requests: Vec<Json> = (0..20)
+        .map(|i| {
+            serde_json::json!({
+                "id": i.to_string(),
+                "method": "orchestration.dispatchCommand",
+                "environment": "This computer",
+                "started": "12:00:00",
+            })
+        })
+        .collect();
+    Bridge::of(engine).publish(
+        engine,
+        "slowRequests",
+        serde_json::json!({
+            "title": "Some requests are slow",
+            "description": "The MC has not answered these yet.",
+            "requests": requests,
+        }),
+    );
+}
+
+/// The chips shown in the window.
+fn notices(example: &Example) -> Vec<ObjectId> {
+    let engine = &example.engine;
+    let mut shown = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(engine.children(item));
+        if text(engine, item, "objectName") == "connectionNotice" && example.shown(item) {
+            shown.push(item);
+        }
+    }
+    shown
+}
+
+/// Connected (the test's MC never is), then the MC slow to answer 20 calls:
+/// one chip says so, in `area`, over none of the window's controls; every
+/// control the user could reach before is still reachable, and the shell's
+/// body and centre keep the size they had.
+fn chip_shows_in(example: &mut Example, label: &str, width: f64, area: Area) {
+    let engine = example.engine.clone();
+    connected(&engine);
+    // Past the shell's opening animations (the terminal example's sidebar
+    // slides to its width), so the sizes below are the settled ones.
+    example.advance(1000);
+    assert!(
+        notices(example).is_empty(),
+        "{label} shows no chip while connected"
+    );
+    let centre = example.centre();
+    let body = example.item("shellBody");
+    let sizes = |example: &Example| {
+        [body, centre].map(|item| (example.width(item), number(&engine, item, "height")))
+    };
+    let before = sizes(example);
+    let controls = reachable_controls(example);
+
+    slow_requests(&engine);
+    example.advance(50);
+    let shown = notices(example);
+    assert_eq!(shown.len(), 1, "{label} shows one chip");
+    let notice = shown[0];
+    let says = example.texts(notice);
+    assert!(
+        says.iter().any(|t| t == "20 slow requests"),
+        "{label}'s chip says {says:?}"
+    );
+    assert_eq!(
+        sizes(example),
+        before,
+        "{label}: the shell's body and centre keep their size"
+    );
+    let lost: Vec<String> = controls
+        .iter()
+        .filter(|&&item| !reachable(example, item))
+        .map(|&item| text(&engine, item, "objectName"))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "{label}: the chip put away controls the user could reach: {lost:?}"
+    );
+
+    let (cx, cy) = example.at(notice);
+    let (cw, ch) = (example.width(notice), number(&engine, notice, "height"));
+    let holder = match area {
+        Area::Named(area) => {
+            lineage(&engine, notice).find(|&at| text(&engine, at, "objectName") == area)
+        }
+        Area::Brick(rank) => {
+            let has = number(&engine, notice, "rank");
+            assert_eq!(
+                has, rank,
+                "{label}: the chip shows in the bricks' place {has}"
+            );
+            parent(&engine, notice)
+        }
+    };
+    let holder = holder
+        .unwrap_or_else(|| panic!("{label}: the chip at ({cx}, {cy}) is not in its {area:?}"));
+    let (ax, ay) = example.at(holder);
+    let (aw, ah) = (example.width(holder), number(&engine, holder, "height"));
+    assert!(
+        ax <= cx && cx + cw <= ax + aw && ay <= cy && cy + ch <= ay + ah,
+        "{label}: the chip at ({cx}, {cy}) {cw}x{ch} spills out of its {area:?} at \
+         ({ax}, {ay}) {aw}x{ah}"
+    );
+    assert!(
+        cx >= 0.0 && cy >= 0.0 && cx + cw <= width && cy + ch <= HEIGHT,
+        "{label}: the chip at ({cx}, {cy}) {cw}x{ch} is in the window"
+    );
+
+    let mut under = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(engine.children(item));
+        if !reachable(example, item)
+            // The chip's own button, and what it is laid out in.
+            || lineage(&engine, item).any(|at| at == notice)
+            || lineage(&engine, notice).any(|at| at == item)
+        {
+            continue;
+        }
+        let (x, y) = example.at(item);
+        let (w, h) = (example.width(item), number(&engine, item, "height"));
+        if x < cx + cw && cx < x + w && y < cy + ch && cy < y + h {
+            under.push(format!(
+                "{} at ({x}, {y}) {w}x{h}",
+                text(&engine, item, "objectName")
+            ));
+        }
+    }
+    assert!(
+        under.is_empty(),
+        "{label}: the chip at ({cx}, {cy}) {cw}x{ch} covers {under:?}"
+    );
+}
+
+/// The window's status chip ("20 slow requests") sits in a shell's own
+/// status area, takes no room of its own and lies over none of the shell's
+/// controls: in the area each example places it in, and in the thread's
+/// header for DefaultShell and a shell that places none (a copy of the
+/// terminal example from before it placed one, as the user's may be).
+#[test]
+fn the_connection_chip_sits_in_each_shells_status_area() {
+    let shells: [PlacedShell; 7] = [
+        ("glass", Area::Named("glassTitleBand"), placed),
+        ("terminal", Area::Named("statusLine"), placed),
+        ("terminal", Area::Brick(0.0), unplaced),
+        ("minimal", Area::Brick(0.0), placed),
+        ("folders", Area::Brick(0.0), placed),
+        ("dashboard", Area::Named("brandPill"), placed),
+        (DEFAULT, Area::Brick(0.0), placed),
+    ];
+    for (name, area, edit) in shells {
+        for width in [900.0, 1360.0] {
+            let mut example = Example::install_edited(name, width, edit);
+            let engine = example.engine.clone();
+            Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+            chip_shows_in(&mut example, &format!("{name} at {width}"), width, area);
+        }
+    }
+}
+
+/// The thread's panel open on the first of `kinds`, a tab of each, as
+/// PanelController publishes it.
+fn open_inspector(engine: &Engine, kinds: &[&str]) {
+    open_inspector_on(engine, kinds, kinds[0], 0);
+}
+
+/// [`open_inspector`] on the tab `active`, sliding in over `transition_ms`.
+fn open_inspector_on(engine: &Engine, kinds: &[&str], active: &str, transition_ms: u64) {
+    publish_inspector(engine, kinds, active, transition_ms, true);
+}
+
+/// The thread's panel, open or closed, as PanelController publishes it.
+fn publish_inspector(
+    engine: &Engine,
+    kinds: &[&str],
+    active: &str,
+    transition_ms: u64,
+    open: bool,
+) {
+    let titled: Vec<(&str, &str)> = kinds.iter().map(|&kind| (kind, kind)).collect();
+    publish_titled_inspector(engine, &titled, active, transition_ms, open);
+}
+
+/// [`publish_inspector`] with a title per tab, as the user renamed them.
+fn publish_titled_inspector(
+    engine: &Engine,
+    titled: &[(&str, &str)],
+    active: &str,
+    transition_ms: u64,
+    open: bool,
+) {
+    let kinds: Vec<&str> = titled.iter().map(|&(kind, _)| kind).collect();
+    let tabs: Vec<Json> = titled
+        .iter()
+        .map(|(kind, title)| {
+            serde_json::json!({"id": kind, "kind": kind, "title": title, "dock": "panel"})
+        })
+        .collect();
+    Bridge::of(engine).publish(
+        engine,
+        "panel",
+        serde_json::json!({
+            "threadKey": "local:t1",
+            "isOpen": open,
+            "transitionMs": transition_ms,
+            "activeId": active,
+            "floatingDevice": null,
+            "tabs": tabs,
+            "width": 540,
+            "stage": {
+                "tabs": [], "panes": [""], "layout": "single", "focusedPane": 0,
+                "focus": false, "chatWidth": 0,
+            },
+            "shownTabs": kinds,
+            "detailsOpen": false,
+            "details": null,
+            "spaceProjectId": "",
+            "onWorktree": false,
+            "canAdd": {},
+            "addReasons": {},
+        }),
+    );
+}
+
+/// The glass example's inspector, open: docked beside the content the chip
+/// stays in the toolbar; as a sheet over the content (under 980), which
+/// covers the toolbar, the chip is at the end of the sheet's tab row.
+#[test]
+fn the_glass_chip_stays_in_sight_with_the_inspector_open() {
+    for (width, area) in [
+        (900.0, Area::Named("glassSheetNotice")),
+        (1360.0, Area::Named("glassTitleBand")),
+    ] {
+        let mut example = Example::install("glass", width);
+        let engine = example.engine.clone();
+        Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+        open_inspector(&engine, &["diff"]);
+        example.advance(1000);
+        let inspector = example.item("glassInspector");
+        assert!(example.shown(inspector), "the inspector is open at {width}");
+        assert!(
+            example.at(inspector).0 < width,
+            "the inspector is in the window at {width}"
+        );
+        // The room the inspector's tab row leaves at its end for the chip.
+        let panel = glass_tab_row(&example);
+        let inset = |example: &Example| number(&example.engine, panel, "trailingInset");
+        connected(&engine);
+        example.advance(50);
+        assert_eq!(
+            inset(&example),
+            0.0,
+            "the inspector's tabs keep their room while connected at {width}"
+        );
+        chip_shows_in(
+            &mut example,
+            &format!("glass with the inspector open at {width}"),
+            width,
+            area,
+        );
+        let room = match area {
+            Area::Named("glassSheetNotice") => {
+                example.width(example.item("glassSheetNotice")) + 8.0
+            }
+            _ => 0.0,
+        };
+        assert_eq!(
+            inset(&example),
+            room,
+            "the inspector's tabs leave room for the chip as a sheet only, at {width}"
+        );
+    }
+}
+
+/// The RightPanel in the glass example's inspector, which leaves the end of
+/// its tab row (`trailingInset`) to the sheet's chip.
+fn glass_tab_row(example: &Example) -> ObjectId {
+    let engine = &example.engine;
+    find_where(engine, example.item("glassInspector"), &|obj| {
+        engine.find_property(obj, "trailingInset").is_some()
+    })
+    .expect("the inspector has its RightPanel")
+}
+
+/// The glass example's inspector as a sheet (900 wide), settled with enough
+/// tabs to scroll on the last, `active`: one chip shows, at the tab row's
+/// end, where the user can press it, unclipped, in the sheet and the
+/// window; it leaves the row its controls and the active tab in view whole,
+/// and covers none of them.
+fn sheet_chip_leaves_the_tab_row_its_room(example: &Example, active: &str) {
+    let engine = &example.engine;
+    let shown = notices(example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    assert!(
+        lineage(engine, notice).any(|at| text(engine, at, "objectName") == "glassSheetNotice"),
+        "the chip is at the end of the sheet's tab row, not in the toolbar under the scrim"
+    );
+    let button =
+        find_where(engine, notice, &|obj| presses(engine, obj)).expect("the chip is a button");
+    assert!(reachable(example, button), "the user can press the chip");
+    let (cx, cy) = example.at(notice);
+    let (cw, ch) = (example.width(notice), number(engine, notice, "height"));
+    for at in lineage(engine, notice).skip(1) {
+        if engine.read_by_name(at, "clip") == Value::Bool(true) {
+            let (x, y) = example.at(at);
+            let (w, h) = (example.width(at), number(engine, at, "height"));
+            assert!(
+                cx >= x - 0.5 && cy >= y - 0.5 && cx + cw <= x + w + 0.5 && cy + ch <= y + h + 0.5,
+                "the chip at ({cx}, {cy}) {cw}x{ch} is clipped by {} at ({x}, {y}) {w}x{h}",
+                text(engine, at, "objectName")
+            );
+        }
+    }
+    let sheet = example.item("glassInspector");
+    let (sx, _) = example.at(sheet);
+    let sheet_end = sx + example.width(sheet);
+    let window = number(engine, example.root, "width");
+    assert!(
+        cx >= sx && cx + cw <= sheet_end && cx + cw <= window && cy >= 0.0,
+        "the chip at {cx}..{} is in the sheet at {sx}..{sheet_end} and the window",
+        cx + cw
+    );
+    assert_eq!(
+        number(engine, glass_tab_row(example), "trailingInset"),
+        cw + 8.0,
+        "the tab row leaves the chip its room"
+    );
+    let tabs = find_where(engine, sheet, &|obj| {
+        engine.find_property(obj, "overflowing").is_some()
+    })
+    .expect("the sheet has its tab row");
+    let (tx, _) = example.at(tabs);
+    let viewport = example.width(tabs);
+    let active = example.item(&format!("panelTab-{active}"));
+    assert!(
+        viewport >= example.width(active),
+        "the tab row has room for the active tab ({}) whole in {viewport}, in a sheet {} \
+         wide beside a chip {cw} wide",
+        example.width(active),
+        example.width(sheet),
+    );
+    let (ax, _) = example.at(active);
+    let active_end = ax + example.width(active);
+    assert!(
+        ax >= tx - 0.5 && active_end <= tx + viewport + 0.5,
+        "the tab row scrolls the active tab, at {ax}..{active_end}, into its view at \
+         {tx}..{}",
+        tx + viewport
+    );
+    let mut controls = vec!["panelAdd", "panelMaximize"];
+    if engine.read_by_name(tabs, "overflowing").to_boolean() {
+        controls.extend(["panelScrollLeft", "panelScrollRight"]);
+    }
+    for name in controls {
+        let control = example.item(name);
+        let (x, _) = example.at(control);
+        let end = x + example.width(control);
+        assert!(
+            example.shown(control) && x >= tx + viewport && end <= cx && end <= sheet_end,
+            "{name} at {x}..{end} shows between the tabs (to {}) and the chip (at {cx})",
+            tx + viewport
+        );
+    }
+}
+
+/// The glass example's inspector as a sheet (900 wide) with enough tabs to
+/// scroll, on the last, while the thread's computer, with a long label, is
+/// offline: the chip at the tab row's end, its widest, leaves the row its
+/// controls and the active tab in view whole, and covers none of them.
+#[test]
+fn the_glass_sheet_chip_leaves_the_tab_row_its_room() {
+    let width = 900.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    let kinds = ["diff", "files", "browser", "terminal", "notes"];
+    open_inspector_on(&engine, &kinds, "notes", 0);
+    connected(&engine);
+    let label = "The build server in the basement rack, behind the long hallway";
+    Bridge::of(&engine).publish(
+        &engine,
+        "threadComputer",
+        serde_json::json!({
+            "kind": "offline",
+            "environmentId": "env-basement",
+            "title": format!("{label} is offline"),
+            "detail": "",
+            "canReconnect": true,
+            "canDisconnect": true,
+        }),
+    );
+    example.advance(1000);
+    sheet_chip_leaves_the_tab_row_its_room(&example, "notes");
+}
+
+/// The glass example's inspector as a sheet (900 wide), its shown tab
+/// renamed to something long, while the MC is slow: the tab row has no room
+/// for the chip's word, so the chip shows as its icon at the row's end,
+/// where the user can still press it, rather than in the toolbar the sheet's
+/// scrim puts out of reach.
+#[test]
+fn the_glass_sheet_chip_stays_reachable_beside_a_long_tab() {
+    let width = 900.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    let titled = [
+        ("diff", "diff"),
+        ("files", "files"),
+        ("browser", "browser"),
+        ("terminal", "terminal"),
+        (
+            "notes",
+            "Notes on why the reconnect flow keeps the old socket open",
+        ),
+    ];
+    publish_titled_inspector(&engine, &titled, "notes", 0, true);
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    sheet_chip_leaves_the_tab_row_its_room(&example, "notes");
+}
+
+/// The glass example 640 wide at 207% (eight steps of zoom in), the list
+/// put away and the inspector a sheet on a long tab, while the MC is slow:
+/// the sheet leaves no room for the chip beside the whole tab, and the
+/// toolbar is under its scrim, so the chip shows as its icon at the tab
+/// row's end, where the user can press it.
+#[test]
+fn the_glass_sheet_chip_stays_reachable_in_a_zoomed_window() {
+    let width = 640.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    Bridge::of(&engine).publish(
+        &engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": true,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": true,
+            "contentMinimumWidth": 480,
+            "zoom": 1.2_f64.powi(4),
+        }),
+    );
+    let titled = [
+        ("diff", "diff"),
+        (
+            "notes",
+            "Notes on why the reconnect flow keeps the old socket open",
+        ),
+    ];
+    publish_titled_inspector(&engine, &titled, "notes", 0, true);
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    let shown = notices(&example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    assert!(
+        lineage(&engine, notice).any(|at| text(&engine, at, "objectName") == "glassSheetNotice"),
+        "the chip is at the end of the sheet's tab row, not in the toolbar under the scrim"
+    );
+    let button =
+        find_where(&engine, notice, &|obj| presses(&engine, obj)).expect("the chip is a button");
+    assert!(reachable(&example, button), "the user can press the chip");
+}
+
+/// The glass example's chip in its toolbar, `frame` frames into a slide:
+/// the user can press it, so no overlay's scrim lies over the toolbar.
+fn toolbar_chip_in_reach(example: &Example, notice: ObjectId, frame: usize) {
+    let engine = &example.engine;
+    assert!(
+        lineage(engine, notice).any(|at| text(engine, at, "objectName") == "glassTitleBand"),
+        "the chip is in the toolbar, the sheet's tab row or the list's band, {frame} \
+         frames into the slide"
+    );
+    let button =
+        find_where(engine, notice, &|obj| presses(engine, obj)).expect("the chip is a button");
+    assert!(
+        reachable(example, button),
+        "the toolbar's chip is out of reach under the scrim {frame} frames into the slide"
+    );
+}
+
+/// The glass example's inspector sliding in as a sheet (900 wide) while the
+/// MC is slow, and out again: one chip all the way, in the sheet's tab row
+/// from the moment the sheet's scrim puts the toolbar out of reach, kept to
+/// the window's edge while the sheet slides, and back to the toolbar once
+/// the sheet has slid off it; the tab row keeps room at its end only on the
+/// frames the chip is there.
+#[test]
+fn the_glass_chip_stays_reachable_while_the_sheet_slides() {
+    let width = 900.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    let sheet = example.item("glassInspector");
+    let sheet_notice = example.item("glassSheetNotice");
+    let tab_row = glass_tab_row(&example);
+    let slide = |example: &mut Example, open: bool| {
+        let mut places = vec![!open];
+        for frame in 0..40 {
+            example.advance(16);
+            let shown = notices(example);
+            assert_eq!(
+                shown.len(),
+                1,
+                "one chip shows {frame} frames into the slide"
+            );
+            let notice = shown[0];
+            let in_sheet = lineage(&engine, notice).any(|at| at == sheet_notice);
+            if !in_sheet {
+                toolbar_chip_in_reach(example, notice, frame);
+            }
+            let (x, y) = example.at(notice);
+            let end = x + example.width(notice);
+            assert!(
+                x >= 0.0 && end <= width && y >= 0.0,
+                "the chip at {x}..{end} is in the window {frame} frames into the slide"
+            );
+            let inset = number(&engine, tab_row, "trailingInset");
+            let room = if in_sheet {
+                example.width(sheet_notice) + 8.0
+            } else {
+                0.0
+            };
+            assert_eq!(
+                inset, room,
+                "the tab row keeps room for the chip only while it shows there, {frame} \
+                 frames into the slide (the chip in the sheet: {in_sheet})"
+            );
+            if !in_sheet && example.visible(sheet) {
+                let edge = example.at(sheet).0;
+                assert!(
+                    end <= edge + 0.5,
+                    "the toolbar's chip at {x}..{end} is not under the sheet at {edge}, \
+                     {frame} frames into the slide"
+                );
+            }
+            if places.last() != Some(&in_sheet) {
+                places.push(in_sheet);
+            }
+        }
+        assert_eq!(
+            places,
+            [!open, open],
+            "the chip moves once, between the toolbar and the sheet"
+        );
+    };
+    open_inspector_on(&engine, &["diff"], "diff", 400);
+    slide(&mut example, true);
+    publish_inspector(&engine, &["diff"], "diff", 400, false);
+    slide(&mut example, false);
+}
+
+/// The glass example 640 wide, its list over the content while the MC is
+/// slow: the chip is in the list's band, where the user can press it, not
+/// in the toolbar under the scrim.
+#[test]
+fn the_glass_chip_stays_reachable_with_the_sidebar_over_the_content() {
+    let width = 640.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    let navigation = example.item("glassNavigation");
+    // The list asked for, as LayoutController publishes it.
+    Bridge::of(&engine).publish(
+        &engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": false,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": true,
+            "contentMinimumWidth": 480,
+            "zoom": 1.0,
+        }),
+    );
+    example.advance(1000);
+    assert!(
+        example.shown(navigation) && example.at(navigation).0 >= 0.0,
+        "the list lies over the content: shown {}, at {:?}, {} wide, layout {:?}",
+        example.shown(navigation),
+        example.at(navigation),
+        example.width(navigation),
+        Bridge::of(&engine).published(&engine, "layout")
+    );
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(50);
+    let shown = notices(&example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    assert!(
+        lineage(&engine, notice).any(|at| text(&engine, at, "objectName") == "glassSidebarNotice"),
+        "the chip is in the list's band"
+    );
+    let button =
+        find_where(&engine, notice, &|obj| presses(&engine, obj)).expect("the chip is a button");
+    assert!(reachable(&example, button), "the user can press the chip");
+    let (x, _) = example.at(notice);
+    let end = x + example.width(notice);
+    let list_end = example.at(navigation).0 + example.width(navigation);
+    let toggle = example.item("glassSidebarToggle");
+    let toggle_end = example.at(toggle).0 + example.width(toggle);
+    assert!(
+        x >= toggle_end && end <= list_end,
+        "the chip at {x}..{end} sits between the list's toggle (to {toggle_end}) and its \
+         edge ({list_end})"
+    );
+}
+
+/// The thread list as LayoutController publishes it for a 640-wide window:
+/// over the content, open or put away.
+fn publish_overlay_list(engine: &Engine, open: bool) {
+    Bridge::of(engine).publish(
+        engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": !open,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": true,
+            "contentMinimumWidth": 480,
+            "zoom": 1.0,
+        }),
+    );
+}
+
+/// The glass example 640 wide while the MC is slow, its list sliding in
+/// over the content and out again, frame by frame: one chip all the way,
+/// never in the toolbar while the list's scrim lies over it; in the list's
+/// band while the list is asked for, and back in the toolbar once it is put
+/// away.
+#[test]
+fn the_glass_chip_stays_reachable_while_the_list_slides() {
+    let width = 640.0;
+    let mut example = Example::install("glass", width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    publish_overlay_list(&engine, false);
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    let band = example.item("glassSidebarNotice");
+    let in_band = |example: &Example| {
+        let shown = notices(example);
+        shown.len() == 1 && lineage(&example.engine, shown[0]).any(|at| at == band)
+    };
+    assert!(!in_band(&example), "the chip starts in the toolbar");
+    for open in [true, false] {
+        publish_overlay_list(&engine, open);
+        let mut places = vec![!open];
+        for frame in 0..30 {
+            example.advance(16);
+            let shown = notices(&example);
+            assert_eq!(
+                shown.len(),
+                1,
+                "one chip shows {frame} frames into the list's slide (open: {open})"
+            );
+            let here = in_band(&example);
+            if !here {
+                toolbar_chip_in_reach(&example, shown[0], frame);
+            }
+            if places.last() != Some(&here) {
+                places.push(here);
+            }
+        }
+        assert_eq!(
+            places,
+            [!open, open],
+            "the chip moves once, between the toolbar and the list's band"
+        );
+    }
+}
+
+/// The thread header's controls, left to right, that a window shows on
+/// Linux: the terminal, details and panel toggles, then the window's buttons
+/// in its corner over the header's end.
+const HEADER_CONTROLS: [&str; 4] = [
+    "terminalToggle",
+    "threadDetailsToggle",
+    "panelToggle",
+    "windowButtons",
+];
+
+/// DefaultShell in narrow windows, a thread with a short title open in a
+/// project of the MC's (so the terminal, details and panel toggles and the
+/// window's buttons all show), while the thread's computer, with a long
+/// label, is unreachable: with the thread's environment offline (the header
+/// says "Offline" beside the title) and online, the chip in the header ends
+/// before the first of the controls, and each control is whole in the
+/// header, before the next one, where the user can press it. The chip
+/// elides, or gives its place up, rather than cover or push them out.
+#[test]
+fn the_thread_header_chip_leaves_the_header_its_controls() {
+    use crate::workspace::{project, shell_frame, thread};
+    let label = "The build server in the basement rack, behind the long hallway";
+    for offline in [true, false] {
+        let state = if offline { "offline" } else { "online" };
+        // The widths the chip is in the header at, at least one of them.
+        let mut in_header = Vec::new();
+        for width in [640.0, 760.0, 900.0] {
+            let mc = Rc::new(FakeMc::default());
+            // A frameless window, so the header's corner carries the window's
+            // buttons too.
+            let mut example = Example::install_with(
+                DEFAULT,
+                width,
+                Some(mc.clone()),
+                |shell| shell,
+                &[("theme.json", r#"{"window":{"frameless":true}}"#)],
+            );
+            let engine = example.engine.clone();
+            let mut short = thread("t1", "main", None);
+            short[3]["title"] = "Fix".into();
+            mc.frame(
+                &engine,
+                "shell",
+                "",
+                shell_frame(vec![project(serde_json::json!({})), short]),
+            );
+            Bridge::of(&engine).dispatch(
+                &engine,
+                "thread.open",
+                serde_json::json!({"key": "env-1:t1"}),
+            );
+            example.advance(1000);
+            if offline {
+                mc.frame(
+                    &engine,
+                    "shell",
+                    "",
+                    serde_json::json!({"t": "shell.mc", "mc": "a", "online": false}),
+                );
+            }
+            connected(&engine);
+            Bridge::of(&engine).publish(
+                &engine,
+                "threadComputer",
+                serde_json::json!({
+                    "kind": state,
+                    "environmentId": "env-1",
+                    "title": format!("{label} is {state}"),
+                    "detail": "",
+                    "canReconnect": true,
+                    "canDisconnect": true,
+                }),
+            );
+            example.advance(50);
+            let at = format!("{state} at {width}");
+            assert_eq!(
+                example.shown(example.item("offlineLabel")),
+                offline,
+                "the header says Offline only while it is, {at}"
+            );
+            let shown = notices(&example);
+            assert_eq!(shown.len(), 1, "one chip shows, {at}");
+            let chip = shown[0];
+            assert_eq!(
+                text(&engine, chip, "source"),
+                "computer",
+                "the chip is the computer's, {at}"
+            );
+            let toggle = example.item("threadDetailsToggle");
+            let header = lineage(&engine, toggle)
+                .find(|&at| engine.find_property(at, "tight").is_some())
+                .expect("the toggle is in the thread's header");
+            let (hx, _) = example.at(header);
+            let header_end = hx + example.width(header);
+            let span = |item: ObjectId| {
+                let (x, _) = example.at(item);
+                (x, x + example.width(item))
+            };
+            let mut before = if lineage(&engine, chip).any(|at| at == header) {
+                let (x, end) = span(chip);
+                if offline {
+                    let (_, said) = span(example.item("offlineLabel"));
+                    assert!(
+                        said <= x + 0.5,
+                        "the chip at {x}..{end} is clear of Offline, ending at {said}, {at}"
+                    );
+                }
+                in_header.push(width);
+                Some(("the chip", end))
+            } else {
+                // No room in the header for the chip's least: it is in its
+                // next place, and the controls have the header.
+                None
+            };
+            // The layout's own, not the welcome's, which has its buttons too.
+            let layout = lineage(&engine, toggle)
+                .find(|&at| engine.find_property(at, "windowButtonsInset").is_some())
+                .expect("the toggle is in the layout");
+            for name in HEADER_CONTROLS {
+                let item = find_under(&engine, layout, name)
+                    .unwrap_or_else(|| panic!("the layout has no {name}"));
+                let (x, end) = span(item);
+                assert!(
+                    example.shown(item) && on_screen(&example, item),
+                    "{name} shows, {at}"
+                );
+                assert!(
+                    x >= hx && end <= header_end + 0.5,
+                    "{name} at {x}..{end} is in the header ({hx}..{header_end}), {at}"
+                );
+                if let Some((left, left_end)) = before {
+                    assert!(
+                        left_end <= x + 0.5,
+                        "{left}, ending at {left_end}, leaves {name} at {x}..{end} clear, {at}"
+                    );
+                }
+                before = Some((name, end));
+            }
+        }
+        assert!(
+            !in_header.is_empty(),
+            "{state}, the chip is in the header at one of the widths at least"
+        );
+        eprintln!("{state}: the chip is in the header at {in_header:?}");
+    }
+}
+
+/// The chip's popover, opened with the MC slow to answer: as a click on
+/// the chip opens it, without moving the keys (on macOS a click does not
+/// focus a button).
+fn open_popover(example: &mut Example) -> ObjectId {
+    let engine = example.engine.clone();
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(50);
+    let shown = notices(example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    engine
+        .write_by_name(shown[0], "open", Value::Bool(true))
+        .unwrap();
+    example.advance(300);
+    // Each chip has its own; the one shown's.
+    let panel =
+        find_under(&engine, shown[0], "connectionNoticePanel").expect("the chip has its popover");
+    assert!(
+        engine.read_by_name(panel, "opened").to_boolean(),
+        "the chip's popover opens"
+    );
+    panel
+}
+
+/// `item`'s corners in the window, its scale included.
+fn corners(engine: &Engine, item: ObjectId) -> ((f64, f64), (f64, f64)) {
+    let map = |x: f64, y: f64| match engine.invoke_by_name(
+        item,
+        "mapToItem",
+        &[Value::Null, Value::Real(x), Value::Real(y)],
+    ) {
+        Ok(Value::Point(p)) => (p.x, p.y),
+        other => panic!("a point: {other:?}"),
+    };
+    (
+        map(0.0, 0.0),
+        map(
+            number(engine, item, "width"),
+            number(engine, item, "height"),
+        ),
+    )
+}
+
+/// At 144% in a window 640 wide the chip's popover, zoomed with the app,
+/// stays inside the window rather than running past its edges.
+#[test]
+fn the_connection_popover_fits_a_zoomed_window() {
+    let width = 640.0;
+    let mut example = Example::install(DEFAULT, width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    Bridge::of(&engine).publish(
+        &engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": true,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": false,
+            "contentMinimumWidth": 480,
+            "zoom": 1.44,
+        }),
+    );
+    example.advance(1000);
+    let panel = open_popover(&mut example);
+    assert_eq!(number(&engine, panel, "scale"), 1.44, "the popover zooms");
+    let surface = match engine.read_by_name(panel, "background") {
+        Value::Object(surface) => surface,
+        other => panic!("the popover's surface: {other:?}"),
+    };
+    let ((left, top), (right, bottom)) = corners(&engine, surface);
+    assert!(
+        left >= 0.0 && top >= 0.0 && right <= width && bottom <= HEIGHT,
+        "the zoomed popover at ({left}, {top})–({right}, {bottom}) is in a window {width}x{HEIGHT}"
+    );
+}
+
+/// The popover takes the keys when it opens, so Escape closes it while
+/// another control (the composer, say) had them.
+#[test]
+fn escape_closes_the_connection_popover() {
+    let mut example = Example::install(DEFAULT, 1360.0);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "workspace", open_thread());
+    example.advance(1000);
+    // The keys somewhere in the window, as the composer has them.
+    let elsewhere = reachable_controls(&example)
+        .into_iter()
+        .find(|&item| text(&engine, item, "objectName") != "connectionNoticeButton")
+        .expect("the window has a control");
+    engine
+        .invoke_by_name(elsewhere, "forceActiveFocus", &[])
+        .expect("focus");
+    example.advance(0);
+    assert!(
+        engine.read_by_name(elsewhere, "activeFocus").to_boolean(),
+        "{} has the keys",
+        text(&engine, elsewhere, "objectName")
+    );
+    let panel = open_popover(&mut example);
+    example.window.key(&KeyEvent::press(qt::KEY_ESCAPE));
+    example.advance(300);
+    assert!(
+        !engine.read_by_name(panel, "opened").to_boolean(),
+        "Escape closes the popover"
+    );
+}
+
+/// With no thread's header on screen (home, Settings, the pull requests,
+/// usage, a Space, the thread list put away) the chip is in another area the
+/// shell already has: DefaultShell's title band, the minimal example's title
+/// bar, a Space's title line, and for a shell with no title band (the
+/// user's copy of the terminal example) the page's own header or Settings'.
+/// Never a corner over the window's content.
+#[test]
+fn the_connection_chip_has_a_place_without_a_thread() {
+    let home = serde_json::json!({"kind": "home"});
+    let settings = serde_json::json!({"kind": "settings", "section": "general"});
+    let pull_requests = serde_json::json!({"kind": "pullRequests"});
+    let usage = serde_json::json!({"kind": "usage"});
+    let space = serde_json::json!({"kind": "space"});
+    let states: [(&str, &Json, bool); 7] = [
+        ("home", &home, false),
+        ("Settings", &settings, false),
+        ("the pull requests", &pull_requests, false),
+        ("usage", &usage, false),
+        ("a Space", &space, false),
+        ("home with the thread list put away", &home, true),
+        (
+            "the pull requests with the thread list put away",
+            &pull_requests,
+            true,
+        ),
+    ];
+    let shells: [RankedShell; 3] = [
+        (DEFAULT, placed, [1.0; 7]),
+        ("minimal", placed, [1.0; 7]),
+        ("terminal", unplaced, [2.0, 4.0, 2.0, 2.0, 1.0, 2.0, 2.0]),
+    ];
+    let width = 1360.0;
+    for (name, edit, ranks) in shells {
+        for ((state, route, collapsed), rank) in states.iter().zip(ranks) {
+            let mut example = Example::install_edited(name, width, edit);
+            let engine = example.engine.clone();
+            Bridge::of(&engine).publish(&engine, "route", (*route).clone());
+            if *collapsed {
+                Bridge::of(&engine).publish(
+                    &engine,
+                    "layout",
+                    serde_json::json!({
+                        "sidebarCollapsed": true,
+                        "sidebarWidth": 256,
+                        "sidebarMode": "full",
+                        "sidebarOverlay": false,
+                        "contentMinimumWidth": 480,
+                        "zoom": 1.0,
+                    }),
+                );
+            }
+            // The thread list's animation done before the sizes are taken.
+            example.advance(1000);
+            chip_shows_in(
+                &mut example,
+                &format!("{name} on {state}"),
+                width,
+                Area::Brick(rank),
+            );
+        }
+    }
+}
+
+/// DefaultShell on home, the thread list put away, in a window 640 wide at
+/// 500%, while the MC is slow: the title band has no room for the chip
+/// beside the window's buttons, so the chip shows under home's message, in
+/// the window, not past the window's left edge.
+#[test]
+fn the_title_band_chip_stays_in_a_zoomed_window() {
+    let width = 640.0;
+    let mut example = Example::install(DEFAULT, width);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).publish(&engine, "route", serde_json::json!({"kind": "home"}));
+    Bridge::of(&engine).publish(
+        &engine,
+        "layout",
+        serde_json::json!({
+            "sidebarCollapsed": true,
+            "sidebarWidth": 256,
+            "sidebarMode": "full",
+            "sidebarOverlay": false,
+            "contentMinimumWidth": 480,
+            "zoom": 5.0,
+        }),
+    );
+    connected(&engine);
+    slow_requests(&engine);
+    example.advance(1000);
+    let band = example.item("chromeBand");
+    assert!(example.shown(band), "home is under the title band");
+    let shown = notices(&example);
+    assert_eq!(shown.len(), 1, "one chip shows");
+    let notice = shown[0];
+    let ((x, _), (end, _)) = corners(&engine, notice);
+    assert!(
+        x >= -0.5 && end <= width + 0.5,
+        "the chip at {x}..{end} (rank {}) is in the window",
+        number(&engine, notice, "rank")
+    );
+}
+
+/// DefaultShell on home, the pull requests, usage and flows, the thread list
+/// put away, in a window 640 wide at 500%, while the MC is slow: the title
+/// band has no room for the chip, so it is in the page's own header, capped
+/// to the room that header leaves (its icon alone where that is less than
+/// its word's), and in the window.
+#[test]
+fn the_page_header_chip_stays_in_a_zoomed_window() {
+    let width = 640.0;
+    // Every page's, to see them all at once.
+    let mut outside = Vec::new();
+    for kind in ["home", "pullRequests", "usage", "flows"] {
+        let mut example = Example::install(DEFAULT, width);
+        let engine = example.engine.clone();
+        Bridge::of(&engine).publish(&engine, "route", serde_json::json!({"kind": kind}));
+        Bridge::of(&engine).publish(
+            &engine,
+            "layout",
+            serde_json::json!({
+                "sidebarCollapsed": true,
+                "sidebarWidth": 256,
+                "sidebarMode": "full",
+                "sidebarOverlay": false,
+                "contentMinimumWidth": 480,
+                "zoom": 5.0,
+            }),
+        );
+        connected(&engine);
+        slow_requests(&engine);
+        example.advance(1000);
+        let shown = notices(&example);
+        assert_eq!(shown.len(), 1, "one chip shows on {kind}");
+        let notice = shown[0];
+        assert_eq!(
+            number(&engine, notice, "rank"),
+            2.0,
+            "on {kind} the chip is in the page's header"
+        );
+        // The chip, its button and its word, where it says one.
+        let parts = ["connectionNoticeButton", "connectionNoticeStatus"]
+            .map(|name| find_under(&engine, notice, name).filter(|&item| example.shown(item)));
+        for item in std::iter::once(notice).chain(parts.into_iter().flatten()) {
+            let ((x, _), (end, _)) = corners(&engine, item);
+            if x < -0.5 || end > width + 0.5 {
+                outside.push(format!(
+                    "on {kind} {} at {x}..{end}",
+                    text(&engine, item, "objectName")
+                ));
+            }
+        }
+    }
+    assert!(
+        outside.is_empty(),
+        "the chip runs out of the window: {outside:?}"
+    );
 }
 
 #[test]
@@ -1055,10 +2356,14 @@ fn the_minimal_example_draws_its_title_bar_at_the_top() {
             "at {width}"
         );
         assert!(example.shown(example.centre()), "at {width}");
-        // Not connected: its notice shows under the title bar, not over the title.
-        let notice = example.item("minimalConnectionNotice");
-        assert!(example.shown(notice), "at {width}");
-        assert!(example.at(notice).1 >= MAC_TITLE_BAR, "at {width}");
+        // Not connected, and no thread's header: the chip is in the title
+        // bar, beside the title rather than over it.
+        let shown = notices(&example);
+        assert_eq!(shown.len(), 1, "at {width}");
+        assert!(
+            lineage(&example.engine, shown[0]).any(|at| at == bar),
+            "at {width}, the chip is in the title bar"
+        );
         fits(&example, width);
     }
 }
@@ -1072,7 +2377,8 @@ fn with_thread_open(width: f64) -> Example {
 fn with_thread_open_and(width: f64, files: &[(&str, &str)]) -> Example {
     use crate::workspace::{project, shell_frame, thread};
     let mc = Rc::new(FakeMc::default());
-    let mut example = Example::install_with("folders", width, Some(mc.clone()), files);
+    let mut example =
+        Example::install_with("folders", width, Some(mc.clone()), |shell| shell, files);
     let engine = example.engine.clone();
     mc.frame(
         &engine,

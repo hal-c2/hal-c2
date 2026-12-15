@@ -21,23 +21,40 @@ fn examples() -> PathBuf {
 }
 
 /// `shell` ("default", or an example's name) as the window: the example's
-/// shell.qml, made on the checkout's bricks in the world's engine.
+/// shell.ljos or shell.qml, made on the checkout's bricks in the world's engine.
 fn shell_window(world: &mut World, shell: &str) -> Outcome<Brick> {
     expect!(
         world.part::<brick::Shown>().0.is_none(),
         "the window is already drawn"
     );
+    // An example is its shell.ljos or shell.qml, as the app loads either
+    // from a user's config; a .ljos is compiled beside the window's probe
+    // as `ExampleShell` and the probe shows it.
+    let mut files: Vec<(&str, String)> = Vec::new();
     let qml = if shell == "default" {
         "import HalC2.Bricks\nDefaultShell { width: 1200; height: 800 }\n".to_owned()
     } else {
-        let path = examples().join(shell).join("shell.qml");
-        std::fs::read_to_string(&path)
-            .map_err(|e| Failure(format!("no example shell at {}: {e}", path.display())))?
+        let dir = examples().join(shell);
+        let ljos = dir.join("shell.ljos");
+        let path = if ljos.exists() {
+            ljos
+        } else {
+            dir.join("shell.qml")
+        };
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| Failure(format!("no example shell at {}: {e}", path.display())))?;
+        if path.extension().is_some_and(|e| e == "ljos") {
+            files.push(("ExampleShell.ljos", text));
+            "import HalC2.Bricks\nExampleShell { width: 1200; height: 800 }\n".to_owned()
+        } else {
+            text
+        }
     };
     if !world.client_ready() {
         world.connect()?;
     }
-    let brick = Brick::new(world, &qml, SIZE.0, SIZE.1)?;
+    let extra: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let brick = Brick::with_files(world, &qml, &extra, SIZE.0, SIZE.1)?;
     world.part::<brick::Shown>().0 = Some(brick);
     world.sync()?;
     Ok(brick)

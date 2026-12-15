@@ -148,6 +148,13 @@ Rectangle {
                 text: qsTr("Settings")
                 color: nav.foreground
                 font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+
+            // The window's connection while Settings hides the thread's header.
+            ConnectionNotice {
+                rank: 4
+                Layout.alignment: Qt.AlignVCenter
             }
         }
 
