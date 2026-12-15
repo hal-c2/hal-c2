@@ -72,11 +72,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     resets both. The clock the reset is read against is the test's (`:github_clock`),
     moved by `tick`;
   - a review its repository posts on its own (`auto`) that waits because the laptop
-    did not answer or was restarting is posted again by a later look, up to three
-    times and at most once per poll interval, however many looks come between (a
-    burst of them spends one), then left waiting; a look the rate limit cut short
-    retries none; one the user published is never retried, and a published review is
-    never posted twice. This holds whatever the laptop is called, even a name (which
+    did not answer or was restarting, or because GitHub failed its post with a hiccup
+    (`hiccup`: a 502 that lost the post, or an answer cut off after the post landed),
+    is posted again by a later look, up to three times and at most once per poll
+    interval, however many looks come between (a burst of them spends one), then left
+    waiting; a look the rate limit cut short retries none; one the user published is
+    never retried, and a published review is never posted twice, one whose answer was
+    cut off included. This holds whatever the laptop is called, even a name (which
     its error carries) holding what a rate limit says, such as `laptop429`.
   """
   use ExUnit.Case, async: false
@@ -353,6 +355,55 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     )
   end
 
+  # #2727: GitHub's hiccup left an automatic post waiting for the user for good. A
+  # retry posts one the hiccup lost, and finds one that landed though its answer was
+  # cut off, posting it no second time.
+  test "a post a GitHub hiccup lost is posted again by a later look" do
+    replay(
+      [
+        {:hiccup, [:lost]},
+        {:report, [{"acme/api#1", 1}]},
+        {:refresh, []},
+        {:hiccup, [nil]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []}
+      ],
+      auto: true
+    )
+  end
+
+  test "a post that landed though GitHub's answer was cut off is not posted again" do
+    replay(
+      [
+        {:hiccup, [:landed]},
+        {:report, [{"acme/api#1", 1}]},
+        {:hiccup, [nil]},
+        {:refresh, []}
+      ],
+      auto: true
+    )
+  end
+
+  # A GitHub that keeps failing is retried up to the bound, then left to the user.
+  test "a post GitHub keeps failing is left to the user past the retry bound" do
+    replay(
+      [
+        {:hiccup, [:lost]},
+        {:report, [{"acme/api#1", 1}]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:tick, [3600]},
+        {:refresh, []},
+        {:hiccup, [nil]},
+        {:tick, [3600]},
+        {:refresh, []}
+      ],
+      auto: true
+    )
+  end
+
   # The name the laptop goes by, which a peer's error names: an ordinary one, or one
   # holding what a rate limit says (as an MC's node name with `429` in it does).
   defp machines, do: frequency([{2, "laptop"}, {1, "laptop429"}, {1, "quota-mini"}])
@@ -412,7 +463,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # take until let go; `handing`: the key of the review it holds the take of and
   # whether the user stopped it meanwhile (`{key, stopped}`), or nil; `failures`: the
   # runs that failed in a row, three of which pause the queue; `paused_by`: `:limit`
-  # or `:failures`, why it is paused.
+  # or `:failures`, why it is paused. `hiccup`: how GitHub fails a post, if it does:
+  # `:lost` (a 502, the post never reached it) or `:landed` (the post reached it, the
+  # answer was cut off).
   #
   # The plugin reviews every new head of both pull requests on its own, one at a time,
   # and keeps reviews for the user to publish. Its first look finds both at head 1. The
@@ -454,7 +507,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       backoff: 1,
       until: nil,
       problem: nil,
-      rate: false
+      rate: false,
+      hiccup: nil
     })
   end
 
@@ -486,8 +540,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     # Mostly a review that can be published.
     waiting = for {key, %{status: :waiting}} <- m.reviews, do: key
 
-    # A review its repository posts on its own, which a peer could not answer for: the
-    # next looks retry it, so the peer is made to answer, or not.
+    # A review its repository posts on its own, which a peer could not answer for or
+    # GitHub failed: the next looks retry it, so the peer is made to answer, or not, and
+    # GitHub to take it, or not.
     retrying =
       for {key, %{status: :waiting, auto: true, publish_error: true}} <- m.reviews, do: key
 
@@ -562,6 +617,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
          {:call, __MODULE__, :restarting, [not m.restarting]}},
         {if(m.silent or retrying != [], do: 4, else: 1),
          {:call, __MODULE__, :silent, [not m.silent]}},
+        {if(m.hiccup != nil or retrying != [], do: 4, else: 1),
+         {:call, __MODULE__, :hiccup, [if(m.hiccup, do: nil, else: oneof([:lost, :landed]))]}},
         if(m.laptop,
           do: {if(left?, do: 6, else: 1), {:call, __MODULE__, :disconnect, []}},
           else: {4, {:call, __MODULE__, :reconnect, []}}
@@ -688,6 +745,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # A laptop that does not answer says nothing when it answers again.
   defp step(m, {:call, _, :silent, [on]}), do: {%{m | silent: on}, :ok}
+
+  defp step(m, {:call, _, :hiccup, [kind]}), do: {%{m | hiccup: kind}, :ok}
 
   # What a look had left to the laptop and the laptop had not started is looked at
   # again once it is gone; a commit it started stays its own.
@@ -850,6 +909,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {put_review(m, key, %{r | status: :published, publish_error: false, retries: 0}),
          :on_github}
 
+      # GitHub's hiccup: the post waits, though one whose answer was cut off landed.
+      m.hiccup == :lost ->
+        {put_review(m, key, %{r | publish_error: true}), :error}
+
+      m.hiccup == :landed ->
+        m = put_review(m, key, %{r | publish_error: true})
+        {%{m | posts: m.posts ++ [{key, reviewed}]}, :error}
+
       true ->
         m = put_review(m, key, %{r | status: :published, publish_error: false, retries: 0})
         {%{m | posts: m.posts ++ [{key, reviewed}]}, :ok}
@@ -857,10 +924,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   # Every look but one a rate limit cut short tries again the post of a review its
-  # repository publishes on its own that a peer could not answer for, up to
-  # `@peer_publish_retries` times and once per poll interval, so a burst of looks spends
-  # one retry; one the user published, or one that waits for a reason other than the
-  # peer, is left to the user.
+  # repository publishes on its own that a peer could not answer for or GitHub failed
+  # with a hiccup, up to `@peer_publish_retries` times and once per poll interval, so a
+  # burst of looks spends one retry; one the user published is left to the user.
   defp republish(%{rate: true} = m), do: m
 
   defp republish(m) do
@@ -1677,6 +1743,15 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp reply({:ok, _}), do: :ok
   defp reply({:error, _}), do: :error
 
+  # GitHub failing every post from now on: `:lost` with a 502, the post never reaching
+  # it; `:landed` with an answer cut off, the post on it; nil not at all. The posts made
+  # so far are sorted into those GitHub has and those it lost first.
+  def hiccup(kind) do
+    calls()
+    Process.put(:cr_hiccup, kind)
+    observe(:ok)
+  end
+
   defp tid(key, k), do: Enum.at(Process.get(:cr_tids)[key] || [], k - 1)
 
   # --- observing --------------------------------------------------------------------------
@@ -1822,10 +1897,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # Every review posted to the fake GitHub: `{key, head}`.
   defp posts do
-    fx_path("calls.jsonl")
-    |> File.read!()
-    |> String.split("\n", trim: true)
-    |> Enum.map(&JSON.decode!/1)
+    calls()
     |> Enum.flat_map(fn call ->
       args = Enum.join(call["args"] || [], " ")
 
@@ -1838,8 +1910,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # The body of every review posted to the fake GitHub: `{key, body}`.
   defp posted_bodies do
-    for line <- fx_path("calls.jsonl") |> File.read!() |> String.split("\n", trim: true),
-        call = JSON.decode!(line),
+    for call <- calls(),
         [_, number] <-
           [
             Regex.run(
@@ -1848,6 +1919,22 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             )
           ],
         do: {"acme/api##{number}", JSON.decode!(call["stdin"])["body"]}
+  end
+
+  # The calls made to the fake GitHub, but those `hiccup(:lost)` lost: each call logged
+  # since the last read was made under the hiccup there is now.
+  defp calls do
+    lines = fx_path("calls.jsonl") |> File.read!() |> String.split("\n", trim: true)
+    seen = Process.get(:cr_lines, 0)
+
+    lost =
+      if Process.get(:cr_hiccup) == :lost,
+        do: MapSet.union(Process.get(:cr_lost), MapSet.new(seen..(length(lines) - 1)//1)),
+        else: Process.get(:cr_lost)
+
+    Process.put(:cr_lost, lost)
+    Process.put(:cr_lines, length(lines))
+    for {line, i} <- Enum.with_index(lines), i not in lost, do: JSON.decode!(line)
   end
 
   defp take_messages do
@@ -2267,6 +2354,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     Process.put(:cr_tids, %{})
     Process.put(:cr_problems, [])
     Process.put(:cr_github, [])
+    Process.put(:cr_hiccup, nil)
+    Process.put(:cr_lost, MapSet.new())
+    Process.put(:cr_lines, 0)
     put_world(Map.new(@keys, &{&1, 1}))
 
     HalC2.Prop.start_services([
@@ -2452,12 +2542,29 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         details ++
         trust(world) ++
         activity ++
-        [permissions, %{"args" => ["--method POST", "pulls/"], "stdout" => "{}"}]
+        [permissions, post_rule(Process.get(:cr_hiccup))]
 
     path = fx_path("rules.json")
     File.write!(path <> ".tmp", JSON.encode!(rules))
     File.rename!(path <> ".tmp", path)
   end
+
+  # A post to GitHub, which a hiccup fails: lost at a gateway, or cut off on its way back.
+  defp post_rule(nil), do: %{"args" => ["--method POST", "pulls/"], "stdout" => "{}"}
+
+  defp post_rule(:lost),
+    do: %{
+      "args" => ["--method POST", "pulls/"],
+      "exit" => 1,
+      "stderr" => "gh: HTTP 502: Bad Gateway (https://api.github.com/repos/acme/api/pulls)\n"
+    }
+
+  defp post_rule(:landed),
+    do: %{
+      "args" => ["--method POST", "pulls/"],
+      "exit" => 1,
+      "stderr" => "gh: unexpected end of JSON input\n"
+    }
 
   # Who stands behind each pull request: octocat, a member of the repository, who
   # also supplied its commits. Each trust read compares the base with the head too,

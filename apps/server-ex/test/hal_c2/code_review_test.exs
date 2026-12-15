@@ -6253,6 +6253,108 @@ defmodule HalC2.CodeReviewTest do
     assert posts(context) == []
   end
 
+  # #2727: a post GitHub answered with a cut-off answer, a 5xx or a timeout waited for
+  # the user for good, though trying again may get past it.
+  test "an automatic post a GitHub hiccup turned away is tried again on a later look",
+       context do
+    hiccup!(context, "gh: unexpected end of JSON input\n")
+    save_settings(%{"publishing" => "automatic"})
+    report_automatic()
+
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "Pull request operation submitReview failed: unexpected end of JSON input"
+    assert [_] = posts(context)
+
+    rules!(context, head: 1)
+    refresh()
+
+    assert %{"status" => "published", "publishError" => nil} = review()
+    assert [_, _] = posts(context)
+  end
+
+  test "an automatic post that reached GitHub though its answer was cut off is not posted again",
+       context do
+    hiccup!(context, "gh: unexpected end of JSON input\n")
+    save_settings(%{"publishing" => "automatic"})
+    report_automatic()
+    assert %{"status" => "waiting", "reviewedSha" => reviewed} = review()
+
+    marker = "<!-- hal-c2-code-review:#{@key}@#{reviewed} -->"
+    landed = %{"author" => %{"login" => "monalisa"}, "body" => "Looks right.\n\n#{marker}"}
+    rules!(context, head: 1, reviews: [landed])
+    refresh()
+
+    assert %{"status" => "published", "publishNote" => note} = review()
+    assert note =~ "already on the pull request"
+    assert [_] = posts(context)
+  end
+
+  test "an automatic post GitHub keeps failing is retried a bounded number of times then waits for the user",
+       context do
+    clock = peer_clock()
+    hiccup!(context, "gh: HTTP 502: Bad Gateway (https://api.github.com/repos/acme/api)\n")
+    save_settings(%{"publishing" => "automatic", "pollMinutes" => 4})
+    report_automatic()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "HTTP 502"
+
+    # The first retry is at the next look, a look within the poll interval spends none.
+    refresh()
+    refresh()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 1
+
+    for expected <- 2..3 do
+      :atomics.add(clock, 1, 4 * 60_000)
+      refresh()
+      assert :sys.get_state(@server).reviews[@key]["publishRetries"] == expected
+    end
+
+    # GitHub answers again, but the retries are spent.
+    rules!(context, head: 1)
+    :atomics.add(clock, 1, 4 * 60_000)
+    refresh()
+    assert %{"status" => "waiting", "publishError" => ^error} = review()
+    assert length(posts(context)) == 4
+
+    assert {:ok, _} = call("publish", seen())
+    assert %{"status" => "published", "publishError" => nil} = review()
+  end
+
+  test "an automatic post GitHub refuses waits for the user", context do
+    hiccup!(context, "gh: Unprocessable Entity (HTTP 422)\n")
+    save_settings(%{"publishing" => "automatic"})
+    report_automatic()
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "HTTP 422"
+
+    refresh()
+    assert %{"status" => "waiting", "publishError" => ^error} = review()
+    assert :sys.get_state(@server).reviews[@key]["publishRetries"] == 0
+    assert [_] = posts(context)
+  end
+
+  # Every post of a review to pull request #1 fails with `stderr` until the rules are
+  # written again.
+  defp hiccup!(context, stderr) do
+    file = Path.join(context.dir, "rules.json")
+    failing = %{"args" => ["--method POST", "pulls/1/reviews"], "exit" => 1, "stderr" => stderr}
+    File.write!(file, JSON.encode!([failing | JSON.decode!(File.read!(file))]))
+  end
+
+  # A review of #1 the agent reported, posted on its own as the settings say.
+  defp report_automatic do
+    review = start_review()
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+  end
+
   # The clock the plugin reads the time against, which only the test moves.
   defp peer_clock do
     clock = :atomics.new(1, signed: true)

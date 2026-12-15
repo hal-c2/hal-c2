@@ -723,6 +723,20 @@ defmodule HalC2.PullRequests do
     }
   end
 
+  @doc """
+  Whether `detail`, a host's failure, is one trying again may get past: a 5xx, a
+  timeout, an answer cut off, a connection dropped or refused, a host name that did not
+  resolve. A refusal (a 4xx, GraphQL's "Could not resolve to a ...") is not, even
+  when the name it quotes reads like one (a repository called `timeout`).
+  """
+  def transient?(detail) when is_binary(detail),
+    do:
+      not (detail =~ ~r/HTTP 4\d\d|Could not resolve to an? /) and
+        detail =~
+          ~r/HTTP 5\d\d|timed? ?out|did not answer in time|unexpected end of JSON|unexpected EOF|deadline exceeded|connection (reset|refused)|temporarily unavailable|could not resolve host|no such host/i
+
+  def transient?(_detail), do: false
+
   # A host's failure in words a user can act on; what matches nothing here is the
   # host's own text (a plugin's "not running", the CLI requirements).
   defp phrase(detail, project) do
@@ -736,8 +750,7 @@ defmodule HalC2.PullRequests do
       detail =~ ~r/HTTP 429|rate limit/i ->
         "#{host}'s rate limit was reached. Try again in a few minutes."
 
-      detail =~
-          ~r/HTTP 5\d\d|timed? ?out|did not answer in time|unexpected end of JSON|deadline exceeded|connection (reset|refused)|temporarily unavailable|could not resolve|no such host/i ->
+      transient?(detail) ->
         "#{host} did not answer in time. Try again."
 
       detail =~ ~r/HTTP 401|bad credentials/i ->
