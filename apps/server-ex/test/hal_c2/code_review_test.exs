@@ -3704,6 +3704,50 @@ defmodule HalC2.CodeReviewTest do
     send(held, :release)
   end
 
+  # #2725: the plugin was away far longer than a machine remembers a withdrawn take,
+  # and the laptop's take was answered meanwhile, to no one. The stopped review keeps
+  # the laptop's withdrawal until the laptop answers it, so the plugin coming back
+  # however late tells it, and once answered never again.
+  @tag :laptop
+  test "a review stopped while another machine holds its take is untaken there after a long absence",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+
+    pid = Process.whereis(@server)
+    {:parent, sup} = Process.info(pid, :parent)
+    :ok = :sys.suspend(sup)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, Wait.ms()
+
+    # The take answers to no one, and the laptop keeps the review.
+    answered = Process.monitor(held)
+    send(held, :release)
+    assert_receive {:DOWN, ^answered, :process, ^held, _}, Wait.ms()
+    assert :erpc.call(laptop.node, :persistent_term, :get, [:taken])["ask"] == ask
+
+    file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+    saved = file |> File.read!() |> JSON.decode!()
+    long_ago = DateTime.utc_now() |> DateTime.add(-11, :minute) |> DateTime.to_iso8601()
+    File.write!(file, JSON.encode!(put_in(saved, ["reviews", @key, "finishedAt"], long_ago)))
+    refute_received {:untaken, _}
+    :ok = :sys.resume(sup)
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+    refute_received {:untaken, _}
+  end
+
   # The other half of #2583: a machine that comes to open sandboxes tells its peers at
   # its next look, once; one that could all along says so at its start.
   @tag :laptop
