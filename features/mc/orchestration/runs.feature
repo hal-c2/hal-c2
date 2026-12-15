@@ -496,7 +496,7 @@ Feature: Runs and turns
     Then the partial answer stays in the failed run
     And the run is marked failed
 
-  @backlog @mc
+  @mc
   Scenario: Late updates from an attempt that was replaced are ignored
     Given a turn of "t1" was restarted as a new attempt
     When the first attempt reports a late change to the run or to its provider conversation
@@ -919,7 +919,7 @@ Feature: Runs and turns
 
   # Upstream #35013: if reading recovery state threw a transient storage error while resuming a run,
   # the recovery fiber died and left the thread stuck in "starting" forever.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A run whose recovery state cannot be read retries and then settles as failed
     Given a thread has a run left in "starting" state when recovery runs
     When reading its recovery state fails transiently
@@ -962,17 +962,17 @@ Feature: Runs and turns
     Then every client counts those five minutes in the run's elapsed time
 
   # Upstream #32349: the next turn no longer waits for the previous turn's git status refresh.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: The next turn can start during the previous Git status refresh
     Given a turn has finished its checkpoint and the Git status refresh is still pending
     When a follow-up is ready to run
     Then the follow-up starts without waiting for the refresh
 
   # Upstream #34639: turn recovery covers interrupted and cancelled runs' abandoned turns.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A follow-up recovers abandoned turns on superseded attempts
     Given a run that was <state> left a provider turn running on an earlier attempt
-    When the user sends a follow-up
+    When the user sends a follow-up on that thread
     Then the MC stops the abandoned turn before starting the follow-up
 
     Examples:
