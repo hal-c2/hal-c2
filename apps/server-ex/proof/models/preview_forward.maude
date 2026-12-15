@@ -3,8 +3,10 @@ sload model-checker
 --- A forwarded dev server, HalC2.PreviewForward: the client's MC b listens for the
 --- browser (Listener) and carries one connection (a Pipe pair) to the thread's MC a,
 --- whose Grant lets it dial the dev server while the thread's tab names the port.
---- Bytes move in chunks, each acked, with at most `win` unacked a way. The browser and
---- the dev server write and close; the tab closes; and one fault may strike: the
+--- Bytes move in chunks, each acked, with at most `win` unacked a way; each pipe writes
+--- the chunks it gets from a writer of its own, which acks them. A bounded dev server
+--- holds at most `cap` chunks unread a way, and writes before it reads; else it reads
+--- all it is sent. The browser and the dev server write and close; the tab closes; and one fault may strike: the
 --- listener or the grant is killed, an MC stops, or the MCs part.
 --- proof/hal_c2/preview_forward_proof_test.exs maps it to the code and checks it.
 ---
@@ -25,6 +27,8 @@ mod PREVIEW-FORWARD is
   --- The listener and the browser's pipe, on b; the grant, the dev server's pipe, and
   --- HalC2.Preview, which sends the grant its tab's changes, on a.
   ops l pa g pd pv : -> Pid [ctor] .
+  --- Each pipe's writer, on its MC.
+  ops wa wd : -> Pid [ctor] .
 
   op node : Pid -> Node .
   eq node(l) = b .
@@ -32,21 +36,28 @@ mod PREVIEW-FORWARD is
   eq node(g) = a .
   eq node(pd) = a .
   eq node(pv) = a .
+  eq node(wa) = b .
+  eq node(wd) = a .
+
+  op w : Pid -> Pid .
+  eq w(pa) = wa .
+  eq w(pd) = wd .
 
   op peer : Pid -> Pid .
   eq peer(pa) = pd .
   eq peer(pd) = pa .
 
   --- Not started; a listener asking for its grant, or the browser's pipe handed its
-  --- socket; a pipe in its dial call (pa) or dialing the dev server (pd); running; ended.
-  ops idle asking dialing up dead : -> Life [ctor] .
+  --- socket; a pipe in its dial call (pa) or dialing the dev server (pd); running; its
+  --- writer writing what is left once the other end has gone; ended.
+  ops idle asking dialing up closing dead : -> Life [ctor] .
 
   --- The kinds of fault: the listener or the grant killed, an MC stopped, the MCs parted.
   ops killing stopping parting : -> Fault [ctor] .
 
   --- pa's dial call to the grant and its answer; a chunk and its ack; a monitor's
-  --- DOWN; the tab's change, from HalC2.Preview.
-  ops dq ack dn ev : -> Msg [ctor] .
+  --- DOWN; the tab's change, from HalC2.Preview; a pipe's word to its writer to finish.
+  ops dq ack dn ev cl : -> Msg [ctor] .
   op dr : Bool -> Msg [ctor] .
   op dt : Nat -> Msg [ctor] .
   op nomsg : -> Msgs [ctor] .
@@ -61,9 +72,9 @@ mod PREVIEW-FORWARD is
   op pp : Pid Life Nat Bool Nat -> Item [ctor] .
   --- A pipe's socket and the app at its other end, the browser's for pa, the dev
   --- server's for pd: the chunks the app has left to write, has written, the pipe has
-  --- read, and the app got from the pipe; whether the app closed its end; whether the
-  --- pipe's end is open.
-  op sk : Pid Nat Nat Nat Nat Bool Bool -> Item [ctor] .
+  --- read, the pipe has written to the app, and the app has read; whether the app closed
+  --- its end; whether the pipe's end is open. (The browser reads all it is sent.)
+  op sk : Pid Nat Nat Nat Nat Nat Bool Bool -> Item [ctor] .
   --- The browser about to connect, with chunks to write, and the dev server's; its
   --- connection waiting to be accepted; the dev server's chunks until it is dialed.
   op wants : Nat Nat -> Item [ctor] .
@@ -76,6 +87,9 @@ mod PREVIEW-FORWARD is
   --- came out of order.
   op tab : Bool -> Item [ctor] .
   op win : Nat -> Item [ctor] .
+  op cap : Nat -> Item [ctor] .
+  --- The code before #2621: a pipe waits in its writer's write.
+  op inline : -> Item [ctor] .
   op budget : Nat -> Item [ctor] .
   op may : Fault -> Item [ctor] .
   ops fault split oops : -> Item [ctor] .
@@ -87,9 +101,9 @@ mod PREVIEW-FORWARD is
 
   vars P Q : Pid .
   vars X Y XA XD : Life .
-  vars U U' UA UD I I' IA ID J K K' Wr Wr' R R' Gt Gt' N M F W : Nat .
-  vars A A' AA AD S O : Bool .
-  vars L L1 L2 L3 L4 L5 L6 : Msgs .
+  vars U U' UA UD I I' IA ID J K K' Wr Wr' R R' Gt Gt' Cn Cn' N M F W : Nat .
+  vars A A' AA AD S S' O O' : Bool .
+  vars L L1 L2 L3 L4 L5 L6 L7 L8 : Msgs .
   var Ms : Msg .
   var C : Conf .
   var E : Item .
@@ -109,12 +123,31 @@ mod PREVIEW-FORWARD is
    = { lst(asking) grt(idle) pp(pa, idle, 0, false, 0) pp(pd, idle, 0, false, 0)
        wants(N, M) tab(true) win(W) budget(F) C
        ln(pa, pd, nomsg) ln(pd, pa, nomsg) ln(pa, g, nomsg) ln(g, pa, nomsg)
-       ln(g, l, nomsg) ln(l, g, nomsg) ln(pv, g, nomsg) } .
+       ln(g, l, nomsg) ln(l, g, nomsg) ln(pv, g, nomsg)
+       ln(pa, wa, nomsg) ln(pd, wd, nomsg) ln(wa, pd, nomsg) ln(wd, pa, nomsg) } .
+
+  --- A dev server with room for one chunk a way.
+  op bounded : Sys -> Sys .
+  eq bounded({ C }) = { cap(1) C } .
+  op inlined : Sys -> Sys .
+  eq inlined({ C }) = { inline C } .
+
+  --- Whether P's app has room for a chunk it was sent: the browser and an unbounded dev
+  --- server always do.
+  op room : Pid Nat Nat Conf -> Bool .
+  eq room(pd, Gt, Cn, cap(N) C) = Gt < Cn + N .
+  eq room(P, Gt, Cn, C) = true [owise] .
+  --- Whether P's app can write: its pipe reads the bytes, or a bounded dev server has
+  --- fewer than `cap` chunks unread.
+  op roomy : Pid Nat Nat Conf -> Bool .
+  eq roomy(pd, Wr, R, cap(N) C) = Wr < R + N .
+  eq roomy(P, Wr, R, C) = true [owise] .
 
   op alive : Life -> Bool .
   eq alive(asking) = true .
   eq alive(dialing) = true .
   eq alive(up) = true .
+  eq alive(closing) = true .
   eq alive(idle) = false .
   eq alive(dead) = false .
 
@@ -138,14 +171,15 @@ mod PREVIEW-FORWARD is
   eq tell(P, Q, false, C) = C .
 
   op cutAll : Conf -> Conf .
-  eq cutAll(ln(pa, pd, L1) ln(pd, pa, L2) ln(pa, g, L3) ln(g, pa, L4) ln(g, l, L5) ln(l, g, L6) C)
+  eq cutAll(ln(pa, pd, L1) ln(pd, pa, L2) ln(pa, g, L3) ln(g, pa, L4) ln(g, l, L5) ln(l, g, L6)
+            ln(wa, pd, L7) ln(wd, pa, L8) C)
    = ln(pa, pd, nomsg) ln(pd, pa, nomsg) ln(pa, g, nomsg) ln(g, pa, nomsg)
-     ln(g, l, nomsg) ln(l, g, nomsg) C .
+     ln(g, l, nomsg) ln(l, g, nomsg) ln(wa, pd, nomsg) ln(wd, pa, nomsg) C .
 
   --- ending ----------------------------------------------------------------------------
 
   op close : Pid Conf -> Conf .
-  eq close(P, sk(P, K, Wr, R, Gt, S, true) C) = sk(P, K, Wr, R, Gt, S, false) C .
+  eq close(P, sk(P, K, Wr, R, Gt, Cn, S, true) C) = sk(P, K, Wr, R, Gt, Cn, S, false) C .
   eq close(P, C) = C [owise] .
 
   --- Whether a pipe's peer, at life Y, monitors it: pd monitors pa from its start, pa
@@ -154,7 +188,8 @@ mod PREVIEW-FORWARD is
   eq watched(pa, Y) = alive(Y) .
   eq watched(pd, Y) = Y == up .
 
-  --- A pipe ends: its socket closes, and a peer that monitors it is told.
+  --- A pipe ends: its socket closes, and a peer that monitors it is told. Its writer,
+  --- linked, ends with it.
   op stop : Pid Conf -> Conf .
   ceq stop(P, pp(P, X, U, A, I) pp(Q, Y, U', A', I') C)
    = pp(P, dead, U, A, I) pp(Q, Y, U', A', I')
@@ -184,7 +219,7 @@ mod PREVIEW-FORWARD is
   --- The browser connects; the listener accepts and hands the socket to a pipe.
   rl [connect] : lst(up) wants(N, M) => lst(up) pend(N) dev(M) .
   rl [accept] : lst(up) pend(N) pp(pa, idle, 0, false, 0)
-    => lst(up) pp(pa, asking, 0, false, 0) sk(pa, N, 0, 0, 0, false, true) .
+    => lst(up) pp(pa, asking, 0, false, 0) sk(pa, N, 0, 0, 0, 0, false, true) .
   --- No listener accepts it: the connection is refused.
   rl [reset] : lst(dead) pend(N) => lst(dead) .
 
@@ -203,42 +238,79 @@ mod PREVIEW-FORWARD is
   --- PreviewForward.dial/2 to a grant that has ended: the call exits, the answer fails.
   rl [dial-gone] : { grt(dead) ln(pa, g, dq ; L) C } => { grt(dead) send(g, pa, dr(false), ln(pa, g, L) C) } .
 
-  --- pa gets its answer: it monitors pd (a DOWN at once if pd has ended) and arms.
+  --- pa gets its answer: it monitors pd (a DOWN at once if pd has ended), starts its
+  --- writer and arms.
   rl [answer] : { pp(pa, dialing, 0, false, 0) ln(g, pa, dr(true) ; L) pp(pd, Y, U, A, I) C }
     => { pp(pa, up, 0, true, 0) ln(g, pa, L) pp(pd, Y, U, A, I)
          (if alive(Y) then C else send(pd, pa, dn, C) fi) } .
   rl [answer-failed] : { pp(pa, dialing, 0, false, 0) ln(g, pa, dr(false) ; L) C }
     => { stop(pa, pp(pa, dialing, 0, false, 0) ln(g, pa, L) C) } .
 
-  --- Pipe handle_continue {:dial, _}: the dev server answers, or nothing listens.
-  rl [dial] : pp(pd, dialing, 0, false, 0) dev(M) => pp(pd, up, 0, true, 0) sk(pd, M, 0, 0, 0, false, true) .
+  --- Pipe handle_continue {:dial, _}: the dev server answers, or nothing listens; pd
+  --- starts its writer and arms.
+  rl [dial] : pp(pd, dialing, 0, false, 0) dev(M) => pp(pd, up, 0, true, 0) sk(pd, M, 0, 0, 0, 0, false, true) .
   rl [dial-refused] : { pp(pd, dialing, 0, false, 0) C } => { stop(pd, pp(pd, dialing, 0, false, 0) C) } .
 
-  --- Pipe {:tcp, _, _}: an armed pipe reads a chunk (its socket's buffer is one chunk),
-  --- sends it on, and arms again while fewer than `win` are unacked.
-  crl [tcp] : { pp(P, up, U, true, I) sk(P, K, Wr, R, Gt, S, true) win(W) C }
-    => { pp(P, up, s U, s U < W, I) sk(P, K, Wr, s R, Gt, S, true) win(W) send(P, peer(P), dt(s R), C) }
-    if R < Wr .
+  --- Whether pipe P can take a message: always, unless it waits in its writer's write,
+  --- as the code before #2621 did, while a chunk it was sent is unwritten.
+  op free : Pid Conf -> Bool .
+  ceq free(P, inline ln(P, Q, L) C) = false if Q == w(P) and dts(L) > 0 .
+  eq free(P, C) = true [owise] .
 
-  --- Pipe {:preview_forward, :data, _}: the chunk is written to the app and acked; an
-  --- app that has closed its end refuses it, and the chunk is dropped and acked.
-  crl [data] : { pp(P, up, U, A, I) ln(Q, P, dt(J) ; L) sk(P, K, Wr, R, Gt, S, true) C }
-    => { pp(P, up, U, A, J) ln(Q, P, L) sk(P, K, Wr, R, if S then Gt else s Gt fi, S, true)
-         (if J == s I then empty else oops fi) send(P, Q, ack, C) }
-    if Q == peer(P) .
+  --- Pipe {:tcp, _, _}: an armed pipe reads a chunk (its socket's buffer is one chunk),
+  --- sends it on, and arms again while fewer than `win` are unacked. Once the other end
+  --- has gone it drops what it reads, and arms again, so an app that writes before it
+  --- reads gets to read what the writer has left.
+  crl [tcp] : { pp(P, up, U, true, I) sk(P, K, Wr, R, Gt, Cn, S, true) win(W) C }
+    => { pp(P, up, s U, s U < W, I) sk(P, K, Wr, s R, Gt, Cn, S, true) win(W) send(P, peer(P), dt(s R), C) }
+    if R < Wr and free(P, C) .
+  crl [tcp] : { pp(P, closing, U, true, I) sk(P, K, Wr, R, Gt, Cn, S, true) C }
+    => { pp(P, closing, U, true, I) sk(P, K, Wr, s R, Gt, Cn, S, true) C }
+    if R < Wr and free(P, C) .
+
+  --- Whether P's writer can wait in its writes: only a bounded dev server's can.
+  op waits : Pid Conf -> Bool .
+  eq waits(pd, cap(N) C) = true .
+  eq waits(P, C) = false [owise] .
+
+  --- Pipe {:preview_forward, :data, _}: the chunk goes to the pipe's writer. A writer to
+  --- an app with room writes it at once, as one step here: the ack's delay is its lane's,
+  --- and a pipe ends with chunks unwritten only as its app's end or a fault ends it.
+  crl [data] : { pp(P, up, U, A, I) ln(Q, P, dt(J) ; L) sk(P, K, Wr, R, Gt, Cn, S, true) C }
+    => { pp(P, up, U, A, J) ln(Q, P, L) sk(P, K, Wr, R, if S then Gt else s Gt fi, Cn, S, true)
+         (if J == s I then empty else oops fi) send(w(P), Q, ack, C) }
+    if Q == peer(P) and free(P, C) and not waits(P, C) .
+  crl [data] : { pp(P, up, U, A, I) ln(Q, P, dt(J) ; L) C }
+    => { pp(P, up, U, A, J) ln(Q, P, L) (if J == s I then empty else oops fi) send(P, w(P), dt(J), C) }
+    if Q == peer(P) and free(P, C) and waits(P, C) .
+
+  --- The writer writes a chunk to the app, once the app has room for it, and acks it;
+  --- an app that has closed its end refuses it, and the chunk is dropped and acked.
+  crl [written] : { pp(P, X, U, A, I) ln(P, Q, dt(J) ; L) sk(P, K, Wr, R, Gt, Cn, S, true) C }
+    => { pp(P, X, U, A, I) ln(P, Q, L) sk(P, K, Wr, R, if S then Gt else s Gt fi, Cn, S, true)
+         send(Q, peer(P), ack, C) }
+    if Q == w(P) and (X == up or X == closing) and (S or room(P, Gt, Cn, C)) .
 
   --- Pipe {:preview_forward, :ack}: one fewer unacked, and armed again if it can be.
-  crl [ack] : { pp(P, up, s U, A, I) ln(Q, P, ack ; L) win(W) C }
-    => { pp(P, up, U, A or U < W, I) ln(Q, P, L) win(W) C }
-    if Q == peer(P) .
+  crl [ack] : { pp(P, X, s U, A, I) ln(Q, P, ack ; L) win(W) C }
+    => { pp(P, X, U, A or U < W, I) ln(Q, P, L) win(W) C }
+    if Q == w(peer(P)) and (X == up or X == closing) and free(P, C) .
 
   --- Pipe {:tcp_closed, _}: an armed pipe sees the app's close after all it wrote.
-  rl [closed] : { pp(P, up, U, true, I) sk(P, K, Wr, Wr, Gt, true, true) C }
-    => { stop(P, pp(P, up, U, true, I) sk(P, K, Wr, Wr, Gt, true, true) C) } .
+  crl [closed] : { pp(P, X, U, true, I) sk(P, K, Wr, Wr, Gt, Cn, true, true) C }
+    => { stop(P, pp(P, X, U, true, I) sk(P, K, Wr, Wr, Gt, Cn, true, true) C) }
+    if (X == up or X == closing) and free(P, C) .
 
-  --- Pipe {:DOWN, ...}: the other end has gone, after all it sent.
-  crl [down] : { pp(P, up, U, A, I) ln(Q, P, dn ; L) C } => { stop(P, pp(P, up, U, A, I) ln(Q, P, L) C) }
-    if Q == peer(P) .
+  --- Pipe {:DOWN, ...}: the other end has gone, after all it sent. The pipe arms, and
+  --- tells its writer to finish.
+  crl [down] : { pp(P, up, U, A, I) ln(Q, P, dn ; L) C }
+    => { pp(P, closing, U, true, I) ln(Q, P, L) send(P, w(P), cl, C) }
+    if Q == peer(P) and free(P, C) .
+
+  --- Pipe {:preview_forward, :flushed}: the writer has written all it had.
+  crl [flushed] : { pp(P, closing, U, A, I) ln(P, Q, cl ; L) C }
+    => { stop(P, pp(P, closing, U, A, I) ln(P, Q, L) C) }
+    if Q == w(P) .
 
   --- A linked pipe dies with its listener or grant.
   rl [killed] : { kx(P) pp(P, X, U, A, I) C }
@@ -259,8 +331,14 @@ mod PREVIEW-FORWARD is
     => { tab(false) grt(X) (if X == up then send(pv, g, ev, C) else C fi) } .
 
   --- The browser or the dev server writes a chunk, or closes its end.
-  rl [write] : sk(P, s K, Wr, R, Gt, false, true) => sk(P, K, s Wr, R, Gt, false, true) .
-  rl [shut] : sk(P, K, Wr, R, Gt, false, true) => sk(P, K, Wr, R, Gt, true, true) .
+  crl [write] : { sk(P, s K, Wr, R, Gt, Cn, false, true) C }
+    => { sk(P, K, s Wr, R, Gt, Cn, false, true) C }
+    if roomy(P, Wr, R, C) .
+  rl [shut] : sk(P, K, Wr, R, Gt, Cn, false, true) => sk(P, K, Wr, R, Gt, Cn, true, true) .
+  --- A bounded dev server reads a chunk, unless a write of its own is waiting.
+  crl [consume] : { sk(pd, K, Wr, R, Gt, Cn, false, O) cap(N) C }
+    => { sk(pd, K, Wr, R, Gt, s Cn, false, O) cap(N) C }
+    if Cn < Gt and (K == 0 or Wr < R + N) .
 
   --- The listener or the grant is killed.
   rl [kill] : { may(killing) budget(s F) lst(up) C }
@@ -278,14 +356,14 @@ mod PREVIEW-FORWARD is
                  pp(pa, XA, UA, AA, IA) pp(pd, XD, UD, AD, ID) C }
     => { may(stopping) budget(F) fault down(b) lst(dead) grt(Y)
          pp(pa, if XA == idle then idle else dead fi, UA, AA, IA) pp(pd, XD, UD, AD, ID)
-         close(pa, tell(l, g, Y == up, tell(pa, pd, alive(XD), cutAll(C)))) } .
+         close(pa, tell(l, g, Y == up, tell(pa, pd, XD == dialing or XD == up, cutAll(C)))) } .
 
   --- The MCs lose each other.
   rl [split] : { may(parting) budget(s F) lst(X) grt(Y)
                  pp(pa, XA, UA, AA, IA) pp(pd, XD, UD, AD, ID) C }
     => { may(parting) budget(F) fault split lst(X) grt(Y)
          pp(pa, XA, UA, AA, IA) pp(pd, XD, UD, AD, ID)
-         tell(g, l, X == up, tell(l, g, Y == up, tell(pd, pa, XA == up, tell(pa, pd, alive(XD), cutAll(C))))) } .
+         tell(g, l, X == up, tell(l, g, Y == up, tell(pd, pa, XA == up, tell(pa, pd, XD == dialing or XD == up, cutAll(C))))) } .
 
   --- bad states -----------------------------------------------------------------------
 
@@ -313,11 +391,24 @@ mod PREVIEW-FORWARD is
   --- One app closed first, nothing went wrong, and the other's end closed short of what
   --- the first had written.
   op lost : Sys -> Bool .
-  ceq lost({ tab(true) sk(pa, K, Wr, R, Gt, true, O) sk(pd, K', Wr', R', Gt', false, false) C }) = true
+  ceq lost({ tab(true) sk(pa, K, Wr, R, Gt, Cn, true, O) sk(pd, K', Wr', R', Gt', Cn', false, false) C }) = true
     if not has(fault, C) and Gt' < Wr .
-  ceq lost({ tab(true) sk(pd, K', Wr', R', Gt', true, O) sk(pa, K, Wr, R, Gt, false, false) C }) = true
+  ceq lost({ tab(true) sk(pd, K', Wr', R', Gt', Cn', true, O) sk(pa, K, Wr, R, Gt, Cn, false, false) C }) = true
     if not has(fault, C) and Gt < Wr' .
   eq lost(Z) = false [owise] .
+
+  --- Each app has written all it had, and a bounded dev server has read all the browser
+  --- wrote, and the browser all it wrote.
+  op delivered : Sys -> Bool .
+  ceq delivered({ sk(pa, 0, Wr, R, Gt, Cn, S, O) sk(pd, 0, Wr', R', Gt', Cn', S', O') cap(N) C }) = true
+    if Gt == Wr' and Cn' == Wr .
+  eq delivered(Z) = false [owise] .
+
+  --- All delivered, or neither pipe is live: both ended, or the tab went before either began.
+  op settled : Sys -> Bool .
+  eq settled({ pp(pa, XA, UA, AA, IA) pp(pd, XD, UD, AD, ID) C })
+   = delivered({ pp(pa, XA, UA, AA, IA) pp(pd, XD, UD, AD, ID) C })
+     or (not alive(XA) and not alive(XD)) .
 endm
 
 mod PREVIEW-FORWARD-PROPS is
@@ -330,7 +421,7 @@ mod PREVIEW-FORWARD-PROPS is
   ops over ended shut gone : -> Prop [ctor] .
 
   vars X Y XA XD : Life .
-  vars UA UD IA ID K Wr R Gt : Nat .
+  vars UA UD IA ID K Wr R Gt Cn : Nat .
   vars AA AD O : Bool .
   var P : Pid .
   var C : Conf .
@@ -343,7 +434,7 @@ mod PREVIEW-FORWARD-PROPS is
   eq { lst(X) grt(Y) pp(pa, XA, UA, AA, IA) pp(pd, XD, UD, AD, ID) C } |= ended
    = not alive(X) and not alive(Y) and not alive(XA) and not alive(XD) .
 
-  eq { sk(P, K, Wr, R, Gt, true, O) C } |= shut = true .
+  eq { sk(P, K, Wr, R, Gt, Cn, true, O) C } |= shut = true .
   eq Z |= shut = false [owise] .
 
   eq { pp(pa, XA, UA, AA, IA) pp(pd, XD, UD, AD, ID) C } |= gone = not alive(XA) and not alive(XD) .

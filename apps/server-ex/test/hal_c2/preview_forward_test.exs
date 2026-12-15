@@ -196,12 +196,51 @@ defmodule HalC2.PreviewForwardTest do
       {:ok, port} = :inet.port(listen)
       {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
       :ok = :gen_tcp.close(socket)
-      state = %{side: :dial, socket: socket, peer: self(), unacked: 0, armed: true}
+      me = self()
+      writer = HalC2.Pump.spawn_link(HalC2.PreviewForward.Pipe, {socket, me, me})
 
-      assert {:noreply, ^state} =
-               HalC2.PreviewForward.Pipe.handle_info({:preview_forward, :data, "x"}, state)
+      send(writer, {:write, "x"})
+      assert_receive {:preview_forward, :ack}
+      send(writer, :close)
+      assert_receive {:preview_forward, :flushed}
+    end
+  end
 
-      assert_received {:preview_forward, :ack}
+  # One pipe, the test playing its other end: an app that writes before it reads (an
+  # echo, a big response) leaves the pipe's write waiting until the pipe reads, so
+  # a pipe that waited in its own `:gen_tcp.send` read nothing and took no acks,
+  # and the pair stalled for good (#2621).
+  describe "a pipe" do
+    setup do
+      # Small buffers, so a write waits after a few KiB whatever the machine's are.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, ip: @dev, active: false, recbuf: 4096])
+      {:ok, port} = :inet.port(listen)
+      pipe = start_supervised!({HalC2.PreviewForward.Pipe, {:dial, port, self()}})
+      {:ok, app} = :gen_tcp.accept(listen, 5_000)
+      :gen_tcp.close(listen)
+      :ok = :inet.setopts(:sys.get_state(pipe).socket, sndbuf: 4096)
+      %{pipe: pipe, app: app}
+    end
+
+    test "reads its app and takes acks while a write to it waits", %{pipe: pipe, app: app} do
+      # The window full of the app's chunks, each read before the next is written.
+      for chunk <- ~w(a b c d) do
+        :ok = :gen_tcp.send(app, chunk)
+        assert_receive {:preview_forward, :data, ^chunk}, 5_000
+      end
+
+      # Far more than the buffers hold, which the app does not read yet.
+      chunk = :binary.copy("x", 65_536)
+      for _ <- 1..4, do: send(pipe, {:preview_forward, :data, chunk})
+      :ok = :gen_tcp.send(app, "ping")
+      send(pipe, {:preview_forward, :ack})
+      assert_receive {:preview_forward, :data, "ping"}, 5_000
+
+      # What waited is all written, in order, each chunk acked once.
+      assert {:ok, written} = :gen_tcp.recv(app, 4 * 65_536, 5_000)
+      assert written == :binary.copy(chunk, 4)
+      for _ <- 1..4, do: assert_receive({:preview_forward, :ack}, 5_000)
+      refute_received {:preview_forward, :ack}
     end
   end
 
