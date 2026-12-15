@@ -29,7 +29,8 @@ defmodule HalC2.PiSteerPropTest do
   confirms none of it); steer a turn while it compacts, which
   holds the steer until the compaction ends, or stop that turn with the steer still
   held, which Pi must then never take; ask for Pi's release while it compacts between
-  turns, announced or only as the next message reaches it, which is refused, and once
+  turns, announced (also when Pi does not answer the release's check) or only as the
+  next message reaches it, which is refused, and once
   that message ran after the compaction, let Pi go; interrupt it. Send a message after whose turn
   a Pi extension wakes Pi, which runs as a turn of its own (or which settles before
   its run comes, and whose run is then cancelled from the queue, after which Pi's
@@ -440,7 +441,7 @@ defmodule HalC2.PiSteerPropTest do
        {:call, __MODULE__, :send_compacted, [id(next), id(next + 1), oneof([:heard, :unheard])]}},
       {1,
        {:call, __MODULE__, :release_compacting,
-        [id(next), id(next + 1), oneof([:heard, :unheard])]}},
+        [id(next), id(next + 1), oneof([:heard, :unheard, :unanswered])]}},
       {1, {:call, __MODULE__, :send_handled, [id(next)]}},
       {1, {:call, __MODULE__, :send_silent, [id(next)]}},
       {1, {:call, __MODULE__, :send_slow, [id(next), oneof(["", "/review "])]}},
@@ -1987,22 +1988,25 @@ defmodule HalC2.PiSteerPropTest do
   # turning that prompt back). `b` then runs after the compaction, which ends in
   # its turn, and once it ended the release lets Pi go. Without the keep, a run
   # on another provider would stop Pi mid-compaction and lose the prompt held
-  # for it.
+  # for it. `:unanswered` announces the compaction, but Pi does not answer the
+  # release's check: the compaction the runtime saw start keeps Pi all the same.
   def release_compacting(a, b, heard) do
     fake_config(&Map.put(&1, "rejectWhileCompacting", true))
     deadline = System.monotonic_time(:millisecond) + @wait_ms
     dir = Application.get_env(:hal_c2, :pi_prop_fake_dir)
-    text = if heard == :heard, do: "aftercompact #{a}", else: "unheard #{a}"
+    text = if heard == :unheard, do: "unheard #{a}", else: "aftercompact #{a}"
     first = Orchestration.dispatch(message(a, text, "queue_after_active", "auto"))
     done = settled(unfinished_runs(), deadline)
     [{pid, _}] = Registry.lookup(HalC2.Pi.Registry, @tid)
 
     compacting =
-      if heard == :heard,
-        do: await_until(fn -> :sys.get_state(pid).compacting end, deadline),
-        else: :sys.get_state(pid).compacting
+      if heard == :unheard,
+        do: :sys.get_state(pid).compacting,
+        else: await_until(fn -> :sys.get_state(pid).compacting end, deadline)
 
+    if heard == :unanswered, do: fake_config(&Map.put(&1, "failCommands", ["get_state"]))
     kept = call_release(pid)
+    if heard == :unanswered, do: fake_config(&Map.delete(&1, "failCommands"))
     alive? = Process.alive?(pid)
     if heard == :unheard, do: File.touch!(Path.join(dir, "unheard-go"))
     second = Orchestration.dispatch(message(b, "plain #{b}", "queue_after_active", "auto"))
