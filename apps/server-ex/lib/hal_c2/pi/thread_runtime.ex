@@ -193,6 +193,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   @impl true
   def init(thread_id) do
+    # Its exit, however it ends, is the storage sweep's cue (`HalC2.StorageCleanup`).
+    HalC2.StorageCleanup.watch_session(thread_id)
     Process.flag(:trap_exit, true)
 
     {:ok,
