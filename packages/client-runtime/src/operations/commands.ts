@@ -195,6 +195,10 @@ export interface InterruptThreadTurnInput extends ThreadCommandInput {
   readonly turnId?: string;
 }
 
+export interface ForceStopThreadRunInput extends ThreadCommandInput {
+  readonly runId: RunId;
+}
+
 export interface RespondToThreadApprovalInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
   readonly decision: ProviderApprovalDecision;
@@ -826,6 +830,21 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
     threadId: input.threadId,
     runId,
     stopDelegated: true,
+  });
+});
+
+/**
+ * Force stop a run whose agent did not answer the user's Stop (`run.force-stop`): the MC
+ * kills the thread's own agent and ends the run. A user action only.
+ */
+export const forceStopThreadRun = Effect.fn("EnvironmentCommands.forceStopThreadRun")(function* (
+  input: ForceStopThreadRunInput,
+) {
+  return yield* dispatch({
+    type: "run.force-stop",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    runId: input.runId,
   });
 });
 

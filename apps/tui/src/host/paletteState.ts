@@ -56,6 +56,8 @@ export interface PaletteContext {
   readonly hasProposedPlan: boolean;
   /** A Stop held the selected thread's queue. */
   readonly queueHeld: boolean;
+  /** The agent did not answer the selected thread's Stop, so Force stop is offered. */
+  readonly forceStoppable: boolean;
   readonly attachmentCount: number;
   readonly referenceCount: number;
 }
@@ -170,6 +172,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       hint: "^X q",
       keywords: "held queued messages continue",
       action: "composer.queue.resume",
+    });
+  }
+  if (context.threadId !== null && context.forceStoppable) {
+    list.push({
+      id: "force-stop",
+      title: "Force stop",
+      hint: "^X x",
+      keywords: "kill agent not responding stop",
+      action: "composer.forceStop",
     });
   }
   if (composing && context.referenceCount > 0) {

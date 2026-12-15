@@ -394,6 +394,46 @@ describe("orchestration V2 TUI presentation", () => {
     expect((flowing as TuiThreadExtras).queueHeld).toBeUndefined();
   });
 
+  it("says a run is stopping only while its Stop waits, and when the agent left it unanswered", () => {
+    const base = projection();
+    const stopOf = (status: string, unresponsiveAt?: string) =>
+      (
+        presentTuiThread({
+          ...base,
+          runs: [
+            {
+              id: RunId.make("run-1"),
+              threadId,
+              ordinal: 1,
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              status,
+              queuePosition: null,
+            },
+          ],
+          turnItems: [
+            {
+              ...base.turnItems[0]!,
+              id: TurnItemId.make("turn-item:run:run-1:signal:interrupt-request"),
+              runId: RunId.make("run-1"),
+              type: "run_interrupt_request",
+              message: "Interrupt requested",
+              stoppedBy: "user",
+              ...(unresponsiveAt === undefined ? {} : { unresponsiveAt }),
+            },
+          ],
+        } as never) as TuiThreadExtras
+      ).runStop;
+
+    expect(stopOf("running")).toEqual({ runId: "run-1", unresponsive: false });
+    expect(stopOf("running", "2026-08-11T10:00:15.000Z")).toEqual({
+      runId: "run-1",
+      unresponsive: true,
+    });
+    expect(stopOf("interrupted", "2026-08-11T10:00:15.000Z")).toBeUndefined();
+  });
+
   describe("a notice's actions", () => {
     const stopNotice = (runStatus: string, title: string | null = null) => {
       const base = projection();

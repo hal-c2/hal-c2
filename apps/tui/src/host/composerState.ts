@@ -2594,6 +2594,22 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Interrupt sent.", "success");
   };
 
+  // Force stop is offered once the agent left the user's Stop unanswered (runStop.unresponsive).
+  const forceStop = () => {
+    const detail = selectedDetail() as (OrchestrationThread & TuiThreadExtras) | null;
+    const stop = detail?.runStop;
+    if (!detail || !stop?.unresponsive) {
+      store.setStatus("Force stop is offered once the agent does not answer a Stop.", "info");
+      return;
+    }
+    void track(
+      client.forceStop(detail.id, stop.runId).then(
+        () => store.setStatus("Force stop sent.", "success"),
+        (error: unknown) => store.setStatus(`Failed to force stop. ${errorText(error)}`, "error"),
+      ),
+    );
+  };
+
   // A Stop holds the thread's queue; this lets its saved messages run again.
   const resumeQueue = () => {
     const detail = selectedDetail() as (OrchestrationThread & TuiThreadExtras) | null;
@@ -3160,6 +3176,9 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.queue.resume":
         resumeQueue();
+        return true;
+      case "composer.forceStop":
+        forceStop();
         return true;
       case "composer.paste": {
         const bytes = field(payload, "bytes");
