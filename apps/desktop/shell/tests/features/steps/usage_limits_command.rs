@@ -92,7 +92,7 @@ fn composer(world: &World) -> Value {
     world.state("composer")
 }
 
-fn open_thread_on(world: &mut World, instance_id: &str, slug: &str) -> Outcome {
+pub(crate) fn open_thread_on(world: &mut World, instance_id: &str, slug: &str) -> Outcome {
     open_thread_with(world, instance_id, slug, Vec::new(), Vec::new())
 }
 
@@ -154,11 +154,22 @@ fn open_thread_with(
     Ok(())
 }
 
-fn send(world: &mut World, text: &str) -> Outcome {
+pub(crate) fn send(world: &mut World, text: &str) -> Outcome {
     world.dispatch(
         "composer.submit",
         json!({"text": text, "intent": "foreground"}),
     )
+}
+
+/// The texts the client sent the MC as messages, in order.
+pub(crate) fn dispatched_texts(world: &World) -> Vec<String> {
+    world
+        .mc
+        .commands
+        .iter()
+        .filter(|command| command["type"] == json!("message.dispatch"))
+        .map(|command| crate::harness::text(&command["text"]))
+        .collect()
 }
 
 fn dispatched(world: &World) -> bool {

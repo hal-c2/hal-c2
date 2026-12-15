@@ -141,6 +141,10 @@ pub struct TimelineModel {
     /// map; empty while no provider has reported.
     #[qml(readonly, notify)]
     context_window: Value,
+    /// The provider's own goal for the thread (Timeline::goal), as a map;
+    /// empty while it has none.
+    #[qml(readonly, notify)]
+    goal: Value,
     #[qml(readonly, notify)]
     has_earlier: bool,
     #[qml(readonly, notify)]
@@ -182,6 +186,7 @@ impl TimelineModel {
             working: false,
             working_since: Atom::new(""),
             context_window: Value::Undefined,
+            goal: Value::Undefined,
             has_earlier: false,
             loading_earlier: false,
             phone: false,
@@ -398,12 +403,21 @@ fn sync(engine: &Engine, obj: ObjectId, rows: &Rows, out: &Out) {
         }
         Out::ContextChanged => {
             let window = crate::json::Json::Object(core.context_window());
+            let goal = crate::json::Json::Object(core.goal());
             drop(core);
-            engine.set_internal(
-                obj,
-                TimelineModel::CONTEXT_WINDOW,
-                ljos::prelude::QmlValue::to_value(&window),
-            )
+            engine
+                .set_internal(
+                    obj,
+                    TimelineModel::CONTEXT_WINDOW,
+                    ljos::prelude::QmlValue::to_value(&window),
+                )
+                .and_then(|()| {
+                    engine.set_internal(
+                        obj,
+                        TimelineModel::GOAL,
+                        ljos::prelude::QmlValue::to_value(&goal),
+                    )
+                })
         }
         Out::EarlierChanged => {
             let (has, loading) = (core.has_earlier(), core.loading_earlier());
