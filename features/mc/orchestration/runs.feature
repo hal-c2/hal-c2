@@ -617,7 +617,7 @@ Feature: Runs and turns
     And no provider process is started for it
 
   # Upstream #24172: a fork's first /compact was refused as an empty thread.
-  @backlog @mc
+  @mc
   Scenario Outline: A fork's first compact compacts the history it inherited
     Given "t2" is a <kind> fork of "t1" with no turns of its own
     When the user sends "/compact" to "t2"
@@ -629,7 +629,7 @@ Feature: Runs and turns
       | portable |
 
   # Upstream #24172: a fork's first /compact is refused only when its handoff carries no messages.
-  @backlog @mc
+  @mc
   Scenario: A portable fork whose handoff carries no messages cannot compact
     Given "t2" is a portable fork of "t1" whose handoff carries no messages
     When the user sends "/compact" to "t2"
@@ -786,7 +786,7 @@ Feature: Runs and turns
       | " /COMPACT "                          | the provider is asked to compact, not to answer |
       | "/compact" with "shot.png" attached   | the provider receives it as an ordinary message |
 
-  @backlog @mc
+  @mc
   Scenario: Compacting on a provider that cannot compact fails the run
     Given "t1" runs on a provider that offers no context compaction
     When the user sends "/compact" to "t1"
@@ -903,7 +903,7 @@ Feature: Runs and turns
 
   # Upstream #33269: /compact on a provider that cannot compact failed with the generic "could not
   # start this turn", so the user retried in vain.
-  @backlog @mc
+  @mc
   Scenario: Compacting on a provider that cannot compact says why
     Given a thread on a provider with no compaction of its own
     When the user sends "/compact"

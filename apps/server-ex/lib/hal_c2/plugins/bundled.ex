@@ -155,7 +155,7 @@ defmodule HalC2.Plugins.Bundled.Codex do
         "codex",
         "Codex",
         "codex",
-        ~w(interrupt active_steering fork rollback approvals plan_updates model_switching interaction_mode text_generation usage_limits)a,
+        ~w(interrupt active_steering fork rollback approvals plan_updates model_switching interaction_mode text_generation usage_limits compact)a,
         instance_settings: [
           Bundled.binary_path("Path to the Codex binary used by this instance.", "codex", 0),
           %{
@@ -233,7 +233,7 @@ defmodule HalC2.Plugins.Bundled.Claude do
         "claude",
         "Claude",
         "claudeAgent",
-        ~w(interrupt active_steering fork rollback approvals plan_updates model_switching interaction_mode text_generation usage_limits)a,
+        ~w(interrupt active_steering fork rollback approvals plan_updates model_switching interaction_mode text_generation usage_limits compact)a,
         instance_settings: [
           Bundled.binary_path("Path to the Claude binary used by this instance.", "claude", 0),
           %{
