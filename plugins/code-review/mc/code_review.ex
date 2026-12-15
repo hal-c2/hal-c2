@@ -5076,7 +5076,10 @@ defmodule HalC2Plugins.CodeReview do
       reviews = Map.new(reviews, fn {key, review} -> {key, unbound(review)} end)
 
       # A review offered again (`reoffer/1`) is failed as it was, so it is offered
-      # again once a machine that can open its sandbox is connected.
+      # again once a machine that can open its sandbox is connected. A run cut short
+      # before it claimed its commit started no agent: it is queued again, as it was
+      # asked for, so a review taken from a machine without a sandbox is not failed
+      # here at its head, refusing that machine's next take (#2661).
       reviews =
         Map.new(reviews, fn
           {key, %{"status" => "publishing"} = review} ->
@@ -5084,6 +5087,15 @@ defmodule HalC2Plugins.CodeReview do
 
           {key, %{"status" => "running", "reoffer" => %{}} = review} ->
             {key, unoffered(review)}
+
+          {key, %{"status" => "running", "claimed" => false} = review} ->
+            {key,
+             Map.merge(review, %{
+               "status" => "queued",
+               "threadId" => nil,
+               "startedAt" => nil,
+               "queuedAt" => now()
+             })}
 
           {key, %{"status" => "running"} = review} ->
             {key,

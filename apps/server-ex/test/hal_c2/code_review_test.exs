@@ -3751,6 +3751,36 @@ defmodule HalC2.CodeReviewTest do
              :sys.get_state(@server, Wait.ms()).reviews[@key]
   end
 
+  # #2661: a take the plugin restarted in the middle of, before its run claimed the
+  # commit, started no agent that could report. Failed at that head, it refused every
+  # later take there, and the machine handing it over ran it itself, unsandboxed.
+  test "a take a restart cut short before its claim is taken again, not refused", context do
+    rules!(context, head: 1)
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "ask" => "run-1"}
+    assert take(ask) == {:ok, nil}
+    settle()
+    file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+    saved = file |> File.read!() |> JSON.decode!()
+
+    # As the take saves it while its run fetches the checkout.
+    cut =
+      Map.merge(saved["reviews"][@key], %{
+        "status" => "running",
+        "threadId" => "cut",
+        "claimed" => false,
+        "reviewedSha" => nil,
+        "verdict" => nil,
+        "error" => nil
+      })
+
+    File.write!(file, JSON.encode!(put_in(saved, ["reviews", @key], cut)))
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+
+    refute match?(%{"status" => "failed"}, review())
+    assert take(%{ask | "ask" => "run-2"}) == {:ok, nil}
+  end
+
   # The server's read of the other machines' claims, which it sends itself: what it
   # read, once it applied it.
   defp peer_claims do

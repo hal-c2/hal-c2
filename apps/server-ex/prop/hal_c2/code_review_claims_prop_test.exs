@@ -430,6 +430,23 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
   end
 
+  # #2584, #2661: this machine's plugin crashes while the laptop holds the take of #1.
+  # Its run had not claimed the commit, so the review is queued again and handed to
+  # the laptop again, rather than failed; the laptop answers the run that is gone, then
+  # the new one.
+  test "a review whose take the laptop answers after this machine's plugin crashed is handed again" do
+    replay(
+      [
+        {:hold_take, [true]},
+        {:push, ["acme/api#1"]},
+        {:refresh, []},
+        {:crash, []},
+        {:hold_take, [false]}
+      ],
+      sandbox: true
+    )
+  end
+
   # Found by this property: the review handed to the laptop showed its row at the head
   # handed over as a plain row, so the laptop moving on to a newer head let it go, and
   # this machine, which cannot sandbox it, started it again.
@@ -512,11 +529,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     })
   end
 
-  # While the laptop holds a take, the user may stop that review, or the laptop lets go.
-  def command(%{handing: {key, stopped}}) do
+  # While the laptop holds a take, the user may stop that review, the laptop lets go,
+  # or this machine's plugin crashes, so the laptop answers a run that is gone.
+  def command(%{handing: {key, stopped}} = m) do
     frequency(
       [{2, {:call, __MODULE__, :hold_take, [false]}}] ++
-        if(stopped, do: [], else: [{3, {:call, __MODULE__, :stop, [key]}}])
+        if(stopped, do: [], else: [{3, {:call, __MODULE__, :stop, [key]}}]) ++
+        if(crash_while_taken?(m), do: [{1, {:call, __MODULE__, :crash, []}}], else: [])
     )
   end
 
@@ -651,6 +670,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       {:stop, [^key]} ->
         not stopped and not Enum.any?(m.reviews, &(elem(&1, 1).status == :queued))
 
+      {:crash, []} ->
+        crash_while_taken?(m)
+
       _ ->
         false
     end
@@ -665,6 +687,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   def precondition(m, {:call, _, :reconnect, []}), do: not m.laptop
   def precondition(m, {:call, _, :crash, []}), do: not m.hold and m.crashes < 2
   def precondition(_m, _call), do: true
+
+  # A crash while the laptop holds a take, of a review not stopped. The take of a
+  # stopped review outlives the run that asked for it with nothing asking again, which
+  # `parked/0` would count as a run held here, so the crash would wait out `@hang_ms`;
+  # nor does the model say what the laptop has once it answers that take.
+  defp crash_while_taken?(%{handing: {_, stopped}} = m),
+    do: not stopped and not m.hold and m.crashes < 2
 
   def next_state(m, _result, call), do: m |> step(call) |> elem(0)
 
@@ -872,19 +901,25 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     {m |> put_review(key, %{r | status: :failed}) |> pump(), :ok}
   end
 
-  # The plugin starts again from what it saved, a run it had in hand failed, and looks.
-  # It counts failures in a row afresh.
+  # The plugin starts again from what it saved, and looks. A run it had in hand past
+  # its claim failed; one offered again failed as it was; one that had not claimed its
+  # commit yet, as one the laptop holds the take of, is queued again (#2661), and
+  # whatever the laptop answers that run goes nowhere. It counts failures in a row
+  # afresh.
   defp step(m, {:call, _, :crash, []}) do
-    reviews =
-      Map.new(m.reviews, fn {key, r} ->
-        {key,
-         Map.delete(
-           %{r | status: if(r.status == :running, do: :failed, else: r.status), elsewhere: nil},
-           :handed
-         )}
+    m =
+      Enum.reduce(m.reviews, %{m | handing: nil}, fn {key, r}, m ->
+        r = Map.delete(%{r | elsewhere: nil}, :handed)
+
+        cond do
+          r.status == :running and r[:reoffer] != nil -> put_review(m, key, unoffered(r))
+          r.status == :running and not r.claimed -> m |> put_review(key, r) |> queue(key, r.asked)
+          r.status == :running -> put_review(m, key, %{r | status: :failed})
+          true -> put_review(m, key, r)
+        end
       end)
 
-    m = %{m | reviews: reviews, crashes: m.crashes + 1, failures: 0}
+    m = %{m | crashes: m.crashes + 1, failures: 0}
     {look(if m.laptop, do: reoffer(m), else: m), nil}
   end
 
@@ -1242,18 +1277,21 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # without its claim and without counting as a failure, never launching the thread id
   # it had for the offer; the next queued starts.
   defp unoffer(m, key, r) do
-    failed = r.reoffer
     runs = (m.runs[key] || []) ++ [false]
 
+    %{m | runs: Map.put(m.runs, key, runs)}
+    |> put_review(key, unoffered(r))
+    |> pump()
+  end
+
+  defp unoffered(%{reoffer: failed} = r) do
     back =
       Map.merge(
         Map.delete(r, :reoffer),
         Map.take(failed, ~w(status run reviewed elsewhere limited held unboxed publish_error)a)
       )
 
-    %{m | runs: Map.put(m.runs, key, runs)}
-    |> put_review(key, %{back | claimed: false})
-    |> pump()
+    %{back | claimed: false}
   end
 
   # The start is counted with the laptop's of the last day, if it can say them; one
@@ -2216,8 +2254,19 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             {true, _} -> {error, <<"Code review is not running on this machine.">>};
             {false, false} -> {error, <<"Review sandboxes can't run on this machine either.">>};
             {false, true} ->
+                %% A take held lines up the next behind it, as the laptop's server would
+                %% answer them one at a time: the one of a run that is gone first.
                 case persistent_term:get(cr_peer_take_hold, false) of
-                    true -> register(cr_peer_take, self()), receive release -> ok end;
+                    true ->
+                        Ahead = persistent_term:get(cr_peer_take_last, undefined),
+                        persistent_term:put(cr_peer_take_last, self()),
+                        case is_pid(Ahead) andalso is_process_alive(Ahead) of
+                            true ->
+                                Ref = monitor(process, Ahead),
+                                receive {'DOWN', Ref, process, _, _} -> ok end;
+                            false ->
+                                register(cr_peer_take, self()), receive release -> ok end
+                        end;
                     false -> ok
                 end,
                 Key = <<(maps:get(<<"repository">>, Ask))/binary, "#", (integer_to_binary(maps:get(<<"number">>, Ask)))/binary>>,

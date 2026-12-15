@@ -1303,6 +1303,24 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     Map.put(context, :held_fetch, dir)
   end
 
+  # As above for the first fetch only, which waits for as long as the directory lasts:
+  # every later one goes on to the fake GitHub.
+  step "the first fetch of a review's checkout here waits", context do
+    dir = Mc.tmp_dir(context.mc, "held-fetch")
+    ssh = Path.join(dir, "ssh")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    mkdir '#{dir}/first' 2>/dev/null || exec '#{System.fetch_env!("GIT_SSH_COMMAND")}' "$@"
+    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
+    while [ -d '#{dir}' ]; do sleep 0.05; done
+    """)
+
+    File.chmod!(ssh, 0o755)
+    World.put_env("GIT_SSH_COMMAND", ssh)
+    Map.put(context, :held_fetch, dir)
+  end
+
   step "the checkout of \#{int} is being fetched", context do
     held = Path.join(context.held_fetch, "held")
 

@@ -52,7 +52,8 @@ defmodule HalC2.CodeReviewPropTest do
   - a new run stops the thread it replaces before its checkout goes, and a report from
     a thread the review moved past, or whose review is published, is refused;
   - turning the plugin off or restarting it calls off the checkouts and posts in flight,
-    and the look for pull requests, and leaves no checkout no review points at;
+    and the look for pull requests, and leaves no checkout no review points at; a
+    restart queues again a run it cut short at its fetch, which started no agent (#2661);
   - a look that finds a pull request closed takes the checkout its last run kept,
     unless the review is queued, running or posting, and a sweep (`sweep/0`) takes
     every checkout no review owns and the folders it leaves empty, never one a run is
@@ -329,8 +330,23 @@ defmodule HalC2.CodeReviewPropTest do
     replay(carried_then_pushed(hold: true))
   end
 
+  # The same with the plugin restarted while the carried run is held at its fetch: the
+  # run queued again still came from the new push, so it carries the review (#2720).
+  # With no review limits, which would hold back the run queued again as a third start.
+  test "a rebase held at its fetch when the plugin restarts carries the review" do
+    replay(
+      [
+        {:save, [{"reviewsPerAuthorPerDay", 0}]},
+        {:save, [{"reviewsPerRepositoryPerDay", 0}]}
+      ] ++ carried_then_pushed(hold: true, crash: true)
+    )
+  end
+
   defp carried_then_pushed(opts) do
-    {hold, release} = if opts[:hold], do: {[{:hold, [true]}], [{:hold, [false]}]}, else: {[], []}
+    crash = if opts[:crash], do: [{:crash, []}], else: []
+
+    {hold, release} =
+      if opts[:hold], do: {[{:hold, [true]}], crash ++ [{:hold, [false]}]}, else: {[], []}
 
     [
       {:save, [{"reviewNewPushes", true}]},
@@ -413,6 +429,12 @@ defmodule HalC2.CodeReviewPropTest do
   # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
   test "a run held at its fetch that is stopped ends its fetch" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
+  end
+
+  # #2661: a run the plugin restarted in the middle of, at its fetch, started no agent:
+  # it is queued again and runs, rather than failed with nothing to report.
+  test "a run held at its fetch when the plugin restarts runs again" do
+    replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:crash, []}, {:hold, [false]}])
   end
 
   # A run behind another on its clone's fetch lock holds no fetch: stopping it leaves
@@ -1213,7 +1235,7 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :late_published, _}), do: {m, :ok}
 
   defp step(m, {:call, _, :disable, _}),
-    do: {%{m | enabled: false, held_runs: [], held_pubs: [], waiting_pubs: []}, :ok}
+    do: {requeue_held(%{m | enabled: false, held_pubs: [], waiting_pubs: []}), :ok}
 
   defp step(m, {:call, _, :enable, []}), do: {restart(%{m | enabled: true, crashes: 0}), :ok}
   defp step(m, {:call, _, :crash, []}), do: {restart(%{m | crashes: m.crashes + 1}), nil}
@@ -1389,6 +1411,20 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
+
+  # A run held at its fetch, before it claimed the commit, started no agent: the plugin
+  # ended or turned off queues it again as it loads its reviews (#2661), in the order
+  # of their keys, still from a new push if it was (a rebase it may carry).
+  defp requeue_held(m) do
+    m.held_runs
+    |> Enum.sort()
+    |> Enum.reduce(%{m | held_runs: []}, fn {key, k}, m ->
+      case m.reviews[key] do
+        %{status: :running, run: ^k} = r -> queue(m, key, r.asked, r.pushed)
+        _ -> m
+      end
+    end)
+  end
 
   # Whether the review of `key` runs, held at its fetch.
   defp held_start?(m, key) do
@@ -1941,15 +1977,18 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
-  # The plugin starts again from what it saved: a run it was starting failed, a post
-  # it was making waits, and it looks at once.
+  # The plugin starts again from what it saved: a run it was starting failed, unless
+  # held at its fetch (`requeue_held/1`); a post it was making waits, and it looks at
+  # once.
   defp restart(m) do
-    reviews =
-      Map.new(m.reviews, fn {key, r} ->
+    m = requeue_held(m)
+
+    m =
+      Enum.reduce(m.reviews, m, fn {key, r}, m ->
         case r.status do
-          :running -> {key, %{r | status: :failed}}
-          :publishing -> {key, %{r | status: :waiting}}
-          _ -> {key, r}
+          :running -> put_review(m, key, %{r | status: :failed})
+          :publishing -> put_review(m, key, %{r | status: :waiting})
+          _ -> m
         end
       end)
 
@@ -1958,8 +1997,7 @@ defmodule HalC2.CodeReviewPropTest do
     # It keeps the bindings of the logins still trusted.
     look(%{
       m
-      | reviews: reviews,
-        held_runs: [],
+      | held_runs: [],
         held_pubs: [],
         waiting_pubs: [],
         failures: 0,
