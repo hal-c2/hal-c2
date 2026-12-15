@@ -4055,9 +4055,14 @@ defmodule HalC2.Steps.Planning.Planner do
     context
   end
 
+  # Scheduled tasks' webhook scenarios say it too.
   step "no run starts", context do
-    assert runs!(context) == []
-    context
+    if context[:hook] do
+      HalC2.Steps.Settings.ScheduledTasks.no_webhook_run(context)
+    else
+      assert runs!(context) == []
+      context
+    end
   end
 
   step "the plan has the update {string}", %{args: [text]} = context do

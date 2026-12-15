@@ -714,6 +714,33 @@ Feature: Delegating tasks to subagents
     When the command ends and the subagent's turn about it ends
     Then the work state is "result_available"
 
+  # Hal-c2#2612: a caller whose context was compacted kept its tasks' ids without their
+  # node:subagent: prefix, and task_status found none of them while their workers' commands ran on.
+  @mc
+  Scenario Outline: A task is found by <name> while its subagent's work runs on
+    Given the agent in "parent" delegated a task whose subagent left a command running in the background
+    When the agent in "parent" asks for the status of the task by "<name>"
+    Then it is the task, and the work state is "waiting_for_children"
+
+    Examples:
+      | name                    |
+      | its id                  |
+      | its id without a prefix |
+      | its subagent's thread   |
+
+  # Hal-c2#2612: task_cancel takes the same names as task_status.
+  @mc
+  Scenario Outline: A task is cancelled by <name> while its subagent's work runs on
+    Given the agent in "parent" delegated a task whose subagent left a command running in the background
+    When the agent in "parent" cancels the task by "<name>"
+    Then the task is cancelled and its delivery disposed
+
+    Examples:
+      | name                    |
+      | its id                  |
+      | its id without a prefix |
+      | its subagent's thread   |
+
   # Upstream #17028: a wake held for the user only the user can resume, so it is not work the task owes.
   # The user's stop ends a subagent's turn interrupted, as everywhere else here.
   @mc
@@ -965,7 +992,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #25675: a delegated stop that never returned held its thread's work, even after a
   # restart; each attempt is now bounded at 30 seconds and retried, then fails.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A delegated task's stop that hangs gives up so later runs can start
     Given the agent in "parent" delegated a task whose subagent does not answer a stop
     When the task is stopped
@@ -974,7 +1001,7 @@ Feature: Delegating tasks to subagents
     And the next run of "parent" can start
 
   # Upstream #25675: the same holds for a stop replayed when the MC starts.
-  @backlog @mc
+  @mc
   Scenario: A hung delegated stop replayed after a restart does not block later runs
     Given a delegated task's stop was still running when the MC stopped
     And its subagent does not answer a stop
@@ -992,7 +1019,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #22653: Stop on a task that already ended sends its state again, so a client
   # with a stale copy stops showing it as running.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Stopping a task that already ended brings a stale client up to date
     Given a client still shows a delegated task of "parent" as running
     And the task already ended as "cancelled"

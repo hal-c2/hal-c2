@@ -28,6 +28,12 @@ Window {
     // The notices keep these two themselves.
     property int shellConnectionNotices: 0
     property ConnectionNotice connectionPlace: null
+    // macOS: a root whose content reaches under the title bar asks for the
+    // bar to be a unified toolbar's height, the system's buttons centred in
+    // its band (the shell's macos_window). The shell then sets
+    // windowControlsWidth to where those buttons end, 0 while there are none.
+    property bool unifiedToolbar: false
+    property real windowControlsWidth: 0
     // The shell's menus (`menu`) as a popup where they were asked for. A
     // layout that draws them itself (the phone's sheet) turns it off.
     property bool contextMenus: true

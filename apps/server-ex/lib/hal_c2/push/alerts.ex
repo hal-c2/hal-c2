@@ -182,7 +182,7 @@ defmodule HalC2.Push.Alerts do
       thread_id: thread.thread_id
     }
 
-  defp link(environment_id, thread_id), do: "hal-c2://threads/#{environment_id}/#{thread_id}"
+  defp link(environment_id, thread_id), do: "hal-c2://thread/#{environment_id}/#{thread_id}"
 
   @labels %{
     "waiting_for_approval" => "Approval",

@@ -71,9 +71,13 @@ defmodule HalC2.ClaudeWakePropTest do
     Process.put(:clock, clock)
     HalC2.Prop.put_env(:claude_clock, fn -> :atomics.get(clock, 1) end)
 
+    # Every result reports its usage, as Claude's do (`claude_says/1` too): a thread
+    # whose runs report none fills its assumed window within a few runs, and each turn
+    # after starts a new conversation (`HalC2.Orchestration.Handoff.room/3`).
     HalC2.Prop.put_env(:claude_command, [
       "env",
       "FAKE_CLAUDE_PROMPT_LOG=#{prompts}",
+      "FAKE_CLAUDE_USAGE=1",
       "python3",
       "-u",
       @fake_claude
@@ -541,6 +545,10 @@ defmodule HalC2.ClaudeWakePropTest do
       0 -> :ok
     end
   end
+
+  # A result reports its usage, as Claude's do and the fake's (`FAKE_CLAUDE_USAGE`).
+  defp claude_says(%{"type" => "result"} = message) when not is_map_key(message, "usage"),
+    do: claude_says(Map.put(message, "usage", %{"input_tokens" => 1000, "output_tokens" => 50}))
 
   defp claude_says(message) do
     pid = runtime_pid()

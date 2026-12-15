@@ -473,7 +473,7 @@ defmodule HalC2.Steps.Platform.EventStore do
 
   step "the snapshot is migrated to the current format", context do
     loaded = context.loaded
-    assert %StreamState{v: 4, created: created} = loaded
+    assert %StreamState{v: 5, created: created} = loaded
     # Loaded from the snapshot (a fold of the log records creation order).
     assert created == %{}
     # Nothing is known of what changed before the snapshot: a client behind it starts over.
@@ -483,7 +483,7 @@ defmodule HalC2.Steps.Platform.EventStore do
     assert loaded.seq == context.expected.seq
     # Migrated once: the older MC's snapshot gives way to the current one.
     id = World.thread_id(context, "main")
-    assert {_, %StreamState{v: 4}} = Store.get_snapshot(context.mc.store, id)
+    assert {_, %StreamState{v: 5}} = Store.get_snapshot(context.mc.store, id)
     assert Store.legacy_snapshot(context.mc.store, id, 1_000_000_000) == nil
     context
   end

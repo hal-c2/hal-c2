@@ -77,6 +77,26 @@ Feature: Agent code review
       And #12 is listed as ready to review
 
     @mc
+    Scenario: One repository reviews every new pull request while the others wait to be asked
+      Given "code-review" watches "acme/api" selectively
+      And reviews of "acme/api" start for every new pull request
+      When the pull request #12 is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: One repository waits to be asked while the others review every new pull request
+      Given "code-review" watches "acme/api" automatically
+      And reviews of "acme/api" start only when asked
+      When the pull request #12 is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as ready to review
+
+    @mc
+    Scenario: When reviews start for one repository takes only a known choice
+      When the user sets reviews of "acme/api" to start "sometimes"
+      Then the setting is refused saying "activationByRepository: \"acme/api\" → \"sometimes\" needs owner/name and one of automatic, selective."
+
+    @mc
     Scenario: The user starts a review of one pull request
       Given "code-review" watches "acme/api" selectively
       When the user asks for a review of #12
@@ -1878,6 +1898,22 @@ Feature: Agent code review
       And this machine takes #12 after "laptop" stopped waiting for it
       Then "laptop" shows its review of #12 failed saying "Run `hal-c2-service openshell install`."
       And this machine is not reviewing #12
+
+    # A run cut short before it claimed its commit started no agent: it is queued again,
+    # not failed there, which would refuse the next handoff (#2661).
+    @mc
+    Scenario: A review handed over is still reviewed when code review restarts before its run begins
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And review sandboxes can run on this MC
+      And "code-review" keeps its default of sandboxing every review
+      And the pull request #12 is opened on "acme/api"
+      And the first fetch of a review's checkout here waits
+      When the user asks "laptop" to review #12
+      And the checkout of #12 is being fetched
+      And "code-review" is restarted
+      Then #12 is reviewed in a sandbox on this machine
+      And "laptop" shows #12 reviewing on this machine
 
     @mc
     Scenario: A review handed to a machine still running another commit stays shown there

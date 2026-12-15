@@ -117,41 +117,47 @@ Item {
             }
         }
 
-        CentreHost {
-            id: centre
+        // The thread, or the panel in its place.
+        Item {
+            id: centreArea
 
-            objectName: "centreHost"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !screen.panelShown
-            kind: screen.route?.kind ?? ""
 
-            // A finger has no hover: a message's actions always show.
-            Binding {
-                target: centre.item
-                when: centre.item instanceof ThreadView
-                property: "alwaysShowMeta"
-                value: true
+            CentreHost {
+                id: centre
+
+                objectName: "centreHost"
+                anchors.fill: parent
+                visible: !screen.panelShown
+                kind: screen.route?.kind ?? ""
+
+                // A finger has no hover: a message's actions always show.
+                Binding {
+                    target: centre.item
+                    when: centre.item instanceof ThreadView
+                    property: "alwaysShowMeta"
+                    value: true
+                }
             }
-        }
-        // A thread with no conversation yet suggests what to ask, as the web phone did.
-        Binding {
-            target: centre.item as ThreadView
-            property: "emptyText"
-            value: qsTr("No conversation yet")
-        }
-        Binding {
-            target: centre.item as ThreadView
-            property: "emptyHint"
-            value: qsTr("Ask the agent to inspect the repo, run a command, or continue the active thread.")
-        }
+            // A thread with no conversation yet suggests what to ask, as the web phone did.
+            Binding {
+                target: centre.item as ThreadView
+                property: "emptyText"
+                value: qsTr("No conversation yet")
+            }
+            Binding {
+                target: centre.item as ThreadView
+                property: "emptyHint"
+                value: qsTr("Ask the agent to inspect the repo, run a command, or continue the active thread.")
+            }
 
-        Loader {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            active: screen.panelShown
-            visible: active
-            sourceComponent: ({ files: files, diff: diff, "pull-requests": pullRequests })[screen.panelKind] ?? review
+            Loader {
+                anchors.fill: parent
+                active: screen.panelShown
+                visible: active
+                sourceComponent: ({ files: files, diff: diff, "pull-requests": pullRequests })[screen.panelKind] ?? review
+            }
         }
 
         // The subagents of the turn while they or the turn work: "2 of 3
@@ -187,9 +193,9 @@ Item {
     }
 
     ConversationDrop {
-        y: centre.y
+        y: centreArea.y
         width: column.width
-        height: composerView.y + composerView.height - centre.y
+        height: composerView.y + composerView.height - centreArea.y
         visible: composerView.visible
         composer: composerView
     }

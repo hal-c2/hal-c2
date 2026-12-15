@@ -438,6 +438,63 @@ defmodule HalC2.Steps.Orchestration.ComposerContext do
     )
   end
 
+  step "a message carries a Snap Shot whose controls repeat what their window says", context do
+    leaf = fn role, fields ->
+      Map.merge(%{"role" => role, "bounds" => nil, "children" => []}, fields)
+    end
+
+    snap_shot(context, %{
+      "format" => "element-tree",
+      "truncated" => false,
+      "root" => %{
+        "role" => "window",
+        "name" => "Inbox",
+        "bounds" => nil,
+        "children" => [
+          leaf.("button", %{
+            "name" => "Close",
+            "description" => "Close the window",
+            "actions" => ["press"]
+          }),
+          %{
+            "role" => "row",
+            "name" => "Report from Ada",
+            "bounds" => nil,
+            "children" => [
+              %{
+                "role" => "group",
+                "bounds" => nil,
+                "children" => [leaf.("static_text", %{"name" => "Report from Ada"})]
+              },
+              leaf.("button", %{"name" => "Delete", "actions" => ["press", "show_menu"]})
+            ]
+          }
+        ]
+      }
+    })
+  end
+
+  step "a label repeating the name of the control it sits in is left out", context do
+    [_intro, json | _] = window_section(context.received)
+    [_close, row] = JSON.decode!(json)["accessibility"]["root"]["children"]
+
+    assert row == %{
+             "role" => "row",
+             "name" => "Report from Ada",
+             "children" => [%{"role" => "button", "name" => "Delete", "actions" => ["show_menu"]}]
+           }
+
+    context
+  end
+
+  step "a window button is not described as acting on the window, nor any button as pressable",
+       context do
+    [_intro, json | _] = window_section(context.received)
+    [close, _row] = JSON.decode!(json)["accessibility"]["root"]["children"]
+    assert close == %{"role" => "button", "name" => "Close"}
+    context
+  end
+
   step "it is sent to {string}", %{args: [thread]} = context do
     send_with(context, thread, context.text, [context.snap])
   end

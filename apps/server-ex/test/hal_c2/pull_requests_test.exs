@@ -304,6 +304,25 @@ defmodule HalC2.PullRequestsTest do
     refute error["message"] =~ "http"
   end
 
+  test "a hiccup is worth trying again, a refusal is not, whatever names it quotes" do
+    for detail <- [
+          "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+          "gh: unexpected end of JSON input",
+          "gh: unexpected EOF",
+          "dial tcp: lookup api.github.com: no such host",
+          "error connecting to api.github.com: could not resolve host"
+        ],
+        do: assert(PullRequests.transient?(detail), detail)
+
+    for detail <- [
+          "GraphQL: Could not resolve to a Repository with the name 'acme/timeout'. (repository)",
+          "GraphQL: Could not resolve to a PullRequest with the number of 7. (repository.pullRequest)",
+          "gh: Not Found (HTTP 404) https://api.github.com/repos/acme/timeout/pulls/7",
+          "gh: Unprocessable Entity (HTTP 422)"
+        ],
+        do: refute(PullRequests.transient?(detail), detail)
+  end
+
   test "a repository too busy to list in one page is read in smaller pages", %{dir: dir} do
     rows =
       for n <- 30..1//-1,

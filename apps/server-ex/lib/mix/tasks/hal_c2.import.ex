@@ -15,8 +15,14 @@ defmodule Mix.Tasks.HalC2.Import do
   use Mix.Task
 
   @impl true
-  def run([source]) do
-    Mix.Task.run("app.config")
+  def run(args) do
+    case Mix.Tasks.HalC2.Home.take_flags!(args) do
+      [source] -> import_from(source)
+      _ -> Mix.raise("usage: mix hal_c2.import PATH/TO/state.sqlite")
+    end
+  end
+
+  defp import_from(source) do
     home = HalC2.Paths.data_dir()
     {:ok, _} = Application.ensure_all_started(:exqlite)
     {:ok, _} = HalC2.Store.start_link(path: HalC2.Store.home_path())
@@ -31,8 +37,6 @@ defmodule Mix.Tasks.HalC2.Import do
       payload: #{mb(report.source_bytes)} MB -> #{mb(report.bytes)} MB
     """)
   end
-
-  def run(_), do: Mix.raise("usage: mix hal_c2.import PATH/TO/state.sqlite")
 
   defp mb(bytes), do: Float.round(bytes / 1_048_576, 1)
 end

@@ -220,6 +220,15 @@ defmodule HalC2.Rpc do
   def handle("scheduledTasks.delete", input), do: HalC2.ScheduledTasks.delete(input)
   def handle("scheduledTasks.setEnabled", input), do: HalC2.ScheduledTasks.set_enabled(input)
   def handle("scheduledTasks.runNow", input), do: HalC2.ScheduledTasks.run_now(input)
+
+  def handle("scheduledTasks.listWebhookDeliveries", input),
+    do: HalC2.ScheduledTasks.webhook_deliveries(input)
+
+  def handle("scheduledTasks.webhookUrl", input), do: HalC2.ScheduledTasks.webhook_url(input)
+
+  def handle("scheduledTasks.rotateWebhookToken", input),
+    do: HalC2.ScheduledTasks.rotate_webhook_token(input)
+
   def handle("server.refreshProviders", input), do: HalC2.Environment.refresh_providers(input)
   def handle("server.updateProvider", input), do: HalC2.ProviderUpdates.update(input)
 
@@ -526,6 +535,7 @@ defmodule HalC2.Rpc do
     server.getResourceTelemetryHistory server.getUsageSummary server.refreshUsageRates
     server.reportClientActivity server.getBackgroundPolicy server.searchAcpRegistry
     server.listAcpRegistrySessions server.listAcpRegistryProviders scheduledTasks.list
+    scheduledTasks.listWebhookDeliveries
     sourceControl.lookupRepository projects.listEntries projects.readFile
     projects.searchContents projects.searchEntries filesystem.browse files.localPath
     agentSessions.scan

@@ -282,6 +282,8 @@ Feature: Worktrees and setup scripts
     And an existing branch of the same name is still reported as already existing
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (WORKTREE_ADD_TIMEOUT_MS, WORKTREE_REMOVE_TIMEOUT_MS)
+  # A launched thread's own checkout has no deadline at all (launching-threads.feature,
+  # upstream #23802); this is the worktree the user creates or removes by hand.
   @mc
   Scenario Outline: Creating and removing a worktree is given minutes, not seconds
     Given "shop" is so large that <action> takes <duration>
@@ -290,9 +292,9 @@ Feature: Worktrees and setup scripts
     And it is stopped only after 5 minutes
 
     Examples:
-      | action                | duration       | request                                              |
-      | checking out files    | 2 minutes      | sends the first message of a thread in a new worktree |
-      | removing the worktree | 2 minutes      | removes the worktree                                  |
+      | action                | duration  | request                             |
+      | checking out files    | 2 minutes | creates a worktree for a new branch |
+      | removing the worktree | 2 minutes | removes the worktree                |
 
   # Upstream #14917: Git for Windows refuses paths over 260 characters unless core.longpaths is
   # set, and a removal that fails partway strands the folder where nothing cleans it up.

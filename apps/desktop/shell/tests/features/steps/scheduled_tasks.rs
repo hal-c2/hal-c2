@@ -97,6 +97,10 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) {
             Value::Null
         };
         let tasks = fake.tasks.entry(environment.clone()).or_default();
+        // As the MC does, a save without a schedule keeps the task's own.
+        if let (Some(at), None) = (at, task.get("schedule")) {
+            task["schedule"] = tasks[at]["schedule"].clone();
+        }
         task["lastRunStatus"] = match at {
             Some(at) => tasks[at]["lastRunStatus"].clone(),
             None => json!("never"),
@@ -374,6 +378,15 @@ fn project_row(id: &str) -> Value {
     json!({"id": id, "title": id, "workspaceRoot": format!("/work/{id}"),
         "createdAt": "2026-09-01T09:00:00Z", "updatedAt": "2026-09-01T09:00:00Z",
         "scripts": []})
+}
+
+/// A signed, filtered webhook trigger, as the MC lists one.
+fn webhook_schedule() -> Value {
+    json!({
+        "type": "webhook",
+        "signature": {"header": "X-Hub-Signature-256", "encoding": "hex", "prefix": "sha256="},
+        "filters": [{"path": "body.action", "op": "equals", "value": "opened"}],
+    })
 }
 
 fn draft_of(world: &mut World) -> Value {
@@ -1323,6 +1336,65 @@ pub fn register(steps: &mut Steps) {
             failed["lastRun"] == c[0].as_str(),
             "the failed task is {}",
             show(&failed)
+        );
+        Ok(())
+    });
+    // HAL-C2 #2637: the editor has no webhook form; it carries the trigger through.
+    steps.step("a scheduled task that runs on a webhook", |world, _, _| {
+        seed(
+            world,
+            task(
+                "task-hook",
+                "Triage",
+                "api",
+                json!({"schedule": webhook_schedule(), "nextRunAt": null}),
+            ),
+        );
+        Ok(())
+    });
+    steps.step("the user opens the task for editing", |world, _, _| {
+        open_tasks(world)?;
+        row(world, "Triage")?;
+        let environment_id = world.mc.environment_id.clone();
+        world.dispatch(
+            "scheduledTasks.edit",
+            json!({"environmentId": environment_id, "id": "task-hook"}),
+        )?;
+        world.wait_for_with(
+            |w| editor(w)["editing"].as_bool() == Some(true),
+            |w| format!("the editor to open; the section is {}", show(&section(w))),
+        )
+    });
+    steps.step(
+        "the editor says it cannot change the task's trigger",
+        |world, _, _| {
+            let shown = editor(world);
+            expect!(
+                shown["draft"]["scheduleMode"] == "kept"
+                    && shown["scheduleLabel"] == "On a webhook",
+                "the editor is {}",
+                show(&shown)
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user renames the task and saves it", |world, _, _| {
+        let mut draft = editor(world)["draft"].clone();
+        draft["title"] = json!("Triage pull requests");
+        save(world, &draft)?;
+        world.wait_for_with(
+            |w| is_empty(&editor(w)),
+            |w| format!("the save to finish; the editor is {}", show(&editor(w))),
+        )
+    });
+    steps.step("the task still runs on its webhook", |world, _, _| {
+        let saved = stored(world).last().cloned().unwrap_or(Value::Null);
+        expect!(
+            saved["title"] == "Triage pull requests"
+                && saved["schedule"] == webhook_schedule()
+                && saved["workspaceStrategy"] == json!({"type": "root"}),
+            "the task is {}",
+            show(&saved)
         );
         Ok(())
     });

@@ -137,6 +137,138 @@ defmodule HalC2.Steps.Orchestration.Projections do
     context
   end
 
+  # --- subagents streaming --------------------------------------------------------------
+
+  @subagents 5
+  @deltas 40
+
+  # Each delta is followed by the flush the stream's shell debounce would make between
+  # two of them, so every delta gets its chance to reach the shell.
+  step "{string} has many subagents streaming their replies", %{args: [parent]} = context do
+    subagents = for i <- 1..@subagents, do: "#{parent}-sub-#{i}"
+
+    context =
+      Enum.reduce(subagents, context, fn sub, context ->
+        context
+        |> subagent_thread(parent, sub)
+        |> World.numbered_run(sub, 1, "running")
+        |> World.add_item(sub, "reply-#{sub}", "assistant_message", "run-1", %{
+          "status" => "inProgress",
+          "text" => "",
+          "completedAt" => nil
+        })
+        |> World.add_message(sub, "assistant", "", nil, %{
+          "id" => "msg-#{sub}",
+          "runId" => "run-1",
+          "streaming" => true
+        })
+      end)
+
+    ids = Enum.map(subagents, &World.thread_id(context, &1))
+    # What the subagents' setup pushed is not counted.
+    shell_pushes(ids)
+    chunks = for k <- 1..@deltas, do: "Part #{k} of the reply. "
+
+    for {chunk, k} <- Enum.with_index(chunks, 1), {sub, id} <- Enum.zip(subagents, ids) do
+      append = %{"a" => %{"text" => chunk}}
+      commit(id, [{"turn-item", "reply-#{sub}", append}, {"message", "msg-#{sub}", append}])
+      if k == div(@deltas, 2), do: commit(id, [ask_for_input(id)])
+    end
+
+    for {sub, id} <- Enum.zip(subagents, ids) do
+      done = World.iso_from_now(0)
+      done_item = %{"s" => %{"status" => "completed", "completedAt" => done}}
+
+      commit(id, [
+        {"turn-item", "reply-#{sub}", done_item},
+        {"message", "msg-#{sub}", %{"s" => %{"streaming" => false}}}
+      ])
+
+      commit(id, [{"run", "run-1", %{"s" => %{"status" => "completed", "completedAt" => done}}}])
+    end
+
+    Map.merge(context, %{
+      subagents: Enum.zip(subagents, ids),
+      pushed: shell_pushes(ids),
+      reply: Enum.join(chunks)
+    })
+  end
+
+  step "shell subscribers get each subagent's run changes and requests for input", context do
+    for {_sub, id} <- context.subagents do
+      rows = Map.get(context.pushed, id, [])
+      assert Enum.any?(rows, &(&1["pendingRuntimeRequest"]["id"] == "ask-#{id}"))
+      assert %{"activeRunId" => nil, "latestRunId" => "run-1"} = List.last(rows)
+    end
+
+    context
+  end
+
+  # The request for input and the run's end: nothing for the deltas, nor for the
+  # reply's item and message finishing.
+  step "not the subagents' transcript updates", context do
+    for {sub, id} <- context.subagents do
+      pushed = length(Map.get(context.pushed, id, []))
+      assert pushed == 2, "#{sub} pushed #{pushed} shell rows for #{@deltas} deltas"
+    end
+
+    context
+  end
+
+  step "a client that opens a subagent still gets its whole transcript", context do
+    Enum.reduce(context.subagents, context, fn {sub, _id}, context ->
+      {items, context} = World.timeline(context, sub)
+      reply = Enum.find(items, &(&1["id"] == "reply-#{sub}"))
+      assert %{"text" => text, "status" => "completed"} = reply
+      assert text == context.reply
+      assert [%{"text" => ^text}] = World.entities(context, sub, "message")
+      context
+    end)
+  end
+
+  defp commit(id, changes) do
+    {:ok, _} = HalC2.Streams.commit(id, :thread, changes)
+    :ok = HalC2.Streams.flush_shell(id)
+  end
+
+  defp ask_for_input(id) do
+    at = World.iso_from_now(0)
+
+    {"runtime-request", "ask-#{id}",
+     %{
+       "s" => %{
+         "id" => "ask-#{id}",
+         "threadId" => id,
+         "kind" => "user_input",
+         "status" => "pending",
+         "createdAt" => at,
+         "updatedAt" => at
+       }
+     }}
+  end
+
+  # The rows of `ids` the shell sent this subscribed process since the last call, oldest
+  # first. Synced first: the shell's sends to this process are in its mailbox once the
+  # shell has answered it.
+  defp shell_pushes(ids) do
+    :ok = HalC2.Shell.sync()
+    collect_pushes(MapSet.new(ids), %{})
+  end
+
+  defp collect_pushes(ids, acc) do
+    receive do
+      {:hal_c2_shell, {:rows, _mc, rows}} ->
+        acc =
+          for {id, {_kind, row}} <- rows, MapSet.member?(ids, id), reduce: acc do
+            acc -> Map.update(acc, id, [row], &(&1 ++ [row]))
+          end
+
+        collect_pushes(ids, acc)
+    after
+      0 -> acc
+    end
+  end
+
   step "{string} has an active proposed plan", %{args: [thread]} = context do
     plan = %{
       "id" => "plan-1",

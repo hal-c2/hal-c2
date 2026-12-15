@@ -14,6 +14,8 @@ defmodule Mix.Tasks.HalC2.Thread.List do
 
   @impl true
   def run(args) do
+    args = Mix.Tasks.HalC2.Home.take_flags!(args)
+
     case OptionParser.parse(args, strict: [json: :boolean]) do
       {opts, [], []} -> list(opts[:json])
       _ -> Mix.raise("usage: mix hal_c2.thread.list [--json]")
@@ -23,8 +25,7 @@ defmodule Mix.Tasks.HalC2.Thread.List do
   defp list(json?) do
     Mix.Task.run("app.config")
 
-    path =
-      if Process.whereis(HalC2.Store), do: HalC2.Store.path(), else: HalC2.Store.home_path()
+    path = HalC2.Store.home_path()
 
     threads = if File.exists?(path), do: HalC2.ThreadArchive.exportable(path), else: []
 

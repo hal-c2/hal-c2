@@ -249,6 +249,13 @@ defmodule HalC2.Test.FakeOpenShell do
   def lose(%{store: store}, methods),
     do: Agent.update(store, &Map.put(&1, :lost, methods))
 
+  @doc """
+  Makes the next `count` CreateSandbox calls keep the sandbox's record and answer
+  INTERNAL, as Podman's overlay mount refused as `device or resource busy` (#2543).
+  """
+  def busy(%{store: store}, count),
+    do: Agent.update(store, &Map.put(&1, :busy, count))
+
   @doc "The providers in the fake's store, by name: `%{type, credentials, labels}`."
   def providers(%{store: store}), do: Agent.get(store, & &1.providers)
 
@@ -535,6 +542,26 @@ defmodule HalC2.Test.FakeOpenShell do
 
         violations != [] ->
           error(conn, 3, "policy contains unsafe content: " <> Enum.join(violations, "; "))
+
+        # As the real one, a name already taken is refused.
+        Agent.get(config.store, &Map.has_key?(&1.sandboxes, request.name)) ->
+          error(conn, 6, "sandbox already exists")
+
+        Agent.get_and_update(config.store, fn store ->
+          busy = Map.get(store, :busy, 0)
+
+          if busy > 0,
+            do:
+              {true,
+               %{store | sandboxes: Map.put(store.sandboxes, request.name, sandbox)}
+               |> Map.put(:busy, busy - 1)},
+            else: {false, store}
+        end) ->
+          error(
+            conn,
+            13,
+            "create sandbox failed: podman API error (500): mounting storage for container 37c6345c: creating overlay mount to /var/lib/containers/storage/overlay/1/merged: device or resource busy; cleanup after failed create could not claim the sandbox record: sandbox not found"
+          )
 
         true ->
           Agent.update(config.store, fn store ->

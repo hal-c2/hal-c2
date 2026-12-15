@@ -8,9 +8,12 @@ defmodule HalC2.StorageCleanupPropTest do
   changes" choice, one of them unknown, sometimes with the agent writing a file just
   before removal, inside the worktree's lease, and every other case with the MC's
   home reached through a symbolic link. The thread's agent session opens and stops
-  between them, and a stop sweeps on its own exactly when the last sweep kept the
-  worktree (hal-c2/hal-c2#2457). A sweep whose worktree step fails changes none of
-  that.
+  between them: released, crashing as it is released, or killed
+  (hal-c2/hal-c2#2659), and the thread is released with no session open too. The
+  sweeper restarts between them, forgetting what its last sweep kept. Each stop is
+  checked exactly once, and sweeps on its own exactly when the last sweep kept the
+  worktree, or no sweep has run since the sweeper started (hal-c2/hal-c2#2457). A
+  sweep whose worktree step fails changes none of that.
 
   The worktree goes exactly when no session is open in it, no cleanup of the
   deletion waits or runs (a failed effect, or any other kind, holds nothing) and
@@ -23,6 +26,8 @@ defmodule HalC2.StorageCleanupPropTest do
   use PropCheck.StateM
 
   @moduletag timeout: :infinity
+  # The runtimes told to die as they are released say so in the log.
+  @moduletag :capture_log
 
   @kinds [
     :hidden_edit,
@@ -107,6 +112,11 @@ defmodule HalC2.StorageCleanupPropTest do
       HalC2.StorageCleanup
     ])
 
+    case_pid = self()
+    event = [:hal_c2, :storage_cleanup, :session_stopped]
+    relay = fn _, _, receipt, _ -> send(case_pid, {:stopped, receipt}) end
+    :ok = :telemetry.attach({__MODULE__, case_pid}, event, relay, nil)
+
     repo = Path.join(home, "repo")
     git(home, ~w(init -q -b main repo))
     File.write!(Path.join(repo, "a.txt"), "a\n")
@@ -155,6 +165,7 @@ defmodule HalC2.StorageCleanupPropTest do
   end
 
   defp end_case do
+    :telemetry.detach({__MODULE__, self()})
     with pid when is_pid(pid) <- Process.get(:session), do: Process.exit(pid, :kill)
     Process.delete(:session)
     HalC2.Prop.stop_services()
@@ -169,7 +180,7 @@ defmodule HalC2.StorageCleanupPropTest do
   # files: the kinds in the worktree. effects: type => status of its one record.
   # session: the thread's agent session is open. choice: the "Keep worktrees with
   # local changes" choice set, nil before the rule is on. kept: the last sweep kept
-  # the worktree.
+  # the worktree. fresh: the sweeper has not swept since it (re)started.
   def initial_state,
     do: %{
       files: MapSet.new(),
@@ -177,24 +188,38 @@ defmodule HalC2.StorageCleanupPropTest do
       removed: false,
       session: false,
       choice: nil,
-      kept: false
+      kept: false,
+      fresh: true
     }
 
   def command(state) do
-    frequency([
-      {3, {:call, __MODULE__, :put, [oneof(@kinds)]}},
-      {3, {:call, __MODULE__, :effect, [oneof(@types), oneof(@statuses)]}},
-      {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(@late)]}},
-      {1, {:call, __MODULE__, :failed_sweep, []}},
-      {2, {:call, __MODULE__, if(state.session, do: :stop_session, else: :open_session), []}}
-    ])
+    session =
+      if state.session,
+        do: [
+          {4, {:call, __MODULE__, :stop_session, [oneof([:release, :crash_on_release, :kill])]}}
+        ],
+        else: [
+          {3, {:call, __MODULE__, :open_session, []}},
+          {1, {:call, __MODULE__, :release_idle, []}}
+        ]
+
+    frequency(
+      [
+        {3, {:call, __MODULE__, :put, [oneof(@kinds)]}},
+        {3, {:call, __MODULE__, :effect, [oneof(@types), oneof(@statuses)]}},
+        {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(@late)]}},
+        {1, {:call, __MODULE__, :restart_sweeper, []}},
+        {1, {:call, __MODULE__, :failed_sweep, []}}
+      ] ++ session
+    )
   end
 
   def precondition(state, {:call, _, :put, [kind]}),
     do: not state.removed and kind not in state.files
 
   def precondition(state, {:call, _, :open_session, []}), do: not state.session
-  def precondition(state, {:call, _, :stop_session, []}), do: state.session
+  def precondition(state, {:call, _, :stop_session, [_how]}), do: state.session
+  def precondition(state, {:call, _, :release_idle, []}), do: not state.session
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :put, [kind]}),
@@ -212,7 +237,11 @@ defmodule HalC2.StorageCleanupPropTest do
   def next_state(state, _result, {:call, _, :failed_sweep, []}), do: state
   def next_state(state, _result, {:call, _, :open_session, []}), do: %{state | session: true}
 
-  def next_state(state, _result, {:call, _, :stop_session, []}) do
+  def next_state(state, _result, {:call, _, :restart_sweeper, []}),
+    do: %{state | kept: false, fresh: true}
+
+  def next_state(state, _result, {:call, _, stop, _})
+      when stop in [:stop_session, :release_idle] do
     state = %{state | session: false}
     if stop_sweeps?(state), do: swept(state, outcome(state, state.choice, nil)), else: state
   end
@@ -225,24 +254,31 @@ defmodule HalC2.StorageCleanupPropTest do
   def postcondition(state, {:call, _, :failed_sweep, []}, {exists, intact}),
     do: exists == not state.removed and (state.removed or intact)
 
-  def postcondition(state, {:call, _, :stop_session, []}, {exists, intact}) do
+  # One receipt per stop, saying whether it swept.
+  def postcondition(state, {:call, _, stop, _}, {receipts, exists, intact})
+      when stop in [:stop_session, :release_idle] do
     state = %{state | session: false}
+    sweeps? = stop_sweeps?(state)
 
-    if stop_sweeps?(state),
-      do: holds?(outcome(state, state.choice, nil), exists, intact),
-      else: exists == not state.removed and (state.removed or intact)
+    receipts == [sweeps?] and
+      if sweeps?,
+        do: holds?(outcome(state, state.choice, nil), exists, intact),
+        else: exists == not state.removed and (state.removed or intact)
   end
 
   def postcondition(_state, _call, result), do: result == :ok
 
-  defp swept(state, {:kept, files}), do: %{state | files: files, kept: true}
-  defp swept(state, :removed), do: %{state | removed: true, kept: false}
+  defp swept(state, {:kept, files}), do: %{state | files: files, kept: true, fresh: false}
+  defp swept(state, :removed), do: %{state | removed: true, kept: false, fresh: false}
 
   defp holds?({:kept, _files}, exists, intact), do: exists and intact
   defp holds?(:removed, exists, _intact), do: not exists
 
-  # The last sweep, with the deletion rule on, kept the worktree the session ran in.
-  defp stop_sweeps?(state), do: state.choice != nil and state.kept and not state.removed
+  # With the deletion rule on, the last sweep kept the worktree the session ran in, or
+  # no sweep since the sweeper started has seen the thread's deletion (the thread
+  # keeps its worktree's path once it is gone, so that sweeps even then).
+  defp stop_sweeps?(state),
+    do: state.choice != nil and ((state.kept and not state.removed) or state.fresh)
 
   # A sweep that reaches removal (nothing pending, nothing to lose) is when the agent
   # writes `late`, after every look but the last.
@@ -354,26 +390,87 @@ defmodule HalC2.StorageCleanupPropTest do
   def fail_at(:sweeping, _root), do: raise("the disk said no")
   def fail_at(_stage, _path), do: :ok
 
-  # A live session of the thread, registered as the provider runtimes are.
+  # A live session of the thread, a runtime as the built-in ones start.
   def open_session do
-    name = {:via, Registry, {HalC2.Codex.Registry, "t"}}
-    {:ok, pid} = Agent.start(fn -> nil end, name: name)
+    {:ok, pid} =
+      GenServer.start(__MODULE__.Runtime, "t",
+        name: {:via, Registry, {HalC2.Codex.Registry, "t"}}
+      )
+
     Process.put(:session, pid)
     :ok
   end
 
-  # The session stops and tells the sweep, as releasing a session does. A sweep it
-  # starts has finished once a call queued behind it returns.
-  def stop_session do
+  # The session stops: released as an idle thread's is, dying as it is released,
+  # or killed on its own. `{receipts, worktree still there, every file intact}`.
+  def stop_session(how) do
+    pid = Process.delete(:session)
+    if how == :crash_on_release, do: :ok = GenServer.call(pid, :crash_on_release)
+
+    stopped(fn ->
+      if how == :kill,
+        do: Process.exit(pid, :kill),
+        else: :ok = HalC2.Orchestration.release_session("t")
+    end)
+  end
+
+  # The thread is released with no session open, as deleting it does.
+  def release_idle, do: stopped(fn -> :ok = HalC2.Orchestration.release_session("t") end)
+
+  # The sweeper restarts, forgetting the last sweep; a live session is found again.
+  def restart_sweeper, do: HalC2.Prop.restart_service(HalC2.StorageCleanup)
+
+  # Runs `stop` and collects its receipts: the first, sent once the sweep it started
+  # is done, and any more by the time a call queued behind them returns.
+  defp stopped(stop) do
     path = Process.get(:path)
     before = snapshot(path)
-    :ok = Agent.stop(Process.delete(:session))
-    HalC2.StorageCleanup.session_stopped("t")
+    stop.()
+
+    first =
+      receive do
+        {:stopped, %{thread_id: "t", swept: swept}} -> [swept]
+      after
+        30_000 -> []
+      end
+
     _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
     exists = File.dir?(path)
 
-    {exists,
+    {first ++ more(), exists,
      exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
+  end
+
+  defp more do
+    receive do
+      {:stopped, %{thread_id: "t", swept: swept}} -> [swept | more()]
+    after
+      0 -> []
+    end
+  end
+
+  defmodule Runtime do
+    @moduledoc false
+    # A provider runtime as the built-in ones run: announced to the sweeper, leaving
+    # its registry as it is released, or dying there once told to.
+    use GenServer
+
+    @impl true
+    def init(thread_id) do
+      HalC2.StorageCleanup.watch_session(thread_id)
+      {:ok, {thread_id, :release}}
+    end
+
+    @impl true
+    def handle_call(:crash_on_release, _from, {thread_id, _}),
+      do: {:reply, :ok, {thread_id, :crash}}
+
+    def handle_call(:release, _from, {_thread_id, :crash}), do: exit(:crashed)
+
+    def handle_call(:release, _from, {thread_id, :release} = state) do
+      Registry.unregister(HalC2.Codex.Registry, thread_id)
+      {:stop, {:shutdown, :released}, :ok, state}
+    end
   end
 
   @doc false

@@ -79,14 +79,14 @@ defmodule HalC2.Orchestration.DelegationTest do
       HalC2.Streams.commit("p", :thread, [
         thread("p", %{"runtimeMode" => "full-access", "interactionMode" => "default"}),
         run("pr", 1, "running"),
-        {"subagent", "task", %{"s" => task}},
-        {"node", "task",
-         %{"s" => %{"id" => "task", "kind" => "subagent", "status" => "running"}}},
-        {"turn-item", "turn-item:subagent:task",
+        {"subagent", task["id"], %{"s" => task}},
+        {"node", task["id"],
+         %{"s" => %{"id" => task["id"], "kind" => "subagent", "status" => "running"}}},
+        {"turn-item", "turn-item:subagent:" <> task["id"],
          %{
            "s" => %{
-             "id" => "turn-item:subagent:task",
-             "nodeId" => "task",
+             "id" => "turn-item:subagent:" <> task["id"],
+             "nodeId" => task["id"],
              "ordinal" => 1,
              "type" => "subagent",
              "status" => "running"
@@ -1149,6 +1149,33 @@ defmodule HalC2.Orchestration.DelegationTest do
       delegate("running")
       assert :ok = Delegation.child_stopped("c")
       assert task()["status"] == "running"
+    end
+  end
+
+  describe "the user stopping a child whose task already ended" do
+    # A client that missed the end still showed the child working, and its Stop failed
+    # with "no running turn" (hal-c2/hal-c2#2432).
+    test "answers the Stop and sends the task's state again" do
+      delegate("completed", %{"status" => "completed", "completedAt" => @at})
+      before = HalC2.Streams.state("p").seq
+
+      assert {:ok, _} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "run.interrupt",
+                 "threadId" => "c",
+                 "stopDelegated" => true
+               })
+
+      assert HalC2.Streams.state("p").seq > before
+      assert %{"status" => "completed"} = task()
+      refute woken?()
+    end
+
+    test "is left to its run while the child still works" do
+      delegate("running", %{"status" => "completed", "completedAt" => @at})
+      before = HalC2.Streams.state("p").seq
+      assert :ok = Delegation.child_stopped("c")
+      assert HalC2.Streams.state("p").seq == before
     end
   end
 
@@ -2220,6 +2247,30 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task named by the uuid in its id" do
+    # An agent whose context was summarised kept only the uuid of its task ids and was
+    # told its live tasks were not found (hal-c2/hal-c2#2612).
+    test "is found while its child runs, and can be cancelled" do
+      uuid = "f2ac951f-0331-2a30-aa43-d3de51e563f7"
+      task_id = "node:subagent:" <> uuid
+      delegate("running", %{"id" => task_id})
+
+      assert {:ok, %{"taskId" => ^task_id, "workState" => "working"}} =
+               Delegation.task_status("p", uuid, acknowledge: true)
+
+      assert {:ok, %{"taskId" => ^task_id}} = Delegation.task_status("p", task_id)
+
+      assert {:error, "task_not_found", message} = Delegation.task_status("p", "f2ac951f")
+      assert message =~ task_id
+
+      assert {:ok, %{"taskId" => ^task_id, "status" => "cancelled"}} =
+               Delegation.cancel("p", uuid)
+
+      assert {:error, "task_not_found", "The task was not found for this thread."} =
+               Delegation.task_status("p", "f2ac951f")
+    end
+  end
+
   defp raw_links(thread_id) do
     thread_id
     |> HalC2.Streams.ensure()
@@ -2434,6 +2485,87 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert inherited["worktreePath"] == wt
       assert inherited["branch"] == "live-branch"
+    end
+  end
+
+  # hal-c2#2612: a caller whose context was compacted kept its tasks' ids without their
+  # `node:subagent:` prefix, or only the worker's thread, while the worker's run had
+  # ended with a command still running.
+  describe "a task named by its caller" do
+    @task_id "node:subagent:f2ac951f-0331-2a30-aa43-d3de51e563f7"
+
+    setup do
+      task = %{
+        "id" => @task_id,
+        "origin" => "app_owned",
+        "childThreadId" => "c",
+        "completionWake" => "always",
+        "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+        "status" => "running",
+        "runId" => "pr",
+        "startedAt" => @at
+      }
+
+      native = %{
+        "id" => "node:subagent:claude:toolu_1",
+        "origin" => "provider_native",
+        "childThreadId" => "n",
+        "status" => "running"
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          thread("p"),
+          run("pr", 1, "running"),
+          {"subagent", @task_id, %{"s" => task}},
+          {"node", @task_id,
+           %{"s" => %{"id" => @task_id, "kind" => "subagent", "status" => "running"}}},
+          {"subagent", native["id"], %{"s" => native}}
+        ])
+
+      {:ok, _} =
+        HalC2.Streams.commit("q", :thread, [
+          thread("q"),
+          {"subagent", "node:subagent:other",
+           %{"s" => %{task | "id" => "node:subagent:other", "childThreadId" => "d"}}}
+        ])
+
+      # The worker's turn ended and left a command running.
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          thread("c", %{
+            "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "p"}
+          }),
+          run("cr", 1, "completed", %{"completedAt" => @at}),
+          {"turn-item", "turn-item:cmd",
+           %{
+             "s" => %{
+               "id" => "turn-item:cmd",
+               "runId" => "cr",
+               "ordinal" => 1,
+               "type" => "command_execution",
+               "status" => "running"
+             }
+           }}
+        ])
+
+      :ok
+    end
+
+    test "is found by its id, its bare id or its worker's thread" do
+      for ref <- [@task_id, "f2ac951f-0331-2a30-aa43-d3de51e563f7", "c"] do
+        assert Delegation.task_id("p", ref) == @task_id
+
+        assert {:ok, %{"taskId" => @task_id, "workState" => "waiting_for_children"}} =
+                 Delegation.task_status("p", ref)
+      end
+    end
+
+    test "is not another thread's, nor a provider's own subagent" do
+      for ref <- ["d", "other", "n", "claude:toolu_1", "node:subagent:none"] do
+        assert Delegation.task_id("p", ref) == ref
+        assert {:error, "task_not_found", _} = Delegation.task_status("p", ref)
+      end
     end
   end
 end

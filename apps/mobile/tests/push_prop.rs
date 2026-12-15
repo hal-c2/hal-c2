@@ -246,7 +246,7 @@ proptest! {
                     let shows = counts && !foreground && !model.seen.contains(&id);
                     prop_assert_eq!(shown.last_alert.is_null(), !shows);
                     if shows {
-                        let link = format!("hal-c2://threads/env-a/thread-{thread}");
+                        let link = format!("hal-c2://thread/env-a/thread-{thread}");
                         prop_assert_eq!(shown.last_alert["link"].as_str(), Some(link.as_str()));
                     }
                     if counts {

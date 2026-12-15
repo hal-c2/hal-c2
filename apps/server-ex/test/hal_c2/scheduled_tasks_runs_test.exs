@@ -55,10 +55,10 @@ defmodule HalC2.ScheduledTasksRunsTest do
     Enum.find(tasks, &(&1["id"] == id))
   end
 
-  defp await_idle do
-    if task()["lastRunStatus"] == "running" do
+  defp await_idle(id \\ "t1") do
+    if task(id)["lastRunStatus"] == "running" do
       assert_receive {:hal_c2_scheduled_tasks, _, _}, @wait
-      await_idle()
+      await_idle(id)
     end
   end
 
@@ -329,5 +329,443 @@ defmodule HalC2.ScheduledTasksRunsTest do
     _ = :sys.get_state(ScheduledTasks)
 
     assert %{"lastRunStatus" => "succeeded", "runCount" => 1} = task()
+  end
+
+  test "a deleted webhook task leaves none of its request counts behind" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "hook",
+        "title" => "hook",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "webhook"},
+        "projectId" => "p1"
+      })
+
+    token = webhook_token("hook")
+    request = HalC2.ScheduledTasks.Webhook.request([], "", "{}")
+    assert {:accepted, _} = ScheduledTasks.deliver("hook", token, request)
+    await_idle("hook")
+
+    counted = fn -> map_size(:sys.get_state(ScheduledTasks).webhook_hits) end
+    assert counted.() == 1
+
+    # A task made again gets a new timer, so counts left behind would only grow.
+    {:ok, _} = ScheduledTasks.delete(%{"id" => "hook"})
+    assert counted.() == 0
+  end
+
+  test "a webhook request turned away while its task runs can be sent again" do
+    test = self()
+
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ ->
+      send(test, {:fired, self()})
+
+      receive do
+        :release -> {:ok, %{}}
+      end
+    end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "hook",
+        "title" => "hook",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "webhook", "dedupe" => %{"replayKey" => "{{headers.x-id}}"}},
+        "projectId" => "p1"
+      })
+
+    token = webhook_token("hook")
+    request = &HalC2.ScheduledTasks.Webhook.request([{"x-id", &1}], "", "{}")
+
+    assert {:accepted, _} = ScheduledTasks.deliver("hook", token, request.("before"))
+    assert_receive {:fired, running}, @wait
+    assert {:refused, 503, _} = ScheduledTasks.deliver("hook", token, request.("abc"))
+    send(running, :release)
+    await_idle("hook")
+
+    assert {:accepted, _} = ScheduledTasks.deliver("hook", token, request.("abc"))
+    assert_receive {:fired, running}, @wait
+    send(running, :release)
+    await_idle("hook")
+    assert %{"runCount" => 2, "lastRunStatus" => "succeeded"} = task("hook")
+  end
+
+  # A client without webhook forms sent back the schedule it could show, a daily
+  # 09:00, which silently made the task timed and dropped its URL and secret.
+  test "a client save keeps a webhook task's trigger unless it says it replaces it" do
+    signature = %{"header" => "X-Hub-Signature-256", "encoding" => "hex", "prefix" => "sha256="}
+    filters = [%{"path" => "body.action", "op" => "equals", "value" => "opened"}]
+
+    base = %{
+      "id" => "hook",
+      "title" => "hook",
+      "prompt" => "go",
+      "enabled" => true,
+      "projectId" => "p1",
+      "requireExisting" => true
+    }
+
+    {:ok, _} =
+      ScheduledTasks.upsert(
+        base
+        |> Map.delete("requireExisting")
+        |> Map.put("schedule", %{
+          "type" => "webhook",
+          "signature" => Map.put(signature, "secret", "s3cret"),
+          "filters" => filters
+        })
+      )
+
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+    daily = %{"type" => "fixed_time", "timeOfDay" => "09:00"}
+
+    assert {:error, %{"message" => message}} =
+             ScheduledTasks.upsert(%{base | "title" => "renamed"} |> Map.put("schedule", daily))
+
+    assert message =~ "runs on a webhook"
+    assert %{"title" => "hook", "schedule" => %{"type" => "webhook"}} = task("hook")
+
+    # The schedule as read, and no schedule at all, keep the trigger and its secrets.
+    read = task("hook")["schedule"]
+
+    assert {:ok, _} =
+             ScheduledTasks.upsert(Map.put(%{base | "title" => "renamed"}, "schedule", read))
+
+    assert {:ok, _} = ScheduledTasks.upsert(%{base | "title" => "renamed", "prompt" => "triage"})
+
+    assert %{
+             "title" => "renamed",
+             "prompt" => "triage",
+             "schedule" => %{
+               "type" => "webhook",
+               "signature" => ^signature,
+               "filters" => ^filters
+             },
+             "webhook" => %{"hasSecret" => true}
+           } = task("hook")
+
+    assert {:ok, %{"path" => ^path}} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+
+    # Saying so replaces it, and the URL goes with it.
+    assert {:ok, _} =
+             ScheduledTasks.upsert(
+               base
+               |> Map.put("schedule", daily)
+               |> Map.put("replaceWebhook", true)
+             )
+
+    assert %{"schedule" => %{"type" => "fixed_time", "timeOfDay" => "09:00"}} = task("hook")
+    assert {:error, _} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+  end
+
+  defp webhook_token(id) do
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => id})
+    path |> String.split("/") |> List.last()
+  end
+
+  defp webhook_task(schedule \\ %{}, extra \\ %{}) do
+    {:ok, _} =
+      ScheduledTasks.upsert(
+        Map.merge(
+          %{
+            "id" => "hook",
+            "title" => "hook",
+            "prompt" => "go",
+            "enabled" => true,
+            "schedule" => Map.put(schedule, "type", "webhook"),
+            "projectId" => "p1"
+          },
+          extra
+        )
+      )
+
+    webhook_token("hook")
+  end
+
+  defp trigger_node(id) do
+    HalC2.Flows.graph(HalC2.Streams.state(HalC2.Flows.stream_id(id))).nodes
+    |> Map.values()
+    |> Enum.find(&(&1["type"] == "trigger.schedule"))
+  end
+
+  defp record(id) do
+    :sys.get_state(ScheduledTasks).tasks
+    |> Map.values()
+    |> Enum.find(&(&1["id"] == id or match?(%{"flow" => %{"flowId" => ^id}}, &1)))
+  end
+
+  # The flow editor's node writes go round the task's settings, which make and drop
+  # its URL token and secret with its trigger.
+  test "a flow edit does not turn a schedule into a webhook or back, nor keep a secret in it" do
+    interval_task()
+    node = trigger_node("t1")
+    edit = &HalC2.Flows.update_node(%{"flowId" => "t1", "nodeId" => node["id"], "config" => &1})
+
+    assert {:error, message} = edit.(%{"webhook" => %{"filters" => []}})
+    assert message =~ "scheduled task's settings"
+
+    assert {:error, _} =
+             HalC2.Flows.add_node(%{
+               "flowId" => "t1",
+               "type" => "trigger.schedule",
+               "position" => %{"x" => 0, "y" => 200},
+               "config" => %{"webhook" => %{}}
+             })
+
+    webhook_task()
+    node = trigger_node("hook")
+    edit = &HalC2.Flows.update_node(%{"flowId" => "hook", "nodeId" => node["id"], "config" => &1})
+
+    assert {:error, _} = edit.(%{"webhook" => nil, "everyMinutes" => 5})
+
+    signature = %{"header" => "X-Sig", "encoding" => "hex", "secret" => "s3cret"}
+    assert {:error, _} = edit.(%{"webhook" => %{"signature" => signature}})
+    refute inspect(trigger_node("hook")) =~ "s3cret"
+
+    # A webhook's own settings still edit there.
+    filters = [%{"path" => "body.action", "op" => "exists"}]
+    assert {:ok, _} = edit.(%{"webhook" => %{"filters" => filters}})
+    assert %{"schedule" => %{"type" => "webhook"}} = task("hook")
+  end
+
+  test "a task that becomes a webhook again gets a new URL and none of its old secret" do
+    signature = %{"header" => "X-Sig", "encoding" => "hex"}
+    old = webhook_task(%{"signature" => Map.put(signature, "secret", "s3cret")})
+
+    daily = %{"type" => "fixed_time", "timeOfDay" => "09:00"}
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{"id" => "hook", "schedule" => daily, "replaceWebhook" => true})
+
+    assert {:error, %{"message" => message}} =
+             ScheduledTasks.upsert(%{
+               "id" => "hook",
+               "schedule" => %{"type" => "webhook", "signature" => signature}
+             })
+
+    assert message =~ "needs its secret"
+
+    assert webhook_task() != old
+    assert ScheduledTasks.webhook("hook", old) == :not_found
+    assert %{"webhook" => %{"hasSecret" => false}} = task("hook")
+  end
+
+  test "a webhook secret that cannot be removed fails the save that drops it, and a retry removes it" do
+    token = webhook_task()
+    secrets = Path.join(HalC2.Paths.data_dir(), "secrets")
+    File.chmod!(secrets, 0o500)
+    on_exit(fn -> File.chmod(secrets, 0o700) end)
+    daily = %{"type" => "fixed_time", "timeOfDay" => "09:00"}
+    save = %{"id" => "hook", "schedule" => daily, "replaceWebhook" => true}
+
+    assert {:error, %{"message" => message}} = ScheduledTasks.upsert(save)
+    assert message =~ "could not be removed"
+    assert {:error, %{"message" => message}} = ScheduledTasks.delete(%{"id" => "hook"})
+    assert message =~ "could not be removed"
+
+    File.chmod!(secrets, 0o700)
+    assert {:ok, _} = ScheduledTasks.delete(%{"id" => "hook"})
+    assert HalC2.Secrets.get("scheduled-task-webhook-hook") == nil
+    assert ScheduledTasks.webhook("hook", token) == :not_found
+  end
+
+  test "a request on a URL replaced since it was looked up is not let in" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+    token = webhook_task()
+    assert {:ok, _} = ScheduledTasks.webhook("hook", token)
+    {:ok, _} = ScheduledTasks.rotate_webhook_token(%{"id" => "hook"})
+
+    request = HalC2.ScheduledTasks.Webhook.request([], "", "{}")
+    assert ScheduledTasks.deliver("hook", token, request) == :not_found
+    assert task("hook")["runCount"] in [nil, 0]
+  end
+
+  test "a new URL keeps the task's signing secret" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+
+    webhook_task(%{
+      "signature" => %{"header" => "X-Sig", "encoding" => "hex", "secret" => "s3cret"}
+    })
+
+    {:ok, %{"path" => path}} = ScheduledTasks.rotate_webhook_token(%{"id" => "hook"})
+    token = path |> String.split("/") |> List.last()
+    mac = :crypto.mac(:hmac, :sha256, "s3cret", "{}") |> Base.encode16(case: :lower)
+    request = HalC2.ScheduledTasks.Webhook.request([{"x-sig", mac}], "", "{}")
+
+    assert {:accepted, _} = ScheduledTasks.deliver("hook", token, request)
+  end
+
+  test "a webhook task does not run on its own on an MC that runs nothing on its own" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> flunk("ran") end)
+    Application.put_env(:hal_c2, :auto_actions, false)
+    on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+    token = webhook_task()
+
+    request = HalC2.ScheduledTasks.Webhook.request([], "", "{}")
+    assert {:ignored, "paused", _} = ScheduledTasks.deliver("hook", token, request)
+  end
+
+  # Forgetting a key early would let its request run twice.
+  test "a full duplicate key store turns new keys away instead of forgetting one" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+    token = webhook_task(%{"dedupe" => %{"replayKey" => "{{headers.x-id}}"}})
+    request = &HalC2.ScheduledTasks.Webhook.request([{"x-id", &1}], "", "{}")
+    assert {:accepted, _} = ScheduledTasks.deliver("hook", token, request.("first"))
+    await_idle("hook")
+
+    id = record("hook")["id"]
+    ms = DateTime.to_unix(:persistent_term.get(@clock), :millisecond)
+
+    :sys.replace_state(ScheduledTasks, fn state ->
+      update_in(state.tasks[id]["webhookKeys"], fn keys ->
+        Map.merge(keys, Map.new(1..1_999, &{"k#{&1}", ms - 1_000}))
+      end)
+    end)
+
+    assert {:refused, 429, message} = ScheduledTasks.deliver("hook", token, request.("new"))
+    assert message =~ "duplicate request keys"
+    assert {:ignored, "duplicate", _} = ScheduledTasks.deliver("hook", token, request.("first"))
+    assert map_size(record("hook")["webhookKeys"]) == 2_000
+
+    # Kept a week, then let go of, which makes room.
+    :persistent_term.put(@clock, DateTime.add(:persistent_term.get(@clock), 7, :day))
+    assert {:accepted, _} = ScheduledTasks.deliver("hook", token, request.("new"))
+  end
+
+  test "a webhook prompt over its size fails its run and delivery instead of being sent" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> flunk("sent") end)
+    token = webhook_task(%{}, %{"prompt" => String.duplicate("{{body}}", 64)})
+    body = JSON.encode!(%{"text" => String.duplicate("x", 100_000)})
+    request = HalC2.ScheduledTasks.Webhook.request([], "", body)
+
+    assert {:accepted, delivery} = ScheduledTasks.deliver("hook", token, request)
+    await_idle("hook")
+
+    assert %{"lastRunStatus" => "failed"} = task("hook")
+
+    assert [%{"id" => ^delivery, "status" => "failed", "error" => error}] =
+             record("hook")["webhookDeliveries"]
+
+    assert error =~ "over 2.0 MiB"
+  end
+
+  test "a delivery whose run the MC stopped during is failed when it starts again" do
+    stop_supervised!(HalC2.Flows.Supervisor)
+    stop_supervised!(ScheduledTasks)
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    running = %{"id" => "d1", "status" => "running", "error" => nil}
+    done = %{"id" => "d0", "status" => "succeeded", "error" => nil}
+
+    File.write!(
+      path,
+      JSON.encode!([
+        %{
+          "id" => "r1",
+          "enabled" => true,
+          "lastRunStatus" => "running",
+          "runCount" => 1,
+          "schedule" => %{"type" => "webhook"},
+          "webhookDeliveries" => [running, done]
+        }
+      ])
+    )
+
+    start_supervised!(ScheduledTasks)
+
+    assert [
+             %{
+               "id" => "d1",
+               "status" => "failed",
+               "error" => "The server stopped during this run."
+             },
+             ^done
+           ] = :sys.get_state(ScheduledTasks).tasks["r1"]["webhookDeliveries"]
+  end
+
+  test "a Space page does not update on a webhook" do
+    assert {:error, %{"message" => message}} =
+             ScheduledTasks.put_page_task(%{
+               "id" => "page-task",
+               "prompt" => "refresh",
+               "schedule" => %{"type" => "webhook"},
+               "page" => %{"spaceId" => "s", "pageId" => "p"}
+             })
+
+    assert message =~ "not a webhook"
+    refute Map.has_key?(:sys.get_state(ScheduledTasks).tasks, "page-task")
+  end
+
+  defmodule HookPlug do
+    @moduledoc false
+    def init(opts), do: opts
+
+    def call(%{path_info: ["hooks", "scheduled-tasks", id, token]} = conn, _opts),
+      do: HalC2.ScheduledTasks.WebhookEndpoint.call(conn, id, token)
+  end
+
+  # Bandit's own reader, as the MC serves the URL: a chunked body names no length.
+  test "a webhook body is held to 1 MiB of bytes, whatever its chunks say" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+    token = webhook_task()
+
+    server =
+      start_supervised!({Bandit, plug: HookPlug, ip: :loopback, port: 0, startup_log: false})
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+    path = "/hooks/scheduled-tasks/hook/#{token}"
+
+    assert post_chunked(port, path, [String.duplicate("x", 1_048_577)]) == 413
+    assert post_chunked(port, path, List.duplicate(String.duplicate("x", 65_536), 17)) == 413
+    assert post_chunked(port, path, [String.duplicate("x", 1_048_576)]) == 202
+    await_idle("hook")
+    assert post_chunked(port, path, List.duplicate(String.duplicate("x", 65_536), 16)) == 202
+  end
+
+  defp post_chunked(port, path, chunks) do
+    {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port)
+    {:ok, conn, ref} = Mint.HTTP.request(conn, "POST", path, [], :stream)
+
+    conn =
+      Enum.reduce(chunks, conn, fn chunk, conn ->
+        case Mint.HTTP.stream_request_body(conn, ref, chunk) do
+          {:ok, conn} -> conn
+          # The MC may answer and close before the whole body is sent.
+          {:error, conn, _reason} -> conn
+        end
+      end)
+
+    conn =
+      case Mint.HTTP.stream_request_body(conn, ref, :eof) do
+        {:ok, conn} -> conn
+        {:error, conn, _reason} -> conn
+      end
+
+    status = http_status(conn, ref)
+    Mint.HTTP.close(conn)
+    status
+  end
+
+  defp http_status(conn, ref) do
+    socket = Mint.HTTP.get_socket(conn)
+
+    receive do
+      message
+      when is_tuple(message) and tuple_size(message) >= 2 and elem(message, 1) == socket ->
+        {:ok, conn, parts} = Mint.HTTP.stream(conn, message)
+
+        case Enum.find_value(parts, fn
+               {:status, ^ref, status} -> status
+               _ -> nil
+             end) do
+          nil -> http_status(conn, ref)
+          status -> status
+        end
+    after
+      @wait -> flunk("the webhook URL did not answer")
+    end
   end
 end

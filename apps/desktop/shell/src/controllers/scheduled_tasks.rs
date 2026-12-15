@@ -13,11 +13,13 @@
 //! editor: null | {environmentId, environmentLabel, environments [{id,
 //! label}], seq (a new one with each editor opened), editing, connected, saving, missing
 //! (the task edited is gone), error (the list could not load),
-//! legacyInterval (the task runs more often than once a minute), draft
+//! legacyInterval (the task runs more often than once a minute), scheduleLabel
+//! (the edited task's schedule, as its row says it), draft
 //! (below), projects [{id, title}], models [{key, label}], branches [{name,
 //! current, isDefault, isRemote}] with branchesTotal and branchesLoading}}.
 //!
-//! A draft is {title, prompt, enabled, scheduleMode: fixed | interval,
+//! A draft is {title, prompt, enabled, scheduleMode: fixed | interval | once
+//! | kept (a trigger with no form here, a webhook's: saved as it was read),
 //! intervalMinutes, timeOfDay, weekdays [0-6, Sunday first], projectId,
 //! threadId, workspaceMode: worktree | root | existing_worktree, baseRef,
 //! startFromOrigin, checkoutPath, modelKey ("instance:model")}.
@@ -92,8 +94,19 @@ fn tomorrow_morning() -> String {
     format!("{} 09:00", tomorrow.format("%Y-%m-%d"))
 }
 
+/// Whether this editor has a form for the schedule. One it has none for (a
+/// webhook) is kept as it was when the task is saved.
+fn editable_schedule(schedule: &Json) -> bool {
+    matches!(at(schedule, "type"), "interval" | "fixed_time" | "once")
+}
+
 /// "Weekdays at 09:00", "Every 15 min", "Once, 2026-06-01 09:00" (scheduleLabel).
 pub fn schedule_label(schedule: &Json) -> String {
+    match at(schedule, "type") {
+        "interval" | "fixed_time" | "once" => {}
+        "webhook" => return "On a webhook".to_owned(),
+        _ => return "Other trigger".to_owned(),
+    }
     if at(schedule, "type") == "once" {
         return format!("Once, {}", local_run_at(at(schedule, "runAt")));
     }
@@ -641,11 +654,22 @@ impl ScheduledTasks {
                 mode => mode,
             };
             let minutes = (number(&schedule, "everyMs") / 60_000.0).max(1.0);
+            let schedule_mode = if !editable_schedule(&schedule) {
+                // Saved as it is: a timed schedule in its place would drop a
+                // webhook's URL and secret, and the MC refuses one.
+                "kept"
+            } else if interval {
+                "interval"
+            } else if once {
+                "once"
+            } else {
+                "fixed"
+            };
             json!({
                 "title": at(&task, "title"),
                 "prompt": at(&task, "prompt"),
                 "enabled": flag_or(&task, "enabled", false),
-                "scheduleMode": if interval { "interval" } else if once { "once" } else { "fixed" },
+                "scheduleMode": schedule_mode,
                 // QString::number(double): no trailing zeros.
                 "intervalMinutes": if interval { format!("{minutes}") } else { "15".to_owned() },
                 "timeOfDay": if interval || once { "09:00" } else { at(&schedule, "timeOfDay") },
@@ -711,7 +735,12 @@ impl ScheduledTasks {
             return;
         }
         let colon = colon.unwrap_or_default();
-        let schedule = if at(&draft, "scheduleMode") == "interval" {
+        // A trigger this editor cannot show (a webhook) is left out of the save, so the
+        // MC keeps the one it has now, not the copy read when the editor opened.
+        let kept = at(&draft, "scheduleMode") == "kept";
+        let schedule = if kept {
+            Json::Null
+        } else if at(&draft, "scheduleMode") == "interval" {
             let minutes = at(&draft, "intervalMinutes").trim().parse::<f64>();
             let every_ms = minutes
                 .as_ref()
@@ -814,6 +843,9 @@ impl ScheduledTasks {
             "interactionMode": match at(task, "interactionMode") { "" => "default", mode => mode },
             "creationSource": "web",
         });
+        if kept && let Some(input) = input.as_object_mut() {
+            input.remove("schedule");
+        }
         if !task.is_null() {
             input["id"] = json!(at(task, "id"));
             input["requireExisting"] = json!(true);
@@ -1095,6 +1127,7 @@ impl ScheduledTasks {
                 && !listing.is_some_and(|l| l.tasks.iter().any(|t| at(t, "id") == task_id)),
             "error": listing.map(|l| l.error.as_str()).unwrap_or_default(),
             "legacyInterval": at(&schedule, "type") == "interval" && number(&schedule, "everyMs") < 60_000.0,
+            "scheduleLabel": schedule_label(&schedule),
             "branches": refs,
             "branchesTotal": self.editor.branches_total,
             "branchesLoading": self.editor.branches_loading,

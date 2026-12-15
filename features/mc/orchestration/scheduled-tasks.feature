@@ -185,7 +185,7 @@ Feature: Scheduled tasks
 
   # Upstream #25647: a refused run_scheduled_task_now answered "The operation could not be
   # completed." whatever the reason.
-  @backlog @mc
+  @mc
   Scenario: An agent told a task cannot run now is told why
     Given task "a" runs when its webhook URL receives a request
     When an agent runs task "a" now
@@ -504,7 +504,7 @@ Feature: Scheduled tasks
     Then no tasks are returned
 
   # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: Listing or editing a scheduled task never reveals its webhook URL
     Given a scheduled task has a webhook trigger
     When the agent <action>

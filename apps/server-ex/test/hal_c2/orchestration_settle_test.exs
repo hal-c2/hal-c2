@@ -53,7 +53,7 @@ defmodule HalC2.OrchestrationSettleTest do
       Orchestration.dispatch(%{
         "type" => "thread.auto-settle",
         "threadId" => thread_id,
-        "snapshotAt" => HalC2.Projection.JS.iso(stream(thread_id).updated_at),
+        "snapshotAt" => HalC2.Projection.JS.iso(stream(thread_id).row_updated_at),
         "settledAt" => "2026-01-01T00:00:00.000Z"
       })
 
@@ -142,7 +142,7 @@ defmodule HalC2.OrchestrationSettleTest do
       Orchestration.dispatch(%{
         "type" => "thread.auto-settle",
         "threadId" => thread_id,
-        "snapshotAt" => HalC2.Projection.JS.iso(stream(thread_id).updated_at),
+        "snapshotAt" => HalC2.Projection.JS.iso(stream(thread_id).row_updated_at),
         "settledAt" => "2026-01-01T00:00:00.000Z"
       })
 

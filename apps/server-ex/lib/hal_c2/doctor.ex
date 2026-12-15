@@ -61,33 +61,27 @@ defmodule HalC2.Doctor do
     end
   end
 
-  # The home or store the flags name, as `:path`; a home's flag becomes the `:home` env
-  # every path below resolves in, as `HalC2.Service.command/1` does.
+  # The store `--store` names, as `:path`, or the home `--home-dir`/`--base-dir` choose,
+  # made this VM's (`HalC2.Paths.take_home_flags/1`).
   defp target(args, opts) do
     {store, args} = take(args, "--store")
-    {home_dir, args} = take(args, "--home-dir")
-    {base_dir, args} = take(args, "--base-dir")
 
-    home_args =
-      if(home_dir, do: ["--home-dir", home_dir], else: []) ++
-        if(base_dir, do: ["--base-dir", base_dir], else: [])
+    cond do
+      store == nil ->
+        with {:ok, args} <- HalC2.Paths.take_home_flags(args), do: {:ok, args, opts}
 
-    case HalC2.Paths.home_flags(home_args) do
-      {:ok, home, []} when store == nil ->
-        if home, do: Application.put_env(:hal_c2, :home, home)
-        {:ok, args, opts}
+      Enum.any?(args, &home_flag?/1) ->
+        {:error, "Give --store or a home, not both.
+" <> usage()}
 
       # A store outside any home's layout has no service to pause.
-      {:ok, nil, []} ->
+      true ->
         {:ok, args, Keyword.merge([service: false], Keyword.put(opts, :path, Path.expand(store)))}
-
-      {:ok, _home, _rest} ->
-        {:error, "Give --store or a home, not both.\n" <> usage()}
-
-      {:error, message} ->
-        {:error, message <> "\n" <> usage()}
     end
   end
+
+  defp home_flag?(arg),
+    do: arg in ~w(--home-dir --base-dir) or String.starts_with?(arg, ~w(--home-dir= --base-dir=))
 
   # `flag <value>` taken out of `args`; a flag with no value is left for the usage.
   defp take(args, flag) do

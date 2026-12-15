@@ -14,6 +14,10 @@ Rectangle {
     // A rice that puts project scope and the app's places elsewhere (an icon
     // rail, say) turns these off so the brick is just the thread list.
     property bool showScope: true
+    // Settings and the app's pages as buttons at the bottom, besides the More
+    // menu. A Mac source list keeps its actions in the toolbar and settings
+    // in the app menu, so on macOS they are in the More menu only.
+    readonly property bool footerButtons: showScope && Qt.platform.os !== "osx"
     // The brand band ("HAL-C2" plus the collapse toggle) is shown above the
     // sidebar; a rice with its own title bar leaves it off.
     // When frameless it doubles as the window's drag handle.
@@ -464,7 +468,7 @@ Rectangle {
                     tint: sidebar.foreground
                     objectName: "search"
                     text: qsTr("Search")
-                    font.pixelSize: Theme.type.body.size
+                    fontPixelSize: Theme.type.body.size
                     onClicked: PaletteModel.show()
 
                     background: Rectangle {
@@ -581,7 +585,7 @@ Rectangle {
                     // Muted at full strength: dimmer, it falls below 4.5:1 on the sidebar.
                     tint: sidebar.muted
                     text: sidebar.scopeLabel
-                    font.pixelSize: Theme.type.body.size
+                    fontPixelSize: Theme.type.body.size
                     // Begins with what it shows, so speech control reaches it by that.
                     Accessible.name: qsTr("%1, project scope").arg(sidebar.scopeLabel)
                     onClicked: scopeMenu.open()
@@ -1323,13 +1327,15 @@ Rectangle {
                 }
             }
 
-            Column {
-                anchors.horizontalCenter: parent.horizontalCenter
+            // What an empty list says, centred under its top.
+            Item {
+                anchors.left: parent.left
+                anchors.right: parent.right
                 y: Theme.space.xl
-                spacing: Theme.space.sm
                 visible: list.count === 0
 
                 Text {
+                    id: emptyText
                     objectName: "emptyText"
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: sidebar.model === null ? qsTr("Waiting for the app…") : sidebar.projects.length === 0 ? qsTr("No projects yet") : sidebar.projectNames[sidebar.model.scopeProjectKey ?? ""] !== undefined ? qsTr("No threads in %1 yet").arg(sidebar.scopeLabel) : qsTr("No threads yet")
@@ -1340,6 +1346,7 @@ Rectangle {
                 ShellButton {
                     objectName: "emptyAddProject"
                     anchors.horizontalCenter: parent.horizontalCenter
+                    y: emptyText.height + Theme.space.sm
                     visible: sidebar.offersAddProject && sidebar.model !== null && sidebar.projects.length === 0
                     subtle: true
                     iconName: "plus"
@@ -1393,9 +1400,8 @@ Rectangle {
             maximumWidth: sidebar.width - 2 * Theme.space.sm
         }
 
-        // Only transient update prompts and plugin contributions sit at the
-        // bottom; critical navigation and settings controls live in the top
-        // menu/toolbar instead of pinned to the sidebar footer.
+        // Settings and the app's pages (footerButtons), a pending update and
+        // what plugins add.
         RowLayout {
             readonly property var desktopUpdate: Shell.state.desktopUpdate ?? null
             readonly property bool hasPendingUpdate: desktopUpdate !== null && desktopUpdate.shown === true && desktopUpdate.details === true
@@ -1404,11 +1410,51 @@ Rectangle {
             Layout.fillWidth: true
             Layout.margins: Theme.space.sm
             spacing: Theme.space.xs
-            visible: hasPendingUpdate || footerSlot.shown.length > 0
+            visible: sidebar.footerButtons || hasPendingUpdate || footerSlot.shown.length > 0
+
+            FooterButton {
+                objectName: "footerSettingsButton"
+                iconName: "settings"
+                toolTip: qsTr("Settings")
+                Accessible.name: qsTr("Settings")
+                onClicked: Shell.dispatch("settings.open")
+            }
+
+            FooterButton {
+                objectName: "footerPullRequestsButton"
+                iconName: "git-pull-request"
+                toolTip: qsTr("Pull requests")
+                Accessible.name: qsTr("Pull requests")
+                onClicked: Shell.dispatch("pullRequests.open")
+            }
+
+            FooterButton {
+                objectName: "footerUsageButton"
+                iconName: "chart-no-axes-column"
+                toolTip: qsTr("Usage")
+                Accessible.name: qsTr("Usage")
+                onClicked: Shell.dispatch("usage.open")
+            }
 
             SidebarUpdateButton {
                 id: updateButton
                 visible: parent.hasPendingUpdate
+            }
+
+            FooterButton {
+                objectName: "spaceButton"
+                iconName: "book"
+                toolTip: qsTr("Space")
+                Accessible.name: qsTr("Space")
+                onClicked: Shell.dispatch("space.open")
+            }
+
+            FooterButton {
+                objectName: "flowsButton"
+                iconName: "git-fork"
+                toolTip: qsTr("Flows")
+                Accessible.name: qsTr("Flows")
+                onClicked: Shell.dispatch("flows.open")
             }
 
             Item {
@@ -1424,6 +1470,14 @@ Rectangle {
                 Layout.alignment: Qt.AlignVCenter
             }
         }
+    }
+
+    component FooterButton: ShellButton {
+        visible: sidebar.footerButtons
+        subtle: true
+        implicitHeight: Theme.control.lg
+        iconSize: Theme.icon.md
+        iconTint: sidebar.iconColor
     }
 
     component RailButton: ShellButton {

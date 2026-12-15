@@ -736,6 +736,62 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  # --- webhooks ----------------------------------------------------------------------------
+
+  step ~r/^task "(?<name>[^"]+)" runs when its webhook URL receives a request$/,
+       %{args: [name]} = context do
+    task(context, name, %{"schedule" => %{"type" => "webhook"}})
+  end
+
+  step "an agent runs task {string} now", %{args: [name]} = context do
+    context = caller(context, "caller", "demo")
+
+    result =
+      tool_result(context, "caller", "run_scheduled_task_now", %{
+        "taskId" => task_id(context, name)
+      })
+
+    Map.put(context, :tool_result, result)
+  end
+
+  step "a scheduled task has a webhook trigger", context do
+    context =
+      context
+      |> caller("caller", "demo")
+      |> task("hook", %{"schedule" => %{"type" => "webhook"}})
+
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => task_id(context, "hook")})
+    Map.put(context, :hook, path)
+  end
+
+  step "the agent lists the task", context do
+    Map.put(context, :reply, tool(context, "caller", "list_scheduled_tasks", %{}))
+  end
+
+  step "the agent changes its title", context do
+    reply =
+      tool(context, "caller", "update_scheduled_task", %{
+        "scheduledTaskId" => task_id(context, "hook"),
+        "title" => "Renamed"
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the response omits the webhook URL", context do
+    token = context.hook |> String.split("/") |> List.last()
+    assert {:ok, result} = context.reply
+    assert inspect(result) =~ task_id(context, "hook")
+    refute inspect(result) =~ token
+    refute inspect(result) =~ "/hooks/"
+    # The URL still works: the change kept its token.
+    assert {:ok, %{"path" => path}} =
+             ScheduledTasks.webhook_url(%{"id" => task_id(context, "hook")})
+
+    assert path == context.hook
+    context
+  end
+
   # --- legacy tasks ------------------------------------------------------------------------------
 
   step "a stored task from an older version runs every 30 seconds", context do
@@ -1043,6 +1099,14 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
   end
 
   defp tool(context, thread, name, arguments) do
+    case tool_result(context, thread, name, arguments) do
+      %{"isError" => true, "content" => [%{"text" => text}]} -> {:error, text}
+      %{"structuredContent" => result} -> {:ok, result}
+    end
+  end
+
+  # The tool call's MCP result, as the agent receives it.
+  defp tool_result(context, thread, name, arguments) do
     %{authorization: auth} = HalC2.Mcp.server(World.thread_id(context, thread), "codex")
 
     request = %{
@@ -1052,12 +1116,7 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
       "params" => %{"name" => name, "arguments" => arguments}
     }
 
-    case HalC2.Mcp.handle(auth, JSON.encode!(request)) do
-      {200, %{"result" => %{"isError" => true, "content" => [%{"text" => text}]}}} ->
-        {:error, text}
-
-      {200, %{"result" => %{"structuredContent" => result}}} ->
-        {:ok, result}
-    end
+    {200, %{"result" => result}} = HalC2.Mcp.handle(auth, JSON.encode!(request))
+    result
   end
 end

@@ -16,7 +16,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
 
   Plugins hear once each time another account signs in to an instance, never on a
   sign-out, the same account's plan changing, or the first account seen since the
-  service started (restarts included).
+  service started (restarts included). Another API key behind the same account is
+  another account (#2326).
 
   A redemption runs against its own instance's CLI: a failed one keeps that
   instance's idempotency key for its retry, whatever the other instance does
@@ -29,6 +30,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   use PropCheck.StateM
 
   alias HalC2.ProviderUsageLimits, as: Limits
+  alias HalC2.ProviderUsageLimits.Claude
   alias HalC2.Settings
 
   @moduletag timeout: :infinity
@@ -47,8 +49,14 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     a_pro: %{"type" => "chatgpt", "email" => "a@example.com", "label" => "Pro"},
     b: %{"type" => "chatgpt", "email" => "b@example.com"},
     api_key: %{"type" => "apiKey", "label" => "OpenAI API Key"},
+    key_one: %{"type" => "apiKey", "label" => "Claude API Key"},
+    key_two: %{"type" => "apiKey", "label" => "Claude API Key"},
     signed_out: %{"status" => "unauthenticated", "message" => "Sign in."}
   }
+
+  # The Claude API keys behind the accounts that report one (#2326): the same published
+  # account, told apart by the key's hash.
+  @keys %{key_one: "sk-ant-one", key_two: "sk-ant-two"}
 
   @epoch "2026-09-21T14:13:20.000Z"
 
@@ -351,6 +359,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
 
   defp identity(:signed_out), do: nil
   defp identity(:api_key), do: :api_key
+  defp identity(name) when name in [:key_one, :key_two], do: {:api_key, name}
   defp identity(name) when name in [:a, :a_pro], do: "a@example.com"
   defp identity(:b), do: "b@example.com"
 
@@ -471,7 +480,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # to it is here once the service answers `:sys.get_state/1`.
   def account(name) do
     unless Process.whereis(HalC2.Plugins), do: Process.register(self(), HalC2.Plugins)
-    Limits.remember_account(@other, @accounts[name])
+    key = @keys[name] && Claude.key(@accounts[name], %{"ANTHROPIC_API_KEY" => @keys[name]})
+    Limits.remember_account(@other, @accounts[name], key)
     :sys.get_state(Limits)
     heard(0)
   end

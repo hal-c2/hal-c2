@@ -61,6 +61,16 @@ Rectangle {
         });
     }
 
+    // The list can change size after the jump: while the mark is up the block stays in the middle.
+    // The reader moving the list ends the mark, and with it this.
+    function keepRevealed() {
+        if (highlightedBlockId === "")
+            return;
+        const row = Spaces.blocks.indexOf(highlightedBlockId);
+        if (row >= 0)
+            blocks.positionViewAtIndex(row, ListView.Center);
+    }
+
     // A hit on this page with no block to show (its title, or a block since deleted) takes the mark
     // off and goes to the top; pageId does not change then, so it is read from the reveal ending.
     function revealChanged() {
@@ -740,7 +750,10 @@ Rectangle {
 
             objectName: "spaceBlocks"
             onMovementStarted: page.highlightedBlockId = ""
-            onHeightChanged: if (height > 0) page.applyReveal()
+            onHeightChanged: if (height > 0) {
+                page.applyReveal();
+                page.keepRevealed();
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

@@ -710,12 +710,15 @@ defmodule HalC2.Steps.Settings.Storage do
 
     def start_link(thread_id),
       do:
-        GenServer.start_link(__MODULE__, nil,
+        GenServer.start_link(__MODULE__, thread_id,
           name: {:via, Registry, {HalC2.Codex.Registry, thread_id}}
         )
 
     @impl true
-    def init(nil), do: {:ok, nil}
+    def init(thread_id) do
+      HalC2.StorageCleanup.watch_session(thread_id)
+      {:ok, nil}
+    end
 
     @impl true
     def handle_call(:release, _from, state), do: {:stop, :normal, :ok, state}
@@ -766,9 +769,20 @@ defmodule HalC2.Steps.Settings.Storage do
     sentinel = managed(context, "sentinel")
     File.mkdir_p!(sentinel)
     File.touch!(sentinel, System.os_time(:second) - 7_200)
-    :ok = HalC2.Orchestration.release_session(context.stopping)
-    # The stop's own sweep, if it started one, has finished once this returns.
-    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    test = self()
+    handler = {__MODULE__, :session_stopped, test}
+    event = [:hal_c2, :storage_cleanup, :session_stopped]
+    :telemetry.attach(handler, event, fn _, _, receipt, _ -> send(test, receipt) end, nil)
+
+    try do
+      :ok = HalC2.Orchestration.release_session(context.stopping)
+      # The stop's receipt, sent once the sweep it started, if any, is done.
+      id = context.stopping
+      assert_receive %{thread_id: ^id}, 30_000
+    after
+      :telemetry.detach(handler)
+    end
+
     Map.put(context, :sentinel, sentinel)
   end
 

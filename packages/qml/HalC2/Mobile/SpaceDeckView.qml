@@ -70,19 +70,26 @@ ColumnLayout {
         model: Spaces.slides
         onHeightChanged: Qt.callLater(view.keepEditingInView)
 
-        header: ColumnLayout {
+        header: Item {
             width: ListView.view.width
-            spacing: 0
+            implicitHeight: deckHeader.implicitHeight
 
-            Label {
-                objectName: "spaceDeckTrashedNotice"
-                Layout.fillWidth: true
-                Layout.margins: 16
-                visible: view.trashed
-                wrapMode: Text.Wrap
-                text: qsTr("This deck is in the trash. Restore it to edit it.")
-                color: Theme.palette.color("error", "#ef4444")
-                font.pixelSize: Math.round(13 * Theme.fontScale)
+            ColumnLayout {
+                id: deckHeader
+
+                width: parent.width
+                spacing: 0
+
+                Label {
+                    objectName: "spaceDeckTrashedNotice"
+                    Layout.fillWidth: true
+                    Layout.margins: 16
+                    visible: view.trashed
+                    wrapMode: Text.Wrap
+                    text: qsTr("This deck is in the trash. Restore it to edit it.")
+                    color: Theme.palette.color("error", "#ef4444")
+                    font.pixelSize: Math.round(13 * Theme.fontScale)
+                }
             }
         }
 
@@ -102,30 +109,37 @@ ColumnLayout {
             onMenuRequested: view.screen.slideMenu(slideRow.index, slideRow.slideId)
         }
 
-        footer: ColumnLayout {
+        footer: Item {
             width: ListView.view.width
-            spacing: 0
+            implicitHeight: deckFooter.implicitHeight
 
-            Label {
-                objectName: "spaceDeckEmpty"
-                Layout.fillWidth: true
-                Layout.margins: 24
-                visible: Spaces.slides.count === 0
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                text: qsTr("This deck has no slides.")
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Math.round(14 * Theme.fontScale)
-            }
+            ColumnLayout {
+                id: deckFooter
 
-            MobileButton {
-                objectName: "spaceAddSlide"
-                Layout.alignment: Qt.AlignLeft
-                Layout.margins: 12
-                visible: !view.trashed
-                subtle: true
-                text: qsTr("Add slide")
-                onClicked: view.screen.askNewSlide(undefined)
+                width: parent.width
+                spacing: 0
+
+                Label {
+                    objectName: "spaceDeckEmpty"
+                    Layout.fillWidth: true
+                    Layout.margins: 24
+                    visible: Spaces.slides.count === 0
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: qsTr("This deck has no slides.")
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.pixelSize: Math.round(14 * Theme.fontScale)
+                }
+
+                MobileButton {
+                    objectName: "spaceAddSlide"
+                    Layout.alignment: Qt.AlignLeft
+                    Layout.margins: 12
+                    visible: !view.trashed
+                    subtle: true
+                    text: qsTr("Add slide")
+                    onClicked: view.screen.askNewSlide(undefined)
+                }
             }
         }
     }

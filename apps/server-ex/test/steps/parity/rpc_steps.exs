@@ -687,6 +687,16 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "scheduledTasks.runNow" ->
         {%{"id" => "hal-c2-missing"}, context}
 
+      "scheduledTasks.listWebhookDeliveries" ->
+        {%{"id" => task_id()}, with_task(context)}
+
+      # A task that does not run on a webhook has no URL: the contract's error.
+      "scheduledTasks.webhookUrl" ->
+        {%{"id" => task_id()}, with_task(context)}
+
+      "scheduledTasks.rotateWebhookToken" ->
+        {%{"id" => "hal-c2-missing"}, context}
+
       # The test VM is not booted for clustering, so these fail as the contract's error.
       "cluster.join" ->
         {%{"link" => "http://127.0.0.1:1/?token=hal-c2-none"}, context}

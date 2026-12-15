@@ -793,17 +793,22 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     remove_worktree(context, false)
   end
 
+  step "the user creates a worktree for a new branch", context do
+    root = World.project(context).root
+
+    {reply, context} =
+      World.call(context, "vcs.createWorktree", %{
+        "cwd" => root,
+        "refName" => "main",
+        "newRefName" => "feature/big"
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
   step "the git command is not stopped by the usual 30 second limit", context do
-    context =
-      if context[:setup_thread] do
-        {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
-        assert snapshot["error"] =~ "timed out after 300 ms"
-        context
-      else
-        assert elem(context.reply, 0) == :error
-        assert inspect(context.reply) =~ "timed out after 300 ms"
-        context
-      end
+    assert elem(context.reply, 0) == :error
+    assert inspect(context.reply) =~ "timed out after 300 ms"
 
     Application.delete_env(:hal_c2, :worktree_timeout)
     assert HalC2.Vcs.worktree_timeout() > 30_000

@@ -574,6 +574,7 @@ settings/scheduled-tasks.feature: An incomplete task cannot be saved [without a 
 settings/scheduled-tasks.feature: An open editor says when its task was deleted elsewhere
 settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
 settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
+settings/scheduled-tasks.feature: Editing a webhook task from a client without webhook forms keeps its trigger
 settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
 settings/scheduled-tasks.feature: The base branch is picked from the project's branches
 settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off
@@ -626,8 +627,11 @@ source-control/pull-request-review.feature: On the phone a held link a browser w
 source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https://example.com/", enabled]
 source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https:// example.com/"]
 source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://exa mple.com/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://exa^mple.com/"]
 source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com /"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com%40evil.test/"]
 source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com: 80/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com:99999/"]
 source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://user@/"]
 source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Cancel", nothing opens]
 source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Open", "https://example.com/docs" opens in the browser]
@@ -635,6 +639,7 @@ source-control/pull-request-review.feature: On the phone a tapped link names the
 source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com @evil.test/", "evil.test"]
 source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com/docs", "example.com"]
 source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com@evil.test/", "evil.test"]
+source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://аpple.com/", "xn--pple-43d.com"]
 source-control/pull-request-review.feature: The review page
 source-control/pull-request-threads.feature: A pull request from another repository on a host a project reads
 source-control/pull-request-threads.feature: A pull request on a host no project can read
@@ -843,6 +848,7 @@ space/prompt.feature: Words to @agent on a page's prompt ask an agent
 space/search-and-links.feature: A hit with no block on the page already open takes the mark off and goes to the top
 space/search-and-links.feature: A link to a page under a trashed parent does not open as live
 space/search-and-links.feature: A wikilink inside code is not drawn as a link
+space/search-and-links.feature: Editing a block while a search hit is marked keeps the edited block in view
 space/search-and-links.feature: Opening a search hit shows its matching block
 space/search-and-links.feature: Opening a search hit whose block is gone opens the page at the top
 space/search-and-links.feature: The links of the open page list its backlinks and the Space's dead links

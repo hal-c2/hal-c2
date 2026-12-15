@@ -585,7 +585,7 @@ SettingsPage {
     Repeater {
         model: page.projectConfigs?.projects ?? []
 
-        delegate: ColumnLayout {
+        delegate: Item {
             id: projectConfig
 
             required property var modelData
@@ -593,48 +593,55 @@ SettingsPage {
 
             objectName: "projectConfig:" + (modelData.projectId ?? "")
             Layout.fillWidth: true
-            spacing: Theme.space.xs
+            implicitWidth: projectConfigColumn.implicitWidth
+            implicitHeight: projectConfigColumn.implicitHeight
 
-            Label {
-                objectName: "projectTitle"
-                Layout.fillWidth: true
-                text: qsTr("%1 · %2").arg(projectConfig.modelData.projectTitle).arg(projectConfig.modelData.source)
-                color: page.foreground
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-                elide: Text.ElideRight
-            }
+            ColumnLayout {
+                id: projectConfigColumn
+                width: parent.width
+                spacing: Theme.space.xs
 
-            Caption {
-                objectName: "untrusted"
-                visible: projectConfig.state === "untrusted"
-                text: qsTr("Not loaded: this project is not trusted, so its agents get none of these servers. Trust the project in its settings to load them.")
-            }
-
-            Repeater {
-                model: projectConfig.modelData.errors ?? []
-
-                delegate: Caption {
-                    required property string modelData
-                    color: page.danger
-                    text: modelData
-                }
-            }
-
-            Repeater {
-                model: projectConfig.modelData.servers ?? []
-
-                delegate: Caption {
-                    required property var modelData
-                    readonly property string target: modelData.transport === "http"
-                        ? (modelData.url ?? "")
-                        : [modelData.command ?? ""].concat(modelData.args ?? []).join(" ")
-
-                    objectName: "projectServer:" + (modelData.name ?? "")
+                Label {
+                    objectName: "projectTitle"
+                    Layout.fillWidth: true
+                    text: qsTr("%1 · %2").arg(projectConfig.modelData.projectTitle).arg(projectConfig.modelData.source)
                     color: page.foreground
-                    text: modelData.overriddenBy === "connector"
-                        ? qsTr("%1 — %2 (your connector %1 is used instead)").arg(modelData.name).arg(target)
-                        : qsTr("%1 — %2").arg(modelData.name).arg(target)
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                Caption {
+                    objectName: "untrusted"
+                    visible: projectConfig.state === "untrusted"
+                    text: qsTr("Not loaded: this project is not trusted, so its agents get none of these servers. Trust the project in its settings to load them.")
+                }
+
+                Repeater {
+                    model: projectConfig.modelData.errors ?? []
+
+                    delegate: Caption {
+                        required property string modelData
+                        color: page.danger
+                        text: modelData
+                    }
+                }
+
+                Repeater {
+                    model: projectConfig.modelData.servers ?? []
+
+                    delegate: Caption {
+                        required property var modelData
+                        readonly property string target: modelData.transport === "http"
+                            ? (modelData.url ?? "")
+                            : [modelData.command ?? ""].concat(modelData.args ?? []).join(" ")
+
+                        objectName: "projectServer:" + (modelData.name ?? "")
+                        color: page.foreground
+                        text: modelData.overriddenBy === "connector"
+                            ? qsTr("%1 — %2 (your connector %1 is used instead)").arg(modelData.name).arg(target)
+                            : qsTr("%1 — %2").arg(modelData.name).arg(target)
+                    }
                 }
             }
         }

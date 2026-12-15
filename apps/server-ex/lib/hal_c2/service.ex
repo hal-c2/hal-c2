@@ -86,6 +86,8 @@ defmodule HalC2.Service do
   def command(args) do
     case HalC2.Paths.home_flags(args) do
       {:ok, home, [name]} when name in ~w(install status restart uninstall) ->
+        # Without a flag, all but `install` act on the home the installed unit passes on.
+        home = home || if(name != "install", do: installed_home())
         # The flag's home is the one every path below resolves in.
         if home, do: Application.put_env(:hal_c2, :home, home)
         run_command(name, home)
@@ -96,6 +98,73 @@ defmodule HalC2.Service do
       _ ->
         {:error, usage()}
     end
+  end
+
+  @doc """
+  The home the installed unit starts the MC with, `{:mc, dir}` or `{:root, dir}`, read
+  from its `ExecStart=` (systemd) or `ProgramArguments` (launchd); nil when it passes
+  no flag, there is no unit or this platform has no service manager. It is the one
+  `install` was given, so `status`, `restart` and `uninstall` with no flag of their
+  own still act on that service's home.
+  """
+  # The unit path is one `installed/1` built under the user's home, never a caller's.
+  # sobelow_skip ["Traversal.FileModule"]
+  def installed_home do
+    with manager when manager != nil <- manager(),
+         path = unit_path(manager),
+         {:ok, text} <- File.read(path) do
+      text |> unit_argv(manager) |> argv_home()
+    else
+      _ -> nil
+    end
+  end
+
+  # The words the unit runs, as `render/2` wrote them.
+  defp unit_argv(text, :systemd) do
+    case Regex.run(~r/^ExecStart=(.*)$/m, text) do
+      [_, line] ->
+        for [word] <- Regex.scan(~r/"(?:[^"\\]|\\.)*"|\S+/, line) do
+          word
+          |> unquote_word()
+          |> String.replace("$$", "$")
+          |> String.replace("%%", "%")
+        end
+
+      nil ->
+        []
+    end
+  end
+
+  defp unit_argv(text, :launchd) do
+    with [_, block] <- Regex.run(~r{<key>ProgramArguments</key>\s*<array>(.*?)</array>}s, text) do
+      for [_, word] <- Regex.scan(~r{<string>(.*?)</string>}s, block) do
+        word
+        |> String.replace("&lt;", "<")
+        |> String.replace("&gt;", ">")
+        |> String.replace("&amp;", "&")
+      end
+    else
+      _ -> []
+    end
+  end
+
+  defp unquote_word(~s(") <> _ = word) do
+    word
+    |> String.slice(1..-2//1)
+    |> String.replace("\\\"", "\"")
+    |> String.replace("\\\\", "\\")
+  end
+
+  defp unquote_word(word), do: word
+
+  defp argv_home(argv) do
+    argv
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.find_value(fn
+      ["--home-dir", dir] -> {:mc, dir}
+      ["--base-dir", dir] -> {:root, dir}
+      _ -> nil
+    end)
   end
 
   defp usage,

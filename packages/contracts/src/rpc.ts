@@ -342,6 +342,9 @@ import {
   ScheduledTaskSetEnabledInput,
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
+  ScheduledTaskWebhookDeliveriesResult,
+  ScheduledTaskWebhookInput,
+  ScheduledTaskWebhookUrlResult,
 } from "./scheduledTask.ts";
 import { MermaidRenderInput, MermaidRenderResult } from "./mermaid.ts";
 import {
@@ -629,6 +632,9 @@ export const WS_METHODS = {
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
+  scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
+  scheduledTasksWebhookUrl: "scheduledTasks.webhookUrl",
+  scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
 
   // Spaces and their pages (read through the `spaces` and `space:<id>` streams)
   spaceList: "space.list",
@@ -2051,6 +2057,30 @@ const WsScheduledTasksRunNowRpc = Rpc.make(WS_METHODS.scheduledTasksRunNow, {
   error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
+  WS_METHODS.scheduledTasksListWebhookDeliveries,
+  {
+    payload: ScheduledTaskWebhookInput,
+    success: ScheduledTaskWebhookDeliveriesResult,
+    error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsScheduledTasksWebhookUrlRpc = Rpc.make(WS_METHODS.scheduledTasksWebhookUrl, {
+  payload: ScheduledTaskWebhookInput,
+  success: ScheduledTaskWebhookUrlResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
+  WS_METHODS.scheduledTasksRotateWebhookToken,
+  {
+    payload: ScheduledTaskWebhookInput,
+    success: ScheduledTaskWebhookUrlResult,
+    error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+  },
+);
+
 const SpaceRpcError = Schema.Union([SpaceError, EnvironmentAuthorizationError]);
 
 const WsSpaceListRpc = Rpc.make(WS_METHODS.spaceList, {
@@ -2637,6 +2667,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,
   WsScheduledTasksRunNowRpc,
+  WsScheduledTasksListWebhookDeliveriesRpc,
+  WsScheduledTasksWebhookUrlRpc,
+  WsScheduledTasksRotateWebhookTokenRpc,
   WsSpaceListRpc,
   WsSpaceCreateRpc,
   WsSpaceRenameRpc,

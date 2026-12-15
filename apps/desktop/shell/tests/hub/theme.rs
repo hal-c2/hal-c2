@@ -131,6 +131,9 @@ fn bricks_paint_with_roles_every_theme_has() {
         "branchForeground",
         "sidebarActiveIndicator",
         "scrim",
+        // GlassShell's, which the glass theme names.
+        "glassTint",
+        "navigationScrim",
     ];
     let (hub, _dir) = hub();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
