@@ -203,6 +203,18 @@ defmodule HalC2.VcsTest do
     assert File.exists?(Path.join(repo, "b.txt"))
   end
 
+  test "a branch tracking a local branch pulls from it", %{repo: repo} do
+    git!(repo, ~w(checkout -q -b topic --track main))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    git!(repo, ~w(add b.txt))
+    commit!(repo, "on main")
+    git!(repo, ~w(checkout -q topic))
+
+    assert {:ok, %{"status" => "pulled", "refName" => "topic"}} = Vcs.pull(%{"cwd" => repo})
+    assert File.exists?(Path.join(repo, "b.txt"))
+  end
+
   test "a stale lock on another branch's remote-tracking ref does not fail the pull", %{
     repo: repo,
     other: other

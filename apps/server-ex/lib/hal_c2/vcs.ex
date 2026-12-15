@@ -799,7 +799,10 @@ defmodule HalC2.Vcs do
   @ref_lock_failure ~r/cannot lock ref|Unable to create '[^']*\.lock'/
   defp pull_upstream(cwd, branch, before) do
     remote =
-      with %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch), do: remote
+      case Git.upstream(cwd, branch) do
+        %{remote: remote} when is_binary(remote) -> remote
+        _ -> nil
+      end
 
     claim = if remote, do: HalC2.Vcs.Fetches.claim(cwd, remote), else: :none
 
